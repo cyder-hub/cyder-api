@@ -1,287 +1,204 @@
-use {
-    crate::service::{
-        cache::types::{CacheModelRateCardBinding, CachePublishedVersionSnapshot},
-        catalog::CatalogService,
-    },
-    cyder_domain::channel::FrozenChannelApiIdentity,
-    cyder_domain::cost::{
-        rate_card::PublishedVersionResolutionError,
-        rating::{
-            RateCardBindingSnapshot, RateCardVersionSnapshot, RatingContextSnapshot,
-            RatingContextState,
+use crate::service::{
+    cache::types::CacheModelRateCardBinding,
+    catalog::{CatalogRateCardResolutionError, CatalogService},
+};
+use cyder_database::fx_rate::{FxRateRepository, FxRateRepositoryError};
+use cyder_domain::{
+    cost::{
+        rate_card::CurrencyCode,
+        rating::v4::{
+            ComponentBillingContextV3, ComponentRatingContextV3, FrozenFxConversionV2,
+            FrozenRateCardV2,
         },
     },
-    cyder_domain::enums::ModelKind,
+    enums::BillingMode,
+    usage::v2::UsageComponentIdentity,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RatingDispatchTarget {
-    pub(crate) channel_api: FrozenChannelApiIdentity,
-    pub(crate) model_kind: ModelKind,
-    pub(crate) rate_card_binding: Option<CacheModelRateCardBinding>,
+    pub(crate) identity: UsageComponentIdentity,
+    pub(crate) rate_card_binding: CacheModelRateCardBinding,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RatingContextFailureKind {
     InvalidBindingSnapshot,
+    MissingEffectiveRateCardVersion,
     RateCardStore,
     RateCardSnapshotMissing,
     InvalidRateCardSnapshot,
-    ModelKindMismatch,
+    BillingSceneMismatch,
     PricingAdjustmentStore,
     InvalidContextSnapshot,
+    FxUnavailable,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RatingContextResolution {
-    pub(crate) snapshot: Option<RatingContextSnapshot>,
-    pub(crate) failure: Option<RatingContextFailureKind>,
-    valid_until: Option<i64>,
-}
-
-impl RatingContextResolution {
-    fn snapshot(snapshot: RatingContextSnapshot, valid_until: Option<i64>) -> Self {
-        Self {
-            snapshot: Some(snapshot),
-            failure: None,
-            valid_until,
-        }
-    }
-
-    fn failed(
-        target: RatingDispatchTarget,
-        pricing_at: i64,
-        binding: Option<RateCardBindingSnapshot>,
-        failure: RatingContextFailureKind,
-    ) -> Self {
-        let snapshot = RatingContextSnapshot::try_new(
-            pricing_at,
-            target.channel_api,
-            binding,
-            None,
-            None,
-            RatingContextState::ResolutionFailed,
-        )
-        .ok();
-        Self {
-            snapshot,
-            failure: Some(failure),
-            valid_until: None,
-        }
-    }
-
-    pub(crate) fn at_pricing_time(&self, pricing_at: i64) -> Option<Self> {
-        let previous_pricing_at = self
-            .snapshot
-            .as_ref()
-            .map(RatingContextSnapshot::pricing_at)?;
-        if pricing_at < previous_pricing_at
-            || self
-                .valid_until
-                .is_some_and(|valid_until| pricing_at >= valid_until)
-        {
-            return None;
-        }
-        let snapshot = self.snapshot.as_ref()?;
-        let repriced = RatingContextSnapshot::try_new(
-            pricing_at,
-            snapshot.channel_api(),
-            snapshot.binding(),
-            snapshot.version().cloned(),
-            snapshot.adjustment(),
-            snapshot.state(),
-        )
-        .ok()?;
-        Some(Self {
-            snapshot: Some(repriced),
-            failure: self.failure,
-            valid_until: self.valid_until,
-        })
-    }
-
-    #[cfg(test)]
-    fn valid_until(&self) -> Option<i64> {
-        self.valid_until
-    }
+    pub(crate) component: ComponentRatingContextV3,
+    pub(crate) valid_until: Option<i64>,
 }
 
 pub(crate) async fn resolve_dispatch_rating_context(
     catalog: &CatalogService,
+    database: &cyder_database::runtime::DatabaseRuntime,
     target: RatingDispatchTarget,
+    account_currency: &CurrencyCode,
     pricing_at: i64,
-) -> RatingContextResolution {
-    let Some(cached_binding) = target.rate_card_binding else {
-        return match RatingContextSnapshot::try_new(
-            pricing_at,
-            target.channel_api,
-            None,
-            None,
-            None,
-            RatingContextState::MissingBinding,
-        ) {
-            Ok(snapshot) => RatingContextResolution::snapshot(snapshot, None),
-            Err(_) => RatingContextResolution::failed(
-                target,
-                pricing_at,
-                None,
-                RatingContextFailureKind::InvalidContextSnapshot,
-            ),
-        };
-    };
-    let binding = match RateCardBindingSnapshot::try_new(
-        target.channel_api.model_id(),
-        cached_binding.revision,
-        cached_binding.rate_card_id,
-    ) {
-        Ok(binding) => binding,
-        Err(_) => {
-            return RatingContextResolution::failed(
-                target,
-                pricing_at,
-                None,
-                RatingContextFailureKind::InvalidBindingSnapshot,
-            );
+) -> Result<RatingContextResolution, RatingContextFailureKind> {
+    let binding = target.rate_card_binding;
+    let billing = match binding.billing_mode {
+        BillingMode::Free => ComponentBillingContextV3::Free {
+            retained_rate_card_id: None,
+            retained_rate_card_version_id: None,
+        },
+        BillingMode::Metered => {
+            let rate_card_id = binding
+                .rate_card_id
+                .ok_or(RatingContextFailureKind::InvalidBindingSnapshot)?;
+            let cached = catalog
+                .resolve_published_rate_card_version(rate_card_id, pricing_at)
+                .await
+                .map_err(map_rate_card_resolution_error)?;
+            let pricing = cached
+                .as_ref()
+                .clone()
+                .try_into_rating_snapshot()
+                .map_err(|_| RatingContextFailureKind::InvalidRateCardSnapshot)?;
+            if pricing.scene() != target.identity.scene {
+                return Err(RatingContextFailureKind::BillingSceneMismatch);
+            }
+            let currency = CurrencyCode::parse(&cached.currency_code)
+                .map_err(|_| RatingContextFailureKind::InvalidRateCardSnapshot)?;
+            let rate_card = FrozenRateCardV2::try_new(
+                cached.rate_card_id,
+                cached.version_id,
+                cached.version_number,
+                cached.effective_from,
+                currency,
+                pricing,
+                target.identity.scene,
+            )
+            .map_err(|_| RatingContextFailureKind::InvalidRateCardSnapshot)?;
+            let adjustment = catalog
+                .resolve_effective_pricing_adjustment(target.identity.model_id, pricing_at)
+                .await
+                .map_err(|_| RatingContextFailureKind::PricingAdjustmentStore)?
+                .winner;
+            ComponentBillingContextV3::Metered {
+                rate_card: Some(rate_card),
+                adjustment,
+            }
         }
     };
 
-    let timeline = match catalog
-        .get_rate_card_timeline(cached_binding.rate_card_id)
-        .await
-    {
-        Ok(timeline) => timeline,
-        Err(_) => {
-            return RatingContextResolution::failed(
-                target,
-                pricing_at,
-                Some(binding),
-                RatingContextFailureKind::RateCardStore,
-            );
-        }
-    };
-    let next_version_at = timeline.as_ref().and_then(|timeline| {
-        timeline
-            .versions
-            .iter()
-            .map(|version| version.effective_from)
-            .filter(|effective_from| *effective_from > pricing_at)
-            .min()
-    });
-    let selected_version = match timeline
-        .as_ref()
-        .map(|timeline| timeline.resolve(pricing_at))
-        .transpose()
-    {
-        Ok(Some(version)) => version,
-        Ok(None) | Err(PublishedVersionResolutionError::NoEffectiveVersion { .. }) => {
-            return match RatingContextSnapshot::try_new(
-                pricing_at,
-                target.channel_api,
-                Some(binding),
-                None,
-                None,
-                RatingContextState::MissingEffectiveVersion,
-            ) {
-                Ok(snapshot) => RatingContextResolution::snapshot(snapshot, next_version_at),
-                Err(_) => RatingContextResolution::failed(
-                    target,
+    let (fx, rate_card_id) = match &billing {
+        ComponentBillingContextV3::Free { .. } => (None, None),
+        ComponentBillingContextV3::Metered {
+            rate_card: Some(rate_card),
+            ..
+        } => {
+            let fx = if &rate_card.currency == account_currency {
+                FrozenFxConversionV2::identity(account_currency.clone())
+            } else {
+                let snapshot = FxRateRepository::resolve(
+                    database,
+                    rate_card.currency.clone(),
+                    account_currency.clone(),
                     pricing_at,
-                    Some(binding),
-                    RatingContextFailureKind::InvalidContextSnapshot,
-                ),
+                )
+                .await
+                .map_err(map_fx_error)?;
+                FrozenFxConversionV2::rate(
+                    snapshot.fact_id,
+                    snapshot.source_currency,
+                    snapshot.account_currency,
+                    snapshot.ratio,
+                    snapshot.observed_at,
+                )
+                .map_err(|_| RatingContextFailureKind::FxUnavailable)?
             };
+            (Some(fx), Some(rate_card.rate_card_id))
         }
-        Err(PublishedVersionResolutionError::NegativePricingAt) => {
-            return RatingContextResolution::failed(
-                target,
-                pricing_at,
-                Some(binding),
-                RatingContextFailureKind::RateCardStore,
-            );
-        }
+        ComponentBillingContextV3::Metered {
+            rate_card: None, ..
+        } => return Err(RatingContextFailureKind::RateCardSnapshotMissing),
     };
-    let cached_version = match catalog
-        .get_published_rate_card_version(selected_version.version_id)
-        .await
-    {
-        Ok(Some(version)) => version,
-        Ok(None) => {
-            return RatingContextResolution::failed(
-                target,
-                pricing_at,
-                Some(binding),
-                RatingContextFailureKind::RateCardSnapshotMissing,
-            );
-        }
-        Err(_) => {
-            return RatingContextResolution::failed(
-                target,
-                pricing_at,
-                Some(binding),
-                RatingContextFailureKind::RateCardStore,
-            );
-        }
-    };
-    let version = match freeze_rate_card_version(&cached_version) {
-        Some(version) => version,
-        None => {
-            return RatingContextResolution::failed(
-                target,
-                pricing_at,
-                Some(binding),
-                RatingContextFailureKind::InvalidRateCardSnapshot,
-            );
-        }
-    };
-    if version.model_kind() != target.model_kind {
-        return RatingContextResolution::failed(
-            target,
-            pricing_at,
-            Some(binding),
-            RatingContextFailureKind::ModelKindMismatch,
-        );
-    }
 
-    let adjustment_resolution = match catalog
-        .resolve_effective_pricing_adjustment(target.channel_api.model_id(), pricing_at)
-        .await
-    {
-        Ok(resolution) => resolution,
-        Err(_) => {
-            return RatingContextResolution::failed(
-                target,
-                pricing_at,
-                Some(binding),
-                RatingContextFailureKind::PricingAdjustmentStore,
-            );
-        }
+    let next_rate_version = match rate_card_id {
+        Some(rate_card_id) => catalog
+            .get_rate_card_timeline(rate_card_id)
+            .await
+            .map_err(|_| RatingContextFailureKind::RateCardStore)?
+            .and_then(|timeline| {
+                timeline
+                    .versions
+                    .iter()
+                    .map(|version| version.effective_from)
+                    .filter(|boundary| *boundary > pricing_at)
+                    .min()
+            }),
+        None => None,
     };
-    let valid_until = next_version_at
-        .into_iter()
-        .chain(adjustment_resolution.next_change_at)
-        .min();
-    match RatingContextSnapshot::try_new(
+    let next_adjustment = catalog
+        .get_pricing_adjustment_timeline(target.identity.model_id)
+        .await
+        .map_err(|_| RatingContextFailureKind::PricingAdjustmentStore)?
+        .and_then(|timeline| timeline.next_change_after(pricing_at));
+
+    let component = ComponentRatingContextV3::try_new(
+        target.identity,
+        billing,
+        fx,
+        account_currency,
         pricing_at,
-        target.channel_api,
-        Some(binding),
-        Some(version),
-        adjustment_resolution.winner,
-        RatingContextState::Resolved,
-    ) {
-        Ok(snapshot) => RatingContextResolution::snapshot(snapshot, valid_until),
-        Err(_) => RatingContextResolution::failed(
-            target,
-            pricing_at,
-            Some(binding),
-            RatingContextFailureKind::InvalidContextSnapshot,
-        ),
-    }
+    )
+    .map_err(|_| RatingContextFailureKind::InvalidContextSnapshot)?;
+    Ok(RatingContextResolution {
+        component,
+        valid_until: next_rate_version.into_iter().chain(next_adjustment).min(),
+    })
 }
 
-fn freeze_rate_card_version(
-    cached: &CachePublishedVersionSnapshot,
-) -> Option<RateCardVersionSnapshot> {
-    cached.clone().try_into_rating_snapshot().ok()
+fn map_fx_error(_error: FxRateRepositoryError) -> RatingContextFailureKind {
+    RatingContextFailureKind::FxUnavailable
+}
+
+fn map_rate_card_resolution_error(
+    error: CatalogRateCardResolutionError,
+) -> RatingContextFailureKind {
+    match error {
+        CatalogRateCardResolutionError::Resolution(
+            cyder_domain::cost::rate_card::PublishedVersionResolutionError::NoEffectiveVersion {
+                ..
+            },
+        ) => RatingContextFailureKind::MissingEffectiveRateCardVersion,
+        CatalogRateCardResolutionError::Resolution(
+            cyder_domain::cost::rate_card::PublishedVersionResolutionError::NegativePricingAt,
+        ) => RatingContextFailureKind::InvalidBindingSnapshot,
+        CatalogRateCardResolutionError::SnapshotMissing { .. } => {
+            RatingContextFailureKind::RateCardSnapshotMissing
+        }
+        CatalogRateCardResolutionError::Store(_) => RatingContextFailureKind::RateCardStore,
+    }
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_effective_rate_card_version_is_a_fail_closed_pricing_gap() {
+        let failure = CatalogRateCardResolutionError::Resolution(
+            cyder_domain::cost::rate_card::PublishedVersionResolutionError::NoEffectiveVersion {
+                rate_card_id: 7,
+                pricing_at: 99,
+            },
+        );
+        assert_eq!(
+            map_rate_card_resolution_error(failure),
+            RatingContextFailureKind::MissingEffectiveRateCardVersion
+        );
+    }
+}

@@ -7,7 +7,7 @@ use crate::{
             TRANSFORM_DIAGNOSTIC_LIMIT, TransformAction, TransformFailureOrigin,
             TransformOutcomeKind, TransformPhase, TransformReasonCode, TransformSemanticUnit,
         },
-        usage::{UsageFieldSet, UsageIssueReason},
+        usage::v2::{UsageQuantityKey, UsageV2IssueReason},
     },
 };
 
@@ -648,8 +648,8 @@ impl TransformIssueDetailV3 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UsageObservationDegradedDetailV1 {
-    pub reason: UsageIssueReason,
-    pub affected_fields: UsageFieldSet,
+    pub reason: UsageV2IssueReason,
+    pub quantity_key: Option<UsageQuantityKey>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -785,8 +785,11 @@ impl DiagnosticDetailV5 {
                 if detail.identity.rules_version() != crate::channel::CHANNEL_RULES_VERSION {
                     return Err(invalid("channel.identity", "requires current rules"));
                 }
-                if detail.identity.request_contract().operation()
-                    == crate::enums::RequestOperation::Generation
+                if detail
+                    .identity
+                    .request_contract()
+                    .implemented_operations()
+                    .contains(&crate::enums::RequestOperation::Conversation)
                 {
                     let proof = detail.generation_selection.as_ref().ok_or_else(|| {
                         invalid("channel.selection", "generation proof is required")
@@ -881,7 +884,7 @@ impl DiagnosticDetailV5 {
             Self::ChannelApiPlanningFailed(detail) => {
                 if let Some(proof) = &detail.generation_planning_failure {
                     if detail.failure != ChannelApiPlanningFailureV2::NoLegalApi
-                        || detail.operation != crate::enums::RequestOperation::Generation
+                        || detail.operation != crate::enums::RequestOperation::Conversation
                         || proof.policy().provider_id() != detail.provider_id
                         || proof.policy().channel_type() != detail.channel_type
                         || proof.downstream_protocol() != detail.downstream_protocol
@@ -896,7 +899,7 @@ impl DiagnosticDetailV5 {
                         ));
                     }
                 } else if detail.failure == ChannelApiPlanningFailureV2::NoLegalApi
-                    && detail.operation == crate::enums::RequestOperation::Generation
+                    && detail.operation == crate::enums::RequestOperation::Conversation
                 {
                     return Err(invalid(
                         "channel.planning_failure",
@@ -988,15 +991,7 @@ impl DiagnosticDetailV5 {
             }
             Self::TransformSegmentSummarized(detail) => detail.validate(),
             Self::TransformIssueGrouped(detail) => detail.validate(),
-            Self::UsageObservationDegraded(detail) => {
-                if detail.affected_fields.is_empty() {
-                    return Err(invalid(
-                        "usage.affected_fields",
-                        "must identify at least one canonical Usage field",
-                    ));
-                }
-                Ok(())
-            }
+            Self::UsageObservationDegraded(_) => Ok(()),
             Self::BillingDecision(_) => Ok(()),
             Self::CollectionTruncated(detail) => validate_truncation(detail),
         }
@@ -1103,9 +1098,13 @@ impl DiagnosticDetailV5 {
                 detail.reason_code.as_str(),
             ),
             Self::UsageObservationDegraded(detail) => format!(
-                "Usage observation degraded for {} across {} canonical fields.",
+                "Usage observation degraded for {}{}.",
                 detail.reason.as_str(),
-                detail.affected_fields.fields().count(),
+                if detail.quantity_key.is_some() {
+                    " on one typed quantity"
+                } else {
+                    ""
+                },
             ),
             Self::BillingDecision(detail) => format!(
                 "Billing decision recorded with reason {}.",

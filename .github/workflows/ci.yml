@@ -331,7 +331,7 @@ jobs:
       # Archived MinIO is pinned only as an isolated amd64 S3 protocol fixture.
       # It is not a production deployment recommendation or a security-update source.
       # Digest release mapping: RELEASE.2025-09-07T16-13-09Z (linux/amd64).
-      MINIO_IMAGE: minio/minio@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2
+      MINIO_IMAGE: quay.io/minio/minio@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

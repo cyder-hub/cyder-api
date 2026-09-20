@@ -37,8 +37,7 @@ use crate::service::runtime::{
     ProviderKeySelector, RuntimeStateBackendBundle, RuntimeStateBackendError,
 };
 use crate::service::secret_encryption::SecretEncryptionService;
-use cyder_database::cost_usd::CostUsdRepositoryError;
-use cyder_database::request_record::RequestRecordRepository;
+use cyder_database::request_artifact::RequestArtifactV4Repository;
 use cyder_database::runtime::DatabaseRuntime;
 use cyder_transform::TransformContext;
 
@@ -72,7 +71,7 @@ pub(crate) enum AppStateInitializationError {
     #[error("background task supervision registration is invalid")]
     TaskSupervision(#[from] TaskSupervisorError),
     #[error("USD backfill startup recovery failed")]
-    UsdBackfillRecovery(#[source] CostUsdRepositoryError),
+    UsdBackfillRecovery(#[source] cyder_database::error::PersistenceError),
 }
 
 pub(crate) struct AppStateBuilder {
@@ -206,7 +205,7 @@ impl AppStateBuilder {
                 ))
             }
         };
-        if RequestRecordRepository::artifact_backend_mismatch_exists(
+        if RequestArtifactV4Repository::backend_mismatch_exists(
             &database,
             artifact_backend.storage_backend(),
         )
@@ -418,6 +417,15 @@ impl AppStateBuilder {
             max_body_size: config.max_body_size,
             timezone: config.timezone.clone(),
             cost_analysis_timezone,
+            image_generation_admission: Arc::new(
+                crate::service::image_admission::ImageGenerationAdmission::new(
+                    config.proxy_request.image_generation.max_in_flight,
+                ),
+            ),
+            image_sse_response: config
+                .proxy_request
+                .image_generation
+                .apply_framing(&config.proxy_request.sse_response),
         };
         #[cfg(test)]
         let test = TestContext {

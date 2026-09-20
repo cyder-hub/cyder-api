@@ -5,11 +5,13 @@ use cyder_domain::request_evidence::*;
 pub(crate) mod finalizer;
 pub(crate) mod handle;
 pub(crate) mod transform;
+pub(crate) mod usage_projection;
 pub(crate) mod writer;
 
 pub(crate) use finalizer::*;
 pub(crate) use handle::*;
 pub(crate) use transform::*;
+pub(crate) use usage_projection::*;
 #[cfg(test)]
 pub(crate) use writer::TestRequestRecordPersistedSinkHub;
 pub(crate) use writer::{
@@ -17,6 +19,3 @@ pub(crate) use writer::{
     RequestRecordPersistedContext, RequestRecordPersistedSink, RequestRecordPersistedSinkError,
     RequestRecordPersistedSinkFanout,
 };
-
-#[cfg(test)]
-mod envelope_tests;

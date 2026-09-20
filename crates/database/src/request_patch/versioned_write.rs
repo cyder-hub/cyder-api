@@ -37,6 +37,8 @@ pub(super) fn contract_storage_name(
     match contract {
         ApiRequestContractId::ChatCompletions => Ok("CHAT_COMPLETIONS"),
         ApiRequestContractId::Responses => Ok("RESPONSES"),
+        ApiRequestContractId::ImagesGenerations => Ok("IMAGES_GENERATIONS"),
+        ApiRequestContractId::ImagesEdits => Ok("IMAGES_EDITS"),
         ApiRequestContractId::AnthropicMessages => Ok("ANTHROPIC_MESSAGES"),
         ApiRequestContractId::GeminiGenerateContent => Ok("GEMINI_GENERATE_CONTENT"),
         _ => Err(RequestPatchVersionedWriteError::InvalidScope),

@@ -1,35 +1,39 @@
 use std::sync::Arc;
 
-use cyder_database::logical_model::{
-    LogicalModelListFilter, LogicalModelRenamePreview, LogicalModelRepository,
-    LogicalModelRepositoryError, StoredLogicalModelDetail,
+use cyder_database::{
+    catalog_v2::{CatalogV2PersistenceError, CatalogV2Repository},
+    logical_public_name::{LogicalPublicNameRepository, LogicalPublicNameRepositoryError},
 };
-use cyder_database::logical_public_name::{
-    LogicalPublicNameRepository, LogicalPublicNameRepositoryError,
+use cyder_domain::{
+    logical_model::{
+        LogicalPublicNameRegistry,
+        capability::{
+            CapabilityLogicalModelDraft, CapabilityLogicalModelError, CapabilityLogicalModelRoot,
+            CapabilityLogicalModelVersion, VersionedCapabilityLogicalModel,
+        },
+    },
+    model::{LogicalCapabilityPolicy, ModelCapability},
 };
-use cyder_domain::logical_model::{
-    CreateLogicalModelInput, LogicalPublicNameImpactFingerprint, LogicalPublicNameRegistry,
-    RenameLogicalModelInput, UpdateLogicalModelInput,
-};
+use serde::Serialize;
 
 use crate::service::catalog::{CatalogSyncError, ModelsCatalogCommittedResource};
 
-use super::{
-    await_cancellation_safe,
-    event::{AdminMutationEvent, AdminMutationEventField},
-    mutation::{AdminModelsCatalogWriter, AdminMutationEffect, AdminMutationRunner},
-};
-
-mod availability;
-
-pub(crate) use availability::{LogicalModelAvailabilityError, LogicalModelAvailabilityView};
+use super::mutation::{AdminModelsCatalogWriter, AdminMutationRunner};
 
 #[derive(Debug, thiserror::Error)]
 pub enum LogicalModelAdminError {
     #[error(transparent)]
-    Repository(#[from] LogicalModelRepositoryError),
+    Contract(#[from] CapabilityLogicalModelError),
+    #[error(transparent)]
+    Persistence(#[from] CatalogV2PersistenceError),
     #[error(transparent)]
     PublicNameRepository(#[from] LogicalPublicNameRepositoryError),
+    #[error("Logical Model revision conflict")]
+    RevisionConflict {
+        logical_model_id: i64,
+        expected_revision: i64,
+        actual_revision: i64,
+    },
     #[error(
         "Logical Model mutation was committed, but its runtime snapshot could not be synchronized"
     )]
@@ -43,6 +47,49 @@ pub enum LogicalModelAdminError {
     Internal,
 }
 
+#[derive(Debug, Clone)]
+pub struct CreateLogicalModelInput {
+    pub public_name: String,
+    pub description: Option<String>,
+    pub target_model_id: i64,
+    pub is_enabled: bool,
+    pub capability_policy: LogicalCapabilityPolicy,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpdateLogicalModelInput {
+    pub expected_revision: i64,
+    pub draft: CapabilityLogicalModelDraft,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LogicalModelOperationView {
+    pub operation: cyder_domain::enums::RequestOperation,
+    pub executable: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LogicalModelView {
+    pub id: i64,
+    pub version_id: i64,
+    pub revision: i64,
+    pub public_name: String,
+    pub description: Option<String>,
+    pub target_model_id: i64,
+    pub is_enabled: bool,
+    pub capability_policy: LogicalCapabilityPolicy,
+    pub effective_capabilities: Vec<ModelCapability>,
+    pub operations: Vec<LogicalModelOperationView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LogicalModelAvailabilityView {
+    pub logical_model: LogicalModelView,
+    pub api_key_id: Option<i64>,
+    pub api_key_active: Option<bool>,
+    pub acl_allowed: Option<bool>,
+}
+
 #[derive(Clone)]
 pub struct LogicalModelAdminService {
     mutation_runner: Arc<AdminMutationRunner>,
@@ -52,8 +99,6 @@ impl LogicalModelAdminService {
     pub(crate) fn new(mutation_runner: Arc<AdminMutationRunner>) -> Self {
         Self { mutation_runner }
     }
-
-    #[cfg(test)]
     pub(crate) fn mutation_runner(&self) -> &Arc<AdminMutationRunner> {
         &self.mutation_runner
     }
@@ -61,280 +106,264 @@ impl LogicalModelAdminService {
     pub async fn create(
         &self,
         input: CreateLogicalModelInput,
-    ) -> Result<StoredLogicalModelDetail, LogicalModelAdminError> {
-        let service = self.clone();
-        await_cancellation_safe(async move { service.create_owned(input).await })
-            .await
-            .map_err(|_| LogicalModelAdminError::Internal)?
+    ) -> Result<LogicalModelView, LogicalModelAdminError> {
+        let database = self.mutation_runner.database();
+        let target = CatalogV2Repository::get_model(&database, input.target_model_id).await?;
+        let now = chrono::Utc::now().timestamp_millis().max(0);
+        let id = database.id_generator().generate_id();
+        let version_id = database.id_generator().generate_id();
+        let aggregate = VersionedCapabilityLogicalModel {
+            root: CapabilityLogicalModelRoot {
+                id,
+                current_version_id: version_id,
+                current_public_name: input.public_name.clone(),
+                description: input.description,
+                revision: 0,
+                deleted_at: None,
+                created_at: now,
+                updated_at: now,
+            },
+            current: CapabilityLogicalModelVersion {
+                id: version_id,
+                logical_model_id: id,
+                version_no: 1,
+                public_name: input.public_name,
+                target_model_id: input.target_model_id,
+                is_enabled: input.is_enabled,
+                capability_policy: input.capability_policy,
+                created_at: now,
+            },
+        };
+        aggregate.validate(&target)?;
+        let returned = aggregate.clone();
+        let persisted_target = target.clone();
+        self.run_write(
+            AdminModelsCatalogWriter::LogicalModelCreate,
+            async move {
+                CatalogV2Repository::insert_logical_model(&database, aggregate, &persisted_target)
+                    .await?;
+                Ok(returned)
+            },
+            id,
+            0,
+        )
+        .await
+        .and_then(|value| self.project(value, target))
     }
 
-    async fn create_owned(
-        &self,
-        input: CreateLogicalModelInput,
-    ) -> Result<StoredLogicalModelDetail, LogicalModelAdminError> {
-        let catalog = self.mutation_runner.catalog();
-        let fence = self
-            .mutation_runner
-            .begin_models_catalog_mutation(AdminModelsCatalogWriter::LogicalModelCreate)
-            .await;
-        let created =
-            match LogicalModelRepository::create(&self.mutation_runner.database(), input).await {
-                Ok(created) => created,
-                Err(error) => {
-                    recover_uncommitted(&catalog, fence, None).await;
-                    return Err(error.into());
-                }
-            };
-        debug_assert!(
-            created.changed,
-            "Logical Model create must always change state"
-        );
-        let logical_model = &created.detail.logical_model;
-        let sync_result = catalog
-            .finish_models_catalog_mutation_committed(
-                fence,
-                ModelsCatalogCommittedResource::new(
-                    "logical_model",
-                    logical_model.id,
-                    Some(logical_model.revision),
-                ),
-            )
-            .await;
-        self.emit_mutation_event(logical_model_mutation_event("create", &created.detail))
-            .await;
-        if let Err(source) = sync_result {
-            return Err(LogicalModelAdminError::RuntimeSync {
-                id: logical_model.id,
-                revision: logical_model.revision,
-                source,
-            });
+    pub async fn list(&self) -> Result<Vec<LogicalModelView>, LogicalModelAdminError> {
+        let database = self.mutation_runner.database();
+        let rows = CatalogV2Repository::list_logical_models(&database, false).await?;
+        let mut result = Vec::with_capacity(rows.len());
+        for row in rows {
+            let target =
+                CatalogV2Repository::get_model(&database, row.current.target_model_id).await?;
+            result.push(self.project(row, target)?);
         }
-        Ok(created.detail)
+        Ok(result)
     }
 
-    pub async fn list(
-        &self,
-        filter: LogicalModelListFilter,
-    ) -> Result<Vec<StoredLogicalModelDetail>, LogicalModelAdminError> {
-        Ok(LogicalModelRepository::list(&self.mutation_runner.database(), filter).await?)
-    }
-
-    pub async fn get(&self, id: i64) -> Result<StoredLogicalModelDetail, LogicalModelAdminError> {
-        Ok(LogicalModelRepository::get_by_id(&self.mutation_runner.database(), id).await?)
-    }
-
-    /// Loads the repair/report view directly from persistence so it remains
-    /// available while the Models Catalog is intentionally fail-closed.
-    pub async fn public_name_registry(
-        &self,
-    ) -> Result<LogicalPublicNameRegistry, LogicalModelAdminError> {
-        Ok(LogicalPublicNameRepository::report(&self.mutation_runner.database()).await?)
+    pub async fn get(&self, id: i64) -> Result<LogicalModelView, LogicalModelAdminError> {
+        let database = self.mutation_runner.database();
+        let row = CatalogV2Repository::get_logical_model(&database, id).await?;
+        let target = CatalogV2Repository::get_model(&database, row.current.target_model_id).await?;
+        self.project(row, target)
     }
 
     pub async fn update(
         &self,
         id: i64,
         input: UpdateLogicalModelInput,
-    ) -> Result<StoredLogicalModelDetail, LogicalModelAdminError> {
-        let service = self.clone();
-        await_cancellation_safe(async move { service.update_owned(id, input).await })
-            .await
-            .map_err(|_| LogicalModelAdminError::Internal)?
-    }
-
-    async fn update_owned(
-        &self,
-        id: i64,
-        input: UpdateLogicalModelInput,
-    ) -> Result<StoredLogicalModelDetail, LogicalModelAdminError> {
-        let catalog = self.mutation_runner.catalog();
-        let fence = self
-            .mutation_runner
-            .begin_models_catalog_mutation(AdminModelsCatalogWriter::LogicalModel {
+    ) -> Result<LogicalModelView, LogicalModelAdminError> {
+        let database = self.mutation_runner.database();
+        let existing = CatalogV2Repository::get_logical_model(&database, id).await?;
+        if input.expected_revision != existing.root.revision {
+            return Err(LogicalModelAdminError::RevisionConflict {
                 logical_model_id: id,
-            })
-            .await;
-        let updated =
-            match LogicalModelRepository::update(&self.mutation_runner.database(), id, input).await
-            {
-                Ok(updated) => updated,
-                Err(error) => {
-                    recover_uncommitted(&catalog, fence, Some(id)).await;
-                    return Err(error.into());
-                }
-            };
-        if !updated.changed {
-            catalog.finish_models_catalog_mutation_noop(fence).await;
-            return Ok(updated.detail);
-        }
-
-        let logical_model = &updated.detail.logical_model;
-        let sync_result = catalog
-            .finish_models_catalog_mutation_committed(
-                fence,
-                ModelsCatalogCommittedResource::new(
-                    "logical_model",
-                    logical_model.id,
-                    Some(logical_model.revision),
-                ),
-            )
-            .await;
-        self.emit_mutation_event(logical_model_mutation_event("update", &updated.detail))
-            .await;
-        if let Err(source) = sync_result {
-            return Err(LogicalModelAdminError::RuntimeSync {
-                id: logical_model.id,
-                revision: logical_model.revision,
-                source,
+                expected_revision: input.expected_revision,
+                actual_revision: existing.root.revision,
             });
         }
-        Ok(updated.detail)
-    }
-
-    pub async fn preview_rename(
-        &self,
-        id: i64,
-        input: RenameLogicalModelInput,
-    ) -> Result<LogicalModelRenamePreview, LogicalModelAdminError> {
-        Ok(
-            LogicalModelRepository::preview_rename(&self.mutation_runner.database(), id, input)
-                .await?,
-        )
-    }
-
-    pub async fn apply_rename(
-        &self,
-        id: i64,
-        input: RenameLogicalModelInput,
-        contract_version: u16,
-        state_fingerprint: LogicalPublicNameImpactFingerprint,
-    ) -> Result<StoredLogicalModelDetail, LogicalModelAdminError> {
-        let service = self.clone();
-        await_cancellation_safe(async move {
-            service
-                .apply_rename_owned(id, input, contract_version, state_fingerprint)
-                .await
-        })
-        .await
-        .map_err(|_| LogicalModelAdminError::Internal)?
-    }
-
-    async fn apply_rename_owned(
-        &self,
-        id: i64,
-        input: RenameLogicalModelInput,
-        contract_version: u16,
-        state_fingerprint: LogicalPublicNameImpactFingerprint,
-    ) -> Result<StoredLogicalModelDetail, LogicalModelAdminError> {
-        let catalog = self.mutation_runner.catalog();
-        let fence = self
-            .mutation_runner
-            .begin_models_catalog_mutation(AdminModelsCatalogWriter::LogicalModel {
-                logical_model_id: id,
-            })
-            .await;
-        let renamed = match LogicalModelRepository::apply_rename(
-            &self.mutation_runner.database(),
-            id,
-            input,
-            contract_version,
-            state_fingerprint,
-        )
-        .await
-        {
-            Ok(renamed) => renamed,
-            Err(error) => {
-                recover_uncommitted(&catalog, fence, Some(id)).await;
-                return Err(error.into());
-            }
+        let current_target =
+            CatalogV2Repository::get_model(&database, existing.current.target_model_id).await?;
+        let target = CatalogV2Repository::get_model(&database, input.draft.target_model_id).await?;
+        let now = chrono::Utc::now().timestamp_millis().max(0);
+        let plan = existing.plan_update(
+            input.expected_revision,
+            database.id_generator().generate_id(),
+            now,
+            input.draft,
+            &current_target,
+            &target,
+        )?;
+        let projected = match &plan {
+            cyder_domain::logical_model::capability::CapabilityLogicalModelMutationPlan::Noop => existing.clone(),
+            cyder_domain::logical_model::capability::CapabilityLogicalModelMutationPlan::UpdateRootNote { new_revision, description, .. } => VersionedCapabilityLogicalModel {
+                root: CapabilityLogicalModelRoot { description: description.clone(), revision: *new_revision, updated_at: now, ..existing.root.clone() },
+                current: existing.current.clone(),
+            },
+            cyder_domain::logical_model::capability::CapabilityLogicalModelMutationPlan::AppendVersion { new_revision, description, version, .. } => VersionedCapabilityLogicalModel {
+                root: CapabilityLogicalModelRoot {
+                    current_version_id: version.id,
+                    current_public_name: version.public_name.clone(),
+                    description: description.clone(),
+                    revision: *new_revision,
+                    updated_at: now,
+                    ..existing.root.clone()
+                },
+                current: version.clone(),
+            },
         };
-        if !renamed.changed {
-            catalog.finish_models_catalog_mutation_noop(fence).await;
-            return Ok(renamed.detail);
-        }
-
-        let logical_model = &renamed.detail.logical_model;
-        let sync_result = catalog
-            .finish_models_catalog_mutation_committed(
-                fence,
-                ModelsCatalogCommittedResource::new(
-                    "logical_model",
-                    logical_model.id,
-                    Some(logical_model.revision),
-                ),
-            )
-            .await;
-        self.emit_mutation_event(logical_model_mutation_event("rename", &renamed.detail))
-            .await;
-        if let Err(source) = sync_result {
-            return Err(LogicalModelAdminError::RuntimeSync {
-                id: logical_model.id,
-                revision: logical_model.revision,
-                source,
-            });
-        }
-        Ok(renamed.detail)
-    }
-
-    async fn emit_mutation_event(&self, event: AdminMutationEvent) {
-        let _ = self
-            .mutation_runner
-            .execute(&[AdminMutationEffect::event(event)])
-            .await;
-    }
-}
-
-async fn recover_uncommitted(
-    catalog: &crate::service::catalog::CatalogService,
-    fence: crate::service::catalog::ModelsCatalogMutationFence,
-    logical_model_id: Option<i64>,
-) {
-    if let Err(error) = catalog
-        .finish_models_catalog_mutation_uncommitted(fence)
+        let returned = projected.clone();
+        let revision = projected.root.revision;
+        self.run_write(
+            AdminModelsCatalogWriter::LogicalModel {
+                logical_model_id: id,
+            },
+            async move {
+                CatalogV2Repository::commit_logical_model(&database, id, plan, now).await?;
+                Ok(returned)
+            },
+            id,
+            revision,
+        )
         .await
-    {
-        crate::warn_event!(
-            "cache.models_catalog_uncommitted_recovery_failed",
-            logical_model_id = logical_model_id,
-            failure_stage = error.stage.as_str(),
+        .and_then(|value| self.project(value, target))
+    }
+
+    pub async fn delete(
+        &self,
+        id: i64,
+        expected_revision: i64,
+    ) -> Result<(), LogicalModelAdminError> {
+        let database = self.mutation_runner.database();
+        let now = chrono::Utc::now().timestamp_millis().max(0);
+        self.run_write(
+            AdminModelsCatalogWriter::LogicalModel {
+                logical_model_id: id,
+            },
+            async move {
+                CatalogV2Repository::delete_logical_model(&database, id, expected_revision, now)
+                    .await?;
+                Ok(())
+            },
+            id,
+            expected_revision.saturating_add(1),
+        )
+        .await
+    }
+
+    pub async fn public_name_registry(
+        &self,
+    ) -> Result<LogicalPublicNameRegistry, LogicalModelAdminError> {
+        Ok(LogicalPublicNameRepository::report(&self.mutation_runner.database()).await?)
+    }
+
+    pub async fn availability(
+        &self,
+        id: i64,
+        api_key_id: Option<i64>,
+    ) -> Result<LogicalModelAvailabilityView, LogicalModelAdminError> {
+        let logical_model = self.get(id).await?;
+        let Some(api_key_id) = api_key_id else {
+            return Ok(LogicalModelAvailabilityView {
+                logical_model,
+                api_key_id: None,
+                api_key_active: None,
+                acl_allowed: None,
+            });
+        };
+        if api_key_id <= 0 {
+            return Err(CapabilityLogicalModelError::InvalidValue.into());
+        }
+        let api_key = self
+            .mutation_runner
+            .catalog()
+            .trusted_availability_api_key_snapshot(api_key_id)
+            .await
+            .map_err(|error| LogicalModelAdminError::Internal)?
+            .ok_or(LogicalModelAdminError::Persistence(
+                CatalogV2PersistenceError::Persistence(
+                    cyder_database::error::PersistenceError::NotFound(Some(format!(
+                        "API Key {api_key_id}"
+                    ))),
+                ),
+            ))?;
+        let now = chrono::Utc::now().timestamp_millis();
+        let active = api_key.is_active_at(now);
+        let decision = crate::utils::acl::ACL_EVALUATOR.evaluate_logical(
+            &api_key.name,
+            &api_key.default_action,
+            &api_key.acl_rules,
+            id,
         );
+        Ok(LogicalModelAvailabilityView {
+            logical_model,
+            api_key_id: Some(api_key_id),
+            api_key_active: Some(active),
+            acl_allowed: Some(decision.effect == cyder_domain::enums::Action::Allow),
+        })
+    }
+
+    fn project(
+        &self,
+        row: VersionedCapabilityLogicalModel,
+        target: cyder_domain::model::VersionedCapabilityModel,
+    ) -> Result<LogicalModelView, LogicalModelAdminError> {
+        let evaluation = row.evaluate_capabilities(&target)?;
+        let effective_capabilities = evaluation.effective_capabilities.iter().collect::<Vec<_>>();
+        let operations = cyder_domain::enums::RequestOperation::EXECUTION_ALL
+            .into_iter()
+            .map(|operation| LogicalModelOperationView {
+                operation,
+                executable: row.current.is_enabled && evaluation.supports_operation(operation),
+            })
+            .collect();
+        Ok(LogicalModelView {
+            id: row.root.id,
+            version_id: row.current.id,
+            revision: row.root.revision,
+            public_name: row.current.public_name,
+            description: row.root.description,
+            target_model_id: row.current.target_model_id,
+            is_enabled: row.current.is_enabled,
+            capability_policy: row.current.capability_policy,
+            effective_capabilities,
+            operations,
+        })
+    }
+
+    async fn run_write<T, F>(
+        &self,
+        writer: AdminModelsCatalogWriter,
+        operation: F,
+        id: i64,
+        revision: i64,
+    ) -> Result<T, LogicalModelAdminError>
+    where
+        T: Send + 'static,
+        F: std::future::Future<Output = Result<T, LogicalModelAdminError>> + Send + 'static,
+    {
+        self.mutation_runner
+            .run_models_catalog_write(
+                writer,
+                operation,
+                |_| true,
+                move |_| ModelsCatalogCommittedResource::new("logical_model", id, Some(revision)),
+            )
+            .await
+            .map_err(|error| match error {
+                super::mutation::AdminCatalogWriteError::Operation(error) => error,
+                super::mutation::AdminCatalogWriteError::RuntimeSync { source, .. } => {
+                    LogicalModelAdminError::RuntimeSync {
+                        id,
+                        revision,
+                        source,
+                    }
+                }
+                super::mutation::AdminCatalogWriteError::Internal(_) => {
+                    LogicalModelAdminError::Internal
+                }
+            })
     }
 }
-
-fn logical_model_mutation_event(
-    action: &'static str,
-    detail: &StoredLogicalModelDetail,
-) -> AdminMutationEvent {
-    let logical_model = &detail.logical_model;
-    let event_name = match action {
-        "create" => "manager.logical_model_created",
-        "update" => "manager.logical_model_updated",
-        "rename" => "manager.logical_model_renamed",
-        _ => unreachable!("unsupported Logical Model event action: {action}"),
-    };
-    AdminMutationEvent::with_fields(
-        event_name,
-        [
-            AdminMutationEventField::new("action", action),
-            AdminMutationEventField::new("logical_model_id", logical_model.id),
-            AdminMutationEventField::new("model_id", logical_model.target_model_id),
-            AdminMutationEventField::new(
-                "model_kind",
-                logical_model_kind_name(logical_model.model_kind),
-            ),
-            AdminMutationEventField::new("is_enabled", logical_model.is_enabled),
-            AdminMutationEventField::new("revision", logical_model.revision),
-        ],
-    )
-}
-
-const fn logical_model_kind_name(kind: cyder_domain::enums::ModelKind) -> &'static str {
-    match kind {
-        cyder_domain::enums::ModelKind::Chat => "CHAT",
-        cyder_domain::enums::ModelKind::Embedding => "EMBEDDING",
-        cyder_domain::enums::ModelKind::Rerank => "RERANK",
-    }
-}
-
-#[cfg(test)]
-mod tests;

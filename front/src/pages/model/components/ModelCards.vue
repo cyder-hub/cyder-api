@@ -6,8 +6,6 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import type { ModelSummaryItem } from "@/services/types";
-import { TooltipProvider } from "@/components/ui/tooltip";
-import ModelBillingCell from "./ModelBillingCell.vue";
 
 defineProps<{
   models: ModelSummaryItem[];
@@ -29,15 +27,13 @@ const { t } = useI18n();
       :description="model.upstream_model_name || t('modelPage.noMappedModel')"
     >
       <div class="flex flex-col gap-3 text-sm">
-        <div class="flex items-center justify-between gap-3">
-          <span class="text-muted-foreground">{{ t("modelPage.table.billing") }}</span>
-          <TooltipProvider :delay-duration="180"><ModelBillingCell :model="model" /></TooltipProvider>
-        </div>
-        <div class="flex items-center justify-between gap-3">
-          <span class="text-muted-foreground">{{ t("modelPage.table.channel") }}</span>
-          <Badge :variant="model.channel.executable ? 'secondary' : 'outline'">
-            {{ t(`providerEditPage.channel.types.${model.channel.channel_type}`) }}
-          </Badge>
+        <div>
+          <span class="text-xs text-muted-foreground">{{ t("modelPage.table.capabilities") }}</span>
+          <div class="mt-1.5 flex flex-wrap gap-1.5">
+            <Badge v-for="capability in model.capabilities" :key="capability" variant="outline" class="text-[11px]">
+              {{ t(`modelCapabilities.items.${capability}.label`) }}
+            </Badge>
+          </div>
         </div>
         <div v-if="logicalNamesByModelId.get(model.id)?.length" class="flex items-center justify-between gap-3">
           <span class="text-muted-foreground">{{ t("modelPage.logicalNames") }}</span>

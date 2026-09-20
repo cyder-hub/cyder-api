@@ -16,7 +16,7 @@ pub(crate) struct GeminiRequestPayload {
     pub(crate) tool_config: Option<GeminiToolConfig>,
     #[serde(rename = "generationConfig")]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) generation_config: Option<GeminiGenerationConfig>,
+    pub(crate) generation_config: Option<GeminiConversationConfig>,
     #[serde(rename = "safetySettings")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) safety_settings: Option<Vec<GeminiSafetySetting>>,
@@ -159,7 +159,7 @@ pub(crate) enum GeminiFunctionCallingMode {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct GeminiGenerationConfig {
+pub(crate) struct GeminiConversationConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) candidate_count: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]

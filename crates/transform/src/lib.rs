@@ -1,6 +1,11 @@
 mod context;
+pub mod gemini_images;
+pub mod images;
+pub mod images_bridge;
+pub mod responses_image_tool;
 mod sse;
 mod transform;
+pub mod wire_usage;
 
 pub use context::TransformContext;
 pub use sse::SseEvent;

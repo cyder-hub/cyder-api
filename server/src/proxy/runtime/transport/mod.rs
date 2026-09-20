@@ -57,7 +57,7 @@ use {
     },
     cyder_domain::cost::picos_to_json_safe_micros,
     cyder_domain::enums::{BillingMode, DownstreamProtocol, UpstreamProtocol},
-    cyder_domain::usage::UsageProducerProfile,
+    cyder_transform::wire_usage::WireUsageProfile,
 };
 
 const RATING_CONTEXT_LOOKUP_TIMEOUT: Duration = Duration::from_secs(1);
@@ -76,29 +76,41 @@ enum BillingLookupError {
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::proxy) enum ProxyResponseMode {
-    Generation {
+    Conversation {
         downstream_protocol: DownstreamProtocol,
         upstream_protocol: UpstreamProtocol,
+        native_image_output: bool,
+        hosted_image_tool: bool,
     },
     Utility {
         downstream_protocol: DownstreamProtocol,
         upstream_protocol: UpstreamProtocol,
         kind: UtilityResponseKind,
     },
+    Images {
+        operation: cyder_transform::images::ImagesOperation,
+        upstream_protocol: UpstreamProtocol,
+        is_stream: bool,
+        bridge_to_gemini: bool,
+    },
 }
 
 impl ProxyResponseMode {
     fn protocols(self) -> (DownstreamProtocol, UpstreamProtocol) {
         match self {
-            Self::Generation {
+            Self::Conversation {
                 downstream_protocol,
                 upstream_protocol,
+                ..
             }
             | Self::Utility {
                 downstream_protocol,
                 upstream_protocol,
                 ..
             } => (downstream_protocol, upstream_protocol),
+            Self::Images {
+                upstream_protocol, ..
+            } => (DownstreamProtocol::Openai, upstream_protocol),
         }
     }
 }
@@ -235,7 +247,7 @@ const fn billing_diagnostic_reason(kind: BillingPreflightFailureKind) -> Billing
         | BillingPreflightFailureKind::InvalidRateCardBinding
         | BillingPreflightFailureKind::RateCardUnavailable
         | BillingPreflightFailureKind::InvalidRateCardSnapshot
-        | BillingPreflightFailureKind::ModelKindMismatch
+        | BillingPreflightFailureKind::BillingSceneMismatch
         | BillingPreflightFailureKind::PricingAdjustmentUnavailable
         | BillingPreflightFailureKind::InvalidRatingContext
         | BillingPreflightFailureKind::PricingBoundaryCrossed => {
@@ -312,12 +324,12 @@ pub(in crate::proxy) async fn send_materialized_request(
     use_proxy: bool,
     api_key_request_lease: ApiKeyRequestLeaseFinalizer,
     response_mode: ProxyResponseMode,
-    usage_profile: UsageProducerProfile,
+    usage_profile: WireUsageProfile,
     billing_target: BillingDispatchTarget,
     input_image_count: i64,
     response_visibility: ResponseVisibilityTracker,
 ) -> Result<ProxyRequestOutcome, ProxyRequestFailure> {
-    let channel_api = billing_target.rating.channel_api.api();
+    let channel_api = billing_target.channel_api.api();
     cancellation.set_stage(ExecutionStage::Connect);
     let coordinator = cancellation.coordinator();
     let mut api_key_request_lease = api_key_request_lease.with_coordinator(coordinator.clone());
@@ -331,7 +343,11 @@ pub(in crate::proxy) async fn send_materialized_request(
     let proxy_timeouts = client_bundle.proxy_request.timeouts.clone();
     let upstream_error_body_limit_bytes =
         client_bundle.proxy_request.upstream_error_body_limit_bytes;
-    let sse_response_limits = client_bundle.proxy_request.sse_response.clone();
+    let sse_response_limits = if matches!(response_mode, ProxyResponseMode::Images { .. }) {
+        app_state.image_sse_response().clone()
+    } else {
+        client_bundle.proxy_request.sse_response.clone()
+    };
     let client = match client_bundle.provider_client(use_proxy) {
         Ok(client) => client,
         Err(error) => {
@@ -390,7 +406,7 @@ pub(in crate::proxy) async fn send_materialized_request(
         &cancellation,
         send_deadline,
         billing_context_deadline,
-        resolve_dispatch_billing_context(&app_state, billing_target, pricing_at),
+        resolve_dispatch_billing_context(&app_state, billing_target.clone(), pricing_at),
     )
     .await
     {
@@ -414,7 +430,13 @@ pub(in crate::proxy) async fn send_materialized_request(
             });
         }
     };
-    if billing_resolution.snapshot().billing_mode() == BillingMode::Free {
+    if billing_resolution
+        .snapshot()
+        .rating
+        .components()
+        .iter()
+        .all(|component| component.billing.mode() == BillingMode::Free)
+    {
         record_billing_diagnostic(&evidence, BillingDiagnosticReasonV1::ModelFree);
     }
     let mut billing_boundary_reloads = 0_u8;
@@ -434,17 +456,11 @@ pub(in crate::proxy) async fn send_materialized_request(
                     .await
                     .map_err(DispatchStartError::BillingRefresh)?;
                 let request_sent_at = dispatch.pricing_at;
-                let usd_fx = dispatch.usd_fx.clone();
-                let usd_fx_lookup_failed = dispatch.usd_fx_lookup_failed;
-                let billing_context = dispatch
+                let dispatch_pricing = dispatch
                     .snapshot
                     .ok_or(DispatchStartError::BillingBoundaryCrossed(request_sent_at))?;
-                let rating_context = billing_context.rating_context().cloned();
                 debug_assert!(
-                    billing_context.pricing_at() == request_sent_at
-                        && rating_context
-                            .as_ref()
-                            .is_none_or(|context| context.pricing_at() == request_sent_at),
+                    dispatch_pricing.rating.pricing_at() <= request_sent_at,
                     "dispatch timing, RatingContext, and BillingContext must share one UTC millisecond",
                 );
                 #[cfg(test)]
@@ -454,59 +470,30 @@ pub(in crate::proxy) async fn send_materialized_request(
                 let _dispatch_permission = cancellation
                     .acquire_dispatch_permission()
                     .map_err(DispatchStartError::Permission)?;
-                let usage_started = evidence
-                    .begin_usage_observation(usage_profile, input_image_count)
+                let evidence_started = evidence
+                    .begin_dispatch_evidence(
+                        dispatch_pricing,
+                        dispatch.billing_profiles,
+                        usage_profile,
+                        input_image_count,
+                        billing_resolution.take_credit_lease(),
+                    )
                     .map_err(|_| {
                         DispatchStartError::Evidence(ProxyError::gateway(
                             ProxyErrorCode::ServerError,
                             ExecutionStage::Connect,
                             ResponseVisibility::NotVisible,
                             None,
-                            "failed to initialize the immutable UsageFact at dispatch",
+                            "failed to initialize immutable dispatch evidence",
                         ))
                     })?;
-                if !usage_started {
+                if !evidence_started {
                     return Err(DispatchStartError::Evidence(ProxyError::gateway(
                         ProxyErrorCode::ServerError,
                         ExecutionStage::Connect,
                         ResponseVisibility::NotVisible,
                         None,
-                        "failed to initialize the immutable UsageFact at dispatch",
-                    )));
-                }
-                if !evidence.freeze_rating_context(rating_context) {
-                    crate::warn_event!(
-                        "cost.rating_context_not_frozen",
-                        reason = "duplicate_or_terminal",
-                    );
-                }
-                if !evidence.freeze_billing_context(billing_context) {
-                    return Err(DispatchStartError::Evidence(ProxyError::gateway(
-                        ProxyErrorCode::ServerError,
-                        ExecutionStage::Connect,
-                        ResponseVisibility::NotVisible,
-                        None,
-                        "failed to freeze the immutable BillingContext at dispatch",
-                    )));
-                }
-                if !evidence.freeze_usd_dispatch_context(usd_fx, usd_fx_lookup_failed) {
-                    return Err(DispatchStartError::Evidence(ProxyError::gateway(
-                        ProxyErrorCode::ServerError,
-                        ExecutionStage::Connect,
-                        ResponseVisibility::NotVisible,
-                        None,
-                        "failed to freeze the immutable USD context at dispatch",
-                    )));
-                }
-                if let Some(credit_lease) = billing_resolution.take_credit_lease()
-                    && !evidence.attach_credit_lease(credit_lease)
-                {
-                    return Err(DispatchStartError::Evidence(ProxyError::gateway(
-                        ProxyErrorCode::ServerError,
-                        ExecutionStage::Connect,
-                        ResponseVisibility::NotVisible,
-                        None,
-                        "failed to attach the credit admission lease at dispatch",
+                        "failed to freeze immutable dispatch evidence",
                     )));
                 }
                 if !cancellation
@@ -564,7 +551,11 @@ pub(in crate::proxy) async fn send_materialized_request(
                     &cancellation,
                     send_deadline,
                     billing_context_deadline,
-                    resolve_dispatch_billing_context(&app_state, billing_target, pricing_at),
+                    resolve_dispatch_billing_context(
+                        &app_state,
+                        billing_target.clone(),
+                        pricing_at,
+                    ),
                 )
                 .await
                 {
@@ -691,6 +682,7 @@ pub(in crate::proxy) async fn send_materialized_request(
             api_key_request_lease,
             downstream_protocol,
             upstream_protocol,
+            response_mode,
             proxy_timeouts.clone(),
             sse_response_limits,
             response_visibility.clone(),
@@ -860,6 +852,10 @@ mod tests {
         let failures = [
             (
                 BillingPreflightFailureKind::MissingRateCardBinding,
+                BillingDiagnosticReasonV1::RateCardNotReady,
+            ),
+            (
+                BillingPreflightFailureKind::MissingRateCardVersion,
                 BillingDiagnosticReasonV1::RateCardNotReady,
             ),
             (

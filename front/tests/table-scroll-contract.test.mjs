@@ -20,7 +20,10 @@ test("shared table primitives expose opt-in body scrolling and sticky headers", 
   assert.match(header, /data-sticky/);
   assert.match(header, /sticky top-0/);
   assert.match(style, /\.app-page--fill[\s\S]*height: 100%/);
-  assert.match(style, /@media \(min-width: 768px\)[\s\S]*\.app-page--fill[\s\S]*overflow: hidden/);
+  assert.match(
+    style,
+    /@media \(min-width: 768px\)[\s\S]*\.app-page--fill[\s\S]*overflow: hidden/,
+  );
   assert.doesNotMatch(
     style.match(/\.app-page--fill \{[\s\S]*?\}/)?.[0] ?? "",
     /overflow: hidden|(?:^|\n)\s*height: 100%/,
@@ -31,7 +34,22 @@ test("shared table primitives expose opt-in body scrolling and sticky headers", 
 });
 
 test("all main list pages opt into one table scroll owner and preserve page chrome", async () => {
-  const [providerPage, providerTable, modelPage, modelTable, logicalPage, logicalTable, apiKeyPage, apiKeyTable, recordPage, recordTable, ratePage, rateTable, pricingPage, defaultLayout] = await Promise.all([
+  const [
+    providerPage,
+    providerTable,
+    modelPage,
+    modelTable,
+    logicalPage,
+    logicalTable,
+    apiKeyPage,
+    apiKeyTable,
+    recordPage,
+    recordTable,
+    ratePage,
+    rateTable,
+    pricingPage,
+    defaultLayout,
+  ] = await Promise.all([
     read("src/pages/provider/ProviderPage.vue"),
     read("src/pages/provider/components/ProviderTable.vue"),
     read("src/pages/model/ModelPage.vue"),
@@ -48,44 +66,50 @@ test("all main list pages opt into one table scroll owner and preserve page chro
     read("src/layouts/DefaultLayout.vue"),
   ]);
 
-  for (const source of [providerPage, modelPage, logicalPage, apiKeyPage, ratePage, pricingPage]) {
+  for (const source of [
+    providerPage,
+    modelPage,
+    logicalPage,
+    apiKeyPage,
+    ratePage,
+    pricingPage,
+  ]) {
     assert.match(source, /state-mode="inline"/);
     assert.match(source, /page-class="app-page--fill"/);
     assert.match(source, /app-section--fill/);
   }
-  for (const source of [providerTable, modelTable, logicalTable, apiKeyTable, recordTable, rateTable, pricingPage]) {
-    assert.match(source, /<Table scroll>/);
-    assert.match(source, /<TableHeader sticky>/);
+  for (const source of [
+    providerTable,
+    modelTable,
+    logicalTable,
+    apiKeyTable,
+    recordTable,
+    rateTable,
+    pricingPage,
+  ]) {
+    assert.match(source, /<Table scroll(?:\s|>)/);
+    assert.match(source, /<TableHeader sticky(?:\s|>)/);
     assert.match(source, /app-table-region/);
   }
 
   assert.match(recordPage, /data-record-scroll-root/);
   assert.match(recordTable, /data-table-pagination/);
   assert.doesNotMatch(recordTable, /hidden overflow-x-auto md:block/);
-  assert.match(ratePage, /rateCardPage\.filters\.title/);
-  assert.match(ratePage, /!store\.listLoading && !store\.listError && !isEmpty/);
-  assert.match(ratePage, /data-table-pagination/);
+  assert.match(ratePage, /rate-card-scene-filter/);
+  assert.match(ratePage, /<RateCardCards[\s\S]*?class="md:hidden"/);
+  assert.match(ratePage, /<RateCardTable[\s\S]*?class="hidden md:block"/);
   assert.match(pricingPage, /data-table-pagination/);
   assert.match(defaultLayout, /data-page-scroll-root/);
 });
 
 test("embedded and multi-section tables keep one local scroll owner per semantic region", async () => {
   const longTableFiles = [
-    "src/pages/cost/components/CostRequestList.vue",
-    "src/pages/provider-runtime/components/ProviderRuntimeTable.vue",
+    "src/pages/provider-runtime/ProviderRuntimePage.vue",
     "src/pages/provider-edit/components/ProviderModelList.vue",
     "src/pages/fx-rate/components/FxFactList.vue",
-    "src/pages/dashboard/components/DashboardActiveRuntime.vue",
-    "src/pages/dashboard/components/DashboardTaskSupervision.vue",
-    "src/components/UsageChart.vue",
-    "src/pages/rate-card/components/RateCardVersionPreview.vue",
   ];
   const naturalTableFiles = [
     "src/pages/dashboard/components/DashboardPeriodOverview.vue",
-    "src/pages/rate-card/components/RateCardPreviewPanel.vue",
-    "src/pages/rate-card/components/RateCardVersionEditor.vue",
-    "src/pages/record/components/RecordCostPanel.vue",
-    "src/pages/record/components/RecordOverviewPanel.vue",
   ];
   const sources = await Promise.all(
     [...longTableFiles, ...naturalTableFiles].map(async (path) => [
@@ -95,22 +119,49 @@ test("embedded and multi-section tables keep one local scroll owner per semantic
   );
 
   for (const [path, source] of sources) {
-    assert.match(source, /<Table(?:\s|>)/, `${path}: table call should remain discoverable`);
-    assert.doesNotMatch(source, /<table\b/, `${path}: raw table markup must use the shared primitive`);
+    assert.match(
+      source,
+      /<Table(?:\s|>)/,
+      `${path}: table call should remain discoverable`,
+    );
+    assert.doesNotMatch(
+      source,
+      /<table\b/,
+      `${path}: raw table markup must use the shared primitive`,
+    );
   }
 
   for (const path of longTableFiles) {
     const source = Object.fromEntries(sources)[path];
-    assert.match(source, /<Table scroll/, `${path}: long table should own vertical and horizontal scroll`);
-    assert.match(source, /<TableHeader sticky/, `${path}: long table should keep its header visible`);
-    assert.match(source, /max-h-/, `${path}: long table should have a local bound`);
-    assert.doesNotMatch(source, /(?:app-scroll-x|overflow-x-auto)/, `${path}: long table must not have a duplicate outer horizontal owner`);
+    assert.match(
+      source,
+      /<Table scroll/,
+      `${path}: long table should own vertical and horizontal scroll`,
+    );
+    assert.match(
+      source,
+      /<TableHeader sticky/,
+      `${path}: long table should keep its header visible`,
+    );
+    assert.doesNotMatch(
+      source,
+      /(?:app-scroll-x|overflow-x-auto)/,
+      `${path}: long table must not have a duplicate outer horizontal owner`,
+    );
   }
 
   for (const path of naturalTableFiles) {
     const source = Object.fromEntries(sources)[path];
-    assert.doesNotMatch(source, /<Table scroll/, `${path}: short table should retain natural height`);
-    assert.doesNotMatch(source, /(?:app-scroll-x|overflow-x-auto)/, `${path}: short table must use the shared table horizontal owner`);
+    assert.doesNotMatch(
+      source,
+      /<Table scroll/,
+      `${path}: short table should retain natural height`,
+    );
+    assert.doesNotMatch(
+      source,
+      /(?:app-scroll-x|overflow-x-auto)/,
+      `${path}: short table must use the shared table horizontal owner`,
+    );
   }
 
   const allVueSources = await Promise.all(

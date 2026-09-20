@@ -105,6 +105,23 @@ fn openai_utility_route(
     )
 }
 
+fn images_route(operation: RequestOperation) -> MethodRouter<Arc<AppState>> {
+    post(
+        move |State(app_state),
+              query: Result<Query<QueryParams>, QueryRejection>,
+              request: Request<Body>| async move {
+            let adapter = protocol_adapter(&request, DownstreamProtocol::Openai);
+            let result = match query {
+                Ok(Query(QueryParams(params))) => {
+                    images_proxy_handler(app_state, params, request, operation).await
+                }
+                Err(_) => Err(extractor_rejection_error("query")),
+            };
+            adapt_handler_result(adapter, result)
+        },
+    )
+}
+
 fn models_route(downstream_protocol: DownstreamProtocol) -> MethodRouter<Arc<AppState>> {
     get(
         move |State(app_state),
@@ -196,6 +213,11 @@ pub(super) fn create_openai_router() -> StateRouter {
             ("/rerank", "rerank", RequestOperation::Rerank),
         ],
     )
+    .route(
+        "/images/generations",
+        images_route(RequestOperation::ImageGeneration),
+    )
+    .route("/images/edits", images_route(RequestOperation::ImageEdit))
     .route("/models", models_route(DownstreamProtocol::Openai));
 
     nest_router_variants(router, true, &["/v1"], DownstreamProtocol::Openai)

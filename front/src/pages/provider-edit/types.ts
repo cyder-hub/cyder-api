@@ -1,11 +1,10 @@
 import type {
-  BillingMode,
   ChannelConfig,
   ChannelCredentialForm,
   ChannelType,
-  ModelBillingReadiness,
-  ModelChannelSummary,
-  ModelKind,
+  ModelBillingProfile,
+  ModelCapability,
+  ModelChannelOperation,
   ProviderBalanceQueryConfig,
 } from "@/services/types";
 
@@ -28,13 +27,12 @@ export interface LocalEditableModelItem {
   revision: number;
   public_name: string;
   upstream_model_name: string | null;
-  model_kind: ModelKind;
-  billing_mode: BillingMode;
-  persisted_billing_mode?: BillingMode;
-  billing_readiness?: ModelBillingReadiness;
-  channel?: ModelChannelSummary;
+  capabilities: ModelCapability[];
+  default_image_tool_model_id: number | null;
+  billing_profiles: ModelBillingProfile[];
+  channel_operations: ModelChannelOperation[];
   is_enabled: boolean;
-  is_direct_access_enabled: boolean;
+  direct_access_enabled: boolean;
   isEditing: boolean;
   checkStatus: "unchecked" | "checking" | "success" | "error";
   checkMessage?: string;

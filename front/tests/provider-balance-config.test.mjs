@@ -48,7 +48,7 @@ const CHANNEL_DEFINITION = {
   config_shape: "KNOWN_API_ROOT",
   default_base_url: "https://api.openai.com/v1",
   allows_base_url_override: true,
-  apis: [{ id: "responses", operation: "GENERATION", request_contract: "RESPONSES", is_default_generation: true, supports_streaming: true }],
+  apis: [{ id: "responses", operations: ["CONVERSATION"], request_contract: "RESPONSES", is_default_generation: true, supports_streaming: true }],
 };
 
 test("balance form defaults are source-free Bearer and direct HTTP", () => {

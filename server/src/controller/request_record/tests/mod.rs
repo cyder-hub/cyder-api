@@ -1,311 +1,157 @@
-use cyder_domain::request_evidence::{
-    ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactFailureCodeV4,
-    ArtifactInitialManifestV4, ArtifactKindV4, ArtifactObjectStateV4, ArtifactPartialReasonV4,
-    ArtifactStorageBackendV4, DIAGNOSTIC_EVENT_SCHEMA_VERSION_V5, DiagnosticCollectorV5,
-    DiagnosticEventV5, EvidenceEnvelopeV16, EvidenceEnvelopeV16Input, EvidenceErrorCategory,
-    EvidenceGapReason, FailedArtifactManifestInputV4, MAX_DIAGNOSTIC_EVENTS_V5, RequestRecord,
-    RequestRecordId, TransformSegmentV3, build_initial_cost_fact,
-};
-use std::{fs, io::Read, path::PathBuf, sync::Arc};
+use super::*;
 
-use axum::{
-    body::{Body, to_bytes},
-    http::{
-        HeaderMap, HeaderValue, Method, Request, StatusCode,
-        header::{
-            self, ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_ENCODING,
-            CONTENT_LENGTH, CONTENT_TYPE,
-        },
-    },
-};
-use bytes::Bytes;
-use flate2::read::GzDecoder;
-use serde_json::{Value, json};
-use tower::ServiceExt;
-
-use super::artifact::{RequestArtifactApiError, negotiate_artifact_encoding, parse_artifact_kind};
-use super::create_request_record_router;
-use super::record::RequestRecordQueryParams;
-use {
-    crate::service::{
-        admin::request_record::RequestRecordListInput,
-        admin::request_record::diagnostic::{
-            DIAGNOSTICS_API_SCHEMA_VERSION_V4, RequestDiagnosticDetailResponse,
-            TransformContextResponse, TransformEventPresence, TransformSegmentEvidence,
-            TransformSegmentStatusResponse, request_transform_classification,
-            request_transform_status, response_transform_context, response_transform_status,
-            transform_request_classification,
-        },
-        app_state::{AppState, create_test_app_state},
-        artifact::{
-            ArtifactCaptureRequestV4, ArtifactReadEncoding, ArtifactStreamCaptureRequestV4,
-            ArtifactStreamFinalOutcomeV4,
-        },
-    },
-    cyder_database::{
-        TestDatabase,
-        request_diagnostic::RequestDiagnosticRecordContext,
-        request_record::{
-            RequestRecordRepository, models_list_record_fixture, parse_error_record_fixture,
-            success_record_fixture, terminal_envelope_fixture,
-        },
-    },
-    cyder_domain::enums::{
-        ActualResponseMode, DownstreamProtocol, ExecutionStage, ProxyErrorCode, RequestOperation,
-        RequestRecordStatus, RequestStreamMode, ResponseVisibility, UpstreamProtocol,
-    },
-    cyder_domain::logical_model::{RequestedModelNamespace, RequestedModelVariant},
-    cyder_domain::request_evidence::{
-        LogicalModelSnapshot, TransformAction, TransformFailureOrigin, TransformOutcomeKind,
-        TransformReasonCode,
-    },
-    cyder_domain::usage::{
-        UsageDetail, UsageEvidenceSource, UsageFact, UsageFinality, UsageMeter, UsageObservation,
-        UsageProducerProfile,
-    },
-};
-
-fn current_envelope(
-    record: RequestRecord,
-    diagnostic_events: Vec<DiagnosticEventV5>,
-    artifact_initial_manifests: Vec<ArtifactInitialManifestV4>,
-    usage_fact: Option<UsageFact>,
-) -> EvidenceEnvelopeV16 {
-    let base = terminal_envelope_fixture(record.clone())
-        .expect("Request Record test fixture should form a valid current Envelope");
-    let usage_fact = usage_fact.or_else(|| base.usage_fact().cloned());
-    let billing_context = base.billing_context().cloned();
-    let initial_cost_fact =
-        build_initial_cost_fact(&record, usage_fact.as_ref(), billing_context.as_ref(), None)
-            .expect("Request Record test CostFact should follow current admission");
-    EvidenceEnvelopeV16::try_new(EvidenceEnvelopeV16Input {
-        request_record: record,
-        usage_fact,
-        billing_context,
-        rating_context: None,
-        initial_cost_fact,
-        usd_initial_capture: None,
-        terminal_credit: None,
-        diagnostic_events,
-        artifact_initial_manifests,
-    })
-    .expect("Request Record test Evidence should satisfy V15 admission")
+#[test]
+fn current_request_evidence_routes_build() {
+    let _ = create_request_record_router();
 }
 
-fn complete_openai_usage_fact() -> UsageFact {
-    let mut observation = UsageObservation::dispatched(UsageProducerProfile::OpenAiGeneration);
-    for (meter, quantity, source) in [
-        (
-            UsageMeter::TokenUncachedInput,
-            7,
-            UsageEvidenceSource::DerivedExact,
-        ),
-        (
-            UsageMeter::TokenCacheRead,
-            3,
-            UsageEvidenceSource::ProviderReported,
-        ),
-        (
-            UsageMeter::TokenOutput,
-            5,
-            UsageEvidenceSource::ProviderReported,
-        ),
-        (
-            UsageMeter::ImageInputCount,
-            0,
-            UsageEvidenceSource::DerivedExact,
-        ),
-        (
-            UsageMeter::ImageOutputCount,
-            0,
-            UsageEvidenceSource::DerivedExact,
-        ),
+#[test]
+fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
+    let document: serde_yaml::Value = serde_yaml::from_str(include_str!(
+        "../../../../../docs/openapi/manager-request-record.openapi.yaml"
+    ))
+    .expect("manager RequestRecord OpenAPI should parse");
+    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.11"));
+    for path in [
+        "/ai/manager/api/request-evidence/runtime",
+        "/ai/manager/api/request-artifacts/runtime",
+        "/ai/manager/api/request-records",
+        "/ai/manager/api/request-records/{request_id}",
+        "/ai/manager/api/request-records/{request_id}/cost-facts",
+        "/ai/manager/api/request-records/{request_id}/diagnostics",
+        "/ai/manager/api/request-records/{request_id}/artifacts",
+        "/ai/manager/api/request-records/{request_id}/artifacts/{artifact_kind}/content",
     ] {
-        observation
-            .observe_meter(meter, quantity, source)
-            .expect("UsageFact meter fixture should be valid");
+        assert!(document["paths"][path]["get"].is_mapping());
     }
-    observation
-        .observe_detail(
-            UsageDetail::ReasoningOutputTokens,
-            2,
-            UsageEvidenceSource::ProviderReported,
-        )
-        .expect("UsageFact detail fixture should be valid");
-    UsageFact::freeze(observation, UsageFinality::Final)
-        .expect("UsageFact fixture should freeze")
-        .fact
-}
-
-fn partial_openai_usage_fact() -> UsageFact {
-    let mut observation = UsageObservation::dispatched(UsageProducerProfile::OpenAiGeneration);
-    observation
-        .observe_meter(
-            UsageMeter::TokenUncachedInput,
-            7,
-            UsageEvidenceSource::ProviderReported,
-        )
-        .expect("partial UsageFact meter fixture should be valid");
-    UsageFact::freeze(observation, UsageFinality::NonFinal)
-        .expect("partial UsageFact fixture should freeze")
-        .fact
-}
-
-async fn send(app_state: &Arc<AppState>, uri: &str) -> axum::response::Response {
-    create_request_record_router()
-        .with_state(Arc::clone(app_state))
-        .oneshot(
-            Request::builder()
-                .uri(uri)
-                .body(Body::empty())
-                .expect("request should build"),
-        )
-        .await
-        .expect("request record router should respond")
-}
-
-async fn json_body(response: axum::response::Response) -> Value {
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("response body should read");
-    serde_json::from_slice(&body).expect("response should be JSON")
-}
-
-fn decode_gzip(body: &[u8]) -> Vec<u8> {
-    let mut decoder = GzDecoder::new(body);
-    let mut decoded = Vec::new();
-    decoder.read_to_end(&mut decoded).unwrap();
-    decoded
-}
-
-async fn send_with_headers(
-    app_state: &Arc<AppState>,
-    uri: &str,
-    headers: &[(&str, &str)],
-) -> axum::response::Response {
-    let mut request = Request::builder().uri(uri).body(Body::empty()).unwrap();
-    for (name, value) in headers {
-        request.headers_mut().insert(
-            name.parse::<axum::http::HeaderName>().unwrap(),
-            HeaderValue::from_str(value).unwrap(),
+    let schemas = &document["components"]["schemas"];
+    let list_parameters = document["paths"]["/ai/manager/api/request-records"]["get"]["parameters"]
+        .as_sequence()
+        .expect("request list parameters should be explicit");
+    let parameter_names = list_parameters
+        .iter()
+        .filter_map(|parameter| parameter["name"].as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    for name in [
+        "api_key_id",
+        "provider_id",
+        "model_id",
+        "status",
+        "received_at_from",
+        "known_token_lower_bound_min",
+        "transform_outcome",
+        "page",
+        "page_size",
+        "snapshot_at",
+    ] {
+        assert!(
+            parameter_names.contains(name),
+            "missing list parameter {name}"
         );
     }
-    create_request_record_router()
-        .with_state(Arc::clone(app_state))
-        .oneshot(request)
-        .await
-        .expect("request Artifact router should respond")
-}
-
-async fn persist_artifact_record(
-    app_state: &Arc<AppState>,
-    request_id: &str,
-    captures: Vec<(
-        ArtifactKindV4,
-        ArtifactContentTypeV4,
-        ArtifactContentEncodingV4,
-        Bytes,
-    )>,
-) -> Vec<ArtifactInitialManifestV4> {
-    let mut manifests = Vec::with_capacity(captures.len());
-    for (index, (kind, content_type, content_encoding, body)) in captures.into_iter().enumerate() {
-        manifests.push(
-            app_state
-                .artifact_writer()
-                .capture(
-                    ArtifactCaptureRequestV4::try_new(
-                        request_id,
-                        kind,
-                        content_type,
-                        content_encoding,
-                        body,
-                        1_700_000_010_000 + index as i64,
-                    )
-                    .expect("Artifact capture fixture should be valid"),
-                )
-                .resolve()
-                .await
-                .expect("Artifact capture fixture should resolve"),
-        );
-    }
-    manifests.sort_by_key(|manifest| manifest.artifact_kind().canonical_order());
-    let record = success_record_fixture(request_id, 1_700_000_009_000);
-    let envelope = current_envelope(record, Vec::new(), manifests.clone(), None);
-    RequestRecordRepository::persist_envelope(&app_state.database(), &envelope)
-        .await
-        .expect("Artifact Evidence fixture should persist");
-    manifests
-}
-
-async fn persist_partial_response_artifacts(
-    app_state: &Arc<AppState>,
-    request_id: &str,
-    captures: Vec<(ArtifactKindV4, ArtifactPartialReasonV4, Bytes)>,
-) -> Vec<ArtifactInitialManifestV4> {
-    let mut manifests = Vec::with_capacity(captures.len());
-    for (index, (kind, reason, body)) in captures.into_iter().enumerate() {
-        let (mut session, handle) = app_state
-            .artifact_writer()
-            .start_stream(
-                ArtifactStreamCaptureRequestV4::try_new(
-                    request_id,
-                    kind,
-                    ArtifactContentTypeV4::Text,
-                    ArtifactContentEncodingV4::Identity,
-                    1_700_000_011_000 + index as i64,
-                )
-                .unwrap(),
-            )
-            .into_parts();
-        session.try_append(body).unwrap();
-        session.finish(ArtifactStreamFinalOutcomeV4::Partial(reason));
-        manifests.push(handle.resolve().await.unwrap());
-    }
-    manifests.sort_by_key(|manifest| manifest.artifact_kind().canonical_order());
-    let mut input = success_record_fixture(request_id, 1_700_000_010_500).into_input_for_test();
-    input.stream_mode = RequestStreamMode::Streaming;
-    input.actual_response_mode = ActualResponseMode::Streaming;
-    input.outcome.visibility = ResponseVisibility::BodyStarted;
-    let record = RequestRecord::try_new(input).expect("streaming Artifact record should be valid");
-    let envelope = current_envelope(record, Vec::new(), manifests.clone(), None);
-    RequestRecordRepository::persist_envelope(&app_state.database(), &envelope)
-        .await
-        .unwrap();
-    manifests
-}
-
-fn artifact_object_path(app_state: &AppState, manifest: &ArtifactInitialManifestV4) -> PathBuf {
-    app_state
-        .request_artifact_config()
-        .local_backend()
-        .and_then(|local| local.root.as_ref())
-        .expect("test Artifact root should be configured")
-        .join(
-            manifest
-                .object_key()
-                .expect("complete fixture should have an Object Key")
-                .as_str(),
-        )
-}
-
-async fn assert_artifact_error(response: axum::response::Response, status: StatusCode, code: u16) {
-    assert_eq!(response.status(), status);
     assert_eq!(
-        response.headers().get(header::CACHE_CONTROL).unwrap(),
-        "no-store"
+        schemas["RequestEvidenceRuntime"]["properties"]["evidence_schema_version"]["const"]
+            .as_u64(),
+        Some(17)
     );
     assert_eq!(
-        response.headers().get("x-content-type-options").unwrap(),
-        "nosniff"
+        schemas["DiagnosticTimeline"]["properties"]["diagnostics_schema_version"]["const"].as_u64(),
+        Some(17)
     );
-    let body = json_body(response).await;
-    assert_eq!(body["code"], code);
-    assert!(body["code"].is_number());
-    assert!(body["msg"].as_str().is_some_and(|msg| !msg.is_empty()));
-    assert_eq!(body.as_object().unwrap().len(), 2);
+    assert_eq!(
+        schemas["ArtifactList"]["properties"]["artifact_schema_version"]["const"].as_u64(),
+        Some(4)
+    );
+    for field in [
+        "usage_quantities",
+        "image_results",
+        "cost_components",
+        "credit_settlement",
+        "diagnostics",
+    ] {
+        assert!(schemas["RequestRecordDetail"]["allOf"][1]["properties"][field].is_mapping());
+    }
+    let serialized = serde_yaml::to_string(&document).unwrap();
+    for retired in [
+        "model_kind",
+        "usage_meters",
+        "billing_mode",
+        "non_billable_reason",
+    ] {
+        assert!(!serialized.contains(retired));
+    }
 }
 
-mod artifact;
-mod cost;
-mod diagnostic;
-mod record;
+#[test]
+fn current_manager_openapi_local_references_are_closed() {
+    fn walk(value: &serde_yaml::Value, root: &serde_yaml::Value, count: &mut usize) {
+        match value {
+            serde_yaml::Value::Mapping(mapping) => {
+                if let Some(reference) = mapping
+                    .get(serde_yaml::Value::String("$ref".to_string()))
+                    .and_then(serde_yaml::Value::as_str)
+                {
+                    assert!(reference.starts_with("#/"));
+                    let mut target = root;
+                    for part in reference[2..].split('/') {
+                        let key = part.replace("~1", "/").replace("~0", "~");
+                        target = target
+                            .get(key.as_str())
+                            .unwrap_or_else(|| panic!("unresolved local reference {reference}"));
+                    }
+                    assert!(!target.is_null());
+                    *count += 1;
+                }
+                for child in mapping.values() {
+                    walk(child, root, count);
+                }
+            }
+            serde_yaml::Value::Sequence(items) => {
+                for child in items {
+                    walk(child, root, count);
+                }
+            }
+            _ => {}
+        }
+    }
+    for source in [
+        include_str!("../../../../../docs/openapi/manager-provider.openapi.yaml"),
+        include_str!("../../../../../docs/openapi/manager-request-record.openapi.yaml"),
+        include_str!("../../../../../docs/openapi/manager-logical-model.openapi.yaml"),
+        include_str!("../../../../../docs/openapi/manager-rate-card.openapi.yaml"),
+        include_str!("../../../../../docs/openapi/manager-cost-analysis.openapi.yaml"),
+        include_str!("../../../../../docs/openapi/manager-credit-account.openapi.yaml"),
+    ] {
+        let document: serde_yaml::Value = serde_yaml::from_str(source).unwrap();
+        let mut count = 0;
+        walk(&document, &document, &mut count);
+        assert!(count > 0);
+    }
+}
+
+#[test]
+fn dashboard_period_openapi_exposes_current_evidence_contract() {
+    let document: serde_yaml::Value = serde_yaml::from_str(include_str!(
+        "../../../../../docs/openapi/manager-cost-analysis.openapi.yaml"
+    ))
+    .expect("manager Cost Analysis OpenAPI should parse");
+    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.11"));
+    assert!(
+        document["paths"]["/ai/manager/api/cost-analysis/dashboard-period"]["post"].is_mapping()
+    );
+    let schemas = &document["components"]["schemas"];
+    for field in [
+        "token_uncached_input",
+        "token_cache_write",
+        "token_cache_read",
+        "token_output",
+        "request_count",
+    ] {
+        assert!(schemas["DashboardUsageEvidence"]["properties"][field].is_mapping());
+    }
+    assert_eq!(
+        schemas["DashboardPeriodOverview"]["properties"]["top"]["properties"]["cost"]["maxItems"]
+            .as_u64(),
+        Some(5)
+    );
+}

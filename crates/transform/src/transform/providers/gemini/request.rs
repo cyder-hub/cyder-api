@@ -879,7 +879,7 @@ impl From<UnifiedRequest> for GeminiRequestPayload {
             }
             None => (None, None),
         };
-        let generation_config = Some(GeminiGenerationConfig {
+        let generation_config = Some(GeminiConversationConfig {
             candidate_count: Some(1),
             temperature: unified_req.temperature,
             max_output_tokens: unified_req.max_tokens,

@@ -2,6 +2,7 @@
 
 pub mod enums;
 pub mod id;
+pub mod image_resource;
 
 pub mod api_key;
 pub mod auth;

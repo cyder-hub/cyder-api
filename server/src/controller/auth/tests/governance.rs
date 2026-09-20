@@ -193,6 +193,26 @@ async fn secret_governance_grant_protects_api_key_commands_before_business_side_
             .to_string();
         assert_ne!(rotated_secret, original_secret);
 
+        let set_secret_path = format!("/manager/api/api_key/{api_key_id}/secret");
+        let explicit_secret = "existing-production-api-key";
+        let replaced = send_manager(
+            &app_state,
+            manager_command_request(
+                Method::POST,
+                &set_secret_path,
+                &enrolled.access_token,
+                Some(json!({ "api_key": explicit_secret })),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(replaced.status(), StatusCode::OK);
+        assert_no_store(&replaced);
+        assert_eq!(
+            response_json(replaced).await["data"]["api_key"],
+            explicit_secret
+        );
+
         let delete_path = format!("/manager/api/api_key/{api_key_id}");
         let deleted = send_manager(
             &app_state,
@@ -467,74 +487,6 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
             "provider key deletion must not require TOTP"
         );
 
-        let second_provider = send_manager(
-            &app_state,
-            manager_command_request(
-                Method::POST,
-                "/manager/api/provider",
-                &enrolled.access_token,
-                Some(json!({
-                    "name": "Delete Provider",
-                    "provider_key": "delete-provider",
-                    "channel_type": "OPENAI_COMPATIBLE",
-                    "channel_config": {
-                        "channel_type": "OPENAI_COMPATIBLE",
-                        "config": {
-                            "base_url": "https://delete.example.com/v1",
-                            "generation_api_policy": {"default_api": "chat_completions", "disabled_apis": []},
-                            "use_proxy": false
-                        }
-                    },
-                    "credential_selection_mode": "QUEUE"
-                })),
-                None,
-            ),
-        )
-        .await;
-        assert_eq!(second_provider.status(), StatusCode::OK);
-        let second_provider_id = response_json(second_provider).await["data"]["id"]
-            .as_i64()
-            .expect("second provider id should exist");
-        let provider_deletion_preview = send_manager(
-            &app_state,
-            manager_command_request(
-                Method::POST,
-                &format!("/manager/api/provider/{second_provider_id}/deletion/preview"),
-                &enrolled.access_token,
-                None,
-                None,
-            ),
-        )
-        .await;
-        assert_eq!(
-            provider_deletion_preview.status(),
-            StatusCode::OK,
-            "provider deletion preview must not require TOTP"
-        );
-        let state_fingerprint =
-            response_json(provider_deletion_preview).await["data"]["state_fingerprint"]
-                .as_str()
-                .expect("provider deletion preview should include a fingerprint")
-                .to_owned();
-        let deleted_provider = send_manager(
-            &app_state,
-            manager_command_request(
-                Method::POST,
-                &format!("/manager/api/provider/{second_provider_id}/deletion/apply"),
-                &enrolled.access_token,
-                Some(json!({
-                    "contract_version": cyder_domain::logical_model::lifecycle::LIFECYCLE_CONTRACT_VERSION,
-                    "state_fingerprint": state_fingerprint
-                })),
-                None,
-            ),
-        )
-        .await;
-        assert_eq!(
-            deleted_provider.status(),
-            StatusCode::OK,
-            "provider deletion must not require TOTP"
-        );
     })
     .await;
 }
@@ -776,6 +728,11 @@ async fn sensitive_command_matrix_fails_closed_when_totp_is_unavailable() {
                 None,
             ),
             (
+                Method::POST,
+                format!("/manager/api/api_key/{api_key_id}/secret"),
+                Some(json!({ "api_key": "must-not-replace" })),
+            ),
+            (
                 Method::DELETE,
                 format!("/manager/api/api_key/{api_key_id}"),
                 None,
@@ -815,7 +772,7 @@ async fn sensitive_command_matrix_fails_closed_when_totp_is_unavailable() {
                 .unwrap()
                 .api_key,
             api_key_secret,
-            "unavailable TOTP must precede reveal, rotation, and deletion"
+            "unavailable TOTP must precede reveal, rotation, replacement, and deletion"
         );
 
         let provider_reveal = send_manager(

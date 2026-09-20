@@ -127,3 +127,7 @@ export interface ApiKeyUpdatePayload {
 export interface ApiKeyRevisionCommand {
   expected_revision: number;
 }
+
+export interface ApiKeySetSecretPayload {
+  api_key: string;
+}

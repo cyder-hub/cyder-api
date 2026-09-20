@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Cyder Manager Provider, Model, and Request Patch API
-  version: 1.0.0-r10.3
+  version: 1.0.0-r10.2
   description: >
     Living contract for the single-administrator Channel-based Provider and
     Model control plane. Channel APIs are code-owned and read-only. There is no
@@ -35,7 +35,7 @@ paths:
   /ai/manager/api/provider/bootstrap:
     post:
       operationId: bootstrapProvider
-      summary: Atomically create one Provider, credential, and initial Model
+      summary: Atomically create one Provider and initial credential
       requestBody:
         required: true
         content:
@@ -138,21 +138,6 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/DataObject" }
         "422": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/provider/{id}/deletion/preview:
-    parameters:
-      - $ref: "#/components/parameters/ProviderId"
-    post:
-      operationId: previewProviderDeletion
-      responses:
-        "200": { $ref: "#/components/responses/DataObject" }
-  /ai/manager/api/provider/{id}/deletion/apply:
-    parameters:
-      - $ref: "#/components/parameters/ProviderId"
-    post:
-      operationId: applyProviderDeletion
-      responses:
-        "200": { $ref: "#/components/responses/DataObject" }
-        "409": { $ref: "#/components/responses/ManagerError" }
   /ai/manager/api/provider/{id}/credentials:
     parameters:
       - $ref: "#/components/parameters/ProviderId"
@@ -232,6 +217,20 @@ paths:
             schema: { $ref: "#/components/schemas/ModelUpdate" }
       responses:
         "200": { $ref: "#/components/responses/DataObject" }
+    delete:
+      operationId: deleteModel
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_revision]
+              properties:
+                expected_revision: { type: integer, format: int64, minimum: 0 }
+      responses:
+        "200": { $ref: "#/components/responses/DataObject" }
   /ai/manager/api/model/{id}/detail:
     parameters:
       - $ref: "#/components/parameters/ModelId"
@@ -246,40 +245,22 @@ paths:
       operationId: getModelChannel
       responses:
         "200": { $ref: "#/components/responses/ModelChannel" }
-  /ai/manager/api/model/{id}/rate-card:
+  /ai/manager/api/model/{id}/billing-profile/{scene}:
     parameters:
       - $ref: "#/components/parameters/ModelId"
+      - name: scene
+        in: path
+        required: true
+        schema: { $ref: "#/components/schemas/BillingScene" }
     put:
-      operationId: updateModelRateCard
+      operationId: updateModelBillingProfile
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/ModelRateCardUpdate" }
+            schema: { $ref: "#/components/schemas/ModelBillingProfileUpdate" }
       responses:
         "200": { $ref: "#/components/responses/DataObject" }
-  /ai/manager/api/model/{id}/logical-model/quick-publish:
-    parameters:
-      - $ref: "#/components/parameters/ModelId"
-    post:
-      operationId: quickPublishLogicalModel
-      responses:
-        "200": { $ref: "#/components/responses/DataObject" }
-  /ai/manager/api/model/{id}/deletion/preview:
-    parameters:
-      - $ref: "#/components/parameters/ModelId"
-    post:
-      operationId: previewModelDeletion
-      responses:
-        "200": { $ref: "#/components/responses/DataObject" }
-  /ai/manager/api/model/{id}/deletion/apply:
-    parameters:
-      - $ref: "#/components/parameters/ModelId"
-    post:
-      operationId: applyModelDeletion
-      responses:
-        "200": { $ref: "#/components/responses/DataObject" }
-        "409": { $ref: "#/components/responses/ManagerError" }
 
   /ai/manager/api/provider/{provider_id}/request-patches:
     $ref: "#/components/pathItems/ProviderPatches"
@@ -437,7 +418,7 @@ components:
     ProviderBootstrap:
       type: object
       additionalProperties: false
-      required: [provider_key, name, channel_type, channel_config, credential, model_name, model_kind, billing_mode]
+      required: [provider_key, name, channel_type, channel_config, credential]
       properties:
         provider_key: { type: string }
         name: { type: string }
@@ -446,10 +427,6 @@ components:
         credential_selection_mode: { type: string, enum: [QUEUE, RANDOM], default: QUEUE }
         credential: { type: string, writeOnly: true }
         credential_description: { type: [string, "null"] }
-        model_name: { type: string }
-        real_model_name: { type: [string, "null"] }
-        model_kind: { type: string, enum: [CHAT, EMBEDDING, RERANK] }
-        billing_mode: { type: string, enum: [FREE, METERED] }
         perform_check: { type: boolean, default: false }
     ProviderCredentialCreate:
       type: object
@@ -468,33 +445,58 @@ components:
     ModelCreate:
       type: object
       additionalProperties: false
-      required: [provider_id, public_name, model_kind, billing_mode]
+      required: [provider_id, public_name, upstream_model_name, capabilities]
       properties:
         provider_id: { type: integer, format: int64, minimum: 1 }
         public_name: { type: string }
-        upstream_model_name: { type: [string, "null"] }
-        model_kind: { type: string, enum: [CHAT, EMBEDDING, RERANK] }
-        billing_mode: { type: string, enum: [FREE, METERED] }
+        upstream_model_name: { type: string }
+        capabilities:
+          type: array
+          uniqueItems: true
+          items: { $ref: "#/components/schemas/ModelCapability" }
+        default_image_tool_model_id: { type: [integer, "null"], format: int64, minimum: 1 }
         is_enabled: { type: boolean, default: true }
+        direct_access_enabled: { type: boolean, default: true }
+        billing_profiles:
+          type: array
+          items: { $ref: "#/components/schemas/ModelBillingProfile" }
     ModelUpdate:
       type: object
       additionalProperties: false
-      required: [expected_revision, public_name, upstream_model_name, billing_mode, is_enabled, direct_access_enabled]
+      required: [expected_revision, public_name, upstream_model_name, capabilities, default_image_tool_model_id, is_enabled, direct_access_enabled]
       properties:
         expected_revision: { type: integer, format: int64, minimum: 1 }
         public_name: { type: string }
         upstream_model_name: { type: string }
-        billing_mode: { type: string, enum: [FREE, METERED] }
+        capabilities:
+          type: array
+          uniqueItems: true
+          items: { $ref: "#/components/schemas/ModelCapability" }
+        default_image_tool_model_id: { type: [integer, "null"], format: int64, minimum: 1 }
         is_enabled: { type: boolean }
         direct_access_enabled: { type: boolean }
-    ModelRateCardUpdate:
+    ModelCapability:
+      type: string
+      enum: [CONVERSATION, IMAGE_GENERATION, IMAGE_EDIT, EMBEDDING, RERANK, COUNT_TOKENS, CONVERSATION_IMAGE_OUTPUT, HOSTED_IMAGE_TOOL]
+    BillingScene:
+      type: string
+      enum: [CONVERSATION, IMAGE_GENERATION, IMAGE_EDIT, EMBEDDING, RERANK, COUNT_TOKENS, HOSTED_IMAGE_TOOL]
+    ModelBillingProfile:
       type: object
       additionalProperties: false
-      required: [expected_revision, billing_mode, current_rate_card_id]
+      required: [scene, mode, rate_card_id]
+      properties:
+        scene: { $ref: "#/components/schemas/BillingScene" }
+        mode: { type: string, enum: [FREE, METERED] }
+        rate_card_id: { type: [integer, "null"], format: int64, minimum: 1, description: Stable Rate Card root. The effective immutable Version is resolved at request dispatch. }
+    ModelBillingProfileUpdate:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, mode, rate_card_id]
       properties:
         expected_revision: { type: integer, format: int64, minimum: 1 }
-        billing_mode: { type: string, enum: [FREE, METERED] }
-        current_rate_card_id: { type: [integer, "null"], format: int64, minimum: 1 }
+        mode: { type: string, enum: [FREE, METERED] }
+        rate_card_id: { type: [integer, "null"], format: int64, minimum: 1, description: Stable Rate Card root. METERED requests fail closed when no Version is effective at dispatch time. }
     ModelChannelSummary:
       type: object
       additionalProperties: false

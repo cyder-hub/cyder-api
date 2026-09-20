@@ -1,17 +1,11 @@
 #[cfg(test)]
 use cyder_domain::enums::ProxyErrorCode;
 use cyder_domain::{
-    cost::rating::RatingStatus,
     enums::{
-        BillingMode, DownstreamProtocol, ExecutionStage, RequestOperation, RequestRecordStatus,
-        UpstreamProtocol,
+        DownstreamProtocol, ExecutionStage, RequestOperation, RequestRecordStatus, UpstreamProtocol,
     },
     request_evidence::{
         GovernanceDimensionV1, GovernanceFailureKindV1, TransformOutcomeKind, TransformSegmentV3,
-    },
-    usage::{
-        UsageBillability, UsageCompleteness, UsageEvidenceSource, UsageFinality, UsageMeter,
-        UsageValue,
     },
 };
 use prometheus_client::encoding::EncodeLabelSet;
@@ -182,7 +176,7 @@ pub(super) struct UsageFactLabels {
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
-pub(super) struct UsageMeterObservationLabels {
+pub(super) struct ProviderUsageObservationLabels {
     pub(super) meter: &'static str,
     pub(super) billability: &'static str,
     pub(super) state: &'static str,
@@ -271,11 +265,12 @@ pub(super) const fn upstream_protocol(value: UpstreamProtocol) -> &'static str {
 
 pub(super) const fn operation(value: Option<RequestOperation>) -> &'static str {
     match value {
-        Some(RequestOperation::Generation) => "generation",
+        Some(RequestOperation::Conversation) => "conversation",
+        Some(RequestOperation::ImageGeneration) => "image_generation",
+        Some(RequestOperation::ImageEdit) => "image_edit",
         Some(RequestOperation::Embedding) => "embedding",
         Some(RequestOperation::Rerank) => "rerank",
         Some(RequestOperation::CountTokens) => "count_tokens",
-        Some(RequestOperation::ModelsList) => "models_list",
         None => "unresolved",
     }
 }
@@ -297,75 +292,6 @@ pub(super) const fn proxy_error_code(value: Option<ProxyErrorCode>) -> &'static 
     match value {
         Some(value) => value.as_str(),
         None => "unclassified",
-    }
-}
-
-pub(super) const fn usage_meter(value: UsageMeter) -> &'static str {
-    value.as_str()
-}
-
-pub(super) const fn usage_billability(value: UsageBillability) -> &'static str {
-    match value {
-        UsageBillability::Billable => "billable",
-        UsageBillability::NotBillable => "not_billable",
-    }
-}
-
-pub(super) const fn usage_completeness(value: UsageCompleteness) -> &'static str {
-    match value {
-        UsageCompleteness::Complete => "complete",
-        UsageCompleteness::Partial => "partial",
-    }
-}
-
-pub(super) const fn usage_finality(value: UsageFinality) -> &'static str {
-    match value {
-        UsageFinality::Final => "final",
-        UsageFinality::NonFinal => "non_final",
-    }
-}
-
-pub(super) const fn usage_observation_state(value: UsageValue) -> &'static str {
-    match value {
-        UsageValue::Known {
-            source: UsageEvidenceSource::ProviderReported,
-            ..
-        } => "known_provider_reported",
-        UsageValue::Known {
-            source: UsageEvidenceSource::DerivedExact,
-            ..
-        } => "known_derived_exact",
-        UsageValue::Known {
-            source: UsageEvidenceSource::Unavailable,
-            ..
-        }
-        | UsageValue::Unavailable => "unavailable",
-        UsageValue::NotApplicable => "not_applicable",
-    }
-}
-
-pub(super) const fn usage_quantity_source(value: UsageEvidenceSource) -> Option<&'static str> {
-    match value {
-        UsageEvidenceSource::ProviderReported => Some("provider_reported"),
-        UsageEvidenceSource::DerivedExact => Some("derived_exact"),
-        UsageEvidenceSource::Unavailable => None,
-    }
-}
-
-pub(super) const fn billing_mode(value: BillingMode) -> &'static str {
-    match value {
-        BillingMode::Free => "free",
-        BillingMode::Metered => "metered",
-    }
-}
-
-pub(super) const fn rating_status(value: RatingStatus) -> &'static str {
-    match value {
-        RatingStatus::Rated => "rated",
-        RatingStatus::PartiallyRated => "partially_rated",
-        RatingStatus::Unrated => "unrated",
-        RatingStatus::RatingFailed => "rating_failed",
-        RatingStatus::NotBillable => "not_billable",
     }
 }
 
@@ -410,34 +336,15 @@ mod tests {
         assert_eq!(
             RequestOperation::ALL.map(|value| operation(Some(value))),
             [
-                "generation",
+                "conversation",
+                "image_generation",
+                "image_edit",
                 "embedding",
                 "rerank",
                 "count_tokens",
-                "models_list"
             ]
         );
         assert_eq!(operation(None), "unresolved");
         assert_eq!(proxy_error_code(None), "unclassified");
-        assert_eq!(
-            UsageMeter::ALL.map(usage_meter),
-            [
-                "token.uncached_input",
-                "token.cache_write",
-                "token.cache_read",
-                "token.output",
-                "request.count",
-                "image.input_count",
-                "image.output_count"
-            ]
-        );
-        assert_eq!(usage_billability(UsageBillability::Billable), "billable");
-        assert_eq!(usage_completeness(UsageCompleteness::Partial), "partial");
-        assert_eq!(usage_finality(UsageFinality::NonFinal), "non_final");
-        assert_eq!(billing_mode(BillingMode::Metered), "metered");
-        assert_eq!(
-            rating_status(RatingStatus::PartiallyRated),
-            "partially_rated"
-        );
     }
 }

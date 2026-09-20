@@ -63,21 +63,21 @@ impl StartupDatabaseConnection {
                         source: source.to_string(),
                     }
                 })?;
-                // journal_mode=WAL changes the database header, even if no
-                // migration is applied. Reject unsupported schemas before it.
+                // journal_mode=WAL changes the database header. Reject an
+                // unknown or non-contiguous migration registration first.
                 validate_sqlite_schema(&mut connection).map_err(|source| {
                     DatabaseInitError::Migration {
                         backend: "sqlite",
                         source: source.to_string(),
                     }
                 })?;
-                configure_sqlite(&mut connection, &path, sqlite_busy_timeout)?;
                 run_sqlite_migrations(&mut connection).map_err(|source| {
                     DatabaseInitError::Migration {
                         backend: "sqlite",
                         source: source.to_string(),
                     }
                 })?;
+                configure_sqlite(&mut connection, &path, sqlite_busy_timeout)?;
                 verify_sqlite_foreign_keys(&mut connection, &path)?;
                 Ok(Self {
                     backend: StartupDatabaseBackend::Sqlite(connection),

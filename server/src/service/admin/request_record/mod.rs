@@ -1,40 +1,40 @@
 use std::sync::Arc;
 
-use {
-    cyder_database::{
-        error::PersistenceError,
-        request_artifact::PersistedRequestArtifactV4,
-        request_record::{
-            RequestRecordListFilters, RequestRecordListQuery, RequestRecordRepository,
-        },
-        runtime::DatabaseRuntime,
+use chrono::Utc;
+use cyder_database::{
+    error::PersistenceError,
+    query_v2::{
+        QueryV2Repository, RequestCostComponentV2, RequestCreditSettlementV2, RequestCursorV2,
+        RequestDiagnosticV2, RequestImageResultV2, RequestListFiltersV2, RequestNumberedPageV2,
+        RequestPageV2, RequestReadBoundaryV2, RequestSummaryV2, RequestUsageQuantityV2,
     },
-    cyder_domain::channel::{ChannelApiId, ChannelType},
-    cyder_domain::enums::{
+    request_artifact::{PersistedRequestArtifactV4, RequestArtifactV4Repository},
+    runtime::DatabaseRuntime,
+};
+use cyder_domain::{
+    channel::{ChannelApiId, ChannelType},
+    enums::{
         ActualResponseMode, DownstreamProtocol, ExecutionStage, ProxyErrorCode, RequestOperation,
         RequestRecordStatus, RequestStreamMode, ResponseVisibility, UpstreamProtocol,
     },
-    cyder_domain::logical_model::{RequestedModelNamespace, RequestedModelVariant},
-    cyder_domain::request_evidence::{
-        ArtifactCaptureOutcomeV4, ArtifactKindV4, TransformAction, TransformFailureOrigin,
-        TransformProjectionOutcome, TransformReasonCode, TransformSegmentV3,
+    logical_model::{RequestedModelNamespace, RequestedModelVariant},
+    request_evidence::{
+        ArtifactKindV4, TransformAction, TransformFailureOrigin, TransformProjectionOutcome,
+        TransformReasonCode, TransformSegmentV3,
     },
 };
+use serde::Serialize;
 
 mod artifact;
-pub(crate) mod diagnostic;
-mod record;
 
 pub(crate) use artifact::RequestArtifactListView;
-pub(crate) use diagnostic::RequestDiagnosticTimelineView;
-pub(crate) use record::{RequestRecordDetailView, RequestRecordListView};
 
 #[derive(Debug, thiserror::Error)]
 pub enum RequestRecordReadError {
     #[error("RequestRecord read persistence operation failed")]
     Persistence(#[from] PersistenceError),
-    #[error("RequestRecord persisted read model is inconsistent")]
-    InvalidPersistedData(Option<String>),
+    #[error("RequestRecord read input is invalid")]
+    InvalidInput(Option<String>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -61,7 +61,7 @@ pub enum RequestArtifactContentReadError {
     StorageUnavailable,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RequestRecordListFiltersInput {
     pub request_id: Option<String>,
     pub client_request_id: Option<String>,
@@ -98,6 +98,76 @@ pub struct RequestRecordListFiltersInput {
     pub transform_failure_origin_is_null: Option<bool>,
 }
 
+impl RequestRecordListFiltersInput {
+    fn has_unsupported_filter(&self) -> bool {
+        self.stream_mode.is_some()
+            || self.upstream_protocol.is_some()
+            || self.upstream_protocol_is_null.is_some()
+            || self.terminal_stage.is_some()
+    }
+
+    fn into_v2(self) -> RequestListFiltersV2 {
+        RequestListFiltersV2 {
+            request_id: self.request_id,
+            client_request_id: self.client_request_id,
+            api_key_id: self.api_key_id,
+            provider_id: self.provider_id,
+            model_id: self.model_id,
+            channel_type: self.channel_type.map(|value| value.as_str().to_string()),
+            api_id: self.api_id.map(|value| value.as_str().to_string()),
+            provider_credential_id: self.provider_credential_id,
+            logical_model_id: self.logical_model_id,
+            requested_model_namespace: self.requested_model_namespace.map(|value| match value {
+                RequestedModelNamespace::Direct => "PHYSICAL".into(),
+                RequestedModelNamespace::Logical => "LOGICAL".into(),
+                RequestedModelNamespace::Unknown => "__UNKNOWN__".into(),
+            }),
+            requested_model_variant: self.requested_model_variant.map(|value| match value {
+                RequestedModelVariant::Base => "BASE".into(),
+                RequestedModelVariant::Suffix => "SUFFIX".into(),
+                RequestedModelVariant::Unknown => "__UNKNOWN__".into(),
+            }),
+            operation: self.operation.map(|value| value.as_str().to_string()),
+            status: self.status.map(|value| value.as_str().to_string()),
+            downstream_protocol: self.downstream_protocol.map(|value| match value {
+                DownstreamProtocol::Openai => "OPENAI".into(),
+                DownstreamProtocol::Responses => "RESPONSES".into(),
+                DownstreamProtocol::Anthropic => "ANTHROPIC".into(),
+                DownstreamProtocol::Gemini => "GEMINI".into(),
+            }),
+            visibility: self.visibility.map(|value| value.as_str().to_string()),
+            error_code: self.error_code.map(|value| value.as_str().to_string()),
+            received_at_from: self.received_at_from,
+            received_at_to: self.received_at_to,
+            total_duration_ms_min: self.total_duration_ms_min,
+            total_duration_ms_max: self.total_duration_ms_max,
+            known_token_lower_bound_min: self.known_token_lower_bound_min,
+            known_token_lower_bound_max: self.known_token_lower_bound_max,
+            transform_outcome: self
+                .transform_outcome
+                .map(|value| value.as_str().to_string()),
+            transform_segment: self.transform_segment.map(|value| match value {
+                TransformSegmentV3::Request => "REQUEST".into(),
+                TransformSegmentV3::NonStreamResponse => "RESPONSE".into(),
+                TransformSegmentV3::StreamResponse => "STREAM_RESPONSE".into(),
+            }),
+            transform_issue_outcome: self
+                .transform_issue_outcome
+                .map(|value| value.as_str().to_string()),
+            transform_action: self
+                .transform_action
+                .map(|value| value.as_str().to_ascii_uppercase()),
+            transform_reason_code: self
+                .transform_reason_code
+                .map(|value| value.as_str().to_ascii_uppercase()),
+            transform_failure_origin: self
+                .transform_failure_origin
+                .map(|value| value.as_str().to_ascii_uppercase()),
+            transform_failure_origin_is_null: self.transform_failure_origin_is_null,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct RequestRecordListInput {
     pub filters: RequestRecordListFiltersInput,
@@ -108,52 +178,32 @@ pub struct RequestRecordListInput {
     pub snapshot_at: Option<i64>,
 }
 
-impl From<RequestRecordListInput> for RequestRecordListQuery {
-    fn from(input: RequestRecordListInput) -> Self {
-        let filters = input.filters;
-        Self {
-            filters: RequestRecordListFilters {
-                request_id: filters.request_id,
-                client_request_id: filters.client_request_id,
-                api_key_id: filters.api_key_id,
-                provider_id: filters.provider_id,
-                model_id: filters.model_id,
-                channel_type: filters.channel_type,
-                api_id: filters.api_id,
-                provider_credential_id: filters.provider_credential_id,
-                logical_model_id: filters.logical_model_id,
-                requested_model_namespace: filters.requested_model_namespace,
-                requested_model_variant: filters.requested_model_variant,
-                operation: filters.operation,
-                status: filters.status,
-                stream_mode: filters.stream_mode,
-                downstream_protocol: filters.downstream_protocol,
-                upstream_protocol: filters.upstream_protocol,
-                upstream_protocol_is_null: filters.upstream_protocol_is_null,
-                terminal_stage: filters.terminal_stage,
-                visibility: filters.visibility,
-                error_code: filters.error_code,
-                received_at_from: filters.received_at_from,
-                received_at_to: filters.received_at_to,
-                total_duration_ms_min: filters.total_duration_ms_min,
-                total_duration_ms_max: filters.total_duration_ms_max,
-                known_token_lower_bound_min: filters.known_token_lower_bound_min,
-                known_token_lower_bound_max: filters.known_token_lower_bound_max,
-                transform_outcome: filters.transform_outcome,
-                transform_segment: filters.transform_segment,
-                transform_issue_outcome: filters.transform_issue_outcome,
-                transform_action: filters.transform_action,
-                transform_reason_code: filters.transform_reason_code,
-                transform_failure_origin: filters.transform_failure_origin,
-                transform_failure_origin_is_null: filters.transform_failure_origin_is_null,
-            },
-            cursor: input.cursor,
-            limit: input.limit,
-            page: input.page,
-            page_size: input.page_size,
-            snapshot_at: input.snapshot_at,
-        }
-    }
+#[derive(Serialize, Debug, PartialEq, Eq)]
+pub(crate) struct RequestRecordListView {
+    items: Vec<RequestSummaryV2>,
+    next_cursor: Option<String>,
+    page: Option<i64>,
+    page_size: Option<i64>,
+    total: Option<i64>,
+    snapshot_at: Option<i64>,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+pub(crate) struct RequestRecordDetailView {
+    #[serde(flatten)]
+    request: RequestSummaryV2,
+    usage_quantities: Vec<RequestUsageQuantityV2>,
+    image_results: Vec<RequestImageResultV2>,
+    cost_components: Vec<RequestCostComponentV2>,
+    credit_settlement: Option<RequestCreditSettlementV2>,
+    diagnostics: Vec<RequestDiagnosticV2>,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+pub(crate) struct RequestDiagnosticTimelineView {
+    diagnostics_schema_version: u16,
+    request_id: String,
+    events: Vec<RequestDiagnosticV2>,
 }
 
 pub struct RequestRecordReadService {
@@ -169,25 +219,89 @@ impl RequestRecordReadService {
         &self,
         input: RequestRecordListInput,
     ) -> Result<RequestRecordListView, RequestRecordReadError> {
-        let page = RequestRecordRepository::list(&self.database, input.into()).await?;
-        let mut usage_facts = page.usage_facts;
-        let mut cost_summaries = page.cost_summaries;
-        let items = page
-            .items
-            .into_iter()
-            .map(|row| {
-                let usage_fact = usage_facts.remove(&row.record_id());
-                let cost_summary = cost_summaries.remove(&row.record_id());
-                record::RequestRecordListItemResponse::try_from((row, usage_fact, cost_summary))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        if input.filters.has_unsupported_filter() {
+            return Err(RequestRecordReadError::InvalidInput(Some(
+                "the requested legacy record filter is not part of the R10.2 query contract".into(),
+            )));
+        }
+        let numbered =
+            input.page.is_some() || input.page_size.is_some() || input.snapshot_at.is_some();
+        if numbered {
+            if input.cursor.is_some() || input.limit.is_some() {
+                return Err(RequestRecordReadError::InvalidInput(Some(
+                    "numbered pagination cannot be combined with cursor pagination".into(),
+                )));
+            }
+            let RequestNumberedPageV2 {
+                items,
+                page,
+                page_size,
+                total,
+                snapshot_at,
+            } = QueryV2Repository::list_requests_numbered(
+                &self.database,
+                input.filters.into_v2(),
+                input
+                    .snapshot_at
+                    .unwrap_or_else(|| Utc::now().timestamp_millis().max(0)),
+                input.page.unwrap_or(1),
+                input.page_size.unwrap_or(50),
+            )
+            .await?;
+            return Ok(RequestRecordListView {
+                items,
+                next_cursor: None,
+                page: Some(page),
+                page_size: Some(page_size),
+                total: Some(total),
+                snapshot_at: Some(snapshot_at),
+            });
+        }
+        let mut filters_without_request_id = input.filters.clone();
+        let request_id = filters_without_request_id.request_id.take();
+        if let Some(request_id) = request_id
+            && filters_without_request_id == RequestRecordListFiltersInput::default()
+        {
+            let item = QueryV2Repository::get_request(&self.database, request_id).await?;
+            return Ok(RequestRecordListView {
+                snapshot_at: Some(item.received_at),
+                items: vec![item],
+                next_cursor: None,
+                page: None,
+                page_size: None,
+                total: Some(1),
+            });
+        }
+        if input.filters != RequestRecordListFiltersInput::default() {
+            return Err(RequestRecordReadError::InvalidInput(Some(
+                "record filters require numbered pagination".into(),
+            )));
+        }
+        let Some(cutoff) = QueryV2Repository::capture_request_boundary(&self.database).await?
+        else {
+            return Ok(RequestRecordListView {
+                items: Vec::new(),
+                next_cursor: None,
+                page: None,
+                page_size: None,
+                total: Some(0),
+                snapshot_at: input.snapshot_at,
+            });
+        };
+        let after = input.cursor.as_deref().map(parse_cursor).transpose()?;
+        let RequestPageV2 { items, next } = QueryV2Repository::list_requests(
+            &self.database,
+            RequestReadBoundaryV2 { cutoff, after },
+            input.limit.unwrap_or(50),
+        )
+        .await?;
         Ok(RequestRecordListView {
+            snapshot_at: Some(cutoff.received_at),
+            next_cursor: next.map(format_cursor),
             items,
-            next_cursor: page.next_cursor,
-            page: page.page,
-            page_size: page.page_size,
-            total: page.total,
-            snapshot_at: page.snapshot_at,
+            page: None,
+            page_size: None,
+            total: None,
         })
     }
 
@@ -195,19 +309,35 @@ impl RequestRecordReadService {
         &self,
         request_id: &str,
     ) -> Result<RequestRecordDetailView, RequestRecordReadError> {
-        let (row, usage_fact) =
-            RequestRecordRepository::get_with_usage_fact_by_request_id(&self.database, request_id)
-                .await?;
-        (row, usage_fact).try_into()
+        let request = QueryV2Repository::get_request(&self.database, request_id.to_owned()).await?;
+        let (usage_quantities, image_results, cost_components, credit_settlement, diagnostics) = tokio::try_join!(
+            QueryV2Repository::load_usage_quantities(&self.database, request.record_id),
+            QueryV2Repository::load_image_results(&self.database, request.record_id),
+            QueryV2Repository::load_cost_components(&self.database, request.record_id),
+            QueryV2Repository::load_credit_settlement(&self.database, request.record_id),
+            QueryV2Repository::load_diagnostics(&self.database, request.record_id),
+        )?;
+        Ok(RequestRecordDetailView {
+            request,
+            usage_quantities,
+            image_results,
+            cost_components,
+            credit_settlement,
+            diagnostics,
+        })
     }
 
     pub(crate) async fn diagnostics(
         &self,
         request_id: &str,
     ) -> Result<RequestDiagnosticTimelineView, RequestRecordReadError> {
-        RequestRecordRepository::get_diagnostics_by_request_id(&self.database, request_id)
-            .await?
-            .try_into()
+        let request = QueryV2Repository::get_request(&self.database, request_id.to_owned()).await?;
+        let events = QueryV2Repository::load_diagnostics(&self.database, request.record_id).await?;
+        Ok(RequestDiagnosticTimelineView {
+            diagnostics_schema_version: 17,
+            request_id: request_id.to_owned(),
+            events,
+        })
     }
 
     pub(crate) async fn artifacts(
@@ -215,15 +345,12 @@ impl RequestRecordReadService {
         request_id: &str,
     ) -> Result<RequestArtifactListView, RequestArtifactListReadError> {
         let mut context =
-            RequestRecordRepository::get_artifact_record_context(&self.database, request_id)
+            RequestArtifactV4Repository::get_record_context(&self.database, request_id)
                 .await
                 .map_err(|error| match error {
                     PersistenceError::NotFound(_) => RequestArtifactListReadError::RecordNotFound,
                     _ => RequestArtifactListReadError::StorageUnavailable,
                 })?;
-        if context.artifacts.len() > ArtifactKindV4::ALL.len() {
-            return Err(RequestArtifactListReadError::StorageUnavailable);
-        }
         context
             .artifacts
             .sort_by_key(|artifact| artifact.initial_manifest.artifact_kind().canonical_order());
@@ -235,15 +362,12 @@ impl RequestRecordReadService {
         request_id: &str,
         artifact_kind: ArtifactKindV4,
     ) -> Result<PersistedRequestArtifactV4, RequestArtifactContentReadError> {
-        let context =
-            RequestRecordRepository::get_artifact_record_context(&self.database, request_id)
-                .await
-                .map_err(|error| match error {
-                    PersistenceError::NotFound(_) => {
-                        RequestArtifactContentReadError::RecordNotFound
-                    }
-                    _ => RequestArtifactContentReadError::StorageUnavailable,
-                })?;
+        let context = RequestArtifactV4Repository::get_record_context(&self.database, request_id)
+            .await
+            .map_err(|error| match error {
+                PersistenceError::NotFound(_) => RequestArtifactContentReadError::RecordNotFound,
+                _ => RequestArtifactContentReadError::StorageUnavailable,
+            })?;
         let artifact = context
             .artifacts
             .into_iter()
@@ -253,12 +377,29 @@ impl RequestRecordReadService {
                 actual_response_mode: context.actual_response_mode,
                 downstream_http_status: context.downstream_http_status,
             })?;
-        if artifact.initial_manifest.capture_outcome() == ArtifactCaptureOutcomeV4::Failed {
+        if artifact.initial_manifest.capture_outcome()
+            == cyder_domain::request_evidence::ArtifactCaptureOutcomeV4::Failed
+        {
             return Err(RequestArtifactContentReadError::CaptureFailed);
         }
         Ok(artifact)
     }
 }
 
-#[cfg(test)]
-mod tests;
+fn parse_cursor(value: &str) -> Result<RequestCursorV2, RequestRecordReadError> {
+    let (received_at, record_id) = value.split_once(':').ok_or_else(|| {
+        RequestRecordReadError::InvalidInput(Some("invalid request cursor".into()))
+    })?;
+    Ok(RequestCursorV2 {
+        received_at: received_at.parse().map_err(|_| {
+            RequestRecordReadError::InvalidInput(Some("invalid request cursor".into()))
+        })?,
+        record_id: record_id.parse().map_err(|_| {
+            RequestRecordReadError::InvalidInput(Some("invalid request cursor".into()))
+        })?,
+    })
+}
+
+fn format_cursor(value: RequestCursorV2) -> String {
+    format!("{}:{}", value.received_at, value.record_id)
+}

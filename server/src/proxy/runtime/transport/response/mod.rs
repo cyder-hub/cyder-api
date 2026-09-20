@@ -70,7 +70,7 @@ pub(super) fn process_success_response_body_for_channel_api(
         cyder_domain::channel::ChannelType::Deepseek
             | cyder_domain::channel::ChannelType::Clinepass
     ) {
-        let protocol = cyder_domain::usage::UsageProducerProfile::for_channel_api(channel_api)
+        let protocol = cyder_transform::wire_usage::WireUsageProfile::for_channel_api(channel_api)
             .expect("materialized generation API has a validated usage profile")
             .protocol();
         return process_success_response_body_with_public_model_identity(

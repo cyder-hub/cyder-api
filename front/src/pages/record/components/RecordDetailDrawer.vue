@@ -40,11 +40,7 @@
             :loading="detailLoading"
             :error="detailError"
             :record="record"
-            :cost-loading="costLoading"
-            :cost-error="costError"
-            :cost-view="costView"
             @retry="$emit('retry-detail')"
-            @retry-cost="$emit('retry-cost')"
             @open-diagnostics="changeTab('diagnostics')"
           />
         </TabsContent>
@@ -53,11 +49,7 @@
             :detail-loading="detailLoading"
             :detail-error="detailError"
             :record="record"
-            :diagnostics-loading="diagnosticsLoading"
-            :diagnostics-error="diagnosticsError"
-            :diagnostics="diagnostics"
             @retry-detail="$emit('retry-detail')"
-            @retry-diagnostics="$emit('retry-diagnostics')"
           />
         </TabsContent>
         <TabsContent value="payload" class="min-h-0 overflow-hidden" tabindex="0">
@@ -121,9 +113,7 @@ import {
   TabsTrigger,
 } from "@/components/ui/tabs";
 import type {
-  CostFactView,
   RequestArtifactList,
-  RequestDiagnosticTimeline,
   RequestRecordDetail,
 } from "@/services/types";
 import { createRecordDrawerCloseGate } from "../composables/recordDrawer";
@@ -153,12 +143,6 @@ const props = defineProps<{
   detailLoading: boolean;
   detailError: string | null;
   record: RequestRecordDetail | null;
-  costLoading: boolean;
-  costError: string | null;
-  costView: CostFactView | null;
-  diagnosticsLoading: boolean;
-  diagnosticsError: string | null;
-  diagnostics: RequestDiagnosticTimeline | null;
   payloadMetadataLoading: boolean;
   payloadMetadataError: string | null;
   payloadMetadataLoaded: boolean;
@@ -183,8 +167,6 @@ const emit = defineEmits<{
   close: [];
   "update-tab": [tab: RecordTab];
   "retry-detail": [];
-  "retry-cost": [];
-  "retry-diagnostics": [];
   "retry-payload-metadata": [];
   "update-payload-stage": [stage: PayloadRouteStage];
   "update-payload-mode": [mode: PayloadAnalysisMode];

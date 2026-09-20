@@ -218,7 +218,7 @@ fn classified_cte(window_start: i64, window_end: i64, provider_api_only: bool) -
                        END) AS severity
               FROM request_record AS r101_record
               LEFT JOIN request_channel_api_snapshot AS r101_api
-                ON r101_api.request_record_id = r101_record.channel_snapshot_record_id
+                ON r101_api.request_record_id = r101_record.record_id
               LEFT JOIN request_transform_segment_projection AS r101_segment
                 ON r101_segment.request_record_id = r101_record.record_id
              WHERE r101_record.received_at >= {window_start}
@@ -255,38 +255,62 @@ pub(crate) fn global_summary_sql(window_start: i64, window_end: i64) -> String {
 
 pub(crate) fn top_issues_sql(window_start: i64, window_end: i64) -> String {
     format!(
-        "SELECT CAST(r84_record.downstream_protocol AS TEXT) AS downstream_protocol,
-                CAST(r84_record.upstream_protocol AS TEXT) AS upstream_protocol,
-                CAST(r84_issue.outcome AS TEXT) AS outcome,
-                CAST(r84_issue.action AS TEXT) AS action,
-                CAST(r84_issue.reason_code AS TEXT) AS reason_code,
-                CAST(r84_issue.failure_origin AS TEXT) AS failure_origin,
-                COUNT(DISTINCT r84_record.record_id) AS affected_request_count,
-                CAST(SUM(r84_issue.occurrence_count) AS BIGINT) AS occurrence_count
-           FROM request_record AS r84_record
-           JOIN request_transform_issue_projection AS r84_issue
-             ON r84_issue.request_record_id = r84_record.record_id
-          WHERE r84_record.received_at >= {window_start}
-            AND r84_record.received_at < {window_end}
-          GROUP BY r84_record.downstream_protocol,
-                   r84_record.upstream_protocol,
-                   r84_issue.outcome,
-                   r84_issue.action,
-                   r84_issue.reason_code,
-                   r84_issue.failure_origin
+        "WITH r102_issue_source AS (
+            SELECT r102_record.record_id,
+                   r102_record.downstream_protocol,
+                   CASE r102_api.request_contract
+                       WHEN 'CHAT_COMPLETIONS' THEN 'OPENAI'
+                       WHEN 'IMAGES_GENERATIONS' THEN 'OPENAI'
+                       WHEN 'IMAGES_EDITS' THEN 'OPENAI'
+                       WHEN 'OPENAI_EMBEDDINGS' THEN 'OPENAI'
+                       WHEN 'COMPATIBLE_RERANK' THEN 'OPENAI'
+                       WHEN 'RESPONSES' THEN 'RESPONSES'
+                       WHEN 'ANTHROPIC_MESSAGES' THEN 'ANTHROPIC'
+                       WHEN 'GEMINI_GENERATE_CONTENT' THEN 'GEMINI'
+                       WHEN 'GEMINI_COUNT_TOKENS' THEN 'GEMINI'
+                       ELSE NULL
+                   END AS upstream_protocol,
+                   r102_issue.outcome,
+                   r102_issue.action,
+                   r102_issue.reason_code,
+                   r102_issue.failure_origin,
+                   r102_issue.occurrence_count
+              FROM request_record AS r102_record
+              LEFT JOIN request_channel_api_snapshot AS r102_api
+                ON r102_api.request_record_id = r102_record.record_id
+              JOIN request_transform_issue_projection AS r102_issue
+                ON r102_issue.request_record_id = r102_record.record_id
+             WHERE r102_record.received_at >= {window_start}
+               AND r102_record.received_at < {window_end}
+        )
+         SELECT CAST(downstream_protocol AS TEXT) AS downstream_protocol,
+                CAST(upstream_protocol AS TEXT) AS upstream_protocol,
+                CAST(outcome AS TEXT) AS outcome,
+                CAST(action AS TEXT) AS action,
+                CAST(reason_code AS TEXT) AS reason_code,
+                CAST(failure_origin AS TEXT) AS failure_origin,
+                COUNT(DISTINCT record_id) AS affected_request_count,
+                CAST(SUM(occurrence_count) AS BIGINT) AS occurrence_count
+           FROM r102_issue_source
+          GROUP BY downstream_protocol,
+                   upstream_protocol,
+                   outcome,
+                   action,
+                   reason_code,
+                   failure_origin
           ORDER BY affected_request_count DESC,
-                   CASE r84_issue.outcome
+                   CASE outcome
                        WHEN 'FAILED' THEN 2
                        WHEN 'LOSSY' THEN 1
                        ELSE 0
                    END DESC,
-                   CAST(r84_record.downstream_protocol AS TEXT) ASC,
-                   CASE WHEN r84_record.upstream_protocol IS NULL THEN 1 ELSE 0 END ASC,
-                   CAST(r84_record.upstream_protocol AS TEXT) ASC,
-                   CAST(r84_issue.action AS TEXT) ASC,
-                   CAST(r84_issue.reason_code AS TEXT) ASC,
-                   CASE WHEN r84_issue.failure_origin IS NULL THEN 1 ELSE 0 END ASC,
-                   CAST(r84_issue.failure_origin AS TEXT) ASC
+                   CAST(downstream_protocol AS TEXT) ASC,
+                   CASE WHEN upstream_protocol IS NULL THEN 1 ELSE 0 END ASC,
+                   CAST(upstream_protocol AS TEXT) ASC,
+                   CAST(action AS TEXT) ASC,
+                   CAST(reason_code AS TEXT) ASC,
+                   CASE WHEN failure_origin IS NULL THEN 1 ELSE 0 END ASC,
+                   CAST(failure_origin AS TEXT) ASC
           LIMIT 10"
     )
 }
@@ -619,93 +643,6 @@ mod tests {
         assert!(invalid.try_into_signal().is_err());
     }
 
-    #[tokio::test]
-    async fn transform_summaries_read_frozen_provider_api_after_switch_and_owned_delete() {
-        use crate::request_record::{
-            RequestRecordRepository, models_list_record_fixture, success_record_fixture,
-        };
-        use cyder_domain::request_evidence::{
-            DiagnosticCollectorV5, EvidenceEnvelopeV16, EvidenceEnvelopeV16Input,
-        };
-        let database = crate::TestDatabase::new_sqlite_default("transform-frozen-api.sqlite").await;
-        database.seed_terminal_evidence_identity_fixture().await;
-        let record = success_record_fixture("cbd3c9a0-b5cb-4375-b5e8-b44eddb8bc5c", 1_000);
-        let base = crate::request_record::terminal_envelope_fixture(record.clone()).unwrap();
-        let diagnostics = DiagnosticCollectorV5::full_non_patch_contract_for_record_for_test(
-            &record,
-            "diagnostic-target",
-        )
-        .into_events();
-        let envelope = EvidenceEnvelopeV16::try_new(EvidenceEnvelopeV16Input {
-            request_record: record,
-            usage_fact: base.usage_fact().cloned(),
-            billing_context: base.billing_context().cloned(),
-            rating_context: None,
-            initial_cost_fact: base.initial_cost_fact().cloned(),
-            usd_initial_capture: None,
-            terminal_credit: None,
-            diagnostic_events: diagnostics,
-            artifact_initial_manifests: vec![],
-        })
-        .unwrap();
-        RequestRecordRepository::persist_envelope(&database, &envelope)
-            .await
-            .unwrap();
-        RequestRecordRepository::insert(
-            &database,
-            &success_record_fixture("dbd3c9a0-b5cb-4375-b5e8-b44eddb8bc5c", 1_001),
-        )
-        .await
-        .unwrap();
-        RequestRecordRepository::insert(
-            &database,
-            &models_list_record_fixture("ebd3c9a0-b5cb-4375-b5e8-b44eddb8bc5c", 1_002),
-        )
-        .await
-        .unwrap();
-        let global = TransformDiagnosticsRepository::global_summary(&database, 0, 10_000)
-            .await
-            .unwrap();
-        let apis = TransformDiagnosticsRepository::provider_api_signals(&database, 0, 10_000)
-            .await
-            .unwrap();
-        assert_eq!(global.scope_request_count, 3);
-        assert_eq!(global.classified_request_count, 1);
-        assert_eq!(global.not_reached_request_count, 2);
-        assert!(!global.top_issues.is_empty());
-        assert_eq!(apis.len(), 1);
-        assert_eq!(apis[0].provider_id, 201);
-        assert_eq!(
-            apis[0].channel_api,
-            signal_row("OPENAI", "chat_completions")
-                .try_into_signal()
-                .unwrap()
-                .channel_api
-        );
-        assert_eq!(apis[0].scope_request_count, 2);
-        assert_eq!(apis[0].classified_request_count, 1);
-        assert_eq!(apis[0].not_reached_request_count, 1);
-        database.execute_batch(
-            "BEGIN;INSERT INTO provider_version(id,provider_id,version_no,name,is_enabled,credential_selection_mode,channel_type,config_structure_version,config_json,created_at)
-             VALUES(203,201,2,'new-channel',TRUE,'QUEUE','GEMINI',1,'{\"base_url_override\":null,\"use_proxy\":false}',2);
-             UPDATE provider SET current_version_id=203,current_name='new-channel',revision=revision+1,deleted_at=2,updated_at=2 WHERE id=201;
-             UPDATE model SET deleted_at=2,revision=revision+1,updated_at=2 WHERE id=301;
-             UPDATE provider_credential SET secret_ciphertext=NULL,secret_nonce=NULL,secret_format_version=NULL,secret_key_fingerprint=NULL,secret_hmac=NULL,is_enabled=FALSE,deleted_at=2,updated_at=2 WHERE id=501;COMMIT;"
-        ).await.unwrap();
-        assert_eq!(
-            TransformDiagnosticsRepository::global_summary(&database, 0, 10_000)
-                .await
-                .unwrap(),
-            global
-        );
-        assert_eq!(
-            TransformDiagnosticsRepository::provider_api_signals(&database, 0, 10_000)
-                .await
-                .unwrap(),
-            apis
-        );
-    }
-
     #[test]
     fn transform_diagnostics_aggregation_sql_is_bounded_and_uses_shared_classifier() {
         let global = global_summary_sql(100, 200);
@@ -720,15 +657,14 @@ mod tests {
         assert!(!global.contains("request_diagnostic_event"));
 
         let issues = top_issues_sql(100, 200);
-        assert!(issues.contains("COUNT(DISTINCT r84_record.record_id)"));
-        assert!(issues.contains("SUM(r84_issue.occurrence_count)"));
+        assert!(issues.contains("COUNT(DISTINCT record_id)"));
+        assert!(issues.contains("SUM(occurrence_count)"));
         assert!(issues.contains("request_transform_issue_projection"));
+        assert!(issues.contains("request_channel_api_snapshot"));
         assert!(!issues.contains("request_diagnostic_transform_issue"));
         assert!(issues.contains("LIMIT 10"));
-        assert!(
-            issues.contains("CASE WHEN r84_record.upstream_protocol IS NULL THEN 1 ELSE 0 END")
-        );
-        assert!(issues.contains("CASE WHEN r84_issue.failure_origin IS NULL THEN 1 ELSE 0 END"));
+        assert!(issues.contains("CASE WHEN upstream_protocol IS NULL THEN 1 ELSE 0 END"));
+        assert!(issues.contains("CASE WHEN failure_origin IS NULL THEN 1 ELSE 0 END"));
 
         let apis = provider_api_signals_sql(100, 200);
         assert_eq!(

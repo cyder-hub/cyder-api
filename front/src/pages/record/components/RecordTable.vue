@@ -16,28 +16,29 @@
 
     <template v-else>
       <div class="divide-y divide-border md:hidden">
-        <Button
+        <button
           v-for="record in records"
-          :key="record.identity.request_id"
-          variant="ghost"
-          class="h-auto w-full flex-col items-stretch space-y-3 rounded-none p-4 text-left hover:bg-muted/50"
-          @click="$emit('open', record.identity.request_id)"
+          :key="record.request_id"
+          type="button"
+          class="w-full space-y-3 p-4 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          @click="$emit('open', record.request_id)"
         >
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0">
-              <p class="truncate text-sm font-semibold">{{ requestIdentity(record).fullName || t("recordPage.value.unavailable") }}</p>
-              <p class="mt-1 truncate text-xs text-muted-foreground">{{ target(record) }}</p>
+              <p class="truncate text-sm font-semibold">{{ record.requested_model_name }}</p>
+              <p class="mt-1 truncate font-mono text-xs text-muted-foreground">{{ record.request_id }}</p>
             </div>
-            <Badge :variant="getStatusBadgeVariant(record.outcome.status)">{{ enumLabel(record.outcome.status) }}</Badge>
+            <Badge :variant="getStatusBadgeVariant(record.status)">{{ enumLabel(record.status) }}</Badge>
           </div>
-          <div class="grid grid-cols-2 gap-3 text-xs">
-            <CompactValue :label="t('recordPage.table.apiKey')" :value="record.api_key.name" />
-            <CompactValue v-if="usage(record)" :label="t('recordPage.table.usage')" :value="usage(record)" mono />
-            <CompactValue :label="t('recordPage.table.duration')" :value="latency(record)" mono />
-            <CompactValue v-if="cost(record)" :label="t('recordPage.table.cost')" :value="cost(record)!" mono />
-            <CompactValue :label="t('recordPage.table.time')" :value="formatDate(record.timing.received_at)" />
-          </div>
-        </Button>
+          <dl class="grid grid-cols-2 gap-3 text-xs">
+            <CompactValue :label="t('recordPage.table.operation')" :value="enumLabel(record.operation)" />
+            <CompactValue :label="t('recordPage.table.apiKey')" :value="record.api_key_name" />
+            <CompactValue v-if="usageSummary(record)" :label="t('recordPage.table.usage')" :value="usageSummary(record)" mono />
+            <CompactValue :label="t('recordPage.table.duration')" :value="timingSummary(record)" mono />
+            <CompactValue :label="t('recordPage.table.cost')" :value="cost(record)" mono />
+            <CompactValue :label="t('recordPage.table.time')" :value="formatDate(record.received_at)" />
+          </dl>
+        </button>
       </div>
 
       <div class="app-table-region hidden md:block">
@@ -45,7 +46,7 @@
           <TableHeader sticky>
             <TableRow class="bg-muted/50 hover:bg-muted/50">
               <TableHead>{{ t("recordPage.table.model") }}</TableHead>
-              <TableHead>{{ t("recordPage.table.target") }}</TableHead>
+              <TableHead>{{ t("recordPage.table.operation") }}</TableHead>
               <TableHead>{{ t("recordPage.table.apiKey") }}</TableHead>
               <TableHead>{{ t("recordPage.table.outcome") }}</TableHead>
               <TableHead>{{ t("recordPage.table.usage") }}</TableHead>
@@ -58,35 +59,32 @@
           <TableBody>
             <TableRow
               v-for="record in records"
-              :key="record.identity.request_id"
+              :key="record.request_id"
               class="cursor-pointer"
               tabindex="0"
-              @click="$emit('open', record.identity.request_id)"
-              @keydown.enter="$emit('open', record.identity.request_id)"
+              @click="$emit('open', record.request_id)"
+              @keydown.enter="$emit('open', record.request_id)"
+              @keydown.space.prevent="$emit('open', record.request_id)"
             >
               <TableCell>
-                <div class="max-w-[16rem]">
-                  <p class="truncate text-sm font-medium">{{ requestIdentity(record).fullName || t("recordPage.value.unavailable") }}</p>
-                  <p class="mt-1 text-xs text-muted-foreground">{{ enumLabel(record.request.operation) }} · {{ enumLabel(record.request.downstream_protocol) }}</p>
-                </div>
+                <p class="max-w-64 truncate text-sm font-medium">{{ record.requested_model_name }}</p>
+                <p class="max-w-64 truncate font-mono text-xs text-muted-foreground">{{ record.request_id }}</p>
               </TableCell>
+              <TableCell class="text-xs">{{ enumLabel(record.operation) }}</TableCell>
+              <TableCell class="max-w-40 truncate text-sm">{{ record.api_key_name }}</TableCell>
               <TableCell>
-                <p class="text-sm font-medium">{{ record.target?.provider.name || t("recordPage.value.notFormed") }}</p>
-                <p v-if="record.target" class="mt-1 text-xs text-muted-foreground">{{ record.target.model.public_name }}<span v-if="record.target.channel_api"> · {{ record.target.channel_api.identity.api.api_id }}</span></p>
+                <Badge :variant="getStatusBadgeVariant(record.status)">{{ enumLabel(record.status) }}</Badge>
+                <p v-if="record.error_code" class="mt-1 text-xs text-destructive">{{ enumLabel(record.error_code) }}</p>
               </TableCell>
-              <TableCell class="max-w-40 truncate text-sm">{{ record.api_key.name }}</TableCell>
-              <TableCell>
-                <Badge :variant="getStatusBadgeVariant(record.outcome.status)">{{ enumLabel(record.outcome.status) }}</Badge>
-                <p v-if="record.outcome.error_code" class="mt-1 text-xs text-destructive">{{ enumLabel(record.outcome.error_code) }}</p>
+              <TableCell class="text-xs">
+                <p v-if="usageSummary(record)" class="whitespace-nowrap font-mono text-foreground">{{ usageSummary(record) }}</p>
+                <p class="mt-1 text-muted-foreground">{{ usageState(record) }}</p>
               </TableCell>
-              <TableCell class="whitespace-nowrap font-mono text-xs">{{ usage(record) }}</TableCell>
-              <TableCell class="whitespace-nowrap font-mono text-xs">{{ latency(record) }}</TableCell>
-              <TableCell class="whitespace-nowrap font-mono text-xs">
-                <span v-if="cost(record)">{{ cost(record) }}</span>
-              </TableCell>
-              <TableCell class="whitespace-nowrap text-xs text-muted-foreground">{{ formatDate(record.timing.received_at) }}</TableCell>
+              <TableCell class="whitespace-nowrap font-mono text-xs">{{ timingSummary(record) }}</TableCell>
+              <TableCell class="whitespace-nowrap font-mono text-xs">{{ cost(record) }}</TableCell>
+              <TableCell class="whitespace-nowrap text-xs text-muted-foreground">{{ formatDate(record.received_at) }}</TableCell>
               <TableCell class="text-right">
-                <Button variant="ghost" size="sm" @click.stop="$emit('open', record.identity.request_id)">{{ t("recordPage.table.view") }}</Button>
+                <Button variant="ghost" size="sm" @click.stop="$emit('open', record.request_id)">{{ t("recordPage.table.view") }}</Button>
               </TableCell>
             </TableRow>
           </TableBody>
@@ -148,7 +146,11 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import type { RequestRecordListItem } from "@/services/types";
 import { formatDate, formatMilliseconds, getStatusBadgeVariant } from "../composables/recordFormat";
 import { formatPicoAmount } from "../composables/costPresentation";
-import { presentRequestIdentity } from "../composables/requestIdentityPresentation";
+import {
+  calculateRecordCacheRate,
+  buildRecordTimingMetrics,
+  buildRecordUsageMetrics,
+} from "../composables/recordListPresentation";
 
 defineProps<{
   records: RequestRecordListItem[];
@@ -162,54 +164,58 @@ defineProps<{
 defineEmits<{ open: [requestId: string]; page: [page: number]; retry: [] }>();
 
 const { t, te } = useI18n();
-const integer = (value: number | null) =>
-  value === null || !Number.isSafeInteger(value) ? null : new Intl.NumberFormat().format(value);
-const enumLabel = (value: string) => {
+const enumLabel = (value: string | null) => {
+  if (!value) return t("common.notAvailable");
   const key = `recordPage.diagnostics.enum.${value}`;
   return te(key) ? t(key) : value;
 };
-const requestIdentity = (record: RequestRecordListItem) => presentRequestIdentity(record.requested_model, record.logical_model);
-const target = (record: RequestRecordListItem) =>
-  record.target ? `${record.target.provider.name} · ${record.target.model.public_name}` : t("recordPage.value.notFormed");
-const cacheRate = (record: RequestRecordListItem) => {
-  const cached = record.usage.cache_read_input_tokens;
-  const total = record.usage.total_input_tokens;
-  return cached != null && total != null && cached > 0 && total > 0
-    ? `${t("recordPage.table.cacheRate")} ${((cached / total) * 100).toFixed(1)}%`
-    : null;
-};
-const usage = (record: RequestRecordListItem) => [
-  record.usage.total_input_tokens != null ? `${t("recordPage.table.input")} ${integer(record.usage.total_input_tokens)}` : null,
-  record.usage.output_tokens != null ? `${t("recordPage.table.output")} ${integer(record.usage.output_tokens)}` : null,
-  cacheRate(record),
-].filter(Boolean).join(" · ");
-const tps = (record: RequestRecordListItem) => {
-  const output = record.usage.output_tokens;
-  const ttft = record.timing.first_token_after_ms;
-  if (output == null || output <= 0 || ttft == null) return null;
-  const generationMs = record.timing.total_duration_ms - ttft;
-  if (generationMs <= 0) return null;
-  const value = output / (generationMs / 1000);
-  return Number.isFinite(value) && value > 0 ? `TPS ${value.toFixed(1)}` : null;
-};
-const latency = (record: RequestRecordListItem) => [
-  record.timing.first_token_after_ms != null ? `${t("recordPage.table.ttft")} ${formatMilliseconds(record.timing.first_token_after_ms)}` : null,
-  tps(record),
-  `${t("recordPage.table.total")} ${formatMilliseconds(record.timing.total_duration_ms)}`,
-].filter(Boolean).join(" · ");
+const usageState = (record: RequestRecordListItem) =>
+  [
+    enumLabel(record.usage_completeness),
+    enumLabel(record.usage_finality),
+    record.unknown_usage_count > 0
+      ? t("recordV2.unknownUsage", { count: record.unknown_usage_count })
+      : null,
+  ].filter((value, index, values) => value && value !== t("common.notAvailable") && values.indexOf(value) === index).join(" · ") || t("common.notAvailable");
+const integer = (value: number) => new Intl.NumberFormat().format(value);
+const usageSummary = (record: RequestRecordListItem) =>
+  [
+    ...buildRecordUsageMetrics(record)
+      .map((item) => t(`recordV2.usageMetric.${item.key}`, { value: integer(item.value) })),
+    (() => {
+      const rate = calculateRecordCacheRate(
+        record.known_cache_read_input_tokens,
+        record.known_input_tokens,
+      );
+      return rate == null ? null : `${t("recordPage.table.cacheRate")} ${(rate * 100).toFixed(1)}%`;
+    })(),
+  ].filter(Boolean).join(" · ");
+const timingSummary = (record: RequestRecordListItem) =>
+  buildRecordTimingMetrics(record)
+    .map((item) => item.unit === "ms"
+      ? t(`recordV2.timingMetric.${item.key}`, { value: formatMilliseconds(item.value) })
+      : t(`recordV2.timingMetric.${item.key}`, { value: item.value.toFixed(1) }))
+    .join(" · ");
 const cost = (record: RequestRecordListItem) => {
-  if (!record.cost) return null;
-  if (record.cost.status === "NOT_BILLABLE") return t("recordPage.table.free");
-  const amount = formatPicoAmount(record.cost.amount_picos, record.cost.currency);
-  return amount && !record.cost.settled ? `${amount} · ${t("recordPage.table.estimated")}` : amount;
+  const summary = record.cost;
+  if (!summary.rating_status) return t("common.notAvailable");
+  if (summary.single_source_currency && summary.known_source_amount_picos != null && summary.unknown_component_count === 0) {
+    return formatPicoAmount(summary.known_source_amount_picos, summary.single_source_currency) ?? t("common.notAvailable");
+  }
+  if (summary.component_count > 1 && !summary.single_source_currency) {
+    return summary.usd_amount_picos == null
+      ? t("recordV2.mixedCurrencies")
+      : `${t("recordV2.mixedCurrencies")} · ${formatPicoAmount(summary.usd_amount_picos, "USD")}`;
+  }
+  return enumLabel(summary.rating_status);
 };
 
 const CompactValue = defineComponent({
   props: { label: { type: String, required: true }, value: { type: String, required: true }, mono: { type: Boolean, default: false } },
-  setup(fieldProps) {
+  setup(props) {
     return () => h("div", { class: "min-w-0" }, [
-      h("dt", { class: "text-muted-foreground" }, fieldProps.label),
-      h("dd", { class: ["mt-1 break-words", fieldProps.mono && "font-mono"] }, fieldProps.value),
+      h("dt", { class: "text-muted-foreground" }, props.label),
+      h("dd", { class: ["mt-1 break-words", props.mono && "font-mono"] }, props.value),
     ]);
   },
 });

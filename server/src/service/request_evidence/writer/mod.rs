@@ -19,20 +19,15 @@ use crate::{
 };
 use cyder_database::{
     credit_account::CreditAccountSnapshot,
-    request_record::{
-        EvidenceConflictKind, EvidencePersistenceError, PersistOutcome, RequestRecordRepository,
-    },
     runtime::{DatabaseBackendKind, DatabaseRuntime},
+    terminal_v17::{TerminalRequestInputV17, TerminalStoreV17, TerminalStoreV17Error},
 };
 
 use super::{
-    EvidenceDrainReport, EvidenceEnvelopeV16, EvidenceErrorCategory, EvidenceFlushReport,
-    EvidenceGapReason, EvidenceGapSample, EvidenceSubmissionOutcome, EvidenceWriterLifecycle,
-    EvidenceWriterSnapshot, RECENT_EVIDENCE_GAP_LIMIT, RequestRecordId, SubmissionSequence,
+    EvidenceDrainReport, EvidenceErrorCategory, EvidenceFlushReport, EvidenceGapReason,
+    EvidenceGapSample, EvidenceSubmissionOutcome, EvidenceWriterLifecycle, EvidenceWriterSnapshot,
+    RECENT_EVIDENCE_GAP_LIMIT, RequestRecordId, SubmissionSequence,
 };
-
-#[cfg(test)]
-use super::{EvidenceEnvelopeValidationError, RequestRecord};
 
 mod admission;
 mod barrier;
@@ -50,7 +45,7 @@ use dispatcher::{BufferedSubmission, SubmissionPhase, run_dispatcher, supervise_
 use persistence::retry_delay;
 use persistence::{
     EvidencePersister, RepositoryEvidencePersister, RetrySleeper, TokioRetrySleeper,
-    process_submission,
+    V17PersistOutcome, V17PersistenceError, process_submission,
 };
 use sink::{
     NotificationOutcome, PostCommitNotification, dispatch_post_commit_notification,
@@ -84,6 +79,7 @@ pub(crate) struct EvidenceWriter {
     waiter_slots: Arc<Semaphore>,
     drain_overdue_after: Duration,
     shared: Arc<WriterShared>,
+    id_generator: Arc<cyder_domain::id::IdGenerator>,
 }
 
 #[derive(Clone, Debug)]
@@ -211,6 +207,7 @@ impl EvidenceWriter {
             waiter_slots: Arc::new(Semaphore::new(config.max_admission_waiters)),
             drain_overdue_after,
             shared,
+            id_generator: Arc::clone(database.id_generator()),
         }
     }
 
@@ -269,16 +266,16 @@ impl EvidenceWriter {
         self.next_sequence()
     }
 
+    pub(crate) fn allocate_record_id(&self) -> i64 {
+        self.id_generator.generate_id()
+    }
+
     pub(crate) async fn admit_submission(
         &self,
         submission: EvidenceSubmission,
     ) -> EvidenceAdmissionResult {
-        self.admit(
-            submission.sequence,
-            submission.envelope,
-            submission.resources,
-        )
-        .await
+        self.admit(submission.sequence, submission.input, submission.resources)
+            .await
     }
 
     pub(crate) fn complete_freeze_gap(
@@ -310,52 +307,32 @@ impl EvidenceWriter {
         }
     }
 
-    /// Test ingress for exercising the same bounded detached admission used by
-    /// synchronous proxy cleanup owners.
     #[cfg(test)]
-    pub(crate) fn submit(&self, record: RequestRecord) -> bool {
-        let sequence = self.next_sequence();
-        let request_id = record.request_id().clone();
-        let envelope = match cyder_database::request_record::terminal_envelope_fixture(record) {
-            Ok(envelope) => envelope,
-            Err(error) => {
-                let reason = envelope_error_reason(&error);
-                self.shared.record_gap(
-                    sequence,
-                    &request_id,
-                    reason,
-                    0,
-                    envelope_error_category(&error),
-                );
-                return false;
-            }
-        };
-        self.admit_detached(sequence, envelope).accepted()
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn admit_envelope<E>(&self, envelope: E) -> EvidenceAdmissionResult
-    where
-        E: Into<EvidenceEnvelopeV16>,
-    {
-        let submission = EvidenceSubmission::new(self.next_sequence(), envelope);
+    pub(crate) async fn admit_input(
+        &self,
+        input: TerminalRequestInputV17,
+    ) -> EvidenceAdmissionResult {
+        let submission = EvidenceSubmission::new(self.next_sequence(), input);
         self.admit_submission(submission).await
     }
 
     async fn admit(
         &self,
         sequence: SubmissionSequence,
-        envelope: EvidenceEnvelopeV16,
+        input: TerminalRequestInputV17,
         resources: SubmissionResources,
     ) -> EvidenceAdmissionResult {
-        let request_id = envelope.request_id().clone();
-        let reservation = match self.shared.reserve_bytes(envelope.canonical_size_bytes()) {
+        let request_id = input.envelope.request_id().clone();
+        let reservation = match self
+            .shared
+            .reserve_bytes(input.envelope.canonical_size_bytes())
+        {
             Ok(reservation) => reservation,
             Err(reason) => return self.admission_gap(sequence, &request_id, reason),
         };
         let pending = PendingAdmission::new(
             sequence,
-            envelope,
+            input,
             resources,
             reservation,
             Arc::clone(&self.shared),
@@ -426,16 +403,19 @@ impl EvidenceWriter {
     fn admit_detached(
         &self,
         sequence: SubmissionSequence,
-        envelope: EvidenceEnvelopeV16,
+        input: TerminalRequestInputV17,
     ) -> EvidenceAdmissionResult {
-        let request_id = envelope.request_id().clone();
-        let reservation = match self.shared.reserve_bytes(envelope.canonical_size_bytes()) {
+        let request_id = input.envelope.request_id().clone();
+        let reservation = match self
+            .shared
+            .reserve_bytes(input.envelope.canonical_size_bytes())
+        {
             Ok(reservation) => reservation,
             Err(reason) => return self.admission_gap(sequence, &request_id, reason),
         };
         let pending = PendingAdmission::new(
             sequence,
-            envelope,
+            input,
             SubmissionResources::default(),
             reservation,
             Arc::clone(&self.shared),
@@ -830,31 +810,11 @@ impl EvidenceWriter {
     }
 }
 
-#[cfg(test)]
-fn envelope_error_reason(error: &EvidenceEnvelopeValidationError) -> EvidenceGapReason {
-    match error {
-        EvidenceEnvelopeValidationError::CanonicalEncodingFailed => {
-            EvidenceGapReason::CanonicalEncodingFailed
-        }
-        _ => EvidenceGapReason::FreezeInvalid,
-    }
-}
-
 fn persistence_concurrency(backend: DatabaseBackendKind, background_capacity: usize) -> usize {
     match backend {
         DatabaseBackendKind::Sqlite => 1,
         DatabaseBackendKind::Postgres => background_capacity.clamp(1, 4),
     }
-}
-
-#[cfg(test)]
-fn envelope_error_category(
-    error: &EvidenceEnvelopeValidationError,
-) -> Option<EvidenceErrorCategory> {
-    Some(match error {
-        EvidenceEnvelopeValidationError::CanonicalEncodingFailed => EvidenceErrorCategory::Encoding,
-        _ => EvidenceErrorCategory::Validation,
-    })
 }
 
 fn now_ms() -> i64 {

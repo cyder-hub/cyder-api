@@ -12,7 +12,7 @@ use {
     cyder_domain::enums::{DownstreamProtocol, RequestOperation},
 };
 
-const GEMINI_GENERATION_ACTIONS: [&str; 2] = ["generateContent", "streamGenerateContent"];
+const GEMINI_CONVERSATION_ACTIONS: [&str; 2] = ["generateContent", "streamGenerateContent"];
 const GEMINI_UTILITY_ACTIONS: [&str; 1] = ["countTokens"];
 
 pub(super) async fn handle_gemini_request(
@@ -34,7 +34,7 @@ pub(super) async fn handle_gemini_request(
             },
             model_name.to_string(),
         )
-    } else if GEMINI_GENERATION_ACTIONS.contains(&action) {
+    } else if GEMINI_CONVERSATION_ACTIONS.contains(&action) {
         OperationAdapter::fixed_generation(
             AuthenticationStrategy::Gemini,
             DownstreamProtocol::Gemini,

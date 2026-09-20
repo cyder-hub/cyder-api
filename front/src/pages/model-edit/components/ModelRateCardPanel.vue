@@ -1,156 +1,293 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { useRouter } from "vue-router";
+import { computed, onMounted, reactive, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { ArrowRight, CreditCard, Eye, Link2, Link2Off, Loader2, Search } from "lucide-vue-next";
-
+import { ExternalLink, Loader2, Save, Search, Unlink } from "lucide-vue-next";
+import { useRouter } from "vue-router";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import * as modelService from "@/services/models";
 import { getRateCardList } from "@/services/rateCards";
-import type { BillingMode, ModelKind, ModelRateCardSummary, RateCardSummary } from "@/services/types";
-import { confirm, toastController } from "@/services/uiFeedback";
+import type {
+  BillingMode,
+  BillingScene,
+  ModelBillingProfile,
+  ModelCapability,
+  RateCardDetail,
+} from "@/services/types";
+import { toastController } from "@/services/uiFeedback";
 import { normalizeError } from "@/utils/error";
-import RateCardLatestVersionPopover from "../../rate-card/components/RateCardLatestVersionPopover.vue";
-import ModelRateCardStatus from "../../model/components/ModelRateCardStatus.vue";
 import {
-  createCompatibleRateCardSearchController,
-  createModelRateCardSearchState,
+  billingScenesForCapabilities,
+  compatibleRateCards,
+  profileForScene,
 } from "../composables/modelRateCardState";
 
 const props = defineProps<{
   modelId: number;
-  modelRevision: number;
-  modelKind: ModelKind;
-  billingMode: BillingMode;
-  rateCard: ModelRateCardSummary | null;
+  capabilities: ModelCapability[];
+  billingProfiles: ModelBillingProfile[];
 }>();
 const emit = defineEmits<{ refresh: [] }>();
-const { t } = useI18n();
 const router = useRouter();
-const searchState = reactive(createModelRateCardSearchState());
-const searchController = createCompatibleRateCardSearchController(
-  getRateCardList,
-  () => props.modelKind,
-  searchState,
-);
-const mutationLoading = ref(false);
-const mutationError = ref<string | null>(null);
-
-async function mutate(currentRateCardId: number | null, message: string): Promise<boolean> {
-  mutationLoading.value = true;
-  mutationError.value = null;
+const { t } = useI18n();
+interface Draft {
+  mode: BillingMode;
+  rateCardId: string;
+  query: string;
+  cards: RateCardDetail[];
+  loading: boolean;
+  saving: boolean;
+  error: string | null;
+}
+const drafts = reactive<Record<string, Draft>>({});
+const scenes = computed(() => billingScenesForCapabilities(props.capabilities));
+function ensure(scene: BillingScene): Draft {
+  const profile = profileForScene(props.billingProfiles, scene);
+  const existing = drafts[scene];
+  if (existing) return existing;
+  return (drafts[scene] = {
+    mode: profile?.mode ?? "FREE",
+    rateCardId: profile?.rate_card_id ? String(profile.rate_card_id) : "NONE",
+    query: "",
+    cards: [],
+    loading: false,
+    saving: false,
+    error: null,
+  });
+}
+async function load(scene: BillingScene): Promise<void> {
+  const draft = ensure(scene);
+  const selectedBeforeSearch = selectedCard(scene);
+  draft.loading = true;
+  draft.error = null;
   try {
-    await modelService.updateModelRateCard(props.modelId, {
-      expected_revision: props.modelRevision,
-      billing_mode: props.billingMode,
-      current_rate_card_id: currentRateCardId,
+    const returned = await getRateCardList({
+      scene,
+      ...(draft.query.trim() ? { name: draft.query.trim() } : {}),
     });
-    toastController.success(message);
-    emit("refresh");
-    await searchController.run(searchState.query);
-    return true;
+    const candidates = compatibleRateCards(returned, scene, draft.query);
+    const boundId = profileForScene(props.billingProfiles, scene)?.rate_card_id;
+    const retainedSelection =
+      selectedBeforeSearch !== null &&
+      selectedBeforeSearch.id === boundId &&
+      selectedBeforeSearch.scene === scene
+        ? selectedBeforeSearch
+        : undefined;
+    const bound =
+      returned.find((card) => card.id === boundId && card.scene === scene) ??
+      retainedSelection;
+    draft.cards =
+      bound && !candidates.some((card) => card.id === bound.id)
+        ? [bound, ...candidates]
+        : candidates;
   } catch (error) {
-    mutationError.value = normalizeError(error, t("common.unknownError")).message;
-    return false;
+    draft.error = normalizeError(
+      error,
+      t("rateCardV2.errors.loadCards"),
+    ).message;
   } finally {
-    mutationLoading.value = false;
+    draft.loading = false;
   }
 }
-
-async function bind(candidate: RateCardSummary): Promise<boolean> {
-  if (mutationLoading.value) return false;
-  if (!candidate.current_version) {
-    const accepted = await confirm({
-      title: t("modelRateCard.confirm.noEffectiveTitle"),
-      description: t("modelRateCard.confirm.noEffectiveDescription", {
-        name: candidate.name,
-        currency: candidate.currency_code,
-      }),
-      confirmText: t("modelRateCard.actions.bindWithoutCurrent"),
-    });
-    if (!accepted) return false;
-  }
-  return mutate(
-    candidate.id,
-    props.rateCard ? t("modelRateCard.messages.switched") : t("modelRateCard.messages.bound"),
+function selectedCard(scene: BillingScene): RateCardDetail | null {
+  const draft = ensure(scene);
+  return (
+    draft.cards.find((card) => String(card.id) === draft.rateCardId) ?? null
   );
 }
-
-async function unbind(): Promise<void> {
-  if (!props.rateCard || mutationLoading.value) return;
-  if (!(await confirm({
-    title: t("modelRateCard.confirm.unbindTitle"),
-    description: t("modelRateCard.confirm.unbindDescription", { name: props.rateCard.name }),
-    confirmText: t("modelRateCard.actions.unbind"),
-  }))) return;
-  await mutate(null, t("modelRateCard.messages.unbound"));
+function selectCard(scene: BillingScene, value: unknown): void {
+  const draft = ensure(scene);
+  draft.rateCardId = String(value);
 }
-
-function openRateCard(rateCardId: number): void {
-  void router.push({ name: "RateCardEdit", params: { id: rateCardId }, query: { returnTo: `/model/edit/${props.modelId}` } });
+function clear(scene: BillingScene): void {
+  const draft = ensure(scene);
+  draft.rateCardId = "NONE";
 }
-
-function warningLabel(warning: string): string {
-  return t(`rateCardPage.warning.${warning}`);
+async function save(scene: BillingScene): Promise<void> {
+  const draft = ensure(scene);
+  const profile = profileForScene(props.billingProfiles, scene);
+  const bound = draft.rateCardId !== "NONE";
+  if (draft.mode === "METERED" && !bound) {
+    draft.error = t("rateCardV2.errors.meteredBinding");
+    return;
+  }
+  draft.saving = true;
+  draft.error = null;
+  try {
+    await modelService.updateModelBillingProfile(props.modelId, scene, {
+      expected_revision: profile?.revision ?? 0,
+      mode: draft.mode,
+      rate_card_id: bound ? Number(draft.rateCardId) : null,
+    });
+    toastController.success(t("rateCardV2.messages.sceneSaved"));
+    emit("refresh");
+  } catch (error) {
+    draft.error = normalizeError(
+      error,
+      t("rateCardV2.errors.saveScene"),
+    ).message;
+  } finally {
+    draft.saving = false;
+  }
 }
-
-watch(() => props.modelKind, () => void searchController.run(searchState.query));
-onMounted(() => void searchController.run());
-onBeforeUnmount(() => searchController.stop());
+watch(
+  () => props.billingProfiles,
+  () => {
+    for (const scene of scenes.value) {
+      delete drafts[scene];
+      ensure(scene);
+      void load(scene);
+    }
+  },
+  { deep: true },
+);
+onMounted(() => {
+  for (const scene of scenes.value) {
+    ensure(scene);
+    void load(scene);
+  }
+});
 </script>
 
 <template>
-  <section class="space-y-5 rounded-xl border border-gray-200 bg-white p-4 sm:p-5">
-    <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-      <div>
-        <div class="flex items-center gap-2"><CreditCard class="h-4 w-4 text-gray-500" /><h2 class="text-base font-semibold text-gray-900">{{ t("modelRateCard.title") }}</h2></div>
-        <p class="mt-1 text-sm leading-6 text-gray-500">{{ t(billingMode === "FREE" ? "modelRateCard.descriptionFree" : "modelRateCard.descriptionMetered") }}</p>
-      </div>
-      <div class="grid grid-cols-1 gap-2 sm:flex">
-        <RateCardLatestVersionPopover
-          v-if="rateCard"
-          :rate-card-id="rateCard.rate_card_id"
-          :rate-card-name="rateCard.name"
-        >
-          <Button variant="ghost" size="sm">
-            <Eye data-icon="inline-start" />{{ t("modelRateCard.actions.preview") }}
-          </Button>
-        </RateCardLatestVersionPopover>
-        <Button v-if="rateCard" variant="outline" size="sm" @click="openRateCard(rateCard.rate_card_id)">{{ t("modelRateCard.actions.advanced") }}<ArrowRight class="h-4 w-4" /></Button>
-        <Button v-if="rateCard" variant="outline" size="sm" :disabled="mutationLoading" @click="unbind"><Link2Off class="h-4 w-4" />{{ t("modelRateCard.actions.unbind") }}</Button>
-      </div>
+  <section
+    class="space-y-4 rounded-xl border border-gray-200 bg-white p-4 sm:p-5"
+  >
+    <div>
+      <h2 class="text-base font-semibold text-gray-900">
+        {{ $t("rateCardV2.modelBillingTitle") }}
+      </h2>
+      <p class="mt-1 text-sm text-gray-500">
+        {{ $t("rateCardV2.modelBillingHint") }}
+      </p>
     </div>
-
-    <div class="rounded-lg border border-gray-200 bg-gray-50 p-3">
-      <p class="text-xs font-medium uppercase tracking-wide text-gray-500">{{ t("modelRateCard.current") }}</p>
-      <ModelRateCardStatus class="mt-2" :rate-card="rateCard" />
-      <p v-if="rateCard?.warnings.length" class="mt-2 text-xs text-amber-700">{{ rateCard.warnings.map(warningLabel).join(" · ") }}</p>
-      <p v-if="billingMode === 'METERED' && !rateCard" role="alert" class="mt-2 text-xs font-medium text-amber-700">{{ t("modelRateCard.missingMeteredBinding") }}</p>
-      <p v-if="billingMode === 'FREE'" class="mt-2 text-xs text-gray-500">{{ t("modelRateCard.freePrebindingHint") }}</p>
-    </div>
-
-    <div class="space-y-3 border-t border-gray-100 pt-5">
-      <div><h3 class="text-sm font-semibold text-gray-900">{{ t("modelRateCard.search.title") }}</h3><p class="mt-1 text-xs text-gray-500">{{ t("modelRateCard.search.hint", { kind: modelKind }) }}</p></div>
-      <div class="relative"><Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" /><Input :model-value="searchState.query" class="pl-9" :aria-label="t('modelRateCard.search.title')" :placeholder="t('modelRateCard.search.placeholder')" @update:model-value="searchController.schedule(String($event))" /></div>
-      <div v-if="searchState.loading" class="flex items-center gap-2 py-4 text-sm text-gray-500"><Loader2 class="h-4 w-4 animate-spin" />{{ t("modelRateCard.search.loading") }}</div>
-      <p v-else-if="searchState.error" role="alert" class="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{{ searchState.error }}</p>
-      <p v-else-if="!searchState.items.length" class="rounded-lg border border-dashed border-gray-200 py-6 text-center text-sm text-gray-500">{{ t("modelRateCard.search.empty") }}</p>
-      <div v-else class="grid grid-cols-1 gap-2 lg:grid-cols-2">
-        <article v-for="candidate in searchState.items" :key="candidate.id" class="flex flex-col gap-3 rounded-lg border border-gray-200 p-3 sm:flex-row sm:items-center sm:justify-between">
-          <div class="min-w-0"><p class="truncate text-sm font-medium text-gray-900">{{ candidate.name }}</p><div class="mt-1 flex flex-wrap gap-1.5"><Badge variant="outline">{{ candidate.currency_code }}</Badge><Badge v-if="!candidate.current_version" variant="outline" class="border-amber-300 text-amber-700">{{ t("modelRateCard.search.noCurrent") }}</Badge></div></div>
-          <div class="flex shrink-0 items-center gap-1">
-            <RateCardLatestVersionPopover :rate-card-id="candidate.id" :rate-card-name="candidate.name">
-              <Button variant="ghost" size="sm">
-                <Eye data-icon="inline-start" />{{ t("modelRateCard.actions.preview") }}
-              </Button>
-            </RateCardLatestVersionPopover>
-            <Button size="sm" :disabled="mutationLoading || candidate.id === rateCard?.rate_card_id" @click="bind(candidate)"><Link2 class="h-4 w-4" />{{ rateCard ? t("modelRateCard.actions.switch") : t("modelRateCard.actions.bind") }}</Button>
+    <p
+      v-if="!scenes.length"
+      class="rounded-lg border border-dashed border-gray-200 py-8 text-center text-sm text-gray-500"
+    >
+      {{ $t("rateCardV2.noBillingScenes") }}
+    </p>
+    <article
+      v-for="scene in scenes"
+      :key="scene"
+      class="rounded-xl border border-gray-200 p-3 sm:p-4"
+    >
+      <div
+        class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"
+      >
+        <div>
+          <h3 class="text-sm font-semibold text-gray-900">
+            {{ $t(`modelCapabilities.items.${scene}.label`) }}
+          </h3>
+          <div class="mt-2 flex flex-wrap gap-2">
+            <Badge variant="outline">{{ ensure(scene).mode }}</Badge
+            ><Badge v-if="selectedCard(scene)" variant="outline">{{
+              selectedCard(scene)?.currency_code
+            }}</Badge>
           </div>
-        </article>
+        </div>
+        <Button
+          v-if="selectedCard(scene)"
+          variant="ghost"
+          size="sm"
+          @click="
+            router.push({
+              name: 'RateCardEdit',
+              params: { id: selectedCard(scene)?.id },
+              query: { returnTo: `/model/edit/${modelId}` },
+            })
+          "
+          ><ExternalLink />{{ $t("common.open") }}</Button
+        >
       </div>
-    </div>
-    <p v-if="mutationError" role="alert" class="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{{ mutationError }}</p>
+      <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div>
+          <Label>{{ $t("rateCardV2.billingMode") }}</Label
+          ><Select v-model="ensure(scene).mode"
+            ><SelectTrigger class="mt-1.5 w-full"><SelectValue /></SelectTrigger
+            ><SelectContent
+              ><SelectItem value="FREE">{{ $t("rateCardV2.free") }}</SelectItem
+              ><SelectItem value="METERED">{{
+                $t("rateCardV2.metered")
+              }}</SelectItem></SelectContent
+            ></Select
+          >
+          <p
+            v-if="ensure(scene).mode === 'FREE'"
+            class="mt-1 text-xs text-gray-500"
+          >
+            {{ $t("rateCardV2.freeBindingHint") }}
+          </p>
+        </div>
+        <div>
+          <Label>{{ $t("rateCardV2.searchRateCard") }}</Label>
+          <div class="relative mt-1.5">
+            <Search
+              class="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400"
+            /><Input
+              v-model="ensure(scene).query"
+              class="pl-9"
+              @keyup.enter="load(scene)"
+            />
+          </div>
+        </div>
+        <div>
+          <Label>{{ $t("rateCardV2.rateCard") }}</Label
+          ><Select
+            :model-value="ensure(scene).rateCardId"
+            @update:model-value="selectCard(scene, $event)"
+            ><SelectTrigger class="mt-1.5 w-full"><SelectValue /></SelectTrigger
+            ><SelectContent
+              ><SelectItem value="NONE">{{
+                $t("rateCardV2.unbound")
+              }}</SelectItem
+              ><SelectItem
+                v-for="card in ensure(scene).cards"
+                :key="card.id"
+                :value="String(card.id)"
+                >{{ card.name }} · {{ card.currency_code }}</SelectItem
+              ></SelectContent
+            ></Select
+          >
+          <p class="mt-1 text-xs leading-5 text-gray-500">
+            {{ $t("rateCardV2.effectiveVersionAutomatic") }}
+          </p>
+        </div>
+      </div>
+      <p
+        v-if="ensure(scene).loading"
+        class="mt-3 flex items-center gap-2 text-xs text-gray-500"
+      >
+        <Loader2 class="h-3.5 w-3.5 animate-spin" />{{ $t("common.loading") }}
+      </p>
+      <p
+        v-if="ensure(scene).error"
+        role="alert"
+        class="mt-3 text-sm text-red-700"
+      >
+        {{ ensure(scene).error }}
+      </p>
+      <div class="mt-4 flex flex-col gap-2 sm:flex-row sm:justify-end">
+        <Button
+          variant="outline"
+          :disabled="ensure(scene).saving"
+          @click="clear(scene)"
+          ><Unlink />{{ $t("rateCardV2.clearBinding") }}</Button
+        ><Button :disabled="ensure(scene).saving" @click="save(scene)"
+          ><Loader2 v-if="ensure(scene).saving" class="animate-spin" /><Save
+            v-else
+          />{{ $t("common.save") }}</Button
+        >
+      </div>
+    </article>
   </section>
 </template>

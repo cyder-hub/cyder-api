@@ -3,6 +3,7 @@ import { defineStore } from "pinia";
 
 import { normalizeError } from "@/utils/error";
 import * as modelService from "@/services/models";
+import { getProviderSummaryList } from "@/services/providers";
 import type { ModelSummaryItem } from "@/services/types";
 import {
   buildModelNameById,
@@ -20,8 +21,21 @@ export const useModelStore = defineStore("model", () => {
     loading.value = true;
     error.value = null;
     try {
-      const data = await modelService.getModelSummaryList();
-      models.value = data || [];
+      const [data, providers] = await Promise.all([
+        modelService.getModelSummaryList(),
+        getProviderSummaryList(),
+      ]);
+      const providerById = new Map(providers.map((provider) => [provider.id, provider]));
+      models.value = (data || []).map((model) => {
+        const provider = providerById.get(model.provider_id);
+        return {
+          ...model,
+          provider_key: provider?.provider_key ?? "",
+          provider_name: provider?.name ?? "",
+          provider_enabled: provider?.is_enabled ?? false,
+          provider_channel_type: provider?.channel_type ?? "OPENAI",
+        };
+      });
       return models.value;
     } catch (err) {
       const normalizedError = normalizeError(err);

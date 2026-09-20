@@ -1,6 +1,5 @@
 import { reactive, toRefs } from "vue";
 import { defineStore } from "pinia";
-
 import * as rateCardService from "@/services/rateCards";
 import {
   createRateCardStateController,
@@ -13,20 +12,8 @@ export const useRateCardStore = defineStore("rate-card", () => {
     {
       list: rateCardService.getRateCardList,
       detail: rateCardService.getRateCard,
-      preview: rateCardService.previewRateCard,
     },
     state,
   );
-
-  return {
-    ...toRefs(state),
-    loadList: controller.loadList,
-    loadDetail: controller.loadDetail,
-    markUnsavedChanges: controller.markUnsavedChanges,
-    runDetailMutation: controller.runDetailMutation,
-    runPreview: controller.runPreview,
-    cancelPreview: controller.cancelPreview,
-    clearConflict: controller.clearConflict,
-    stop: controller.stop,
-  };
+  return { ...toRefs(state), ...controller };
 });

@@ -198,6 +198,29 @@ impl<'de> Deserialize<'de> for SecretEncryptionConfig {
 }
 
 impl SecretEncryptionConfig {
+    /// Safe key identifiers accepted by the one-shot R10.2 authentication
+    /// transfer. Key material is never returned.
+    pub fn maintenance_key_fingerprints(&self) -> Vec<String> {
+        let mut values = Vec::with_capacity(2);
+        if let Some(key) = self.encryption_key.as_ref() {
+            values.push(
+                crate::service::secret_encryption::key_fingerprint(key)
+                    .as_str()
+                    .to_owned(),
+            );
+        }
+        if let Some(key) = self.previous_encryption_key() {
+            values.push(
+                crate::service::secret_encryption::key_fingerprint(&key)
+                    .as_str()
+                    .to_owned(),
+            );
+        }
+        values.sort();
+        values.dedup();
+        values
+    }
+
     pub(crate) fn validate_for_runtime(&self) -> Result<(), String> {
         if self.encryption_key.is_none() {
             return Err(

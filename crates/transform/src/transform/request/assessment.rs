@@ -128,7 +128,7 @@ pub fn assess_generation_request(
     is_stream: bool,
 ) -> TransformResult<GenerationRequestAssessment> {
     let definition = target_api.definition().map_err(|_| rejected_api())?;
-    if definition.operation != RequestOperation::Generation
+    if !definition.implements_operation(RequestOperation::Conversation)
         || (is_stream && !definition.supports_streaming)
         || upstream_model.trim().is_empty()
     {

@@ -56,6 +56,8 @@ impl CurrentPatchRow {
         let request_contract = match self.request_contract.as_str() {
             "CHAT_COMPLETIONS" => ApiRequestContractId::ChatCompletions,
             "RESPONSES" => ApiRequestContractId::Responses,
+            "IMAGES_GENERATIONS" => ApiRequestContractId::ImagesGenerations,
+            "IMAGES_EDITS" => ApiRequestContractId::ImagesEdits,
             "ANTHROPIC_MESSAGES" => ApiRequestContractId::AnthropicMessages,
             "GEMINI_GENERATE_CONTENT" => ApiRequestContractId::GeminiGenerateContent,
             _ => return Err(RequestPatchVersionedReadError::Inconsistent),

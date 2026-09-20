@@ -1,9 +1,10 @@
 mod auth;
 mod cancellation;
+mod conversation;
 mod error;
 mod gemini;
-mod generation;
 mod handlers;
+mod images;
 pub(crate) mod logging;
 mod models;
 mod pipeline;
@@ -21,8 +22,6 @@ mod utility;
 mod direct_execution_regression;
 #[cfg(test)]
 mod error_contract_regression;
-#[cfg(test)]
-mod record_evidence_regression;
 
 #[cfg(test)]
 pub(crate) use auth::{ApiKeyPosition, admit_api_key_request, check_system_api_key};

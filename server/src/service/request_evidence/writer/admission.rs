@@ -11,35 +11,29 @@ pub(crate) enum EvidenceAdmissionResult {
 
 pub(crate) struct EvidenceSubmission {
     pub(super) sequence: SubmissionSequence,
-    pub(super) envelope: EvidenceEnvelopeV16,
+    pub(super) input: TerminalRequestInputV17,
     pub(super) resources: SubmissionResources,
 }
 
 impl EvidenceSubmission {
     #[cfg(test)]
-    pub(crate) fn new<E>(sequence: SubmissionSequence, envelope: E) -> Self
-    where
-        E: Into<EvidenceEnvelopeV16>,
-    {
+    pub(crate) fn new(sequence: SubmissionSequence, input: TerminalRequestInputV17) -> Self {
         Self {
             sequence,
-            envelope: envelope.into(),
+            input,
             resources: SubmissionResources::default(),
         }
     }
 
-    pub(crate) fn with_resources<E>(
+    pub(crate) fn with_resources(
         sequence: SubmissionSequence,
-        envelope: E,
+        input: TerminalRequestInputV17,
         artifact_ownership: Vec<ArtifactOwnershipGuard>,
         credit_lease: Option<CreditRuntimeLease>,
-    ) -> Self
-    where
-        E: Into<EvidenceEnvelopeV16>,
-    {
+    ) -> Self {
         Self {
             sequence,
-            envelope: envelope.into(),
+            input,
             resources: SubmissionResources {
                 _artifact_ownership: artifact_ownership,
                 credit_lease,
@@ -106,7 +100,7 @@ impl Drop for AdmissionWaiterGuard {
 pub(super) struct PendingAdmission {
     pub(super) sequence: SubmissionSequence,
     pub(super) request_id: RequestRecordId,
-    pub(super) envelope: Option<EvidenceEnvelopeV16>,
+    pub(super) input: Option<TerminalRequestInputV17>,
     pub(super) resources: Option<SubmissionResources>,
     pub(super) reservation: Option<ByteReservation>,
     pub(super) shared: Arc<WriterShared>,
@@ -116,15 +110,15 @@ pub(super) struct PendingAdmission {
 impl PendingAdmission {
     pub(super) fn new(
         sequence: SubmissionSequence,
-        envelope: EvidenceEnvelopeV16,
+        input: TerminalRequestInputV17,
         resources: SubmissionResources,
         reservation: ByteReservation,
         shared: Arc<WriterShared>,
     ) -> Self {
         Self {
             sequence,
-            request_id: envelope.request_id().clone(),
-            envelope: Some(envelope),
+            request_id: input.envelope.request_id().clone(),
+            input: Some(input),
             resources: Some(resources),
             reservation: Some(reservation),
             shared,
@@ -136,9 +130,9 @@ impl PendingAdmission {
         self.completed = true;
         BufferedSubmission::new(
             self.sequence,
-            self.envelope
+            self.input
                 .take()
-                .expect("pending evidence Envelope should be consumed once"),
+                .expect("pending terminal Evidence input should be consumed once"),
             self.resources
                 .take()
                 .expect("pending evidence resources should be consumed once"),

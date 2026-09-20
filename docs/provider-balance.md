@@ -156,10 +156,10 @@ Authorization: Bearer cyder-...
 
 所有响应都带 `Cache-Control: no-store`，401 另带 `WWW-Authenticate: Bearer`。该读取使用当前 credential hash、Key 生命周期和账户/投影的一条 SQL snapshot；它不经过生成 ACL、RPM、并发或请求/token 配额，不创建 RequestRecord、UsageFact、CostFact、信用流水或 Evidence，也不修改账户。它只显示已经进入持久投影的 available balance，不包含尚未生成或尚未入账的实时费用。
 
-## 配置迁移、升级与回退
+## R10.2 切换与回退
 
-普通 Portable Config 在 R10 渠道开发期关闭，因此余额配置没有导出、导入或 Apply 路径。升级前应备份数据库；需要跨实例迁移时由管理员在空 R10.1 目标上手工重建 Provider 根余额配置和对应 Credential。查询结果、错误与查询时间不迁移，生产切换和回退均由管理员负责。
+Portable Config 当前不可用，因此余额查询配置没有导出、导入或 Apply 路径。R10.2 从 R10.1 或 R10.3 注册前缀执行待处理 migration 时保留 Provider 根余额配置和对应 Credential；查询结果、错误和查询时刻仍不作为持久化迁移事实。
 
-SQLite/PostgreSQL 增量迁移只给 `provider` 根增加 nullable 配置列并更新已知 Schema 前缀。回退本次 migration 会丢失新增配置，因此回退前必须按既有运维流程备份；它不会回写 ProviderVersion、余额结果、账户、凭证或历史 Evidence。不要让旧二进制打开已经应用新 Schema 的数据库。
+切换前备份并停用完整旧环境，为新数据库、Artifact 和 cache 使用独立 namespace。回退时恢复匹配的旧 binary、YAML、数据库、Artifact 和 cache，不能把新环境形成的事实合并回旧环境。详见 [R10.2 operator cutover](r10.2-operator-cutover.md)。
 
 更完整的接口结构见 [Manager Provider OpenAPI](openapi/manager-provider.openapi.yaml) 和 [Account Balance OpenAPI](openapi/account-balance.openapi.yaml)；关闭边界见 [Portable Config](portable-config.md)。

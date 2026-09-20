@@ -1,130 +1,86 @@
 <template>
-  <section class="space-y-4 px-4 py-4 sm:px-6">
-    <div v-if="runtimeError" class="flex items-center justify-between gap-3 border-b border-amber-200 pb-3 text-xs text-amber-800">
-      <span>{{ runtimeError }}</span>
-      <Button variant="ghost" size="sm" @click="$emit('retry-runtime')">{{ t("common.retry") }}</Button>
-    </div>
-    <div v-else-if="runtimeLoading" class="flex items-center text-xs text-muted-foreground">
-      <Loader2 class="mr-2 size-4 animate-spin" />{{ t("recordPage.cost.runtime.loading") }}
-    </div>
-
-    <div v-if="loading" class="flex min-h-64 items-center justify-center">
-      <Loader2 class="mr-2 size-5 animate-spin text-muted-foreground" />
-      <span class="text-sm text-muted-foreground">{{ t("recordPage.cost.loading") }}</span>
-    </div>
-    <div v-else-if="error" class="flex min-h-64 flex-col items-center justify-center text-center">
-      <CircleAlert class="size-7 text-destructive" />
-      <p class="mt-3 text-sm font-semibold">{{ t("recordPage.cost.errors.title") }}</p>
-      <p class="mt-1 max-w-xl text-xs text-muted-foreground">{{ error }}</p>
-      <Button variant="outline" size="sm" class="mt-4" @click="$emit('retry')">{{ t("common.retry") }}</Button>
+  <section class="space-y-5" data-record-cost-v2>
+    <div class="flex flex-wrap gap-2">
+      <Badge variant="outline">{{ label(record.cost.rating_status) }}</Badge>
+      <Badge v-if="record.cost.unknown_component_count" variant="destructive">
+        {{ t("recordV2.unknownComponents", { count: record.cost.unknown_component_count }) }}
+      </Badge>
+      <Badge v-if="record.settlement_status" variant="outline">{{ label(record.settlement_status) }}</Badge>
     </div>
 
-    <template v-else-if="view">
-      <RecordMoneySummary :view="view" />
-      <p v-if="!view.local" class="py-16 text-center text-sm text-muted-foreground">
-        {{ t("recordPage.cost.empty.title") }}
-      </p>
-
-      <template v-if="view.local">
-        <div class="flex flex-wrap items-center gap-2">
-          <Badge variant="outline" :class="costStatusTone(view.local.fact.status)">
-            {{ t(`recordPage.cost.status.${view.local.fact.status}`) }}
-          </Badge>
-          <span v-if="view.local.fact.calculated" class="text-lg font-semibold">
-            {{ money(view.local.fact.calculated) }}
-          </span>
-          <span v-else-if="view.local.fact.known_subtotal" class="text-lg font-semibold">
-            {{ money(view.local.fact.known_subtotal) }}
-          </span>
-          <span v-if="view.local.fact.non_billable_reason" class="text-xs text-muted-foreground">
-            {{ view.local.fact.non_billable_reason }}
-          </span>
-          <span class="ml-auto text-xs text-muted-foreground">{{ timestamp(view.local.created_at) }}</span>
-        </div>
-
-        <div v-if="view.local.fact.lines.length" class="overflow-hidden border border-border">
-          <Table>
-            <TableHeader>
-              <TableRow class="bg-muted/50 hover:bg-muted/50">
-                <TableHead>{{ t("recordPage.cost.fields.meter") }}</TableHead>
-                <TableHead>{{ t("recordPage.cost.fields.usageQuantity") }}</TableHead>
-                <TableHead>{{ t("recordPage.cost.fields.unitPrice") }}</TableHead>
-                <TableHead>{{ t("recordPage.cost.fields.adjustmentFactor") }}</TableHead>
-                <TableHead class="text-right">{{ t("recordPage.cost.fields.lineAmount") }}</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              <TableRow v-for="line in view.local.fact.lines" :key="line.ordinal">
-                <TableCell class="font-medium">{{ usageMeterLabel(line.meter, t) }}</TableCell>
-                <TableCell class="font-mono text-xs">{{ integer(line.usage_quantity) }}</TableCell>
-                <TableCell class="font-mono text-xs">{{ formatPicoAmount(line.quoted_amount_picos, line.currency) || unavailable }}</TableCell>
-                <TableCell class="font-mono text-xs">{{ adjustment(line.adjustment_factor_ppm) }}</TableCell>
-                <TableCell class="text-right font-mono text-xs font-medium">{{ formatPicoAmount(line.amount_picos, line.currency) || unavailable }}</TableCell>
-              </TableRow>
-            </TableBody>
-          </Table>
-        </div>
-
-        <div v-if="view.settlement" class="grid grid-cols-2 gap-4 border-t border-border pt-3 text-xs sm:grid-cols-3">
-          <CostField :label="t('recordPage.cost.fields.settlementAccountAmount')" :value="settlementAmount" />
-          <CostField :label="t('recordPage.cost.fields.settledAt')" :value="timestamp(view.settlement.created_at)" />
-          <CostField :label="t('recordPage.cost.settlement.title')" :value="t(`recordPage.cost.settlement.status.${view.settlement.status}`)" />
-          <CostField v-if="view.settlement.failure_reason" :label="t('recordPage.cost.fields.settlementFailure')" :value="view.settlement.failure_reason" />
-        </div>
-
-        <div v-if="view.local.fact.issues.length" class="border-t border-amber-200 pt-3">
-          <div v-for="issue in view.local.fact.issues" :key="issue.ordinal" class="py-1 text-xs text-amber-800">
-            <span class="font-medium">{{ issue.code }}</span>
-            <span v-if="issue.meter"> · {{ usageMeterLabel(issue.meter, t) }}</span>
-            <span v-if="issue.safe_message"> · {{ issue.safe_message }}</span>
+    <div v-if="record.cost_components.length" class="space-y-3">
+      <article v-for="component in record.cost_components" :key="component.component_ordinal" class="rounded-lg border border-border p-4">
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-semibold">{{ t("recordV2.component", { ordinal: component.component_ordinal }) }} · {{ label(component.component_role) }}</h3>
+            <p class="mt-1 text-xs text-muted-foreground">{{ t("recordV2.providerModelIds", { provider: component.provider_id, model: component.model_id }) }}</p>
           </div>
+          <Badge variant="outline">{{ label(component.rating_status) }}</Badge>
         </div>
-      </template>
+        <dl class="mt-4 grid gap-3 text-xs sm:grid-cols-3">
+          <MoneyField :label="t('recordV2.originalAmount')" :amount="component.source_amount_picos" :currency="component.source_currency_code" />
+          <MoneyField :label="t('recordV2.usdProjection')" :amount="component.usd_amount_picos" currency="USD" />
+          <MoneyField
+            :label="t('recordV2.accountAmount')"
+            :amount="settlementFor(component.component_ordinal)?.converted_amount_picos ?? null"
+            :currency="settlementFor(component.component_ordinal)?.account_currency_code ?? null"
+          />
+        </dl>
+        <p v-if="componentReason(component.component_ordinal)" class="mt-3 break-words rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
+          {{ componentReason(component.component_ordinal) }}
+        </p>
+      </article>
+    </div>
+    <p v-else class="text-sm text-muted-foreground">{{ t("recordV2.noCostComponents") }}</p>
 
-    </template>
+    <article v-if="record.credit_settlement" class="rounded-lg border border-border p-4">
+      <h3 class="text-sm font-semibold">{{ t("recordV2.settlement") }}</h3>
+      <dl class="mt-3 grid gap-3 text-xs sm:grid-cols-3">
+        <div><dt class="text-muted-foreground">{{ t("recordV2.status") }}</dt><dd class="mt-1">{{ label(record.credit_settlement.status) }}</dd></div>
+        <div><dt class="text-muted-foreground">{{ t("recordV2.creditAccount") }}</dt><dd class="mt-1 font-mono">{{ record.credit_settlement.credit_account_id ?? t("common.notAvailable") }}</dd></div>
+        <MoneyField :label="t('recordV2.accountAmount')" :amount="record.credit_settlement.converted_amount_picos" :currency="record.credit_settlement.account_currency_code" />
+      </dl>
+      <p v-if="record.credit_settlement.failure_reason" class="mt-3 text-xs text-destructive">{{ record.credit_settlement.failure_reason }}</p>
+      <p v-if="record.credit_settlement.unknown_exposure_added" class="mt-3 text-xs text-amber-700">{{ t("recordV2.unknownExposure") }}</p>
+    </article>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, defineComponent, h } from "vue";
+import { defineComponent, h, type PropType } from "vue";
 import { useI18n } from "vue-i18n";
-import { CircleAlert, Loader2 } from "lucide-vue-next";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import type { CostFactView, MoneyPicos, RequestEvidenceRuntime } from "@/services/types";
-import { usageMeterLabel } from "@/utils/usageMeter";
-import { costStatusTone, formatCostInteger, formatCostUtc, formatPicoAmount } from "../composables/costPresentation";
-import RecordMoneySummary from "./RecordMoneySummary.vue";
+import type { RequestRecordDetail } from "@/services/types";
+import { formatPicoAmount } from "../composables/costPresentation";
 
-const props = defineProps<{
-  loading: boolean;
-  error: string | null;
-  view: CostFactView | null;
-  runtimeLoading: boolean;
-  runtimeError: string | null;
-  runtime: RequestEvidenceRuntime | null;
-}>();
-defineEmits<{ retry: []; "retry-runtime": [] }>();
-const { t } = useI18n();
-const unavailable = computed(() => t("common.notAvailable"));
-const integer = (value: number | null | undefined) => formatCostInteger(value) ?? unavailable.value;
-const timestamp = (value: number | null | undefined) => formatCostUtc(value) ?? unavailable.value;
-const money = (value: MoneyPicos) => formatPicoAmount(value.amount_picos, value.currency) ?? unavailable.value;
-const adjustment = (ppm: number) => `${(ppm / 10_000).toLocaleString(undefined, { maximumFractionDigits: 4 })}%`;
-const settlementAmount = computed(() => {
-  const settlement = props.view?.settlement;
-  return settlement?.converted_amount_picos == null
-    ? unavailable.value
-    : formatPicoAmount(settlement.converted_amount_picos, settlement.account_currency) ?? unavailable.value;
-});
+const props = defineProps<{ record: RequestRecordDetail }>();
+const { t, te } = useI18n();
+const label = (value: string | null) => {
+  if (!value) return t("common.notAvailable");
+  const key = `recordPage.diagnostics.enum.${value}`;
+  return te(key) ? t(key) : value;
+};
+const settlementFor = (ordinal: number) => props.record.credit_settlement?.components.find((item) => item.component_ordinal === ordinal) ?? null;
+const componentReason = (ordinal: number) => {
+  const settlement = settlementFor(ordinal);
+  if (settlement?.issue_code) return label(settlement.issue_code);
+  const component = props.record.cost_components.find((item) => item.component_ordinal === ordinal);
+  if (component?.source_amount_picos == null) return t("recordV2.missingSourceAmount");
+  if (component.usd_amount_picos == null) return t("recordV2.missingUsdProjection");
+  if (props.record.credit_settlement && settlement?.converted_amount_picos == null) return t("recordV2.missingAccountAmount");
+  return "";
+};
 
-const CostField = defineComponent({
-  props: { label: { type: String, required: true }, value: { type: String, required: true } },
-  setup(fieldProps) {
-    return () => h("div", { class: "min-w-0" }, [
-      h("dt", { class: "text-muted-foreground" }, fieldProps.label),
-      h("dd", { class: "mt-1 break-words font-mono text-foreground" }, fieldProps.value),
+const MoneyField = defineComponent({
+  props: {
+    label: { type: String, required: true },
+    amount: { type: Number as PropType<number | null>, default: null },
+    currency: { type: String as PropType<string | null>, default: null },
+  },
+  setup(field) {
+    return () => h("div", [
+      h("dt", { class: "text-muted-foreground" }, field.label),
+      h("dd", { class: "mt-1 font-mono" }, field.amount == null || !field.currency ? t("common.notAvailable") : formatPicoAmount(field.amount, field.currency) ?? t("common.notAvailable")),
     ]);
   },
 });

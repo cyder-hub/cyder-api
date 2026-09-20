@@ -40,7 +40,6 @@ defineProps<{
 defineEmits<{
   edit: [provider: ProviderSummaryItem];
   records: [provider: ProviderSummaryItem];
-  delete: [provider: ProviderSummaryItem];
   balanceDetails: [provider: ProviderSummaryItem];
 }>();
 
@@ -92,7 +91,6 @@ const { t } = useI18n();
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
             <DropdownMenuGroup>
-              <DropdownMenuItem class="text-destructive" @select="$emit('delete', provider)">{{ t("common.delete") }}</DropdownMenuItem>
             </DropdownMenuGroup>
           </DropdownMenuContent>
         </DropdownMenu>

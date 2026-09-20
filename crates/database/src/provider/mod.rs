@@ -6,17 +6,12 @@ use crate::DbResult;
 use crate::error::PersistenceError;
 use crate::request_patch::{RequestPatchVariantAggregate, RequestPatchVariantRepository};
 use crate::runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute};
-use crate::schema::db_enum::{
-    DbBillingMode, DbChannelCredentialForm, DbChannelType, DbModelKind, DbProviderApiKeyMode,
-};
+use crate::schema::db_enum::{DbChannelCredentialForm, DbChannelType, DbProviderApiKeyMode};
 use crate::{IncompleteStoredSecret, StoredProviderSecretEnvelope, StoredSecretEnvelope};
 use cyder_domain::channel::{
     CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, ChannelCredentialForm, ChannelType,
 };
-use cyder_domain::enums::{BillingMode, ModelKind, ProviderApiKeyMode};
-use cyder_domain::model::{
-    Model, ModelRoot, ModelVersion, VersionedModelAggregate, normalize_initial_upstream_name,
-};
+use cyder_domain::enums::ProviderApiKeyMode;
 use cyder_domain::provider::balance::ProviderBalanceQueryConfig;
 use cyder_domain::provider::{
     Provider, ProviderAggregate, ProviderCatalogAggregate, ProviderCredentialSummary, ProviderRoot,
@@ -404,10 +399,6 @@ pub struct BootstrapProviderInput {
     pub key_last4: String,
     pub encrypted_secret: StoredSecretEnvelope,
     pub secret_hmac: String,
-    pub model_name: String,
-    pub real_model_name: Option<String>,
-    pub model_kind: ModelKind,
-    pub billing_mode: BillingMode,
 }
 
 impl std::fmt::Debug for BootstrapProviderInput {
@@ -418,7 +409,6 @@ impl std::fmt::Debug for BootstrapProviderInput {
             .field("channel_type", &self.channel_type)
             .field("credential_id", &self.credential_id)
             .field("credential_form", &self.credential_form)
-            .field("model_kind", &self.model_kind)
             .field("secret_material", &"<redacted>")
             .finish_non_exhaustive()
     }
@@ -428,7 +418,6 @@ impl std::fmt::Debug for BootstrapProviderInput {
 pub struct BootstrapProviderResult {
     pub provider: ProviderAggregate,
     pub created_credential: ProviderCredentialSummary,
-    pub created_model: Model,
 }
 
 #[derive(Debug, Serialize)]
@@ -774,46 +763,6 @@ impl ProviderRepository {
             )))
         })?;
 
-        let model_id = database.id_generator().generate_id();
-        let upstream_model_name =
-            normalize_initial_upstream_name(&input.model_name, input.real_model_name.as_deref())
-                .map_err(|error| {
-                    PersistenceError::ParamInvalid(Some(format!(
-                        "Provider bootstrap Model is invalid: {error}"
-                    )))
-                })?;
-        let model_aggregate = VersionedModelAggregate {
-            root: ModelRoot {
-                id: model_id,
-                provider_id: input.provider_id,
-                current_version_id: model_id,
-                current_public_name: input.model_name.clone(),
-                model_kind: input.model_kind,
-                billing_mode: input.billing_mode,
-                current_rate_card_id: None,
-                revision: 0,
-                deleted_at: None,
-                created_at: current_time,
-                updated_at: current_time,
-            },
-            current: ModelVersion {
-                id: model_id,
-                model_id,
-                provider_id: input.provider_id,
-                version_no: 1,
-                public_name: input.model_name.clone(),
-                upstream_model_name,
-                is_enabled: true,
-                direct_access_enabled: true,
-                created_at: current_time,
-            },
-        };
-        model_aggregate.validate().map_err(|error| {
-            PersistenceError::ParamInvalid(Some(format!(
-                "Provider bootstrap Model is invalid: {error}"
-            )))
-        })?;
-
         let config_json = provider_aggregate
             .current
             .channel_config
@@ -898,45 +847,6 @@ impl ProviderRepository {
                         )
                         .await
                         .map_err(PersistenceError::from)?;
-                        let model_root = &model_aggregate.root;
-                        diesel_async::RunQueryDsl::execute(
-                            diesel::insert_into(model::table).values((
-                                model::dsl::id.eq(model_root.id),
-                                model::dsl::provider_id.eq(model_root.provider_id),
-                                model::dsl::current_version_id.eq(model_root.current_version_id),
-                                model::dsl::current_public_name.eq(&model_root.current_public_name),
-                                model::dsl::model_kind.eq(DbModelKind::from(model_root.model_kind)),
-                                model::dsl::billing_mode
-                                    .eq(DbBillingMode::from(model_root.billing_mode)),
-                                model::dsl::current_rate_card_id.eq(None::<i64>),
-                                model::dsl::revision.eq(model_root.revision),
-                                model::dsl::deleted_at.eq(None::<i64>),
-                                model::dsl::created_at.eq(model_root.created_at),
-                                model::dsl::updated_at.eq(model_root.updated_at),
-                            )),
-                            &mut *conn,
-                        )
-                        .await
-                        .map_err(PersistenceError::from)?;
-                        let model_version = &model_aggregate.current;
-                        diesel_async::RunQueryDsl::execute(
-                            diesel::insert_into(model_version::table).values((
-                                model_version::dsl::id.eq(model_version.id),
-                                model_version::dsl::model_id.eq(model_version.model_id),
-                                model_version::dsl::provider_id.eq(model_version.provider_id),
-                                model_version::dsl::version_no.eq(model_version.version_no),
-                                model_version::dsl::public_name.eq(&model_version.public_name),
-                                model_version::dsl::upstream_model_name
-                                    .eq(&model_version.upstream_model_name),
-                                model_version::dsl::is_enabled.eq(model_version.is_enabled),
-                                model_version::dsl::direct_access_enabled
-                                    .eq(model_version.direct_access_enabled),
-                                model_version::dsl::created_at.eq(model_version.created_at),
-                            )),
-                            &mut *conn,
-                        )
-                        .await
-                        .map_err(PersistenceError::from)?;
                         Ok::<(), PersistenceError>(())
                     })
                 })
@@ -954,11 +864,9 @@ impl ProviderRepository {
                         "Provider bootstrap Credential projection is missing".to_string(),
                     ))
                 })?;
-        let created_model = crate::model::ModelRepository::get_by_id(database, model_id).await?;
         Ok(BootstrapProviderResult {
             provider,
             created_credential,
-            created_model,
         })
     }
 
@@ -1032,9 +940,15 @@ impl ProviderRepository {
                             Vec::new()
                         } else {
                             diesel_async::RunQueryDsl::load::<Option<i64>>(
-                                model::table
-                                    .filter(model::dsl::id.eq_any(&model_ids))
-                                    .select(model::dsl::current_rate_card_id),
+                                model_billing_profile::table
+                                    .inner_join(
+                                        model_billing_profile_version::table
+                                            .on(model_billing_profile_version::dsl::id.eq(
+                                                model_billing_profile::dsl::current_version_id,
+                                            )),
+                                    )
+                                    .filter(model_billing_profile::dsl::model_id.eq_any(&model_ids))
+                                    .select(model_billing_profile_version::dsl::rate_card_id),
                                 &mut *conn,
                             )
                             .await

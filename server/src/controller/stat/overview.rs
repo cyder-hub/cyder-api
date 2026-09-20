@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
 use axum::extract::{RawQuery, State};
+use chrono::{TimeZone, Utc};
+use cyder_database::query_v2::{RequestStatV2, SystemOverviewV2};
 use serde::Serialize;
 
 use crate::{
@@ -8,17 +10,16 @@ use crate::{
     service::{app_state::AppState, runtime::RuntimeStateBackendOperatorStatus},
     utils::HttpResult,
 };
-use cyder_database::stat::{SystemOverviewStats, TodayRequestRecordStats};
 
 use super::{
-    configured_timezone, reject_query,
+    reject_query,
     task_supervision::{TaskSupervisionResponse, project_task_supervision},
 };
 
 #[derive(Serialize, Debug)]
 pub(super) struct SystemOverviewResponse {
     #[serde(flatten)]
-    stats: SystemOverviewStats,
+    stats: SystemOverviewV2,
     runtime_state_backend: RuntimeStateBackendOperatorStatus,
     task_supervision: TaskSupervisionResponse,
 }
@@ -41,11 +42,22 @@ pub(super) async fn system_overview_stats(
 
 pub(super) async fn today_request_record_stats(
     State(app_state): State<Arc<AppState>>,
-) -> Result<HttpResult<TodayRequestRecordStats>, ManagerApiError> {
-    let timezone = configured_timezone(&app_state);
+) -> Result<HttpResult<RequestStatV2>, ManagerApiError> {
+    let now = Utc::now();
+    let timezone = app_state.cost_analysis_timezone().timezone();
+    let local_midnight = now
+        .with_timezone(&timezone)
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .ok_or(ManagerApiError::DatabaseFatal(None))?;
+    let from_ms = timezone
+        .from_local_datetime(&local_midnight)
+        .earliest()
+        .ok_or(ManagerApiError::DatabaseFatal(None))?
+        .timestamp_millis();
     let stats = app_state
         .metrics()
-        .today_request_record_stats(timezone.as_deref())
+        .request_stats(from_ms, now.timestamp_millis())
         .await?;
     Ok(HttpResult::new(stats))
 }

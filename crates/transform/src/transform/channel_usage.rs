@@ -1,22 +1,20 @@
 //! Original-response usage selected by frozen channel/API identity.
 //! Historical wire observers retain their original producer semantics.
+use crate::wire_usage::{
+    WireDetail as D, WireEvidenceSource as S, WireField as F, WireIssueReason as R, WireMeter as M,
+    WireUsageObservation,
+};
+use crate::wire_usage::{WireProfileError, WireUsageError, WireUsageOperation, WireUsageProfile};
 use cyder_domain::channel::ChannelApiIdentity;
-use cyder_domain::usage::{
-    UsageDetail as D, UsageEvidenceSource as S, UsageField as F, UsageIssueReason as R,
-    UsageMeter as M, UsageObservation,
-};
-use cyder_domain::usage::{
-    UsageDomainError, UsageOperation, UsageProducerProfile, UsageProfileError,
-};
 use serde_json::Value;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum ChannelUsageError {
     #[error(transparent)]
-    Profile(#[from] UsageProfileError),
+    Profile(#[from] WireProfileError),
     #[error(transparent)]
-    Domain(#[from] UsageDomainError),
+    Domain(#[from] WireUsageError),
     #[error("input image count overflow")]
     ImageCountOverflow,
     #[error("invalid ClinePass non-stream response envelope")]
@@ -27,34 +25,34 @@ pub fn observe_channel_generation_usage_bytes(
     body: &[u8],
     channel_api: &ChannelApiIdentity,
     required: bool,
-) -> Result<Option<UsageObservation>, ChannelUsageError> {
-    let profile = UsageProducerProfile::for_channel_api(channel_api)?;
-    if profile.operation() != UsageOperation::Generation {
-        return Err(UsageProfileError::UnsupportedChannelApi {
+) -> Result<Option<WireUsageObservation>, ChannelUsageError> {
+    let profile = WireUsageProfile::for_channel_api(channel_api)?;
+    if profile.operation() != WireUsageOperation::Conversation {
+        return Err(WireProfileError::UnsupportedChannelApi {
             channel_api: *channel_api,
         }
         .into());
     }
     match profile {
-        UsageProducerProfile::DeepseekChatGeneration
-        | UsageProducerProfile::DeepseekResponsesGeneration
-        | UsageProducerProfile::DeepseekMessagesGeneration
-        | UsageProducerProfile::ClinepassChatGeneration => {
+        WireUsageProfile::DeepseekChatConversation
+        | WireUsageProfile::DeepseekResponsesConversation
+        | WireUsageProfile::DeepseekMessagesConversation
+        | WireUsageProfile::ClinepassChatConversation => {
             Ok(observe_declared_usage_bytes(profile, body, required)?)
         }
-        UsageProducerProfile::OpenAiGeneration => {
+        WireUsageProfile::OpenAiConversation => {
             Ok(super::providers::openai::observe_openai_response_usage_bytes(body, required)?)
         }
-        UsageProducerProfile::ResponsesGeneration => Ok(
+        WireUsageProfile::ResponsesConversation => Ok(
             super::providers::responses::observe_responses_usage_bytes(body, required)?,
         ),
-        UsageProducerProfile::AnthropicGeneration => Ok(
+        WireUsageProfile::AnthropicConversation => Ok(
             super::providers::anthropic::observe_anthropic_response_usage_bytes(body, required)?,
         ),
-        UsageProducerProfile::GeminiGeneration => Ok(
+        WireUsageProfile::GeminiConversation => Ok(
             super::providers::gemini::observe_gemini_usage_bytes(body, required)?,
         ),
-        _ => Err(UsageProfileError::UnsupportedChannelApi {
+        _ => Err(WireProfileError::UnsupportedChannelApi {
             channel_api: *channel_api,
         }
         .into()),
@@ -67,7 +65,7 @@ pub fn observe_channel_non_stream_generation_usage_bytes(
     body: &[u8],
     channel_api: &ChannelApiIdentity,
     required: bool,
-) -> Result<Option<UsageObservation>, ChannelUsageError> {
+) -> Result<Option<WireUsageObservation>, ChannelUsageError> {
     let content = if channel_api.channel_type == cyder_domain::channel::ChannelType::Clinepass {
         super::clinepass_response::usage_body_bytes(body)
             .map_err(|_| ChannelUsageError::ClinepassNonStreamEnvelope)?
@@ -104,7 +102,7 @@ impl<'de> serde::Deserialize<'de> for ObjectPairs<'de> {
         deserializer.deserialize_map(PairsVisitor)
     }
 }
-pub(in crate::transform) fn duplicate_fields(profile: UsageProducerProfile, raw: &[u8]) -> Vec<F> {
+pub(in crate::transform) fn duplicate_fields(profile: WireUsageProfile, raw: &[u8]) -> Vec<F> {
     fn pairs(raw: &[u8]) -> Option<ObjectPairs<'_>> {
         serde_json::from_slice(raw).ok()
     }
@@ -122,13 +120,13 @@ pub(in crate::transform) fn duplicate_fields(profile: UsageProducerProfile, raw:
     let mut usages = values(&root, "usage");
     let responses = values(&root, "response");
     let mut fields = Vec::new();
-    if profile == UsageProducerProfile::DeepseekResponsesGeneration && responses.len() > 1 {
+    if profile == WireUsageProfile::DeepseekResponsesConversation && responses.len() > 1 {
         return tokens(profile);
     }
     let nested = responses
         .first()
         .and_then(|response| pairs(response.get().as_bytes()));
-    if profile == UsageProducerProfile::DeepseekResponsesGeneration {
+    if profile == WireUsageProfile::DeepseekResponsesConversation {
         if let Some(response) = nested.as_ref() {
             usages.extend(values(response, "usage"));
         }
@@ -141,7 +139,7 @@ pub(in crate::transform) fn duplicate_fields(profile: UsageProducerProfile, raw:
     let delta = deltas
         .first()
         .and_then(|delta| pairs(delta.get().as_bytes()));
-    if profile == UsageProducerProfile::DeepseekMessagesGeneration {
+    if profile == WireUsageProfile::DeepseekMessagesConversation {
         if messages.len() > 1 || deltas.len() > 1 {
             return tokens(profile);
         }
@@ -175,7 +173,7 @@ pub(in crate::transform) fn duplicate_fields(profile: UsageProducerProfile, raw:
         ),
         (
             "input_tokens",
-            if profile == UsageProducerProfile::DeepseekMessagesGeneration {
+            if profile == WireUsageProfile::DeepseekMessagesConversation {
                 &input[..1]
             } else {
                 &input[..]
@@ -186,16 +184,16 @@ pub(in crate::transform) fn duplicate_fields(profile: UsageProducerProfile, raw:
         ("output_tokens", output.as_slice()),
     ] {
         let declared = match profile {
-            UsageProducerProfile::ClinepassChatGeneration => {
+            WireUsageProfile::ClinepassChatConversation => {
                 matches!(key, "prompt_tokens" | "completion_tokens")
             }
-            UsageProducerProfile::DeepseekChatGeneration => {
+            WireUsageProfile::DeepseekChatConversation => {
                 key.starts_with("prompt_") || key == "completion_tokens"
             }
-            UsageProducerProfile::DeepseekResponsesGeneration => {
+            WireUsageProfile::DeepseekResponsesConversation => {
                 matches!(key, "input_tokens" | "output_tokens")
             }
-            UsageProducerProfile::DeepseekMessagesGeneration => matches!(
+            WireUsageProfile::DeepseekMessagesConversation => matches!(
                 key,
                 "input_tokens" | "output_tokens" | "cache_read_input_tokens"
             ),
@@ -219,12 +217,12 @@ pub(in crate::transform) fn duplicate_fields(profile: UsageProducerProfile, raw:
         ("output_tokens_details", "reasoning_tokens", &output[1..]),
     ] {
         let declared = match profile {
-            UsageProducerProfile::DeepseekChatGeneration
-            | UsageProducerProfile::ClinepassChatGeneration => matches!(
+            WireUsageProfile::DeepseekChatConversation
+            | WireUsageProfile::ClinepassChatConversation => matches!(
                 container,
                 "prompt_tokens_details" | "completion_tokens_details"
             ),
-            UsageProducerProfile::DeepseekResponsesGeneration => {
+            WireUsageProfile::DeepseekResponsesConversation => {
                 matches!(container, "input_tokens_details" | "output_tokens_details")
             }
             _ => false,
@@ -255,10 +253,10 @@ pub(in crate::transform) fn duplicate_fields(profile: UsageProducerProfile, raw:
 }
 
 pub(in crate::transform) fn observe_declared_usage_bytes(
-    profile: UsageProducerProfile,
+    profile: WireUsageProfile,
     body: &[u8],
     required: bool,
-) -> Result<Option<UsageObservation>, UsageDomainError> {
+) -> Result<Option<WireUsageObservation>, WireUsageError> {
     let value = match serde_json::from_slice::<Value>(body) {
         Ok(value) => value,
         Err(_) if !required => return Ok(None),
@@ -268,7 +266,7 @@ pub(in crate::transform) fn observe_declared_usage_bytes(
     let mut observation =
         observe_declared_usage_with_conflicts(profile, &value, required, &conflicts)?;
     if !conflicts.is_empty() {
-        let observed = observation.get_or_insert_with(|| UsageObservation::dispatched(profile));
+        let observed = observation.get_or_insert_with(|| WireUsageObservation::dispatched(profile));
         degrade(observed, conflicts, R::ComponentConflict)?;
     }
     Ok(observation)
@@ -310,7 +308,7 @@ fn nested(usage: &Value, container: &str, field: &str) -> Q {
     }
 }
 
-fn tokens(profile: UsageProducerProfile) -> Vec<F> {
+fn tokens(profile: WireUsageProfile) -> Vec<F> {
     let mut fields = vec![
         F::Meter(M::TokenUncachedInput),
         F::Meter(M::TokenCacheRead),
@@ -322,29 +320,26 @@ fn tokens(profile: UsageProducerProfile) -> Vec<F> {
     fields
 }
 fn degrade(
-    observation: &mut UsageObservation,
+    observation: &mut WireUsageObservation,
     fields: impl IntoIterator<Item = F>,
     reason: R,
-) -> Result<(), UsageDomainError> {
+) -> Result<(), WireUsageError> {
     for field in fields {
         observation.degrade(field, reason)?;
     }
     Ok(())
 }
-fn degraded(
-    profile: UsageProducerProfile,
-    reason: R,
-) -> Result<UsageObservation, UsageDomainError> {
-    let mut observation = UsageObservation::dispatched(profile);
+fn degraded(profile: WireUsageProfile, reason: R) -> Result<WireUsageObservation, WireUsageError> {
+    let mut observation = WireUsageObservation::dispatched(profile);
     degrade(&mut observation, tokens(profile), reason)?;
     Ok(observation)
 }
 fn meter(
-    observation: &mut UsageObservation,
+    observation: &mut WireUsageObservation,
     field: M,
     quantity: Q,
     source: S,
-) -> Result<(), UsageDomainError> {
+) -> Result<(), WireUsageError> {
     match quantity {
         Q::Known(value) => observation.observe_meter(field, value, source),
         other => observation.degrade(F::Meter(field), other.reason()),
@@ -368,32 +363,32 @@ fn split(total: Q, cached: Q) -> Q {
 }
 
 pub(in crate::transform) fn observe_declared_usage(
-    profile: UsageProducerProfile,
+    profile: WireUsageProfile,
     body: &Value,
     required: bool,
-) -> Result<Option<UsageObservation>, UsageDomainError> {
+) -> Result<Option<WireUsageObservation>, WireUsageError> {
     observe_declared_usage_with_conflicts(profile, body, required, &[])
 }
 
 fn observe_declared_usage_with_conflicts(
-    profile: UsageProducerProfile,
+    profile: WireUsageProfile,
     body: &Value,
     required: bool,
     conflicts: &[F],
-) -> Result<Option<UsageObservation>, UsageDomainError> {
+) -> Result<Option<WireUsageObservation>, WireUsageError> {
     if !matches!(
         profile,
-        UsageProducerProfile::DeepseekChatGeneration
-            | UsageProducerProfile::DeepseekResponsesGeneration
-            | UsageProducerProfile::DeepseekMessagesGeneration
-            | UsageProducerProfile::ClinepassChatGeneration
+        WireUsageProfile::DeepseekChatConversation
+            | WireUsageProfile::DeepseekResponsesConversation
+            | WireUsageProfile::DeepseekMessagesConversation
+            | WireUsageProfile::ClinepassChatConversation
     ) {
-        return Err(UsageDomainError::ProducerProfileMismatch {
-            expected: UsageProducerProfile::DeepseekChatGeneration,
+        return Err(WireUsageError::ProducerProfileMismatch {
+            expected: WireUsageProfile::DeepseekChatConversation,
             observed: profile,
         });
     }
-    if profile == UsageProducerProfile::DeepseekResponsesGeneration
+    if profile == WireUsageProfile::DeepseekResponsesConversation
         && body.get("usage").is_some_and(|usage| !usage.is_null())
         && body
             .get("response")
@@ -406,7 +401,7 @@ fn observe_declared_usage_with_conflicts(
         .get("usage")
         .filter(|value| !value.is_null())
         .or_else(|| {
-            if profile == UsageProducerProfile::DeepseekResponsesGeneration {
+            if profile == WireUsageProfile::DeepseekResponsesConversation {
                 body.get("response")
                     .and_then(|response| response.get("usage"))
                     .filter(|value| !value.is_null())
@@ -424,7 +419,7 @@ fn observe_declared_usage_with_conflicts(
     if !usage.is_object() {
         return Ok(Some(degraded(profile, R::MalformedValue)?));
     }
-    let mut observation = UsageObservation::dispatched(profile);
+    let mut observation = WireUsageObservation::dispatched(profile);
     let trusted = |field, value: Q| {
         if conflicts.contains(&field) {
             Q::Invalid(R::ComponentConflict)
@@ -433,7 +428,7 @@ fn observe_declared_usage_with_conflicts(
         }
     };
     let (input, output, cached, reasoning) = match profile {
-        UsageProducerProfile::DeepseekChatGeneration => {
+        WireUsageProfile::DeepseekChatConversation => {
             let input = trusted(
                 F::Meter(M::TokenUncachedInput),
                 Q::read(usage.get("prompt_tokens")),
@@ -498,7 +493,7 @@ fn observe_declared_usage_with_conflicts(
                 nested(usage, "completion_tokens_details", "reasoning_tokens"),
             )
         }
-        UsageProducerProfile::ClinepassChatGeneration => {
+        WireUsageProfile::ClinepassChatConversation => {
             let input = trusted(
                 F::Meter(M::TokenUncachedInput),
                 Q::read(usage.get("prompt_tokens")),
@@ -533,7 +528,7 @@ fn observe_declared_usage_with_conflicts(
                 nested(usage, "completion_tokens_details", "reasoning_tokens"),
             )
         }
-        UsageProducerProfile::DeepseekResponsesGeneration => {
+        WireUsageProfile::DeepseekResponsesConversation => {
             let input = trusted(
                 F::Meter(M::TokenUncachedInput),
                 Q::read(usage.get("input_tokens")),
@@ -568,7 +563,7 @@ fn observe_declared_usage_with_conflicts(
                 nested(usage, "output_tokens_details", "reasoning_tokens"),
             )
         }
-        UsageProducerProfile::DeepseekMessagesGeneration => {
+        WireUsageProfile::DeepseekMessagesConversation => {
             // DeepSeek imports the Anthropic Message format. Native input_tokens
             // and cache_read_input_tokens are disjoint; cache creation is not a
             // declared billable meter for this producer.
@@ -614,8 +609,8 @@ fn observe_declared_usage_with_conflicts(
             )
         }
         other => {
-            return Err(UsageDomainError::ProducerProfileMismatch {
-                expected: UsageProducerProfile::DeepseekChatGeneration,
+            return Err(WireUsageError::ProducerProfileMismatch {
+                expected: WireUsageProfile::DeepseekChatConversation,
                 observed: other,
             });
         }

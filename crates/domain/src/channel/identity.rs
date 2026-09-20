@@ -159,7 +159,7 @@ mod tests {
         let json = serde_json::to_string(&frozen).unwrap();
         assert_eq!(
             json,
-            r#"{"provider_id":1,"provider_version_id":11,"model_id":2,"model_version_id":22,"api":{"channel_type":"GEMINI","api_id":"openai_chat"},"request_contract":"CHAT_COMPLETIONS","rules_version":2}"#
+            r#"{"provider_id":1,"provider_version_id":11,"model_id":2,"model_version_id":22,"api":{"channel_type":"GEMINI","api_id":"openai_chat"},"request_contract":"CHAT_COMPLETIONS","rules_version":3}"#
         );
         assert_eq!(
             serde_json::from_str::<FrozenChannelApiIdentity>(&json).unwrap(),
@@ -227,7 +227,7 @@ mod tests {
             FrozenChannelApiIdentity::try_from(invalid),
             Err(FrozenChannelApiIdentityError::IncompatibleRequestContract)
         );
-        for version in [0, 3, u32::MAX] {
+        for version in [0, 4, u32::MAX] {
             let mut invalid = input();
             invalid.rules_version = ChannelRulesVersion(version);
             assert_eq!(

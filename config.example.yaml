@@ -165,6 +165,16 @@ proxy_request:
     upstream_body_limit_bytes: 67108864
     # Field: proxy_request.sse_response.downstream_body_limit_bytes — SSE downstream body limit
     downstream_body_limit_bytes: 67108864
+  image_generation:
+    # Field: proxy_request.image_generation.max_in_flight — Process-local image generation concurrency limit
+    max_in_flight: 4
+    sse_framing:
+      # Field: proxy_request.image_generation.sse_framing.line_limit_bytes — Image SSE line limit
+      line_limit_bytes: 33554432
+      # Field: proxy_request.image_generation.sse_framing.event_limit_bytes — Image SSE event limit
+      event_limit_bytes: 33554432
+      # Field: proxy_request.image_generation.sse_framing.buffer_limit_bytes — Image SSE parser buffer limit
+      buffer_limit_bytes: 41943040
 cache:
   catalog:
     # Field: cache.catalog.backend — Catalog cache backend

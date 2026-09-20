@@ -1,8 +1,7 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::enums::{ModelKind, RequestOperation, UpstreamProtocol};
-use crate::model::{ModelOperationCapabilityError, validate_model_operation};
+use crate::enums::{RequestOperation, UpstreamProtocol};
 
 /// Persisted names are stable; order is never an API selection tie breaker.
 #[derive(
@@ -68,6 +67,8 @@ impl ChannelType {
 pub enum ChannelApiId {
     Responses,
     ChatCompletions,
+    ImagesGenerations,
+    ImagesEdits,
     Embeddings,
     Messages,
     GenerateContent,
@@ -82,6 +83,8 @@ impl ChannelApiId {
         match self {
             Self::Responses => "responses",
             Self::ChatCompletions => "chat_completions",
+            Self::ImagesGenerations => "images_generations",
+            Self::ImagesEdits => "images_edits",
             Self::Embeddings => "embeddings",
             Self::Messages => "messages",
             Self::GenerateContent => "generate_content",
@@ -112,6 +115,8 @@ impl ChannelApiId {
 pub enum ApiRequestContractId {
     ChatCompletions,
     Responses,
+    ImagesGenerations,
+    ImagesEdits,
     AnthropicMessages,
     GeminiGenerateContent,
     GeminiCountTokens,
@@ -145,7 +150,9 @@ pub struct ChannelApiIdentity {
 #[serde(transparent)]
 pub struct ChannelRulesVersion(pub u32);
 
-pub const CHANNEL_RULES_VERSION: ChannelRulesVersion = ChannelRulesVersion(2);
+/// R10.2 adds Images contracts to the frozen channel identity registry. The
+/// clean R10.2 schema accepts only this current version for new evidence.
+pub const CHANNEL_RULES_VERSION: ChannelRulesVersion = ChannelRulesVersion(3);
 
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, bincode::Encode, bincode::Decode,
@@ -200,6 +207,8 @@ pub enum ChannelConstraintPolicy {
 pub enum ChannelEndpoint {
     Responses,
     ChatCompletions,
+    ImagesGenerations,
+    ImagesEdits,
     Embeddings,
     Messages,
     GeminiGenerateContent,
@@ -219,6 +228,7 @@ pub enum ChannelEndpoint {
 pub enum ChannelResponseAdapter {
     OpenaiChatCompletions,
     Responses,
+    OpenaiImages,
     AnthropicMessages,
     GeminiGenerateContent,
     GeminiCountTokens,
@@ -230,7 +240,7 @@ pub enum ChannelResponseAdapter {
 pub struct ChannelApiDefinition {
     pub id: ChannelApiId,
     pub request_contract: ApiRequestContractId,
-    pub operation: RequestOperation,
+    pub operations: &'static [RequestOperation],
     pub supports_streaming: bool,
     pub is_default_generation: bool,
     pub auth: ChannelApiAuth,
@@ -261,15 +271,37 @@ pub enum ChannelContractError {
     IncompatibleCredential,
     #[error("channel definition has invalid or ambiguous API declarations")]
     InvalidDefinition,
-    #[error(transparent)]
-    InvalidModelOperation(#[from] ModelOperationCapabilityError),
 }
 
 impl ApiRequestContractId {
+    pub const fn implemented_operations(self) -> &'static [RequestOperation] {
+        const CONVERSATION: [RequestOperation; 1] = [RequestOperation::Conversation];
+        const IMAGE_GENERATION: [RequestOperation; 1] = [RequestOperation::ImageGeneration];
+        const IMAGE_EDIT: [RequestOperation; 1] = [RequestOperation::ImageEdit];
+        const GEMINI_GENERATE_CONTENT: [RequestOperation; 3] = [
+            RequestOperation::Conversation,
+            RequestOperation::ImageGeneration,
+            RequestOperation::ImageEdit,
+        ];
+        const COUNT_TOKENS: [RequestOperation; 1] = [RequestOperation::CountTokens];
+        const EMBEDDING: [RequestOperation; 1] = [RequestOperation::Embedding];
+        const RERANK: [RequestOperation; 1] = [RequestOperation::Rerank];
+        match self {
+            Self::ChatCompletions | Self::Responses | Self::AnthropicMessages => &CONVERSATION,
+            Self::ImagesGenerations => &IMAGE_GENERATION,
+            Self::ImagesEdits => &IMAGE_EDIT,
+            Self::GeminiGenerateContent => &GEMINI_GENERATE_CONTENT,
+            Self::GeminiCountTokens => &COUNT_TOKENS,
+            Self::OpenaiEmbeddings => &EMBEDDING,
+            Self::CompatibleRerank => &RERANK,
+        }
+    }
+
     pub const fn response_adapter(self) -> ChannelResponseAdapter {
         match self {
             Self::ChatCompletions => ChannelResponseAdapter::OpenaiChatCompletions,
             Self::Responses => ChannelResponseAdapter::Responses,
+            Self::ImagesGenerations | Self::ImagesEdits => ChannelResponseAdapter::OpenaiImages,
             Self::AnthropicMessages => ChannelResponseAdapter::AnthropicMessages,
             Self::GeminiGenerateContent => ChannelResponseAdapter::GeminiGenerateContent,
             Self::GeminiCountTokens => ChannelResponseAdapter::GeminiCountTokens,
@@ -281,35 +313,43 @@ impl ApiRequestContractId {
     /// Codec identity is intentionally only four-way; it is not channel identity.
     pub const fn wire_protocol(self) -> UpstreamProtocol {
         match self {
-            Self::ChatCompletions | Self::OpenaiEmbeddings | Self::CompatibleRerank => {
-                UpstreamProtocol::Openai
-            }
+            Self::ChatCompletions
+            | Self::ImagesGenerations
+            | Self::ImagesEdits
+            | Self::OpenaiEmbeddings
+            | Self::CompatibleRerank => UpstreamProtocol::Openai,
             Self::Responses => UpstreamProtocol::Responses,
             Self::AnthropicMessages => UpstreamProtocol::Anthropic,
             Self::GeminiGenerateContent | Self::GeminiCountTokens => UpstreamProtocol::Gemini,
         }
     }
 
-    pub const fn operation(self) -> RequestOperation {
-        match self {
-            Self::ChatCompletions
-            | Self::Responses
-            | Self::AnthropicMessages
-            | Self::GeminiGenerateContent => RequestOperation::Generation,
-            Self::GeminiCountTokens => RequestOperation::CountTokens,
-            Self::OpenaiEmbeddings => RequestOperation::Embedding,
-            Self::CompatibleRerank => RequestOperation::Rerank,
-        }
-    }
-
     pub const fn accepts_patch(self) -> bool {
-        matches!(self.operation(), RequestOperation::Generation)
+        matches!(
+            self,
+            Self::ChatCompletions
+                | Self::Responses
+                | Self::ImagesGenerations
+                | Self::ImagesEdits
+                | Self::AnthropicMessages
+                | Self::GeminiGenerateContent
+        )
     }
 }
 
 impl ChannelApiIdentity {
     pub fn definition(self) -> Result<&'static ChannelApiDefinition, ChannelContractError> {
         self.channel_type.definition().api(self.api_id)
+    }
+}
+
+impl ChannelApiDefinition {
+    pub const fn implemented_operations(&self) -> &'static [RequestOperation] {
+        self.operations
+    }
+
+    pub fn implements_operation(&self, operation: RequestOperation) -> bool {
+        self.implemented_operations().contains(&operation)
     }
 }
 
@@ -336,19 +376,13 @@ impl ChannelDefinition {
 
     pub fn supports_operation(&self, operation: RequestOperation) -> bool {
         // ModelsList is a local catalog operation, not a supplier API.
-        self.apis.iter().any(|api| api.operation == operation)
+        self.implements_request_operation(operation)
     }
 
-    pub fn validate_model_operation(
-        &self,
-        kind: ModelKind,
-        operation: RequestOperation,
-    ) -> Result<(), ChannelContractError> {
-        validate_model_operation(kind, operation)?;
-        if !self.supports_operation(operation) {
-            return Err(ChannelContractError::UnsupportedOperation);
-        }
-        Ok(())
+    pub fn implements_request_operation(&self, operation: RequestOperation) -> bool {
+        self.apis
+            .iter()
+            .any(|api| api.implements_operation(operation))
     }
 
     pub fn validate_credential(
@@ -368,10 +402,19 @@ impl ChannelDefinition {
         for api in self.apis {
             if !ids.insert(api.id)
                 || !contracts.insert(api.request_contract)
-                || api.operation != api.request_contract.operation()
+                || api.operations != api.request_contract.implemented_operations()
                 || api.response_adapter != api.request_contract.response_adapter()
-                || (api.supports_streaming && api.operation != RequestOperation::Generation)
-                || (api.is_default_generation && api.operation != RequestOperation::Generation)
+                || (api.supports_streaming
+                    && !api.implemented_operations().iter().any(|operation| {
+                        matches!(
+                            operation,
+                            RequestOperation::Conversation
+                                | RequestOperation::ImageGeneration
+                                | RequestOperation::ImageEdit
+                        )
+                    }))
+                || (api.is_default_generation
+                    && !api.implements_operation(RequestOperation::Conversation))
                 || match (self.credential_form, api.auth) {
                     (
                         ChannelCredentialForm::VertexServiceAccount,
@@ -389,7 +432,7 @@ impl ChannelDefinition {
         let declared_generation: std::collections::BTreeSet<_> = self
             .apis
             .iter()
-            .filter(|api| api.operation == RequestOperation::Generation)
+            .filter(|api| api.implements_operation(RequestOperation::Conversation))
             .map(|api| api.id)
             .collect();
         let priority: std::collections::BTreeSet<_> =
@@ -423,8 +466,16 @@ const fn api(
     ChannelApiDefinition {
         id,
         request_contract,
-        operation: request_contract.operation(),
-        supports_streaming: matches!(request_contract.operation(), RequestOperation::Generation),
+        operations: request_contract.implemented_operations(),
+        supports_streaming: matches!(
+            request_contract,
+            ApiRequestContractId::ChatCompletions
+                | ApiRequestContractId::Responses
+                | ApiRequestContractId::ImagesGenerations
+                | ApiRequestContractId::ImagesEdits
+                | ApiRequestContractId::AnthropicMessages
+                | ApiRequestContractId::GeminiGenerateContent
+        ),
         is_default_generation,
         auth,
         endpoint,
@@ -482,6 +533,22 @@ impl ChannelType {
                             false,
                             A::BearerApiKey,
                             E::ChatCompletions,
+                            P::Openai,
+                        ),
+                        api(
+                            I::ImagesGenerations,
+                            C::ImagesGenerations,
+                            false,
+                            A::BearerApiKey,
+                            E::ImagesGenerations,
+                            P::Openai,
+                        ),
+                        api(
+                            I::ImagesEdits,
+                            C::ImagesEdits,
+                            false,
+                            A::BearerApiKey,
+                            E::ImagesEdits,
                             P::Openai,
                         ),
                         api(
@@ -642,6 +709,22 @@ impl ChannelType {
                             true,
                             A::BearerApiKey,
                             E::ChatCompletions,
+                            P::OpenaiCompatible,
+                        ),
+                        api(
+                            I::ImagesGenerations,
+                            C::ImagesGenerations,
+                            false,
+                            A::BearerApiKey,
+                            E::ImagesGenerations,
+                            P::OpenaiCompatible,
+                        ),
+                        api(
+                            I::ImagesEdits,
+                            C::ImagesEdits,
+                            false,
+                            A::BearerApiKey,
+                            E::ImagesEdits,
                             P::OpenaiCompatible,
                         ),
                         api(

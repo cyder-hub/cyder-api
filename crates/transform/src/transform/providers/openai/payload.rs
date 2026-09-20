@@ -285,7 +285,9 @@ pub(crate) struct OpenAiChunkChoice {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
+// OpenAI-compatible providers may append opaque delta fields. Known fields stay
+// typed and validated; unknown extensions are ignored by cross-wire decoding.
+#[serde(rename_all = "snake_case")]
 pub(crate) struct OpenAiChunkDelta {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) role: Option<String>,

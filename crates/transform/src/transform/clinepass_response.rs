@@ -269,8 +269,8 @@ fn prepare_blocks(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire_usage::{WireMeter, WireUsageProfile, WireValue};
     use cyder_domain::channel::{ChannelApiId, ChannelApiIdentity, ChannelType};
-    use cyder_domain::usage::{UsageMeter, UsageProducerProfile, UsageValue};
     use serde_json::json;
     fn identity() -> ChannelApiIdentity {
         ChannelApiIdentity {
@@ -316,10 +316,10 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert!(
-                matches!(observed.meters().get(UsageMeter::TokenUncachedInput),UsageValue::Known { quantity,..} if quantity.get()==38)
+                matches!(observed.meters().get(WireMeter::TokenUncachedInput),WireValue::Known { quantity,..} if quantity.get()==38)
             );
             assert!(
-                matches!(observed.meters().get(UsageMeter::TokenOutput),UsageValue::Known { quantity,..} if quantity.get()==42)
+                matches!(observed.meters().get(WireMeter::TokenOutput),WireValue::Known { quantity,..} if quantity.get()==42)
             );
             assert!(transformed(original, DownstreamProtocol::Openai).is_err());
         }
@@ -337,7 +337,7 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(
-            matches!(usage.meters().get(UsageMeter::TokenUncachedInput),UsageValue::Known { quantity,..} if quantity.get()==38)
+            matches!(usage.meters().get(WireMeter::TokenUncachedInput),WireValue::Known { quantity,..} if quantity.get()==38)
         );
         let content = serde_json::to_string(&original).unwrap().replace(
             "\"cached_tokens\":0",
@@ -351,15 +351,15 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(
-            usage.meters().get(UsageMeter::TokenUncachedInput),
-            UsageValue::Unavailable
+            usage.meters().get(WireMeter::TokenUncachedInput),
+            WireValue::Unavailable
         );
         assert_eq!(
-            usage.meters().get(UsageMeter::TokenCacheRead),
-            UsageValue::Unavailable
+            usage.meters().get(WireMeter::TokenCacheRead),
+            WireValue::Unavailable
         );
         assert!(
-            matches!(usage.meters().get(UsageMeter::TokenOutput),UsageValue::Known { quantity,..} if quantity.get()==42)
+            matches!(usage.meters().get(WireMeter::TokenOutput),WireValue::Known { quantity,..} if quantity.get()==42)
         );
         let result = super::super::response::transform_result_for_channel_api_bytes(
             &crate::test_transform_context(),
@@ -389,8 +389,8 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(
-                usage.meters().get(UsageMeter::TokenOutput),
-                UsageValue::Unavailable
+                usage.meters().get(WireMeter::TokenOutput),
+                WireValue::Unavailable
             );
         }
         let mut foreign = original.clone();
@@ -458,15 +458,42 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        assert_eq!(usage.profile(), WireUsageProfile::ClinepassChatConversation);
         assert_eq!(
-            usage.profile(),
-            UsageProducerProfile::ClinepassChatGeneration
-        );
-        assert_eq!(
-            usage.meters().get(UsageMeter::TokenCacheWrite),
-            UsageValue::NotApplicable
+            usage.meters().get(WireMeter::TokenCacheWrite),
+            WireValue::NotApplicable
         );
         assert_eq!(serde_json::from_slice::<Value>(&raw).unwrap(), original);
+    }
+
+    #[test]
+    fn clinepass_non_stream_allows_unknown_extensions_but_rejects_malformed_known_fields() {
+        let mut extended = fixture();
+        extended["future_envelope_extension"] = json!({"opaque": true});
+        extended["data"]["future_root_extension"] = json!(["opaque"]);
+        extended["data"]["choices"][0]["future_choice_extension"] = json!(1);
+        extended["data"]["choices"][0]["message"]["future_message_extension"] =
+            json!({"opaque": true});
+        extended["data"]["usage"]["future_usage_extension"] = json!("opaque");
+
+        for target in [
+            DownstreamProtocol::Openai,
+            DownstreamProtocol::Responses,
+            DownstreamProtocol::Anthropic,
+            DownstreamProtocol::Gemini,
+        ] {
+            let result = transformed(extended.clone(), target)
+                .unwrap_or_else(|error| panic!("{target:?}: {error:?}"))
+                .value;
+            if target == DownstreamProtocol::Openai {
+                assert_eq!(result.value, extended["data"]);
+            }
+
+            let mut malformed = extended.clone();
+            malformed["data"]["choices"][0]["message"]["content"] =
+                json!({"unexpected": "known content must keep its supported shape"});
+            assert!(transformed(malformed, target).is_err());
+        }
     }
     #[test]
     fn clinepass_invalid_envelopes_and_inner_errors_never_deliver_success() {
@@ -558,15 +585,15 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(matches!(
-            observed.meters().get(UsageMeter::TokenUncachedInput),
-            UsageValue::Unavailable
+            observed.meters().get(WireMeter::TokenUncachedInput),
+            WireValue::Unavailable
         ));
         assert!(matches!(
-            observed.meters().get(UsageMeter::TokenCacheRead),
-            UsageValue::Unavailable
+            observed.meters().get(WireMeter::TokenCacheRead),
+            WireValue::Unavailable
         ));
         assert!(
-            matches!(observed.meters().get(UsageMeter::TokenOutput),UsageValue::Known {quantity,..} if quantity.get()==42)
+            matches!(observed.meters().get(WireMeter::TokenOutput),WireValue::Known {quantity,..} if quantity.get()==42)
         );
         let result = transformed(original.clone(), DownstreamProtocol::Openai)
             .unwrap()

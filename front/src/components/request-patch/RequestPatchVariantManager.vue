@@ -160,11 +160,11 @@ import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Loader2, Plus } from "lucide-vue-next";
 
-import PublicNameImpactDialog from "@/components/lifecycle/PublicNameImpactDialog.vue";
+import PublicNameImpactDialog from "@/components/request-patch/PublicNameImpactDialog.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { usePublicNameDialog } from "@/composables/usePublicNameDialog";
-import { normalizeLifecycleError } from "@/composables/lifecycleErrors";
+import { normalizeMutationError } from "@/composables/mutationErrors";
 import * as requestPatchService from "@/services/requestPatch";
 import { toastController } from "@/services/uiFeedback";
 import type {
@@ -215,7 +215,7 @@ const definition = computed(() => definitionStore.byType.get(props.channelType))
 const supportedContracts = computed(
   () => new Set(
     (definition.value?.apis ?? [])
-      .filter((api) => api.operation === "GENERATION")
+      .filter((api) => api.operations.includes("CONVERSATION"))
       .map((api) => api.request_contract),
   ),
 );
@@ -412,7 +412,7 @@ async function saveEditingVariant(
     await refresh();
     return true;
   } catch (caught) {
-    const error = normalizeLifecycleError(caught);
+    const error = normalizeMutationError(caught);
     if (error.committedRuntimeFailure) {
       await refresh();
       toastController.warn(t("publicNameImpact.committedTitle"), t("publicNameImpact.committedDescription"));

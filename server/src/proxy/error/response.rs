@@ -238,7 +238,7 @@ impl ProtocolErrorResponseAdapter {
             stage: error.stage(),
             duration_ms: request_duration_ms(context),
             downstream_protocol: self.downstream_protocol,
-            operation: route_metadata.map(|metadata| metadata.operation),
+            operation: route_metadata.and_then(|metadata| metadata.operation),
             requested_response_mode: route_metadata.map(|metadata| metadata.initial_stream_mode),
             actual_response_mode: Some(ActualResponseMode::NonStreaming),
             downstream_http_status: Some(error.status_code().as_u16()),
@@ -528,6 +528,7 @@ const fn openai_error_type(code: ProxyErrorCode) -> &'static str {
         | ProxyErrorCode::BillingServiceUnavailable
         | ProxyErrorCode::ConfigurationRestartRequiredError
         | ProxyErrorCode::GatewayShutdownError
+        | ProxyErrorCode::ImageCapacityUnavailable
         | ProxyErrorCode::ServerError
         | ProxyErrorCode::ProtocolTransformError
         | ProxyErrorCode::ProviderConfigurationError
@@ -564,6 +565,7 @@ const fn anthropic_error_type(code: ProxyErrorCode) -> &'static str {
         | ProxyErrorCode::BillingServiceUnavailable
         | ProxyErrorCode::ConfigurationRestartRequiredError
         | ProxyErrorCode::GatewayShutdownError
+        | ProxyErrorCode::ImageCapacityUnavailable
         | ProxyErrorCode::ServerError
         | ProxyErrorCode::ProtocolTransformError
         | ProxyErrorCode::ProviderConfigurationError
@@ -602,7 +604,8 @@ const fn gemini_error_status(code: ProxyErrorCode) -> &'static str {
         | ProxyErrorCode::DownstreamSendError => "INTERNAL",
         ProxyErrorCode::BillingServiceUnavailable
         | ProxyErrorCode::ConfigurationRestartRequiredError
-        | ProxyErrorCode::GatewayShutdownError => "UNAVAILABLE",
+        | ProxyErrorCode::GatewayShutdownError
+        | ProxyErrorCode::ImageCapacityUnavailable => "UNAVAILABLE",
         ProxyErrorCode::UpstreamAuthenticationError
         | ProxyErrorCode::UpstreamUnexpectedStatusError
         | ProxyErrorCode::UpstreamConnectError

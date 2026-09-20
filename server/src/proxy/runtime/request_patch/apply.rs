@@ -262,8 +262,29 @@ pub(crate) fn apply_request_patches(
     headers: &mut HeaderMap,
     request_patches: &[RuntimeResolvedRequestPatch],
 ) -> Result<(), ProxyError> {
+    apply_request_patches_with_context(
+        data,
+        url,
+        headers,
+        request_patches,
+        RequestPatchProtectionContext {
+            request_contract: ApiRequestContractId::Responses,
+            operation: RequestOperation::Conversation,
+            multipart: false,
+        },
+    )
+}
+
+pub(crate) fn apply_request_patches_with_context(
+    data: &mut Value,
+    url: &mut Url,
+    headers: &mut HeaderMap,
+    request_patches: &[RuntimeResolvedRequestPatch],
+    protection: RequestPatchProtectionContext,
+) -> Result<(), ProxyError> {
+    let identity_before = project_request_semantic_identity(data);
     for rule in request_patches {
-        if validate_reserved_target(rule.placement, &rule.target).is_err() {
+        if validate_reserved_target_for_context(protection, rule.placement, &rule.target).is_err() {
             return Err(patch_error(format!(
                 "{} targets reserved {:?} path '{}'",
                 rule.source_label(),
@@ -294,5 +315,10 @@ pub(crate) fn apply_request_patches(
             }
         }
     }
+    validate_projected_semantic_identity_unchanged(&identity_before, data).map_err(|error| {
+        patch_error(format!(
+            "Request Patch changed protected semantic identity: {error}"
+        ))
+    })?;
     Ok(())
 }

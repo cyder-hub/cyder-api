@@ -90,11 +90,25 @@ impl CatalogService {
             }
         }
 
-        match ModelVersionedRepository::list(&self.database).await {
+        let mut billing_profiles_by_model = match self.load_billing_profiles_by_model().await {
+            Ok(profiles) => profiles,
+            Err(_) => {
+                increment_failure_counter(&mut failure_counts, "billing_profile_list");
+                models_catalog_load_succeeded = false;
+                HashMap::new()
+            }
+        };
+
+        match CatalogV2Repository::list_models(&self.database, false).await {
             Ok(models) => {
                 model_count = models.len();
                 for model in models {
-                    let cache_item = CacheModel::from_versioned(&model);
+                    let mut cache_item = CacheModel::from_versioned(&model);
+                    cache_item.set_billing_profiles(
+                        billing_profiles_by_model
+                            .remove(&model.root.id)
+                            .unwrap_or_default(),
+                    );
                     catalog_models.push(cache_item.clone());
                     let _ = self
                         .model_cache
@@ -146,7 +160,7 @@ impl CatalogService {
             }
         }
 
-        match LogicalModelVersionedRepository::list(&self.database).await {
+        match CatalogV2Repository::list_logical_models(&self.database, false).await {
             Ok(logical_models) => {
                 catalog_logical_models =
                     logical_models.iter().map(CacheLogicalModel::from).collect();

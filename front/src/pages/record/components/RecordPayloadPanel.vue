@@ -28,11 +28,6 @@
         {{ t("common.retry") }}
       </Button>
     </div>
-    <div v-else-if="record?.request.operation === 'MODELS_LIST'" class="flex min-h-0 flex-1 flex-col items-center justify-center border-y border-gray-100 text-center">
-      <FileX2 class="h-10 w-10 stroke-1 text-gray-400" aria-hidden="true" />
-      <p class="mt-4 text-sm font-medium text-gray-700">{{ t("recordPage.payload.modelsNotApplicableTitle") }}</p>
-      <p class="mt-1 max-w-lg text-sm leading-6 text-gray-500">{{ t("recordPage.payload.modelsNotApplicableDescription") }}</p>
-    </div>
     <div v-else-if="record === null || (metadataLoading && !metadataLoaded)" class="flex min-h-0 flex-1 items-center justify-center" role="status">
       <Loader2 class="h-5 w-5 animate-spin text-gray-500" aria-hidden="true" />
       <span class="ml-2 text-sm text-gray-500">{{ t("recordPage.payload.loading") }}</span>
@@ -79,7 +74,7 @@
 
 <script setup lang="ts">
 import { computed } from "vue";
-import { FileX2, Loader2 } from "lucide-vue-next";
+import { Loader2 } from "lucide-vue-next";
 import { useI18n } from "vue-i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -131,6 +126,6 @@ defineEmits<{
 }>();
 
 const { t } = useI18n();
-const actualMode = computed(() => props.metadata?.actual_response_mode ?? props.record?.outcome.actual_response_mode ?? null);
-const actualStatus = computed(() => props.metadata?.downstream_http_status ?? props.record?.outcome.downstream_http_status ?? null);
+const actualMode = computed(() => props.metadata?.actual_response_mode ?? null);
+const actualStatus = computed(() => props.metadata?.downstream_http_status ?? null);
 </script>

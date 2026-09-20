@@ -246,74 +246,51 @@ Portable behavior, and migration rollback boundary.
 
 ### Logical Models
 
-Logical Models provide a single-target namespace for stable downstream names.
-Names containing `/` remain direct `provider/model` requests; valid names
-without `/` resolve only through the exact Logical public-name Registry and
-never fall back to a physical Model. Each Logical Model has one physical target,
-its own `LOGICAL_MODEL` API-key ACL scope, and a monotonic revision. Its public
-family is derived from Provider/Model Request Patch suffixes grouped by the
-code-owned request contract. Disabled or temporarily inapplicable Patch roots
-still reserve names; exposure controls directory visibility, not exact
-executability or ownership.
+Logical Models provide stable downstream names for one physical target. Names
+containing `/` remain direct `provider/model` requests; names without `/`
+resolve only through the Logical public-name registry and never fall back to a
+physical Model. Each Logical Model owns an independent `LOGICAL_MODEL` API-key
+ACL scope, a monotonic revision, an enabled flag, and one capability policy:
 
-The four public protocols resolve the same Registry. A derived request freezes
-the full requested name, Logical identity, physical Provider and Model,
-Channel API identity, request contract, selection reason, credential identity,
-and evaluated Patch plan before dispatch. Only names with a legal Channel API
-candidate enter a Models directory. Responses retain the requested Logical
-name, while immutable Evidence V16 records the actual physical execution.
+- `FOLLOW_TARGET` exposes the target's current capabilities.
+- `ALLOW_ONLY` exposes the intersection with an explicit list; the list may be
+  empty and cannot add a capability the target lacks.
 
-Availability Explain evaluates the same Catalog snapshot, Logical ACL, Channel
-API candidates, Patch applicability, operation, and protocol bridge used by the
-real resolver. The optional API-key overlay is read-only. Explain never selects
-or decrypts a Provider credential, consumes governance capacity, probes runtime
-health, sends a network request, or persists a trace; stale snapshots fail
-closed.
+The capability catalog distinguishes conversation, standalone image generation,
+image edit, embedding, rerank, count tokens, conversation image output, and the
+hosted image tool. It derives the six business operations from those
+capabilities. A Channel API declares an operation set, and directory,
+Availability, and execution all evaluate the same set. Local `/models`
+directory responses are authenticated and governed but are not a billable
+business operation and do not create Evidence.
 
-Every physical Model also has `is_direct_access_enabled`, defaulting to true and
-independent of `is_enabled`. Closing direct access removes and rejects the base
-`provider/model` name and all of its physical Request Patch suffixes before
-credential use, but does not prevent that Model from serving as a Logical
-target. The Manager can quick-publish a Model under its default or an explicit
-Logical name. An existing same-target name is an exact no-op; a different target
-requires a server-owned impact preview and revision/fingerprint-checked apply.
+Direct physical access is controlled by `is_direct_access_enabled`. Logical
+execution deliberately ignores that flag after resolving its target, then
+applies the Logical ACL instead of stacking the physical ACL. When a
+conversation uses a hosted image tool, the tool must be another physical Model
+under the same Provider and passes its own physical ACL check. The Provider's
+optional default image tool and an explicit request tool follow the same rule.
 
-Logical, Model, and Provider deletion use preview/apply lifecycle endpoints.
-Confirmed Model/Provider deletion atomically includes owned or targeted Logical
-Models, their ACL rules, and active dependent configuration while preserving
-historical Request, Usage, Cost, credit, and Artifact evidence. A stale preview
-returns `1213 / LIFECYCLE_STATE_CONFLICT` without writes. A `1202` response means
-the database committed but runtime publication is fail-closed, so clients must
-refresh and must not replay the mutation. Ordinary unconfirmed Model/Provider
-deletion still returns `1212 / LOGICAL_MODEL_TARGET_IN_USE` when a live Logical
-reference exists. Lifecycle V3 embeds Public Name Impact V2. Logical rename and
-destructive Provider/Model Request Patch changes use strict public-name
-Preview/Apply contracts; Apply recomputes the canonical projection in the
-database transaction and rejects a stale fingerprint with `1214` without
-writes. A destructive legacy mutation entry returns `1215` instead of bypassing
-Preview/Apply. Patch changes are scoped by Provider, request contract, optional
-Model, and optional suffix; Channel type changes preserve stored Patch versions
-and derive applicability from the current Channel.
+A resolved request freezes the full public name, Logical identity, physical
+Provider and Model, selected Channel API, request contract, capability plan,
+credential identity, and evaluated Request Patch plan before dispatch. The
+runtime dispatches at most once. Responses keep the requested public identity,
+while immutable Evidence V17 records the actual primary and optional tool
+components that executed.
 
-The Manager UI route is `/ai/manager/ui/logical-model`. It exposes the DB-backed
-Registry report, safe diagnostics, family provenance, and explicit rename.
-Base CRUD, quick publish, rename/target-switch preview/apply, and Logical
-deletion are documented in
-[`docs/openapi/manager-logical-model.openapi.yaml`](docs/openapi/manager-logical-model.openapi.yaml);
-Provider/Model Patch governance, Channel configuration, direct fields, and
-deletion lifecycles are in
+Availability Explain reads the same catalog snapshot and optional API-key ACL
+overlay as execution. It does not select or decrypt a Provider credential,
+consume governance capacity, probe runtime health, send a network request, or
+persist a trace. Stale or inconsistent snapshots fail closed.
+
+The Manager UI route is `/ai/manager/ui/logical-model`. Current Manager
+contracts provide create, list, get, revision-checked update and delete,
+public-name registry inspection, and per-Logical availability:
+[`docs/openapi/manager-logical-model.openapi.yaml`](docs/openapi/manager-logical-model.openapi.yaml).
+Provider capability, default hosted-image-tool, Channel, Model, billing-scene,
+and Request Patch management are documented in
 [`docs/openapi/manager-provider.openapi.yaml`](docs/openapi/manager-provider.openapi.yaml).
-The Logical OpenAPI also defines
-`GET /ai/manager/api/logical_model/{id}/availability` at version
-`1.0.0-pre.9`. RequestRecord list/detail expose immutable requested Logical
-identity independently from physical execution, with the three bounded URL
-triplets stored in an immutable one-to-one child. Cost Analysis supports
-current Logical ID, exact historical Logical name, namespace, and tagged
-Logical grouping while continuing to rate only UsageFact/CostFact physical
-evidence. Schema upgrades clear these projections into an explicit
-rebuild-required state; rebuild is never an implicit read-side action.
-Retry/fallback and multi-target routing remain later-stage contracts without
-disabled placeholders.
+Retry/fallback and multi-target routing are outside this contract.
 
 ### Proxy Request Identity
 
@@ -351,83 +328,64 @@ semantics, and troubleshooting workflow are documented in the
 
 ### RequestRecord evidence and operations
 
-R4.1 is an intentionally destructive SQLite/PostgreSQL boundary. It removes the old `request_log` table and its ingestion marker, creates the immutable `request_record` contract, and clears derived request metrics so old and new facts cannot mix. It does not migrate or backfill historical request rows. Provider/model/Source/API-key configuration, governance rollups, Manager auth data, and Request Patch rules are retained. Back up the database before upgrading if pre-R4.1 request history is needed outside Cyder.
+R10.2 is the current business schema. R10.1 is the registered base migration,
+followed by the R10.3 and R10.2 increments. A new database runs all three;
+an existing R10.1 or R10.3 database runs its pending increments in one outer
+transaction. The R10.2 increment retains Manager authentication,
+all downstream API Keys and governance state, Provider/Model/Logical/Patch
+configuration, non-request Credit state, FX, and Provider credentials while
+rebuilding incompatible request, pricing, Usage, Cost, settlement,
+Artifact-metadata, metric, and analysis structures; see
+[`docs/r10.2-operator-cutover.md`](docs/r10.2-operator-cutover.md).
 
-R4.3 is a second deliberate pre-1.0 evidence boundary. Because V1 receipts cannot authenticate an event set, the SQLite/PostgreSQL migration clears existing RequestRecords, V1 receipts, derived request metrics, and API-key daily/monthly rollups instead of guessing or backfilling diagnostics. Provider/model/Source/API-key configuration, Manager auth data, and Request Patch rules remain. Back up any evidence or rollups that must survive this upgrade.
-
-R4.4 is a third deliberate pre-1.0 evidence boundary. Event V1 and receipt v2 cannot describe or authenticate the new Transform evidence, so its SQLite/PostgreSQL migration again clears RequestRecords, diagnostic events, receipts, derived request metrics, and API-key daily/monthly rollups rather than converting partial history. The same provider/model/Source/API-key configuration, Manager auth data, and Request Patch rules remain. Back up any request evidence or rollups that must survive this upgrade.
-
-R4.5 is a fourth deliberate pre-1.0 evidence boundary. Envelope V3 and receipt v3 cannot authenticate request Artifact manifests, so the SQLite/PostgreSQL migration clears existing RequestRecords, diagnostic events, receipts, derived request metrics, and API-key daily/monthly rollups. It adds the fixed typed request Artifact metadata table and receipt v4 without converting or backfilling historical request evidence. Provider/model/Source/API-key configuration, Manager auth data, and Request Patch rules remain. Back up any request evidence or rollups that must survive this upgrade.
-
-R4.6 is a fifth deliberate pre-1.0 evidence boundary. Artifact schema v1, Envelope V4, and receipt v4 cannot describe finite response Artifacts or actual response facts, so the SQLite/PostgreSQL migration clears RequestRecords, diagnostic events, Artifact rows, receipts, derived request metrics, and API-key daily/monthly rollups rather than guessing or backfilling. Provider/model/Source/API-key configuration, Manager auth data, and Request Patch rules remain. Managed objects left by the database cutover are not deleted by the migration; the existing orphan reconciler reclaims them only after its grace and authoritative absence checks.
-
-R4.7 is a sixth deliberate pre-1.0 evidence boundary. Artifact schema v2, Envelope V5, and receipt v5 cannot describe readable stream prefixes, so the SQLite/PostgreSQL migration clears request-derived evidence and rollups, adds `PARTIAL` plus seven closed reasons, and switches atomically to Artifact schema v3, `EvidenceEnvelopeV6`, and receipt v6. Governance and manager configuration remain; managed Local objects are left for the existing orphan reconciler rather than deleted by the migration.
-
-R4.8 is a seventh deliberate pre-1.0 evidence boundary. Artifact schema v3, Envelope V6, and receipt v6 cannot identify the selected object backend, so the SQLite/PostgreSQL migration again clears request-derived evidence and rollups and switches atomically to Artifact schema v4, `EvidenceEnvelopeV7`, and receipt v7. Provider/model/Source/API-key governance, Manager auth, Request Patch, and other non-request configuration remain. The migration never accesses or deletes Local files or S3 objects.
-
-R7.1 is the destructive legacy-cost boundary. Its SQLite/PostgreSQL migration permanently removes every old pricing, monetary-budget, request-cost, and derived-cost table or column. RequestRecords and their non-cost Usage, Diagnostic Events, and Artifacts remain. Its cost-free transitional receipt was not retained as the current write contract. There is no legacy read model, archive, compatibility route, or automatic migration into the active R7 cost domain.
-
-### Current channel generation
-
-DeepSeek and ClinePass are current dedicated channels. Provider Config V2
-includes the administrator's default and disabled generation APIs; execution
-selects a legal same-protocol API, then the instance default, then the remaining
-minimum-loss/explicit-priority API before one dispatch. ClinePass non-streaming
-responses wrap the completion in `{ "data": {...}, "success": true }`; Cyder
-validates and unwraps it for delivery and observes `data.usage`, while preserving
-the original wrapper in upstream Artifact. See the
-[DeepSeek/ClinePass guide](docs/deepseek-clinepass.md) and generated
-[protocol matrix](docs/protocol-compatibility.md) for tested support/refusal and
-manual real-account boundaries. Historical Rules V1 / Evidence V15 remain
-immutable readers; current writes use Rules V2 / Evidence V16 and Event V5 /
-Timeline V3. Ordinary Portable remains unavailable.
+The six registered business operations are `CONVERSATION`,
+`IMAGE_GENERATION`, `IMAGE_EDIT`, `EMBEDDING`, `RERANK`, and `COUNT_TOKENS`.
+Channel API definitions publish the complete operation set they implement.
+Local model-directory routes remain outside this billable Evidence boundary.
 
 Every authenticated registered operation freezes at most one terminal
-`EvidenceEnvelopeV16`: one immutable RequestRecord with the optional Logical
-identity and frozen Provider, Model, Channel API, request-contract, credential,
-selection, frozen instance generation policy and complete code-owned API eligibility proof, and Patch snapshots; optional Usage, billing/rating, local CostFact,
-USD valuation, and credit settlement facts; its ordered Diagnostic Event V5
-set; and zero to four immutable initial Artifact manifests in
-`DownstreamRequest → UpstreamRequest → UpstreamResponse → DownstreamResponse`
-order. Generation, Embedding, Rerank, and CountTokens capture at their actual
-authenticated and materialized boundaries. Models List has no fake upstream
-execution or financial facts.
+`EvidenceEnvelopeV17`. The normalized graph contains one immutable
+RequestRecord, the requested Logical identity when present, the selected
+Channel API and frozen execution components, Usage V2 quantities and image
+results, RatingContext V3, CostFact V4 components, CreditSettlement V2,
+ordered Diagnostic Event V5 / Timeline V3, and up to four Artifact V4
+manifests in
+`DownstreamRequest -> UpstreamRequest -> UpstreamResponse -> DownstreamResponse`
+order. The database commits that graph atomically with first-writer-wins
+idempotency. Unknown usage, image specification, price, or FX stays explicit;
+it is never converted into a fabricated zero.
 
-The core Diagnostic Timeline V3 is sparse decision and Transform evidence, not
-a stage log. Its sealed Diagnostic Event V5 union covers Channel API selection
-or planning failure, one API Key ACL decision, governance, Provider credential
-selection, Request Patch evaluation/layers/rules/conflicts, Transform summaries
-and grouped issues, Usage observation degradation, billing decisions, and
-explicit collection truncation. `sequence` is the only ordering authority.
-Events and typed details are stored relationally in the same transaction as the
-RequestRecord, Usage/Cost/USD/Credit facts, and Artifact metadata—there is no
-diagnostic JSON/JSONB container or generic key/value table. Historical V11—V15
-codecs remain isolated readers and are not accepted by the current writer.
+Provider response usage is decoded into transform-owned transient wire
+observations. The request owner projects those observations into typed Usage
+V2 before freezing the terminal graph. The supervised finalizer receives Usage
+V2 only, resolves the owning Artifact capture handles in canonical order, and
+submits the sealed V17 envelope to the bounded Evidence Writer.
 
-Neither RequestRecord nor Diagnostic Events store request/response bodies, headers, cookies, API keys, Provider credentials, tool/media payloads, Transform safe summaries, Artifact bytes, raw upstream errors, Patch values, complete Patch documents, body diffs, or routing candidate lists. Captured application bytes and readable atomic prefixes live only in the startup-selected Local or S3 object backend; the relational `request_artifact` row stores a closed set of typed capture/lifecycle metadata, logical object identity, sizes, integrity hashes, `LOCAL | S3`, and—only for `PARTIAL`—one of seven typed reasons. It never stores a Local absolute path or physical S3 endpoint, bucket, prefix, credential, upload ID, or joined key. Envelope V16 authenticates only the immutable initial manifests; PRESENT/MISSING/CORRUPT lifecycle state is updated separately. Transform detail remains bounded and payload-free, and ordinary logs never contain Body bytes, request or response Body hashes, Artifact hashes, or object locators. If freeze, admission, retry, or persistence cannot produce a valid terminal envelope, the writer records a typed in-memory gap instead of fabricating an UNKNOWN, PENDING, or Timeline event.
+RequestRecord and Diagnostic facts never store request or response bodies,
+headers, cookies, API keys, Provider credentials, tool/media payloads, raw
+upstream errors, Patch values, complete Patch documents, or body diffs.
+Captured application bytes and readable atomic prefixes live only in the
+startup-selected Local or S3 object backend. Relational Artifact rows store
+typed capture/lifecycle metadata, sizes, integrity hashes, and the storage
+backend without exposing local paths, S3 endpoints, buckets, credentials,
+upload IDs, or object keys.
 
-Manager endpoints are `GET /ai/manager/api/request-records`, `GET /ai/manager/api/request-records/{request_id}`, lazy `GET /ai/manager/api/request-records/{request_id}/diagnostics`, lazy `GET /ai/manager/api/request-records/{request_id}/artifacts`, fixed-kind `GET /ai/manager/api/request-records/{request_id}/artifacts/{artifact_kind}/content`, and authenticated `GET /ai/manager/api/request-artifacts/runtime`. Artifact metadata is schema v4 and reports `LOCAL`, `S3`, or null without exposing a locator. Content accepts only `downstream-request`, `upstream-request`, `upstream-response`, or `downstream-response`, exposes no object key or path, and rejects Range and query parameters. Every successful content response sends the stored gzip object with `Content-Encoding: gzip`; browsers and gzip-aware clients expose the original application bytes. Absence of `Accept-Encoding` is accepted, while explicit gzip rejection or identity-only negotiation returns typed 1307/406. A missing response Artifact that contradicts the actual response facts returns typed 1311. Runtime status exposes only backend, lifecycle/admission, 14 low-cardinality error counters, and last error/recovery times. The complete living contract is documented in `docs/openapi/manager-request-record.openapi.yaml`.
+Manager request endpoints are `GET /ai/manager/api/request-records`,
+`GET /ai/manager/api/request-records/{request_id}`, lazy diagnostics and
+Artifact metadata endpoints below that request, fixed-kind Artifact content,
+and `GET /ai/manager/api/request-artifacts/runtime`. The complete DTO and error
+contract is in
+[`docs/openapi/manager-request-record.openapi.yaml`](docs/openapi/manager-request-record.openapi.yaml).
+The management Record page presents the same current graph and loads payload
+content only on explicit operator action.
 
-`/ai/manager/ui/record` is a five-tab operator workbench: Overview, Timeline, Patch, Transform, and Payload. It remains a right drawer on desktop and a near-full-height bottom drawer on mobile, with deep links and browser Back preserving list filters, cursor position, items, and scroll. Overview stays lightweight. Timeline, Patch, and Transform share one lazy diagnostics request. Payload separately loads only metadata when opened and presents four independent stages in request/response comparison pairs. `COMPLETE` and `PARTIAL` are both readable; the latter is explicitly labelled as a saved atomic prefix with its typed reason. Hash equal/different badges still require two COMPLETE manifests. Identity JSON/text whose database `original_size_bytes` is no larger than 2 MiB can be viewed on explicit action; each stage has its own view/download, error, retry, and cancellation lifecycle. Larger, binary, encoded, or non-UTF-8 content is not rendered inline. Browser HTTP decoding supplies application bytes, and the UI never manually decompresses gzip or uses wire `Content-Length` to decide preview eligibility.
-
-R4.2's single AppState-owned, bounded in-process Evidence Writer remains the only database persistence path. Ordinary terminal paths do not wait for Artifact I/O or database persistence; a bounded supervised finalizer resolves up to four owning capture handles in canonical stage order before it submits one frozen Envelope V16. Accepted envelopes use one canonical digest over the RequestRecord, optional Logical Model snapshot, frozen Channel API execution, optional Usage/Billing/Rating/Cost/USD/Credit facts, ordered Event V5 set, and initial Artifact manifests, including `partial_reason` and `storage_backend`. RequestRecord, typed facts and event details, Artifact metadata, and evidence detail commit atomically with first-writer-wins conflict handling and finite transient retry.
-
-All `evidence_writer` fields and the whole block are optional startup configuration:
-
-```yaml
-evidence_writer:
-  queue_capacity: 256
-  max_admission_waiters: 64
-  admission_wait_timeout_ms: 25
-  max_buffered_bytes: 268435456 # 256 MiB total canonical Envelope weight
-  max_persist_attempts: 3       # includes the first attempt
-  retry_initial_backoff_ms: 100
-  retry_max_backoff_ms: 1000
-```
-
-Values may be customized, but every bound must remain a finite positive value; `0` and `unlimited` are invalid. `max_buffered_bytes` is a total budget across admission waiters, queued, in-flight, and retrying envelopes, not a 256 KiB per-record cap. A legal envelope larger than the configured total budget becomes an explicit gap. Configuration is startup-only and requires a restart.
-
-This is not a durable message queue. While the process remains alive, every frozen submission reaches persisted, exact-idempotent, conflict, or typed-gap completion, and graceful shutdown drains request cleanup, Evidence persistence, post-commit notifications, then the database runtime. Panic, SIGKILL, process abort, power loss, or host/OS failure can still lose an in-memory tail before it is durably committed, and that same dead process cannot record the loss as a gap. Stronger cross-process guarantees require a separately designed durable spool or receipt-before-response contract; increasing these memory limits is not equivalent.
+The Evidence Writer is an in-process bounded persistence path. Configuration
+controls finite queue, waiter, byte, retry, and backoff limits; shutdown drains
+the request owners, Artifact work, finalizers, and writer in order within the
+global deadline. See
+[`docs/backend-architecture.md`](docs/backend-architecture.md) and
+[`docs/request-payload-artifacts.md`](docs/request-payload-artifacts.md) for
+the ownership and failure contracts.
 
 ### Payload Artifacts
 

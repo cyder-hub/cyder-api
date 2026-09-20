@@ -6,7 +6,7 @@ mod ledger;
 mod money;
 mod plan;
 mod schedule;
-mod settlement;
+pub mod settlement_v2;
 
 use std::{fmt, str::FromStr};
 
@@ -37,14 +37,18 @@ pub use schedule::{
     CreditCycleBoundary, CreditReplenishmentTerms, CreditScheduleError, cycle_containing,
     next_cycle,
 };
-pub use settlement::{
-    BillingContract, CREDIT_SETTLEMENT_SCHEMA_VERSION, CreditSettlementFailureReason,
-    SettlementBasis, SettlementContractError,
-};
-pub use settlement::{
-    CreditProjectionMutationDraft, CreditSettlementDraft, CreditTransactionDraft,
-    TerminalCreditSettlementDraft,
-};
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct CreditTransactionDraft {
+    pub kind: CreditTransactionKind,
+    pub amount_picos: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct CreditProjectionMutationDraft {
+    pub available_amount_delta_picos: i64,
+    pub consumed_amount_delta_picos: i64,
+    pub unknown_exposure_delta: u64,
+}
 
 /// Existing Manager account-creation default. Maintenance uses this only when
 /// the old Key has no account; an explicitly stored currency is never replaced.

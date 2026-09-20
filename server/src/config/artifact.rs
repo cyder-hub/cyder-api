@@ -358,6 +358,7 @@ impl RequestArtifactConfig {
         &self,
         max_body_size: usize,
         non_stream_decoded_body_limit_bytes: usize,
+        image_sse_buffer_limit_bytes: usize,
     ) -> Result<(), String> {
         match &self.backend {
             RequestArtifactBackendConfig::Local(local) => {
@@ -410,10 +411,12 @@ impl RequestArtifactConfig {
                 Self::MAX_WORKER_CONCURRENCY
             ));
         }
-        let maximum_finite_capture_bytes = max_body_size.max(non_stream_decoded_body_limit_bytes);
+        let maximum_finite_capture_bytes = max_body_size
+            .max(non_stream_decoded_body_limit_bytes)
+            .max(image_sse_buffer_limit_bytes);
         if self.max_buffered_plaintext_bytes < maximum_finite_capture_bytes {
             return Err(
-                "request_artifact.max_buffered_plaintext_bytes must be >= max(max_body_size, proxy_request.non_stream_response.decoded_body_limit_bytes)".to_string(),
+                "request_artifact.max_buffered_plaintext_bytes must be >= max(max_body_size, proxy_request.non_stream_response.decoded_body_limit_bytes, proxy_request.image_generation.sse_framing.buffer_limit_bytes)".to_string(),
             );
         }
         if matches!(&self.backend, RequestArtifactBackendConfig::S3(_)) {

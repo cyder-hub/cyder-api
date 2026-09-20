@@ -1,17 +1,13 @@
 use cyder_domain::{
     channel::{ApiRequestContractId, ChannelApiIdentity, ChannelConfig, ChannelType},
-    enums::{BillingMode, ModelKind},
-    model::Model,
+    enums::RequestOperation,
     provider::{ProviderAggregate, ProviderCredentialSummary, ProviderSummaryItem},
 };
 
 use crate::service::{
     admin::{
         fx_rate::FxRateAdminService,
-        model::{
-            ModelAdminService, ModelBillingReadiness, ModelChannelSummary, ModelDetail,
-            ModelRateCardSummary, project_model_billing_readiness,
-        },
+        model::{ModelAdminService, ModelDetail},
     },
     cache::types::CacheModel,
 };
@@ -21,9 +17,6 @@ use crate::service::admin::request_patch::RequestPatchAdminVariantAggregate;
 
 pub struct ProviderModelAdminDetail {
     pub detail: ModelDetail,
-    pub channel: ModelChannelSummary,
-    pub rate_card: Option<ModelRateCardSummary>,
-    pub billing_readiness: ModelBillingReadiness,
 }
 
 pub struct ProviderAdminDetail {
@@ -35,7 +28,6 @@ pub struct ProviderAdminDetail {
 
 #[derive(Debug, Clone)]
 pub struct ProviderCheckDraftModel {
-    pub model_kind: ModelKind,
     pub upstream_model_name: String,
 }
 
@@ -98,52 +90,17 @@ impl ProviderAdminService {
         &self,
         provider_id: i64,
         model_admin: &ModelAdminService,
-        fx_rate_admin: &FxRateAdminService,
+        _fx_rate_admin: &FxRateAdminService,
     ) -> Result<ProviderAdminDetail, ProviderAdminError> {
         let database = self.mutation_runner.database();
         let detail =
             cyder_database::provider::ProviderRepository::get_detail_by_id(&database, provider_id)
                 .await?;
         let models = model_admin.list_models_by_provider_id(provider_id).await?;
-        let mut rate_cards = model_admin
-            .load_rate_card_summaries(&models.iter().map(|model| model.id).collect::<Vec<_>>())
-            .await?;
-        let needs_fx = models.iter().any(|model| {
-            model.billing_mode == BillingMode::Metered
-                && rate_cards
-                    .get(&model.id)
-                    .is_some_and(|rate_card| rate_card.current_version.is_some())
-        });
-        let fx_ready = if needs_fx {
-            fx_rate_admin
-                .status()
-                .await
-                .map(|status| status.latest_fact_id.is_some())
-                .map_err(|_| {
-                    ProviderAdminError::Invariant(Some(
-                        "failed to load global FX readiness for Provider response".to_string(),
-                    ))
-                })?
-        } else {
-            false
-        };
         let mut projected = Vec::with_capacity(models.len());
         for model in models {
-            let channel = model_admin.explain_model_channel(model.id).await?;
-            let stored = model_admin.get_model_detail(model.id).await?;
-            let rate_card = rate_cards.remove(&model.id);
-            let billing_readiness = project_model_billing_readiness(
-                model.billing_mode,
-                rate_card
-                    .as_ref()
-                    .is_some_and(|rate_card| rate_card.current_version.is_some()),
-                fx_ready,
-            );
             projected.push(ProviderModelAdminDetail {
-                detail: stored,
-                channel,
-                rate_card,
-                billing_readiness,
+                detail: model_admin.get_model_detail(model.id).await?,
             });
         }
         Ok(ProviderAdminDetail {
@@ -184,25 +141,17 @@ impl ProviderAdminService {
         provider_id: i64,
         input: PrepareProviderCheckInput,
     ) -> Result<ProviderCheckContext, ProviderAdminError> {
-        match (
-            input.provider_credential_id,
-            input.provider_credential.as_deref(),
-        ) {
+        match (input.provider_credential_id, input.provider_credential.as_deref()) {
             (Some(id), None) if id > 0 => {}
             (None, Some(secret)) if !secret.trim().is_empty() => {}
-            _ => {
-                return Err(ProviderAdminError::InvalidInput(Some(
-                    "Exactly one non-empty provider_credential_id or provider_credential must be provided"
-                        .to_string(),
-                )));
-            }
+            _ => return Err(ProviderAdminError::InvalidInput(Some("Exactly one non-empty provider_credential_id or provider_credential must be provided".into()))),
         }
         let database = self.mutation_runner.database();
         let mut provider =
             cyder_database::provider::ProviderRepository::get_by_id(&database, provider_id).await?;
         if !provider.is_enabled {
             return Err(ProviderAdminError::InvalidInput(Some(
-                "Provider is disabled".to_string(),
+                "Provider is disabled".into(),
             )));
         }
         if let Some(draft) = input.draft_channel {
@@ -224,39 +173,38 @@ impl ProviderAdminService {
                     "Provider generation_api_policy.default_api is invalid: {error}"
                 )))
             })?;
+        if !default_api.implements_operation(RequestOperation::Conversation) {
+            return Err(ProviderAdminError::InvalidInput(Some(
+                "Provider default API cannot execute conversations".into(),
+            )));
+        }
         let (cache_model, upstream_model_name) = match (input.model_id, input.draft_model) {
             (Some(model_id), None) => {
-                let model =
-                    cyder_database::model::ModelRepository::get_by_id(&database, model_id).await?;
-                validate_check_model(provider_id, &model)?;
                 let aggregate =
-                    cyder_database::model::ModelVersionedRepository::get(&database, model.id)
+                    cyder_database::catalog_v2::CatalogV2Repository::get_model(&database, model_id)
                         .await
                         .map_err(|error| ProviderAdminError::Invariant(Some(error.to_string())))?;
-                let upstream = model
-                    .real_model_name
-                    .clone()
-                    .filter(|value| !value.is_empty())
-                    .unwrap_or_else(|| model.model_name.clone());
+                if aggregate.root.provider_id != provider_id
+                    || !aggregate.current.is_enabled
+                    || !aggregate.supports_operation(RequestOperation::Conversation)
+                {
+                    return Err(ProviderAdminError::InvalidInput(Some("Provider Check requires an enabled conversation-capable Model owned by the Provider".into())));
+                }
+                let upstream = aggregate.current.upstream_model_name.clone();
                 (Some(CacheModel::from_versioned(&aggregate)), upstream)
             }
             (None, Some(draft)) => {
-                if draft.model_kind != ModelKind::Chat {
-                    return Err(ProviderAdminError::InvalidInput(Some(
-                        "Provider Check only supports CHAT draft models".to_string(),
-                    )));
-                }
                 let upstream = draft.upstream_model_name.trim().to_string();
                 if upstream.is_empty() {
                     return Err(ProviderAdminError::InvalidInput(Some(
-                        "draft_model.upstream_model_name must not be empty".to_string(),
+                        "draft_model.upstream_model_name must not be empty".into(),
                     )));
                 }
                 (None, upstream)
             }
             _ => {
                 return Err(ProviderAdminError::InvalidInput(Some(
-                    "Exactly one of model_id or draft_model must be provided".to_string(),
+                    "Exactly one of model_id or draft_model must be provided".into(),
                 )));
             }
         };
@@ -273,25 +221,4 @@ impl ProviderAdminService {
             provider_credential: input.provider_credential,
         })
     }
-}
-
-fn validate_check_model(provider_id: i64, model: &Model) -> Result<(), ProviderAdminError> {
-    if model.provider_id != provider_id {
-        return Err(ProviderAdminError::InvalidInput(Some(format!(
-            "Model {} does not belong to Provider {provider_id}",
-            model.id
-        ))));
-    }
-    if model.model_kind != ModelKind::Chat {
-        return Err(ProviderAdminError::InvalidInput(Some(
-            "Provider Check only supports CHAT models".to_string(),
-        )));
-    }
-    if !model.is_enabled {
-        return Err(ProviderAdminError::InvalidInput(Some(format!(
-            "Model {} is disabled",
-            model.id
-        ))));
-    }
-    Ok(())
 }

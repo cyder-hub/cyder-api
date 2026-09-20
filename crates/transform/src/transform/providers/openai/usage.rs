@@ -1,15 +1,15 @@
 use serde_json::{Map, Value};
 
-use cyder_domain::usage::{
-    UsageDetail, UsageDomainError, UsageEvidenceSource, UsageField, UsageIssueReason, UsageMeter,
-    UsageObservation, UsageProducerProfile,
+use crate::wire_usage::{
+    WireDetail, WireEvidenceSource, WireField, WireIssueReason, WireMeter, WireUsageError,
+    WireUsageObservation, WireUsageProfile,
 };
 
-const TOKEN_FIELDS: [UsageField; 4] = [
-    UsageField::Meter(UsageMeter::TokenUncachedInput),
-    UsageField::Meter(UsageMeter::TokenCacheRead),
-    UsageField::Meter(UsageMeter::TokenOutput),
-    UsageField::Detail(UsageDetail::ReasoningOutputTokens),
+const TOKEN_FIELDS: [WireField; 4] = [
+    WireField::Meter(WireMeter::TokenUncachedInput),
+    WireField::Meter(WireMeter::TokenCacheRead),
+    WireField::Meter(WireMeter::TokenOutput),
+    WireField::Detail(WireDetail::ReasoningOutputTokens),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,12 +21,12 @@ enum WireQuantity {
 }
 
 impl WireQuantity {
-    const fn issue_reason(self) -> Option<UsageIssueReason> {
+    const fn issue_reason(self) -> Option<WireIssueReason> {
         match self {
             Self::Known(_) => None,
-            Self::Missing => Some(UsageIssueReason::ExpectedFieldMissing),
-            Self::Malformed => Some(UsageIssueReason::MalformedValue),
-            Self::Overflow => Some(UsageIssueReason::ArithmeticOverflow),
+            Self::Missing => Some(WireIssueReason::ExpectedFieldMissing),
+            Self::Malformed => Some(WireIssueReason::MalformedValue),
+            Self::Overflow => Some(WireIssueReason::ArithmeticOverflow),
         }
     }
 }
@@ -40,14 +40,14 @@ impl WireQuantity {
 pub(crate) fn observe_openai_response_usage(
     body: &Value,
     usage_required: bool,
-) -> Result<Option<UsageObservation>, UsageDomainError> {
+) -> Result<Option<WireUsageObservation>, WireUsageError> {
     let Some(usage) = body.get("usage").filter(|usage| !usage.is_null()) else {
         return if usage_required {
             let mut observation = openai_observation();
             degrade_fields(
                 &mut observation,
                 TOKEN_FIELDS,
-                UsageIssueReason::ExpectedFieldMissing,
+                WireIssueReason::ExpectedFieldMissing,
             )?;
             Ok(Some(observation))
         } else {
@@ -59,7 +59,7 @@ pub(crate) fn observe_openai_response_usage(
         degrade_fields(
             &mut observation,
             TOKEN_FIELDS,
-            UsageIssueReason::MalformedValue,
+            WireIssueReason::MalformedValue,
         )?;
         return Ok(Some(observation));
     };
@@ -72,10 +72,10 @@ pub(crate) fn observe_openai_response_usage(
     let reasoning = read_nested_quantity(usage, "completion_tokens_details", "reasoning_tokens");
 
     observe_prompt_split(&mut observation, prompt, cached)?;
-    observe_direct_meter(&mut observation, UsageMeter::TokenOutput, completion)?;
+    observe_direct_meter(&mut observation, WireMeter::TokenOutput, completion)?;
     observe_direct_detail(
         &mut observation,
-        UsageDetail::ReasoningOutputTokens,
+        WireDetail::ReasoningOutputTokens,
         reasoning,
     )?;
 
@@ -85,10 +85,10 @@ pub(crate) fn observe_openai_response_usage(
         degrade_fields(
             &mut observation,
             [
-                UsageField::Meter(UsageMeter::TokenOutput),
-                UsageField::Detail(UsageDetail::ReasoningOutputTokens),
+                WireField::Meter(WireMeter::TokenOutput),
+                WireField::Detail(WireDetail::ReasoningOutputTokens),
             ],
-            UsageIssueReason::ComponentConflict,
+            WireIssueReason::ComponentConflict,
         )?;
     }
 
@@ -102,12 +102,12 @@ pub(crate) fn observe_openai_response_usage(
             Some(_) => degrade_fields(
                 &mut observation,
                 TOKEN_FIELDS,
-                UsageIssueReason::ComponentConflict,
+                WireIssueReason::ComponentConflict,
             )?,
             None => degrade_fields(
                 &mut observation,
                 TOKEN_FIELDS,
-                UsageIssueReason::ArithmeticOverflow,
+                WireIssueReason::ArithmeticOverflow,
             )?,
         },
         (_, _, WireQuantity::Known(_)) => {}
@@ -126,7 +126,7 @@ pub(crate) fn observe_openai_response_usage(
 pub fn observe_openai_response_usage_bytes(
     body: &[u8],
     usage_required: bool,
-) -> Result<Option<UsageObservation>, UsageDomainError> {
+) -> Result<Option<WireUsageObservation>, WireUsageError> {
     match serde_json::from_slice::<Value>(body) {
         Ok(body) => observe_openai_response_usage(&body, usage_required),
         Err(_) if usage_required => {
@@ -134,7 +134,7 @@ pub fn observe_openai_response_usage_bytes(
             degrade_fields(
                 &mut observation,
                 TOKEN_FIELDS,
-                UsageIssueReason::MalformedValue,
+                WireIssueReason::MalformedValue,
             )?;
             Ok(Some(observation))
         }
@@ -144,10 +144,10 @@ pub fn observe_openai_response_usage_bytes(
 
 pub fn observe_openai_embedding_usage_bytes(
     body: &[u8],
-) -> Result<UsageObservation, UsageDomainError> {
-    let profile = UsageProducerProfile::OpenAiEmbedding;
+) -> Result<WireUsageObservation, WireUsageError> {
+    let profile = WireUsageProfile::OpenAiEmbedding;
     let Ok(body) = serde_json::from_slice::<Value>(body) else {
-        return degraded_input_only_observation(profile, UsageIssueReason::MalformedValue);
+        return degraded_input_only_observation(profile, WireIssueReason::MalformedValue);
     };
     let Some(usage) = body
         .as_object()
@@ -159,9 +159,9 @@ pub fn observe_openai_embedding_usage_bytes(
             .and_then(|body| body.get("usage"))
             .is_some()
         {
-            UsageIssueReason::MalformedValue
+            WireIssueReason::MalformedValue
         } else {
-            UsageIssueReason::ExpectedFieldMissing
+            WireIssueReason::ExpectedFieldMissing
         };
         return degraded_input_only_observation(profile, reason);
     };
@@ -175,28 +175,28 @@ pub fn observe_openai_embedding_usage_bytes(
         (WireQuantity::Known(prompt), WireQuantity::Missing) => Some(prompt),
         (WireQuantity::Missing, WireQuantity::Known(total)) => Some(total),
         (WireQuantity::Known(_), WireQuantity::Known(_)) => {
-            return degraded_input_only_observation(profile, UsageIssueReason::ComponentConflict);
+            return degraded_input_only_observation(profile, WireIssueReason::ComponentConflict);
         }
         (WireQuantity::Malformed, _) | (_, WireQuantity::Malformed) => {
-            return degraded_input_only_observation(profile, UsageIssueReason::MalformedValue);
+            return degraded_input_only_observation(profile, WireIssueReason::MalformedValue);
         }
         (WireQuantity::Overflow, _) | (_, WireQuantity::Overflow) => {
-            return degraded_input_only_observation(profile, UsageIssueReason::ArithmeticOverflow);
+            return degraded_input_only_observation(profile, WireIssueReason::ArithmeticOverflow);
         }
         (WireQuantity::Missing, WireQuantity::Missing) => None,
     };
     let Some(quantity) = quantity else {
-        return degraded_input_only_observation(profile, UsageIssueReason::ExpectedFieldMissing);
+        return degraded_input_only_observation(profile, WireIssueReason::ExpectedFieldMissing);
     };
     known_input_only_observation(profile, quantity)
 }
 
 pub fn observe_openai_rerank_usage_bytes(
     body: &[u8],
-) -> Result<UsageObservation, UsageDomainError> {
-    let profile = UsageProducerProfile::OpenAiRerank;
+) -> Result<WireUsageObservation, WireUsageError> {
+    let profile = WireUsageProfile::OpenAiRerank;
     let Ok(body) = serde_json::from_slice::<Value>(body) else {
-        return degraded_input_only_observation(profile, UsageIssueReason::MalformedValue);
+        return degraded_input_only_observation(profile, WireIssueReason::MalformedValue);
     };
     let Some(tokens) = body
         .as_object()
@@ -212,9 +212,9 @@ pub fn observe_openai_rerank_usage_bytes(
             .and_then(|meta| meta.get("tokens"))
             .is_some()
         {
-            UsageIssueReason::MalformedValue
+            WireIssueReason::MalformedValue
         } else {
-            UsageIssueReason::ExpectedFieldMissing
+            WireIssueReason::ExpectedFieldMissing
         };
         return degraded_input_only_observation(profile, reason);
     };
@@ -230,29 +230,29 @@ pub fn observe_openai_rerank_usage_bytes(
 }
 
 fn known_input_only_observation(
-    profile: UsageProducerProfile,
+    profile: WireUsageProfile,
     quantity: i64,
-) -> Result<UsageObservation, UsageDomainError> {
-    let mut observation = UsageObservation::dispatched(profile);
+) -> Result<WireUsageObservation, WireUsageError> {
+    let mut observation = WireUsageObservation::dispatched(profile);
     observation.observe_meter(
-        UsageMeter::TokenUncachedInput,
+        WireMeter::TokenUncachedInput,
         quantity,
-        UsageEvidenceSource::ProviderReported,
+        WireEvidenceSource::ProviderReported,
     )?;
     Ok(observation)
 }
 
 fn degraded_input_only_observation(
-    profile: UsageProducerProfile,
-    reason: UsageIssueReason,
-) -> Result<UsageObservation, UsageDomainError> {
-    let mut observation = UsageObservation::dispatched(profile);
-    observation.degrade(UsageField::Meter(UsageMeter::TokenUncachedInput), reason)?;
+    profile: WireUsageProfile,
+    reason: WireIssueReason,
+) -> Result<WireUsageObservation, WireUsageError> {
+    let mut observation = WireUsageObservation::dispatched(profile);
+    observation.degrade(WireField::Meter(WireMeter::TokenUncachedInput), reason)?;
     Ok(observation)
 }
 
-fn openai_observation() -> UsageObservation {
-    UsageObservation::dispatched(UsageProducerProfile::OpenAiGeneration)
+fn openai_observation() -> WireUsageObservation {
+    WireUsageObservation::dispatched(WireUsageProfile::OpenAiConversation)
 }
 
 fn read_quantity(object: &Map<String, Value>, field: &str) -> WireQuantity {
@@ -284,15 +284,15 @@ fn read_nested_quantity(object: &Map<String, Value>, parent: &str, field: &str) 
 }
 
 fn observe_prompt_split(
-    observation: &mut UsageObservation,
+    observation: &mut WireUsageObservation,
     prompt: WireQuantity,
     cached: WireQuantity,
-) -> Result<(), UsageDomainError> {
+) -> Result<(), WireUsageError> {
     if let WireQuantity::Known(cached) = cached {
         observation.observe_meter(
-            UsageMeter::TokenCacheRead,
+            WireMeter::TokenCacheRead,
             cached,
-            UsageEvidenceSource::ProviderReported,
+            WireEvidenceSource::ProviderReported,
         )?;
     } else {
         let reason = cached
@@ -301,8 +301,8 @@ fn observe_prompt_split(
         degrade_fields(
             observation,
             [
-                UsageField::Meter(UsageMeter::TokenCacheRead),
-                UsageField::Meter(UsageMeter::TokenUncachedInput),
+                WireField::Meter(WireMeter::TokenCacheRead),
+                WireField::Meter(WireMeter::TokenUncachedInput),
             ],
             reason,
         )?;
@@ -311,22 +311,22 @@ fn observe_prompt_split(
     match (prompt, cached) {
         (WireQuantity::Known(prompt), WireQuantity::Known(cached)) if cached <= prompt => {
             observation.observe_meter(
-                UsageMeter::TokenUncachedInput,
+                WireMeter::TokenUncachedInput,
                 prompt - cached,
-                UsageEvidenceSource::DerivedExact,
+                WireEvidenceSource::DerivedExact,
             )?;
         }
         (WireQuantity::Known(_), WireQuantity::Known(_)) => degrade_fields(
             observation,
             [
-                UsageField::Meter(UsageMeter::TokenUncachedInput),
-                UsageField::Meter(UsageMeter::TokenCacheRead),
+                WireField::Meter(WireMeter::TokenUncachedInput),
+                WireField::Meter(WireMeter::TokenCacheRead),
             ],
-            UsageIssueReason::ComponentConflict,
+            WireIssueReason::ComponentConflict,
         )?,
         (WireQuantity::Known(_), _) => {}
         (other, _) => observation.degrade(
-            UsageField::Meter(UsageMeter::TokenUncachedInput),
+            WireField::Meter(WireMeter::TokenUncachedInput),
             other
                 .issue_reason()
                 .expect("non-known prompt quantity must carry a controlled reason"),
@@ -336,16 +336,16 @@ fn observe_prompt_split(
 }
 
 fn observe_direct_meter(
-    observation: &mut UsageObservation,
-    meter: UsageMeter,
+    observation: &mut WireUsageObservation,
+    meter: WireMeter,
     quantity: WireQuantity,
-) -> Result<(), UsageDomainError> {
+) -> Result<(), WireUsageError> {
     match quantity {
         WireQuantity::Known(quantity) => {
-            observation.observe_meter(meter, quantity, UsageEvidenceSource::ProviderReported)
+            observation.observe_meter(meter, quantity, WireEvidenceSource::ProviderReported)
         }
         other => observation.degrade(
-            UsageField::Meter(meter),
+            WireField::Meter(meter),
             other
                 .issue_reason()
                 .expect("non-known meter quantity must carry a controlled reason"),
@@ -354,16 +354,16 @@ fn observe_direct_meter(
 }
 
 fn observe_direct_detail(
-    observation: &mut UsageObservation,
-    detail: UsageDetail,
+    observation: &mut WireUsageObservation,
+    detail: WireDetail,
     quantity: WireQuantity,
-) -> Result<(), UsageDomainError> {
+) -> Result<(), WireUsageError> {
     match quantity {
         WireQuantity::Known(quantity) => {
-            observation.observe_detail(detail, quantity, UsageEvidenceSource::ProviderReported)
+            observation.observe_detail(detail, quantity, WireEvidenceSource::ProviderReported)
         }
         other => observation.degrade(
-            UsageField::Detail(detail),
+            WireField::Detail(detail),
             other
                 .issue_reason()
                 .expect("non-known detail quantity must carry a controlled reason"),
@@ -372,10 +372,10 @@ fn observe_direct_detail(
 }
 
 fn degrade_fields(
-    observation: &mut UsageObservation,
-    fields: impl IntoIterator<Item = UsageField>,
-    reason: UsageIssueReason,
-) -> Result<(), UsageDomainError> {
+    observation: &mut WireUsageObservation,
+    fields: impl IntoIterator<Item = WireField>,
+    reason: WireIssueReason,
+) -> Result<(), WireUsageError> {
     for field in fields {
         observation.degrade(field, reason)?;
     }
@@ -387,9 +387,9 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use cyder_domain::usage::{UsageFieldSet, UsageValue};
+    use crate::wire_usage::{WireFieldSet, WireValue};
 
-    fn observation(body: Value) -> UsageObservation {
+    fn observation(body: Value) -> WireUsageObservation {
         observe_openai_response_usage(&body, true)
             .unwrap()
             .expect("required OpenAI Usage must yield an observation")
@@ -405,20 +405,20 @@ mod tests {
             "completion_tokens_details": {"reasoning_tokens": 2}
         }}));
         assert_eq!(
-            observed.meters().get(UsageMeter::TokenUncachedInput),
-            UsageValue::known(7, UsageEvidenceSource::DerivedExact).unwrap(),
+            observed.meters().get(WireMeter::TokenUncachedInput),
+            WireValue::known(7, WireEvidenceSource::DerivedExact).unwrap(),
         );
         assert_eq!(
-            observed.meters().get(UsageMeter::TokenCacheRead),
-            UsageValue::known(3, UsageEvidenceSource::ProviderReported).unwrap(),
+            observed.meters().get(WireMeter::TokenCacheRead),
+            WireValue::known(3, WireEvidenceSource::ProviderReported).unwrap(),
         );
         assert_eq!(
-            observed.meters().get(UsageMeter::TokenOutput),
-            UsageValue::known(5, UsageEvidenceSource::ProviderReported).unwrap(),
+            observed.meters().get(WireMeter::TokenOutput),
+            WireValue::known(5, WireEvidenceSource::ProviderReported).unwrap(),
         );
         assert_eq!(
-            observed.details().get(UsageDetail::ReasoningOutputTokens),
-            UsageValue::known(2, UsageEvidenceSource::ProviderReported).unwrap(),
+            observed.details().get(WireDetail::ReasoningOutputTokens),
+            WireValue::known(2, WireEvidenceSource::ProviderReported).unwrap(),
         );
         assert!(observed.issues().is_empty());
     }
@@ -433,8 +433,8 @@ mod tests {
             "completion_tokens_details": {"reasoning_tokens": 0}
         }}));
         assert_eq!(
-            zero.meters().get(UsageMeter::TokenUncachedInput),
-            UsageValue::known(0, UsageEvidenceSource::DerivedExact).unwrap(),
+            zero.meters().get(WireMeter::TokenUncachedInput),
+            WireValue::known(0, WireEvidenceSource::DerivedExact).unwrap(),
         );
         assert!(zero.issues().is_empty());
 
@@ -444,29 +444,29 @@ mod tests {
             "total_tokens": 15
         }}));
         assert_eq!(
-            missing.meters().get(UsageMeter::TokenUncachedInput),
-            UsageValue::Unavailable,
+            missing.meters().get(WireMeter::TokenUncachedInput),
+            WireValue::Unavailable,
         );
         assert_eq!(
-            missing.meters().get(UsageMeter::TokenCacheRead),
-            UsageValue::Unavailable,
+            missing.meters().get(WireMeter::TokenCacheRead),
+            WireValue::Unavailable,
         );
         assert_eq!(
-            missing.details().get(UsageDetail::ReasoningOutputTokens),
-            UsageValue::Unavailable,
+            missing.details().get(WireDetail::ReasoningOutputTokens),
+            WireValue::Unavailable,
             "reasoning must never be inferred from reported totals",
         );
         let issue = missing
             .issues()
             .iter()
-            .find(|issue| issue.reason == UsageIssueReason::ExpectedFieldMissing)
+            .find(|issue| issue.reason == WireIssueReason::ExpectedFieldMissing)
             .expect("missing optional details should be explicit");
         assert_eq!(
             issue.affected_fields,
-            UsageFieldSet::from_fields([
-                UsageField::Meter(UsageMeter::TokenUncachedInput),
-                UsageField::Meter(UsageMeter::TokenCacheRead),
-                UsageField::Detail(UsageDetail::ReasoningOutputTokens),
+            WireFieldSet::from_fields([
+                WireField::Meter(WireMeter::TokenUncachedInput),
+                WireField::Meter(WireMeter::TokenCacheRead),
+                WireField::Detail(WireDetail::ReasoningOutputTokens),
             ]),
         );
     }
@@ -484,7 +484,7 @@ mod tests {
             malformed
                 .issues()
                 .iter()
-                .any(|issue| issue.reason == UsageIssueReason::MalformedValue)
+                .any(|issue| issue.reason == WireIssueReason::MalformedValue)
         );
 
         let overflow = observation(json!({"usage": {
@@ -498,7 +498,7 @@ mod tests {
             overflow
                 .issues()
                 .iter()
-                .any(|issue| issue.reason == UsageIssueReason::ArithmeticOverflow)
+                .any(|issue| issue.reason == WireIssueReason::ArithmeticOverflow)
         );
 
         for body in [
@@ -518,7 +518,7 @@ mod tests {
                 conflict
                     .issues()
                     .iter()
-                    .any(|issue| issue.reason == UsageIssueReason::ComponentConflict)
+                    .any(|issue| issue.reason == WireIssueReason::ComponentConflict)
             );
         }
     }
@@ -534,11 +534,11 @@ mod tests {
         let issue = terminal
             .issues()
             .iter()
-            .find(|issue| issue.reason == UsageIssueReason::ExpectedFieldMissing)
+            .find(|issue| issue.reason == WireIssueReason::ExpectedFieldMissing)
             .expect("terminal missing Usage should be explicit");
         assert_eq!(
             issue.affected_fields,
-            UsageFieldSet::from_fields(TOKEN_FIELDS)
+            WireFieldSet::from_fields(TOKEN_FIELDS)
         );
     }
 
@@ -553,13 +553,10 @@ mod tests {
             .unwrap()
             .expect("complete malformed body must yield a degraded observation");
         assert_eq!(terminal.issues().len(), 1);
-        assert_eq!(
-            terminal.issues()[0].reason,
-            UsageIssueReason::MalformedValue
-        );
+        assert_eq!(terminal.issues()[0].reason, WireIssueReason::MalformedValue);
         assert_eq!(
             terminal.issues()[0].affected_fields,
-            UsageFieldSet::from_fields(TOKEN_FIELDS),
+            WireFieldSet::from_fields(TOKEN_FIELDS),
         );
     }
 
@@ -573,8 +570,8 @@ mod tests {
             let observed =
                 observe_openai_embedding_usage_bytes(&serde_json::to_vec(&body).unwrap()).unwrap();
             assert_eq!(
-                observed.meters().get(UsageMeter::TokenUncachedInput),
-                UsageValue::known(expected, UsageEvidenceSource::ProviderReported).unwrap(),
+                observed.meters().get(WireMeter::TokenUncachedInput),
+                WireValue::known(expected, WireEvidenceSource::ProviderReported).unwrap(),
             );
             assert!(observed.issues().is_empty());
         }
@@ -585,23 +582,23 @@ mod tests {
         for (body, reason) in [
             (
                 json!({"usage": {"prompt_tokens": 6, "total_tokens": 7}}),
-                UsageIssueReason::ComponentConflict,
+                WireIssueReason::ComponentConflict,
             ),
             (
                 json!({"usage": {"prompt_tokens": -1, "total_tokens": 7}}),
-                UsageIssueReason::MalformedValue,
+                WireIssueReason::MalformedValue,
             ),
             (
                 json!({"usage": {"prompt_tokens": 9223372036854775808_u64}}),
-                UsageIssueReason::ArithmeticOverflow,
+                WireIssueReason::ArithmeticOverflow,
             ),
-            (json!({"data": []}), UsageIssueReason::ExpectedFieldMissing),
+            (json!({"data": []}), WireIssueReason::ExpectedFieldMissing),
         ] {
             let observed =
                 observe_openai_embedding_usage_bytes(&serde_json::to_vec(&body).unwrap()).unwrap();
             assert_eq!(
-                observed.meters().get(UsageMeter::TokenUncachedInput),
-                UsageValue::Unavailable,
+                observed.meters().get(WireMeter::TokenUncachedInput),
+                WireValue::Unavailable,
             );
             assert_eq!(observed.issues()[0].reason, reason);
         }
@@ -614,19 +611,19 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            observed.meters().get(UsageMeter::TokenUncachedInput),
-            UsageValue::known(777, UsageEvidenceSource::ProviderReported).unwrap(),
+            observed.meters().get(WireMeter::TokenUncachedInput),
+            WireValue::known(777, WireEvidenceSource::ProviderReported).unwrap(),
         );
 
         let unrelated =
             observe_openai_rerank_usage_bytes(br#"{"usage":{"total_tokens":999}}"#).unwrap();
         assert_eq!(
-            unrelated.meters().get(UsageMeter::TokenUncachedInput),
-            UsageValue::Unavailable,
+            unrelated.meters().get(WireMeter::TokenUncachedInput),
+            WireValue::Unavailable,
         );
         assert_eq!(
             unrelated.issues()[0].reason,
-            UsageIssueReason::ExpectedFieldMissing,
+            WireIssueReason::ExpectedFieldMissing,
         );
     }
 }

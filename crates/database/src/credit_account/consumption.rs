@@ -140,10 +140,10 @@ impl CreditAccountRepository {
                                 .filter(request_record::dsl::received_at.ge(range.start_time))
                                 .filter(request_record::dsl::received_at.lt(range.end_time))
                                 .select((
-                                    credit_settlement::dsl::credit_account_id,
+                                    credit_settlement::dsl::credit_account_id.assume_not_null(),
                                     credit_settlement::dsl::request_record_id,
                                     credit_settlement::dsl::status,
-                                    credit_settlement::dsl::account_currency_code,
+                                    credit_settlement::dsl::account_currency_code.assume_not_null(),
                                     credit_settlement::dsl::converted_amount_picos,
                                     request_record::dsl::received_at,
                                 )),

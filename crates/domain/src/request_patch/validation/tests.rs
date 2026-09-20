@@ -500,3 +500,66 @@ fn set_value_byte_limit_counts_utf8_and_json_escaping() {
         );
     }
 }
+
+#[test]
+fn contract_protection_distinguishes_images_background_and_responses_background() {
+    let responses = RequestPatchProtectionContext {
+        request_contract: ApiRequestContractId::Responses,
+        operation: crate::enums::RequestOperation::Conversation,
+        multipart: false,
+    };
+    let images = RequestPatchProtectionContext {
+        request_contract: ApiRequestContractId::Responses,
+        operation: crate::enums::RequestOperation::ImageGeneration,
+        multipart: false,
+    };
+    assert!(
+        validate_reserved_target_for_context(responses, RequestPatchPlacement::Body, "/background")
+            .is_err()
+    );
+    assert!(
+        validate_reserved_target_for_context(images, RequestPatchPlacement::Body, "/background")
+            .is_ok()
+    );
+    for target in ["/tools", "/tools/0", "/tools/0/model"] {
+        assert!(
+            validate_reserved_target_for_context(responses, RequestPatchPlacement::Body, target)
+                .is_err()
+        );
+    }
+    let multipart = RequestPatchProtectionContext {
+        multipart: true,
+        ..images
+    };
+    for target in ["/image", "/image/0", "/mask", "/boundary"] {
+        assert!(
+            validate_reserved_target_for_context(multipart, RequestPatchPlacement::Body, target)
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn semantic_projection_detects_parent_replacement_removal_and_reordering() {
+    let before = json!({
+        "model": "public-main",
+        "stream": false,
+        "tools": [
+            {"type":"image_generation", "model":"public-tool-a"},
+            {"type":"function", "name":"lookup"},
+            {"type":"image_generation", "model":"public-tool-b"}
+        ]
+    });
+    assert!(validate_semantic_identity_unchanged(&before, &before).is_ok());
+    for after in [
+        json!({"model":"other", "stream":false, "tools":before["tools"]}),
+        json!({"model":"public-main", "stream":true, "tools":before["tools"]}),
+        json!({"model":"public-main", "stream":false, "tools":[]}),
+        json!({"model":"public-main", "stream":false, "tools":[
+            {"type":"image_generation", "model":"public-tool-b"},
+            {"type":"image_generation", "model":"public-tool-a"}
+        ]}),
+    ] {
+        assert!(validate_semantic_identity_unchanged(&before, &after).is_err());
+    }
+}

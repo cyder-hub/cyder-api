@@ -1,8 +1,18 @@
 use super::*;
 use crate::TestDatabase;
+use crate::catalog_v2::CatalogV2Repository;
 use crate::provider::NewProvider;
-use cyder_domain::enums::{ModelKind, ProviderApiKeyMode};
 use cyder_domain::request_patch::{RequestPatchRuleInput, RequestPatchVariantInput};
+use cyder_domain::{
+    enums::ProviderApiKeyMode,
+    logical_model::capability::{
+        CapabilityLogicalModelRoot, CapabilityLogicalModelVersion, VersionedCapabilityLogicalModel,
+    },
+    model::{
+        CapabilityModelRoot, CapabilityModelVersion, LogicalCapabilityPolicy, ModelCapability,
+        ModelCapabilitySet, VersionedCapabilityModel,
+    },
+};
 use serde_json::json;
 
 async fn seed_provider(database: &DatabaseRuntime, provider_id: i64) {
@@ -24,6 +34,81 @@ async fn seed_provider(database: &DatabaseRuntime, provider_id: i64) {
     )
     .await
     .expect("Channel Provider fixture should persist");
+}
+
+async fn seed_model(
+    database: &DatabaseRuntime,
+    provider_id: i64,
+    public_name: &str,
+) -> VersionedCapabilityModel {
+    let model_id = provider_id + 10_000;
+    let version_id = provider_id + 20_000;
+    let model = VersionedCapabilityModel {
+        root: CapabilityModelRoot {
+            id: model_id,
+            provider_id,
+            current_version_id: version_id,
+            current_public_name: public_name.into(),
+            revision: 0,
+            deleted_at: None,
+            created_at: 2,
+            updated_at: 2,
+        },
+        current: CapabilityModelVersion {
+            id: version_id,
+            model_id,
+            provider_id,
+            version_no: 1,
+            public_name: public_name.into(),
+            upstream_model_name: public_name.into(),
+            is_enabled: true,
+            direct_access_enabled: true,
+            capabilities: ModelCapabilitySet::from_array([ModelCapability::Conversation]),
+            default_image_tool_model_id: None,
+            created_at: 2,
+        },
+    };
+    CatalogV2Repository::insert_model(database, model.clone())
+        .await
+        .unwrap();
+    model
+}
+
+async fn seed_logical_model(
+    database: &DatabaseRuntime,
+    target: &VersionedCapabilityModel,
+    public_name: &str,
+) {
+    let logical_id = target.root.id + 30_000;
+    let version_id = target.root.id + 40_000;
+    CatalogV2Repository::insert_logical_model(
+        database,
+        VersionedCapabilityLogicalModel {
+            root: CapabilityLogicalModelRoot {
+                id: logical_id,
+                current_version_id: version_id,
+                current_public_name: public_name.into(),
+                description: None,
+                revision: 0,
+                deleted_at: None,
+                created_at: 3,
+                updated_at: 3,
+            },
+            current: CapabilityLogicalModelVersion {
+                id: version_id,
+                logical_model_id: logical_id,
+                version_no: 1,
+                public_name: public_name.into(),
+                target_model_id: target.root.id,
+                is_enabled: true,
+                capability_policy: LogicalCapabilityPolicy::FollowTarget,
+                created_at: 3,
+            },
+        },
+        target,
+    )
+    .await
+    .unwrap();
 }
 
 fn input(provider_id: i64, suffix: Option<&str>, target: &str) -> RequestPatchVariantInput {
@@ -143,19 +228,9 @@ async fn model_scoped_variant_requires_actual_provider_owner() {
 async fn exercise_model_scoped_variant_requires_actual_provider_owner(database: &TestDatabase) {
     seed_provider(&database, 8401).await;
     seed_provider(&database, 8402).await;
-    let model = crate::model::ModelRepository::create(
-        &database,
-        8401,
-        "patch-model",
-        None,
-        ModelKind::Chat,
-        cyder_domain::enums::BillingMode::Free,
-        true,
-    )
-    .await
-    .unwrap();
+    let model = seed_model(database, 8401, "patch-model").await;
     let mut cross_provider = input(8402, Some("fast"), "/options/temperature");
-    cross_provider.model_id = Some(model.id);
+    cross_provider.model_id = Some(model.root.id);
     assert!(
         RequestPatchVariantRepository::create(&database, &cross_provider)
             .await
@@ -205,19 +280,9 @@ async fn exercise_channel_round_trip_preserves_patch_bytes_and_rejects_each_stal
     database: &TestDatabase,
 ) {
     seed_provider(&database, 8501).await;
-    let model = crate::model::ModelRepository::create(
-        &database,
-        8501,
-        "patch-model",
-        None,
-        ModelKind::Chat,
-        cyder_domain::enums::BillingMode::Free,
-        true,
-    )
-    .await
-    .unwrap();
+    let model = seed_model(database, 8501, "patch-model").await;
     let mut original = input(8501, None, "/options/temperature");
-    original.model_id = Some(model.id);
+    original.model_id = Some(model.root.id);
     let created = RequestPatchVariantRepository::create(&database, &original)
         .await
         .unwrap();
@@ -465,28 +530,8 @@ async fn exercise_model_tombstone_overrides_inheritance_without_releasing_cross_
     database: &TestDatabase,
 ) {
     seed_provider(&database, 8801).await;
-    let model = crate::model::ModelRepository::create(
-        &database,
-        8801,
-        "physical-model",
-        None,
-        ModelKind::Chat,
-        cyder_domain::enums::BillingMode::Free,
-        true,
-    )
-    .await
-    .unwrap();
-    crate::logical_model::LogicalModelRepository::create(
-        &database,
-        cyder_domain::logical_model::CreateLogicalModelInput {
-            name: "logical".into(),
-            description: None,
-            target_model_id: model.id,
-            is_enabled: true,
-        },
-    )
-    .await
-    .unwrap();
+    let model = seed_model(database, 8801, "physical-model").await;
+    seed_logical_model(database, &model, "logical").await;
     let provider = RequestPatchVariantRepository::create(
         &database,
         &input(8801, Some("quiet"), "/temperature"),
@@ -499,7 +544,7 @@ async fn exercise_model_tombstone_overrides_inheritance_without_releasing_cross_
         .await
         .unwrap();
     let mut tombstone = input(8801, Some("quiet"), "/unused");
-    tombstone.model_id = Some(model.id);
+    tombstone.model_id = Some(model.root.id);
     tombstone.enabled = false;
     tombstone.rules.clear();
     let tombstone = RequestPatchVariantRepository::create(&database, &tombstone)
@@ -540,7 +585,7 @@ async fn exercise_model_tombstone_overrides_inheritance_without_releasing_cross_
             .any(|p| p.variant_id == provider.variant.id)
     );
     let mut empty_enabled = input(8801, Some("missing"), "/unused");
-    empty_enabled.model_id = Some(model.id);
+    empty_enabled.model_id = Some(model.root.id);
     empty_enabled.rules.clear();
     let before = version_count(&database).await;
     assert!(
@@ -629,28 +674,8 @@ async fn exercise_destructive_suffix_replace_and_delete_require_preview_without_
     database: &TestDatabase,
 ) {
     seed_provider(&database, 9001).await;
-    let model = crate::model::ModelRepository::create(
-        &database,
-        9001,
-        "physical",
-        None,
-        ModelKind::Chat,
-        cyder_domain::enums::BillingMode::Free,
-        true,
-    )
-    .await
-    .unwrap();
-    crate::logical_model::LogicalModelRepository::create(
-        &database,
-        cyder_domain::logical_model::CreateLogicalModelInput {
-            name: "logical".into(),
-            description: None,
-            target_model_id: model.id,
-            is_enabled: true,
-        },
-    )
-    .await
-    .unwrap();
+    let model = seed_model(database, 9001, "physical").await;
+    seed_logical_model(database, &model, "logical").await;
     let created = RequestPatchVariantRepository::create(
         &database,
         &input(9001, Some("fast"), "/temperature"),

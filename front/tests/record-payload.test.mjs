@@ -736,7 +736,7 @@ test("Payload UI uses the shared raw auth path, route-lazy loading, and no persi
   assert.match(records, /signal/);
   assert.match(
     page,
-    /tab !== "payload" \|\| !requestId \|\| !operation[\s\S]*operation === "MODELS_LIST"[\s\S]*payload\.loadMetadata/,
+    /tab === "payload" && requestId && operation[\s\S]*payload\.loadMetadata/,
   );
   assert.match(page, /payload\.reset\(\)/g);
   assert.match(

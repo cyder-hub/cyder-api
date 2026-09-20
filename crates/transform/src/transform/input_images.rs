@@ -1,6 +1,6 @@
+use crate::wire_usage::{WireProfileError, WireUsageOperation, WireUsageProfile};
 use cyder_domain::channel::{ChannelApiIdentity, ChannelType};
 use cyder_domain::enums::UpstreamProtocol;
-use cyder_domain::usage::{UsageOperation, UsageProducerProfile, UsageProfileError};
 use serde_json::Value;
 
 use super::channel_usage::ChannelUsageError;
@@ -12,9 +12,9 @@ pub fn materialized_channel_input_image_count(
     body: &Value,
     channel_api: &ChannelApiIdentity,
 ) -> Result<i64, ChannelUsageError> {
-    let profile = UsageProducerProfile::for_channel_api(channel_api)?;
-    if profile.operation() != UsageOperation::Generation {
-        return Err(UsageProfileError::UnsupportedChannelApi {
+    let profile = WireUsageProfile::for_channel_api(channel_api)?;
+    if profile.operation() != WireUsageOperation::Conversation {
+        return Err(WireProfileError::UnsupportedChannelApi {
             channel_api: *channel_api,
         }
         .into());

@@ -1,8 +1,5 @@
 use super::*;
-use cyder_domain::credit::{
-    CreditLedgerEntry, CreditSettlementProjectionEntry, canonical_credit_reason,
-    parse_credit_operation_id,
-};
+use cyder_domain::credit::{CreditLedgerEntry, canonical_credit_reason, parse_credit_operation_id};
 
 pub(super) fn validate_positive_id(
     value: i64,
@@ -212,50 +209,6 @@ pub(super) fn receipt_matches_input(
         && receipt.operation == input.operation
         && receipt.requested_amount_picos == requested_amount_picos
         && receipt.reason == reason
-}
-
-pub(super) fn decode_settlement(
-    row: CreditSettlementRow,
-) -> Result<PersistedCreditSettlement, CreditAccountRepositoryError> {
-    if row.request_record_id <= 0
-        || row.schema_version <= 0
-        || row.api_key_id <= 0
-        || row.credit_account_id <= 0
-        || row.fx_rate_fact_id <= 0
-        || row.created_at < 0
-        || row.converted_amount_picos.is_some_and(|value| value < 0)
-    {
-        return Err(integrity("invalid persisted CreditSettlement row"));
-    }
-    CreditSettlementProjectionEntry {
-        status: row.status,
-        converted_amount_picos: row.converted_amount_picos,
-    }
-    .validate()?;
-    let failure_shape_is_valid = match row.status {
-        CreditSettlementStatus::Settled | CreditSettlementStatus::PartiallySettled => {
-            row.failure_reason.is_none()
-        }
-        CreditSettlementStatus::Unsettled => matches!(
-            row.failure_reason.as_deref(),
-            Some("UNRATED" | "RATING_FAILED" | "FX_CONVERSION_OVERFLOW")
-        ),
-    };
-    if !failure_shape_is_valid {
-        return Err(integrity("CreditSettlement failure shape is invalid"));
-    }
-    Ok(PersistedCreditSettlement {
-        request_record_id: row.request_record_id,
-        schema_version: row.schema_version,
-        api_key_id: row.api_key_id,
-        credit_account_id: row.credit_account_id,
-        fx_rate_fact_id: row.fx_rate_fact_id,
-        status: row.status,
-        account_currency: row.account_currency_code,
-        converted_amount_picos: row.converted_amount_picos,
-        failure_reason: row.failure_reason,
-        created_at: row.created_at,
-    })
 }
 
 pub(super) fn projection_rows_equal(

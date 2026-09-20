@@ -21,7 +21,8 @@ use cyder_domain::{
         ApiRequestContractId, CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig,
         ChannelCredentialForm, ChannelType, ClearedChannelField,
     },
-    enums::{BillingMode, ModelKind, ProviderApiKeyMode, RequestOperation},
+    enums::{ProviderApiKeyMode, RequestOperation},
+    model::ModelCapability,
     provider::{
         ProviderAggregate, ProviderCredentialSummary, ProviderVersionDraft,
         balance::ProviderBalanceQueryConfig,
@@ -82,13 +83,8 @@ pub enum ProviderAdminError {
 impl From<ModelAdminError> for ProviderAdminError {
     fn from(error: ModelAdminError) -> Self {
         match error {
-            ModelAdminError::Persistence(error) => Self::Persistence(error),
-            ModelAdminError::LogicalModelReferences {
-                model_id,
-                logical_model_ids,
-            } => Self::Invariant(Some(format!(
-                "Model {model_id} is referenced by active Logical Models {logical_model_ids:?}"
-            ))),
+            ModelAdminError::Persistence(error) => Self::Invariant(Some(error.to_string())),
+            ModelAdminError::Contract(error) => Self::InvalidInput(Some(error.to_string())),
             ModelAdminError::Invariant(message) => Self::Invariant(message),
             ModelAdminError::RuntimeSync { receipt } => Self::RuntimeSync {
                 receipt: ProviderAdminCommitReceipt {
@@ -128,9 +124,14 @@ pub struct ProviderUpdateInput {
 #[derive(Debug, Clone, Serialize)]
 pub struct ChannelSwitchModelImpact {
     pub model_id: i64,
-    pub model_kind: ModelKind,
-    pub operation: RequestOperation,
+    pub capabilities: Vec<ModelCapability>,
+    pub operations: Vec<ChannelSwitchOperationImpact>,
     pub model_enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ChannelSwitchOperationImpact {
+    pub operation: RequestOperation,
     pub channel_compatible: bool,
     pub executable: bool,
     pub failure_reason: Option<String>,
@@ -203,10 +204,6 @@ pub struct BootstrapProviderCommand {
     pub credential_selection_mode: ProviderApiKeyMode,
     pub credential: String,
     pub credential_description: Option<String>,
-    pub model_name: String,
-    pub real_model_name: Option<String>,
-    pub model_kind: ModelKind,
-    pub billing_mode: BillingMode,
 }
 
 pub struct ProviderAdminService {
@@ -375,36 +372,47 @@ impl ProviderAdminService {
                 .filter(|credential| credential.credential_form != definition.credential_form)
                 .map(|credential| credential.id)
                 .collect();
-        let models =
-            cyder_database::model::ModelRepository::list_by_provider_id(&database, provider_id)
-                .await?
-                .into_iter()
-                .map(|model| {
-                    let operation = model_operation(model.model_kind);
-                    let validation =
-                        definition.validate_model_operation(model.model_kind, operation);
-                    let channel_failure = validation.as_ref().err().map(|error| error.to_string());
-                    let channel_compatible = validation.is_ok();
-                    ChannelSwitchModelImpact {
-                        model_id: model.id,
-                        model_kind: model.model_kind,
-                        operation,
-                        model_enabled: model.is_enabled,
-                        channel_compatible,
-                        executable: provider.is_enabled
-                            && model.is_enabled
-                            && channel_compatible
-                            && policy_failure.is_none(),
-                        failure_reason: if !provider.is_enabled {
-                            Some("Provider is disabled".to_string())
-                        } else if !model.is_enabled {
-                            Some("Model is disabled".to_string())
-                        } else {
-                            policy_failure.clone().or(channel_failure)
-                        },
-                    }
-                })
-                .collect();
+        let models = cyder_database::catalog_v2::CatalogV2Repository::list_models(&database, false)
+            .await
+            .map_err(|error| ProviderAdminError::Invariant(Some(error.to_string())))?
+            .into_iter()
+            .filter(|model| model.root.provider_id == provider_id)
+            .map(|model| {
+                let operations = RequestOperation::EXECUTION_ALL
+                    .into_iter()
+                    .filter(|operation| model.supports_operation(*operation))
+                    .map(|operation| {
+                        let channel_compatible = definition
+                            .apis
+                            .iter()
+                            .any(|api| api.implements_operation(operation));
+                        ChannelSwitchOperationImpact {
+                            operation,
+                            channel_compatible,
+                            executable: provider.is_enabled
+                                && model.current.is_enabled
+                                && channel_compatible
+                                && policy_failure.is_none(),
+                            failure_reason: if !provider.is_enabled {
+                                Some("Provider is disabled".to_string())
+                            } else if !model.current.is_enabled {
+                                Some("Model is disabled".to_string())
+                            } else if !channel_compatible {
+                                Some("Target Channel does not implement the operation".to_string())
+                            } else {
+                                policy_failure.clone()
+                            },
+                        }
+                    })
+                    .collect();
+                ChannelSwitchModelImpact {
+                    model_id: model.root.id,
+                    capabilities: model.current.capabilities.iter().collect(),
+                    operations,
+                    model_enabled: model.current.is_enabled,
+                }
+            })
+            .collect();
         let patches = RequestPatchVariantRepository::list_by_provider(&database, provider_id)
             .await?
             .into_iter()
@@ -415,8 +423,9 @@ impl ProviderAdminService {
                 let api_enabled_for = |channel: ChannelType, config: &ChannelConfig| {
                     channel.definition().apis.iter().any(|api| {
                         api.request_contract == variant.request_contract
-                            && (api.operation != cyder_domain::enums::RequestOperation::Generation
-                                || config.generation_api_policy().is_enabled(channel, api.id))
+                            && (!api.implements_operation(
+                                cyder_domain::enums::RequestOperation::Conversation,
+                            ) || config.generation_api_policy().is_enabled(channel, api.id))
                     })
                 };
                 let current_api_enabled =
@@ -741,10 +750,6 @@ impl ProviderAdminService {
             key_last4,
             encrypted_secret: encrypted_secret.to_stored_envelope(),
             secret_hmac: secret_hmac.as_str().to_string(),
-            model_name: input.model_name,
-            real_model_name: input.real_model_name,
-            model_kind: input.model_kind,
-            billing_mode: input.billing_mode,
         };
         let created = self
             .run_catalog_write(
@@ -891,14 +896,6 @@ fn validate_provider_input(
         })
 }
 
-const fn model_operation(kind: ModelKind) -> RequestOperation {
-    match kind {
-        ModelKind::Chat => RequestOperation::Generation,
-        ModelKind::Embedding => RequestOperation::Embedding,
-        ModelKind::Rerank => RequestOperation::Rerank,
-    }
-}
-
 fn map_provider_update_error(
     error: ProviderVersionedRepositoryError,
     provider_id: i64,
@@ -953,7 +950,6 @@ fn provider_bootstrap_mutation_event(
             format!("{:?}", created.provider.channel_type),
         ),
         AdminMutationEventField::new("provider_credential_id", created.created_credential.id),
-        AdminMutationEventField::new("model_id", created.created_model.id),
         AdminMutationEventField::new("check_performed", check_success.is_some()),
     ];
     fields.extend(AdminMutationEventField::optional(

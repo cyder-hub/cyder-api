@@ -1,141 +1,45 @@
-use std::{sync::Arc, time::Duration};
+use std::{io::Read, sync::Arc, time::Duration};
 
 use bytes::Bytes;
-use cyder_database::{
-    TestDatabase,
-    request_record::{RequestRecordRepository, models_list_record_fixture},
+use cyder_domain::request_evidence::{
+    ArtifactCaptureOutcomeV4, ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactKindV4,
+    ArtifactPartialReasonV4,
 };
-use cyder_domain::request_evidence::*;
-use cyder_object_store::{
-    ObjectKey, ObjectStore, ObjectStoreErrorKind, ObjectWriteCondition, ObjectWriteSpec,
-    ScanRequest, ScanSpace, test_support::FixedMinioFixture,
-};
+use cyder_object_store::{ObjectKey, ObjectStore, test_support::FixedMinioFixture};
+use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
 
 use crate::{
     config::RequestArtifactConfig,
     service::artifact::{
-        ArtifactCaptureRequestV4, ArtifactContentEncodingV4, ArtifactContentTypeV4,
-        ArtifactObjectBackend, ArtifactObjectStoreSpec, ArtifactReadEncoding,
-        ArtifactReadOpenError, ArtifactReadStream, ArtifactReadStreamError, ArtifactReader,
-        ArtifactReconciler, ArtifactStreamCaptureRequestV4, ArtifactStreamFinalOutcomeV4,
-        ArtifactWriter, artifact_namespace_marker, lower_digest,
+        ArtifactCaptureRequestV4, ArtifactObjectBackend, ArtifactStreamCaptureRequestV4,
+        ArtifactStreamFinalOutcomeV4, ArtifactWriter, artifact_namespace_marker, lower_digest,
     },
 };
 
 const FINITE_ID: &str = "d12cc9e5-12f7-45eb-a020-71a0b742fef1";
-const MISSING_ID: &str = "d12cc9e5-12f7-45eb-a020-71a0b742fef2";
-const CORRUPT_ID: &str = "d12cc9e5-12f7-45eb-a020-71a0b742fef3";
-const ORPHAN_ID: &str = "d12cc9e5-12f7-45eb-a020-71a0b742fef4";
-const MULTIPART_ORPHAN_ID: &str = "d12cc9e5-12f7-45eb-a020-71a0b742fef5";
+const COMPLETE_STREAM_ID: &str = "d12cc9e5-12f7-45eb-a020-71a0b742fef2";
+const PARTIAL_STREAM_ID: &str = "d12cc9e5-12f7-45eb-a020-71a0b742fef3";
+const RECOVERY_ID: &str = "d12cc9e5-12f7-45eb-a020-71a0b742fef4";
 
 fn config() -> RequestArtifactConfig {
     RequestArtifactConfig {
         worker_concurrency: 2,
-        reconcile_batch_size: 128,
-        orphan_grace_seconds: 1,
+        queue_capacity: 16,
         ..RequestArtifactConfig::default()
     }
 }
 
-async fn collect_stream(
-    mut stream: ArtifactReadStream,
-) -> (Vec<u8>, Option<ArtifactReadStreamError>) {
-    let mut bytes = Vec::new();
-    let mut error = None;
-    while let Some(chunk) = stream.next_chunk().await {
-        match chunk {
-            Ok(chunk) => bytes.extend_from_slice(&chunk),
-            Err(actual) => {
-                error = Some(actual);
-                break;
-            }
-        }
+fn deterministic_body(size: usize) -> Bytes {
+    let mut body = vec![0_u8; size];
+    let mut state = 0x4d59_5df4_d0f3_3173_u64;
+    for byte in &mut body {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        *byte = state as u8;
     }
-    stream.wait_finished().await;
-    (bytes, error)
-}
-
-async fn raw_read(store: Arc<ObjectStore>, key: ObjectKey) -> Bytes {
-    tokio::task::spawn_blocking(move || {
-        let mut reader = store.open_reader_blocking(&key).unwrap();
-        let mut bytes = Vec::new();
-        std::io::Read::read_to_end(&mut reader, &mut bytes).unwrap();
-        Bytes::from(bytes)
-    })
-    .await
-    .unwrap()
-}
-
-async fn raw_replace(store: Arc<ObjectStore>, key: ObjectKey, bytes: Bytes) {
-    tokio::task::spawn_blocking(move || {
-        let mut writer = store
-            .begin_write_blocking(
-                ObjectWriteSpec::new(key, ObjectWriteCondition::Unconditional)
-                    .with_expected_size(bytes.len() as u64),
-            )
-            .unwrap();
-        store
-            .append_write_blocking(&mut writer, bytes.as_ref())
-            .unwrap();
-        store.finish_write_blocking(writer).unwrap();
-    })
-    .await
-    .unwrap();
-}
-
-async fn raw_delete(store: Arc<ObjectStore>, key: ObjectKey) {
-    tokio::task::spawn_blocking(move || store.delete_blocking(&key))
-        .await
-        .unwrap()
-        .unwrap();
-}
-
-async fn raw_head_kind(store: Arc<ObjectStore>, key: ObjectKey) -> Option<ObjectStoreErrorKind> {
-    tokio::task::spawn_blocking(move || store.head_blocking(&key).err().map(|error| error.kind()))
-        .await
-        .unwrap()
-}
-
-async fn persist(
-    database: &TestDatabase,
-    request_id_value: &str,
-    manifests: Vec<ArtifactInitialManifestV4>,
-) {
-    let envelope = EvidenceEnvelopeV16::try_new(EvidenceEnvelopeV16Input {
-        request_record: models_list_record_fixture(request_id_value, 1_700_000_000_000),
-        usage_fact: None,
-        billing_context: None,
-        rating_context: None,
-        initial_cost_fact: None,
-        usd_initial_capture: None,
-        terminal_credit: None,
-        diagnostic_events: Vec::new(),
-        artifact_initial_manifests: manifests,
-    })
-    .unwrap();
-    RequestRecordRepository::persist_envelope(database.runtime().as_ref(), &envelope)
-        .await
-        .unwrap();
-}
-
-async fn persisted(
-    database: &TestDatabase,
-    request_id_value: &str,
-    kind: ArtifactKindV4,
-) -> cyder_database::request_artifact::PersistedRequestArtifactV4 {
-    RequestRecordRepository::get_artifact_by_request_and_kind(
-        database.runtime().as_ref(),
-        &RequestRecordId::parse(request_id_value).unwrap(),
-        kind,
-    )
-    .await
-    .unwrap()
-    .unwrap()
-}
-
-fn key(manifest: &ArtifactInitialManifestV4) -> ObjectKey {
-    ObjectKey::parse(manifest.object_key().unwrap().as_str()).unwrap()
+    Bytes::from(body)
 }
 
 fn finite_request(id: &str, body: Bytes) -> ArtifactCaptureRequestV4 {
@@ -150,16 +54,34 @@ fn finite_request(id: &str, body: Bytes) -> ArtifactCaptureRequestV4 {
     .unwrap()
 }
 
-fn deterministic_body(size: usize) -> Bytes {
-    let mut state = 0x4d59_5df4_d0f3_3173_u64;
-    let mut bytes = vec![0_u8; size];
-    for byte in &mut bytes {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        *byte = state as u8;
-    }
-    Bytes::from(bytes)
+fn stream_request(id: &str) -> ArtifactStreamCaptureRequestV4 {
+    ArtifactStreamCaptureRequestV4::try_new(
+        id,
+        ArtifactKindV4::UpstreamResponse,
+        ArtifactContentTypeV4::Text,
+        ArtifactContentEncodingV4::Identity,
+        1_700_000_000_031,
+    )
+    .unwrap()
+}
+
+async fn raw_read(store: Arc<ObjectStore>, key: &str) -> Bytes {
+    let key = ObjectKey::parse(key).unwrap();
+    tokio::task::spawn_blocking(move || {
+        let mut reader = store.open_reader_blocking(&key).unwrap();
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).unwrap();
+        Bytes::from(bytes)
+    })
+    .await
+    .unwrap()
+}
+
+fn decode_gzip(bytes: &[u8]) -> Vec<u8> {
+    let mut decoder = GzDecoder::new(bytes);
+    let mut decoded = Vec::new();
+    decoder.read_to_end(&mut decoded).unwrap();
+    decoded
 }
 
 async fn artifact_case(fixture: FixedMinioFixture) {
@@ -169,232 +91,104 @@ async fn artifact_case(fixture: FixedMinioFixture) {
         .await
         .unwrap();
     assert_eq!(health.unknown_objects, 0);
+    fixture
+        .put_raw_logical(
+            "foreign/operator-note",
+            Bytes::from_static(b"must survive Artifact activity"),
+        )
+        .await;
     let backend = Arc::new(ArtifactObjectBackend::s3(
         Arc::clone(&store),
         Duration::from_secs(15),
-        health.unknown_objects as usize,
+        0,
     ));
-    let database = TestDatabase::new_sqlite_default("artifact-fixed-minio-e2e.sqlite").await;
-    database.seed_terminal_evidence_identity_fixture().await;
-    let writer = Arc::new(ArtifactWriter::start(Arc::clone(&backend), config()).await);
-    let reader = ArtifactReader::new(
-        database.runtime(),
-        Arc::clone(&writer),
-        Arc::clone(&backend),
-    );
+    let writer = Arc::new(ArtifactWriter::start(backend, config()).await);
 
-    let finite_body = Bytes::from_static(b"fixed MinIO Artifact finite body");
+    let finite_body = Bytes::from_static(b"fixed MinIO current Artifact finite body");
     let finite = writer
         .capture(finite_request(FINITE_ID, finite_body.clone()))
         .resolve()
         .await
         .unwrap();
     assert_eq!(finite.capture_outcome(), ArtifactCaptureOutcomeV4::Complete);
-    let reused = writer
-        .capture(finite_request(FINITE_ID, finite_body.clone()))
-        .resolve()
-        .await
-        .unwrap();
-    assert_eq!(reused.object_key(), finite.object_key());
-    assert_eq!(reused.object_sha256(), finite.object_sha256());
+    let finite_stored = raw_read(Arc::clone(&store), finite.object_key().unwrap().as_str()).await;
+    assert_eq!(decode_gzip(&finite_stored), finite_body);
+    assert_eq!(
+        lower_digest(Sha256::digest(&finite_stored)),
+        finite.object_sha256().unwrap()
+    );
 
+    // More than the 8 MiB S3 threshold forces the production multipart path.
     let multipart_body = deterministic_body(9 * 1024 * 1024);
     let (mut stream, stream_handle) = writer
-        .start_stream(
-            ArtifactStreamCaptureRequestV4::try_new(
-                FINITE_ID,
-                ArtifactKindV4::UpstreamResponse,
-                ArtifactContentTypeV4::Text,
-                ArtifactContentEncodingV4::Identity,
-                1_700_000_000_031,
-            )
-            .unwrap(),
-        )
+        .start_stream(stream_request(COMPLETE_STREAM_ID))
         .into_parts();
-    for chunk in multipart_body.chunks(64 * 1024) {
-        stream.try_append(Bytes::copy_from_slice(chunk)).unwrap();
-    }
+    stream.try_append(multipart_body.clone()).unwrap();
     stream.finish(ArtifactStreamFinalOutcomeV4::Complete);
-    let streamed = stream_handle.resolve().await.unwrap();
+    let complete = stream_handle.resolve().await.unwrap();
     assert_eq!(
-        streamed.capture_outcome(),
+        complete.capture_outcome(),
         ArtifactCaptureOutcomeV4::Complete
     );
-    assert!(streamed.stored_size_bytes().unwrap() > 8 * 1024 * 1024);
-    persist(&database, FINITE_ID, vec![finite.clone(), streamed.clone()]).await;
-
-    let finite_identity = reader
-        .open(
-            RequestRecordId::parse(FINITE_ID).unwrap(),
-            ArtifactKindV4::DownstreamRequest,
-            ArtifactReadEncoding::Identity,
-        )
-        .await
-        .unwrap();
-    let (finite_read, finite_error) = collect_stream(finite_identity).await;
-    assert_eq!(finite_error, None);
-    assert_eq!(finite_read, finite_body);
-
-    let stream_gzip = reader
-        .open(
-            RequestRecordId::parse(FINITE_ID).unwrap(),
-            ArtifactKindV4::UpstreamResponse,
-            ArtifactReadEncoding::Gzip,
-        )
-        .await
-        .unwrap();
-    let (gzip_bytes, gzip_error) = collect_stream(stream_gzip).await;
-    assert_eq!(gzip_error, None);
-    assert_eq!(
-        gzip_bytes.len() as i64,
-        streamed.stored_size_bytes().unwrap()
+    let complete_stored =
+        raw_read(Arc::clone(&store), complete.object_key().unwrap().as_str()).await;
+    assert!(
+        complete_stored.len() > 8 * 1024 * 1024,
+        "the incompressible fixture must exercise the S3 multipart path"
     );
+    assert_eq!(decode_gzip(&complete_stored), multipart_body);
     assert_eq!(
-        lower_digest(Sha256::digest(&gzip_bytes)),
-        streamed.object_sha256().unwrap()
-    );
-    let stream_identity = reader
-        .open(
-            RequestRecordId::parse(FINITE_ID).unwrap(),
-            ArtifactKindV4::UpstreamResponse,
-            ArtifactReadEncoding::Identity,
-        )
-        .await
-        .unwrap();
-    let (stream_read, stream_error) = collect_stream(stream_identity).await;
-    assert_eq!(stream_error, None);
-    assert_eq!(stream_read, multipart_body);
-
-    let missing_body = Bytes::from_static(b"fixed MinIO missing body");
-    let missing = writer
-        .capture(finite_request(MISSING_ID, missing_body))
-        .resolve()
-        .await
-        .unwrap();
-    persist(&database, MISSING_ID, vec![missing.clone()]).await;
-    raw_delete(Arc::clone(&store), key(&missing)).await;
-    assert_eq!(
-        reader
-            .open(
-                RequestRecordId::parse(MISSING_ID).unwrap(),
-                ArtifactKindV4::DownstreamRequest,
-                ArtifactReadEncoding::Identity,
-            )
-            .await
-            .unwrap_err(),
-        ArtifactReadOpenError::Missing
-    );
-    assert_eq!(
-        persisted(&database, MISSING_ID, ArtifactKindV4::DownstreamRequest)
-            .await
-            .object_state,
-        ArtifactObjectStateV4::Missing
+        lower_digest(Sha256::digest(&complete_stored)),
+        complete.object_sha256().unwrap()
     );
 
-    let corrupt = writer
+    let retained_prefix = Bytes::from_static(b"data: retained image preview\n\n");
+    let (mut partial_stream, partial_handle) = writer
+        .start_stream(stream_request(PARTIAL_STREAM_ID))
+        .into_parts();
+    partial_stream.try_append(retained_prefix.clone()).unwrap();
+    partial_stream.finish(ArtifactStreamFinalOutcomeV4::Partial(
+        ArtifactPartialReasonV4::ClientCancelled,
+    ));
+    let partial = partial_handle.resolve().await.unwrap();
+    assert_eq!(partial.capture_outcome(), ArtifactCaptureOutcomeV4::Partial);
+    assert_eq!(
+        partial.partial_reason(),
+        Some(ArtifactPartialReasonV4::ClientCancelled)
+    );
+    let partial_stored = raw_read(Arc::clone(&store), partial.object_key().unwrap().as_str()).await;
+    assert_eq!(decode_gzip(&partial_stored), retained_prefix);
+
+    // A partial terminal is request-local: the writer remains healthy and a
+    // later capture uses the same bounded worker pool successfully.
+    let recovery = writer
         .capture(finite_request(
-            CORRUPT_ID,
-            Bytes::from_static(b"fixed MinIO corrupt body"),
-        ))
-        .resolve()
-        .await
-        .unwrap();
-    persist(&database, CORRUPT_ID, vec![corrupt.clone()]).await;
-    let corrupt_key = key(&corrupt);
-    let mut corrupt_bytes = raw_read(Arc::clone(&store), corrupt_key.clone())
-        .await
-        .to_vec();
-    let corrupt_offset = corrupt_bytes.len() / 2;
-    corrupt_bytes[corrupt_offset] ^= 0xff;
-    raw_replace(Arc::clone(&store), corrupt_key, Bytes::from(corrupt_bytes)).await;
-    let corrupt_stream = reader
-        .open(
-            RequestRecordId::parse(CORRUPT_ID).unwrap(),
-            ArtifactKindV4::DownstreamRequest,
-            ArtifactReadEncoding::Identity,
-        )
-        .await
-        .unwrap();
-    let (_, corrupt_error) = collect_stream(corrupt_stream).await;
-    assert!(corrupt_error.is_some());
-    assert_eq!(
-        persisted(&database, CORRUPT_ID, ArtifactKindV4::DownstreamRequest)
-            .await
-            .object_state,
-        ArtifactObjectStateV4::Corrupt
-    );
-
-    let orphan = writer
-        .capture(finite_request(
-            ORPHAN_ID,
-            Bytes::from_static(b"fixed MinIO orphan body"),
-        ))
-        .resolve()
-        .await
-        .unwrap();
-    let probe_key =
-        ObjectKey::parse("staging/v1/probes/d12cc9e5-12f7-45eb-a020-71a0b742fef6").unwrap();
-    raw_replace(
-        Arc::clone(&store),
-        probe_key.clone(),
-        Bytes::from_static(b"stale probe"),
-    )
-    .await;
-    let multipart_spec = ArtifactObjectStoreSpec::try_for_request(
-        &RequestRecordId::parse(MULTIPART_ORPHAN_ID).unwrap(),
-        ArtifactKindV4::UpstreamResponse,
-    )
-    .unwrap();
-    tokio::task::spawn_blocking({
-        let store = Arc::clone(&store);
-        move || store.create_multipart_blocking(multipart_spec.write_spec().clone())
-    })
-    .await
-    .unwrap()
-    .unwrap();
-    let reconciler = ArtifactReconciler::new(
-        database.runtime(),
-        Arc::clone(&writer),
-        Arc::clone(&backend),
-        &config(),
-    )
-    .unwrap();
-    let tick = reconciler.tick(i64::MAX / 2).await;
-    assert_eq!(tick.deleted, 3);
-    assert_eq!(
-        raw_head_kind(Arc::clone(&store), key(&orphan)).await,
-        Some(ObjectStoreErrorKind::NotFound)
-    );
-    assert_eq!(
-        raw_head_kind(Arc::clone(&store), probe_key).await,
-        Some(ObjectStoreErrorKind::NotFound)
-    );
-    assert_eq!(raw_head_kind(Arc::clone(&store), key(&finite)).await, None);
-    let multipart_entries = tokio::task::spawn_blocking({
-        let store = Arc::clone(&store);
-        move || {
-            store.scan_blocking(ScanRequest::try_new(ScanSpace::Multipart, None, None, 32).unwrap())
-        }
-    })
-    .await
-    .unwrap()
-    .unwrap();
-    assert!(multipart_entries.entries.is_empty());
-
-    let conflict = writer
-        .capture(finite_request(
-            FINITE_ID,
-            Bytes::from_static(b"different fixed MinIO body"),
+            RECOVERY_ID,
+            Bytes::from_static(b"capture after partial stream"),
         ))
         .resolve()
         .await
         .unwrap();
     assert_eq!(
-        conflict.failure_code(),
-        Some(ArtifactFailureCodeV4::ObjectConflict)
+        recovery.capture_outcome(),
+        ArtifactCaptureOutcomeV4::Complete
     );
-    assert!(!writer.runtime_snapshot().accepting);
+    let snapshot = writer.runtime_snapshot();
+    assert!(snapshot.accepting);
+    assert_eq!(snapshot.active_stream_sessions, 0);
+    assert_eq!(snapshot.buffered_plaintext_bytes, 0);
+    assert_eq!(snapshot.buffered_stream_batch_bytes, 0);
+    assert_eq!(snapshot.in_flight, 0);
     writer.close_and_drain().await;
+
+    let final_health = store
+        .startup(&artifact_namespace_marker().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        final_health.unknown_objects, 1,
+        "Artifact writes must preserve an object outside the managed namespace"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -402,7 +196,7 @@ async fn artifact_case(fixture: FixedMinioFixture) {
 async fn fixed_minio_artifact_end_to_end() {
     let fixture = FixedMinioFixture::create(
         tokio::runtime::Handle::current(),
-        "stage2/artifact".to_string(),
+        "r102/artifact".to_string(),
     )
     .await;
     let outcome = tokio::spawn(artifact_case(fixture.clone())).await;

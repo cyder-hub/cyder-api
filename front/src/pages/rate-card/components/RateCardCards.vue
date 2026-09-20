@@ -1,55 +1,43 @@
 <script setup lang="ts">
-import { ChevronRight } from "lucide-vue-next";
-
-import MobileCrudCard from "@/components/MobileCrudCard.vue";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import type { RateCardSummary, RateCardVersionSummary } from "@/services/types";
-import { formatTimestamp } from "@/utils/datetime";
-import RateCardStatusBadges from "./RateCardStatusBadges.vue";
-
-defineProps<{ cards: RateCardSummary[] }>();
-const emit = defineEmits<{
-  open: [id: number];
-}>();
-
-function versionLabel(version: RateCardVersionSummary | null): string {
-  if (!version) return "—";
-  return version.effective_from
-    ? `v${version.version_no} · ${formatTimestamp(version.effective_from)}`
-    : `v${version.version_no}`;
-}
+import type { RateCardDetail } from "@/services/types";
+import { buildRateCardLifecycleCapabilities } from "../composables/rateCardEditState";
+defineProps<{ cards: RateCardDetail[] }>();
+const emit = defineEmits<{ open: [id: number] }>();
 </script>
-
 <template>
   <div class="space-y-3">
-    <MobileCrudCard
+    <article
       v-for="card in cards"
       :key="card.id"
-      :title="card.name"
-      :description="`${$t(`modelKinds.${card.model_kind}`)} · ${card.currency_code}`"
+      class="rounded-xl border border-gray-200 bg-white p-4"
     >
-      <template #header>
-        <span class="text-xs tabular-nums text-gray-500">
-          {{ $t("rateCardPage.bindingCount", { count: card.binding_count }) }}
-        </span>
-      </template>
-      <RateCardStatusBadges :card="card" />
-      <dl class="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
-        <div class="border-t border-border pt-2">
-          <dt class="text-gray-500">{{ $t("rateCardPage.table.current") }}</dt>
-          <dd class="mt-1 font-medium text-gray-800">{{ versionLabel(card.current_version) }}</dd>
+      <div class="flex items-start justify-between gap-3">
+        <div class="min-w-0">
+          <p class="truncate font-medium text-gray-900">{{ card.name }}</p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <Badge variant="outline">{{
+              $t(`modelCapabilities.items.${card.scene}.label`)
+            }}</Badge
+            ><Badge variant="outline">{{ card.currency_code }}</Badge
+            ><Badge v-if="card.archived_at" variant="outline">{{
+              $t("rateCardPage.status.archived")
+            }}</Badge>
+          </div>
         </div>
-        <div class="border-t border-border pt-2">
-          <dt class="text-gray-500">{{ $t("rateCardPage.table.next") }}</dt>
-          <dd class="mt-1 font-medium text-gray-800">{{ versionLabel(card.next_future_version) }}</dd>
-        </div>
-      </dl>
-      <template #actions>
-        <Button variant="outline" class="w-full justify-between" @click="emit('open', card.id)">
-          {{ $t("rateCardPage.actions.manage") }}
-          <ChevronRight class="h-4 w-4" />
-        </Button>
-      </template>
-    </MobileCrudCard>
+        <Button size="sm" variant="outline" @click="emit('open', card.id)">{{
+          $t("common.open")
+        }}</Button>
+      </div>
+      <p class="mt-3 text-xs text-gray-500">
+        {{ $t("rateCardV2.versionCount", { count: card.versions.length }) }} ·
+        {{
+          buildRateCardLifecycleCapabilities(card).currentVersion
+            ? $t("rateCardPage.status.current")
+            : $t("rateCardEditPage.timeline.noCurrent")
+        }}
+      </p>
+    </article>
   </div>
 </template>

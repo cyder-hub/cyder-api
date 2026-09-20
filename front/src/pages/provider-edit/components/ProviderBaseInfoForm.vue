@@ -27,12 +27,10 @@ import type {
   ChannelType,
   ProviderBalanceQueryOptions,
 } from "@/services/types";
-import { MODEL_BILLING_MODES } from "@/pages/model/composables/modelBillingViewModel";
 import type { EditingProviderData } from "../types";
 import type { ProviderDraftChannel } from "../composables/useProviderCheck";
 import ProviderBalanceQueryForm from "./ProviderBalanceQueryForm.vue";
 import ProviderChannelConfigFields from "./ProviderChannelConfigFields.vue";
-import { formatCheckChannelEvidence } from "../composables/providerCheckViewModel";
 import {
   buildChannelConfig,
   cloneGenerationApiPolicy,
@@ -50,7 +48,6 @@ import {
   createProviderBootstrapFormState,
   hydrateEditingProviderDataFromBootstrap,
   isProviderRevisionConflict,
-  normalizeBootstrapCheckResult,
   providerUpdateErrorMessage,
   rebaseProviderBalanceQueryFormState,
   resetProviderBalanceQueryFormState,
@@ -121,8 +118,8 @@ const preview = computed(() =>
 );
 const incompatibleModelImpacts = computed(
   () => channelSwitchPreview.value?.models.filter((model) =>
-    !model.executable && (
-      !model.channel_compatible || !model.model_enabled || !editingData.value.is_enabled ||
+    model.operations.some((operation) => !operation.executable) && (
+      model.operations.some((operation) => !operation.channel_compatible) || !model.model_enabled || !editingData.value.is_enabled ||
       !channelSwitchPreview.value?.generation_policy_switch.issues.length ||
       !!validateGenerationApiPolicy(quickStart.generation_api_policy, selectedDefinition.value)
     ),
@@ -283,29 +280,20 @@ function validateCoreForm(forBootstrap: boolean): boolean {
   return true;
 }
 
-async function handleBootstrap(saveAndTest: boolean): Promise<void> {
+async function handleBootstrap(): Promise<void> {
   if (isSubmitting.value || !validateCoreForm(true)) return;
   if (!credentialSecret.value) {
     toastController.warn(t("providerEditPage.alert.credentialRequired"));
     return;
   }
-  if (!quickStart.public_name.trim()) {
-    toastController.warn(t("providerEditPage.alert.modelNameRequired"));
-    return;
-  }
-  if (saveAndTest && quickStart.model_kind !== "CHAT") {
-    toastController.warn(t("providerEditPage.alert.checkChatOnly"));
-    return;
-  }
-
   const payload = buildProviderBootstrapPayload(
     quickStart,
     selectedDefinition.value,
     credentialSecret.value,
-    saveAndTest,
+    false,
   );
   isSubmitting.value = true;
-  pendingAction.value = saveAndTest ? "test" : "save";
+  pendingAction.value = "save";
   try {
     const response = await providerService.bootstrapProvider(payload);
     hydrateEditingProviderDataFromBootstrap(editingData.value, response);
@@ -314,28 +302,8 @@ async function handleBootstrap(saveAndTest: boolean): Promise<void> {
       requireDefinition(editingData.value.channel_type),
       editingData.value,
     );
-    const checkResult = normalizeBootstrapCheckResult(response.check_result);
     void providerStore.fetchProviders().catch(() => undefined);
-    if (saveAndTest && checkResult && !checkResult.ok) {
-      toastController.error(
-        t("providerEditPage.alert.bootstrapSaveAndTestFailed", {
-          error: checkResult.message || t("common.unknownError"),
-        }),
-      );
-    } else {
-      toastController.success(
-        t(
-          saveAndTest
-            ? "providerEditPage.alert.bootstrapSaveAndTestSuccess"
-            : "providerEditPage.alert.bootstrapSaveSuccess",
-        ),
-        response.check_result ? formatCheckChannelEvidence(response.check_result, {
-          channel: t(`providerEditPage.channel.types.${response.check_result.channel_api.channel_type}`),
-          api: t(`providerEditPage.channel.apis.${response.check_result.channel_api.api_id}`),
-          credential: response.created_credential.description || response.created_credential.key_last4,
-        }) : undefined,
-      );
-    }
+    toastController.success(t("providerEditPage.alert.bootstrapSaveSuccess"));
   } catch (caught) {
     toastController.error(
       t("providerEditPage.alert.bootstrapFailed", {
@@ -562,7 +530,7 @@ onBeforeUnmount(() => {
         <ul v-if="incompatibleModelImpacts.length" class="divide-y divide-gray-100 text-sm">
           <li v-for="impact in incompatibleModelImpacts" :key="impact.model_id" class="py-2">
             <span class="font-mono text-xs text-gray-700">#{{ impact.model_id }}</span>
-            <span class="ml-2 text-gray-600">{{ impact.failure_reason || t("providerEditPage.channel.notExecutable") }}</span>
+            <span class="ml-2 text-gray-600">{{ impact.operations.find((operation) => !operation.executable)?.failure_reason || t("providerEditPage.channel.notExecutable") }}</span>
           </li>
         </ul>
       </div>
@@ -582,38 +550,6 @@ onBeforeUnmount(() => {
             autocomplete="new-password"
           />
           <p class="text-xs leading-5 text-gray-500">{{ t("providerEditPage.channel.secretLocalOnly") }}</p>
-        </div>
-        <div class="space-y-1.5">
-          <Label for="bootstrap-model-name" class="text-gray-700">
-            {{ t("providerEditPage.quickStart.labelModelName") }}<span class="ml-0.5 text-red-500">*</span>
-          </Label>
-          <Input id="bootstrap-model-name" v-model="quickStart.public_name" class="font-mono text-sm" />
-        </div>
-        <div class="space-y-1.5">
-          <Label for="bootstrap-real-model-name" class="text-gray-700">{{ t("modelEditPage.labelRealModelName") }}</Label>
-          <Input id="bootstrap-real-model-name" v-model="quickStart.upstream_model_name" class="font-mono text-sm" />
-        </div>
-        <div class="space-y-1.5">
-          <Label class="text-gray-700">{{ t("modelEditPage.labelModelKind") }}</Label>
-          <Select v-model="quickStart.model_kind">
-            <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem v-for="kind in ['CHAT', 'EMBEDDING', 'RERANK']" :key="kind" :value="kind">
-                {{ t(`modelKinds.${kind}`) }}
-              </SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-        <div class="space-y-1.5">
-          <Label for="provider-bootstrap-billing-mode" class="text-gray-700">{{ t("modelBilling.label") }}</Label>
-          <Select v-model="quickStart.billing_mode">
-            <SelectTrigger id="provider-bootstrap-billing-mode" class="w-full"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem v-for="mode in MODEL_BILLING_MODES" :key="mode" :value="mode">
-                {{ t(`modelBilling.mode.${mode}`) }}
-              </SelectItem>
-            </SelectContent>
-          </Select>
         </div>
         <div class="space-y-1.5 sm:col-span-2">
           <Label for="bootstrap-credential-description" class="text-gray-700">{{ t("providerEditPage.quickStart.labelApiKeyDescription") }}</Label>
@@ -651,13 +587,9 @@ onBeforeUnmount(() => {
         {{ t(pendingAction === "save" ? "common.saving" : "providerEditPage.buttonUpdateBaseInfo") }}
       </Button>
       <template v-else>
-        <Button variant="outline" class="w-full sm:w-auto" :disabled="isSubmitting" @click="handleBootstrap(false)">
+        <Button class="w-full sm:w-auto" :disabled="isSubmitting" @click="handleBootstrap">
           <Loader2 v-if="pendingAction === 'save'" class="mr-1.5 h-4 w-4 animate-spin" />
           {{ t(pendingAction === "save" ? "common.saving" : "providerEditPage.buttonSaveOnly") }}
-        </Button>
-        <Button class="w-full sm:w-auto" :disabled="isSubmitting || quickStart.model_kind !== 'CHAT'" @click="handleBootstrap(true)">
-          <Loader2 v-if="pendingAction === 'test'" class="mr-1.5 h-4 w-4 animate-spin" />
-          {{ t(pendingAction === "test" ? "common.saving" : "providerEditPage.buttonSaveAndTest") }}
         </Button>
       </template>
     </div>

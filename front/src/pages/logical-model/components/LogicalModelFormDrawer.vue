@@ -5,6 +5,7 @@ import { AlertTriangle, Loader2, Save } from "lucide-vue-next";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Switch } from "@/components/ui/switch";
 import {
   Drawer,
@@ -36,6 +37,12 @@ import type {
   LogicalModelFormErrors,
   LogicalModelFormMode,
 } from "../composables/logicalModelForm";
+import {
+  MODEL_CAPABILITIES,
+  effectiveLogicalCapabilities,
+  setModelCapability,
+} from "@/pages/model-edit/composables/modelCapabilities";
+import type { ModelCapability } from "@/services/types";
 
 const props = defineProps<{
   open: boolean;
@@ -59,22 +66,37 @@ const selectedModel = computed(() =>
   props.models.find((model) => String(model.id) === draft.value.target_model_id),
 );
 const selectedProvider = computed(() => {
-  const providerId = selectedModel.value?.provider_id ?? props.detail?.target.provider.id;
+  const providerId = selectedModel.value?.provider_id;
   return props.providers.find((provider) => provider.id === providerId);
 });
 const targetHasWarning = computed(() => {
-  if (props.mode === "edit" && props.detail) {
-    return !props.detail.target.is_enabled || !props.detail.target.provider.is_enabled;
-  }
   return Boolean(
     selectedModel.value &&
       (!selectedModel.value.is_enabled || selectedProvider.value?.is_enabled === false),
   );
 });
 const descriptionLength = computed(() => Array.from(draft.value.description).length);
+const effectiveCapabilities = computed(() =>
+  effectiveLogicalCapabilities(
+    selectedModel.value?.capabilities ?? [],
+    draft.value.policy_mode,
+    draft.value.allowed_capabilities,
+  ),
+);
 
 function targetLabel(model: ModelSummaryItem): string {
   return `${model.provider_name} · ${model.public_name}`;
+}
+
+function toggleCapability(
+  capability: ModelCapability,
+  value: boolean | "indeterminate",
+): void {
+  draft.value.allowed_capabilities = setModelCapability(
+    draft.value.allowed_capabilities,
+    capability,
+    value === true,
+  );
 }
 
 function validationMessage(code: LogicalModelFormErrorCode): string {
@@ -138,7 +160,6 @@ watch(
             <Input
               id="logical-model-name"
               v-model="draft.name"
-              :disabled="mode === 'edit'"
               maxlength="128"
               autofocus
               autocomplete="off"
@@ -171,7 +192,7 @@ watch(
             </p>
           </div>
 
-          <div v-if="mode === 'create'" class="space-y-1.5">
+          <div class="space-y-1.5">
             <Label for="logical-model-target">
               {{ $t("logicalModelPage.form.target") }}<span class="ml-0.5 text-red-500">*</span>
             </Label>
@@ -201,19 +222,40 @@ watch(
             </p>
           </div>
 
-          <div v-else-if="detail" class="space-y-3 border-y border-gray-100 py-4">
-            <div class="flex items-center justify-between gap-3">
-              <p class="text-sm font-medium text-gray-900">{{ $t("logicalModelPage.form.boundTarget") }}</p>
-              <Badge variant="outline" class="font-mono text-[11px]">
-                {{ $t(`modelKinds.${detail.target.model_kind}`) }}
-              </Badge>
+          <fieldset class="space-y-3 border-y border-gray-100 py-4">
+            <legend class="text-sm font-medium text-gray-900">{{ $t("logicalModelPage.policy.label") }}</legend>
+            <Select v-model="draft.policy_mode">
+              <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="FOLLOW_TARGET">{{ $t("logicalModelPage.policy.FOLLOW_TARGET") }}</SelectItem>
+                <SelectItem value="ALLOW_ONLY">{{ $t("logicalModelPage.policy.ALLOW_ONLY") }}</SelectItem>
+              </SelectContent>
+            </Select>
+            <p class="text-xs leading-5 text-gray-500">{{ $t(`logicalModelPage.policy.help.${draft.policy_mode}`) }}</p>
+            <div v-if="draft.policy_mode === 'ALLOW_ONLY'" class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <label
+                v-for="capability in MODEL_CAPABILITIES"
+                :key="capability"
+                class="flex cursor-pointer items-start gap-3 rounded-lg border border-gray-200 p-3"
+              >
+                <Checkbox
+                  class="mt-0.5"
+                  :model-value="draft.allowed_capabilities.includes(capability)"
+                  @update:model-value="toggleCapability(capability, $event)"
+                />
+                <span class="text-sm text-gray-800">{{ $t(`modelCapabilities.items.${capability}.label`) }}</span>
+              </label>
             </div>
-            <dl class="grid grid-cols-[7rem_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm">
-              <dt class="text-gray-500">{{ $t("logicalModelPage.form.physicalModel") }}</dt>
-              <dd class="truncate font-mono text-gray-800">{{ detail.target.provider.name }} · {{ detail.target.public_name }}</dd>
-            </dl>
-            <p class="text-xs leading-5 text-gray-500">{{ $t("logicalModelPage.form.targetReadonly") }}</p>
-          </div>
+            <div>
+              <p class="text-xs font-medium text-gray-700">{{ $t("logicalModelPage.policy.effective") }}</p>
+              <div class="mt-2 flex flex-wrap gap-1.5">
+                <Badge v-for="capability in effectiveCapabilities" :key="capability" variant="secondary" class="text-[11px]">
+                  {{ $t(`modelCapabilities.items.${capability}.label`) }}
+                </Badge>
+                <span v-if="effectiveCapabilities.length === 0" class="text-xs text-gray-500">{{ $t("logicalModelPage.policy.empty") }}</span>
+              </div>
+            </div>
+          </fieldset>
 
           <div
             v-if="targetHasWarning"
@@ -252,7 +294,7 @@ watch(
           <Button type="button" variant="ghost" class="text-gray-600" :disabled="saving" @click="emit('close')">
             {{ $t("common.cancel") }}
           </Button>
-          <Button type="submit" :disabled="saving || (mode === 'create' && models.length === 0)">
+          <Button type="submit" :disabled="saving || models.length === 0">
             <Loader2 v-if="saving" class="mr-1.5 h-4 w-4 animate-spin" />
             <Save v-else class="mr-1.5 h-4 w-4" />
             {{ saving ? $t("logicalModelPage.form.saving") : $t("common.save") }}

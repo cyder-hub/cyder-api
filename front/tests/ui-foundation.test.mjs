@@ -26,15 +26,14 @@ test("shared foundation uses Reka OTP, collapsible, progress, skeleton, and pagi
   assert.match(workbench, /<ProgressIndicator/);
 });
 
-test("the two former native disclosure controls use the shared Collapsible contract", async () => {
+test("current cost operations and Logical availability stay concise", async () => {
   const [cost, availability] = await Promise.all([
-    source("src/pages/cost/components/CostFilterPanel.vue"),
+    source("src/pages/cost/CostPage.vue"),
     source("src/pages/logical-model/components/LogicalAvailabilityDrawer.vue"),
   ]);
-  for (const view of [cost, availability]) {
-    assert.match(view, /<Collapsible/);
-    assert.match(view, /<CollapsibleTrigger/);
-    assert.match(view, /<CollapsibleContent/);
-    assert.doesNotMatch(view, /<details|<summary/);
-  }
+  assert.match(cost, /runCostAnalysisReconciliation/);
+  assert.match(cost, /startCostAnalysisUsdBackfill/);
+  assert.doesNotMatch(cost, /<details|<summary/);
+  assert.doesNotMatch(availability, /<details|<summary/);
+  assert.match(availability, /logical_model\.operations/);
 });

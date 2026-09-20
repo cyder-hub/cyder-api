@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import GlobalConfirmDialog from "@/components/GlobalConfirmDialog.vue";
-import CostAnalysisRecoveryNotice from "@/components/manager/CostAnalysisRecoveryNotice.vue";
 import Toaster from "@/components/ui/toast/Toaster.vue";
 </script>
 
@@ -8,7 +7,6 @@ import Toaster from "@/components/ui/toast/Toaster.vue";
   <router-view />
   <Toaster />
   <GlobalConfirmDialog />
-  <CostAnalysisRecoveryNotice />
 </template>
 
 <style scoped></style>

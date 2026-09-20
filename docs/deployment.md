@@ -379,55 +379,42 @@ domain. Preserve the browser's real Origin, keep Manager UI/API same-origin,
 and do not infer authorization from Host or forwarding headers. This repository
 does not provide or validate an Nginx/Caddy configuration.
 
-## R10.1 in-place schema upgrade and rollback
+## R10.2 retained-data upgrade and rollback
 
-Ordinary Portable Config import and export are unavailable during Channel
-development and return authenticated `503 PORTABLE_CONFIG_UNAVAILABLE`; see
-[Portable Config](portable-config.md). Do not use an old Portable package for
-an R10.1 cutover.
+R10.1 is the base migration, followed by the R10.3 and R10.2 increments. A new
+database runs the complete chain; an existing R10.1 or R10.3 database runs its
+pending increments, and a current R10.2 database has no pending work. Startup
+accepts only an empty registration or a contiguous prefix of this chain and
+applies all pending migrations in one outer database transaction.
 
-Startup upgrades only the exact complete R9.9 terminal schema in place. The
-upgrade transaction preserves Manager authentication, downstream API Keys and
-quota state, Rate Cards, FX inputs, and Credit account state. It removes the
-retired Provider/Source/Model/Logical/Patch graph, API Key ACL entries that
-refer to that graph, and old request/evidence/Usage/Cost/Metric/Artifact facts
-that cannot truthfully satisfy the R10.1 Channel and Evidence contracts.
+The transition retains Manager credentials, sessions, TOTP recovery codes,
+every API key and its lifecycle, ACL, and quota state, Provider configuration
+and credentials, Models, Logical Models, Request Patches, pricing adjustments,
+FX state, and credit-account balances and non-request transactions. Models and
+Logical Models are converted to the R10.2 capability and target contracts.
 
-Stop all application writers and take a native database backup before the
-first R10.1 startup. After upgrade, rebuild Providers, Models, Channel
-configuration, Patch, ACL, and pricing bindings before exposing proxy traffic.
-Because the old Artifact facts are removed, the startup reconciler can treat
-their Local/S3 objects as orphaned and delete them. Back up the Artifact
-namespace too when rollback or historical payload recovery must remain possible.
-Rollback requires stopping R10.1 and restoring the pre-upgrade database with
-the matching old image and configuration; the migration is not downgraded in
-place.
+R10.3 request, Evidence, Usage, Cost, settlement, Artifact metadata, metric, and
+analysis data are removed and their R10.2 structures are rebuilt. R10.3 Pricing
+V1 Rate Cards are also removed because they cannot be interpreted as R10.2
+Pricing V2 cards. A retained `METERED` model remains `METERED`, with no Rate Card
+binding; create and bind its R10.2 Rate Card before reopening traffic.
 
-## R10.3 preserving upgrade and channel setup
+Before upgrading, stop every old writer and back up the complete environment:
+database, selected YAML, Artifact tree or S3 prefix, cache namespace, and the
+matching binary or image. Run `cyder-api check config` against the proposed
+R10.2 YAML, then start the new binary against the same database. Use fresh
+Artifact and cache namespaces for the rebuilt request-derived domains.
 
-R10.3 applies one paired SQLite/PostgreSQL increment to the exact supported
-R10.1 schema. It preserves Provider V1 configuration, old RequestRecord,
-Evidence V15, Diagnostic V4 / Timeline V2, Usage/Cost/USD/Credit facts and
-original digests, plus Manager and downstream API-key state. New Provider
-versions use Config V2; new evidence uses V16 / Event V5 / Timeline V3 and
-Rules V2. Unknown, incomplete or forged schema histories fail before upgrade.
-The R10.1 terminal legacy cutover above is a separate input classification;
-its retired-graph removal must not be confused with the preserving R10.3 path.
+After startup, verify Manager password and TOTP or recovery access, exercise an
+existing downstream key through a complete proxy request, and inspect the new
+V17 Evidence, Usage V2, CostFact V4, Settlement V2, debit, and applicable
+Artifacts before reopening traffic.
 
-Stop application writers and back up the database, service configuration and
-Artifact namespace before upgrading. Startup performs the increment within
-its database transaction; no migration CLI or new clearing endpoint is needed.
-Rollback uses the matching pre-upgrade database/image/configuration/Artifact
-backup rather than in-place downgrade. Ordinary Portable Config remains
-unavailable and old packages must not be used to migrate these policies.
-
-Configure the new channel and model explicitly in Provider management, select
-its enabled default generation API, and supply an internal Rate Card and Credit
-readiness as required by the API key. Channel settings are versioned management
-data, not new process YAML or environment variables. Process configuration
-retains exactly its documented three layers and six field overrides. The
-[DeepSeek/ClinePass guide](deepseek-clinepass.md) documents response wrappers,
-local tested boundaries and manual account validation.
+The migration cannot be downgraded in place. Rollback restores the old binary,
+YAML, complete pre-upgrade database backup, Artifact namespace, and cache
+namespace as one environment. Do not merge facts created after the upgrade
+into the old environment. The complete sequence is in
+[`docs/r10.2-operator-cutover.md`](r10.2-operator-cutover.md).
 
 ## Data and backup responsibility
 

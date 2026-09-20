@@ -103,7 +103,7 @@ impl GenerationApiPolicy {
 
     pub fn is_enabled(&self, channel: ChannelType, api: ChannelApiId) -> bool {
         channel.definition().api(api).is_ok_and(|definition| {
-            definition.operation == RequestOperation::Generation
+            definition.implements_operation(RequestOperation::Conversation)
                 && !self.disabled_apis.contains(&api)
         })
     }
@@ -113,7 +113,9 @@ impl GenerationApiPolicy {
         let mut issues = Vec::new();
         let mut check = |api| match definition.api(api) {
             Err(_) => issues.push(GenerationApiPolicyError::UnknownApi { api }),
-            Ok(api_definition) if api_definition.operation != RequestOperation::Generation => {
+            Ok(api_definition)
+                if !api_definition.implements_operation(RequestOperation::Conversation) =>
+            {
                 issues.push(GenerationApiPolicyError::UtilityApi { api })
             }
             _ => {}
@@ -133,7 +135,7 @@ impl GenerationApiPolicy {
         if definition
             .apis
             .iter()
-            .filter(|api| api.operation == RequestOperation::Generation)
+            .filter(|api| api.implements_operation(RequestOperation::Conversation))
             .all(|api| self.disabled_apis.contains(&api.id))
         {
             issues.push(GenerationApiPolicyError::AllDisabled);
@@ -165,7 +167,7 @@ impl GenerationApiPolicy {
                 .apis
                 .iter()
                 .find(|candidate| {
-                    candidate.operation == RequestOperation::Generation
+                    candidate.implements_operation(RequestOperation::Conversation)
                         && candidate.request_contract == contract
                 })
                 .map(|candidate| candidate.id)
@@ -231,7 +233,7 @@ mod tests {
             for api in channel.definition().apis {
                 assert_eq!(
                     policy.is_enabled(channel, api.id),
-                    api.operation == RequestOperation::Generation
+                    api.implements_operation(RequestOperation::Conversation)
                 );
             }
         }

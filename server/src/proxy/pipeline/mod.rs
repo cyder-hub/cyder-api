@@ -9,7 +9,13 @@ use super::{
         authenticate_anthropic_request, authenticate_gemini_request, authenticate_openai_request,
     },
     cancellation::ProxyCancellationContext,
-    generation::{GenerationExecutionInput, execute_generation_proxy, extract_model_from_request},
+    conversation::{
+        ConversationExecutionInput, execute_conversation_proxy, extract_model_from_request,
+    },
+    images::{
+        ImagesExecutionInput, execute_images_proxy, hold_image_lease_until_body_completion,
+        parse_images_downstream_request,
+    },
     models::execute_models_listing,
     request::{ParsedProxyRequest, parse_json_request},
     request_context::{ProxyRequestContext, ProxyRequestControl, ProxyRouteMetadata},
@@ -52,7 +58,7 @@ pub(super) enum StreamMode {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct GenerationOperation {
+pub(super) struct ConversationOperation {
     pub downstream_protocol: DownstreamProtocol,
     pub model_source: ModelSource,
     pub stream_mode: StreamMode,
@@ -69,9 +75,15 @@ pub(super) struct ModelsOperation {
     pub downstream_protocol: DownstreamProtocol,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ImagesPipelineOperation {
+    pub operation: RequestOperation,
+}
+
 #[derive(Clone, Debug)]
 pub(super) enum ProxyOperation {
-    Generation(GenerationOperation),
+    Conversation(ConversationOperation),
+    Images(ImagesPipelineOperation),
     Utility(UtilityPipelineOperation),
     Models(ModelsOperation),
 }
@@ -154,13 +166,13 @@ impl OperationAdapter {
     pub(super) fn openai_generation(downstream_protocol: DownstreamProtocol) -> Self {
         Self::new(
             AuthenticationStrategy::for_downstream_protocol(downstream_protocol),
-            ProxyOperation::Generation(GenerationOperation {
+            ProxyOperation::Conversation(ConversationOperation {
                 downstream_protocol,
                 model_source: ModelSource::RequestBodyField,
                 stream_mode: StreamMode::RequestBodyField,
             }),
             ProxyRouteMetadata {
-                operation: RequestOperation::Generation,
+                operation: Some(RequestOperation::Conversation),
                 downstream_protocol,
                 initial_stream_mode: RequestStreamMode::Unknown,
             },
@@ -175,13 +187,13 @@ impl OperationAdapter {
     ) -> Self {
         Self::new(
             auth,
-            ProxyOperation::Generation(GenerationOperation {
+            ProxyOperation::Conversation(ConversationOperation {
                 downstream_protocol,
                 model_source: ModelSource::Fixed(model_name),
                 stream_mode: StreamMode::Fixed(is_stream),
             }),
             ProxyRouteMetadata {
-                operation: RequestOperation::Generation,
+                operation: Some(RequestOperation::Conversation),
                 downstream_protocol,
                 initial_stream_mode: if is_stream {
                     RequestStreamMode::Streaming
@@ -192,9 +204,25 @@ impl OperationAdapter {
         )
     }
 
+    pub(super) fn images(operation: RequestOperation) -> Self {
+        debug_assert!(matches!(
+            operation,
+            RequestOperation::ImageGeneration | RequestOperation::ImageEdit
+        ));
+        Self::new(
+            AuthenticationStrategy::OpenaiCompatible,
+            ProxyOperation::Images(ImagesPipelineOperation { operation }),
+            ProxyRouteMetadata {
+                operation: Some(operation),
+                downstream_protocol: DownstreamProtocol::Openai,
+                initial_stream_mode: RequestStreamMode::Unknown,
+            },
+        )
+    }
+
     pub(super) fn utility(auth: AuthenticationStrategy, operation: UtilityOperation) -> Self {
         let route_metadata = ProxyRouteMetadata {
-            operation: operation.request_operation,
+            operation: Some(operation.request_operation),
             downstream_protocol: operation.downstream_protocol,
             initial_stream_mode: RequestStreamMode::NonStreaming,
         };
@@ -214,7 +242,7 @@ impl OperationAdapter {
         model_name: String,
     ) -> Self {
         let route_metadata = ProxyRouteMetadata {
-            operation: operation.request_operation,
+            operation: Some(operation.request_operation),
             downstream_protocol: operation.downstream_protocol,
             initial_stream_mode: RequestStreamMode::NonStreaming,
         };
@@ -235,7 +263,7 @@ impl OperationAdapter {
                 downstream_protocol,
             }),
             ProxyRouteMetadata {
-                operation: RequestOperation::ModelsList,
+                operation: None,
                 downstream_protocol,
                 initial_stream_mode: RequestStreamMode::NonStreaming,
             },
@@ -343,6 +371,44 @@ impl OperationAdapter {
         let route_metadata = request_context
             .route_metadata()
             .expect("registered proxy route metadata should be attached");
+        if let ProxyOperation::Models(operation) = self.operation {
+            cancellation.set_stage(ExecutionStage::Capability);
+            let timing_origin_set =
+                cancellation.set_timing_origin(request_context.received_at_instant);
+            debug_assert!(timing_origin_set);
+            let result = execute_models_listing(
+                Arc::clone(&app_state),
+                api_key,
+                operation.downstream_protocol,
+                Arc::clone(&request_context),
+            )
+            .await;
+            if let Ok(response) = &result {
+                request_context
+                    .response_visibility
+                    .advance_to(ResponseVisibility::HeadersCommitted);
+                request_context
+                    .observation()
+                    .complete(&crate::logging::RequestCompletionFacts {
+                        request_status: cyder_domain::enums::RequestRecordStatus::Success,
+                        stage: ExecutionStage::DownstreamSend,
+                        duration_ms: request_context
+                            .received_at_instant
+                            .elapsed()
+                            .as_millis()
+                            .min(i64::MAX as u128) as i64,
+                        downstream_protocol: operation.downstream_protocol,
+                        operation: None,
+                        requested_response_mode: Some(RequestStreamMode::NonStreaming),
+                        actual_response_mode: Some(ActualResponseMode::NonStreaming),
+                        downstream_http_status: Some(response.status().as_u16()),
+                        response_visibility: Some(ResponseVisibility::HeadersCommitted),
+                        upstream_protocol: None,
+                        error_code: None,
+                    });
+            }
+            return result;
+        }
         let evidence = RequestEvidenceHandle::try_new_supervised(
             Arc::clone(&app_state.evidence_writer()),
             Arc::clone(&app_state.evidence_finalizer()),
@@ -362,7 +428,9 @@ impl OperationAdapter {
                     key_last4: api_key.key_last4.clone(),
                 },
                 client_ip: Some(client_ip_addr.clone()),
-                operation: route_metadata.operation,
+                operation: route_metadata
+                    .operation
+                    .expect("execution routes carry a business operation"),
                 downstream_protocol: route_metadata.downstream_protocol,
                 stream_mode: route_metadata.initial_stream_mode,
                 downstream_method,
@@ -402,12 +470,7 @@ impl OperationAdapter {
             "request timing origin must be initialized exactly once"
         );
 
-        let is_models = matches!(&self.operation, ProxyOperation::Models(_));
-        cancellation.set_stage(if is_models {
-            ExecutionStage::Capability
-        } else {
-            ExecutionStage::Parse
-        });
+        cancellation.set_stage(ExecutionStage::Parse);
         let mut drop_finalizer = RequestEvidenceDropFinalizer::new(
             cancellation.clone(),
             evidence.clone(),
@@ -416,54 +479,25 @@ impl OperationAdapter {
         let context_app_state = Arc::clone(&context.app_state);
         let terminal_request_context = Arc::clone(&context.request_context);
         let result = match self.operation {
-            ProxyOperation::Generation(operation) => {
-                execute_generation_operation(context, cancellation, operation, request).await
+            ProxyOperation::Conversation(operation) => {
+                execute_conversation_operation(context, cancellation, operation, request).await
+            }
+            ProxyOperation::Images(operation) => {
+                execute_images_operation(context, cancellation, operation, request).await
             }
             ProxyOperation::Utility(operation) => {
                 execute_utility_operation(context, cancellation, operation, request).await
             }
-            ProxyOperation::Models(operation) => {
-                execute_models_listing(
-                    context.app_state,
-                    context.api_key,
-                    operation.downstream_protocol,
-                    context.request_context,
-                )
-                .await
-            }
+            ProxyOperation::Models(_) => unreachable!("model listing returns before Evidence"),
         };
         let result = match result {
-            Ok(response) if is_models => {
-                if !evidence.record_actual_response(
-                    ActualResponseMode::NonStreaming,
-                    Some(response.status().as_u16()),
-                ) {
-                    crate::error_event!(
-                        "persistence.actual_response_not_recorded",
-                        actual_response_mode = ActualResponseMode::NonStreaming.as_str(),
-                        reason = "duplicate_conflict_or_terminal",
-                    );
-                }
-                terminal_request_context
-                    .response_visibility
-                    .advance_to(ResponseVisibility::HeadersCommitted);
-                evidence
-                    .finish_success_async(ResponseVisibility::HeadersCommitted)
-                    .await;
-                Ok(response)
-            }
             Err(error) if !evidence.is_terminal() => {
-                let artifact_applicability = if is_models {
-                    DownstreamArtifactApplicability::NotApplicable
-                } else {
-                    DownstreamArtifactApplicability::Applicable
-                };
                 let materialized = materialize_error_response(
                     context_app_state.artifact_writer().as_ref(),
                     &evidence,
                     &terminal_request_context.request_id,
                     route_metadata.downstream_protocol,
-                    artifact_applicability,
+                    DownstreamArtifactApplicability::Applicable,
                     &error,
                 )
                 .await;
@@ -566,10 +600,10 @@ impl AuthenticationStrategy {
     }
 }
 
-async fn execute_generation_operation(
+async fn execute_conversation_operation(
     context: ProxyPipelineContext,
     cancellation: ProxyCancellationContext,
-    operation: GenerationOperation,
+    operation: ConversationOperation,
     request: Request<Body>,
 ) -> Result<Response<Body>, ProxyError> {
     cancellation.set_stage(ExecutionStage::Parse);
@@ -600,7 +634,7 @@ async fn execute_generation_operation(
             .expect("authenticated request evidence should be attached"),
         &requested_model,
         operation.downstream_protocol,
-        RequestOperation::Generation,
+        RequestOperation::Conversation,
         Some(&parsed_request.data),
         is_stream,
     )
@@ -608,16 +642,35 @@ async fn execute_generation_operation(
     .map_err(|error| {
         log_execution_plan_build_failure(
             operation.downstream_protocol,
-            RequestOperation::Generation,
+            RequestOperation::Conversation,
             &error,
         );
         execution_plan_build_error(error)
     })?;
-    log_execution_plan(RequestOperation::Generation, &execution_plan);
+    let image_lease = if execution_plan.target.requires_image_resources {
+        Some(
+            context
+                .app_state
+                .image_generation_admission()
+                .try_acquire()
+                .map_err(|_| {
+                    ProxyError::gateway(
+                        ProxyErrorCode::ImageCapacityUnavailable,
+                        ExecutionStage::Governance,
+                        ResponseVisibility::NotVisible,
+                        Some("Image generation capacity is full.".to_string()),
+                        "process image generation capacity is full",
+                    )
+                })?,
+        )
+    } else {
+        None
+    };
+    log_execution_plan(RequestOperation::Conversation, &execution_plan);
 
-    execute_generation_proxy(
+    let response = execute_conversation_proxy(
         context.app_state,
-        GenerationExecutionInput {
+        ConversationExecutionInput {
             cancellation,
             api_key: context.api_key,
             downstream_protocol: operation.downstream_protocol,
@@ -628,7 +681,11 @@ async fn execute_generation_operation(
             parsed_request,
         },
     )
-    .await
+    .await?;
+    Ok(match image_lease {
+        Some(lease) => hold_image_lease_until_body_completion(response, lease),
+        None => response,
+    })
 }
 
 async fn execute_utility_operation(
@@ -683,6 +740,72 @@ async fn execute_utility_operation(
         },
     )
     .await
+}
+
+async fn execute_images_operation(
+    context: ProxyPipelineContext,
+    cancellation: ProxyCancellationContext,
+    operation: ImagesPipelineOperation,
+    request: Request<Body>,
+) -> Result<Response<Body>, ProxyError> {
+    let image_lease = context
+        .app_state
+        .image_generation_admission()
+        .try_acquire()
+        .map_err(|_| {
+            ProxyError::gateway(
+                ProxyErrorCode::ImageCapacityUnavailable,
+                ExecutionStage::Governance,
+                ResponseVisibility::NotVisible,
+                Some("Image generation capacity is full.".to_string()),
+                "process image generation capacity is full",
+            )
+        })?;
+    cancellation.set_stage(ExecutionStage::Parse);
+    let parsed_request =
+        parse_images_downstream_request(&context, request, operation.operation).await?;
+    let requested_model = parsed_request.request().model.clone();
+    let is_stream = parsed_request.request().stream.unwrap_or(false);
+    let evidence = context
+        .request_context
+        .evidence()
+        .expect("authenticated request evidence should be attached");
+    evidence.record_requested_model(&requested_model, &requested_model, None);
+    evidence.record_stream_mode(if is_stream {
+        RequestStreamMode::Streaming
+    } else {
+        RequestStreamMode::NonStreaming
+    });
+    cancellation.set_stage(ExecutionStage::Capability);
+    let execution_plan = build_execution_plan(
+        &context.app_state,
+        &context.api_key,
+        &evidence,
+        &requested_model,
+        DownstreamProtocol::Openai,
+        operation.operation,
+        None,
+        is_stream,
+    )
+    .await
+    .map_err(execution_plan_build_error)?;
+    let response = execute_images_proxy(
+        context.app_state,
+        ImagesExecutionInput {
+            cancellation,
+            api_key: context.api_key,
+            operation: operation.operation,
+            execution_plan,
+            original_headers: context.original_headers,
+            request_context: context.request_context,
+            parsed_request,
+        },
+    )
+    .await?;
+    Ok(hold_image_lease_until_body_completion(
+        response,
+        image_lease,
+    ))
 }
 
 async fn parse_downstream_request(
@@ -815,7 +938,7 @@ fn execution_plan_build_error_kind(error: &ExecutionPlanBuildError) -> &'static 
         ExecutionPlanBuildError::PatchConfiguration(_) => "patch_configuration",
         ExecutionPlanBuildError::TargetNotFound(_) => "target_not_found",
         ExecutionPlanBuildError::AccessDenied(_) => "access_denied",
-        ExecutionPlanBuildError::ModelKindMismatch(_) => "model_kind_mismatch",
+        ExecutionPlanBuildError::CapabilityMismatch(_) => "capability_mismatch",
         ExecutionPlanBuildError::UnsupportedCapability(_) => "unsupported_capability",
         ExecutionPlanBuildError::TargetInvariant(_) => "target_invariant",
         ExecutionPlanBuildError::ProviderConfiguration(_) => "provider_configuration",
@@ -866,7 +989,7 @@ fn execution_plan_build_error(error: ExecutionPlanBuildError) -> ProxyError {
             ExecutionStage::Governance,
             Some(message.clone()),
         ),
-        ExecutionPlanBuildError::ModelKindMismatch(_) => (
+        ExecutionPlanBuildError::CapabilityMismatch(_) => (
             ProxyErrorCode::UnsupportedCapabilityError,
             ExecutionStage::Capability,
             Some(message.clone()),

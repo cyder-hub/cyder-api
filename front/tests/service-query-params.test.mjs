@@ -11,11 +11,11 @@ test("record list query supports typed filters and opaque keyset paging", () => 
     buildRecordListQuery({
       cursor: "opaque-cursor",
       limit: 25,
-      operation: "GENERATION",
+      operation: "CONVERSATION",
       known_token_lower_bound_min: "9007199254740993",
       error_code: "",
     }),
-    "cursor=opaque-cursor&limit=25&operation=GENERATION&known_token_lower_bound_min=9007199254740993",
+    "cursor=opaque-cursor&limit=25&operation=CONVERSATION&known_token_lower_bound_min=9007199254740993",
   );
 });
 

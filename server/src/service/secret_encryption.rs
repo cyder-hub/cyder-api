@@ -931,6 +931,66 @@ mod tests {
         config_for_key(KEY_A)
     }
 
+    fn decode_fixture_hex(value: &str) -> Vec<u8> {
+        assert_eq!(value.len() % 2, 0);
+        value
+            .as_bytes()
+            .chunks_exact(2)
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn frozen_r102_revealable_key_and_manager_totp_use_original_identity_domains() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../crates/database/tests/fixtures/r10_migration/auth_cases.json"
+        )))
+        .unwrap();
+        let service = SecretEncryptionService::from_config(&config_for_key(
+            fixture["encryption_key_hex"].as_str().unwrap(),
+        ));
+        let decrypt = |domain, envelope: &serde_json::Value| {
+            let encrypted = EncryptedSecret::from_parts(
+                decode_fixture_hex(envelope["ciphertext_hex"].as_str().unwrap()),
+                decode_fixture_hex(envelope["nonce_hex"].as_str().unwrap()),
+                envelope["format_version"].as_i64().unwrap() as i32,
+                envelope["key_fingerprint"].as_str().unwrap().to_string(),
+            )
+            .unwrap();
+            service.decrypt_current(domain, &encrypted).unwrap()
+        };
+        let api_key_envelope = &fixture["revealable_key_envelope"];
+        assert_eq!(
+            decrypt(
+                SecretDomain::DownstreamApiKey(api_key_envelope["api_key_id"].as_i64().unwrap()),
+                api_key_envelope,
+            )
+            .expose(),
+            "r102-revealable-key"
+        );
+        assert_eq!(
+            decrypt(
+                SecretDomain::ManagerTotp(MANAGER_ID),
+                &fixture["manager"]["totp_envelope"],
+            )
+            .expose(),
+            fixture["manager"]["totp_secret"].as_str().unwrap()
+        );
+        let sqlite = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../crates/database/tests/fixtures/r10_migration/sqlite_auth_data.sql"
+        ));
+        assert!(sqlite.contains(api_key_envelope["ciphertext_hex"].as_str().unwrap()));
+        assert!(
+            sqlite.contains(
+                fixture["manager"]["totp_envelope"]["ciphertext_hex"]
+                    .as_str()
+                    .unwrap()
+            )
+        );
+    }
+
     #[test]
     fn encrypt_decrypt_round_trip_uses_random_nonce_and_domain_aad() {
         let service = SecretEncryptionService::from_config(&recoverable_config());

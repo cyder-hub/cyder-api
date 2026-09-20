@@ -56,7 +56,7 @@ impl ProxyRequestControl {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ProxyRouteMetadata {
-    pub(crate) operation: RequestOperation,
+    pub(crate) operation: Option<RequestOperation>,
     pub(crate) downstream_protocol: DownstreamProtocol,
     pub(crate) initial_stream_mode: RequestStreamMode,
 }
@@ -365,7 +365,7 @@ mod tests {
     fn route_metadata_is_typed_and_attached_only_once() {
         let context = ProxyRequestContext::from_headers(&HeaderMap::new());
         let metadata = ProxyRouteMetadata {
-            operation: RequestOperation::Generation,
+            operation: Some(RequestOperation::Conversation),
             downstream_protocol: DownstreamProtocol::Responses,
             initial_stream_mode: RequestStreamMode::Unknown,
         };
@@ -373,7 +373,7 @@ mod tests {
         assert!(context.attach_route_metadata(metadata));
         assert_eq!(context.route_metadata(), Some(metadata));
         assert!(!context.attach_route_metadata(ProxyRouteMetadata {
-            operation: RequestOperation::ModelsList,
+            operation: None,
             downstream_protocol: DownstreamProtocol::Openai,
             initial_stream_mode: RequestStreamMode::NonStreaming,
         }));

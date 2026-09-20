@@ -5,8 +5,8 @@ use crate::transform::response::{
     materialized_response_output_image_count,
     materialized_responses_stream_terminal_output_image_count,
 };
+use crate::wire_usage::WireUsageError;
 use cyder_domain::enums::UpstreamProtocol;
-use cyder_domain::usage::UsageDomainError;
 
 /// Observes output-image occurrences from source-wire frames independently of
 /// provider Usage parsing and downstream projection state.
@@ -43,16 +43,16 @@ impl OutputImageStreamReducer {
         }
     }
 
-    pub(super) fn quantity(&self) -> Result<Option<i64>, UsageDomainError> {
+    pub(super) fn quantity(&self) -> Result<Option<i64>, WireUsageError> {
         if !self.observable {
             return Ok(None);
         }
         if self.overflowed {
-            return Err(UsageDomainError::ArithmeticOverflow);
+            return Err(WireUsageError::ArithmeticOverflow);
         }
         i64::try_from(self.count)
             .map(Some)
-            .map_err(|_| UsageDomainError::ArithmeticOverflow)
+            .map_err(|_| WireUsageError::ArithmeticOverflow)
     }
 
     fn observe_openai_chunk(&mut self, data: &str) {

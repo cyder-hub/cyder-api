@@ -88,7 +88,7 @@ DeepSeek Beta/FIM、Files、跨请求思考补全或缓存、图片生成、套�
 
 费用使用内部版本化 Rate Card、FX 和 Pricing Adjustment，生成不可变 CostFact、USD 估值和 Credit 结算。平台 `usage.cost`、`gateway_cost`、routing/attempts 或 provider metadata 不决定 Cyder 的费用、实际 API 身份或派发次数；平台内部多个 attempts 也不增加 Cyder 的一次 dispatch。
 
-当前写入为 Config/Rules V2、Evidence V16、Diagnostic Event V5 / Timeline V3；旧 Provider V1、Rules V1、Evidence V15、Event V4 / Timeline V2 保留其独立读取合同。历史记录使用冻结的默认、禁用项、完整候选选择证明及 API 身份，不从现行 Provider 反推。成对 R10.3 增量保留旧事实、摘要、余额和关联。升级与回滚按[部署文档](deployment.md)操作；普通 Portable 仍不可用，不导入旧资源包。
+当前写入为 Config/Rules V2、Evidence V17、Diagnostic Event V5 / Timeline V3。历史版本读取器已在 R10.2 业务基线切换中移除；当前记录使用冻结的默认、禁用项、完整候选选择证明及 API 身份，不从现行 Provider 反推。升级与回滚按 [R10.2 操作切换手册](r10.2-operator-cutover.md)执行；普通 Portable 仍不可用，不导入旧资源包。
 
 ## 管理员手动真实账号验证
 

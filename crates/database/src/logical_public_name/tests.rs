@@ -196,10 +196,12 @@ async fn seed_valid_graph(database: &TestDatabase) {
         INSERT INTO provider_version(id,provider_id,version_no,name,is_enabled,credential_selection_mode,channel_type,config_structure_version,config_json,created_at)
             VALUES(10001,1,1,'Provider 1',FALSE,'QUEUE','OPENAI_COMPATIBLE',1,
                 '{{\"base_url\":\"https://example.test/v1\",\"use_proxy\":false}}',1);
-        INSERT INTO model(id,provider_id,current_version_id,current_public_name,model_kind,billing_mode,revision,created_at,updated_at)
-            VALUES(10,1,10010,'physical-chat','CHAT','FREE',0,1,1);
+        INSERT INTO model(id,provider_id,current_version_id,current_public_name,revision,created_at,updated_at)
+            VALUES(10,1,10010,'physical-chat',0,1,1);
         INSERT INTO model_version(id,model_id,provider_id,version_no,public_name,upstream_model_name,is_enabled,direct_access_enabled,created_at)
             VALUES(10010,10,1,1,'physical-chat','physical-chat',TRUE,TRUE,1);
+        INSERT INTO model_version_capability(model_version_id,capability)
+            VALUES(10010,'CONVERSATION');
         INSERT INTO request_patch_variant(id,provider_id,request_contract,model_id,current_version_id,current_suffix,revision,created_at,updated_at)
             VALUES(1000,1,'CHAT_COMPLETIONS',NULL,11000,'fast',0,1,1);
         INSERT INTO request_patch_variant_version(id,variant_id,version_no,suffix,is_enabled,expose_in_models,rules_schema_version,rules_payload,payload_hash,created_at)
@@ -217,13 +219,13 @@ async fn insert_logical_fixture(database: &TestDatabase, id: i64, name: &str) {
         .execute_unbounded_fixture_batch(format!(
             "BEGIN;
              INSERT INTO logical_model (
-                id, current_version_id, current_public_name, model_kind, description,
+                id, current_version_id, current_public_name, description,
                 revision, deleted_at, created_at, updated_at
-             ) VALUES ({id}, {version_id}, '{name}', 'CHAT', NULL, 0, NULL, 1, 1);
+             ) VALUES ({id}, {version_id}, '{name}', NULL, 0, NULL, 1, 1);
              INSERT INTO logical_model_version (
                 id, logical_model_id, version_no, public_name, target_model_id,
-                is_enabled, created_at
-             ) VALUES ({version_id}, {id}, 1, '{name}', 10, TRUE, 1);
+                is_enabled, capability_policy, created_at
+             ) VALUES ({version_id}, {id}, 1, '{name}', 10, TRUE, 'FOLLOW_TARGET', 1);
              COMMIT;"
         ))
         .await;
@@ -263,10 +265,10 @@ async fn insert_logical_validated(
                     diesel_async::RunQueryDsl::execute(
                         diesel::sql_query(format!(
                             "INSERT INTO logical_model (
-                                id, current_version_id, current_public_name, model_kind,
+                                id, current_version_id, current_public_name,
                                 description, revision, deleted_at, created_at, updated_at
                              ) VALUES (
-                                {logical_model_id}, {version_id}, '{name}', 'CHAT', NULL,
+                                {logical_model_id}, {version_id}, '{name}', NULL,
                                 0, NULL, 2, 2
                              )"
                         )),
@@ -278,9 +280,9 @@ async fn insert_logical_validated(
                         diesel::sql_query(format!(
                             "INSERT INTO logical_model_version (
                                 id, logical_model_id, version_no, public_name,
-                                target_model_id, is_enabled, created_at
+                                target_model_id, is_enabled, capability_policy, created_at
                              ) VALUES (
-                                {version_id}, {logical_model_id}, 1, '{name}', 10, TRUE, 2
+                                {version_id}, {logical_model_id}, 1, '{name}', 10, TRUE, 'FOLLOW_TARGET', 2
                              )"
                         )),
                         &mut *conn,
@@ -376,14 +378,14 @@ async fn r101_public_name_sqlite_loader_diagnoses_missing_target_provider_and_in
             VALUES(6,60006,'provider-6','Provider 6',0,1,1);
         INSERT INTO provider_version(id,provider_id,version_no,name,is_enabled,credential_selection_mode,channel_type,config_structure_version,config_json,created_at)
             VALUES(60006,6,1,'Provider 6',TRUE,'QUEUE','OPENAI',1,'{}',1);
-        INSERT INTO model(id,provider_id,current_version_id,current_public_name,model_kind,billing_mode,revision,created_at,updated_at)
-            VALUES(11,999,10011,'missing-provider','CHAT','FREE',0,1,1),(12,6,10012,'foreign-scope','CHAT','FREE',0,1,1);
+        INSERT INTO model(id,provider_id,current_version_id,current_public_name,revision,created_at,updated_at)
+            VALUES(11,999,10011,'missing-provider',0,1,1),(12,6,10012,'foreign-scope',0,1,1);
         INSERT INTO model_version(id,model_id,provider_id,version_no,public_name,upstream_model_name,is_enabled,direct_access_enabled,created_at)
             VALUES(10011,11,999,1,'missing-provider','missing-provider',TRUE,TRUE,1),(10012,12,6,1,'foreign-scope','foreign-scope',TRUE,TRUE,1);
-        INSERT INTO logical_model(id,current_version_id,current_public_name,model_kind,description,revision,created_at,updated_at)
-            VALUES(1,20001,'missing-target','CHAT',NULL,0,1,1),(2,20002,'missing-provider','CHAT',NULL,0,1,1),(3,20003,'invalid-scope','CHAT',NULL,0,1,1);
-        INSERT INTO logical_model_version(id,logical_model_id,version_no,public_name,target_model_id,is_enabled,created_at)
-            VALUES(20001,1,1,'missing-target',999,TRUE,1),(20002,2,1,'missing-provider',11,TRUE,1),(20003,3,1,'invalid-scope',12,TRUE,1);
+        INSERT INTO logical_model(id,current_version_id,current_public_name,description,revision,created_at,updated_at)
+            VALUES(1,20001,'missing-target',NULL,0,1,1),(2,20002,'missing-provider',NULL,0,1,1),(3,20003,'invalid-scope',NULL,0,1,1);
+        INSERT INTO logical_model_version(id,logical_model_id,version_no,public_name,target_model_id,is_enabled,capability_policy,created_at)
+            VALUES(20001,1,1,'missing-target',999,TRUE,'FOLLOW_TARGET',1),(20002,2,1,'missing-provider',11,TRUE,'FOLLOW_TARGET',1),(20003,3,1,'invalid-scope',12,TRUE,'FOLLOW_TARGET',1);
         INSERT INTO request_patch_variant(id,provider_id,request_contract,model_id,current_version_id,current_suffix,revision,created_at,updated_at)
             VALUES(1001,1,'CHAT_COMPLETIONS',12,11001,'wrong',0,1,1);
         INSERT INTO request_patch_variant_version(id,variant_id,version_no,suffix,is_enabled,expose_in_models,rules_schema_version,rules_payload,payload_hash,created_at)
@@ -415,13 +417,13 @@ async fn r53_public_name_sqlite_loader_treats_soft_deleted_target_as_missing() {
             "BEGIN;
              UPDATE model SET deleted_at = 2, updated_at = 2 WHERE id = 10;
              INSERT INTO logical_model (
-                id, current_version_id, current_public_name, model_kind, description,
+                id, current_version_id, current_public_name, description,
                 revision, deleted_at, created_at, updated_at
-             ) VALUES (1, 20001, 'deleted-target', 'CHAT', NULL, 0, NULL, 1, 1);
+             ) VALUES (1, 20001, 'deleted-target', NULL, 0, NULL, 1, 1);
              INSERT INTO logical_model_version (
                 id, logical_model_id, version_no, public_name, target_model_id,
-                is_enabled, created_at
-             ) VALUES (20001, 1, 1, 'deleted-target', 10, TRUE, 1);
+                is_enabled, capability_policy, created_at
+             ) VALUES (20001, 1, 1, 'deleted-target', 10, TRUE, 'FOLLOW_TARGET', 1);
              COMMIT;",
         )
         .await;

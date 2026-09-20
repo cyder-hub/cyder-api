@@ -1,18 +1,6 @@
 use bincode::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Encode, Decode)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum ModelKind {
-    Chat,
-    Embedding,
-    Rerank,
-}
-
-impl ModelKind {
-    pub const ALL: [Self; 3] = [Self::Chat, Self::Embedding, Self::Rerank];
-}
-
 /// Public wire protocol accepted by the gateway.
 ///
 /// This type intentionally excludes provider identities and upstream-only
@@ -80,29 +68,34 @@ impl UpstreamOutcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum RequestOperation {
-    Generation,
+    Conversation,
+    ImageGeneration,
+    ImageEdit,
     Embedding,
     Rerank,
     CountTokens,
-    ModelsList,
 }
 
 impl RequestOperation {
-    pub const ALL: [Self; 5] = [
-        Self::Generation,
+    pub const ALL: [Self; 6] = [
+        Self::Conversation,
+        Self::ImageGeneration,
+        Self::ImageEdit,
         Self::Embedding,
         Self::Rerank,
         Self::CountTokens,
-        Self::ModelsList,
     ];
+
+    pub const EXECUTION_ALL: [Self; 6] = Self::ALL;
 
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Generation => "GENERATION",
+            Self::Conversation => "CONVERSATION",
+            Self::ImageGeneration => "IMAGE_GENERATION",
+            Self::ImageEdit => "IMAGE_EDIT",
             Self::Embedding => "EMBEDDING",
             Self::Rerank => "RERANK",
             Self::CountTokens => "COUNT_TOKENS",
-            Self::ModelsList => "MODELS_LIST",
         }
     }
 }
@@ -318,10 +311,11 @@ pub enum ProxyErrorCode {
     UpstreamConnectError,
     UpstreamRequestError,
     UpstreamResponseError,
+    ImageCapacityUnavailable,
 }
 
 impl ProxyErrorCode {
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 31] = [
         Self::AuthenticationError,
         Self::ApiKeyDisabledError,
         Self::ApiKeyExpiredError,
@@ -352,6 +346,7 @@ impl ProxyErrorCode {
         Self::UpstreamConnectError,
         Self::UpstreamRequestError,
         Self::UpstreamResponseError,
+        Self::ImageCapacityUnavailable,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -386,6 +381,7 @@ impl ProxyErrorCode {
             Self::UpstreamConnectError => "upstream_connect_error",
             Self::UpstreamRequestError => "upstream_request_error",
             Self::UpstreamResponseError => "upstream_response_error",
+            Self::ImageCapacityUnavailable => "image_capacity_unavailable",
         }
     }
 

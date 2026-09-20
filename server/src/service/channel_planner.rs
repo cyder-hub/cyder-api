@@ -195,13 +195,17 @@ pub fn evaluate_static_channel_apis(
     {
         return Err(fail(ChannelPlanningFailure::InstanceUnavailable, trace));
     }
-    if definition
-        .validate_model_operation(input.model.model_kind, input.operation)
-        .is_err()
-    {
+    if !input.model.supports_operation(input.operation) {
         return Err(fail(ChannelPlanningFailure::UnsupportedOperation, trace));
     }
-    if input.requested_patch_suffix.is_some() && input.operation != RequestOperation::Generation {
+    if input.requested_patch_suffix.is_some()
+        && !matches!(
+            input.operation,
+            RequestOperation::Conversation
+                | RequestOperation::ImageGeneration
+                | RequestOperation::ImageEdit
+        )
+    {
         return Err(fail(ChannelPlanningFailure::InvalidPatch, trace));
     }
 
@@ -209,10 +213,10 @@ pub fn evaluate_static_channel_apis(
     let mut saw_invalid_patch = false;
     let mut request_patch_failure: Option<RequestPatchEvaluation> = None;
     for (index, api) in definition.apis.iter().enumerate() {
-        if api.operation != input.operation {
+        if !api.implements_operation(input.operation) {
             continue;
         }
-        if api.operation == RequestOperation::Generation
+        if input.operation == RequestOperation::Conversation
             && input
                 .provider
                 .channel_config
@@ -392,11 +396,11 @@ pub fn plan_channel_api(
     input: ChannelPlanningInput<'_>,
 ) -> Result<ChannelApiPlan, ChannelPlanningError> {
     let definition = input.provider.channel_type.definition();
-    let total_count = count(if input.operation == RequestOperation::Generation {
+    let total_count = count(if input.operation == RequestOperation::Conversation {
         definition
             .apis
             .iter()
-            .filter(|api| api.operation == RequestOperation::Generation)
+            .filter(|api| api.implements_operation(RequestOperation::Conversation))
             .count()
     } else {
         definition.apis.len()
@@ -408,7 +412,7 @@ pub fn plan_channel_api(
                 credentials,
                 transform_failure,
                 request_patch_failure| {
-        let generation_planning_failure = if input.operation == RequestOperation::Generation
+        let generation_planning_failure = if input.operation == RequestOperation::Conversation
             && matches!(
                 failure,
                 ChannelPlanningFailure::NoLegalApi
@@ -420,7 +424,10 @@ pub fn plan_channel_api(
             && trace
                 .iter()
                 .filter(|candidate| {
-                    candidate.request_contract.operation() == RequestOperation::Generation
+                    candidate
+                        .request_contract
+                        .implemented_operations()
+                        .contains(&RequestOperation::Conversation)
                 })
                 .all(|candidate| candidate.disposition != ChannelCandidateDisposition::Eligible)
         {
@@ -520,7 +527,8 @@ pub fn plan_channel_api(
             .iter()
             .position(|entry| entry.api == candidate.identity)
             .expect("static candidate originates from this trace");
-        let (assessment, generation_summary) = if input.operation == RequestOperation::Generation {
+        let (assessment, generation_summary) = if input.operation == RequestOperation::Conversation
+        {
             let Some(body) = input.request_body else {
                 return fail(
                     ChannelPlanningFailure::UnsupportedRequestContract,
@@ -621,7 +629,7 @@ pub fn plan_channel_api(
             .clone(),
     )
     .map_err(|_| invariant_error())?;
-    let generation_selection = if input.operation == RequestOperation::Generation {
+    let generation_selection = if input.operation == RequestOperation::Conversation {
         Some(
             FrozenGenerationSelection::try_new(
                 generation_api_policy.clone(),
@@ -681,7 +689,12 @@ pub fn plan_channel_api(
 fn generation_candidates(trace: &[ChannelCandidateTrace]) -> Vec<GenerationCandidateEvidence> {
     trace
         .iter()
-        .filter(|candidate| candidate.request_contract.operation() == RequestOperation::Generation)
+        .filter(|candidate| {
+            candidate
+                .request_contract
+                .implemented_operations()
+                .contains(&RequestOperation::Conversation)
+        })
         .map(|candidate| {
             let disposition = match candidate.disposition {
                 ChannelCandidateDisposition::Eligible => GenerationCandidateDisposition::Eligible {

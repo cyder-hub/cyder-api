@@ -1,0 +1,286 @@
+"""Independent native contract for the ordered R10 migration chain.
+
+The checker creates only scratch SQLite databases or transaction-owned
+PostgreSQL schemas. It never upgrades or writes a business database.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import shutil
+import sqlite3
+import subprocess
+import urllib.parse
+import uuid
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+FIXTURE = ROOT / "crates/database/tests/fixtures/r102_schema/layout.json"
+MARKER = "CREATE TABLE __diesel_schema_migrations (version VARCHAR(50) PRIMARY KEY NOT NULL, run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP);"
+MIGRATIONS = [
+    ("20260916090000", "2026-09-16-090000_r101_channel_baseline"),
+    ("20260918090000", "2026-09-18-090000_r103_channel_policy"),
+    ("20260919090000", "2026-09-19-090000_r102_image_capability"),
+    ("20260920090000", "2026-09-20-090000_rate_card_root_binding"),
+]
+
+
+def migration_sql(backend: str, index: int) -> str:
+    _, folder = MIGRATIONS[index]
+    path = ROOT / "crates/database/migrations" / f"{backend}_r102" / folder / "up.sql"
+    return path.read_text()
+
+
+def ddl(backend: str) -> str:
+    """Return the complete ordered DDL for scratch contract databases."""
+    return "".join(migration_sql(backend, index) for index in range(len(MIGRATIONS)))
+
+
+def validate_migration_files(backend: str) -> None:
+    root = ROOT / "crates/database/migrations" / f"{backend}_r102"
+    actual = sorted(path.name for path in root.iterdir() if path.is_dir())
+    assert actual == [folder for _, folder in MIGRATIONS]
+    for index, (_, folder) in enumerate(MIGRATIONS):
+        assert (root / folder / "up.sql").is_file()
+        assert (root / folder / "down.sql").is_file() is (index < 2)
+
+
+def classify(versions: list[str]) -> int | None:
+    expected = [version for version, _ in MIGRATIONS]
+    return len(versions) if versions == expected[: len(versions)] else None
+
+
+def expected_layout() -> dict:
+    value = json.loads(FIXTURE.read_text())
+    assert value["schema_contract_version"] == 1
+    assert value["baseline"] == MIGRATIONS[-1][1]
+    assert value["table_count"] == len(value["tables"]) == 67
+    widths = [table["column_count"] for table in value["tables"].values()]
+    assert value["column_count"] == sum(widths) == 673
+    assert value["max_columns"] == max(widths) == 26
+    assert max(widths) <= 32
+    return value
+
+
+def check_layout(rows: list[tuple[str, str]], backend: str) -> None:
+    actual: dict[str, list[str]] = {}
+    for table, column in rows:
+        actual.setdefault(table, []).append(column)
+    expected = expected_layout()["tables"]
+    assert set(actual) == set(expected), f"{backend}: table whitelist differs"
+    for table, spec in expected.items():
+        assert actual[table] == spec["columns"], f"{backend}: {table} column order differs"
+        assert len(actual[table]) <= 32, f"{backend}: {table} exceeds 32 columns"
+
+
+def sqlite_apply(connection: sqlite3.Connection, start: int, stop: int = len(MIGRATIONS)) -> None:
+    for index in range(start, stop):
+        version, _ = MIGRATIONS[index]
+        connection.executescript(migration_sql("sqlite", index))
+        connection.execute(
+            "INSERT INTO __diesel_schema_migrations(version) VALUES(?)", (version,)
+        )
+    connection.commit()
+
+
+def sqlite_versions(connection: sqlite3.Connection) -> list[str]:
+    return [
+        row[0]
+        for row in connection.execute(
+            "SELECT version FROM __diesel_schema_migrations ORDER BY version"
+        )
+    ]
+
+
+def run_sqlite() -> int:
+    validate_migration_files("sqlite")
+    cases = 0
+    for prefix in range(len(MIGRATIONS) + 1):
+        with sqlite3.connect(":memory:") as connection:
+            connection.execute("PRAGMA foreign_keys=OFF")
+            connection.executescript(MARKER)
+            sqlite_apply(connection, 0, prefix)
+            assert classify(sqlite_versions(connection)) == prefix
+            sqlite_apply(connection, prefix)
+            assert sqlite_versions(connection) == [version for version, _ in MIGRATIONS]
+            rows = connection.execute(
+                "SELECT m.name,p.name FROM sqlite_master m "
+                "JOIN pragma_table_info(m.name) p "
+                "WHERE m.type='table' AND m.name NOT GLOB 'sqlite_*' "
+                "AND m.name <> '__diesel_schema_migrations' ORDER BY m.name,p.cid"
+            ).fetchall()
+            check_layout(rows, "sqlite")
+            assert not list(connection.execute("PRAGMA foreign_key_check"))
+            cases += 1
+    for versions in [
+        [MIGRATIONS[1][0]],
+        [MIGRATIONS[0][0], MIGRATIONS[2][0]],
+        [MIGRATIONS[0][0], "99999999999999"],
+    ]:
+        assert classify(versions) is None
+        cases += 1
+    with sqlite3.connect(":memory:") as connection:
+        connection.executescript(
+            "CREATE TABLE unrelated_data(id INTEGER PRIMARY KEY, value TEXT);"
+            "INSERT INTO unrelated_data VALUES(1, 'preserved');" + MARKER
+        )
+        sqlite_apply(connection, 0)
+        assert connection.execute("SELECT value FROM unrelated_data").fetchone()[0] == "preserved"
+        cases += 1
+    assert not (
+        ROOT
+        / "crates/database/migrations/sqlite_r102"
+        / MIGRATIONS[-1][1]
+        / "down.sql"
+    ).exists(), "the destructive R10.2 data transition must be irreversible"
+    cases += 1
+    return cases
+
+
+class Postgres:
+    def __init__(self, url: str | None, container: str):
+        options = ["-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=sqlstate"]
+        self.env = os.environ.copy()
+        if url:
+            parsed = urllib.parse.urlsplit(url)
+            assert parsed.scheme in ("postgres", "postgresql")
+            assert parsed.hostname in ("localhost", "127.0.0.1", "::1")
+            assert parsed.path in ("/cyder_schema_test", "/cyder_r102_schema")
+            assert not parsed.query and not parsed.fragment
+            if shutil.which("psql"):
+                self.command = [
+                    "psql", *options, "-h", parsed.hostname,
+                    "-p", str(parsed.port or 5432), "-U", parsed.username or "postgres",
+                    "-d", parsed.path[1:],
+                ]
+                if parsed.password:
+                    self.env["PGPASSWORD"] = urllib.parse.unquote(parsed.password)
+            else:
+                found = subprocess.run(
+                    ["docker", "ps", "--filter", f"publish={parsed.port or 5432}", "--format", "{{.Names}}"],
+                    text=True, capture_output=True, check=True,
+                ).stdout.splitlines()
+                assert len(found) == 1
+                self.command = [
+                    "docker", "exec", "-i", found[0], "psql", *options,
+                    "-U", parsed.username or "postgres", "-d", parsed.path[1:],
+                ]
+        else:
+            info = json.loads(
+                subprocess.run(
+                    ["docker", "inspect", container], text=True, capture_output=True, check=True
+                ).stdout
+            )[0]
+            assert info["Config"]["Image"].startswith("postgres:17") and info["State"]["Running"]
+            self.command = [
+                "docker", "exec", "-i", container, "psql", *options,
+                "-U", "postgres", "-d", "cyder_r102_schema",
+            ]
+        assert self.checked("SELECT current_setting('server_version_num')::int/10000;") == "17"
+
+    def run(self, sql: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            self.command, input=sql, text=True, capture_output=True, env=self.env, timeout=60
+        )
+
+    def checked(self, sql: str) -> str:
+        result = self.run(sql)
+        assert result.returncode == 0, result.stderr[-1000:]
+        return result.stdout.strip()
+
+    def owned(self, sql: str, success: bool = True) -> str:
+        schema = "r102_contract_" + uuid.uuid4().hex
+        result = self.run(
+            f"BEGIN;CREATE SCHEMA {schema};SET LOCAL search_path TO {schema};" + sql + "ROLLBACK;"
+        )
+        assert self.checked(f"SELECT count(*) FROM pg_namespace WHERE nspname='{schema}';") == "0"
+        assert (result.returncode == 0) is success, result.stderr[-1000:]
+        return result.stdout.strip()
+
+
+def postgres_chain(start: int = 0, stop: int = len(MIGRATIONS)) -> str:
+    chunks: list[str] = []
+    for index in range(start, stop):
+        version, _ = MIGRATIONS[index]
+        chunks.extend(
+            [migration_sql("postgres", index), f"INSERT INTO __diesel_schema_migrations(version) VALUES('{version}');"]
+        )
+    return "".join(chunks)
+
+
+def run_postgres(url: str | None, container: str) -> int:
+    validate_migration_files("postgres")
+    pg = Postgres(url, container)
+    cases = 0
+    columns = (
+        "SELECT table_name||'|'||column_name FROM information_schema.columns "
+        "WHERE table_schema=current_schema() AND table_name<>'__diesel_schema_migrations' "
+        "ORDER BY table_name,ordinal_position;"
+    )
+    for prefix in range(len(MIGRATIONS) + 1):
+        sql = MARKER + postgres_chain(0, prefix) + postgres_chain(prefix)
+        sql += "SELECT 'VERSION='||version FROM __diesel_schema_migrations ORDER BY version;" + columns
+        lines = pg.owned(sql).splitlines()
+        versions = [line.removeprefix("VERSION=") for line in lines if line.startswith("VERSION=")]
+        assert versions == [version for version, _ in MIGRATIONS]
+        rows = [tuple(line.split("|", 1)) for line in lines if "|" in line]
+        check_layout(rows, "postgres")
+        cases += 1
+    for versions in [
+        [MIGRATIONS[1][0]],
+        [MIGRATIONS[0][0], MIGRATIONS[2][0]],
+        [MIGRATIONS[0][0], "99999999999999"],
+    ]:
+        assert classify(versions) is None
+        cases += 1
+    output = pg.owned(
+        "CREATE TABLE unrelated_data(id BIGINT PRIMARY KEY, value TEXT);"
+        "INSERT INTO unrelated_data VALUES(1, 'preserved');"
+        + MARKER
+        + postgres_chain()
+        + "SELECT value FROM unrelated_data;"
+    )
+    assert output == "preserved"
+    cases += 1
+    failed = pg.run(
+        "BEGIN;CREATE SCHEMA r102_failure;SET LOCAL search_path TO r102_failure;"
+        + MARKER
+        + postgres_chain()
+        + "SELECT * FROM deliberate_missing_relation;COMMIT;"
+    )
+    assert failed.returncode != 0
+    assert pg.checked("SELECT count(*) FROM pg_namespace WHERE nspname='r102_failure';") == "0"
+    cases += 1
+    assert not (
+        ROOT
+        / "crates/database/migrations/postgres_r102"
+        / MIGRATIONS[-1][1]
+        / "down.sql"
+    ).exists(), "the destructive R10.2 data transition must be irreversible"
+    cases += 1
+    return cases
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--backend", choices=("sqlite", "postgres"), required=True)
+    parser.add_argument("--postgres-url", default=os.environ.get("CYDER_TEST_POSTGRES_URL"))
+    parser.add_argument("--postgres-container", default="cyder-r102-schema-pg")
+    args = parser.parse_args()
+    expected_layout()
+    assert "64-column-tables" not in (ROOT / "crates/database/Cargo.toml").read_text()
+    count = (
+        run_sqlite()
+        if args.backend == "sqlite"
+        else run_postgres(args.postgres_url, args.postgres_container)
+    )
+    print(
+        f"schema-contract backend={args.backend} chain=R10.1,R10.3,R10.2,rate-card-root-binding "
+        f"tables=67 columns=673 max_columns=26 cases={count} status=passed"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

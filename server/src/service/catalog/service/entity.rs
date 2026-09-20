@@ -427,12 +427,26 @@ impl CatalogService {
             .iter()
             .map(CacheProvider::from)
             .collect();
-        let model_rows = ModelVersionedRepository::list(&self.database)
+        let model_rows = CatalogV2Repository::list_models(&self.database, false)
             .await
             .map_err(|e| AppStoreError::DatabaseError(format!("failed to list models: {e:?}")))?;
+        let mut billing_profiles_by_model =
+            self.load_billing_profiles_by_model().await.map_err(|e| {
+                AppStoreError::DatabaseError(format!(
+                    "failed to list model billing profiles: {e:?}"
+                ))
+            })?;
         let models = model_rows
             .iter()
-            .map(CacheModel::from_versioned)
+            .map(|model| {
+                let mut cache_model = CacheModel::from_versioned(model);
+                cache_model.set_billing_profiles(
+                    billing_profiles_by_model
+                        .remove(&model.root.id)
+                        .unwrap_or_default(),
+                );
+                cache_model
+            })
             .collect::<Vec<_>>();
         let provider_ids = providers
             .iter()
@@ -450,7 +464,7 @@ impl CatalogService {
             .into_iter()
             .map(crate::service::cache::types::catalog_request_patch_variant)
             .collect();
-        let logical_models = LogicalModelVersionedRepository::list(&self.database)
+        let logical_models = CatalogV2Repository::list_logical_models(&self.database, false)
             .await
             .map_err(|error| {
                 AppStoreError::DatabaseError(format!(
@@ -461,19 +475,13 @@ impl CatalogService {
             .map(CacheLogicalModel::from)
             .collect::<Vec<_>>();
         for logical_model in &logical_models {
-            let target = models
+            if !models
                 .iter()
-                .find(|model| model.id == logical_model.target_model_id)
-                .ok_or_else(|| {
-                    AppStoreError::DatabaseError(format!(
-                        "Logical Model {} references missing target Model {}",
-                        logical_model.id, logical_model.target_model_id
-                    ))
-                })?;
-            if logical_model.model_kind != target.model_kind {
+                .any(|model| model.id == logical_model.target_model_id)
+            {
                 return Err(AppStoreError::DatabaseError(format!(
-                    "Logical Model {} kind {:?} does not match target Model {} kind {:?}",
-                    logical_model.id, logical_model.model_kind, target.id, target.model_kind
+                    "Logical Model {} references missing target Model {}",
+                    logical_model.id, logical_model.target_model_id
                 )));
             }
         }
@@ -486,6 +494,22 @@ impl CatalogService {
             logical_public_names,
             request_patch_variants,
         })
+    }
+
+    pub(super) async fn load_billing_profiles_by_model(
+        &self,
+    ) -> Result<
+        HashMap<i64, Vec<cyder_domain::model::VersionedModelBillingProfile>>,
+        cyder_database::catalog_v2::CatalogV2PersistenceError,
+    > {
+        let mut by_model = HashMap::new();
+        for profile in CatalogV2Repository::list_billing_profiles(&self.database, None).await? {
+            by_model
+                .entry(profile.root.model_id)
+                .or_insert_with(Vec::new)
+                .push(profile);
+        }
+        Ok(by_model)
     }
 
     pub(super) async fn load_trusted_logical_public_names(

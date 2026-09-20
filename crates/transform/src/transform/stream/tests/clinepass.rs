@@ -1,6 +1,6 @@
 use super::*;
+use crate::wire_usage::WireUsageProfile;
 use cyder_domain::channel::{ChannelApiId, ChannelApiIdentity, ChannelType};
-use cyder_domain::usage::UsageProducerProfile;
 fn identity() -> ChannelApiIdentity {
     ChannelApiIdentity {
         channel_type: ChannelType::Clinepass,
@@ -30,9 +30,9 @@ fn terminal(finish: &str) -> SseEvent {
     value["usage"] = usage();
     sse(value.to_string())
 }
-fn known(observation: &cyder_domain::usage::UsageObservation, meter: UsageMeter) -> Option<i64> {
+fn known(observation: &crate::wire_usage::WireUsageObservation, meter: WireMeter) -> Option<i64> {
     match observation.meters().get(meter) {
-        UsageValue::Known { quantity, .. } => Some(quantity.get()),
+        WireValue::Known { quantity, .. } => Some(quantity.get()),
         _ => None,
     }
 }
@@ -140,17 +140,80 @@ fn clinepass_sparse_stream_keeps_native_frames_and_plain_reasoning_once_with_ter
         let observed = take_usage(&mut stream, true);
         assert_eq!(
             observed.profile(),
-            UsageProducerProfile::ClinepassChatGeneration
+            WireUsageProfile::ClinepassChatConversation
         );
         assert_eq!(
             (
-                known(&observed, UsageMeter::TokenUncachedInput),
-                known(&observed, UsageMeter::TokenCacheRead),
-                known(&observed, UsageMeter::TokenOutput)
+                known(&observed, WireMeter::TokenUncachedInput),
+                known(&observed, WireMeter::TokenCacheRead),
+                known(&observed, WireMeter::TokenOutput)
             ),
             (Some(38), Some(0), Some(42))
         );
         assert!(stream.observe_usage_fact(true).unwrap().is_none());
+    }
+}
+
+#[test]
+fn clinepass_stream_allows_unknown_extensions_but_rejects_malformed_known_fields() {
+    let extended_terminal = sse(json!({
+        "id": "gen-cline",
+        "generationId": "gen-cline",
+        "object": "chat.completion.chunk",
+        "created": 1789898578_i64,
+        "model": "public-model",
+        "future_root_extension": {"enabled": true},
+        "choices": [{
+            "index": 0,
+            "delta": {
+                "provider_metadata": {
+                    "deepseek": {"choiceIndex": 0, "messageRole": "assistant"},
+                    "gateway": {"generationId": "gen-cline", "cost": "0.0000315"}
+                },
+                "future_delta_extension": ["opaque"]
+            },
+            "finish_reason": "stop",
+            "logprobs": null,
+            "future_choice_extension": 1
+        }],
+        "usage": {
+            "prompt_tokens": 38,
+            "completion_tokens": 43,
+            "total_tokens": 81,
+            "prompt_tokens_details": {"cached_tokens": 0, "video_tokens": 0},
+            "completion_tokens_details": {"reasoning_tokens": 33, "image_tokens": 0},
+            "gateway_cost": 0.0000315,
+            "future_usage_extension": {"opaque": true}
+        }
+    })
+    .to_string());
+
+    for target in TARGETS {
+        let mut stream = transformer(target);
+        let delivered = stream
+            .transform_event(extended_terminal.clone())
+            .unwrap_or_else(|error| panic!("{target:?}: {error:?}"))
+            .value
+            .events;
+        stream.transform_event(sse("[DONE]")).unwrap();
+        stream.validate_source_termination().unwrap();
+
+        if target == DownstreamProtocol::Openai {
+            assert_eq!(delivered, vec![extended_terminal.clone()]);
+        }
+
+        let mut malformed = transformer(target);
+        let mut malformed_terminal: Value = serde_json::from_str(&extended_terminal.data).unwrap();
+        malformed_terminal["choices"][0]["delta"]["content"] =
+            json!({"unexpected": "known content must remain a string"});
+        let failure = malformed
+            .transform_event(sse(malformed_terminal.to_string()))
+            .unwrap_err();
+        assert_eq!(
+            failure.reason_code,
+            TransformReasonCode::InvalidProtocolShape
+        );
+        assert_eq!(failure.semantic_unit, TransformSemanticUnit::Text);
     }
 }
 #[test]
@@ -229,7 +292,7 @@ fn clinepass_stream_tools_keep_two_call_ids_and_business_argument_bytes_for_all_
             assert_eq!(delivered, frames);
         }
         assert_eq!(
-            known(&take_usage(&mut stream, true), UsageMeter::TokenOutput),
+            known(&take_usage(&mut stream, true), WireMeter::TokenOutput),
             Some(42)
         );
     }
@@ -266,7 +329,7 @@ fn clinepass_bare_done_eof_error_and_post_terminal_frames_cannot_become_success(
                 Some(SourceStreamTermination::Failed)
             );
             assert_eq!(
-                known(&take_usage(&mut stream, true), UsageMeter::TokenOutput),
+                known(&take_usage(&mut stream, true), WireMeter::TokenOutput),
                 Some(42)
             );
             assert!(stream.transform_event(sse("[DONE]")).is_err());
@@ -390,9 +453,9 @@ fn clinepass_cumulative_stream_snapshots_replace_and_regression_cannot_recover_f
             stream.transform_event(sse("[DONE]")).unwrap();
             stream.validate_source_termination().unwrap();
             let observed = take_usage(&mut stream, true);
-            assert_eq!(known(&observed, UsageMeter::TokenUncachedInput), Some(38));
+            assert_eq!(known(&observed, WireMeter::TokenUncachedInput), Some(38));
             assert_eq!(
-                known(&observed, UsageMeter::TokenOutput),
+                known(&observed, WireMeter::TokenOutput),
                 if regress { None } else { Some(42) }
             );
             if regress {
@@ -400,7 +463,7 @@ fn clinepass_cumulative_stream_snapshots_replace_and_regression_cannot_recover_f
                     observed
                         .issues()
                         .iter()
-                        .any(|issue| issue.reason == UsageIssueReason::SnapshotRegression)
+                        .any(|issue| issue.reason == WireIssueReason::SnapshotRegression)
                 );
             }
         }
@@ -428,9 +491,9 @@ fn clinepass_stream_duplicate_usage_and_invalid_values_keep_independent_fields_w
             stream.transform_event(sse("[DONE]")).unwrap();
             stream.validate_source_termination().unwrap();
             let observed = take_usage(&mut stream, true);
-            assert_eq!(known(&observed, UsageMeter::TokenUncachedInput), None);
-            assert_eq!(known(&observed, UsageMeter::TokenCacheRead), None);
-            assert_eq!(known(&observed, UsageMeter::TokenOutput), Some(42));
+            assert_eq!(known(&observed, WireMeter::TokenUncachedInput), None);
+            assert_eq!(known(&observed, WireMeter::TokenCacheRead), None);
+            assert_eq!(known(&observed, WireMeter::TokenOutput), Some(42));
         }
     }
 }

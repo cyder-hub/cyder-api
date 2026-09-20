@@ -1,7 +1,6 @@
 use super::*;
 use crate::StoredSecretEnvelope;
 use cyder_domain::channel::{ChannelApiId, KnownApiRootConfig};
-use cyder_domain::enums::{BillingMode, ModelKind};
 use cyder_domain::provider::balance::{ProviderBalanceAuthType, ProviderBalanceQueryConfig};
 use serde_json::Value;
 
@@ -14,7 +13,7 @@ fn stored_secret_fixture(seed: u8) -> StoredSecretEnvelope {
     )
 }
 
-fn sample_input(real_model_name: Option<&str>) -> BootstrapProviderInput {
+fn sample_input() -> BootstrapProviderInput {
     let provider_id = 101;
     let credential_id = 102;
     BootstrapProviderInput {
@@ -38,10 +37,6 @@ fn sample_input(real_model_name: Option<&str>) -> BootstrapProviderInput {
         key_last4: "test".to_string(),
         encrypted_secret: stored_secret_fixture(1),
         secret_hmac: "b".repeat(64),
-        model_name: "gpt-4o-mini".to_string(),
-        real_model_name: real_model_name.map(ToString::to_string),
-        model_kind: ModelKind::Chat,
-        billing_mode: cyder_domain::enums::BillingMode::Metered,
     }
 }
 
@@ -88,13 +83,12 @@ async fn provider_version_count(database: &crate::TestDatabase, provider_id: i64
 }
 
 #[tokio::test]
-async fn bootstrap_provider_creates_provider_key_and_model_atomically() {
+async fn bootstrap_provider_creates_provider_and_key_atomically() {
     let database =
         crate::TestDatabase::new_sqlite_default("provider-bootstrap-atomic.sqlite").await;
-    let result =
-        crate::provider::ProviderRepository::bootstrap(&database, &sample_input(Some("gpt-4o")))
-            .await
-            .expect("bootstrap should succeed");
+    let result = crate::provider::ProviderRepository::bootstrap(&database, &sample_input())
+        .await
+        .expect("bootstrap should succeed");
 
     assert_eq!(result.provider.id, 101);
     assert_eq!(result.provider.provider_key, "openai-api-example-com");
@@ -118,8 +112,6 @@ async fn bootstrap_provider_creates_provider_key_and_model_atomically() {
     assert_eq!(result.created_credential.provider_id, result.provider.id);
     assert_eq!(result.created_credential.key_prefix, "sk-t");
     assert_eq!(result.created_credential.key_last4, "test");
-    assert_eq!(result.created_model.provider_id, result.provider.id);
-    assert_eq!(result.created_model.model_name, "gpt-4o-mini");
 
     assert_eq!(
         crate::provider::ProviderRepository::list_all(&database)
@@ -135,54 +127,13 @@ async fn bootstrap_provider_creates_provider_key_and_model_atomically() {
             .len(),
         1,
     );
-    assert_eq!(
-        crate::model::ModelRepository::list_by_provider_id(&database, result.provider.id,)
-            .await
-            .unwrap()
-            .len(),
-        1,
-    );
 }
 
 #[tokio::test]
-async fn bootstrap_provider_rolls_back_on_model_validation_failure() {
-    let database =
-        crate::TestDatabase::new_sqlite_default("provider-bootstrap-rollback.sqlite").await;
-    let result = crate::provider::ProviderRepository::bootstrap(&database, &sample_input(Some("")))
-        .await
-        .expect_err("bootstrap should fail");
-
-    let message = match result {
-        PersistenceError::DatabaseFatal(msg) => msg.unwrap_or_default(),
-        other => format!("{other:?}"),
-    };
-
-    assert!(message.to_ascii_lowercase().contains("model"));
-
-    let provider_after = crate::provider::ProviderRepository::get_by_id(&database, 101).await;
-    assert!(
-        matches!(provider_after, Err(PersistenceError::ParamInvalid(_))),
-        "provider bootstrap rollback result: {provider_after:?}"
-    );
-    assert!(
-        ProviderApiKeyRepository::list_summaries_by_provider_id(&database, 101)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        crate::model::ModelRepository::list_by_provider_id(&database, 101)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-}
-
-#[tokio::test]
-async fn bootstrap_database_failure_rolls_back_provider_version_credential_and_model() {
+async fn bootstrap_database_failure_rolls_back_provider_version_and_credential() {
     let database =
         crate::TestDatabase::new_sqlite_default("provider-bootstrap-sql-failure.sqlite").await;
-    let mut input = sample_input(Some("valid-model"));
+    let mut input = sample_input();
     // Rejected by the credential CHECK only after Provider root/version inserts.
     input.encrypted_secret =
         StoredSecretEnvelope::new(vec![1, 2], vec![1; 24], 0, "fixture".into());
@@ -206,18 +157,12 @@ async fn bootstrap_database_failure_rolls_back_provider_version_credential_and_m
             .unwrap()
             .is_empty()
     );
-    assert!(
-        crate::model::ModelRepository::list_by_provider_id(&database, input.provider_id)
-            .await
-            .unwrap()
-            .is_empty()
-    );
 }
 
 #[tokio::test]
 async fn bootstrap_rejects_incompatible_credential_form_before_writes() {
     let database = crate::TestDatabase::new_sqlite_default("provider-bootstrap-form.sqlite").await;
-    let mut input = sample_input(Some("valid-model"));
+    let mut input = sample_input();
     input.channel_type = ChannelType::VertexAi;
     input.channel_config = ChannelConfig::VertexAi(cyder_domain::channel::VertexChannelConfig {
         generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
@@ -245,7 +190,7 @@ async fn bootstrap_rejects_incompatible_credential_form_before_writes() {
 
 #[test]
 fn bootstrap_debug_redacts_secret_hmac_and_unvalidated_config() {
-    let mut input = sample_input(None);
+    let mut input = sample_input();
     input.secret_hmac = "sentinel-private-hmac".into();
     input.channel_config = ChannelConfig::Openai(KnownApiRootConfig {
         generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
@@ -289,7 +234,7 @@ fn provider_mutation_dtos_reject_retired_source_and_ignored_key_updates() {
 #[tokio::test]
 async fn provider_summary_list_returns_lightweight_rows() {
     let database = crate::TestDatabase::new_sqlite_default("provider-summary-list.sqlite").await;
-    crate::provider::ProviderRepository::bootstrap(&database, &sample_input(Some("gpt-4o")))
+    crate::provider::ProviderRepository::bootstrap(&database, &sample_input())
         .await
         .expect("bootstrap should succeed");
 
@@ -350,7 +295,7 @@ fn provider_detail_contract_uses_variant_fields() {
 }
 
 #[tokio::test]
-async fn provider_aggregate_update_and_delete_keep_owned_model_state_atomic() {
+async fn provider_aggregate_update_and_delete_are_atomic() {
     let database = crate::TestDatabase::new_sqlite_default("provider-aggregate-crud.sqlite").await;
     ProviderRepository::create(
         &database,
@@ -369,18 +314,6 @@ async fn provider_aggregate_update_and_delete_keep_owned_model_state_atomic() {
     )
     .await
     .unwrap();
-    let model = crate::model::ModelRepository::create(
-        &database,
-        401,
-        "provider-owned-model",
-        None,
-        ModelKind::Chat,
-        BillingMode::Free,
-        true,
-    )
-    .await
-    .unwrap();
-    assert!(model.is_direct_access_enabled);
     let updated = ProviderRepository::update(
         &database,
         401,
@@ -414,25 +347,6 @@ async fn provider_aggregate_update_and_delete_keep_owned_model_state_atomic() {
         1
     );
     assert!(ProviderRepository::get_by_id(&database, 401).await.is_err());
-    let model_id = model.id;
-    let deleted_at = database
-        .run_db(DatabaseWorkload::Foreground, move |connection| {
-            Box::pin(async move {
-                async_db_execute!(connection as conn, {
-                    diesel_async::RunQueryDsl::first::<Option<i64>>(
-                        model::table
-                            .filter(model::dsl::id.eq(model_id))
-                            .select(model::dsl::deleted_at),
-                        &mut **conn,
-                    )
-                    .await
-                    .map_err(PersistenceError::from)
-                })
-            })
-        })
-        .await
-        .unwrap();
-    assert!(deleted_at.is_some());
 }
 
 #[tokio::test]
@@ -611,7 +525,7 @@ async fn provider_key_repository_enforces_safe_projection_membership_and_hmac_li
 async fn balance_config_uses_root_cas_without_creating_provider_history() {
     let database =
         crate::TestDatabase::new_sqlite_default("provider-balance-root-cas.sqlite").await;
-    ProviderRepository::bootstrap(&database, &sample_input(Some("gpt-4o")))
+    ProviderRepository::bootstrap(&database, &sample_input())
         .await
         .unwrap();
     let initial = ProviderVersionedRepository::get(&database, 101)
@@ -748,7 +662,7 @@ async fn balance_config_uses_root_cas_without_creating_provider_history() {
 #[tokio::test]
 async fn channel_type_changes_preserve_current_root_balance_config() {
     let database = crate::TestDatabase::new_sqlite_default("provider-balance-source.sqlite").await;
-    ProviderRepository::bootstrap(&database, &sample_input(Some("gpt-4o")))
+    ProviderRepository::bootstrap(&database, &sample_input())
         .await
         .unwrap();
     let initial = ProviderVersionedRepository::get(&database, 101)
@@ -796,7 +710,7 @@ async fn channel_type_changes_preserve_current_root_balance_config() {
 #[tokio::test]
 async fn balance_target_snapshot_filters_lifecycle_and_revalidates_credentials() {
     let database = crate::TestDatabase::new_sqlite_default("provider-balance-targets.sqlite").await;
-    ProviderRepository::bootstrap(&database, &sample_input(Some("gpt-4o")))
+    ProviderRepository::bootstrap(&database, &sample_input())
         .await
         .unwrap();
     let initial = ProviderVersionedRepository::get(&database, 101)
@@ -957,7 +871,7 @@ async fn balance_target_snapshot_filters_lifecycle_and_revalidates_credentials()
 #[tokio::test]
 async fn corrupted_persisted_balance_config_is_an_explicit_read_error() {
     let database = crate::TestDatabase::new_sqlite_default("provider-balance-corrupt.sqlite").await;
-    ProviderRepository::bootstrap(&database, &sample_input(Some("gpt-4o")))
+    ProviderRepository::bootstrap(&database, &sample_input())
         .await
         .unwrap();
     database

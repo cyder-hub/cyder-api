@@ -25,7 +25,8 @@ use {
             },
             materializer::{
                 apply_gateway_request_identity, apply_provider_authentication,
-                materialize_generation_request, materialize_utility_request,
+                materialize_generation_request, materialize_images_request,
+                materialize_utility_request,
             },
             request_patch::{
                 record_runtime_request_patch_diagnostics, runtime_request_patch_trace_from_plan,
@@ -41,7 +42,8 @@ use {
         cache::types::CacheApiKey,
         provider_credential::{ProviderCredentialError, materialize_selected_provider_credential},
     },
-    cyder_domain::enums::DownstreamProtocol,
+    cyder_domain::enums::{DownstreamProtocol, RequestOperation},
+    cyder_transform::images::{ImagesRequest, MultipartAttachment},
 };
 
 async fn capture_upstream_request_artifact(
@@ -68,7 +70,7 @@ async fn capture_upstream_request_artifact(
 
 #[derive(Debug, Clone)]
 pub(in crate::proxy) enum RequestExecutionKind {
-    Generation {
+    Conversation {
         downstream_protocol: DownstreamProtocol,
         is_stream: bool,
         data: Value,
@@ -76,6 +78,13 @@ pub(in crate::proxy) enum RequestExecutionKind {
     Utility {
         operation: UtilityOperation,
         data: Value,
+    },
+    Images {
+        operation: RequestOperation,
+        request: ImagesRequest,
+        raw_body: Bytes,
+        attachments: Vec<MultipartAttachment>,
+        content_type: String,
     },
 }
 
@@ -144,6 +153,7 @@ pub(in crate::proxy) async fn execute_request(
         kind,
     } = input;
     let ExecutionPlan {
+        operation,
         requested_name,
         base_requested_name,
         resolved_patch_suffix,
@@ -160,7 +170,7 @@ pub(in crate::proxy) async fn execute_request(
     );
     cancellation.set_stage(ExecutionStage::Governance);
     let downstream_protocol = match &kind {
-        RequestExecutionKind::Generation {
+        RequestExecutionKind::Conversation {
             downstream_protocol,
             ..
         } => {
@@ -171,6 +181,7 @@ pub(in crate::proxy) async fn execute_request(
             debug_assert_eq!(operation.downstream_protocol, target.downstream_protocol);
             target.downstream_protocol
         }
+        RequestExecutionKind::Images { .. } => DownstreamProtocol::Openai,
     };
     let mut evidence_context = new_request_evidence_context(RequestEvidenceContextInput {
         api_key: &api_key,
@@ -182,7 +193,7 @@ pub(in crate::proxy) async fn execute_request(
         downstream_protocol,
     });
 
-    if matches!(&kind, RequestExecutionKind::Generation { .. }) {
+    if matches!(&kind, RequestExecutionKind::Conversation { .. }) {
         cancellation.set_stage(ExecutionStage::Transform);
         let summary = target
             .channel_api
@@ -205,7 +216,7 @@ pub(in crate::proxy) async fn execute_request(
 
     cancellation.set_stage(ExecutionStage::Materialize);
     let mut materialized = match kind {
-        RequestExecutionKind::Generation { is_stream, .. } => {
+        RequestExecutionKind::Conversation { is_stream, .. } => {
             match materialize_generation_request(&target, is_stream, &original_headers).await {
                 Ok(request) => request,
                 Err(error) => return fail_before_send(&app_state, evidence_context, error).await,
@@ -217,6 +228,24 @@ pub(in crate::proxy) async fn execute_request(
                 Err(error) => return fail_before_send(&app_state, evidence_context, error).await,
             }
         }
+        RequestExecutionKind::Images {
+            operation: _,
+            request,
+            raw_body: _,
+            attachments,
+            content_type: _,
+        } => match materialize_images_request(
+            &target,
+            &request,
+            &attachments,
+            &original_headers,
+            app_state.max_body_size(),
+        )
+        .await
+        {
+            Ok(request) => request,
+            Err(error) => return fail_before_send(&app_state, evidence_context, error).await,
+        },
     };
     let upstream_request_url = normalize_url(&materialized.final_url);
     if upstream_request_url.is_none() {
@@ -316,6 +345,119 @@ pub(in crate::proxy) async fn execute_request(
 
     evidence_context.request_url = Some(materialized.final_url.clone());
 
+    let billing_scene = cyder_domain::model::BillingScene::for_operation(operation)
+        .expect("executable R10.2 operations always have one billing scene");
+    let Some(primary_profile) = target.model.billing_profile(billing_scene).cloned() else {
+        request_lease.release().await;
+        return fail_before_send(
+            &app_state,
+            evidence_context,
+            ProxyError::gateway(
+                ProxyErrorCode::BillingServiceUnavailable,
+                ExecutionStage::Governance,
+                ResponseVisibility::NotVisible,
+                None,
+                "model billing profile is unavailable for the selected operation",
+            ),
+        )
+        .await;
+    };
+    let primary_identity = match cyder_domain::usage::v2::UsageComponentIdentity::new(
+        1,
+        cyder_domain::usage::v2::UsageComponentRole::Primary,
+        billing_scene,
+        target.provider.id,
+        target.model.id,
+        target.model.version_id,
+        target.model.model_name.clone(),
+        target
+            .model
+            .real_model_name
+            .clone()
+            .unwrap_or_else(|| target.model.model_name.clone()),
+    ) {
+        Ok(identity) => identity,
+        Err(_) => {
+            request_lease.release().await;
+            return fail_before_send(
+                &app_state,
+                evidence_context,
+                ProxyError::gateway(
+                    ProxyErrorCode::ServerError,
+                    ExecutionStage::Governance,
+                    ResponseVisibility::NotVisible,
+                    None,
+                    "selected model identity is invalid",
+                ),
+            )
+            .await;
+        }
+    };
+    let additional_components = match target.hosted_image_tool.as_ref() {
+        Some(tool) => {
+            let Some(profile) = tool
+                .model
+                .billing_profile(cyder_domain::model::BillingScene::HostedImageTool)
+                .cloned()
+            else {
+                request_lease.release().await;
+                return fail_before_send(
+                    &app_state,
+                    evidence_context,
+                    ProxyError::gateway(
+                        ProxyErrorCode::BillingServiceUnavailable,
+                        ExecutionStage::Governance,
+                        ResponseVisibility::NotVisible,
+                        None,
+                        "hosted image tool billing profile is unavailable",
+                    ),
+                )
+                .await;
+            };
+            let identity = match cyder_domain::usage::v2::UsageComponentIdentity::new(
+                2,
+                cyder_domain::usage::v2::UsageComponentRole::HostedImageTool,
+                cyder_domain::model::BillingScene::HostedImageTool,
+                target.provider.id,
+                tool.model.id,
+                tool.model.version_id,
+                tool.model.model_name.clone(),
+                tool.model
+                    .real_model_name
+                    .clone()
+                    .unwrap_or_else(|| tool.model.model_name.clone()),
+            ) {
+                Ok(identity) => identity,
+                Err(_) => {
+                    request_lease.release().await;
+                    return fail_before_send(
+                        &app_state,
+                        evidence_context,
+                        ProxyError::gateway(
+                            ProxyErrorCode::ServerError,
+                            ExecutionStage::Governance,
+                            ResponseVisibility::NotVisible,
+                            None,
+                            "hosted image tool identity is invalid",
+                        ),
+                    )
+                    .await;
+                }
+            };
+            vec![(identity, profile)]
+        }
+        None => Vec::new(),
+    };
+    let billing_target = crate::service::billing_context::BillingDispatchTarget {
+        request_id: evidence_context.request_id.as_str().to_owned(),
+        api_key_id: api_key.id,
+        channel_api: target.frozen_channel_api,
+        primary: primary_identity,
+        primary_profile,
+        additional_components,
+        known_price_facts: materialized.known_price_facts.clone(),
+    };
+
     match send_materialized_request(
         Arc::clone(&app_state),
         cancellation,
@@ -328,15 +470,7 @@ pub(in crate::proxy) async fn execute_request(
         request_lease,
         materialized.response_mode,
         materialized.usage_profile,
-        crate::service::billing_context::BillingDispatchTarget {
-            api_key_id: api_key.id,
-            billing_mode: target.model.billing_mode,
-            rating: crate::service::rating_context::RatingDispatchTarget {
-                channel_api: target.frozen_channel_api,
-                model_kind: target.model.model_kind,
-                rate_card_binding: target.model.rate_card_binding,
-            },
-        },
+        billing_target,
         materialized.input_image_count,
         request_context.response_visibility.clone(),
     )

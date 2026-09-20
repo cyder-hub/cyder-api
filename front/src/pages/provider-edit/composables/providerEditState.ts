@@ -4,16 +4,13 @@ import type {
   ProviderBootstrapResponse,
   ProviderCheckResponse,
   ProviderUpdatePayload,
-  BillingMode,
   ChannelDefinition,
-  ModelKind,
   ProviderBalanceAuthType,
   ProviderBalanceQueryConfig,
   ProviderBalanceQueryOptions,
 } from "@/services/types";
 import type {
   EditingProviderData,
-  LocalEditableModelItem,
   LocalProviderCredentialItem,
 } from "../types";
 import {
@@ -30,13 +27,9 @@ export interface ProviderBootstrapPreviewState {
 export interface ProviderBootstrapFormState
   extends ProviderBootstrapPreviewState,
     ChannelConfigDraft {
-  public_name: string;
   api_key_description: string;
   provider_name: string;
   provider_key: string;
-  upstream_model_name: string;
-  model_kind: ModelKind;
-  billing_mode: BillingMode;
 }
 
 export interface ProviderBalanceQueryFormState {
@@ -266,13 +259,9 @@ export function createProviderBootstrapFormState(
 ): ProviderBootstrapFormState {
   return {
     ...createChannelConfigDraft(definition, editingData?.channel_config),
-    public_name: "",
     api_key_description: "",
     provider_name: trimText(editingData?.name),
     provider_key: trimText(editingData?.provider_key),
-    upstream_model_name: "",
-    model_kind: "CHAT",
-    billing_mode: "FREE",
   };
 }
 
@@ -297,35 +286,6 @@ export function syncProviderBootstrapFormState(
 
 function trimText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
-}
-
-function mapCreatedModel(
-  model:
-    | {
-        id?: number;
-        revision?: number;
-        public_name?: string;
-        upstream_model_name?: string | null;
-        model_kind?: ModelKind;
-        billing_mode?: BillingMode;
-        is_enabled?: boolean;
-        direct_access_enabled?: boolean;
-      }
-    | null
-    | undefined,
-): LocalEditableModelItem {
-  return {
-    id: model?.id ?? null,
-    revision: model?.revision ?? 0,
-    public_name: model?.public_name ?? "",
-    upstream_model_name: model?.upstream_model_name ?? null,
-    model_kind: model?.model_kind ?? "CHAT",
-    billing_mode: model?.billing_mode ?? "FREE",
-    is_enabled: model?.is_enabled ?? true,
-    is_direct_access_enabled: model?.direct_access_enabled ?? true,
-    isEditing: false,
-    checkStatus: "unchecked",
-  };
 }
 
 export function mapProviderCredentialSummary(
@@ -380,16 +340,8 @@ export function buildProviderBootstrapPayload(
     channel_type: definition.channel_type,
     channel_config: buildChannelConfig(form, definition),
     credential,
-    model_name: trimText(form.public_name),
-    model_kind: form.model_kind,
-    billing_mode: form.billing_mode,
     perform_check: !!saveAndTest,
   };
-
-  const upstreamModelName = trimText(form.upstream_model_name);
-  if (upstreamModelName) {
-    payload.real_model_name = upstreamModelName;
-  }
 
   const apiKeyDescription = trimText(form.api_key_description);
   if (apiKeyDescription) {
@@ -487,20 +439,6 @@ export function hydrateEditingProviderDataFromBootstrap(
       editingData.provider_credentials.splice(existingIndex, 1, normalizedKey);
     } else {
       editingData.provider_credentials.push(normalizedKey);
-    }
-  }
-
-  if (response.created_model) {
-    const normalizedModel = mapCreatedModel(response.created_model);
-    const existingIndex =
-      normalizedModel.id === null
-        ? -1
-        : editingData.models.findIndex((item) => item.id === normalizedModel.id);
-
-    if (existingIndex >= 0) {
-      editingData.models.splice(existingIndex, 1, normalizedModel);
-    } else {
-      editingData.models.push(normalizedModel);
     }
   }
 

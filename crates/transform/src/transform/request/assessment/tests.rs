@@ -205,7 +205,7 @@ fn all_generation_apis_assess_each_downstream_without_guessing_channel_identity(
     let mut apis = 0;
     for channel_type in ChannelType::ALL {
         for api in channel_type.definition().apis {
-            if api.operation != RequestOperation::Generation {
+            if !api.implements_operation(RequestOperation::Conversation) {
                 continue;
             }
             apis += 1;
@@ -269,7 +269,7 @@ fn all_generation_apis_preserve_portable_tools_and_refuse_unmapped_critical_cons
     let mut cells = 0;
     for channel_type in ChannelType::ALL {
         for api in channel_type.definition().apis {
-            if api.operation != RequestOperation::Generation {
+            if !api.implements_operation(RequestOperation::Conversation) {
                 continue;
             }
             let target = ChannelApiIdentity {
@@ -403,7 +403,7 @@ fn all_generation_apis_check_strict_schema_constraints_and_business_property_bou
     let mut cells = 0;
     for channel_type in ChannelType::ALL {
         for api in channel_type.definition().apis {
-            if api.operation != RequestOperation::Generation {
+            if !api.implements_operation(RequestOperation::Conversation) {
                 continue;
             }
             let target = ChannelApiIdentity {
@@ -559,7 +559,7 @@ fn all_generation_apis_preserve_bundled_schema_refs_or_refuse_unmapped_reference
     let mut cells = 0;
     for channel_type in ChannelType::ALL {
         for api in channel_type.definition().apis {
-            if api.operation != RequestOperation::Generation {
+            if !api.implements_operation(RequestOperation::Conversation) {
                 continue;
             }
             let target = ChannelApiIdentity {
@@ -667,7 +667,7 @@ fn all_generation_apis_preserve_real_tool_media_or_refuse_text_only_history() {
     let mut cells = 0;
     for channel_type in ChannelType::ALL {
         for api in channel_type.definition().apis {
-            if api.operation != RequestOperation::Generation {
+            if !api.implements_operation(RequestOperation::Conversation) {
                 continue;
             }
             let target = ChannelApiIdentity {
@@ -851,7 +851,7 @@ fn all_generation_apis_check_schema_dialects_without_reinterpreting_ordinary_voc
     let mut cells = 0;
     for channel_type in ChannelType::ALL {
         for api in channel_type.definition().apis {
-            if api.operation != RequestOperation::Generation {
+            if !api.implements_operation(RequestOperation::Conversation) {
                 continue;
             }
             let target = ChannelApiIdentity {

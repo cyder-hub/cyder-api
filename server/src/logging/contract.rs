@@ -504,7 +504,8 @@ pub(crate) fn request_completion_level(
             | ProxyErrorCode::CreditBalanceExhausted
             | ProxyErrorCode::ConfigurationRestartRequiredError
             | ProxyErrorCode::ClientCancelledError
-            | ProxyErrorCode::GatewayShutdownError,
+            | ProxyErrorCode::GatewayShutdownError
+            | ProxyErrorCode::ImageCapacityUnavailable,
         )) => StructuredEventLevel::Info,
         Some(RequestCompletionError::Proxy(ProxyErrorCode::ServerError)) => {
             StructuredEventLevel::Error
@@ -893,7 +894,7 @@ mod tests {
             stage: ExecutionStage::UpstreamResponse,
             duration_ms: 25,
             downstream_protocol: DownstreamProtocol::Responses,
-            operation: Some(RequestOperation::Generation),
+            operation: Some(RequestOperation::Conversation),
             requested_response_mode: Some(RequestStreamMode::Streaming),
             actual_response_mode: Some(ActualResponseMode::Streaming),
             downstream_http_status: Some(502),
@@ -939,7 +940,7 @@ mod tests {
             stage: ExecutionStage::UpstreamResponse,
             duration_ms: 250,
             downstream_protocol: DownstreamProtocol::Responses,
-            operation: Some(RequestOperation::Generation),
+            operation: Some(RequestOperation::Conversation),
             requested_response_mode: Some(RequestStreamMode::Streaming),
             actual_response_mode: Some(ActualResponseMode::Streaming),
             downstream_http_status: Some(502),
@@ -962,13 +963,13 @@ mod tests {
             "cyder_api_proxy_requests_started_total{downstream_protocol=\"responses\"} 1"
         ));
         assert!(body.contains(
-            "cyder_api_proxy_requests_completed_total{downstream_protocol=\"responses\",operation=\"generation\",status=\"error\",stage=\"upstream_response\"} 1"
+            "cyder_api_proxy_requests_completed_total{downstream_protocol=\"responses\",operation=\"conversation\",status=\"error\",stage=\"upstream_response\"} 1"
         ));
         assert!(body.contains(
             "cyder_api_proxy_request_errors_total{downstream_protocol=\"responses\",stage=\"upstream_response\",error_code=\"upstream_service_error\"} 1"
         ));
         assert!(body.contains(
-            "cyder_api_proxy_request_duration_seconds_count{downstream_protocol=\"responses\",operation=\"generation\",status=\"error\"} 1"
+            "cyder_api_proxy_request_duration_seconds_count{downstream_protocol=\"responses\",operation=\"conversation\",status=\"error\"} 1"
         ));
         assert!(
             body.contains(

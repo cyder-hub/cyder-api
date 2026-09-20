@@ -185,52 +185,6 @@ function identitiesFor(
   return streams.map((stream) => artifactEvidenceIdentity(byKind.get(stream.artifactKind)!));
 }
 
-function compareAction(
-  input: BuildPayloadAnalysisInput,
-  byKind: Map<RequestArtifactKind, RequestArtifactMetadata>,
-): { parameters: PayloadAnalysisActionParameters; streams: PayloadAnalysisStreamDescriptor[] } | null {
-  const responsePair =
-    input.stage === "upstream_response" ||
-    input.stage === "downstream_response";
-  const kinds: [RequestArtifactKind, RequestArtifactKind] = responsePair
-    ? ["UPSTREAM_RESPONSE", "DOWNSTREAM_RESPONSE"]
-    : ["DOWNSTREAM_REQUEST", "UPSTREAM_REQUEST"];
-  const streams = kinds.map((kind) => {
-    const artifact = byKind.get(kind);
-    return artifact ? descriptorFor(artifact) : null;
-  });
-  if (
-    streams.some(
-      (stream) =>
-        !stream ||
-        stream.contentType !== "JSON" ||
-        stream.contentEncoding !== "IDENTITY",
-    )
-  ) {
-    return null;
-  }
-  const downstreamWire = input.record!.request.downstream_protocol;
-  const upstreamWire = input.record!.upstream.protocol;
-  if (!upstreamWire) return null;
-  const leftWire = responsePair ? upstreamWire : downstreamWire;
-  const rightWire = responsePair ? downstreamWire : upstreamWire;
-  const typedStreams = streams as PayloadAnalysisStreamDescriptor[];
-  return {
-    parameters: {
-      mode: "compare",
-      pair: responsePair ? "response" : "request",
-      leftStreamId: typedStreams[0]!.streamId,
-      rightStreamId: typedStreams[1]!.streamId,
-      leftWireFamily: leftWire,
-      rightWireFamily: rightWire,
-      sameWire: leftWire === rightWire,
-      streamingResponse:
-        responsePair && input.metadata!.actual_response_mode === "STREAMING",
-    },
-    streams: typedStreams,
-  };
-}
-
 export function buildPayloadAnalysisAction(
   input: BuildPayloadAnalysisInput,
 ): BuildPayloadAnalysisResult {
@@ -254,12 +208,7 @@ export function buildPayloadAnalysisAction(
     parameters = { mode: "inspect", stage: stream.artifactKind };
     streams = [stream];
   } else if (input.mode === "compare") {
-    const pair = compareAction(input, byKind);
-    if (!input.record.upstream.protocol) {
-      return { ok: false, reason: "upstream-wire-unavailable" };
-    }
-    if (!pair) return { ok: false, reason: "pair-unavailable" };
-    ({ parameters, streams } = pair);
+    return { ok: false, reason: "upstream-wire-unavailable" };
   } else if (input.mode === "search") {
     const plan = buildSearchStagePlan(input.metadata.artifacts, {
       scope: input.search.scope,

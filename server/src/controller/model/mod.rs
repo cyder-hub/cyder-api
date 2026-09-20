@@ -2,25 +2,27 @@ use std::sync::Arc;
 
 use axum::{
     extract::{Json, Path, State, rejection::JsonRejection},
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::{
     controller::ManagerApiError,
     service::{
         admin::model::{
-            CreateModelInput, ModelBillingReadiness, ModelChannelSummary, ModelDetail,
-            ModelRateCardMutationResult, ModelRateCardSummary, UpdateModelInput,
-            project_model_billing_readiness,
+            BillingProfileView, CapabilityModelView, CreateBillingProfileInput, CreateModelInput,
+            ModelDetail, UpdateBillingProfileInput, UpdateModelInput,
         },
         app_state::{AppState, StateRouter, create_state_router},
     },
     utils::HttpResult,
 };
 use cyder_domain::{
-    enums::{BillingMode, ModelKind},
-    model::{Model, ModelSummaryItem},
+    enums::BillingMode,
+    model::{
+        BillingScene, CapabilityModelDraft, ModelBillingProfileDraft, ModelCapability,
+        ModelCapabilitySet,
+    },
 };
 
 fn default_true() -> bool {
@@ -29,102 +31,72 @@ fn default_true() -> bool {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct BillingProfilePayload {
+    scene: BillingScene,
+    mode: BillingMode,
+    rate_card_id: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct InsertModelRequest {
-    pub provider_id: i64,
-    pub public_name: String,
-    pub upstream_model_name: Option<String>,
-    pub model_kind: ModelKind,
-    pub billing_mode: BillingMode,
+    provider_id: i64,
+    public_name: String,
+    upstream_model_name: String,
+    capabilities: Vec<ModelCapability>,
+    #[serde(default)]
+    default_image_tool_model_id: Option<i64>,
     #[serde(default = "default_true")]
-    pub is_enabled: bool,
+    is_enabled: bool,
+    #[serde(default = "default_true")]
+    direct_access_enabled: bool,
+    #[serde(default)]
+    billing_profiles: Vec<BillingProfilePayload>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct UpdateModelRequest {
-    pub expected_revision: i64,
-    pub public_name: String,
-    pub upstream_model_name: String,
-    pub billing_mode: BillingMode,
-    pub is_enabled: bool,
-    pub direct_access_enabled: bool,
+    expected_revision: i64,
+    public_name: String,
+    upstream_model_name: String,
+    capabilities: Vec<ModelCapability>,
+    default_image_tool_model_id: Option<i64>,
+    is_enabled: bool,
+    direct_access_enabled: bool,
 }
 
-#[derive(Debug, Serialize)]
-struct ModelResponse<T> {
-    #[serde(flatten)]
-    model: T,
-    channel: ModelChannelSummary,
-    rate_card: Option<ModelRateCardSummary>,
-    billing_readiness: ModelBillingReadiness,
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateBillingProfileRequest {
+    expected_revision: i64,
+    mode: BillingMode,
+    rate_card_id: Option<i64>,
 }
 
-#[derive(Debug, Serialize)]
-struct ModelDetailResponse {
-    #[serde(flatten)]
-    detail: ModelDetail,
-    channel: ModelChannelSummary,
-    rate_card: Option<ModelRateCardSummary>,
-    billing_readiness: ModelBillingReadiness,
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteModelRequest {
+    expected_revision: i64,
 }
 
-async fn global_fx_ready(app_state: &AppState) -> Result<bool, ManagerApiError> {
-    app_state
-        .admin()
-        .fx_rate
-        .status()
-        .await
-        .map(|status| status.latest_fact_id.is_some())
-        .map_err(|_| {
-            ManagerApiError::DatabaseFatal(Some(
-                "failed to load global FX readiness for Model response".to_string(),
-            ))
-        })
+fn json_error(resource: &str, error: JsonRejection) -> ManagerApiError {
+    ManagerApiError::ParamInvalid(Some(format!(
+        "invalid {resource} payload: {}",
+        error.body_text()
+    )))
 }
 
-async fn project_response<T>(
-    app_state: &AppState,
-    model_id: i64,
-    billing_mode: BillingMode,
-    model: T,
-) -> Result<ModelResponse<T>, ManagerApiError> {
-    let channel = app_state
-        .admin()
-        .model
-        .explain_model_channel(model_id)
-        .await?;
-    let rate_card = app_state
-        .admin()
-        .model
-        .load_rate_card_summaries(&[model_id])
-        .await?
-        .remove(&model_id);
-    let rate_card_ready = rate_card
-        .as_ref()
-        .is_some_and(|rate_card| rate_card.current_version.is_some());
-    let fx_ready = if billing_mode == BillingMode::Metered && rate_card_ready {
-        global_fx_ready(app_state).await?
-    } else {
-        false
-    };
-    Ok(ModelResponse {
-        model,
-        channel,
-        rate_card,
-        billing_readiness: project_model_billing_readiness(billing_mode, rate_card_ready, fx_ready),
-    })
+fn capabilities(values: Vec<ModelCapability>) -> Result<ModelCapabilitySet, ManagerApiError> {
+    ModelCapabilitySet::try_from_vec(values)
+        .map_err(|error| ManagerApiError::ParamInvalid(Some(error.to_string())))
 }
 
 async fn insert_model(
     State(app_state): State<Arc<AppState>>,
     payload: Result<Json<InsertModelRequest>, JsonRejection>,
-) -> Result<HttpResult<ModelResponse<Model>>, ManagerApiError> {
-    let Json(request) = payload.map_err(|error| {
-        ManagerApiError::ParamInvalid(Some(format!(
-            "invalid Model payload: {}",
-            error.body_text()
-        )))
-    })?;
+) -> Result<HttpResult<CapabilityModelView>, ManagerApiError> {
+    let Json(request) = payload.map_err(|error| json_error("Model", error))?;
     let created = app_state
         .admin()
         .model
@@ -132,26 +104,30 @@ async fn insert_model(
             provider_id: request.provider_id,
             public_name: request.public_name,
             upstream_model_name: request.upstream_model_name,
-            model_kind: request.model_kind,
-            billing_mode: request.billing_mode,
             is_enabled: request.is_enabled,
+            direct_access_enabled: request.direct_access_enabled,
+            capabilities: capabilities(request.capabilities)?,
+            default_image_tool_model_id: request.default_image_tool_model_id,
+            billing_profiles: request
+                .billing_profiles
+                .into_iter()
+                .map(|profile| CreateBillingProfileInput {
+                    scene: profile.scene,
+                    mode: profile.mode,
+                    rate_card_id: profile.rate_card_id,
+                })
+                .collect(),
         })
         .await?;
-    let response = project_response(&app_state, created.id, created.billing_mode, created).await?;
-    Ok(HttpResult::new(response))
+    Ok(HttpResult::new(created))
 }
 
 async fn update_model(
     State(app_state): State<Arc<AppState>>,
     Path(id): Path<i64>,
     payload: Result<Json<UpdateModelRequest>, JsonRejection>,
-) -> Result<HttpResult<Model>, ManagerApiError> {
-    let Json(request) = payload.map_err(|error| {
-        ManagerApiError::ParamInvalid(Some(format!(
-            "invalid Model payload: {}",
-            error.body_text()
-        )))
-    })?;
+) -> Result<HttpResult<CapabilityModelView>, ManagerApiError> {
+    let Json(request) = payload.map_err(|error| json_error("Model", error))?;
     Ok(HttpResult::new(
         app_state
             .admin()
@@ -160,11 +136,14 @@ async fn update_model(
                 id,
                 UpdateModelInput {
                     expected_revision: request.expected_revision,
-                    public_name: request.public_name,
-                    upstream_model_name: request.upstream_model_name,
-                    billing_mode: request.billing_mode,
-                    is_enabled: request.is_enabled,
-                    direct_access_enabled: request.direct_access_enabled,
+                    draft: CapabilityModelDraft {
+                        public_name: request.public_name,
+                        upstream_model_name: request.upstream_model_name,
+                        is_enabled: request.is_enabled,
+                        direct_access_enabled: request.direct_access_enabled,
+                        capabilities: capabilities(request.capabilities)?,
+                        default_image_tool_model_id: request.default_image_tool_model_id,
+                    },
                 },
             )
             .await?,
@@ -173,98 +152,58 @@ async fn update_model(
 
 async fn list_models(
     State(app_state): State<Arc<AppState>>,
-) -> Result<HttpResult<Vec<ModelResponse<Model>>>, ManagerApiError> {
-    let models = app_state.admin().model.list_models().await?;
-    let mut response = Vec::with_capacity(models.len());
-    for model in models {
-        response.push(project_response(&app_state, model.id, model.billing_mode, model).await?);
-    }
-    Ok(HttpResult::new(response))
-}
-
-async fn list_model_summaries(
-    State(app_state): State<Arc<AppState>>,
-) -> Result<HttpResult<Vec<ModelResponse<ModelSummaryItem>>>, ManagerApiError> {
-    let models = app_state.admin().model.list_model_summaries().await?;
-    let mut response = Vec::with_capacity(models.len());
-    for model in models {
-        response.push(project_response(&app_state, model.id, model.billing_mode, model).await?);
-    }
-    Ok(HttpResult::new(response))
+) -> Result<HttpResult<Vec<CapabilityModelView>>, ManagerApiError> {
+    Ok(HttpResult::new(
+        app_state.admin().model.list_models().await?,
+    ))
 }
 
 async fn get_model_detail(
     State(app_state): State<Arc<AppState>>,
     Path(id): Path<i64>,
-) -> Result<HttpResult<ModelDetailResponse>, ManagerApiError> {
-    let detail = app_state.admin().model.get_model_detail(id).await?;
-    let channel = app_state.admin().model.explain_model_channel(id).await?;
-    let rate_card = app_state
-        .admin()
-        .model
-        .load_rate_card_summaries(&[id])
-        .await?
-        .remove(&id);
-    let rate_card_ready = rate_card
-        .as_ref()
-        .is_some_and(|rate_card| rate_card.current_version.is_some());
-    let fx_ready = if detail.model.billing_mode == BillingMode::Metered && rate_card_ready {
-        global_fx_ready(&app_state).await?
-    } else {
-        false
-    };
-    Ok(HttpResult::new(ModelDetailResponse {
-        billing_readiness: project_model_billing_readiness(
-            detail.model.billing_mode,
-            rate_card_ready,
-            fx_ready,
-        ),
-        detail,
-        channel,
-        rate_card,
-    }))
-}
-
-async fn get_model_channel(
-    State(app_state): State<Arc<AppState>>,
-    Path(id): Path<i64>,
-) -> Result<HttpResult<ModelChannelSummary>, ManagerApiError> {
+) -> Result<HttpResult<ModelDetail>, ManagerApiError> {
     Ok(HttpResult::new(
-        app_state.admin().model.explain_model_channel(id).await?,
+        app_state.admin().model.get_model_detail(id).await?,
     ))
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct UpdateModelRateCardRequest {
-    expected_revision: i64,
-    billing_mode: BillingMode,
-    current_rate_card_id: Option<i64>,
-}
-
-async fn update_model_rate_card(
+async fn update_billing_profile(
     State(app_state): State<Arc<AppState>>,
-    Path(id): Path<i64>,
-    payload: Result<Json<UpdateModelRateCardRequest>, JsonRejection>,
-) -> Result<HttpResult<ModelRateCardMutationResult>, ManagerApiError> {
-    let Json(request) = payload.map_err(|error| {
-        ManagerApiError::ParamInvalid(Some(format!(
-            "invalid Model Rate Card payload: {}",
-            error.body_text()
-        )))
-    })?;
+    Path((id, scene)): Path<(i64, BillingScene)>,
+    payload: Result<Json<UpdateBillingProfileRequest>, JsonRejection>,
+) -> Result<HttpResult<BillingProfileView>, ManagerApiError> {
+    let Json(request) = payload.map_err(|error| json_error("Model Billing Profile", error))?;
     Ok(HttpResult::new(
         app_state
             .admin()
             .model
-            .update_rate_card_governance(
+            .update_billing_profile(
                 id,
-                request.expected_revision,
-                request.billing_mode,
-                request.current_rate_card_id,
+                scene,
+                UpdateBillingProfileInput {
+                    expected_revision: request.expected_revision,
+                    draft: ModelBillingProfileDraft {
+                        mode: request.mode,
+                        rate_card_id: request.rate_card_id,
+                    },
+                },
             )
             .await?,
     ))
+}
+
+async fn delete_model(
+    State(app_state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    payload: Result<Json<DeleteModelRequest>, JsonRejection>,
+) -> Result<HttpResult<()>, ManagerApiError> {
+    let Json(request) = payload.map_err(|error| json_error("Model deletion", error))?;
+    app_state
+        .admin()
+        .model
+        .delete_model(id, request.expected_revision)
+        .await?;
+    Ok(HttpResult::new(()))
 }
 
 pub(super) fn create_model_controller_router() -> StateRouter {
@@ -272,24 +211,12 @@ pub(super) fn create_model_controller_router() -> StateRouter {
         "/model",
         create_state_router()
             .route("/", post(insert_model))
-            .route("/summary/list", get(list_model_summaries))
             .route("/list", get(list_models))
-            .route("/{id}/channel", get(get_model_channel))
-            .route("/{id}/rate-card", put(update_model_rate_card))
-            .route("/{id}", put(update_model))
-            .route("/{id}/detail", get(get_model_detail))
             .route(
-                "/{id}/logical-model/quick-publish",
-                post(super::lifecycle::quick_publish),
+                "/{id}",
+                get(get_model_detail).put(update_model).delete(delete_model),
             )
-            .route(
-                "/{id}/deletion/preview",
-                post(super::lifecycle::preview_model_deletion),
-            )
-            .route(
-                "/{id}/deletion/apply",
-                post(super::lifecycle::apply_model_deletion),
-            ),
+            .route("/{id}/billing-profile/{scene}", put(update_billing_profile)),
     )
 }
 

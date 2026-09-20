@@ -16,7 +16,7 @@ use super::{
 };
 use {
     cyder_database::{
-        request_artifact::PersistedRequestArtifactV4, request_record::RequestRecordRepository,
+        request_artifact::{PersistedRequestArtifactV4, RequestArtifactV4Repository},
         runtime::DatabaseRuntime,
     },
     cyder_domain::enums::{ActualResponseMode, RequestOperation},
@@ -97,17 +97,15 @@ impl ArtifactReader {
         artifact_kind: ArtifactKindV4,
         encoding: ArtifactReadEncoding,
     ) -> Result<ArtifactReadStream, ArtifactReadOpenError> {
-        let context = RequestRecordRepository::get_artifact_record_context(
-            &self.database,
-            request_id.as_str(),
-        )
-        .await
-        .map_err(|error| match error {
-            cyder_database::error::PersistenceError::NotFound(_) => {
-                ArtifactReadOpenError::RecordNotFound
-            }
-            _ => ArtifactReadOpenError::StorageUnavailable,
-        })?;
+        let context =
+            RequestArtifactV4Repository::get_record_context(&self.database, request_id.as_str())
+                .await
+                .map_err(|error| match error {
+                    cyder_database::error::PersistenceError::NotFound(_) => {
+                        ArtifactReadOpenError::RecordNotFound
+                    }
+                    _ => ArtifactReadOpenError::StorageUnavailable,
+                })?;
         let artifact = context
             .artifacts
             .into_iter()
@@ -252,7 +250,7 @@ impl ArtifactReader {
         if previous_state != ArtifactObjectStateV4::Present {
             return Ok(());
         }
-        if RequestRecordRepository::transition_artifact_state(
+        if RequestArtifactV4Repository::transition_state(
             &self.database,
             request_id,
             artifact_kind,
@@ -275,7 +273,7 @@ impl ArtifactReader {
         artifact_kind: ArtifactKindV4,
         previous_state: ArtifactObjectStateV4,
     ) -> Result<(), ArtifactReadOpenError> {
-        if RequestRecordRepository::transition_artifact_state(
+        if RequestArtifactV4Repository::transition_state(
             &self.database,
             request_id,
             artifact_kind,
@@ -341,7 +339,7 @@ impl ArtifactReader {
             let at = now_millis();
             let (lifecycle_result, terminal) = match outcome {
                 BlockingReadOutcome::Verified(tail) => (
-                    RequestRecordRepository::verify_artifact_state(
+                    RequestArtifactV4Repository::verify_state(
                         &database,
                         &request_id,
                         prepared.artifact_kind,
@@ -352,7 +350,7 @@ impl ArtifactReader {
                     tail.map(Ok),
                 ),
                 BlockingReadOutcome::Corrupt => (
-                    RequestRecordRepository::transition_artifact_state(
+                    RequestArtifactV4Repository::transition_state(
                         &database,
                         &request_id,
                         prepared.artifact_kind,

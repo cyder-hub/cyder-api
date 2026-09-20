@@ -180,7 +180,7 @@ export function validateChannelConfigDraft(
 }
 
 export function defaultGenerationApi(definition: ChannelDefinition, policy?: GenerationApiPolicy) {
-  return definition.apis.find((api) => api.operation === "GENERATION" &&
+  return definition.apis.find((api) => api.operations.includes("CONVERSATION") &&
     (policy ? api.id === policy.default_api && !policy.disabled_apis.includes(api.id) : api.is_default_generation)) ?? null;
 }
 
@@ -197,7 +197,7 @@ export function initialGenerationApiPolicy(definition: ChannelDefinition): Gener
 export function mapGenerationApiPolicy(policy: GenerationApiPolicy, source: ChannelDefinition | undefined, target: ChannelDefinition): GenerationApiPolicy {
   const map = (id: ChannelApiId) => {
     const contract = source?.apis.find((api) => api.id === id)?.request_contract;
-    return target.apis.find((api) => api.operation === "GENERATION" &&
+    return target.apis.find((api) => api.operations.includes("CONVERSATION") &&
       (contract ? api.request_contract === contract : api.id === id))?.id;
   };
   return {
@@ -207,7 +207,7 @@ export function mapGenerationApiPolicy(policy: GenerationApiPolicy, source: Chan
 }
 
 export function validateGenerationApiPolicy(policy: GenerationApiPolicy, definition: ChannelDefinition): ChannelConfigValidationIssue | null {
-  const apis = definition.apis.filter((api) => api.operation === "GENERATION");
+  const apis = definition.apis.filter((api) => api.operations.includes("CONVERSATION"));
   if (!apis.some((api) => api.id === policy.default_api)) return { field: "default_api", code: "DEFAULT_API_INVALID" };
   if (new Set(policy.disabled_apis).size !== policy.disabled_apis.length || policy.disabled_apis.some((id) => !apis.some((api) => api.id === id))) return { field: "disabled_apis", code: "DISABLED_API_INVALID" };
   if (apis.every((api) => policy.disabled_apis.includes(api.id))) return { field: "disabled_apis", code: "ALL_APIS_DISABLED" };

@@ -83,12 +83,6 @@ export function payloadReadEligibility(
   return "download-only";
 }
 
-function compareKinds(stage: PayloadRouteStage): RequestArtifactKind[] {
-  return stage === "upstream_response" || stage === "downstream_response"
-    ? ["UPSTREAM_RESPONSE", "DOWNSTREAM_RESPONSE"]
-    : ["DOWNSTREAM_REQUEST", "UPSTREAM_REQUEST"];
-}
-
 export function payloadModeUnavailableReason(input: {
   mode: PayloadAnalysisMode;
   stage: PayloadRouteStage;
@@ -118,20 +112,7 @@ export function payloadModeUnavailableReason(input: {
     return "inspect-content-type";
   }
   if (input.mode === "compare") {
-    if (!input.record?.upstream.protocol) {
-      return "upstream-wire-unavailable";
-    }
-    const pair = compareKinds(input.stage).map((kind) =>
-      payloadArtifactFor(input.metadata, kind),
-    );
-    return pair.every(
-      (artifact) =>
-        contentReadable(artifact) &&
-        artifact!.content_type === "JSON" &&
-        artifact!.original_size_bytes! <= JSON_SINGLE_INPUT_MAX_BYTES,
-    )
-      ? null
-      : "pair-unavailable";
+    return "upstream-wire-unavailable";
   }
   if (input.mode === "search") {
     if (input.searchLiteral.length === 0) return "search-query-required";

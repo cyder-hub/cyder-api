@@ -21,7 +21,6 @@ use {
             CreditReplenishmentRepositoryError,
         },
         error::PersistenceError,
-        request_record::RequestRecordRepository,
     },
     cyder_domain::cost::{MoneyOutputError, picos_to_json_safe_micros},
     cyder_domain::credit::{
@@ -310,24 +309,10 @@ impl CreditAccountAdminService {
         let CreditTransactionPage { items, next_cursor } =
             CreditAccountRepository::list_transactions(&database, account_id, cursor, limit)
                 .await?;
-        let request_record_ids = items
-            .iter()
-            .filter_map(|transaction| transaction.request_record_id)
-            .collect::<Vec<_>>();
-        let request_ids =
-            RequestRecordRepository::load_by_record_ids(&database, &request_record_ids).await?;
         Ok(CreditTransactionPageView {
             items: items
                 .iter()
-                .map(|transaction| {
-                    project_transaction(
-                        transaction,
-                        transaction
-                            .request_record_id
-                            .and_then(|record_id| request_ids.get(&record_id))
-                            .map(|record| record.request_id.clone()),
-                    )
-                })
+                .map(|transaction| project_transaction(transaction, None))
                 .collect::<Result<Vec<_>, _>>()?,
             next_cursor_created_at: next_cursor.map(|cursor| cursor.created_at),
             next_cursor_id: next_cursor.map(|cursor| cursor.id),

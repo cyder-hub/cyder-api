@@ -23,7 +23,8 @@ export const buildModelPageState = (
           item.provider_key,
         item.public_name,
         item.upstream_model_name,
-        item.model_kind,
+        ...(item.capabilities ?? []),
+        ...(item.channel_operations ?? []).map((entry) => entry.operation),
         ]
           .join(" ")
           .toLowerCase();

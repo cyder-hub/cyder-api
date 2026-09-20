@@ -33,10 +33,6 @@ pub enum ManagerApiError {
         resource_id: i64,
         references: Vec<ManagerLogicalModelTargetReference>,
     },
-    LifecycleStateConflict {
-        operation: cyder_domain::logical_model::lifecycle::LifecycleOperation,
-        root: cyder_domain::logical_model::lifecycle::LifecycleRoot,
-    },
     PublicNameStateConflict {
         root: cyder_domain::logical_model::LogicalPublicNameImpactRoot,
     },
@@ -78,10 +74,6 @@ pub enum ManagerRuntimeSyncResource {
     },
     RequestPatch {
         receipt: crate::service::admin::request_patch::RequestPatchAdminCommitReceipt,
-    },
-    Lifecycle {
-        receipt: crate::service::admin::lifecycle::LifecycleAdminCommitReceipt,
-        failures: Vec<crate::service::admin::lifecycle::LifecycleRuntimeSyncFailure>,
     },
 }
 
@@ -129,6 +121,7 @@ impl From<crate::service::admin::api_key::ApiKeyAdminError> for ManagerApiError 
             ApiKeyAdminError::Persistence(error) => error.into(),
             ApiKeyAdminError::CreditRuntime(message) => Self::StoreError(message),
             ApiKeyAdminError::SecretUnavailable => Self::ApiKeySecretUnavailable,
+            ApiKeyAdminError::InvalidSecret(message) => Self::ParamInvalid(message),
             ApiKeyAdminError::Internal(message) => Self::InternalServerError(message),
             ApiKeyAdminError::RuntimeSync { id, updated_at, .. } => {
                 Self::RuntimeSyncFailed(ManagerRuntimeSyncResource::ApiKeyAcl { id, updated_at })
@@ -140,16 +133,15 @@ impl From<crate::service::admin::api_key::ApiKeyAdminError> for ManagerApiError 
 impl From<crate::service::admin::rate_card::RateCardAdminError> for ManagerApiError {
     fn from(error: crate::service::admin::rate_card::RateCardAdminError) -> Self {
         use crate::service::admin::rate_card::RateCardAdminError;
-        use cyder_database::rate_card::{RateCardV1ReadError, RateCardV1WriteError};
 
         match error {
             RateCardAdminError::InvalidInput(message) => Self::ParamInvalid(message),
             RateCardAdminError::NotFound(message) => Self::NotFound(message),
             RateCardAdminError::Contract(error) => Self::ParamInvalid(Some(error.to_string())),
-            RateCardAdminError::Read(RateCardV1ReadError::Persistence(error)) => error.into(),
-            RateCardAdminError::Read(error) => Self::DatabaseFatal(Some(error.to_string())),
-            RateCardAdminError::Write(RateCardV1WriteError::Persistence(error)) => error.into(),
-            RateCardAdminError::Write(error) => Self::ParamInvalid(Some(error.to_string())),
+            RateCardAdminError::Persistence(
+                cyder_database::catalog_v2::CatalogV2PersistenceError::Persistence(error),
+            ) => error.into(),
+            RateCardAdminError::Persistence(error) => Self::ParamInvalid(Some(error.to_string())),
         }
     }
 }
@@ -157,123 +149,35 @@ impl From<crate::service::admin::rate_card::RateCardAdminError> for ManagerApiEr
 impl From<crate::service::admin::logical_model::LogicalModelAdminError> for ManagerApiError {
     fn from(error: crate::service::admin::logical_model::LogicalModelAdminError) -> Self {
         use crate::service::admin::logical_model::LogicalModelAdminError;
-        use cyder_database::logical_model::LogicalModelRepositoryError;
-
         match error {
-            LogicalModelAdminError::Repository(error) => match error {
-                LogicalModelRepositoryError::Validation(error) => {
-                    Self::ParamInvalid(Some(error.to_string()))
-                }
-                LogicalModelRepositoryError::NotFound { logical_model_id } => Self::NotFound(Some(
-                    format!("Logical Model {logical_model_id} was not found"),
-                )),
-                LogicalModelRepositoryError::TargetNotFound { target_model_id } => Self::NotFound(
-                    Some(format!("physical Model {target_model_id} was not found")),
-                ),
-                LogicalModelRepositoryError::NameConflict { name } => {
-                    Self::LogicalPublicNameConflict {
-                        public_name: name,
-                        owners: Vec::new(),
-                    }
-                }
-                LogicalModelRepositoryError::RevisionConflict {
-                    logical_model_id,
-                    expected,
-                    actual,
-                } => Self::LogicalModelRevisionConflict {
-                    logical_model_id,
-                    expected_revision: expected,
-                    actual_revision: actual,
-                },
-                LogicalModelRepositoryError::Invariant { .. }
-                | LogicalModelRepositoryError::Database { .. } => Self::DatabaseFatal(None),
-                LogicalModelRepositoryError::PublicName(error) => {
-                    map_public_name_repository_error(error)
-                }
-                LogicalModelRepositoryError::Persistence(error) => error.into(),
-            },
-            LogicalModelAdminError::RuntimeSync { id, revision, .. } => {
-                Self::RuntimeSyncFailed(ManagerRuntimeSyncResource::LogicalModel { id, revision })
+            LogicalModelAdminError::Contract(error) => Self::ParamInvalid(Some(error.to_string())),
+            LogicalModelAdminError::Persistence(
+                cyder_database::catalog_v2::CatalogV2PersistenceError::Persistence(error),
+            ) => error.into(),
+            LogicalModelAdminError::Persistence(
+                cyder_database::catalog_v2::CatalogV2PersistenceError::RevisionConflict,
+            ) => Self::DatabaseDup(Some(
+                "Logical Model revision changed before commit".to_string(),
+            )),
+            LogicalModelAdminError::Persistence(error) => {
+                Self::ParamInvalid(Some(error.to_string()))
             }
             LogicalModelAdminError::PublicNameRepository(error) => {
                 map_public_name_repository_error(error)
             }
-            LogicalModelAdminError::Internal => Self::InternalServerError(None),
-        }
-    }
-}
-
-impl From<crate::service::admin::logical_model::LogicalModelAvailabilityError> for ManagerApiError {
-    fn from(error: crate::service::admin::logical_model::LogicalModelAvailabilityError) -> Self {
-        use crate::service::admin::logical_model::LogicalModelAvailabilityError;
-
-        match error {
-            LogicalModelAvailabilityError::InvalidApiKeyId => {
-                Self::ParamInvalid(Some("api_key_id must be a positive integer".to_string()))
-            }
-            LogicalModelAvailabilityError::CatalogUnavailable(_) => Self::ModelsCatalogUnavailable,
-            LogicalModelAvailabilityError::LogicalModelNotFound { logical_model_id } => {
-                Self::NotFound(Some(format!(
-                    "Logical Model {logical_model_id} was not found"
-                )))
-            }
-            LogicalModelAvailabilityError::ApiKeyNotFound { api_key_id } => {
-                Self::NotFound(Some(format!("API Key {api_key_id} was not found")))
-            }
-            LogicalModelAvailabilityError::Invariant(_) => Self::ModelAvailabilityInvariant,
-        }
-    }
-}
-
-impl From<crate::service::admin::lifecycle::LifecycleAdminError> for ManagerApiError {
-    fn from(error: crate::service::admin::lifecycle::LifecycleAdminError) -> Self {
-        use crate::service::admin::lifecycle::LifecycleAdminError;
-        use cyder_database::logical_model_lifecycle::LifecycleRepositoryError;
-
-        match error {
-            LifecycleAdminError::Repository(error) => match error {
-                LifecycleRepositoryError::Validation(error) => {
-                    Self::ParamInvalid(Some(error.to_string()))
-                }
-                LifecycleRepositoryError::LogicalValidation(error) => {
-                    Self::ParamInvalid(Some(error.to_string()))
-                }
-                LifecycleRepositoryError::Fingerprint(error) => {
-                    Self::ParamInvalid(Some(error.to_string()))
-                }
-                LifecycleRepositoryError::NotFound { kind, id } => Self::NotFound(Some(format!(
-                    "lifecycle {kind:?} resource {id} was not found"
-                ))),
-                LifecycleRepositoryError::NameConflict { name } => {
-                    Self::LogicalPublicNameConflict {
-                        public_name: name,
-                        owners: Vec::new(),
-                    }
-                }
-                LifecycleRepositoryError::RevisionConflict {
-                    logical_model_id,
-                    expected,
-                    actual,
-                } => Self::LogicalModelRevisionConflict {
-                    logical_model_id,
-                    expected_revision: expected,
-                    actual_revision: actual,
-                },
-                LifecycleRepositoryError::LifecycleStateConflict { operation, root } => {
-                    Self::LifecycleStateConflict { operation, root }
-                }
-                LifecycleRepositoryError::Invariant { .. }
-                | LifecycleRepositoryError::Database { .. } => Self::DatabaseFatal(None),
-                LifecycleRepositoryError::PublicName(error) => {
-                    map_public_name_repository_error(error)
-                }
-                LifecycleRepositoryError::Persistence(error) => error.into(),
+            LogicalModelAdminError::RevisionConflict {
+                logical_model_id,
+                expected_revision,
+                actual_revision,
+            } => Self::LogicalModelRevisionConflict {
+                logical_model_id,
+                expected_revision,
+                actual_revision,
             },
-            LifecycleAdminError::Persistence(error) => error.into(),
-            LifecycleAdminError::RuntimeSync { receipt, failures } => {
-                Self::RuntimeSyncFailed(ManagerRuntimeSyncResource::Lifecycle { receipt, failures })
+            LogicalModelAdminError::RuntimeSync { id, revision, .. } => {
+                Self::RuntimeSyncFailed(ManagerRuntimeSyncResource::LogicalModel { id, revision })
             }
-            LifecycleAdminError::Internal => Self::InternalServerError(None),
+            LogicalModelAdminError::Internal => Self::InternalServerError(None),
         }
     }
 }
@@ -352,21 +256,14 @@ impl From<crate::service::admin::model::ModelAdminError> for ManagerApiError {
         use crate::service::admin::model::ModelAdminError;
 
         match error {
-            ModelAdminError::Persistence(error) => error.into(),
-            ModelAdminError::LogicalModelReferences {
-                model_id,
-                logical_model_ids,
-            } => Self::LogicalModelTargetInUse {
-                resource_type: "MODEL",
-                resource_id: model_id,
-                references: logical_model_ids
-                    .into_iter()
-                    .map(|logical_model_id| ManagerLogicalModelTargetReference {
-                        logical_model_id,
-                        target_model_id: model_id,
-                    })
-                    .collect(),
-            },
+            ModelAdminError::Contract(error) => Self::ParamInvalid(Some(error.to_string())),
+            ModelAdminError::Persistence(
+                cyder_database::catalog_v2::CatalogV2PersistenceError::Persistence(error),
+            ) => error.into(),
+            ModelAdminError::Persistence(
+                cyder_database::catalog_v2::CatalogV2PersistenceError::RevisionConflict,
+            ) => Self::DatabaseDup(Some("Model revision changed before commit".to_string())),
+            ModelAdminError::Persistence(error) => Self::ParamInvalid(Some(error.to_string())),
             ModelAdminError::Invariant(message) => Self::DatabaseFatal(message),
             ModelAdminError::RuntimeSync { receipt } => {
                 Self::RuntimeSyncFailed(ManagerRuntimeSyncResource::Model { receipt })
@@ -456,9 +353,7 @@ impl From<crate::service::admin::request_record::RequestRecordReadError> for Man
 
         match error {
             RequestRecordReadError::Persistence(error) => error.into(),
-            RequestRecordReadError::InvalidPersistedData(message) => {
-                Self::InternalServerError(message)
-            }
+            RequestRecordReadError::InvalidInput(message) => Self::ParamInvalid(message),
         }
     }
 }
@@ -598,24 +493,6 @@ impl IntoResponse for ManagerApiError {
                 )
                     .into_response();
             }
-            ManagerApiError::LifecycleStateConflict { operation, root } => {
-                let root_type = lifecycle_root_kind_name(root.kind);
-                return (
-                    StatusCode::CONFLICT,
-                    Json(json!({
-                        "code": 1213,
-                        "symbol": "LIFECYCLE_STATE_CONFLICT",
-                        "msg": "lifecycle state changed after preview",
-                        "reason": "STATE_CHANGED",
-                        "operation": operation,
-                        "root": {
-                            "type": root_type,
-                            "id": root.id,
-                        },
-                    })),
-                )
-                    .into_response();
-            }
             ManagerApiError::PublicNameStateConflict { root } => {
                 return (
                     StatusCode::CONFLICT,
@@ -698,11 +575,6 @@ impl IntoResponse for ManagerApiError {
                         "type": "REQUEST_PATCH",
                         "receipt": receipt,
                     }),
-                    ManagerRuntimeSyncResource::Lifecycle { receipt, failures } => json!({
-                        "type": "LIFECYCLE",
-                        "receipt": receipt,
-                        "failures": failures,
-                    }),
                 };
                 return (
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -728,19 +600,6 @@ fn runtime_sync_resource_name(resource: &ManagerRuntimeSyncResource) -> &'static
         ManagerRuntimeSyncResource::Model { .. } => "model",
         ManagerRuntimeSyncResource::Provider { .. } => "provider",
         ManagerRuntimeSyncResource::RequestPatch { .. } => "request_patch",
-        ManagerRuntimeSyncResource::Lifecycle { .. } => "lifecycle",
-    }
-}
-
-fn lifecycle_root_kind_name(
-    kind: cyder_domain::logical_model::lifecycle::LifecycleRootKind,
-) -> &'static str {
-    use cyder_domain::logical_model::lifecycle::LifecycleRootKind;
-
-    match kind {
-        LifecycleRootKind::LogicalModel => "LOGICAL_MODEL",
-        LifecycleRootKind::Model => "MODEL",
-        LifecycleRootKind::Provider => "PROVIDER",
     }
 }
 
@@ -805,7 +664,6 @@ fn simple_manager_error_response(error: ManagerApiError) -> Response {
             | ManagerApiError::LogicalModelRevisionConflict { .. }
             | ManagerApiError::ProviderRevisionConflict { .. }
             | ManagerApiError::LogicalModelTargetInUse { .. }
-            | ManagerApiError::LifecycleStateConflict { .. }
             | ManagerApiError::PublicNameStateConflict { .. }
             | ManagerApiError::PublicNamePreviewRequired { .. }
             | ManagerApiError::ModelsCatalogUnavailable
@@ -1103,6 +961,22 @@ mod tests {
         assert_eq!(body["expected_revision"], 3);
         assert_eq!(body["actual_revision"], 4);
 
+        let response = ManagerApiError::from(
+            crate::service::admin::logical_model::LogicalModelAdminError::RevisionConflict {
+                logical_model_id: 43,
+                expected_revision: 7,
+                actual_revision: 8,
+            },
+        )
+        .into_response();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["code"], 1211);
+        assert_eq!(body["logical_model_id"], 43);
+        assert_eq!(body["expected_revision"], 7);
+        assert_eq!(body["actual_revision"], 8);
+
         let response = ManagerApiError::ProviderRevisionConflict {
             provider_id: 42,
             expected_revision: 5,
@@ -1146,25 +1020,6 @@ mod tests {
                 {"logical_model_id": 81, "target_model_id": 91},
                 {"logical_model_id": 82, "target_model_id": 92}
             ])
-        );
-
-        let response = ManagerApiError::from(
-            crate::service::admin::model::ModelAdminError::LogicalModelReferences {
-                model_id: 93,
-                logical_model_ids: vec![83],
-            },
-        )
-        .into_response();
-        assert_eq!(response.status(), StatusCode::CONFLICT);
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(
-            body["resource"],
-            serde_json::json!({"type": "MODEL", "id": 93})
-        );
-        assert_eq!(
-            body["references"],
-            serde_json::json!([{"logical_model_id": 83, "target_model_id": 93}])
         );
 
         let response = ManagerApiError::from(
@@ -1298,61 +1153,5 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(body["code"], 0);
         assert_ne!(body["committed"], true);
-    }
-
-    #[tokio::test]
-    async fn lifecycle_conflict_and_committed_receipt_are_stable_and_redacted() {
-        use crate::service::admin::lifecycle::{
-            LifecycleAdminCommitReceipt, LifecycleRuntimeSyncFailure,
-        };
-        use crate::service::catalog::CatalogSyncStage;
-        use cyder_domain::logical_model::lifecycle::{
-            LifecycleOperation, LifecycleRoot, LifecycleRootKind,
-        };
-
-        let response = ManagerApiError::LifecycleStateConflict {
-            operation: LifecycleOperation::DeleteModel,
-            root: LifecycleRoot {
-                kind: LifecycleRootKind::Model,
-                id: 91,
-            },
-        }
-        .into_response();
-        assert_eq!(response.status(), StatusCode::CONFLICT);
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["code"], 1213);
-        assert_eq!(body["symbol"], "LIFECYCLE_STATE_CONFLICT");
-        assert_eq!(body["reason"], "STATE_CHANGED");
-        assert_eq!(body["operation"], "DELETE_MODEL");
-        assert_eq!(body["root"], serde_json::json!({"type": "MODEL", "id": 91}));
-        assert!(body.get("state_fingerprint").is_none());
-
-        let response = ManagerApiError::RuntimeSyncFailed(ManagerRuntimeSyncResource::Lifecycle {
-            receipt: LifecycleAdminCommitReceipt::QuickPublish {
-                logical_model_id: 92,
-                revision: 0,
-                committed_at: 10,
-            },
-            failures: vec![LifecycleRuntimeSyncFailure::ModelsCatalog {
-                stage: CatalogSyncStage::Publish,
-            }],
-        })
-        .into_response();
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["code"], 1202);
-        assert_eq!(body["committed"], true);
-        assert_eq!(body["resource"]["type"], "LIFECYCLE");
-        assert_eq!(body["resource"]["receipt"]["kind"], "QUICK_PUBLISH");
-        assert_eq!(body["resource"]["receipt"]["logical_model_id"], 92);
-        assert_eq!(
-            body["resource"]["failures"][0],
-            serde_json::json!({"component": "MODELS_CATALOG", "stage": "PUBLISH"})
-        );
-        let serialized = serde_json::to_string(&body).unwrap();
-        assert!(!serialized.contains("cache failure"));
-        assert!(!serialized.contains("state_fingerprint"));
     }
 }

@@ -276,7 +276,7 @@ state, Metrics reconciliation, or Redis status. R8.4 owns the remaining
 Transform diagnostics operations projection and navigation work; it must not
 replay persistent facts into the current-process Counters documented here.
 
-## R10.3 channel labels and history
+## Current channel labels and history
 
 Current `channel_type` labels include `DEEPSEEK` and `CLINEPASS` alongside the
 eight existing channels. DeepSeek generation APIs are `chat_completions`,

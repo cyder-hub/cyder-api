@@ -1,5 +1,10 @@
 {
-  "pricing": { "tabs": { "rateCards": "Rate Cards", "adjustments": "Price Adjustments" } },
+  "pricing": {
+    "tabs": {
+      "rateCards": "Rate Cards",
+      "adjustments": "Price Adjustments"
+    }
+  },
   "catalog": {
     "tabs": {
       "providers": "Providers",
@@ -206,7 +211,14 @@
   "dashboard": {
     "title": "Dashboard",
     "period": {
-      "ranges": { "today": "Today", "yesterday": "Yesterday", "last7": "Last 7 days", "last30": "Last 30 days", "month": "This month", "previousMonth": "Previous month" },
+      "ranges": {
+        "today": "Today",
+        "yesterday": "Yesterday",
+        "last7": "Last 7 days",
+        "last30": "Last 30 days",
+        "month": "This month",
+        "previousMonth": "Previous month"
+      },
       "range": "Range",
       "provider": "Provider",
       "allProviders": "All Providers",
@@ -248,8 +260,17 @@
       },
       "loadFailed": "Period data is temporarily unavailable"
     },
-    "latestFx": { "title": "Latest FX rates" },
-    "activeRuntime": { "title": "Active providers in the last hour", "provider": "Provider / Channel API", "requests": "Requests", "successRate": "Success rate", "latency": "Latency", "lastRequest": "Last request" },
+    "latestFx": {
+      "title": "Latest FX rates"
+    },
+    "activeRuntime": {
+      "title": "Active providers in the last hour",
+      "provider": "Provider / Channel API",
+      "requests": "Requests",
+      "successRate": "Success rate",
+      "latency": "Latency",
+      "lastRequest": "Last request"
+    },
     "sections": {
       "resources": {
         "title": "Resources"
@@ -384,7 +405,7 @@
     "operationsGroups": {
       "degraded": "Degraded Providers",
       "topErrors": "Top Error Providers"
-   },
+    },
     "transform": {
       "title": "Transform diagnostics",
       "window": "{window} window · {scope} scoped requests",
@@ -707,303 +728,7 @@
     }
   },
   "costPage": {
-    "title": "Cost Explorer",
-    "description": "Inspect projection-backed cost, usage, coverage, and evidence for gateway requests.",
-    "common": {
-      "requests": "requests"
-    },
-    "filter": {
-      "title": "Analysis scope",
-      "description": "The URL preserves this half-open time range and every single-value filter.",
-      "all": "All",
-      "start": "Start",
-      "end": "End",
-      "timezone": "IANA timezone",
-      "serverTimezone": "Use server timezone",
-      "currency": "Currency",
-      "currencyPartition": "All currencies (coverage only)",
-      "apiKey": "API Key",
-      "provider": "Provider",
-      "model": "Model",
-      "channelType": "Channel type",
-      "channelApi": "Channel API",
-      "logicalModel": "Logical Model",
-      "requestedNamespace": "Requested namespace",
-      "requestedVariant": "Requested variant",
-      "deletedSnapshot": "deleted snapshot",
-      "directRequests": "Direct requests",
-      "unresolvedLogicalRequests": "Unresolved Logical requests",
-      "unknownNamespaceRequests": "Unknown namespace requests",
-      "appliedLogicalFilters": "Applied Logical identity filters",
-      "removeFilter": "Remove {label} filter",
-      "snapshotUnavailable": "Historical snapshot",
-      "advanced": "Protocol and evidence filters",
-      "downstreamProtocol": "Downstream protocol",
-      "upstreamProtocol": "Upstream protocol",
-      "modelKind": "Model kind",
-      "requestStatus": "Request status",
-      "usageCompleteness": "Usage completeness",
-      "usageFinality": "Usage finality",
-      "ratingStatus": "Rating status",
-      "interval": "Trend interval",
-      "topN": "Top N",
-      "preset24Hours": "24h",
-      "preset7Days": "7d",
-      "preset30Days": "30d",
-      "preset90Days": "90d",
-      "apply": "Apply filters",
-      "reset": "Reset",
-      "invalidRange": "Choose a valid non-empty time range.",
-      "invalidTimezone": "Enter a valid IANA timezone or leave it blank for the server fallback."
-    },
-    "interval": {
-      "auto": "Automatic",
-      "minute": "Minute",
-      "hour": "Hour",
-      "day": "Day",
-      "month": "Month"
-    },
-    "requestStatus": {
-      "success": "Success",
-      "error": "Error",
-      "cancelled": "Cancelled"
-    },
-    "usageCompleteness": {
-      "complete": "Complete",
-      "partial": "Partial"
-    },
-    "usageFinality": {
-      "final": "Final",
-      "nonFinal": "Non-final"
-    },
-    "ratingStatus": {
-      "rated": "Rated",
-      "partiallyRated": "Partially rated",
-      "unrated": "Unrated",
-      "ratingFailed": "Rating failed",
-      "notBillable": "Not billable"
-    },
-    "contextState": {
-      "resolved": "Resolved",
-      "missingBinding": "Binding missing",
-      "missingEffectiveVersion": "Effective version missing",
-      "resolutionFailed": "Resolution failed"
-    },
-    "usageEvidence": {
-      "providerReported": "Provider reported",
-      "derivedExact": "Derived exactly",
-      "unavailable": "Unavailable"
-    },
-    "usageBillability": {
-      "billable": "Billable",
-      "notBillable": "Not billable"
-    },
-    "projection": {
-      "title": "Projection freshness",
-      "description": "Analysis reads the active immutable projection derived from finalized request evidence.",
-      "healthy": "Healthy",
-      "degraded": "Degraded",
-      "rebuilding": "Rebuilding",
-      "rebuildFailed": "Rebuild failed",
-      "unavailable": "Unavailable",
-      "epoch": "Epoch {epoch}",
-      "rebuildingDescription": "The projection is rebuilding. Superseded analysis is hidden until the new epoch is ready.",
-      "rebuildFailedDescription": "The latest rebuild failed. Review recovery state before starting another rebuild.",
-      "upgradeRebuildRequired": "The projection schema changed and analysis is intentionally unavailable. Review the recovery boundary, then explicitly start a V2 rebuild; no facts will be rewritten.",
-      "analysisHiddenRebuilding": "Analysis is hidden while the new projection epoch is rebuilding.",
-      "analysisHiddenFailed": "Analysis is hidden because the projection rebuild failed.",
-      "lag": "Freshness lag",
-      "lagMilliseconds": "{value} ms",
-      "lagSeconds": "{value} s",
-      "lagMinutes": "{value} min",
-      "sourceWatermark": "Source watermark",
-      "projectedWatermark": "Projected watermark",
-      "lastSuccess": "Last success",
-      "pendingRepaired": "Pending / repaired",
-      "failed": "Failed"
-    },
-    "recovery": {
-      "open": "Recovery",
-      "title": "Projection recovery",
-      "description": "Preview bounded reconciliation before repairing rows, or rebuild the full projection into a new epoch.",
-      "reconciliationTitle": "Bounded reconciliation",
-      "reconciliationDescription": "Preview classifies at most 500 candidates in the current time range without writing.",
-      "preview": "Refresh preview",
-      "run": "Run repair",
-      "rebuildTitle": "Full rebuild",
-      "rebuildDescription": "A rebuild creates a new projection epoch and hides superseded analysis until validation succeeds.",
-      "upgradeRebuildDescription": "This schema upgrade cleared only the rebuildable projection. Starting the V2 rebuild is an explicit administrator action; RequestRecord, UsageFact, CostFact, Evidence, and Artifact history remain unchanged.",
-      "rebuild": "Start full rebuild",
-      "counts": {
-        "scanned": "Scanned",
-        "pending": "Pending",
-        "missing": "Missing projection",
-        "conflict": "Fingerprint conflict",
-        "corrupt": "Corrupt child",
-        "invalid": "Invalid reference",
-        "failed": "Failed",
-        "repaired": "Repaired"
-      }
-    },
-    "export": {
-      "action": "Export CSV",
-      "title": "Export request cost evidence",
-      "description": "The server precounts the exact scope and binds confirmation to the current filters.",
-      "previewing": "Checking export scope...",
-      "rows": "Exact rows",
-      "timezone": "Effective timezone",
-      "range": "Half-open range",
-      "sensitiveWarning": "The CSV contains operational request metadata, API Key prefixes and last four characters, context snapshots, and request-level cost evidence. Store and share it carefully.",
-      "confirm": "Confirm and download",
-      "browserSaveFailed": "The browser could not save the generated CSV. Retry the download.",
-      "identityTitle": "Identity columns and active scope",
-      "identityDescription": "Every exported row includes request-time requested identity, immutable Logical snapshot/current existence, and actual physical Provider/Model/Channel API columns.",
-      "requestedIdentity": "Requested identity",
-      "logicalIdentity": "Logical identity",
-      "physicalIdentity": "Physical identity"
-    },
-    "analysis": {
-      "loading": "Loading cost analysis...",
-      "empty": "No requests in this scope",
-      "emptyDescription": "Adjust the time range or filters to inspect another projection scope."
-    },
-    "coverage": {
-      "title": "Request and rating coverage",
-      "total": "Total requests",
-      "billable": "Dispatched billable",
-      "nonBillable": "Non-billable",
-      "notDispatched": "Not dispatched",
-      "assignedCurrency": "Currency assigned",
-      "unassignedCurrency": "Currency unknown",
-      "ratingEvidenceMissing": "Rating evidence missing"
-    },
-    "currency": {
-      "title": "Currency partitions",
-      "onlyUnknown": "Every request in this scope has unknown local currency. Cost totals, averages, trends, and rankings are intentionally unavailable.",
-      "requestsRated": "{requests} requests · {rated} rated"
-    },
-    "money": {
-      "title": "{currency} cost summary",
-      "complete": "Complete cost",
-      "known": "Known cost",
-      "lowerBound": "Known lower bound",
-      "averageRated": "Average rated cost",
-      "knownPerBillable": "Known cost / billable request",
-      "completeRatedContribution": "Complete rated contribution",
-      "partialKnownContribution": "Partially rated known contribution",
-      "failedKnownContribution": "Failed rating known contribution"
-    },
-    "usage": {
-      "title": "Usage evidence",
-      "billability": "Billability",
-      "coverage": "{known} known / {applicable} applicable",
-      "tokenUncachedInput": "Uncached input tokens",
-      "tokenCacheWrite": "Cache write tokens",
-      "tokenCacheRead": "Cache read tokens",
-      "tokenOutput": "Output tokens",
-      "requestCount": "Request count",
-      "imageInputCount": "Input images",
-      "imageOutputCount": "Output images",
-      "reasoningOutputTokens": "Reasoning output tokens",
-      "imageInputTokens": "Image input tokens",
-      "imageOutputTokens": "Image output tokens"
-    },
-    "charts": {
-      "title": "Trends",
-      "requestTrend": "Request trend",
-      "usageTrend": "Usage trend",
-      "usageMetric": "Usage metric",
-      "costTrend": "Cost trend",
-      "requests": "Requests",
-      "timezone": "Effective timezone",
-      "utcBoundary": "UTC boundary",
-      "partialBucket": "Partial boundary bucket",
-      "completeBucket": "Complete bucket"
-    },
-    "top": {
-      "provider": "Top providers",
-      "model": "Top models",
-      "apiKey": "Top API Keys",
-      "channelApi": "Top Channel APIs",
-      "logicalModel": "Top requested Logical identity",
-      "empty": "No ranked rows in this scope."
-    },
-    "logicalBucket": {
-      "direct": "Direct requests",
-      "unresolved": "Unresolved Logical requests",
-      "unknown": "Unknown requested identity",
-      "deleted": "Deleted snapshot"
-    },
-    "gaps": {
-      "title": "Evidence gaps",
-      "empty": "No evidence gaps in this scope."
-    },
-    "gapCode": {
-      "RATING_EVIDENCE_MISSING": "Rating evidence missing",
-      "USAGE_EVIDENCE_MISSING": "Usage evidence missing",
-      "MISSING_BINDING": "Rate Card binding missing",
-      "MISSING_EFFECTIVE_VERSION": "Effective Rate Card version missing",
-      "MISSING_USAGE": "Required usage missing",
-      "MISSING_PRICE": "Required price missing",
-      "TIER_BASIS_UNAVAILABLE": "Tier basis unavailable",
-      "OVERFLOW": "Amount overflow",
-      "CONTEXT_RESOLUTION_FAILED": "Rating context resolution failed",
-      "INTERNAL_RATING_FAILURE": "Internal rating failure",
-      "PROJECTION_INTEGRITY": "Projection integrity issue"
-    },
-    "requests": {
-      "title": "Request evidence",
-      "loading": "Loading request evidence...",
-      "empty": "No request rows match this scope.",
-      "request": "Request identity",
-      "context": "Context snapshot",
-      "status": "Status",
-      "rating": "Rating",
-      "knownCost": "Local cost evidence",
-      "gaps": "Gaps",
-      "gapCount": "{count} gaps",
-      "inspect": "Inspect cost evidence",
-      "firstPage": "First page",
-      "nextPage": "Next page"
-    },
-    "detail": {
-      "title": "Request cost evidence",
-      "identity": "Request and context snapshot",
-      "requestIdentity": "Requested and Logical identity",
-      "requestedFullName": "Requested full name",
-      "requestedBaseName": "Requested base name",
-      "requestedNamespaceVariant": "Namespace / variant",
-      "requestedSuffix": "Requested suffix",
-      "logicalSnapshot": "Immutable Logical snapshot",
-      "unresolvedLogical": "The request used the Logical namespace, but no valid immutable Logical snapshot was formed.",
-      "currentLogicalHint": "The current Logical Model exists. Open it for present Availability; this request-time snapshot is unchanged.",
-      "deletedLogicalReadOnly": "The current Logical Model was deleted. This historical snapshot stays read-only and has no mutation link.",
-      "unresolvedLogicalReadOnly": "No valid Logical snapshot was formed, so there is no current object to open.",
-      "openLogical": "Open current Logical Model",
-      "costEvent": "Request received (analysis time)",
-      "protocol": "Wire protocols",
-      "localCost": "Local cost evidence",
-      "calculated": "Calculated amount",
-      "sourceCalculated": "Source CostFact amount",
-      "knownSubtotal": "Known subtotal",
-      "contextState": "Rating context",
-      "rateCard": "Rate Card / version",
-      "pricingAdjustment": "Pricing adjustment",
-      "snapshotEvidence": "Historical snapshot evidence; current resource data is not substituted.",
-      "contextUnavailable": "Historical context unavailable",
-      "openRecord": "Open Request Record",
-      "settlementTitle": "Credit settlement",
-      "settlementDescription": "Request-level settlement facts are loaded separately and never change source-currency Cost Explorer totals.",
-      "settlementLoading": "Loading settlement facts...",
-      "settlementLoadFailed": "Settlement facts are unavailable. The source cost above remains unchanged."
-    },
-    "errors": {
-      "scopeTooLarge": "This scope contains more than 1,000,000 projected requests. Narrow the time range or filters.",
-      "projectionUnavailable": "The cost projection is currently unavailable. Review recovery status and retry.",
-      "exportTooLarge": "This export contains more than 50,000 rows. Narrow the time range or filters.",
-      "rebuildInProgress": "A reconciliation or rebuild operation is already in progress.",
-      "amountOutOfRange": "An aggregate amount is outside the browser-safe output range. Narrow the scope."
-    }
+    "title": "Cost Explorer"
   },
   "providerRuntimePage": {
     "title": "Provider Runtime",
@@ -1131,37 +856,7 @@
     "title": "Settings",
     "back": "Back to console",
     "costAnalysis": {
-      "title": "Cost Analysis",
-      "description": "Inspect and rebuild the derived Cost Analysis projection.",
-      "projection": "Request projection",
-      "epoch": "Epoch {epoch}",
-      "lastCompleted": "Last rebuild completed: {value}",
-      "loadFailed": "Cost Analysis projection status is unavailable.",
-      "upgradeRequired": "This existing installation needs one manual rebuild before Cost Analysis can be used. Immutable usage and cost facts remain unchanged.",
-      "rebuildingDescription": "The projection is rebuilding in the background. This page will refresh its status automatically.",
-      "rebuildFailedDescription": "The last projection rebuild failed. Review the service logs, then start it again when the cause is resolved.",
-      "readyDescription": "The projection is ready. New installations do not need an initial rebuild.",
-      "rebuild": "Rebuild projection",
-      "started": "Cost Analysis rebuild started",
-      "startFailed": "Failed to start the Cost Analysis rebuild.",
-      "status": {
-        "unavailable": "Unavailable",
-        "ready": "Ready",
-        "degraded": "Degraded",
-        "rebuilding": "Rebuilding",
-        "rebuildFailed": "Rebuild required"
-      },
-      "notice": {
-        "title": "Cost Analysis needs a rebuild",
-        "description": "An upgrade changed the derived Cost Analysis projection. Start the rebuild manually from Settings when convenient. Gateway requests and immutable cost evidence are unaffected.",
-        "later": "Later",
-        "openSettings": "Open Settings"
-      },
-      "confirm": {
-        "title": "Rebuild the Cost Analysis projection?",
-        "description": "The rebuild runs in the background from immutable request, usage, and cost facts. Cost Analysis remains unavailable until it completes.",
-        "action": "Start rebuild"
-      }
+      "title": "Cost Analysis"
     },
     "fx": {
       "lastObserved": "Last observed"
@@ -1223,7 +918,7 @@
       "durationMaxLabel": "Duration max",
       "knownTokensMinLabel": "Known token lower bound min",
       "knownTokensMaxLabel": "Known token lower bound max",
-      "helpText": "Filters are exact or typed. Applying them starts a new keyset cursor chain.",
+      "helpText": "Filters are exact or typed. Applying them starts a new snapshot-backed page set.",
       "applyButton": "Apply Filter",
       "resetButton": "Reset",
       "showFilters": "Show filters",
@@ -1424,6 +1119,7 @@
       },
       "usageSource": {
         "PROVIDER_REPORTED": "Provider reported",
+        "PROVIDER_RESPONSE": "Provider response",
         "DERIVED_EXACT": "Exact derived",
         "UNAVAILABLE": "Unavailable"
       },
@@ -1596,7 +1292,6 @@
         "retryAfterMs": "Retry after",
         "strategy": "Selection strategy",
         "providerKeyId": "Provider Key ID",
-        "modelId": "Model ID",
         "suffix": "Resolved suffix",
         "suffixTruncated": "Suffix truncated",
         "suffixOriginalBytes": "Suffix original bytes",
@@ -1705,7 +1400,64 @@
         "RESPONSES": "Responses",
         "ANTHROPIC": "Anthropic",
         "GEMINI": "Gemini",
-        "GENERATION": "Generation",
+        "CONVERSATION": "Conversation",
+        "IMAGE_GENERATION": "Image generation",
+        "IMAGE_EDIT": "Image edit",
+        "EMBEDDING": "Embedding",
+        "RERANK": "Rerank",
+        "COUNT_TOKENS": "Count tokens",
+        "COMPLETE": "Complete",
+        "PARTIAL": "Partial",
+        "FINAL": "Final",
+        "NON_FINAL": "Non-final",
+        "RATED": "Rated",
+        "PARTIALLY_RATED": "Partially rated",
+        "UNRATED": "Unrated",
+        "RATING_FAILED": "Rating failed",
+        "NOT_BILLABLE": "Not billable",
+        "SETTLED": "Settled",
+        "PARTIALLY_SETTLED": "Partially settled",
+        "UNSETTLED": "Unsettled",
+        "PRIMARY": "Primary model",
+        "HOSTED_IMAGE_TOOL": "Hosted image tool",
+        "TOKEN": "Token",
+        "IMAGE": "Image",
+        "INPUT": "Input",
+        "OUTPUT": "Output",
+        "TOTAL": "Total",
+        "TEXT": "Text",
+        "ALL": "All",
+        "NOT_APPLICABLE": "Not applicable",
+        "UNCACHED": "Uncached",
+        "READ": "Cache read",
+        "WRITE": "Cache write",
+        "AGGREGATE": "Aggregate",
+        "STANDARD": "Standard",
+        "REASONING": "Reasoning",
+        "REFERENCE_IMAGE": "Reference image",
+        "MASK_IMAGE": "Mask image",
+        "FINAL_IMAGE": "Final image",
+        "PROVIDER_TOTAL": "Provider total",
+        "COMPONENT": "Component",
+        "INVOCATION": "Invocation",
+        "CHARGEABLE": "Chargeable quantity",
+        "BILLABLE_LEAF": "Chargeable quantity",
+        "DETAIL": "Detail quantity",
+        "RECONCILIATION_TOTAL": "Reconciliation total",
+        "EXCLUSIVE": "Exclusive",
+        "KNOWN": "Known",
+        "UNKNOWN": "Unknown",
+        "PROVIDER_REPORTED": "Provider reported",
+        "GATEWAY_OBSERVED": "Gateway observed",
+        "CONTRACT_GUARANTEED": "Contract guaranteed",
+        "CALCULATED_RESIDUAL": "Calculated residual",
+        "NOT_OBSERVED": "Not observed",
+        "MISSING_PARTITION_MEMBER": "Missing partition member",
+        "CONFLICTING_OBSERVATION": "Conflicting observation",
+        "SNAPSHOT_REGRESSION": "Snapshot regression",
+        "TERMINAL_NOT_OBSERVED": "Terminal value not observed",
+        "PROVIDER_RESPONSE": "Provider response",
+        "MISSING_FX": "Missing FX rate",
         "responses": "Responses API",
         "chat_completions": "Chat Completions API",
         "openai_chat": "OpenAI-compatible Chat API",
@@ -1975,144 +1727,164 @@
     },
     "payload": {
       "title": "Payload evidence",
-    "description": "Inspect the four-stage request and response path, including complete bodies and saved atomic streaming prefixes. Metadata loads lazily; content is fetched only after an explicit view or download action.",
-    "workbench": {
-      "description": "Locate the evidence stage first, then run one bounded browser analysis action. Capture, read verification, and analysis completion are reported independently.",
-      "stageMatrix": "Four-stage evidence matrix",
-      "stageMatrixDescription": "Select a stage and verify capture, object, representation, size, and current readability before reading content.",
-      "sizes": "Application / stored",
-      "readEligibility": "Current readability",
-      "partialReason": "Saved prefix: {reason}",
-      "eligibility": {
-        "inspect-json": "JSON inspect, search, and download",
-        "inspect-text": "Text inspect, search, and download",
-        "search-download": "Search or download; too large for inline inspect",
-        "search-only": "Search only",
-        "download-only": "Opaque evidence; download only",
-        "capture-failed": "Capture failed; no readable object",
-        "object-not-present": "Object is not present",
-        "source-encoded": "Source-encoded evidence remains opaque",
-        "size-unavailable": "Application size is unavailable",
-        "not-formed": "Stage was not formed"
+      "description": "Inspect the four-stage request and response path, including complete bodies and saved atomic streaming prefixes. Metadata loads lazily; content is fetched only after an explicit view or download action.",
+      "workbench": {
+        "description": "Locate the evidence stage first, then run one bounded browser analysis action. Capture, read verification, and analysis completion are reported independently.",
+        "stageMatrix": "Four-stage evidence matrix",
+        "stageMatrixDescription": "Select a stage and verify capture, object, representation, size, and current readability before reading content.",
+        "sizes": "Application / stored",
+        "readEligibility": "Current readability",
+        "partialReason": "Saved prefix: {reason}",
+        "eligibility": {
+          "inspect-json": "JSON inspect, search, and download",
+          "inspect-text": "Text inspect, search, and download",
+          "search-download": "Search or download; too large for inline inspect",
+          "search-only": "Search only",
+          "download-only": "Opaque evidence; download only",
+          "capture-failed": "Capture failed; no readable object",
+          "object-not-present": "Object is not present",
+          "source-encoded": "Source-encoded evidence remains opaque",
+          "size-unavailable": "Application size is unavailable",
+          "not-formed": "Stage was not formed"
+        },
+        "evidenceAxes": "Independent payload evidence axes",
+        "captureAxis": "Capture",
+        "captureAxisDescription": "COMPLETE, PARTIAL, or FAILED describes what the gateway saved.",
+        "readAxis": "Read verification",
+        "readAxisDescription": "Verified only after the application-byte stream reaches checked EOF.",
+        "analysisAxis": "Analysis",
+        "analysisAxisDescription": "Complete, truncated, resource stop, or no result describes browser analysis only.",
+        "analysisTitle": "Analysis workbench",
+        "analysisDescription": "Actions run in one same-origin Worker with fixed byte, time, node, and result limits.",
+        "modeLabel": "Payload analysis mode",
+        "modes": {
+          "inspect": "Inspect",
+          "compare": "Compare",
+          "search": "Search",
+          "events": "Events"
+        },
+        "stageMatrixModes": {
+          "inspect": "Evidence stage",
+          "compare": "Comparison path",
+          "search": "Search stage",
+          "events": "Response stage"
+        },
+        "searchScope": "Scope",
+        "currentStage": "Current stage",
+        "allStages": "All readable stages",
+        "searchLiteral": "Literal query",
+        "searchPlaceholder": "Whitespace is significant",
+        "caseMode": "Case matching",
+        "exact": "Exact",
+        "asciiInsensitive": "ASCII-insensitive",
+        "direction": "Direction",
+        "directions": {
+          "upstream": "Upstream",
+          "downstream": "Downstream",
+          "both": "Both"
+        },
+        "dispatch": "Dispatch state",
+        "dispatches": {
+          "all": "All records",
+          "dispatched": "Dispatched",
+          "non-dispatched": "Not dispatched"
+        },
+        "downstreamWire": "Downstream wire",
+        "upstreamWire": "Upstream wire",
+        "sameWireHint": "Same-wire finite JSON pairs produce a structural diff.",
+        "crossWireHint": "Different wire families are shown side by side; Transform owns semantic conversion evidence.",
+        "run": "Run analysis",
+        "rerun": "Rerun from source",
+        "actions": {
+          "inspect": "View content",
+          "compare": "Compare payloads",
+          "search": "Search",
+          "events": "Parse events"
+        },
+        "ready": {
+          "inspect": "Reads the selected JSON or small text Artifact from source.",
+          "compare": "Reads both request or response JSON Artifacts from source.",
+          "search": "Scans readable UTF-8 stages in fixed evidence order.",
+          "events": "Parses saved SSE records independently by direction; no event timing is inferred."
+        },
+        "unavailable": {
+          "metadata-unavailable": "Payload metadata is not available.",
+          "stage-unreadable": "The selected stage has no readable object.",
+          "inspect-size-limit": "This stage is too large for inline inspect; use Search or Download.",
+          "inspect-content-type": "Binary, unknown, or source-encoded evidence cannot be inspected.",
+          "pair-unavailable": "Both JSON stages in this pair must be readable and within the inspect limit.",
+          "upstream-wire-unavailable": "No selected upstream wire family was recorded.",
+          "search-query-required": "Enter a non-empty literal query; whitespace is preserved.",
+          "no-readable-stage": "No selected stage is eligible for this analysis.",
+          "response-not-streaming": "Event inspection requires an actually streaming response.",
+          "events-response-only": "Event inspection applies only to response stages."
+        },
+        "scanned": "Scanned {current} / {total} application bytes",
+        "elapsed": "Elapsed {seconds}s",
+        "retained": "Worker currently retains {bytes} bounded input bytes",
+        "actionFailed": "Analysis did not produce a usable result",
+        "noResult": "No result for this mode",
+        "noResultDescription": "Choose a valid stage and explicitly run analysis. Returning to this tab never reruns automatically.",
+        "completion": {
+          "complete": "Analysis complete",
+          "truncated": "Result truncated",
+          "resource-stop": "Resource stop",
+          "no-result": "No result"
+        },
+        "resultResources": "Retained nodes {nodes} · result sets {results}",
+        "path": "Path",
+        "type": "Type",
+        "value": "Bounded value",
+        "children": "{count} children",
+        "previewTruncated": " (preview truncated)",
+        "showMore": "Show more ({count} remaining)",
+        "sideBySide": {
+          "cross-wire": "Cross-wire evidence is shown side by side",
+          "streaming-response": "Streaming response JSON is shown side by side without diff"
+        },
+        "transformHint": "Open the Diagnostics tab for gateway-owned protocol conversion evidence.",
+        "diffSummary": "{count} structural differences returned",
+        "searchSummary": "{count} literal matches returned",
+        "eventsSummary": "{count} matching SSE records returned",
+        "line": "line {line}",
+        "recordsScanned": "{count} records scanned",
+        "dispatched": "dispatched",
+        "notDispatched": "not dispatched",
+        "readVerified": "read verified",
+        "readUnverified": "read not verified",
+        "sse": {
+          "expand": "Expand SSE event {order}",
+          "collapse": "Collapse SSE event {order}",
+          "field": {
+            "event": "event",
+            "id": "id",
+            "data": "data"
+          },
+          "emptyValue": "(empty)",
+          "previewOnly": "Only the retained bounded preview is shown; it is not a complete JSON value.",
+          "range": "bytes {start}–{end}",
+          "retry": "retry {milliseconds} ms"
+        },
+        "analysisUnavailable": "Analyzer result is unavailable"
       },
-      "evidenceAxes": "Independent payload evidence axes",
-      "captureAxis": "Capture",
-      "captureAxisDescription": "COMPLETE, PARTIAL, or FAILED describes what the gateway saved.",
-      "readAxis": "Read verification",
-      "readAxisDescription": "Verified only after the application-byte stream reaches checked EOF.",
-      "analysisAxis": "Analysis",
-      "analysisAxisDescription": "Complete, truncated, resource stop, or no result describes browser analysis only.",
-      "analysisTitle": "Analysis workbench",
-      "analysisDescription": "Actions run in one same-origin Worker with fixed byte, time, node, and result limits.",
-      "modeLabel": "Payload analysis mode",
-      "modes": {
-        "inspect": "Inspect",
-        "compare": "Compare",
-        "search": "Search",
-        "events": "Events"
+      "output": {
+        "download": "Download selected stage",
+        "downloading": "Downloading...",
+        "copyComplete": "Copy complete content",
+        "copyPath": "Copy path",
+        "copyValue": "Copy value",
+        "copySnippet": "Copy snippet",
+        "copyField": "Copy {field}",
+        "eofTail": "Unterminated EOF tail preview",
+        "copyEofTail": "Copy EOF preview",
+        "copied": "Copied",
+        "copyFailed": "Copy failed",
+        "copyTooLarge": "This value exceeds the 2 MiB copy limit",
+        "export": "Export bounded result",
+        "exportTitle": "Export client-derived Payload evidence?",
+        "exportWarning": "This UTF-8 JSON file contains sensitive Payload-derived data and the complete analysis query or filters shown below. Cancel if you do not want those parameters included.",
+        "confirmExport": "Export sensitive result"
       },
-      "stageMatrixModes": {
-        "inspect": "Evidence stage",
-        "compare": "Comparison path",
-        "search": "Search stage",
-        "events": "Response stage"
-      },
-      "searchScope": "Scope",
-      "currentStage": "Current stage",
-      "allStages": "All readable stages",
-      "searchLiteral": "Literal query",
-      "searchPlaceholder": "Whitespace is significant",
-      "caseMode": "Case matching",
-      "exact": "Exact",
-      "asciiInsensitive": "ASCII-insensitive",
-      "direction": "Direction",
-      "directions": { "upstream": "Upstream", "downstream": "Downstream", "both": "Both" },
-      "dispatch": "Dispatch state",
-      "dispatches": { "all": "All records", "dispatched": "Dispatched", "non-dispatched": "Not dispatched" },
-      "downstreamWire": "Downstream wire",
-      "upstreamWire": "Upstream wire",
-      "sameWireHint": "Same-wire finite JSON pairs produce a structural diff.",
-      "crossWireHint": "Different wire families are shown side by side; Transform owns semantic conversion evidence.",
-      "run": "Run analysis",
-      "rerun": "Rerun from source",
-      "actions": {
-        "inspect": "View content",
-        "compare": "Compare payloads",
-        "search": "Search",
-        "events": "Parse events"
-      },
-      "ready": {
-        "inspect": "Reads the selected JSON or small text Artifact from source.",
-        "compare": "Reads both request or response JSON Artifacts from source.",
-        "search": "Scans readable UTF-8 stages in fixed evidence order.",
-        "events": "Parses saved SSE records independently by direction; no event timing is inferred."
-      },
-      "unavailable": {
-        "metadata-unavailable": "Payload metadata is not available.",
-        "stage-unreadable": "The selected stage has no readable object.",
-        "inspect-size-limit": "This stage is too large for inline inspect; use Search or Download.",
-        "inspect-content-type": "Binary, unknown, or source-encoded evidence cannot be inspected.",
-        "pair-unavailable": "Both JSON stages in this pair must be readable and within the inspect limit.",
-        "upstream-wire-unavailable": "No selected upstream wire family was recorded.",
-        "search-query-required": "Enter a non-empty literal query; whitespace is preserved.",
-        "no-readable-stage": "No selected stage is eligible for this analysis.",
-        "response-not-streaming": "Event inspection requires an actually streaming response.",
-        "events-response-only": "Event inspection applies only to response stages."
-      },
-      "scanned": "Scanned {current} / {total} application bytes",
-      "elapsed": "Elapsed {seconds}s",
-      "retained": "Worker currently retains {bytes} bounded input bytes",
-      "actionFailed": "Analysis did not produce a usable result",
-      "noResult": "No result for this mode",
-      "noResultDescription": "Choose a valid stage and explicitly run analysis. Returning to this tab never reruns automatically.",
-      "completion": { "complete": "Analysis complete", "truncated": "Result truncated", "resource-stop": "Resource stop", "no-result": "No result" },
-      "resultResources": "Retained nodes {nodes} · result sets {results}",
-      "path": "Path",
-      "type": "Type",
-      "value": "Bounded value",
-      "children": "{count} children",
-      "previewTruncated": " (preview truncated)",
-      "showMore": "Show more ({count} remaining)",
-      "sideBySide": { "cross-wire": "Cross-wire evidence is shown side by side", "streaming-response": "Streaming response JSON is shown side by side without diff" },
-      "transformHint": "Open the Diagnostics tab for gateway-owned protocol conversion evidence.",
-      "diffSummary": "{count} structural differences returned",
-      "searchSummary": "{count} literal matches returned",
-      "eventsSummary": "{count} matching SSE records returned",
-      "line": "line {line}",
-      "recordsScanned": "{count} records scanned",
-      "dispatched": "dispatched",
-      "notDispatched": "not dispatched",
-      "readVerified": "read verified",
-      "readUnverified": "read not verified",
-      "sse": {
-        "expand": "Expand SSE event {order}",
-        "collapse": "Collapse SSE event {order}",
-        "field": { "event": "event", "id": "id", "data": "data" },
-        "emptyValue": "(empty)",
-        "previewOnly": "Only the retained bounded preview is shown; it is not a complete JSON value.",
-        "range": "bytes {start}–{end}",
-        "retry": "retry {milliseconds} ms"
-      },
-      "analysisUnavailable": "Analyzer result is unavailable"
-    },
-    "output": {
-      "download": "Download selected stage",
-      "downloading": "Downloading...",
-      "copyComplete": "Copy complete content",
-      "copyPath": "Copy path",
-      "copyValue": "Copy value",
-      "copySnippet": "Copy snippet",
-      "copyField": "Copy {field}",
-      "eofTail": "Unterminated EOF tail preview",
-      "copyEofTail": "Copy EOF preview",
-      "copied": "Copied",
-      "copyFailed": "Copy failed",
-      "copyTooLarge": "This value exceeds the 2 MiB copy limit",
-      "export": "Export bounded result",
-      "exportTitle": "Export client-derived Payload evidence?",
-      "exportWarning": "This UTF-8 JSON file contains sensitive Payload-derived data and the complete analysis query or filters shown below. Cancel if you do not want those parameters included.",
-      "confirmExport": "Export sensitive result"
-    },
       "loading": "Loading payload metadata...",
       "metadataErrorTitle": "Payload metadata is unavailable",
       "modelsNotApplicableTitle": "Payload does not apply to model listing",
@@ -2338,7 +2110,7 @@
         "cacheWriteTokens": "Cache write tokens",
         "reasoningTokens": "Reasoning tokens",
         "totalTokens": "Total tokens"
-     }
+      }
     }
   },
   "ui": {
@@ -2389,7 +2161,9 @@
     "all": "All",
     "back": "Back",
     "previous": "Previous",
-    "next": "Next"
+    "next": "Next",
+    "add": "Add",
+    "open": "Open"
   },
   "loginPage": {
     "title": "Admin Login",
@@ -2624,6 +2398,8 @@
   },
   "modelPage": {
     "title": "Model Library",
+    "create": "Create model",
+    "selectProvider": "Select a Provider",
     "actions": {
       "backToProviders": "Back to Providers",
       "viewCosts": "View costs",
@@ -2650,6 +2426,8 @@
       "realModel": "Real Model",
       "billing": "Billing",
       "channel": "Channel",
+      "capabilities": "Capabilities",
+      "operations": "Executable operations",
       "rateCard": "Rate Card",
       "enabled": "Enabled"
     },
@@ -2658,6 +2436,7 @@
       "kind": "Kind",
       "billing": "Billing",
       "channel": "Channel",
+      "capability": "Capability",
       "enabled": "Enabled"
     },
     "billingStatus": {
@@ -2665,6 +2444,57 @@
       "tiers": "{count} additional pricing tiers"
     },
     "logicalNames": "Logical models"
+  },
+  "modelCapabilities": {
+    "title": "Capabilities",
+    "help": "Select every operation and participation role this physical model can perform.",
+    "conversationDependency": "Conversation image output also requires Conversation; the form keeps both selected together.",
+    "defaultTool": "Default image tool",
+    "noDefaultTool": "No default image tool",
+    "defaultToolHelp": "Candidates are enabled hosted-image-tool models owned by this Provider. The saved reference uses the stable Model ID.",
+    "directAccessHelp": "Direct access controls public physical-model requests. Hosted tool participation remains independently governed.",
+    "items": {
+      "CONVERSATION": {
+        "label": "Conversation",
+        "help": "Chat and message generation."
+      },
+      "IMAGE_GENERATION": {
+        "label": "Image generation",
+        "help": "Create images through an Images endpoint."
+      },
+      "IMAGE_EDIT": {
+        "label": "Image edit",
+        "help": "Edit supplied images and masks."
+      },
+      "EMBEDDING": {
+        "label": "Embedding",
+        "help": "Generate vector embeddings."
+      },
+      "RERANK": {
+        "label": "Rerank",
+        "help": "Score and reorder documents."
+      },
+      "COUNT_TOKENS": {
+        "label": "Count tokens",
+        "help": "Run token-count utilities."
+      },
+      "CONVERSATION_IMAGE_OUTPUT": {
+        "label": "Conversation image output",
+        "help": "Allow native image parts in conversation responses."
+      },
+      "HOSTED_IMAGE_TOOL": {
+        "label": "Hosted image tool",
+        "help": "Participate as an independently authorized image tool."
+      }
+    }
+  },
+  "modelOperations": {
+    "CONVERSATION": "Conversation",
+    "IMAGE_GENERATION": "Image generation",
+    "IMAGE_EDIT": "Image edit",
+    "EMBEDDING": "Embedding",
+    "RERANK": "Rerank",
+    "COUNT_TOKENS": "Count tokens"
   },
   "logicalModelPage": {
     "title": "Logical Models",
@@ -2702,6 +2532,12 @@
       "apiKeyTitle": "API Key and Logical ACL",
       "apiKeyNotEvaluated": "Select an API Key to evaluate its state and Logical Model ACL. Configuration-only results remain distinct from request usability.",
       "apiKey": "API Key",
+      "apiKeyResult": "API Key result",
+      "apiKeyActive": "Key active",
+      "aclAllowed": "Logical ACL allowed",
+      "executable": "Executable",
+      "blocked": "Blocked",
+      "stale": "This result may be stale; retry to refresh it.",
       "keyState": "Key state",
       "aclDecision": "Logical ACL",
       "matchedRule": "Matched rule",
@@ -2812,10 +2648,21 @@
       "status": "Status",
       "revision": "Revision"
     },
+    "policy": {
+      "label": "Capability policy",
+      "FOLLOW_TARGET": "Follow target",
+      "ALLOW_ONLY": "Allow only",
+      "effective": "Effective capabilities",
+      "empty": "No capabilities are currently effective.",
+      "help": {
+        "FOLLOW_TARGET": "Use the target Model's current capabilities.",
+        "ALLOW_ONLY": "Keep the explicit allow-list when the target changes; execution uses its intersection with the target. An empty list is valid."
+      }
+    },
     "form": {
       "createTitle": "Create Logical Model",
       "editTitle": "Edit Logical Model",
-      "description": "Configure the public name and operator metadata. The physical target is immutable in R5.1.",
+      "description": "Configure the public name, physical target, and capability policy.",
       "name": "Logical name",
       "nameHelp": "Use 1–128 ASCII letters, digits, dots, underscores, or hyphens. The first and last character must be a letter or digit.",
       "descriptionLabel": "Operator description",
@@ -2825,7 +2672,7 @@
       "boundTarget": "Bound physical target",
       "physicalModel": "Model",
       "provider": "Provider",
-      "targetReadonly": "The target and model kind are read-only in this stage.",
+      "targetReadonly": "The target can be changed without rewriting the Logical Model identity.",
       "inactiveTargetWarning": "This model or its provider is currently disabled. Saving is allowed, but the logical name will not be executable until the physical target is enabled.",
       "enabled": "Enable Logical Model",
       "enabledHelp": "Disabled logical names remain configured but are hidden from execution and model directories.",
@@ -3023,8 +2870,8 @@
       "suffix": "Suffix",
       "target": "Target",
       "value": "Value",
-      "variant": "Variant"
-      ,"requestContract": "API request contract"
+      "variant": "Variant",
+      "requestContract": "API request contract"
     },
     "manager": {
       "loading": "Loading Request Patch Variants...",
@@ -3148,6 +2995,7 @@
     "actions": {
       "reveal": "Reveal",
       "rotate": "Rotate",
+      "setSecret": "Set secret (temporary)",
       "copySecret": "Copy Secret",
       "viewCosts": "View costs",
       "explainLogicalAcl": "Explain this Logical ACL"
@@ -3220,7 +3068,7 @@
       "dailyRequests": "At daily request quota",
       "dailyTokens": "At daily token quota",
       "monthlyTokens": "At monthly token quota"
-   },
+    },
     "rule": {
       "logicalUnavailable": "This rule keeps a stable Logical ID, but the current object is unavailable. No writable Availability link is offered.",
       "enabled": "Enabled",
@@ -3246,6 +3094,15 @@
       "recoverableTitle": "API key ready",
       "recoverableDescription": "This secret is stored encrypted. You can copy it now or reveal it later from the API key details.",
       "close": "Close"
+    },
+    "setSecret": {
+      "title": "Set the secret for API Key '{name}'",
+      "description": "This is a temporary recovery operation for rebuilding the database. The current secret stops working immediately after replacement.",
+      "label": "Full API Key secret",
+      "placeholder": "Enter the existing secret that must keep working",
+      "help": "The value is stored exactly as entered; no prefix is added and whitespace is not removed.",
+      "confirm": "Write and replace",
+      "failed": "Failed to set the API Key secret: {error}"
     },
     "noRules": "No ACL rules configured. The key follows its default action.",
     "loadDetailFailed": "Failed to load API key detail: {error}",
@@ -3422,7 +3279,7 @@
       "throughputDescription": "Control the request rate per minute and the maximum in-flight concurrency.",
       "quotaTitle": "Request & Token Quotas",
       "quotaDescription": "Cap daily requests, daily tokens, and monthly token consumption."
-   },
+    },
     "addRule": "Add Rule",
     "noRules": "No ACL rules configured yet.",
     "ruleTitle": "Rule {index}",
@@ -3880,7 +3737,14 @@
     "review": "Preview and create",
     "previewTitle": "Review pricing",
     "created": "Rate Card and initial Version created",
-    "presets": { "normal": "Typical chat", "cache": "Cache read", "cacheWrite": "Cache write", "large": "Large context", "request": "Per request", "image": "Image request" },
+    "presets": {
+      "normal": "Typical chat",
+      "cache": "Cache read",
+      "cacheWrite": "Cache write",
+      "large": "Large context",
+      "request": "Per request",
+      "image": "Image request"
+    },
     "validation": {
       "name": {
         "required": "Name is required.",
@@ -3982,9 +3846,16 @@
       "sourceRequired": "Select unsaved pricing or a persisted Version.",
       "run": "Run preview",
       "coverage": "Coverage",
-      "coverageValues": { "REQUEST_ONLY": "Per request", "USAGE_AWARE": "Usage based" },
+      "coverageValues": {
+        "REQUEST_ONLY": "Per request",
+        "USAGE_AWARE": "Usage based"
+      },
       "profile": "Selected profile",
-      "profileValues": { "STANDARD": "Standard pricing", "DEFAULT": "Default period pricing", "ALTERNATE": "Scheduled alternate pricing" },
+      "profileValues": {
+        "STANDARD": "Standard pricing",
+        "DEFAULT": "Default period pricing",
+        "ALTERNATE": "Scheduled alternate pricing"
+      },
       "adjustment": "Adjustment factor",
       "total": "Server total",
       "issues": "Pricing issues",
@@ -4034,10 +3905,25 @@
   "pricingAdjustmentPage": {
     "title": "Pricing Adjustments",
     "empty": "No Model pricing adjustments match this view.",
-    "actions": { "create": "Create Adjustment", "stop": "Stop now" },
-    "filters": { "model": "Model", "phase": "Phase" },
-    "phases": { "FUTURE": "Scheduled", "CURRENT": "Active", "HISTORICAL": "Ended", "STOPPED": "Stopped" },
-    "table": { "identity": "Adjustment", "factor": "Factor", "interval": "UTC interval" },
+    "actions": {
+      "create": "Create Adjustment",
+      "stop": "Stop now"
+    },
+    "filters": {
+      "model": "Model",
+      "phase": "Phase"
+    },
+    "phases": {
+      "SCHEDULED": "Scheduled",
+      "ACTIVE": "Active",
+      "STOPPED": "Stopped",
+      "EXPIRED": "Expired"
+    },
+    "table": {
+      "identity": "Adjustment",
+      "factor": "Factor",
+      "interval": "UTC interval"
+    },
     "form": {
       "title": "Create Model Adjustment",
       "description": "An Adjustment targets one Model for one finite UTC interval and applies one exact factor to every priced line.",
@@ -4081,7 +3967,6 @@
     },
     "labelModelName": "Model Name",
     "labelRealModelName": "Real Model Name",
-    "labelModelKind": "Model Kind",
     "modelKindCreateHelp": "Choose the model's operation family. Model kind cannot be changed after creation.",
     "modelKindImmutableHelp": "Model kind is fixed after creation.",
     "labelEnabled": "Enabled",
@@ -4098,5 +3983,220 @@
       "createSuccess": "Model created successfully.",
       "createFailed": "Failed to create model: {error}"
     }
+  },
+  "rateCardV2": {
+    "scene": "Billing scene",
+    "identityImmutable": "Scene and currency are immutable after creation. The initial pricing payload becomes Version 1.",
+    "immutableIdentity": "Scene, currency, and every saved Version are immutable. Create a future Version for pricing changes.",
+    "currencyAlways": "Every amount below is in {currency}. Empty means missing; 0 is an explicit zero price.",
+    "selectorTitle": "Usage selectors and tiers",
+    "selectorHint": "Selectors are typed usage partitions. Aggregate and member partitions cannot overlap.",
+    "matrixHint": "Each row is a pricing dimension and each column is the Base or a Tier. Every price band shares the same pricing shape.",
+    "addSelector": "Add a usage selector",
+    "tierBasis": "Token tier basis",
+    "tierBasisPlaceholder": "Select the token quantity that chooses a tier",
+    "tierBasisAllInput": "All input tokens",
+    "tierBasisAllInputHint": "The tier is selected from uncached input, cache-read input, and cache-write input combined; no extra price row is required.",
+    "tierBasisLegacy": "Legacy custom token basis",
+    "tierBasisLegacyHint": "This draft preserves its saved custom basis without rewriting history. Remove all Tiers and add one again to use all input tokens.",
+    "bandCurrency": "All amounts in this band use {currency}.",
+    "minimumBasis": "Minimum basis quantity",
+    "amountCurrency": "Amount in {currency}; empty and zero are different.",
+    "amountForBand": "{band} amount ({currency})",
+    "otherSettings": "Other settings",
+    "unitMode": "Unit price mode",
+    "flat": "Flat",
+    "specTable": "Image specification table",
+    "defaultAmount": "Default-period amount ({currency})",
+    "alternateAmount": "Alternate-period amount ({currency})",
+    "specDimensions": "Matched image specification dimensions",
+    "pixelSize": "Pixel size",
+    "resolutionTier": "Resolution tier",
+    "quality": "Quality",
+    "specRow": "Specification row {number}",
+    "specification": "Image specification",
+    "specRowCount": "{count} specification prices",
+    "specAmountLabel": "Specification {number}, {band} amount ({currency})",
+    "specAlternateAmountLabel": "Specification {number}, {band} alternate amount ({currency})",
+    "editSpecifications": "Edit specification prices",
+    "expandAlternate": "Expand alternate-period amounts",
+    "collapseAlternate": "Collapse alternate-period amounts",
+    "width": "Width",
+    "height": "Height",
+    "resolutionNamespace": "Resolution namespace",
+    "resolutionValue": "Resolution value",
+    "qualityNamespace": "Quality namespace",
+    "qualityValue": "Quality value",
+    "addSpecRow": "Add specification row",
+    "unmatchedDefault": "Use an explicit unmatched-spec default",
+    "unmatchedDefaultHint": "This price applies only when the complete observed specification has no row. It does not make incomplete or unknown specifications covered.",
+    "previewExact": "Read-only payload preview; saved Versions remain immutable.",
+    "bandFrom": "Tier from {value}",
+    "perQuantity": "Per {quantity} observed units",
+    "dimensionSummary": "Dimensions — pixels: {pixel}; resolution: {resolution}; quality: {quality}",
+    "noUnmatchedDefault": "No unmatched-spec default. Unknown or unmatched specifications remain unpriced.",
+    "explicitUnmatchedDefault": "Explicit unmatched-spec default: {amount} {currency}",
+    "scheduleWindowCount": "{count} alternate schedule windows",
+    "profiles": {
+      "standard": "Standard profile",
+      "default": "Default-period profile",
+      "alternate": "Alternate-period profile"
+    },
+    "versionCount": "{count} immutable Versions",
+    "versions": "Versions",
+    "modelBillingTitle": "Billing by scene",
+    "modelBillingHint": "Configure each capability scene independently. Models bind a Rate Card; the effective Version is resolved at request time.",
+    "noBillingScenes": "Select a billable model capability before configuring pricing.",
+    "billingMode": "Billing mode",
+    "free": "Free",
+    "metered": "Metered",
+    "freeBindingHint": "FREE does not charge. A Rate Card binding may be retained for a later switch to METERED.",
+    "searchRateCard": "Search matching Rate Cards",
+    "rateCard": "Rate Card",
+    "unbound": "No Rate Card binding",
+    "effectiveVersionAutomatic": "Each request automatically uses the single currently effective Version. A METERED request is rejected when none is effective.",
+    "clearBinding": "Clear binding",
+    "selectors": {
+      "request": "Request count",
+      "token_input_uncached": "Uncached input text tokens",
+      "token_input_cache_read": "Cache-read input text tokens",
+      "token_input_cache_write": "Cache-write input text tokens",
+      "token_input_aggregate": "Aggregate input text tokens",
+      "token_output": "Standard output text tokens",
+      "token_reasoning": "Reasoning output text tokens",
+      "image_reference": "Reference input images",
+      "image_mask": "Mask input images",
+      "image_final": "Final output images"
+    },
+    "errors": {
+      "loadCards": "Unable to load matching Rate Cards.",
+      "meteredBinding": "METERED requires an explicit Rate Card.",
+      "saveScene": "Unable to save the billing scene.",
+      "create": "Unable to create the Rate Card."
+    },
+    "messages": {
+      "sceneSaved": "Billing scene saved."
+    }
+  },
+  "recordV2": {
+    "apiKey": "API Key",
+    "usage": "Usage evidence",
+    "firstResponseBody": "First response body",
+    "unknownUsage": "{count} unknown usage items",
+    "usageMetric": {
+      "inputTokens": "Input {value}",
+      "outputTokens": "Output {value}",
+      "inputImages": "Input images {value}",
+      "outputImages": "Output images {value}",
+      "knownTokenLowerBound": "Known tokens ≥ {value}"
+    },
+    "timingMetric": {
+      "ttft": "TTFT {value}",
+      "tps": "TPS {value}",
+      "total": "Total {value}"
+    },
+    "pageCount": "{count} requests on this page",
+    "previous": "Previous",
+    "next": "Next",
+    "mixedCurrencies": "Multiple source currencies",
+    "component": "Component {ordinal}",
+    "noUsage": "No usage quantities were recorded.",
+    "imageResults": "Image results",
+    "produced": "Produced",
+    "materialized": "Downstream materialized",
+    "delivery": "Delivery",
+    "dimensions": "Pixel dimensions",
+    "resolution": "Resolution specification",
+    "quality": "Quality specification",
+    "noImages": "No image results were recorded.",
+    "unknownComponents": "{count} components have unknown cost",
+    "providerModelIds": "Provider #{provider} · Model #{model}",
+    "originalAmount": "Original currency amount",
+    "usdProjection": "FX projection to USD",
+    "accountAmount": "Account currency amount",
+    "missingSourceAmount": "The original amount is missing; it is not treated as zero.",
+    "missingUsdProjection": "The USD FX projection is missing; it is not treated as zero.",
+    "missingAccountAmount": "The account conversion is missing; it is not treated as zero.",
+    "noCostComponents": "No cost components were recorded.",
+    "settlement": "Credit settlement",
+    "status": "Status",
+    "creditAccount": "Credit account ID",
+    "unknownExposure": "Unknown exposure was recorded for this settlement.",
+    "requestId": "Request ID",
+    "visibility": "Response visibility",
+    "requestCount": "Request count",
+    "usageCompleteness": "Usage completeness",
+    "usageFinality": "Usage finality",
+    "usageAndImages": "Usage and image evidence",
+    "costAndSettlement": "Cost and settlement",
+    "openDiagnostics": "Open diagnostics",
+    "diagnosticCount": "{count} diagnostic events",
+    "noDiagnostics": "No diagnostic events were recorded."
+  },
+  "costV2": {
+    "description": "Cost projection health, bounded reconciliation, and USD backfill. Per-request source and account amounts are available in Request Records.",
+    "loadFailed": "Unable to load Cost Analysis status.",
+    "reconcileFailed": "Unable to run reconciliation.",
+    "backfillFailed": "Unable to start USD backfill.",
+    "projection": "Cost Analysis projection",
+    "generatedAt": "Generated {value}",
+    "schema": "Schema version",
+    "background": "Accepting background work",
+    "requestEvidence": "Request cost evidence",
+    "openRecords": "Open Request Records",
+    "reconciliation": "Reconciliation",
+    "reconciliationHint": "Repair missing projections inside a bounded time range.",
+    "start": "Start",
+    "end": "End",
+    "invalidRange": "Choose a valid start before the end.",
+    "runReconciliation": "Run reconciliation",
+    "reconciliationResult": "Pending {pending} · repaired {repaired} · failed {failed}",
+    "usdBackfill": "USD backfill",
+    "usdBackfillHint": "Project USD values for eligible historical V17 cost components.",
+    "startBackfill": "Start USD backfill",
+    "status": "Status",
+    "scanned": "Scanned",
+    "succeeded": "Succeeded",
+    "skipped": "Skipped",
+    "failed": "Failed",
+    "finished": "Finished",
+    "noBackfill": "No USD backfill run has been recorded."
+  },
+  "dashboardV2": {
+    "requests": "Requests today",
+    "success": "Succeeded",
+    "errors": "Errors",
+    "cancelled": "Cancelled",
+    "providers": "Enabled providers",
+    "models": "Enabled models",
+    "providerRuntime": "Provider runtime today",
+    "generatedAt": "Generated {value}",
+    "openRuntime": "Open Provider Runtime",
+    "providerId": "Provider ID",
+    "lastRequest": "Last request",
+    "outcomeCounts": "Success {success} · error {error} · cancelled {cancelled}",
+    "noTraffic": "No provider traffic was recorded in this period.",
+    "usage24h": "Typed usage metrics · last 24 hours",
+    "metric": "Usage quantity",
+    "scope": "Accounting scope",
+    "knownQuantity": "Known quantity",
+    "knownFacts": "Known facts",
+    "unknownFacts": "Unknown facts",
+    "partialFacts": "Partial facts",
+    "nonFinalFacts": "Non-final facts",
+    "noUsage": "No typed usage metrics were recorded."
+  },
+  "providerRuntimeV2": {
+    "providers": "Providers",
+    "requests": "Requests",
+    "success": "Succeeded",
+    "errors": "Errors",
+    "cancelled": "Cancelled",
+    "generatedAt": "Generated {value}",
+    "provider": "Provider #{id}",
+    "providerId": "Provider ID",
+    "lastRequest": "Last request",
+    "lastError": "Last error",
+    "empty": "No provider runtime activity was recorded."
   }
 }

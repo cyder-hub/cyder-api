@@ -2,8 +2,8 @@
 
 use super::normalization::normalize_error_summary;
 use crate::enums::{
-    ActualResponseMode, ExecutionStage, ModelKind, ProxyErrorCode, RequestRecordStatus,
-    ResponseVisibility, TimeoutPhase,
+    ActualResponseMode, ExecutionStage, ProxyErrorCode, RequestRecordStatus, ResponseVisibility,
+    TimeoutPhase,
 };
 use http::Method;
 use serde::{Deserialize, Serialize};
@@ -107,7 +107,6 @@ pub struct ModelSnapshot {
     pub version_id: i64,
     pub name: String,
     pub real_model_name: String,
-    pub model_kind: ModelKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -138,7 +137,7 @@ impl LogicalModelSnapshot {
     pub fn validate(&self) -> Result<(), RequestRecordValidationError> {
         validate_positive("logical_model.id", self.id)?;
         validate_positive("logical_model.version_id", self.version_id)?;
-        crate::logical_model::validate_logical_model_name(&self.name).map_err(|_| {
+        crate::logical_model::validate_logical_public_name(&self.name).map_err(|_| {
             invalid(
                 "logical_model.name",
                 "must be a valid canonical Logical Model name",

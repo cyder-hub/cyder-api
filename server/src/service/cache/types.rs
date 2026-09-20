@@ -5,7 +5,7 @@ use bincode::{Decode, Encode};
 
 use cyder_database::request_patch::RequestPatchVariantAggregate;
 use cyder_domain::channel::{ChannelConfig, ChannelCredentialForm, ChannelType};
-use cyder_domain::enums::{Action, BillingMode, ModelKind, ProviderApiKeyMode, RuleScope};
+use cyder_domain::enums::{Action, BillingMode, ProviderApiKeyMode, RuleScope};
 use cyder_domain::logical_model::LogicalPublicNameEntry;
 use cyder_domain::request_patch::{CatalogRequestPatchRule, CatalogRequestPatchVariant};
 use serde::{Deserialize, Serialize, de};
@@ -44,10 +44,13 @@ pub struct CacheApiKey {
     pub acl_rules: Vec<CacheApiKeyAclRule>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
 pub struct CacheModelRateCardBinding {
-    pub rate_card_id: i64,
-    pub revision: i64,
+    pub billing_scene: String,
+    pub profile_id: i64,
+    pub profile_version_id: i64,
+    pub billing_mode: BillingMode,
+    pub rate_card_id: Option<i64>,
 }
 
 /// Cached model with only fields needed by selection and execution.
@@ -58,9 +61,9 @@ pub struct CacheModel {
     pub provider_id: i64,
     pub model_name: String,
     pub real_model_name: Option<String>,
-    pub model_kind: ModelKind,
-    pub billing_mode: BillingMode,
-    pub rate_card_binding: Option<CacheModelRateCardBinding>,
+    pub capabilities: Vec<String>,
+    pub default_image_tool_model_id: Option<i64>,
+    pub billing_profiles: Vec<CacheModelRateCardBinding>,
     pub is_enabled: bool,
     pub is_direct_access_enabled: bool,
 }
@@ -72,8 +75,9 @@ pub struct CacheLogicalModel {
     pub id: i64,
     pub version_id: i64,
     pub name: String,
-    pub model_kind: ModelKind,
     pub target_model_id: i64,
+    pub capability_policy: String,
+    pub declared_capabilities: Vec<String>,
     pub is_enabled: bool,
     pub revision: i64,
 }
@@ -90,7 +94,7 @@ pub struct CachePublishedVersionRef {
 pub struct CacheRateCardTimeline {
     pub rate_card_id: i64,
     pub state: String,
-    pub model_kind: ModelKind,
+    pub billing_scene: String,
     pub currency_code: String,
     pub versions: Vec<CachePublishedVersionRef>,
 }
@@ -117,24 +121,12 @@ impl CachePricingAdjustmentEntry {
 
     pub fn try_into_snapshot(
         self,
-        pricing_at: i64,
-    ) -> Result<cyder_domain::cost::rating::PricingAdjustmentSnapshot, String> {
-        let model_id = self.model_id;
-        let adjustment = cyder_domain::cost::rate_card::PricingAdjustmentV1 {
-            id: self.id,
-            model_id,
-            name: self.name,
-            description: self.description,
-            factor_ppm: self.factor_ppm,
-            starts_at: self.starts_at,
-            ends_at: self.ends_at,
-            stopped_at: self.stopped_at,
-            created_at: self.created_at,
-        };
-        cyder_domain::cost::rating::PricingAdjustmentSnapshot::try_new(
-            &adjustment,
-            model_id,
-            pricing_at,
+        _pricing_at: i64,
+    ) -> Result<cyder_domain::cost::rating::v4::FrozenPricingAdjustmentV2, String> {
+        cyder_domain::cost::rating::v4::FrozenPricingAdjustmentV2::try_new(
+            self.id,
+            self.model_id,
+            self.factor_ppm,
         )
         .map_err(|error| error.to_string())
     }
@@ -201,7 +193,7 @@ pub struct CachePublishedVersionSnapshot {
     pub rate_card_id: i64,
     pub version_id: i64,
     pub version_number: i64,
-    pub model_kind: ModelKind,
+    pub billing_scene: String,
     pub currency_code: String,
     pub effective_from: i64,
     pub pricing_schema_version: u32,
@@ -211,14 +203,14 @@ pub struct CachePublishedVersionSnapshot {
 
 impl CachePublishedVersionSnapshot {
     pub fn from_persisted(
-        root: &cyder_domain::cost::rate_card::RateCardRootV1,
-        version: &cyder_domain::cost::rate_card::RateCardVersionV1,
+        root: &cyder_domain::cost::rate_card::v2::RateCardRootV2,
+        version: &cyder_domain::cost::rate_card::v2::RateCardVersionV2,
     ) -> Self {
         Self {
             rate_card_id: root.id,
             version_id: version.id,
             version_number: version.version_no,
-            model_kind: root.model_kind,
+            billing_scene: billing_scene_name(root.scene).to_string(),
             currency_code: root.currency_code.as_str().to_string(),
             effective_from: version.effective_from,
             pricing_schema_version: version.pricing_schema_version,
@@ -229,28 +221,28 @@ impl CachePublishedVersionSnapshot {
 
     pub fn try_into_rating_snapshot(
         self,
-    ) -> Result<cyder_domain::cost::rating::RateCardVersionSnapshot, String> {
+    ) -> Result<cyder_domain::cost::rate_card::v2::ValidatedPricingPayloadV2, String> {
         let digest = cyder_domain::canonical::ContentDigest::try_from_slice(&self.payload_hash)
             .map_err(|error| error.to_string())?;
-        if self.pricing_schema_version != cyder_domain::cost::rate_card::PRICING_SCHEMA_VERSION {
+        if self.pricing_schema_version
+            != cyder_domain::cost::rate_card::v2::PRICING_V2_SCHEMA_VERSION
+        {
             return Err("unsupported cached Pricing schema version".to_string());
         }
-        let currency = cyder_domain::cost::rate_card::CurrencyCode::parse(&self.currency_code)
-            .map_err(|error| error.to_string())?;
-        let pricing = cyder_domain::cost::rate_card::ValidatedPricingPayloadV1::decode(
-            self.model_kind,
+        let scene = match self.billing_scene.as_str() {
+            "CONVERSATION" => cyder_domain::model::BillingScene::Conversation,
+            "IMAGE_GENERATION" => cyder_domain::model::BillingScene::ImageGeneration,
+            "IMAGE_EDIT" => cyder_domain::model::BillingScene::ImageEdit,
+            "EMBEDDING" => cyder_domain::model::BillingScene::Embedding,
+            "RERANK" => cyder_domain::model::BillingScene::Rerank,
+            "COUNT_TOKENS" => cyder_domain::model::BillingScene::CountTokens,
+            "HOSTED_IMAGE_TOOL" => cyder_domain::model::BillingScene::HostedImageTool,
+            _ => return Err("invalid cached BillingScene".to_string()),
+        };
+        cyder_domain::cost::rate_card::v2::ValidatedPricingPayloadV2::decode(
+            scene,
             &self.pricing_payload,
             digest,
-        )
-        .map_err(|error| error.to_string())?;
-        cyder_domain::cost::rating::RateCardVersionSnapshot::try_new(
-            self.rate_card_id,
-            self.version_id,
-            self.version_number,
-            self.model_kind,
-            currency,
-            self.effective_from,
-            pricing,
         )
         .map_err(|error| error.to_string())
     }
@@ -369,6 +361,33 @@ pub(crate) fn catalog_request_patch_variant(
 
 // Conversion implementations from database types to cache types
 
+fn capability_name(value: cyder_domain::model::ModelCapability) -> &'static str {
+    use cyder_domain::model::ModelCapability;
+    match value {
+        ModelCapability::Conversation => "CONVERSATION",
+        ModelCapability::ImageGeneration => "IMAGE_GENERATION",
+        ModelCapability::ImageEdit => "IMAGE_EDIT",
+        ModelCapability::Embedding => "EMBEDDING",
+        ModelCapability::Rerank => "RERANK",
+        ModelCapability::CountTokens => "COUNT_TOKENS",
+        ModelCapability::ConversationImageOutput => "CONVERSATION_IMAGE_OUTPUT",
+        ModelCapability::HostedImageTool => "HOSTED_IMAGE_TOOL",
+    }
+}
+
+pub(crate) fn billing_scene_name(value: cyder_domain::model::BillingScene) -> &'static str {
+    use cyder_domain::model::BillingScene;
+    match value {
+        BillingScene::Conversation => "CONVERSATION",
+        BillingScene::ImageGeneration => "IMAGE_GENERATION",
+        BillingScene::ImageEdit => "IMAGE_EDIT",
+        BillingScene::Embedding => "EMBEDDING",
+        BillingScene::Rerank => "RERANK",
+        BillingScene::CountTokens => "COUNT_TOKENS",
+        BillingScene::HostedImageTool => "HOSTED_IMAGE_TOOL",
+    }
+}
+
 impl CacheApiKey {
     pub fn from_versioned(
         aggregate: &cyder_domain::api_key::VersionedApiKeyAggregate,
@@ -460,35 +479,97 @@ impl CacheApiKey {
 }
 
 impl CacheModel {
-    pub fn from_versioned(db: &cyder_domain::model::VersionedModelAggregate) -> Self {
+    pub fn supports_operation(&self, operation: cyder_domain::enums::RequestOperation) -> bool {
+        use cyder_domain::enums::RequestOperation;
+        let required = match operation {
+            RequestOperation::Conversation => "CONVERSATION",
+            RequestOperation::ImageGeneration => "IMAGE_GENERATION",
+            RequestOperation::ImageEdit => "IMAGE_EDIT",
+            RequestOperation::Embedding => "EMBEDDING",
+            RequestOperation::Rerank => "RERANK",
+            RequestOperation::CountTokens => "COUNT_TOKENS",
+        };
+        self.capabilities.iter().any(|value| value == required)
+    }
+
+    pub fn supports_capability(&self, capability: &str) -> bool {
+        self.capabilities.iter().any(|value| value == capability)
+    }
+
+    pub fn from_versioned(db: &cyder_domain::model::VersionedCapabilityModel) -> Self {
         Self {
             id: db.root.id,
             version_id: db.current.id,
             provider_id: db.root.provider_id,
             real_model_name: Some(db.current.upstream_model_name.clone()),
             model_name: db.current.public_name.clone(),
-            model_kind: db.root.model_kind,
-            billing_mode: db.root.billing_mode,
-            rate_card_binding: db.root.current_rate_card_id.map(|rate_card_id| {
-                CacheModelRateCardBinding {
-                    rate_card_id,
-                    revision: db.root.revision,
-                }
-            }),
+            capabilities: db
+                .current
+                .capabilities
+                .iter()
+                .map(|value| capability_name(value).to_string())
+                .collect(),
+            default_image_tool_model_id: db.current.default_image_tool_model_id,
+            billing_profiles: Vec::new(),
             is_enabled: db.current.is_enabled,
             is_direct_access_enabled: db.current.direct_access_enabled,
         }
     }
+
+    pub fn set_billing_profiles(
+        &mut self,
+        profiles: impl IntoIterator<Item = cyder_domain::model::VersionedModelBillingProfile>,
+    ) {
+        self.billing_profiles = profiles
+            .into_iter()
+            .map(|profile| CacheModelRateCardBinding {
+                billing_scene: billing_scene_name(profile.root.scene).to_string(),
+                profile_id: profile.root.id,
+                profile_version_id: profile.current.id,
+                billing_mode: profile.current.mode,
+                rate_card_id: profile.current.rate_card_id,
+            })
+            .collect();
+        self.billing_profiles
+            .sort_by(|left, right| left.billing_scene.cmp(&right.billing_scene));
+    }
+
+    pub fn billing_profile(
+        &self,
+        scene: cyder_domain::model::BillingScene,
+    ) -> Option<&CacheModelRateCardBinding> {
+        let scene = billing_scene_name(scene);
+        self.billing_profiles
+            .iter()
+            .find(|profile| profile.billing_scene == scene)
+    }
 }
 
-impl From<&cyder_domain::logical_model::VersionedLogicalModelAggregate> for CacheLogicalModel {
-    fn from(detail: &cyder_domain::logical_model::VersionedLogicalModelAggregate) -> Self {
+impl From<&cyder_domain::logical_model::capability::VersionedCapabilityLogicalModel>
+    for CacheLogicalModel
+{
+    fn from(
+        detail: &cyder_domain::logical_model::capability::VersionedCapabilityLogicalModel,
+    ) -> Self {
+        let (capability_policy, declared_capabilities) = match &detail.current.capability_policy {
+            cyder_domain::model::LogicalCapabilityPolicy::FollowTarget => {
+                ("FOLLOW_TARGET".to_string(), Vec::new())
+            }
+            cyder_domain::model::LogicalCapabilityPolicy::AllowOnly(values) => (
+                "ALLOW_ONLY".to_string(),
+                values
+                    .iter()
+                    .map(|value| capability_name(value).to_string())
+                    .collect(),
+            ),
+        };
         Self {
             id: detail.root.id,
             version_id: detail.current.id,
             name: detail.current.public_name.clone(),
-            model_kind: detail.root.model_kind,
             target_model_id: detail.current.target_model_id,
+            capability_policy,
+            declared_capabilities,
             is_enabled: detail.current.is_enabled,
             revision: detail.root.revision,
         }
@@ -506,10 +587,13 @@ mod tests {
         CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, ChannelType, KnownApiRootConfig,
     };
     use cyder_domain::cost::rate_card::{
-        PriceBandV1, PriceItemV1, PriceProfileV1, PricingPayloadV1, ValidatedPricingPayloadV1,
+        ChargeTrigger,
+        v2::{
+            PRICING_V2_SCHEMA_VERSION, PriceBandV2, PriceItemV2, PriceProfileV2, PriceSelectorV2,
+            PricingPayloadV2, UnitPriceV2, ValidatedPricingPayloadV2,
+        },
     };
-    use cyder_domain::enums::ProviderApiKeyMode;
-    use cyder_domain::usage::UsageMeter;
+    use cyder_domain::{enums::ProviderApiKeyMode, model::BillingScene};
 
     #[test]
     fn pricing_adjustment_timeline_roundtrips_and_resolves_half_open_boundaries() {
@@ -564,12 +648,15 @@ mod tests {
             provider_id: 2,
             model_name: "model".to_string(),
             real_model_name: Some("real-model".to_string()),
-            model_kind: cyder_domain::enums::ModelKind::Chat,
-            billing_mode: cyder_domain::enums::BillingMode::Metered,
-            rate_card_binding: Some(CacheModelRateCardBinding {
-                rate_card_id: 4,
-                revision: 5,
-            }),
+            capabilities: vec!["CONVERSATION".to_string(), "IMAGE_GENERATION".to_string()],
+            default_image_tool_model_id: None,
+            billing_profiles: vec![CacheModelRateCardBinding {
+                billing_scene: "CONVERSATION".to_string(),
+                profile_id: 4,
+                profile_version_id: 5,
+                billing_mode: cyder_domain::enums::BillingMode::Metered,
+                rate_card_id: Some(6),
+            }],
             is_enabled: true,
             is_direct_access_enabled: false,
         };
@@ -615,7 +702,7 @@ mod tests {
         let timeline = CacheRateCardTimeline {
             rate_card_id: 10,
             state: "ARCHIVED".to_string(),
-            model_kind: cyder_domain::enums::ModelKind::Chat,
+            billing_scene: "CONVERSATION".to_string(),
             currency_code: "USD".to_string(),
             versions: vec![
                 CachePublishedVersionRef {
@@ -644,17 +731,20 @@ mod tests {
         assert_eq!(decoded.resolve(200).unwrap().version_id, 102);
         assert!(decoded.resolve(99).is_err());
 
-        let pricing = ValidatedPricingPayloadV1::try_new(
-            cyder_domain::enums::ModelKind::Chat,
-            PricingPayloadV1 {
-                standard: Some(PriceProfileV1 {
-                    base: PriceBandV1 {
-                        min_total_input_tokens: 0,
-                        items: vec![PriceItemV1 {
-                            meter: UsageMeter::TokenUncachedInput,
-                            amount_picos: 25,
-                            pricing_quantity: 1_000,
-                            charge_trigger: None,
+        let pricing = ValidatedPricingPayloadV2::try_new(
+            BillingScene::Conversation,
+            PricingPayloadV2 {
+                standard: Some(PriceProfileV2 {
+                    tier_basis: None,
+                    base: PriceBandV2 {
+                        min_basis_quantity: 0,
+                        items: vec![PriceItemV2 {
+                            selector: PriceSelectorV2::RequestCount,
+                            unit_price: UnitPriceV2::Flat {
+                                amount_picos: 25,
+                                pricing_quantity: 1,
+                            },
+                            charge_trigger: Some(ChargeTrigger::UpstreamDispatched),
                         }],
                     },
                     tiers: Vec::new(),
@@ -667,10 +757,10 @@ mod tests {
             rate_card_id: 10,
             version_id: 102,
             version_number: 2,
-            model_kind: cyder_domain::enums::ModelKind::Chat,
+            billing_scene: "CONVERSATION".to_string(),
             currency_code: "USD".to_string(),
             effective_from: 200,
-            pricing_schema_version: cyder_domain::cost::rate_card::PRICING_SCHEMA_VERSION,
+            pricing_schema_version: PRICING_V2_SCHEMA_VERSION,
             pricing_payload: pricing.canonical().to_string(),
             payload_hash: pricing.digest().as_bytes().to_vec(),
         };
@@ -684,9 +774,8 @@ mod tests {
         assert_eq!(consumed, encoded.len());
 
         let domain = decoded.clone().try_into_rating_snapshot().unwrap();
-        assert_eq!(domain.rate_card_id(), 10);
-        assert_eq!(domain.version_id(), 102);
-        assert_eq!(domain.pricing(), pricing.payload());
+        assert_eq!(domain.scene(), BillingScene::Conversation);
+        assert_eq!(domain.payload(), pricing.payload());
     }
 }
 

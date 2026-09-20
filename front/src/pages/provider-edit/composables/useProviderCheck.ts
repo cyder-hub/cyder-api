@@ -158,7 +158,7 @@ export function useProviderCheck(
     }
     if (kind === "model") {
       const model = data.models[index];
-      if (!model?.id || model.model_kind !== "CHAT" || !model.is_enabled) {
+      if (!model?.id || !model.capabilities.includes("CONVERSATION") || !model.is_enabled) {
         failTarget(kind, index, t("providerEditPage.alert.checkChatOnly"));
         return;
       }

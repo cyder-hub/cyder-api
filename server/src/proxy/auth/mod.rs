@@ -249,7 +249,6 @@ pub(crate) fn evaluate_access_control(
     )
 }
 
-#[cfg(test)]
 pub async fn admit_api_key_request(
     app_state: &Arc<AppState>,
     api_key: &CacheApiKey,
@@ -499,30 +498,23 @@ pub(crate) async fn check_system_api_key(
     key_str: &str,
     position: ApiKeyPosition,
 ) -> Result<ApiKeyCheckResult, ProxyError> {
-    if key_str.starts_with("cyder-") {
-        match app_state.catalog().get_api_key(key_str).await {
-            Ok(Some(api_key)) => Ok(ApiKeyCheckResult { api_key, position }),
-            Ok(None) => classify_missing_active_api_key(app_state, key_str).await,
-            Err(AppStoreError::LockError(e)) => {
-                crate::error_event!("auth.app_state_lock_error");
-                Err(internal_error(
-                    ExecutionStage::Authentication,
-                    format!("Internal server error while checking API key: {e}"),
-                ))
-            }
-            Err(e) => {
-                crate::error_event!("auth.app_state_error");
-                Err(internal_error(
-                    ExecutionStage::Authentication,
-                    format!("Internal server error while checking API key: {e:?}"),
-                ))
-            }
+    match app_state.catalog().get_api_key(key_str).await {
+        Ok(Some(api_key)) => Ok(ApiKeyCheckResult { api_key, position }),
+        Ok(None) => classify_missing_active_api_key(app_state, key_str).await,
+        Err(AppStoreError::LockError(e)) => {
+            crate::error_event!("auth.app_state_lock_error");
+            Err(internal_error(
+                ExecutionStage::Authentication,
+                format!("Internal server error while checking API key: {e}"),
+            ))
         }
-    } else {
-        Err(authentication_error(
-            ProxyErrorCode::AuthenticationError,
-            "Invalid api key format. Must start with 'cyder-'",
-        ))
+        Err(e) => {
+            crate::error_event!("auth.app_state_error");
+            Err(internal_error(
+                ExecutionStage::Authentication,
+                format!("Internal server error while checking API key: {e:?}"),
+            ))
+        }
     }
 }
 

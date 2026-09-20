@@ -6,7 +6,7 @@ use uuid::Uuid;
 use super::{
     credit::{
         _postgres_model, _sqlite_model, CreditAccountRow, CreditAdjustmentReceiptRow,
-        CreditBalanceProjectionRow, CreditSettlementRow, CreditTransactionRow,
+        CreditBalanceProjectionRow, CreditTransactionRow,
     },
     error::PersistenceError,
     runtime::{
@@ -15,14 +15,12 @@ use super::{
     },
 };
 use {
-    crate::schema::db_enum::{DbAccountCurrency, DbBillingMode},
+    crate::schema::db_enum::DbAccountCurrency,
     cyder_domain::credit::{
         AccountCurrency, CreditAdjustmentOperation, CreditAmountError, CreditBalanceProjection,
-        CreditLedgerError, CreditSettlementDraft, ManagerAmountMicros,
+        CreditLedgerError, ManagerAmountMicros,
     },
-    cyder_domain::enums::{
-        BillingMode, CreditAccountStatus, CreditSettlementStatus, CreditTransactionKind,
-    },
+    cyder_domain::enums::{CreditAccountStatus, CreditTransactionKind},
 };
 
 /// Account and current balance projection are loaded in two fixed statements.
@@ -45,7 +43,6 @@ const MAX_PAGE_LIMIT: usize = 200;
 const OPERATION_LOCK_NAMESPACE: i64 = 0x4352_4544_4f50_0000;
 #[cfg(test)]
 const CYCLE_LOCK_NAMESPACE: i64 = 0x4352_4544_4359_0000;
-const REQUEST_LOCK_NAMESPACE: i64 = 0x4352_4544_5251_0000;
 const ACCOUNT_LOCK_NAMESPACE: i64 = 0x4352_4544_4143_0000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -118,20 +115,6 @@ pub struct PersistedCreditAdjustmentReceipt {
     pub created_at: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct PersistedCreditSettlement {
-    pub request_record_id: i64,
-    pub schema_version: i16,
-    pub api_key_id: i64,
-    pub credit_account_id: i64,
-    pub fx_rate_fact_id: i64,
-    pub status: CreditSettlementStatus,
-    pub account_currency: AccountCurrency,
-    pub converted_amount_picos: Option<i64>,
-    pub failure_reason: Option<String>,
-    pub created_at: i64,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CreateCreditAccountInput {
     pub account_id: i64,
@@ -172,23 +155,6 @@ pub struct PeriodicGrantInput {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppendTransactionResult {
     pub transaction: PersistedCreditTransaction,
-    pub projection: CreditProjectionSnapshot,
-    pub created: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CreditSettlementInput {
-    pub request_record_id: i64,
-    pub settlement: CreditSettlementDraft,
-    /// Account lifecycle revision observed by the successful request admission.
-    pub admitted_account_revision: i64,
-    pub created_at: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AppendSettlementResult {
-    pub settlement: PersistedCreditSettlement,
-    pub transaction: Option<PersistedCreditTransaction>,
     pub projection: CreditProjectionSnapshot,
     pub created: bool,
 }
@@ -454,7 +420,6 @@ mod adjustment;
 mod consumption;
 mod mapping;
 mod projection;
-mod settlement;
 
 use mapping::*;
 

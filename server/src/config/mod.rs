@@ -136,6 +136,10 @@ impl FinalConfig {
             self.proxy_request
                 .non_stream_response
                 .decoded_body_limit_bytes,
+            self.proxy_request
+                .image_generation
+                .sse_framing
+                .buffer_limit_bytes,
         )
     }
 

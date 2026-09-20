@@ -20,12 +20,10 @@ use crate::service::cache::types::{
     CachePublishedVersionRef, CachePublishedVersionSnapshot, CacheRateCardTimeline,
 };
 use crate::service::redis::{self, RedisPool};
+use cyder_database::catalog_v2::CatalogV2Repository;
 use cyder_database::error::PersistenceError;
-use cyder_database::logical_model::LogicalModelVersionedRepository;
 use cyder_database::logical_public_name::LogicalPublicNameRepository;
-use cyder_database::model::ModelVersionedRepository;
 use cyder_database::provider::{ProviderApiKeyRepository, ProviderVersionedRepository};
-use cyder_database::rate_card::RateCardV1Repository;
 use cyder_database::request_patch::RequestPatchVariantRepository;
 use cyder_database::runtime::DatabaseRuntime;
 use cyder_domain::api_key::ApiKey;
@@ -45,9 +43,9 @@ mod timeline;
 mod trust;
 
 type CacheRepo<T> = Arc<dyn DynCacheRepo<T>>;
-const CATALOG_CACHE_SCHEMA_PREFIX: &str = "r103:";
+const CATALOG_CACHE_SCHEMA_PREFIX: &str = "r102:";
 const RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES: &[&str] =
-    &["r101:", "r99:", "r53:", "r52:", "r51:", "r315:"];
+    &["r103:", "r101:", "r99:", "r53:", "r52:", "r51:", "r315:"];
 type ProviderApiKeysInvalidationHook = Arc<
     dyn Fn(i64) -> Pin<Box<dyn Future<Output = Result<(), AppStoreError>> + Send + 'static>>
         + Send
@@ -233,7 +231,7 @@ pub enum CatalogRateCardResolutionError {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CatalogPricingAdjustmentResolution {
-    pub winner: Option<cyder_domain::cost::rating::PricingAdjustmentSnapshot>,
+    pub winner: Option<cyder_domain::cost::rating::v4::FrozenPricingAdjustmentV2>,
     pub next_change_at: Option<i64>,
 }
 

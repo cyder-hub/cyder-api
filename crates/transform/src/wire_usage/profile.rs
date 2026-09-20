@@ -1,0 +1,438 @@
+use std::{fmt, str::FromStr};
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use thiserror::Error;
+
+use cyder_domain::channel::{ChannelApiId, ChannelApiIdentity, ChannelType};
+use cyder_domain::enums::{RequestOperation, UpstreamProtocol};
+
+use super::{WireDetail, WireMeter};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum WireBillability {
+    Billable,
+    NotBillable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum WireUsageOperation {
+    Conversation,
+    Images,
+    Embedding,
+    Rerank,
+    CountTokens,
+}
+
+impl TryFrom<RequestOperation> for WireUsageOperation {
+    type Error = UnsupportedWireUsageOperation;
+
+    fn try_from(value: RequestOperation) -> Result<Self, Self::Error> {
+        match value {
+            RequestOperation::Conversation => Ok(Self::Conversation),
+            RequestOperation::ImageGeneration | RequestOperation::ImageEdit => Ok(Self::Images),
+            RequestOperation::Embedding => Ok(Self::Embedding),
+            RequestOperation::Rerank => Ok(Self::Rerank),
+            RequestOperation::CountTokens => Ok(Self::CountTokens),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[error("request operation {0:?} does not create a usage fact")]
+pub struct UnsupportedWireUsageOperation(RequestOperation);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WireUsageProfile {
+    OpenAiConversation,
+    OpenAiImages,
+    OpenAiEmbedding,
+    OpenAiRerank,
+    ResponsesConversation,
+    AnthropicConversation,
+    GeminiConversation,
+    GeminiCountTokens,
+    DeepseekChatConversation,
+    DeepseekResponsesConversation,
+    DeepseekMessagesConversation,
+    ClinepassChatConversation,
+}
+
+impl WireUsageProfile {
+    pub const ALL: [Self; 12] = [
+        Self::OpenAiConversation,
+        Self::OpenAiImages,
+        Self::OpenAiEmbedding,
+        Self::OpenAiRerank,
+        Self::ResponsesConversation,
+        Self::AnthropicConversation,
+        Self::GeminiConversation,
+        Self::GeminiCountTokens,
+        Self::DeepseekChatConversation,
+        Self::DeepseekResponsesConversation,
+        Self::DeepseekMessagesConversation,
+        Self::ClinepassChatConversation,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenAiConversation => "OPENAI_CONVERSATION",
+            Self::OpenAiImages => "OPENAI_IMAGES",
+            Self::OpenAiEmbedding => "OPENAI_EMBEDDING",
+            Self::OpenAiRerank => "OPENAI_RERANK",
+            Self::ResponsesConversation => "RESPONSES_CONVERSATION",
+            Self::AnthropicConversation => "ANTHROPIC_CONVERSATION",
+            Self::GeminiConversation => "GEMINI_CONVERSATION",
+            Self::GeminiCountTokens => "GEMINI_COUNT_TOKENS",
+            Self::DeepseekChatConversation => "DEEPSEEK_CHAT_CONVERSATION",
+            Self::DeepseekResponsesConversation => "DEEPSEEK_RESPONSES_CONVERSATION",
+            Self::DeepseekMessagesConversation => "DEEPSEEK_MESSAGES_CONVERSATION",
+            Self::ClinepassChatConversation => "CLINEPASS_CHAT_CONVERSATION",
+        }
+    }
+
+    /// Select the current transient wire decoder for the frozen Channel API.
+    pub fn for_channel_api(channel_api: &ChannelApiIdentity) -> Result<Self, WireProfileError> {
+        let api =
+            channel_api
+                .definition()
+                .map_err(|_| WireProfileError::UnsupportedChannelApi {
+                    channel_api: *channel_api,
+                })?;
+        if channel_api.channel_type == ChannelType::Clinepass {
+            return Ok(Self::ClinepassChatConversation);
+        }
+        if channel_api.channel_type == ChannelType::Deepseek {
+            return match channel_api.api_id {
+                ChannelApiId::ChatCompletions => Ok(Self::DeepseekChatConversation),
+                ChannelApiId::Responses => Ok(Self::DeepseekResponsesConversation),
+                ChannelApiId::Messages => Ok(Self::DeepseekMessagesConversation),
+                _ => Err(WireProfileError::UnsupportedChannelApi {
+                    channel_api: *channel_api,
+                }),
+            };
+        }
+        Self::for_request(
+            api.request_contract.wire_protocol(),
+            api.implemented_operations()[0],
+        )
+    }
+
+    pub fn for_request(
+        protocol: UpstreamProtocol,
+        operation: RequestOperation,
+    ) -> Result<Self, WireProfileError> {
+        let operation = WireUsageOperation::try_from(operation).map_err(|_| {
+            WireProfileError::UnsupportedPair {
+                protocol,
+                operation,
+            }
+        })?;
+        match (protocol, operation) {
+            (UpstreamProtocol::Openai, WireUsageOperation::Conversation) => {
+                Ok(Self::OpenAiConversation)
+            }
+            (UpstreamProtocol::Openai, WireUsageOperation::Images) => Ok(Self::OpenAiImages),
+            (UpstreamProtocol::Openai, WireUsageOperation::Embedding) => Ok(Self::OpenAiEmbedding),
+            (UpstreamProtocol::Openai, WireUsageOperation::Rerank) => Ok(Self::OpenAiRerank),
+            (UpstreamProtocol::Responses, WireUsageOperation::Conversation) => {
+                Ok(Self::ResponsesConversation)
+            }
+            (UpstreamProtocol::Anthropic, WireUsageOperation::Conversation) => {
+                Ok(Self::AnthropicConversation)
+            }
+            (UpstreamProtocol::Gemini, WireUsageOperation::Conversation) => {
+                Ok(Self::GeminiConversation)
+            }
+            (UpstreamProtocol::Gemini, WireUsageOperation::CountTokens) => {
+                Ok(Self::GeminiCountTokens)
+            }
+            _ => Err(WireProfileError::UnsupportedPair {
+                protocol,
+                operation: match operation {
+                    WireUsageOperation::Conversation => RequestOperation::Conversation,
+                    WireUsageOperation::Images => RequestOperation::ImageGeneration,
+                    WireUsageOperation::Embedding => RequestOperation::Embedding,
+                    WireUsageOperation::Rerank => RequestOperation::Rerank,
+                    WireUsageOperation::CountTokens => RequestOperation::CountTokens,
+                },
+            }),
+        }
+    }
+
+    pub const fn protocol(self) -> UpstreamProtocol {
+        match self {
+            Self::OpenAiConversation
+            | Self::OpenAiImages
+            | Self::OpenAiEmbedding
+            | Self::OpenAiRerank
+            | Self::DeepseekChatConversation
+            | Self::ClinepassChatConversation => UpstreamProtocol::Openai,
+            Self::ResponsesConversation | Self::DeepseekResponsesConversation => {
+                UpstreamProtocol::Responses
+            }
+            Self::AnthropicConversation | Self::DeepseekMessagesConversation => {
+                UpstreamProtocol::Anthropic
+            }
+            Self::GeminiConversation | Self::GeminiCountTokens => UpstreamProtocol::Gemini,
+        }
+    }
+
+    pub const fn operation(self) -> WireUsageOperation {
+        match self {
+            Self::OpenAiConversation
+            | Self::ResponsesConversation
+            | Self::AnthropicConversation
+            | Self::GeminiConversation
+            | Self::DeepseekChatConversation
+            | Self::DeepseekResponsesConversation
+            | Self::DeepseekMessagesConversation
+            | Self::ClinepassChatConversation => WireUsageOperation::Conversation,
+            Self::OpenAiEmbedding => WireUsageOperation::Embedding,
+            Self::OpenAiImages => WireUsageOperation::Images,
+            Self::OpenAiRerank => WireUsageOperation::Rerank,
+            Self::GeminiCountTokens => WireUsageOperation::CountTokens,
+        }
+    }
+
+    pub const fn billability(self) -> WireBillability {
+        match self {
+            Self::GeminiCountTokens => WireBillability::NotBillable,
+            _ => WireBillability::Billable,
+        }
+    }
+
+    pub const fn is_meter_applicable(self, meter: WireMeter) -> bool {
+        match meter {
+            WireMeter::RequestCount | WireMeter::ImageInputCount => true,
+            WireMeter::TokenUncachedInput => !matches!(self, Self::GeminiCountTokens),
+            WireMeter::TokenCacheWrite => matches!(self, Self::AnthropicConversation),
+            WireMeter::TokenCacheRead => matches!(
+                self,
+                Self::OpenAiConversation
+                    | Self::OpenAiImages
+                    | Self::ResponsesConversation
+                    | Self::AnthropicConversation
+                    | Self::GeminiConversation
+                    | Self::DeepseekChatConversation
+                    | Self::ClinepassChatConversation
+                    | Self::DeepseekResponsesConversation
+                    | Self::DeepseekMessagesConversation
+            ),
+            WireMeter::TokenOutput => matches!(
+                self,
+                Self::OpenAiConversation
+                    | Self::OpenAiImages
+                    | Self::ResponsesConversation
+                    | Self::AnthropicConversation
+                    | Self::GeminiConversation
+                    | Self::DeepseekChatConversation
+                    | Self::ClinepassChatConversation
+                    | Self::DeepseekResponsesConversation
+                    | Self::DeepseekMessagesConversation
+            ),
+            WireMeter::ImageOutputCount => matches!(
+                self,
+                Self::OpenAiConversation
+                    | Self::OpenAiImages
+                    | Self::ResponsesConversation
+                    | Self::AnthropicConversation
+                    | Self::GeminiConversation
+            ),
+        }
+    }
+
+    pub const fn is_detail_applicable(self, detail: WireDetail) -> bool {
+        match detail {
+            WireDetail::ReasoningOutputTokens => matches!(
+                self,
+                Self::OpenAiConversation
+                    | Self::ResponsesConversation
+                    | Self::GeminiConversation
+                    | Self::DeepseekChatConversation
+                    | Self::ClinepassChatConversation
+                    | Self::DeepseekResponsesConversation
+            ),
+            WireDetail::ImageInputTokens | WireDetail::ImageOutputTokens => {
+                matches!(self, Self::GeminiConversation | Self::OpenAiImages)
+            }
+        }
+    }
+}
+
+impl fmt::Display for WireUsageProfile {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
+#[error("unsupported usage producer profile `{0}`")]
+pub struct WireUsageProfileParseError(String);
+
+impl FromStr for WireUsageProfile {
+    type Err = WireUsageProfileParseError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|profile| profile.as_str() == value)
+            .ok_or_else(|| WireUsageProfileParseError(value.to_owned()))
+    }
+}
+
+impl Serialize for WireUsageProfile {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for WireUsageProfile {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(de::Error::custom)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+pub enum WireProfileError {
+    #[error("{channel_api:?} has no supported usage producer contract")]
+    UnsupportedChannelApi { channel_api: ChannelApiIdentity },
+    #[error("{protocol:?} does not support {operation:?} usage facts")]
+    UnsupportedPair {
+        protocol: UpstreamProtocol,
+        operation: RequestOperation,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clinepass_profile_is_channel_owned_and_does_not_relabel_historical_chat_usage() {
+        let profile = WireUsageProfile::for_channel_api(&ChannelApiIdentity {
+            channel_type: ChannelType::Clinepass,
+            api_id: ChannelApiId::ChatCompletions,
+        })
+        .unwrap();
+        assert_eq!(profile, WireUsageProfile::ClinepassChatConversation);
+        assert_eq!(profile.as_str(), "CLINEPASS_CHAT_CONVERSATION");
+        assert_eq!(
+            WireUsageProfile::for_request(UpstreamProtocol::Openai, RequestOperation::Conversation)
+                .unwrap(),
+            WireUsageProfile::OpenAiConversation
+        );
+        for meter in [
+            WireMeter::RequestCount,
+            WireMeter::ImageInputCount,
+            WireMeter::TokenUncachedInput,
+            WireMeter::TokenCacheRead,
+            WireMeter::TokenOutput,
+        ] {
+            assert!(profile.is_meter_applicable(meter));
+        }
+        for meter in [WireMeter::TokenCacheWrite, WireMeter::ImageOutputCount] {
+            assert!(!profile.is_meter_applicable(meter));
+        }
+        assert!(profile.is_detail_applicable(WireDetail::ReasoningOutputTokens));
+        assert!(!profile.is_detail_applicable(WireDetail::ImageInputTokens));
+    }
+    #[test]
+    fn deepseek_profiles_are_selected_by_channel_api_without_relabeling_legacy_wire_profiles() {
+        for (api_id, profile) in [
+            (
+                ChannelApiId::ChatCompletions,
+                WireUsageProfile::DeepseekChatConversation,
+            ),
+            (
+                ChannelApiId::Responses,
+                WireUsageProfile::DeepseekResponsesConversation,
+            ),
+            (
+                ChannelApiId::Messages,
+                WireUsageProfile::DeepseekMessagesConversation,
+            ),
+        ] {
+            let identity = ChannelApiIdentity {
+                channel_type: ChannelType::Deepseek,
+                api_id,
+            };
+            assert_eq!(
+                WireUsageProfile::for_channel_api(&identity).unwrap(),
+                profile
+            );
+            let legacy =
+                WireUsageProfile::for_request(profile.protocol(), RequestOperation::Conversation)
+                    .unwrap();
+            assert_ne!(profile, legacy);
+            assert_eq!(
+                WireUsageProfile::for_channel_api(&ChannelApiIdentity {
+                    channel_type: match profile.protocol() {
+                        UpstreamProtocol::Openai | UpstreamProtocol::Responses =>
+                            ChannelType::Openai,
+                        _ => ChannelType::Anthropic,
+                    },
+                    api_id
+                })
+                .unwrap(),
+                legacy
+            );
+            assert_eq!(
+                serde_json::from_value::<WireUsageProfile>(serde_json::to_value(profile).unwrap())
+                    .unwrap(),
+                profile
+            );
+        }
+        assert!(
+            WireUsageProfile::for_channel_api(&ChannelApiIdentity {
+                channel_type: ChannelType::Deepseek,
+                api_id: ChannelApiId::Embeddings
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn deepseek_meter_declarations_do_not_invent_cache_write_or_image_output() {
+        for profile in [
+            WireUsageProfile::DeepseekChatConversation,
+            WireUsageProfile::DeepseekResponsesConversation,
+            WireUsageProfile::DeepseekMessagesConversation,
+        ] {
+            assert_eq!(profile.billability(), WireBillability::Billable);
+            assert_eq!(profile.operation(), WireUsageOperation::Conversation);
+            for meter in [
+                WireMeter::RequestCount,
+                WireMeter::TokenUncachedInput,
+                WireMeter::TokenCacheRead,
+                WireMeter::TokenOutput,
+                WireMeter::ImageInputCount,
+            ] {
+                assert!(profile.is_meter_applicable(meter), "{profile}/{meter:?}");
+            }
+            assert!(!profile.is_meter_applicable(WireMeter::TokenCacheWrite));
+            assert!(!profile.is_meter_applicable(WireMeter::ImageOutputCount));
+            assert!(!profile.is_detail_applicable(WireDetail::ImageInputTokens));
+            assert!(!profile.is_detail_applicable(WireDetail::ImageOutputTokens));
+            assert_eq!(
+                profile.is_detail_applicable(WireDetail::ReasoningOutputTokens),
+                profile != WireUsageProfile::DeepseekMessagesConversation
+            );
+        }
+        assert!(
+            WireUsageProfile::AnthropicConversation.is_meter_applicable(WireMeter::TokenCacheWrite)
+        );
+        assert!(
+            WireUsageProfile::GeminiConversation.is_detail_applicable(WireDetail::ImageInputTokens)
+        );
+    }
+}

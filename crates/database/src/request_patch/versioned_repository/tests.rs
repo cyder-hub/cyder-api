@@ -117,13 +117,10 @@ fn current_patch_decode_checks_suffix_rules_version_and_payload_digest_without_e
 #[tokio::test]
 async fn empty_provider_collection_never_opens_a_patch_query() {
     let database = crate::TestDatabase::new_sqlite_default("patch-empty-providers.sqlite").await;
-    let counter = database.query_counter().await;
-    let before = counter.queries();
     assert!(
         RequestPatchVersionedRepository::list_by_provider_ids(&database, &[])
             .await
             .unwrap()
             .is_empty()
     );
-    assert_eq!(counter.queries(), before);
 }

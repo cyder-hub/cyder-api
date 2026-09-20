@@ -228,14 +228,17 @@ export function useApiKeyEditDialog(options: UseApiKeyEditDialogOptions) {
 
   const logicalModelOptions = computed(() =>
     options.logicalModels.value
-      .map((item) => ({
-        value: item.logical_model.id,
-        label: item.logical_model.public_name,
-        targetLabel: `${item.target.provider.provider_key}/${item.target.public_name}`,
-        isEnabled: item.logical_model.is_enabled,
-        targetEnabled: item.target.is_enabled,
-        providerEnabled: item.target.provider.is_enabled,
-      }))
+      .map((item) => {
+        const target = options.models.value.find((model) => model.id === item.target_model_id);
+        return {
+          value: item.id,
+          label: item.public_name,
+          targetLabel: target ? `${target.provider_key}/${target.public_name}` : "",
+          isEnabled: item.is_enabled,
+          targetEnabled: target?.is_enabled ?? false,
+          providerEnabled: target?.provider_enabled ?? false,
+        };
+      })
       .sort((left, right) => left.label.localeCompare(right.label)),
   );
 
@@ -552,6 +555,26 @@ export function useApiKeyGovernance(options: UseApiKeyGovernanceOptions) {
     }
   }
 
+  async function handleSetKeySecret(id: number, apiKey: string): Promise<boolean> {
+    try {
+      const reveal = await runWithSecretGovernanceReauth(() =>
+        apiKeyService.setApiKeySecret(id, { api_key: apiKey }),
+      );
+      await options.refreshList(id);
+      await options.refreshDetail(id);
+      options.setIssuedSecret(reveal);
+      return true;
+    } catch (err: unknown) {
+      if (isManagerReauthCancelled(err)) return false;
+      toastController.error(
+        options.t("apiKeyPage.setSecret.failed", {
+          error: normalizeError(err, options.t("common.unknownError")).message,
+        }),
+      );
+      return false;
+    }
+  }
+
   async function handleDeleteKey(id: number): Promise<boolean> {
     try {
       await runWithSecretGovernanceReauth(() =>
@@ -584,6 +607,7 @@ export function useApiKeyGovernance(options: UseApiKeyGovernanceOptions) {
     handleStartEditing,
     handleSaveSuccess,
     handleRotateKey,
+    handleSetKeySecret,
     handleDeleteKey,
   };
 }

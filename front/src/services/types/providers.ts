@@ -1,12 +1,9 @@
 import type {
-  BillingMode,
-  ModelBillingReadiness,
-  ModelChannelSummary,
-  ModelDetailModel,
-  ModelKind,
+  ModelDetailResponse,
+  ModelCapability,
+  ModelOperation,
 } from "./models";
 import type { RequestPatchVariantAggregate } from "./requestPatch";
-import type { ModelRateCardSummary } from "./rateCards";
 import type { ApiRequestContractId } from "./requestPatch";
 
 export type ProviderBalanceAuthType =
@@ -104,6 +101,8 @@ export type ChannelCredentialForm = "API_KEY" | "VERTEX_SERVICE_ACCOUNT";
 export type ChannelApiId =
   | "responses"
   | "chat_completions"
+  | "images_generations"
+  | "images_edits"
   | "embeddings"
   | "messages"
   | "generate_content"
@@ -112,7 +111,9 @@ export type ChannelApiId =
   | "openai_embeddings"
   | "rerank";
 export type ChannelRequestOperation =
-  | "GENERATION"
+  | "CONVERSATION"
+  | "IMAGE_GENERATION"
+  | "IMAGE_EDIT"
   | "EMBEDDING"
   | "RERANK"
   | "COUNT_TOKENS";
@@ -120,7 +121,7 @@ export type ChannelRequestOperation =
 export interface ChannelApiDefinition {
   id: ChannelApiId;
   request_contract: ApiRequestContractId;
-  operation: ChannelRequestOperation;
+  operations: ChannelRequestOperation[];
   supports_streaming: boolean;
   is_default_generation: boolean;
   auth: string;
@@ -218,13 +219,7 @@ export interface ProviderCredentialReveal extends ProviderCredentialSummary {
   api_key: string;
 }
 
-export interface ProviderModelDetail {
-  model: ModelDetailModel;
-  request_patch_variants: RequestPatchVariantAggregate[];
-  channel: ModelChannelSummary;
-  rate_card: ModelRateCardSummary | null;
-  billing_readiness: ModelBillingReadiness;
-}
+export type ProviderModelDetail = ModelDetailResponse;
 
 export interface ProviderListItem {
   provider: ProviderBase;
@@ -235,12 +230,14 @@ export interface ProviderListItem {
 
 export interface ChannelSwitchModelImpact {
   model_id: number;
-  model_kind: ModelKind;
-  operation: ChannelRequestOperation;
+  capabilities: ModelCapability[];
+  operations: Array<{
+    operation: ModelOperation;
+    channel_compatible: boolean;
+    executable: boolean;
+    failure_reason: string | null;
+  }>;
   model_enabled: boolean;
-  channel_compatible: boolean;
-  executable: boolean;
-  failure_reason: string | null;
 }
 
 export interface ChannelSwitchPatchImpact {
@@ -280,7 +277,7 @@ export type ProviderCheckPayload = (
   | { model_id: number; draft_model?: never }
   | {
       model_id?: never;
-      draft_model: { model_kind: "CHAT"; upstream_model_name: string };
+      draft_model: { upstream_model_name: string };
     }
 ) &
   (
@@ -310,17 +307,12 @@ export interface ProviderBootstrapPayload {
   credential_selection_mode?: "QUEUE" | "RANDOM";
   credential: string;
   credential_description?: string | null;
-  model_name: string;
-  real_model_name?: string | null;
-  model_kind: ModelKind;
-  billing_mode: BillingMode;
   perform_check?: boolean;
 }
 
 export interface ProviderBootstrapResponse {
   provider: ProviderBase;
   created_credential: ProviderCredentialSummary;
-  created_model: ModelDetailModel;
   check_result: ProviderCheckResponse | null;
 }
 

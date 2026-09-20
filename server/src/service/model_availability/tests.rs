@@ -5,10 +5,7 @@ use cyder_domain::{
         ApiRequestContractId, CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelApiId, ChannelConfig,
         ChannelType, KnownApiRootConfig,
     },
-    enums::{
-        BillingMode, ModelKind, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement,
-        RuleScope,
-    },
+    enums::{ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement, RuleScope},
     request_patch::{CatalogRequestPatchRule, CatalogRequestPatchVariant},
 };
 
@@ -55,9 +52,9 @@ fn catalog(channel_type: ChannelType) -> CacheModelsCatalog {
             provider_id: 1,
             model_name: "physical-chat".to_string(),
             real_model_name: None,
-            model_kind: ModelKind::Chat,
-            billing_mode: BillingMode::Metered,
-            rate_card_binding: None,
+            capabilities: vec!["CONVERSATION".into()],
+            default_image_tool_model_id: None,
+            billing_profiles: Vec::new(),
             is_enabled: true,
             is_direct_access_enabled: false,
         }],
@@ -65,8 +62,9 @@ fn catalog(channel_type: ChannelType) -> CacheModelsCatalog {
             id: 41,
             version_id: 410,
             name: "public-chat".to_string(),
-            model_kind: ModelKind::Chat,
             target_model_id: 3,
+            capability_policy: "FOLLOW_TARGET".into(),
+            declared_capabilities: Vec::new(),
             is_enabled: true,
             revision: 7,
         }],
@@ -163,8 +161,8 @@ fn stage(
 #[test]
 fn static_directory_returns_candidates_without_pretending_to_select_a_winner() {
     let catalog = catalog(ChannelType::Openai);
-    let first = evaluate(&catalog, 0, AvailabilityCellKey::OPENAI_GENERATION, None);
-    let second = evaluate(&catalog, 0, AvailabilityCellKey::OPENAI_GENERATION, None);
+    let first = evaluate(&catalog, 0, AvailabilityCellKey::OPENAI_CONVERSATION, None);
+    let second = evaluate(&catalog, 0, AvailabilityCellKey::OPENAI_CONVERSATION, None);
     assert_eq!(first.cell, second.cell);
     let candidates = &first.target.as_ref().unwrap().candidate_apis;
     assert_eq!(candidates.len(), 2);
@@ -211,7 +209,7 @@ fn key_state_and_logical_acl_remain_orthogonal_to_static_candidates() {
     let result = evaluate(
         &catalog,
         0,
-        AvailabilityCellKey::OPENAI_GENERATION,
+        AvailabilityCellKey::OPENAI_CONVERSATION,
         Some(&disabled),
     );
     assert!(result.cell.plan_executable);
@@ -254,7 +252,7 @@ fn static_patch_contract_reports_request_input_pending_but_not_a_final_api() {
         patch_variant(100, ApiRequestContractId::Responses, None, false),
         patch_variant(101, ApiRequestContractId::ChatCompletions, None, false),
     ]);
-    let result = evaluate(&catalog, 0, AvailabilityCellKey::OPENAI_GENERATION, None);
+    let result = evaluate(&catalog, 0, AvailabilityCellKey::OPENAI_CONVERSATION, None);
     assert_eq!(result.target.as_ref().unwrap().candidate_apis.len(), 2);
     assert_eq!(
         stage(&result, AvailabilityStage::RequestPatch),
@@ -275,7 +273,7 @@ fn static_patch_contract_reports_request_input_pending_but_not_a_final_api() {
             true,
         ),
     ]);
-    let suffix = evaluate(&catalog, 1, AvailabilityCellKey::OPENAI_GENERATION, None);
+    let suffix = evaluate(&catalog, 1, AvailabilityCellKey::OPENAI_CONVERSATION, None);
     assert_eq!(suffix.target.as_ref().unwrap().candidate_apis.len(), 2);
     assert!(suffix.cell.directory_visible);
 }
@@ -283,7 +281,7 @@ fn static_patch_contract_reports_request_input_pending_but_not_a_final_api() {
 #[test]
 fn missing_suffix_patch_and_unsupported_channel_operation_fail_closed() {
     let openai = catalog(ChannelType::Openai);
-    let suffix = evaluate(&openai, 1, AvailabilityCellKey::OPENAI_GENERATION, None);
+    let suffix = evaluate(&openai, 1, AvailabilityCellKey::OPENAI_CONVERSATION, None);
     assert_eq!(
         suffix.static_channel_error,
         Some(ChannelPlanningFailure::InvalidPatch)
@@ -295,13 +293,14 @@ fn missing_suffix_patch_and_unsupported_channel_operation_fail_closed() {
     assert!(!suffix.cell.plan_executable);
 
     let count_tokens = evaluate(&openai, 0, AvailabilityCellKey::GEMINI_COUNT_TOKENS, None);
+    assert_eq!(count_tokens.static_channel_error, None);
     assert_eq!(
-        count_tokens.static_channel_error,
-        Some(ChannelPlanningFailure::UnsupportedOperation)
+        stage(&count_tokens, AvailabilityStage::OperationCapability).reason_code,
+        AvailabilityReasonCode::OperationCapabilityMissing
     );
     assert_eq!(
         stage(&count_tokens, AvailabilityStage::ChannelApiAvailability).reason_code,
-        AvailabilityReasonCode::ChannelApiUnavailable
+        AvailabilityReasonCode::PrerequisiteBlocked
     );
 }
 
@@ -312,7 +311,7 @@ fn target_and_public_name_invariants_still_fail_closed() {
     let blocked = evaluate(
         &disabled_catalog,
         0,
-        AvailabilityCellKey::OPENAI_GENERATION,
+        AvailabilityCellKey::OPENAI_CONVERSATION,
         None,
     );
     assert_eq!(
@@ -331,7 +330,7 @@ fn target_and_public_name_invariants_still_fail_closed() {
         evaluate_model_availability(ModelAvailabilityInput {
             catalog: &clean,
             public_name: &foreign,
-            cell: AvailabilityCellKey::OPENAI_GENERATION,
+            cell: AvailabilityCellKey::OPENAI_CONVERSATION,
             api_key: None,
             now_ms: 1_000,
         })
@@ -408,7 +407,7 @@ fn direct_directory_honors_direct_flag_and_protocol_operation_cells() {
     ));
 
     catalog.models[0].is_direct_access_enabled = true;
-    catalog.models[0].model_kind = ModelKind::Embedding;
+    catalog.models[0].capabilities = vec!["EMBEDDING".into()];
     assert!(is_direct_model_directory_visible(
         DirectModelDirectoryInput {
             catalog: &catalog,
@@ -450,10 +449,10 @@ fn disabling_one_generation_api_preserves_base_directory_and_logical_acl() {
         )
         .unwrap();
     for cell in [
-        AvailabilityCellKey::OPENAI_GENERATION,
-        AvailabilityCellKey::RESPONSES_GENERATION,
-        AvailabilityCellKey::ANTHROPIC_GENERATION,
-        AvailabilityCellKey::GEMINI_GENERATION,
+        AvailabilityCellKey::OPENAI_CONVERSATION,
+        AvailabilityCellKey::RESPONSES_CONVERSATION,
+        AvailabilityCellKey::ANTHROPIC_CONVERSATION,
+        AvailabilityCellKey::GEMINI_CONVERSATION,
     ] {
         let allowed = api_key(Action::Allow, true, None);
         let result = evaluate(&data, 0, cell, Some(&allowed));

@@ -1,0 +1,105 @@
+use super::*;
+
+use cyder_database::credit_account::CreditAccountRepository;
+
+#[tokio::test]
+#[ignore = "requires the dedicated loopback PostgreSQL 17 CYDER_TEST_POSTGRES_URL database; run sequentially"]
+async fn postgres_metered_image_dispatch_persists_one_v17_graph_and_one_debit() {
+    let database_url = std::env::var("CYDER_TEST_POSTGRES_URL").expect(
+        "CYDER_TEST_POSTGRES_URL must point to the dedicated loopback PostgreSQL 17 database",
+    );
+    TestDatabase::reset_dedicated_postgres17_schema(&database_url, "cyder_schema_test", "postgres");
+    let upstream = MockUpstream::spawn(
+        json!({"created":1,"data":[{"b64_json":"UEctSU1BR0U="}],"usage":{"images":1}}),
+    )
+    .await;
+    let database = TestDatabase::new_postgres(&database_url).await;
+    let fixture = ImageRouterFixture::new_with_database(
+        database,
+        ChannelType::Openai,
+        &upstream.base_url,
+        image_capabilities(),
+    )
+    .await;
+    fixture.make_image_generation_metered(7).await;
+    let cached_model = fixture
+        .app_state
+        .catalog()
+        .get_model_by_id(fixture.physical_model_id)
+        .await
+        .expect("PostgreSQL cached model lookup")
+        .expect("PostgreSQL cached model");
+    let cached_profile = cached_model
+        .billing_profile(cyder_domain::model::BillingScene::ImageGeneration)
+        .expect("PostgreSQL cached image-generation billing profile");
+    assert_eq!(
+        cached_profile.billing_mode,
+        cyder_domain::enums::BillingMode::Metered
+    );
+    let before = CreditAccountRepository::load_by_api_key(
+        fixture.app_state.database(),
+        fixture.downstream_key_id,
+    )
+    .await
+    .expect("credit account before dispatch")
+    .expect("transferred key owns a credit account");
+
+    let (response, request_id) = fixture
+        .post_json(
+            "/openai/v1/images/generations",
+            json!({"model":fixture.requested_model,"prompt":"postgres billed image"}),
+        )
+        .await;
+    let (status, body) = consume(response).await;
+    if status != StatusCode::OK {
+        fixture.app_state.flush_request_records().await;
+        let request =
+            QueryV2Repository::get_request(fixture.app_state.database(), request_id.clone())
+                .await
+                .expect("failed PostgreSQL request evidence");
+        let diagnostics =
+            QueryV2Repository::load_diagnostics(fixture.app_state.database(), request.record_id)
+                .await
+                .expect("failed PostgreSQL diagnostics");
+        panic!(
+            "unexpected PostgreSQL response {status}: {body}; request={request:?}; diagnostics={diagnostics:?}"
+        );
+    }
+    assert_eq!(upstream.requests().await.len(), 1);
+    fixture
+        .assert_v17(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .await;
+
+    let request = QueryV2Repository::get_request(fixture.app_state.database(), request_id.clone())
+        .await
+        .expect("persisted PostgreSQL request");
+    assert_eq!(request.settlement_status.as_deref(), Some("SETTLED"));
+    let costs =
+        QueryV2Repository::load_cost_components(fixture.app_state.database(), request.record_id)
+            .await
+            .expect("PostgreSQL cost components");
+    assert_eq!(costs.len(), 1);
+    assert_eq!(costs[0].rating_status, "RATED");
+    assert_eq!(costs[0].source_currency_code.as_deref(), Some("USD"));
+    assert_eq!(costs[0].source_amount_picos, Some(7));
+
+    let after = CreditAccountRepository::load_by_api_key(
+        fixture.app_state.database(),
+        fixture.downstream_key_id,
+    )
+    .await
+    .expect("credit account after dispatch")
+    .expect("key still owns a credit account");
+    assert_eq!(
+        after.projection.available_amount_picos,
+        before.projection.available_amount_picos - 7
+    );
+    assert_eq!(
+        after.projection.consumed_amount_picos,
+        before.projection.consumed_amount_picos + 7
+    );
+    assert_eq!(after.projection.unknown_exposure_count, 0);
+
+    upstream.stop().await;
+    fixture.close().await;
+}

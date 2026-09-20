@@ -36,40 +36,6 @@ const CREDIT_PLAN_FIELDS: &[&str] = &[
 const CREDIT_PLAN_DISABLED_FIELDS: &[&str] = &["credit_account_id", "plan_id", "revision"];
 const FX_MANUAL_FIELDS: &[&str] = &["base_currency", "quote_currency", "fact_id", "revision"];
 const FX_AUTOMATIC_FIELDS: &[&str] = &["fx_rate_provider", "revision"];
-const LOGICAL_MODEL_FIELDS: &[&str] = &[
-    "action",
-    "logical_model_id",
-    "model_id",
-    "model_kind",
-    "is_enabled",
-    "revision",
-];
-const LIFECYCLE_FIELDS: &[&str] = &[
-    "operation",
-    "root_kind",
-    "root_id",
-    "provider_count",
-    "model_count",
-    "logical_model_count",
-    "acl_rule_count",
-    "enabled_acl_rule_count",
-    "api_key_count",
-    "dependent_count",
-    "stage",
-];
-const QUICK_PUBLISH_FIELDS: &[&str] = &[
-    "operation",
-    "root_kind",
-    "root_id",
-    "resulting_revision",
-    "provider_count",
-    "model_count",
-    "logical_model_count",
-    "acl_rule_count",
-    "api_key_count",
-    "dependent_count",
-    "stage",
-];
 const MODEL_FIELDS: &[&str] = &["action", "model_id", "provider_id", "is_enabled"];
 const MODEL_RATE_CARD_FIELDS: &[&str] = &["action", "model_id", "revision", "billing_mode"];
 const PRICING_ADJUSTMENT_FIELDS: &[&str] = &["action", "pricing_adjustment_id", "model_id"];
@@ -148,26 +114,6 @@ fn mutation_event_schema(event_name: &str) -> Option<AdminMutationEventSchema> {
         | "manager.fx_rate_refresh_completed" => AdminMutationEventSchema {
             required_fields: FX_AUTOMATIC_FIELDS,
             optional_fields: &["fact_id"],
-            require_target_identity: false,
-        },
-        "manager.logical_model_created"
-        | "manager.logical_model_updated"
-        | "manager.logical_model_renamed" => AdminMutationEventSchema {
-            required_fields: LOGICAL_MODEL_FIELDS,
-            optional_fields: &[],
-            require_target_identity: false,
-        },
-        "manager.logical_model_quick_published" => AdminMutationEventSchema {
-            required_fields: QUICK_PUBLISH_FIELDS,
-            optional_fields: &[],
-            require_target_identity: false,
-        },
-        "manager.logical_model_target_switched"
-        | "manager.logical_model_lifecycle_deleted"
-        | "manager.model_lifecycle_deleted"
-        | "manager.provider_lifecycle_deleted" => AdminMutationEventSchema {
-            required_fields: LIFECYCLE_FIELDS,
-            optional_fields: &["old_revision", "resulting_revision"],
             require_target_identity: false,
         },
         "manager.model_created" | "manager.model_updated" | "manager.model_deleted" => {

@@ -415,8 +415,12 @@ impl RequestPatchAdminService {
                 .await?;
         if let Some(model_id) = owner.model_id {
             let model =
-                cyder_database::model::ModelRepository::get_by_id(&database, model_id).await?;
-            if model.provider_id != owner.provider_id {
+                cyder_database::catalog_v2::CatalogV2Repository::get_model(&database, model_id)
+                    .await
+                    .map_err(|error| {
+                        RequestPatchAdminError::InvalidInput(Some(error.to_string()))
+                    })?;
+            if model.root.provider_id != owner.provider_id {
                 return Err(RequestPatchAdminError::InvalidInput(Some(format!(
                     "Model {model_id} does not belong to Provider {}",
                     owner.provider_id

@@ -2,12 +2,12 @@ use serde_json::Value;
 
 use crate::SseEvent;
 use crate::transform::providers::anthropic::AnthropicUsageReducer;
+use crate::wire_usage::{
+    WireField, WireFieldSet, WireIssueReason, WireUsageError, WireUsageObservation, WireValue,
+};
+use crate::wire_usage::{WireProfileError, WireUsageOperation, WireUsageProfile};
 use cyder_domain::channel::ChannelApiIdentity;
 use cyder_domain::enums::UpstreamProtocol;
-use cyder_domain::usage::{
-    UsageDomainError, UsageField, UsageFieldSet, UsageIssueReason, UsageObservation, UsageValue,
-};
-use cyder_domain::usage::{UsageOperation, UsageProducerProfile, UsageProfileError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::transform) enum UsageMergeStrategy {
@@ -28,14 +28,14 @@ pub(in crate::transform) struct UsageFrameObservation {
 pub(in crate::transform) struct WireUsageStreamReducer {
     protocol: UpstreamProtocol,
     channel_api: Option<ChannelApiIdentity>,
-    profile: Option<UsageProducerProfile>,
+    profile: Option<WireUsageProfile>,
     anthropic: AnthropicUsageReducer,
     anthropic_pending: bool,
-    latest: Option<UsageObservation>,
-    pending: Option<UsageObservation>,
-    pending_error: Option<UsageDomainError>,
-    previous_quantities: [Option<i64>; UsageField::ALL.len()],
-    regressed_fields: UsageFieldSet,
+    latest: Option<WireUsageObservation>,
+    pending: Option<WireUsageObservation>,
+    pending_error: Option<WireUsageError>,
+    previous_quantities: [Option<i64>; WireField::ALL.len()],
+    regressed_fields: WireFieldSet,
     finalized: bool,
 }
 
@@ -50,25 +50,25 @@ impl WireUsageStreamReducer {
             latest: None,
             pending: None,
             pending_error: None,
-            previous_quantities: [None; UsageField::ALL.len()],
-            regressed_fields: UsageFieldSet::empty(),
+            previous_quantities: [None; WireField::ALL.len()],
+            regressed_fields: WireFieldSet::empty(),
             finalized: false,
         }
     }
 
     pub(crate) fn new_for_channel_api(
         channel_api: &ChannelApiIdentity,
-    ) -> Result<Self, UsageProfileError> {
-        let profile = UsageProducerProfile::for_channel_api(channel_api)?;
-        if profile.operation() != UsageOperation::Generation {
-            return Err(UsageProfileError::UnsupportedChannelApi {
+    ) -> Result<Self, WireProfileError> {
+        let profile = WireUsageProfile::for_channel_api(channel_api)?;
+        if profile.operation() != WireUsageOperation::Conversation {
+            return Err(WireProfileError::UnsupportedChannelApi {
                 channel_api: *channel_api,
             });
         }
         let mut reducer = Self::new(profile.protocol());
         reducer.channel_api = Some(*channel_api);
         reducer.profile = Some(profile);
-        if profile == UsageProducerProfile::DeepseekMessagesGeneration {
+        if profile == WireUsageProfile::DeepseekMessagesConversation {
             reducer.anthropic = AnthropicUsageReducer::deepseek_messages();
         }
         Ok(reducer)
@@ -78,13 +78,13 @@ impl WireUsageStreamReducer {
         &self,
         value: &Value,
         required: bool,
-    ) -> Result<Option<UsageObservation>, UsageDomainError> {
+    ) -> Result<Option<WireUsageObservation>, WireUsageError> {
         match self.profile {
             Some(
-                profile @ (UsageProducerProfile::DeepseekChatGeneration
-                | UsageProducerProfile::DeepseekResponsesGeneration
-                | UsageProducerProfile::DeepseekMessagesGeneration
-                | UsageProducerProfile::ClinepassChatGeneration),
+                profile @ (WireUsageProfile::DeepseekChatConversation
+                | WireUsageProfile::DeepseekResponsesConversation
+                | WireUsageProfile::DeepseekMessagesConversation
+                | WireUsageProfile::ClinepassChatConversation),
             ) => crate::transform::channel_usage::observe_declared_usage(profile, value, required),
             _ => observe_protocol_usage(self.protocol, value, required),
         }
@@ -94,14 +94,14 @@ impl WireUsageStreamReducer {
         self.protocol
     }
 
-    pub(crate) fn declared_channel_profile(&self) -> Option<UsageProducerProfile> {
+    pub(crate) fn declared_channel_profile(&self) -> Option<WireUsageProfile> {
         self.profile.filter(|profile| {
             matches!(
                 profile,
-                UsageProducerProfile::DeepseekChatGeneration
-                    | UsageProducerProfile::DeepseekResponsesGeneration
-                    | UsageProducerProfile::DeepseekMessagesGeneration
-                    | UsageProducerProfile::ClinepassChatGeneration
+                WireUsageProfile::DeepseekChatConversation
+                    | WireUsageProfile::DeepseekResponsesConversation
+                    | WireUsageProfile::DeepseekMessagesConversation
+                    | WireUsageProfile::ClinepassChatConversation
             )
         })
     }
@@ -139,7 +139,7 @@ impl WireUsageStreamReducer {
         };
 
         if self.protocol == UpstreamProtocol::Openai
-            && self.profile != Some(UsageProducerProfile::ClinepassChatGeneration)
+            && self.profile != Some(WireUsageProfile::ClinepassChatConversation)
             && !is_openai_final_usage_snapshot(&value)
         {
             return UsageFrameObservation::default();
@@ -160,7 +160,7 @@ impl WireUsageStreamReducer {
     pub(crate) fn take_observation(
         &mut self,
         usage_required: bool,
-    ) -> Result<Option<UsageObservation>, UsageDomainError> {
+    ) -> Result<Option<WireUsageObservation>, WireUsageError> {
         if self.protocol == UpstreamProtocol::Anthropic {
             if self.finalized || (!usage_required && !self.anthropic_pending) {
                 return Ok(None);
@@ -198,13 +198,13 @@ impl WireUsageStreamReducer {
 
     fn accept_observation(
         &mut self,
-        observed: Result<Option<UsageObservation>, UsageDomainError>,
+        observed: Result<Option<WireUsageObservation>, WireUsageError>,
     ) -> UsageFrameObservation {
         match observed {
             Ok(Some(observed)) => match self.normalize_cumulative_snapshot(observed) {
                 Ok(observed) => {
                     let snapshot_regression_observed = observed.issues().iter().any(|issue| {
-                        issue.reason == UsageIssueReason::SnapshotRegression
+                        issue.reason == WireIssueReason::SnapshotRegression
                             && !issue.affected_fields.is_empty()
                     });
                     self.latest = Some(observed.clone());
@@ -235,19 +235,19 @@ impl WireUsageStreamReducer {
 
     fn normalize_cumulative_snapshot(
         &mut self,
-        mut observed: UsageObservation,
-    ) -> Result<UsageObservation, UsageDomainError> {
+        mut observed: WireUsageObservation,
+    ) -> Result<WireUsageObservation, WireUsageError> {
         if self.protocol == UpstreamProtocol::Openai && self.declared_channel_profile().is_none() {
             return Ok(observed);
         }
 
         for issue in observed.issues() {
-            if issue.reason == UsageIssueReason::SnapshotRegression {
+            if issue.reason == WireIssueReason::SnapshotRegression {
                 self.regressed_fields = self.regressed_fields.union(issue.affected_fields);
             }
         }
-        for (index, field) in UsageField::ALL.into_iter().enumerate() {
-            if let UsageValue::Known { quantity, .. } = observation_value(&observed, field) {
+        for (index, field) in WireField::ALL.into_iter().enumerate() {
+            if let WireValue::Known { quantity, .. } = observation_value(&observed, field) {
                 let quantity = quantity.get();
                 if self.regressed_fields.contains(field) {
                     continue;
@@ -261,7 +261,7 @@ impl WireUsageStreamReducer {
             }
         }
         for field in self.regressed_fields.fields() {
-            observed.degrade(field, UsageIssueReason::SnapshotRegression)?;
+            observed.degrade(field, WireIssueReason::SnapshotRegression)?;
         }
         Ok(observed)
     }
@@ -296,7 +296,7 @@ fn observe_protocol_usage(
     protocol: UpstreamProtocol,
     value: &Value,
     usage_required: bool,
-) -> Result<Option<UsageObservation>, UsageDomainError> {
+) -> Result<Option<WireUsageObservation>, WireUsageError> {
     match protocol {
         UpstreamProtocol::Openai => {
             crate::transform::providers::openai::observe_openai_response_usage(
@@ -314,10 +314,10 @@ fn observe_protocol_usage(
     }
 }
 
-fn observation_value(observation: &UsageObservation, field: UsageField) -> UsageValue {
+fn observation_value(observation: &WireUsageObservation, field: WireField) -> WireValue {
     match field {
-        UsageField::Meter(meter) => observation.meters().get(meter),
-        UsageField::Detail(detail) => observation.details().get(detail),
+        WireField::Meter(meter) => observation.meters().get(meter),
+        WireField::Detail(detail) => observation.details().get(detail),
     }
 }
 
@@ -326,7 +326,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use cyder_domain::usage::{UsageDetail, UsageEvidenceSource, UsageMeter};
+    use crate::wire_usage::{WireDetail, WireEvidenceSource, WireMeter};
 
     fn event(data: Value) -> SseEvent {
         SseEvent {
@@ -352,11 +352,11 @@ mod tests {
                 .unwrap()
                 .expect("each usage snapshot must be pending once");
             let expected = if output < 7 || output == 8 {
-                UsageValue::Unavailable
+                WireValue::Unavailable
             } else {
-                UsageValue::known(output, UsageEvidenceSource::DerivedExact).unwrap()
+                WireValue::known(output, WireEvidenceSource::DerivedExact).unwrap()
             };
-            assert_eq!(observed.meters().get(UsageMeter::TokenOutput), expected);
+            assert_eq!(observed.meters().get(WireMeter::TokenOutput), expected);
         }
     }
 
@@ -394,8 +394,8 @@ mod tests {
             .unwrap()
             .expect("the final OpenAI Usage snapshot must be observed");
         assert_eq!(
-            observed.meters().get(UsageMeter::TokenOutput),
-            UsageValue::known(2, UsageEvidenceSource::ProviderReported).unwrap(),
+            observed.meters().get(WireMeter::TokenOutput),
+            WireValue::known(2, WireEvidenceSource::ProviderReported).unwrap(),
         );
 
         let mut separate_usage_reducer = WireUsageStreamReducer::new(UpstreamProtocol::Openai);
@@ -441,8 +441,8 @@ mod tests {
                 .unwrap()
                 .expect("each Gemini Usage snapshot must replace the prior snapshot");
             assert_eq!(
-                observed.details().get(UsageDetail::ImageOutputTokens),
-                UsageValue::known(2, UsageEvidenceSource::DerivedExact).unwrap(),
+                observed.details().get(WireDetail::ImageOutputTokens),
+                WireValue::known(2, WireEvidenceSource::DerivedExact).unwrap(),
             );
         }
     }
@@ -461,12 +461,12 @@ mod tests {
         })));
         let observed = reducer.take_observation(false).unwrap().unwrap();
         assert_eq!(
-            observed.meters().get(UsageMeter::TokenUncachedInput),
-            UsageValue::known(11, UsageEvidenceSource::ProviderReported).unwrap(),
+            observed.meters().get(WireMeter::TokenUncachedInput),
+            WireValue::known(11, WireEvidenceSource::ProviderReported).unwrap(),
         );
         assert_eq!(
-            observed.meters().get(UsageMeter::TokenOutput),
-            UsageValue::known(7, UsageEvidenceSource::ProviderReported).unwrap(),
+            observed.meters().get(WireMeter::TokenOutput),
+            WireValue::known(7, WireEvidenceSource::ProviderReported).unwrap(),
         );
     }
 }

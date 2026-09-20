@@ -1,7 +1,7 @@
 import { onBeforeUnmount, ref, shallowRef } from "vue";
 
 import type { LogicalPublicNameMutationPreview } from "@/services/types";
-import { useLifecycleMutation } from "./useLifecycleMutation";
+import { usePreviewMutation } from "./usePreviewMutation";
 
 export interface PublicNameDialogIntent {
   title: string;
@@ -19,7 +19,7 @@ export function usePublicNameDialog(
 ) {
   const open = ref(false);
   const intent = shallowRef<PublicNameDialogIntent | null>(null);
-  const mutation = useLifecycleMutation<
+  const mutation = usePreviewMutation<
     LogicalPublicNameMutationPreview,
     unknown
   >({

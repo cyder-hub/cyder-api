@@ -1,7 +1,4 @@
-import type {
-  CostFactStatus,
-  RequestEvidenceRuntime,
-} from "@/services/types";
+import type { RequestEvidenceRuntime } from "@/services/types";
 
 const PICOS_PER_UNIT = 1_000_000_000_000n;
 
@@ -52,21 +49,6 @@ export function formatCostUtc(timestamp: number | null | undefined): string | nu
   return Number.isNaN(date.getTime())
     ? null
     : date.toISOString().replace(/(?:\.000)?Z$/, " UTC");
-}
-
-export function costStatusTone(status: CostFactStatus): string {
-  switch (status) {
-    case "RATED":
-      return "border-emerald-200 bg-emerald-50 text-emerald-700";
-    case "PARTIALLY_RATED":
-      return "border-amber-200 bg-amber-50 text-amber-800";
-    case "RATING_FAILED":
-      return "border-red-200 bg-red-50 text-red-700";
-    case "UNRATED":
-      return "border-orange-200 bg-orange-50 text-orange-700";
-    case "NOT_BILLABLE":
-      return "border-gray-200 bg-gray-100 text-gray-600";
-  }
 }
 
 export function evidenceRuntimeNeedsAttention(runtime: RequestEvidenceRuntime): boolean {

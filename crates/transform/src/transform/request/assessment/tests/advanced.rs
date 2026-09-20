@@ -15,7 +15,7 @@ fn targets() -> Vec<ChannelApiIdentity> {
                 .definition()
                 .apis
                 .iter()
-                .filter(|api| api.operation == RequestOperation::Generation)
+                .filter(|api| api.implements_operation(RequestOperation::Conversation))
                 .map(move |api| ChannelApiIdentity {
                     channel_type,
                     api_id: api.id,

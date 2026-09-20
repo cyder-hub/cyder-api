@@ -11,8 +11,6 @@ pub use secret::{
     StoredSecretEnvelope, StoredSecretEnvelopeState,
 };
 
-#[cfg(test)]
-use diesel::{Connection, SqliteConnection, connection::SimpleConnection};
 use serde::Serialize;
 use std::error::Error as StdError;
 use std::fmt;
@@ -20,52 +18,29 @@ use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
-#[cfg(test)]
-use tempfile::TempDir;
-
 pub mod api_key;
 pub mod api_key_acl_rule;
-pub mod api_key_rollup;
-pub mod cost_analysis;
-pub mod cost_fact;
-pub mod cost_usd;
+pub mod catalog_v2;
 pub mod credit;
 pub mod credit_account;
 pub mod credit_replenishment;
 pub mod error;
 pub mod fx;
 pub mod fx_rate;
-pub mod logical_model;
-pub mod logical_model_lifecycle;
 pub mod logical_public_name;
 pub mod manager_auth;
-pub mod metrics;
-pub mod model;
 pub mod provider;
-pub mod provider_runtime;
-pub mod rate_card;
+pub mod query_v2;
 pub mod request_artifact;
-pub mod request_diagnostic;
 pub mod request_patch;
-pub mod request_record;
 pub mod runtime;
 pub mod startup;
-pub mod stat;
+pub mod terminal_v17;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod transform_diagnostics;
 #[cfg(any(test, feature = "test-support"))]
 pub use test_support::TestDatabase;
-pub mod usage_fact;
-
-#[cfg(test)]
-mod migration_smoke_tests;
-
-#[cfg(test)]
-mod channel_migration_smoke_tests;
-
-#[cfg(test)]
-mod configuration_repository_tests;
 
 pub(crate) enum DbType {
     Postgres,
@@ -78,15 +53,6 @@ fn parse_db_type(db_url: &str) -> DbType {
     } else {
         DbType::Sqlite
     }
-}
-
-#[cfg(test)]
-pub(crate) fn open_test_sqlite_connection(file_name: &str) -> (TempDir, SqliteConnection) {
-    let (temp_dir, db_url) = create_test_sqlite_db(file_name);
-    let mut connection =
-        SqliteConnection::establish(&db_url).expect("sqlite connection should be established");
-    apply_test_sqlite_pragmas(&mut connection).expect("sqlite test pragmas should apply");
-    (temp_dir, connection)
 }
 
 #[derive(Debug)]
@@ -205,8 +171,6 @@ macro_rules! db_object {
             )+ }
 
             impl [<$name Db>] {
-                // The macro deliberately provides symmetric conversions, while individual
-                // Diesel row shapes may be query-only or write-only.
                 #[allow(dead_code)]
                 #[inline(always)]
                 pub fn from_db(self) -> super::$name {
@@ -216,9 +180,7 @@ macro_rules! db_object {
                 #[allow(dead_code)]
                 #[inline(always)]
                 pub fn to_db(x: &super::$name) -> Self {
-                    Self {
-                        $( $field: x.$field.clone(), )+
-                    }
+                    Self { $( $field: x.$field.clone(), )+ }
                 }
             }
         }
@@ -227,8 +189,6 @@ macro_rules! db_object {
 
 pub(crate) use db_object;
 
-/// Variant of `db_object!` for aggregates that contain required domain enums
-/// and therefore must not acquire an implicit Rust `Default` contract.
 macro_rules! db_object_no_default {
     (
         $(
@@ -243,14 +203,13 @@ macro_rules! db_object_no_default {
             #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
             pub struct $name { $( $vis $field : $typ, )+ }
         )+
-
         pub(crate) mod _postgres_model {
             $( $crate::db_object! { @expand postgres |  $( #[$attr] )* | $name |  $( $( #[$field_attr] )* $field : $typ ),+ } )+
         }
         pub(crate) mod _sqlite_model {
             $( $crate::db_object! { @expand sqlite |  $( #[$attr] )* | $name |  $( $( #[$field_attr] )* $field : $typ ),+ } )+
         }
-    };
+    }
 }
 
 pub(crate) use db_object_no_default;
@@ -301,29 +260,6 @@ pub(crate) fn ensure_sqlite_db_file(db_url: &str) -> Result<(), DatabaseInitErro
         source,
     })?;
     Ok(())
-}
-
-#[cfg(test)]
-const SQLITE_TEST_BUSY_TIMEOUT_MS: u64 = 5_000;
-#[cfg(test)]
-fn create_test_sqlite_db(file_name: &str) -> (TempDir, String) {
-    let temp_dir = tempfile::tempdir().expect("temp dir should be created");
-    let db_url = temp_dir
-        .path()
-        .join(file_name)
-        .to_string_lossy()
-        .into_owned();
-    ensure_sqlite_db_file(&db_url).expect("test sqlite db file should be created");
-    (temp_dir, db_url)
-}
-
-#[cfg(test)]
-fn apply_test_sqlite_pragmas(
-    connection: &mut SqliteConnection,
-) -> Result<(), diesel::result::Error> {
-    connection.batch_execute(&format!(
-        "PRAGMA journal_mode = WAL; PRAGMA busy_timeout = {SQLITE_TEST_BUSY_TIMEOUT_MS};"
-    ))
 }
 
 pub type DbResult<T> = Result<T, error::PersistenceError>;

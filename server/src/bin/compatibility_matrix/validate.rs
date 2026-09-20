@@ -1,0 +1,423 @@
+fn parse_and_validate(source: &str) -> Result<CompatibilityMatrix, String> {
+    let matrix = serde_yaml::from_str::<CompatibilityMatrix>(source)
+        .map_err(|error| format!("parse source YAML: {error}"))?;
+    validate_matrix(&matrix, &workspace_root()?)?;
+    Ok(matrix)
+}
+
+fn validate_matrix(matrix: &CompatibilityMatrix, root: &Path) -> Result<(), String> {
+    if matrix.schema_version != SCHEMA_VERSION || matrix.release != "R10.2" {
+        return Err(format!(
+            "matrix must use schema {SCHEMA_VERSION} and release R10.2"
+        ));
+    }
+    if matrix.downstream_protocols != DownstreamProtocol::ALL
+        || matrix.upstream_protocols != UpstreamProtocol::ALL
+    {
+        return Err("matrix must contain the exact four public and upstream wire protocols".into());
+    }
+    validate_product_boundary(&matrix.product_boundary)?;
+    validate_channels(&matrix.channels)?;
+    validate_routes(&matrix.routes)?;
+    validate_generation_cells(&matrix.generation_cells)?;
+    validate_images(&matrix.image_generation)?;
+    validate_utilities(&matrix.utilities)?;
+    validate_usage(&matrix.usage)?;
+    validate_follow_up(&matrix.follow_up)?;
+    validate_evidence(matrix, root)
+}
+
+fn validate_product_boundary(boundary: &ProductBoundary) -> Result<(), String> {
+    let expected = ProductBoundary {
+        administrator_model: "single_administrator_gateway".into(),
+        max_business_dispatches: 1,
+        evidence_schema: "V17".into(),
+        usage_schema: "V2".into(),
+        cost_schema: "V4".into(),
+        settlement_schema: "V2".into(),
+        artifact_schema: "V4".into(),
+        old_business_schema: "rejected".into(),
+        evidence: vec![
+            "r102-workspace-gate".into(),
+            "r102-postgres-schema".into(),
+            "r102-postgres-metered-image".into(),
+            "r102-postgres-migration".into(),
+            "r102-minio-object-store".into(),
+            "r102-minio-artifact".into(),
+            "r102-browser-tables".into(),
+            "r102-browser-management".into(),
+        ],
+    };
+    (boundary == &expected)
+        .then_some(())
+        .ok_or_else(|| "product boundary must pin the current R10.2 graph".into())
+}
+
+fn validate_channels(channels: &[ChannelContract]) -> Result<(), String> {
+    if channels.len() != ChannelType::ALL.len() {
+        return Err("channels must contain exactly the ten current channel types".into());
+    }
+    let mut seen = HashSet::new();
+    for channel in channels {
+        if !seen.insert(channel.channel_type) {
+            return Err(format!("duplicate channel {:?}", channel.channel_type));
+        }
+        let definition = channel.channel_type.definition();
+        let expected = definition
+            .apis
+            .iter()
+            .map(|api| ChannelApiContract {
+                api_id: api.id,
+                operations: api.implemented_operations().to_vec(),
+                upstream_protocol: api.request_contract.wire_protocol(),
+                supports_streaming: api.supports_streaming,
+                default_conversation: api.is_default_generation,
+            })
+            .collect::<Vec<_>>();
+        if channel.apis != expected {
+            return Err(format!(
+                "channel {:?} API list differs from the runtime registry",
+                channel.channel_type
+            ));
+        }
+    }
+    if seen != ChannelType::ALL.into_iter().collect() {
+        return Err("channel registry is incomplete".into());
+    }
+    Ok(())
+}
+
+fn validate_routes(routes: &[RouteContract]) -> Result<(), String> {
+    let expected = expected_routes();
+    if routes != expected {
+        return Err("public routes must exactly match the four current downstream surfaces".into());
+    }
+    Ok(())
+}
+
+fn expected_routes() -> &'static [RouteContract] {
+    use DownstreamProtocol as D;
+    use RouteOperation as O;
+    use std::sync::OnceLock;
+    static ROUTES: OnceLock<Vec<RouteContract>> = OnceLock::new();
+    ROUTES.get_or_init(|| {
+        let endpoint = |path: &str, method: &str, operation| RouteEndpoint {
+            path: path.into(),
+            method: method.into(),
+            operation,
+        };
+        vec![
+            RouteContract {
+                downstream_protocol: D::Openai,
+                public_prefix: "/ai/openai".into(),
+                versions: vec!["unversioned".into(), "v1".into()],
+                endpoints: vec![
+                    endpoint("/chat/completions", "POST", O::Conversation),
+                    endpoint("/images/generations", "POST", O::ImageGeneration),
+                    endpoint("/images/edits", "POST", O::ImageEdit),
+                    endpoint("/embeddings", "POST", O::Embedding),
+                    endpoint("/rerank", "POST", O::Rerank),
+                    endpoint("/models", "GET", O::LocalModelsDirectory),
+                ],
+            },
+            RouteContract {
+                downstream_protocol: D::Responses,
+                public_prefix: "/ai/responses".into(),
+                versions: vec!["unversioned".into(), "v1".into()],
+                endpoints: vec![
+                    endpoint("/responses", "POST", O::Conversation),
+                    endpoint("/models", "GET", O::LocalModelsDirectory),
+                ],
+            },
+            RouteContract {
+                downstream_protocol: D::Anthropic,
+                public_prefix: "/ai/anthropic".into(),
+                versions: vec!["unversioned".into(), "v1".into()],
+                endpoints: vec![
+                    endpoint("/messages", "POST", O::Conversation),
+                    endpoint("/models", "GET", O::LocalModelsDirectory),
+                ],
+            },
+            RouteContract {
+                downstream_protocol: D::Gemini,
+                public_prefix: "/ai/gemini".into(),
+                versions: vec!["unversioned".into(), "v1".into(), "v1beta".into()],
+                endpoints: vec![
+                    endpoint(
+                        "/models/{model}:generateContent",
+                        "POST",
+                        O::Conversation,
+                    ),
+                    endpoint(
+                        "/models/{model}:streamGenerateContent",
+                        "POST",
+                        O::Conversation,
+                    ),
+                    endpoint("/models/{model}:countTokens", "POST", O::CountTokens),
+                    endpoint("/models", "GET", O::LocalModelsDirectory),
+                ],
+            },
+        ]
+    })
+}
+
+fn validate_generation_cells(cells: &[GenerationCell]) -> Result<(), String> {
+    let expected_count = DownstreamProtocol::ALL.len() * UpstreamProtocol::ALL.len();
+    if cells.len() != expected_count {
+        return Err(format!("generation matrix must contain 4x4={expected_count} cells"));
+    }
+    let mut seen = HashSet::new();
+    for cell in cells {
+        if !seen.insert((cell.downstream, cell.upstream))
+            || cell.non_stream != CellStatus::Verified
+            || cell.stream != CellStatus::Verified
+            || cell.evidence
+                != [
+                    "r102-transform-quality-gate".to_string(),
+                    "r102-core-contracts".to_string(),
+                ]
+        {
+            return Err("generation cells must be unique, verified, and use current evidence".into());
+        }
+    }
+    for downstream in DownstreamProtocol::ALL {
+        for upstream in UpstreamProtocol::ALL {
+            if !seen.contains(&(downstream, upstream)) {
+                return Err(format!("missing generation cell {downstream:?}->{upstream:?}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_images(images: &ImageGenerationContract) -> Result<(), String> {
+    let expected_routes = [
+        "/ai/openai/images/generations",
+        "/ai/openai/v1/images/generations",
+        "/ai/openai/images/edits",
+        "/ai/openai/v1/images/edits",
+    ];
+    if images.public_routes.iter().map(String::as_str).collect::<Vec<_>>() != expected_routes
+        || images.max_business_dispatches != 1
+        || images.remote_image_fetch
+        || images.channels.len() != ChannelType::ALL.len()
+    {
+        return Err("image contract must pin four routes, one dispatch, no fetch, and ten channels".into());
+    }
+    let expected = expected_image_channels();
+    if images.channels != expected {
+        return Err("image channel support/refusal matrix differs from R10.2".into());
+    }
+    let mut aggregate = images
+        .channels
+        .iter()
+        .flat_map(|cell| cell.evidence.iter().cloned())
+        .collect::<BTreeSet<_>>();
+    aggregate.extend([
+        "r102-image-boundaries".into(),
+        "r102-image-capacity".into(),
+        "r102-artifact-degraded".into(),
+        "r102-minio-object-store".into(),
+        "r102-minio-artifact".into(),
+    ]);
+    if images.evidence.iter().cloned().collect::<BTreeSet<_>>() != aggregate {
+        return Err("image aggregate evidence must equal the current cell and resource evidence".into());
+    }
+    Ok(())
+}
+
+fn expected_image_channels() -> Vec<ImageChannelContract> {
+    use ChannelType as C;
+    let cell = |channel_type, independent: &str, conversation: &str, streaming: &str, ids: &[&str]| ImageChannelContract {
+        channel_type,
+        independent_images: independent.into(),
+        conversation_image_output: conversation.into(),
+        streaming: streaming.into(),
+        evidence: ids.iter().map(|value| (*value).into()).collect(),
+    };
+    vec![
+        cell(C::Openai, "native_generation_and_edit", "responses_image_tool", "native_events", &["r102-native-generation", "r102-native-edit", "r102-native-aliases", "r102-logical-image-acl"]),
+        cell(C::Anthropic, "rejected", "rejected", "not_applicable", &["r102-independent-image-reject"]),
+        cell(C::Gemini, "gemini_bridge", "native_generate_content", "bridge_rejected", &["r102-gemini-bridge", "r102-gemini-stream-reject"]),
+        cell(C::VertexAi, "gemini_bridge", "native_generate_content", "bridge_rejected", &["r102-vertex-bridge", "r102-gemini-stream-reject"]),
+        cell(C::OpenaiCompatible, "native_generation_and_edit", "not_inferred", "native_events", &["r102-native-edit", "r102-native-aliases"]),
+        cell(C::ResponsesCompatible, "rejected", "responses_image_tool", "not_applicable", &["r102-independent-image-reject"]),
+        cell(C::AnthropicCompatible, "rejected", "rejected", "not_applicable", &["r102-independent-image-reject"]),
+        cell(C::GeminiCompatible, "gemini_bridge", "native_generate_content", "bridge_rejected", &["r102-gemini-compatible-bridge", "r102-gemini-stream-reject"]),
+        cell(C::Deepseek, "rejected", "rejected", "not_applicable", &["r102-independent-image-reject"]),
+        cell(C::Clinepass, "rejected", "rejected", "not_applicable", &["r102-independent-image-reject"]),
+    ]
+}
+
+fn validate_utilities(utilities: &[UtilityContract]) -> Result<(), String> {
+    use DownstreamProtocol as D;
+    use UpstreamProtocol as U;
+    let expected = vec![
+        UtilityContract { name: "models".into(), route: "/models".into(), method: "GET".into(), exposed_on: D::ALL.into(), allowed_upstreams: vec![], evidence: vec!["r102-utility-contracts".into()] },
+        UtilityContract { name: "embeddings".into(), route: "/ai/openai/{version}/embeddings".into(), method: "POST".into(), exposed_on: vec![D::Openai], allowed_upstreams: vec![U::Openai], evidence: vec!["r102-utility-contracts".into()] },
+        UtilityContract { name: "rerank".into(), route: "/ai/openai/{version}/rerank".into(), method: "POST".into(), exposed_on: vec![D::Openai], allowed_upstreams: vec![U::Openai], evidence: vec!["r102-utility-contracts".into()] },
+        UtilityContract { name: "countTokens".into(), route: "/ai/gemini/{version}/models/{model}:countTokens".into(), method: "POST".into(), exposed_on: vec![D::Gemini], allowed_upstreams: vec![U::Gemini], evidence: vec!["r102-utility-contracts".into()] },
+    ];
+    (utilities == expected)
+        .then_some(())
+        .ok_or_else(|| "utility contracts differ from the current router".into())
+}
+
+fn validate_usage(usage: &UsageContract) -> Result<(), String> {
+    let dimensions = [
+        "component_identity",
+        "quantity_key",
+        "quantity_value",
+        "accounting_role",
+        "image_result",
+        "issue",
+    ];
+    if usage.schema_version != 2
+        || usage.evidence_schema_version != 17
+        || usage.storage != "normalized_request_component_graph"
+        || usage
+            .semantic_dimensions
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            != dimensions
+        || usage.unknown_policy != "explicit_unknown_never_zero_fill"
+        || usage.evidence
+            != [
+                "r102-usage-v2-domain".to_string(),
+                "r102-rating-v4-domain".to_string(),
+                "r102-evidence-v17-domain".to_string(),
+                "r102-postgres-metered-image".to_string(),
+                "r102-postgres-migration".to_string(),
+            ]
+    {
+        return Err("usage contract must pin Usage V2, Evidence V17, and explicit unknowns".into());
+    }
+    Ok(())
+}
+
+fn validate_follow_up(items: &[FollowUp]) -> Result<(), String> {
+    let expected = ["R9.10", "R9.11", "R10.10", "operator"];
+    if items.len() != expected.len()
+        || items.iter().map(|item| item.owner.as_str()).collect::<Vec<_>>() != expected
+        || items
+            .iter()
+            .any(|item| item.scope.is_empty() || item.reason.is_empty())
+    {
+        return Err("follow-up owners must remain the four explicit post-R10.2 boundaries".into());
+    }
+    Ok(())
+}
+
+fn validate_evidence(matrix: &CompatibilityMatrix, root: &Path) -> Result<(), String> {
+    let mut by_id = BTreeMap::new();
+    for item in &matrix.evidence {
+        if item.id.is_empty()
+            || item.reference.is_empty()
+            || item.summary.is_empty()
+            || by_id.insert(item.id.as_str(), item).is_some()
+        {
+            return Err("evidence IDs, references, and summaries must be non-empty and unique".into());
+        }
+        validate_evidence_reference(item, root)?;
+    }
+    let mut referenced = BTreeSet::new();
+    referenced.extend(matrix.product_boundary.evidence.iter().map(String::as_str));
+    for cell in &matrix.generation_cells {
+        referenced.extend(cell.evidence.iter().map(String::as_str));
+    }
+    referenced.extend(matrix.image_generation.evidence.iter().map(String::as_str));
+    for utility in &matrix.utilities {
+        referenced.extend(utility.evidence.iter().map(String::as_str));
+    }
+    referenced.extend(matrix.usage.evidence.iter().map(String::as_str));
+    let declared = by_id.keys().copied().collect::<BTreeSet<_>>();
+    if referenced != declared {
+        let missing = referenced.difference(&declared).copied().collect::<Vec<_>>();
+        let orphan = declared.difference(&referenced).copied().collect::<Vec<_>>();
+        return Err(format!(
+            "evidence closure mismatch; missing={missing:?} orphan={orphan:?}"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_evidence_reference(item: &Evidence, root: &Path) -> Result<(), String> {
+    match item.kind {
+        EvidenceKind::Test => {
+            let name = item
+                .reference
+                .rsplit("::")
+                .next()
+                .ok_or_else(|| format!("evidence '{}' has invalid test reference", item.id))?;
+            let needle = format!("fn {name}(");
+            let mut matches = Vec::new();
+            collect_rust_test_symbols(root.join("crates"), &needle, &mut matches)?;
+            collect_rust_test_symbols(root.join("server"), &needle, &mut matches)?;
+            if matches.len() != 1 {
+                return Err(format!(
+                    "test evidence '{}' must resolve to exactly one current Rust test; found {} for {}",
+                    item.id,
+                    matches.len(),
+                    item.reference
+                ));
+            }
+        }
+        EvidenceKind::Command => {
+            const COMMANDS: [&str; 6] = [
+                "rtk cargo test --locked --workspace",
+                "rtk cargo run --locked -p cyder-transform --bin transform_quality_gate -- --quick",
+                "rtk proxy python3 scripts/schema_contract_check.py --backend postgres",
+                "rtk cargo test --locked -p cyder-object-store fixed_minio_object_store_conformance -- --ignored --nocapture",
+                "rtk cargo test --locked -p cyder-api fixed_minio_artifact_end_to_end -- --ignored --nocapture",
+                "rtk cargo test --locked -p cyder-api --lib direct_execution_regression",
+            ];
+            if !COMMANDS.contains(&item.reference.as_str()) {
+                return Err(format!("command evidence '{}' is not allowlisted", item.id));
+            }
+        }
+        EvidenceKind::Browser | EvidenceKind::Document => {
+            let path = root.join(&item.reference);
+            if !path.is_file() {
+                return Err(format!(
+                    "{} evidence '{}' does not resolve to {}",
+                    item.kind.label(),
+                    item.id,
+                    path.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn collect_rust_test_symbols(
+    path: PathBuf,
+    needle: &str,
+    matches: &mut Vec<PathBuf>,
+) -> Result<(), String> {
+    if path.is_dir() {
+        for entry in fs::read_dir(&path).map_err(|error| format!("read {}: {error}", path.display()))? {
+            let entry = entry.map_err(|error| format!("read {}: {error}", path.display()))?;
+            collect_rust_test_symbols(entry.path(), needle, matches)?;
+        }
+    } else if path.extension().is_some_and(|value| value == "rs") {
+        let source = fs::read_to_string(&path)
+            .map_err(|error| format!("read {}: {error}", path.display()))?;
+        if source.contains(needle) {
+            matches.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn verify_rendered(expected: &str, actual: &str) -> Result<(), String> {
+    if expected == actual {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} is stale; run compatibility_matrix --write",
+            GENERATED_RELATIVE_PATH
+        ))
+    }
+}

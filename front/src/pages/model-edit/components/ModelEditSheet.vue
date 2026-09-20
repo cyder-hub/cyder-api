@@ -1,51 +1,43 @@
 <script setup lang="ts">
 import { computed, ref, toRef, watch } from "vue";
+import { Loader2 } from "lucide-vue-next";
 import { useI18n } from "vue-i18n";
+
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
   Drawer,
   DrawerContent,
+  DrawerFooter,
   DrawerHeader,
   DrawerTitle,
-  DrawerFooter,
 } from "@/components/ui/drawer";
-import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Loader2 } from "lucide-vue-next";
-import ModelBaseInfoForm from "./ModelBaseInfoForm.vue";
-import ModelBillingStatus from "@/pages/model/components/ModelBillingStatus.vue";
-import ModelRateCardPanel from "./ModelRateCardPanel.vue";
-import ModelPricingAdjustmentDrawer from "./ModelPricingAdjustmentDrawer.vue";
 import ModelRequestPatchPanel from "./ModelRequestPatchPanel.vue";
+import ModelBaseInfoForm from "./ModelBaseInfoForm.vue";
+import ModelRateCardPanel from "./ModelRateCardPanel.vue";
 import { useModelEdit } from "../composables/useModelEdit";
 import type { EditingModelData } from "../types";
 
-const props = defineProps<{
-  open: boolean;
-  modelId: number | null;
-}>();
-
+const props = defineProps<{ open: boolean; modelId: number | null }>();
 const emit = defineEmits<{
   "update:open": [value: boolean];
-  "saved": [model: EditingModelData];
+  saved: [model: EditingModelData];
 }>();
-
 const isOpen = computed({
   get: () => props.open,
-  set: (val) => emit("update:open", val),
+  set: (value) => emit("update:open", value),
 });
-
 const modelIdRef = toRef(props, "modelId");
-
 const { t } = useI18n();
 const activeTab = ref("basic");
-const adjustmentOpen = ref(false);
 const {
   isLoading,
   isSaving,
   modelDetail,
   editingData,
   currentProvider,
+  modelStore,
   fetchData,
   refreshRateCard,
   handleSaveModel,
@@ -62,22 +54,16 @@ watch(
   { immediate: true },
 );
 
-const onSaveAndClose = async () => {
+async function onSaveAndClose(): Promise<void> {
   const saved = await handleSaveModel();
   if (!saved || !editingData.value) return;
-
-  emit("saved", {
-    ...editingData.value,
-    rate_card: modelDetail.value?.rate_card,
-    billing_readiness: modelDetail.value?.billing_readiness,
-  });
+  emit("saved", { ...editingData.value });
   isOpen.value = false;
-};
-
+}
 </script>
 
 <template>
-  <Drawer direction="right" v-model:open="isOpen">
+  <Drawer v-model:open="isOpen" direction="right">
     <DrawerContent class="flex flex-col p-0 outline-none">
       <DrawerHeader class="border-b border-gray-100 px-4 py-4 sm:px-6">
         <DrawerTitle class="pr-8 text-base font-semibold text-gray-900 sm:text-lg">
@@ -87,66 +73,46 @@ const onSaveAndClose = async () => {
 
       <div class="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6">
         <div v-if="isLoading" class="flex items-center justify-center py-16">
-          <Loader2 class="h-5 w-5 animate-spin text-gray-400 mr-2" />
+          <Loader2 class="mr-2 h-5 w-5 animate-spin text-gray-400" />
           <span class="text-sm text-gray-500">{{ t("modelEditPage.loading") }}</span>
         </div>
-
         <div v-else-if="!modelDetail" class="flex flex-col items-center justify-center py-20">
-          <div class="bg-destructive/10 text-destructive border border-destructive/20 rounded-lg p-6 text-center">
-            <p class="text-sm font-medium">
-              {{ t("modelEditPage.alert.loadDataFailed") }}
-            </p>
-            <Button class="mt-4" @click="fetchData">{{ t("common.retry") }}</Button>
-          </div>
+          <p class="text-sm text-red-700">{{ t("modelEditPage.alert.loadDataFailed") }}</p>
+          <Button class="mt-4" variant="outline" @click="fetchData">{{ t("common.retry") }}</Button>
         </div>
-
         <div v-else-if="editingData">
           <Tabs v-model="activeTab">
             <TabsList class="w-full justify-start overflow-x-auto">
               <TabsTrigger value="basic">{{ t("common.basicInfo") }}</TabsTrigger>
-              <TabsTrigger value="billing">{{ t("modelPage.table.billing") }}</TabsTrigger>
+              <TabsTrigger value="billing">{{ t("rateCardV2.modelBillingTitle") }}</TabsTrigger>
               <TabsTrigger value="patch">{{ t("providerEditPage.tabs.patch") }}</TabsTrigger>
             </TabsList>
-
-            <TabsContent value="basic" class="space-y-4 pt-3">
-              <div class="flex flex-wrap items-center gap-2 border-b border-border pb-3 text-sm">
-                <span class="text-muted-foreground">{{ t("modelEditPage.providerSummary.title") }}</span>
+            <TabsContent value="basic" class="space-y-4 pt-4">
+              <div class="flex flex-wrap items-center gap-2 border-b border-gray-100 pb-3 text-sm">
+                <span class="text-gray-500">{{ t("modelEditPage.providerSummary.title") }}</span>
                 <span class="font-medium">{{ currentProvider?.name || t("modelEditPage.providerSummary.unknown") }}</span>
                 <Badge :variant="currentProvider?.is_enabled ? 'secondary' : 'outline'">
                   {{ currentProvider?.is_enabled ? t("common.enabled") : t("common.disabled") }}
                 </Badge>
               </div>
-              <ModelBaseInfoForm v-model:editingData="editingData" />
+              <ModelBaseInfoForm v-model:editing-data="editingData" :models="modelStore.models" />
             </TabsContent>
-
-            <TabsContent value="billing" class="space-y-4 pt-3">
-              <div class="flex flex-col gap-3 border-b border-border pb-3 sm:flex-row sm:items-center sm:justify-between">
-                <ModelBillingStatus
-                  :billing-mode="modelDetail.model.billing_mode"
-                  :readiness="modelDetail.billing_readiness"
-                />
-                <Button variant="outline" size="sm" @click="adjustmentOpen = true">
-                  {{ t("modelEditPage.buttonViewPricingAdjustments") }}
-                </Button>
-              </div>
+            <TabsContent value="billing" class="pt-4">
               <ModelRateCardPanel
                 :model-id="editingData.id"
-                :model-revision="editingData.revision"
-                :model-kind="editingData.model_kind"
-                :billing-mode="editingData.billing_mode"
-                :rate-card="modelDetail.rate_card"
+                :capabilities="editingData.capabilities"
+                :billing-profiles="editingData.billing_profiles"
                 @refresh="refreshRateCard"
               />
             </TabsContent>
-
-            <TabsContent v-if="editingData.channel" value="patch" class="pt-3">
+            <TabsContent value="patch" class="pt-4">
               <ModelRequestPatchPanel
+                v-if="currentProvider"
                 :provider-id="editingData.provider_id"
                 :model-id="editingData.id"
-                :channel-type="editingData.channel.channel_type"
+                :channel-type="currentProvider.channel_type"
               />
             </TabsContent>
-
           </Tabs>
         </div>
       </div>
@@ -156,7 +122,7 @@ const onSaveAndClose = async () => {
           {{ t("common.cancel") }}
         </Button>
         <Button
-          variant="default"
+          v-if="activeTab !== 'billing'"
           class="w-full sm:w-auto"
           :disabled="!editingData || isSaving"
           @click="onSaveAndClose"
@@ -166,14 +132,4 @@ const onSaveAndClose = async () => {
       </DrawerFooter>
     </DrawerContent>
   </Drawer>
-
-  <ModelPricingAdjustmentDrawer
-    v-if="editingData"
-    v-model:open="adjustmentOpen"
-    :model-id="editingData.id"
-    :model-name="editingData.public_name"
-    :provider-name="currentProvider?.name"
-  />
-
-
 </template>

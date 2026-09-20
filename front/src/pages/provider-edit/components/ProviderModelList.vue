@@ -27,29 +27,12 @@
         :description="model.upstream_model_name || undefined"
       >
         <div class="space-y-3 text-sm">
-          <div class="grid grid-cols-2 gap-3">
-            <div>
-              <p class="text-xs text-gray-500">{{ $t("modelBilling.label") }}</p>
-              <ModelBillingStatus
-                v-if="model.billing_readiness"
-                class="mt-1.5"
-                :billing-mode="model.billing_mode"
-                :readiness="model.billing_readiness"
-              />
-              <Badge v-else variant="outline" class="mt-1.5">
-                {{ $t(`modelBilling.mode.${model.billing_mode}`) }}
+          <div>
+            <p class="text-xs text-gray-500">{{ $t("modelPage.table.capabilities") }}</p>
+            <div class="mt-1.5 flex flex-wrap gap-1.5">
+              <Badge v-for="capability in model.capabilities" :key="capability" variant="outline" class="text-[11px]">
+                {{ $t(`modelCapabilities.items.${capability}.label`) }}
               </Badge>
-            </div>
-            <div>
-              <p class="text-xs text-gray-500">{{ $t("providerEditPage.modelChannel.title") }}</p>
-              <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
-                <Badge :variant="model.channel?.executable ? 'secondary' : 'outline'">
-                  {{ model.channel?.executable ? $t("providerEditPage.modelChannel.executable") : $t("providerEditPage.modelChannel.unavailable") }}
-                </Badge>
-                <span v-if="model.channel?.failure" class="text-xs text-gray-500">
-                  {{ $t(`providerEditPage.modelChannel.failures.${model.channel.failure}`) }}
-                </span>
-              </div>
             </div>
           </div>
           <ProviderModelLogicalLinks
@@ -79,14 +62,6 @@
               <Loader2 v-if="model.checkStatus === 'checking'" class="mr-1.5 h-4 w-4 animate-spin" />
               {{ $t("modelPage.actions.test") }}
             </Button>
-            <Button
-              v-if="model.id"
-              variant="ghost"
-              size="sm"
-              @click="openQuickPublish(index)"
-            >
-              {{ $t("lifecycle.quickPublish.action") }}
-            </Button>
             <DropdownMenu v-if="model.id">
               <DropdownMenuTrigger as-child>
                 <Button variant="ghost" size="sm">{{ $t("common.more") }}</Button>
@@ -111,8 +86,8 @@
           <TableRow class="bg-gray-50/80 hover:bg-gray-50/80">
             <TableHead>{{ $t("providerEditPage.tableHeaderModelId") }}</TableHead>
             <TableHead>{{ $t("providerEditPage.tableHeaderMappedModelId") }}</TableHead>
-            <TableHead>{{ $t("modelBilling.label") }}</TableHead>
-            <TableHead>{{ $t("providerEditPage.modelChannel.title") }}</TableHead>
+            <TableHead>{{ $t("modelPage.table.capabilities") }}</TableHead>
+            <TableHead>{{ $t("modelPage.table.operations") }}</TableHead>
             <TableHead>{{ $t("providerEditPage.linkedLogical.title") }}</TableHead>
             <TableHead>{{ $t("providerEditPage.labelEnabled") }}</TableHead>
             <TableHead class="text-right">{{ $t("common.actions") }}</TableHead>
@@ -127,24 +102,22 @@
               {{ model.upstream_model_name || $t("common.notAvailable") }}
             </TableCell>
             <TableCell>
-              <ModelBillingStatus
-                v-if="model.billing_readiness"
-                :billing-mode="model.billing_mode"
-                :readiness="model.billing_readiness"
-              />
-              <Badge v-else variant="outline">
-                {{ $t(`modelBilling.mode.${model.billing_mode}`) }}
-              </Badge>
+              <div class="flex max-w-md flex-wrap gap-1.5">
+                <Badge v-for="capability in model.capabilities" :key="capability" variant="outline" class="text-[11px]">
+                  {{ $t(`modelCapabilities.items.${capability}.label`) }}
+                </Badge>
+              </div>
             </TableCell>
             <TableCell>
               <div class="flex flex-wrap items-center gap-1.5">
-                <Badge :variant="model.channel?.executable ? 'secondary' : 'outline'">
-                  {{ model.channel?.executable ? $t("providerEditPage.modelChannel.executable") : $t("providerEditPage.modelChannel.unavailable") }}
+                <Badge
+                  v-for="operation in model.channel_operations.filter((item) => item.executable)"
+                  :key="operation.operation"
+                  variant="secondary"
+                  class="text-[11px]"
+                >
+                  {{ $t(`modelOperations.${operation.operation}`) }}
                 </Badge>
-                <span v-if="model.channel?.candidate_apis.length" class="text-xs text-gray-500">
-                  {{ model.channel.candidate_apis.map((api) => $t(`providerEditPage.channel.apis.${api.api_id}`)).join(", ") }}
-                </span>
-                <span v-else-if="model.channel?.failure" class="text-xs text-gray-500">{{ $t(`providerEditPage.modelChannel.failures.${model.channel.failure}`) }}</span>
               </div>
             </TableCell>
             <TableCell class="max-w-64">
@@ -172,14 +145,6 @@
                 >
                   <Loader2 v-if="model.checkStatus === 'checking'" class="mr-1.5 h-4 w-4 animate-spin" />
                   {{ $t("modelPage.actions.test") }}
-                </Button>
-                <Button
-                  v-if="model.id"
-                  variant="ghost"
-                  size="sm"
-                  @click="openQuickPublish(index)"
-                >
-                  {{ $t("lifecycle.quickPublish.action") }}
                 </Button>
                 <DropdownMenu v-if="model.id">
                   <DropdownMenuTrigger as-child>
@@ -212,45 +177,17 @@
     :provider-id="editingData.id"
     @saved="handleCreateModelSaved"
   />
-  <QuickPublishDialog
-    v-model:open="quickPublishOpen"
-    :model-name="quickPublishModel?.public_name ?? ''"
-    :pending="quickPublishPending"
-    :error="quickPublishError"
-    @submit="submitQuickPublish"
-  />
-  <LifecycleImpactDialog
-    :open="lifecycle.open.value"
-    :title="lifecycle.intent.value?.title ?? ''"
-    :description="lifecycle.intent.value?.description ?? ''"
-    :confirm-label="lifecycle.intent.value?.confirmLabel ?? ''"
-    :preview="lifecycle.mutation.preview.value"
-    :phase="lifecycle.mutation.phase.value"
-    :error="lifecycle.mutation.error.value"
-    :committed-runtime-failure="lifecycle.mutation.committedRuntimeFailure.value"
-    :refresh-error="lifecycle.mutation.refreshError.value"
-    :danger="lifecycleDanger"
-    @cancel="lifecycle.close"
-    @confirm="lifecycle.confirm"
-    @repreview="lifecycle.repreview"
-  />
 </template>
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import * as modelService from "@/services/models";
-import * as logicalModelService from "@/services/logicalModels";
-import { toastController } from "@/services/uiFeedback";
-import { normalizeLifecycleError } from "@/composables/lifecycleErrors";
-import { useLifecycleDialog } from "@/composables/useLifecycleDialog";
-import { useLifecycleStoreRefresh } from "@/composables/useLifecycleStoreRefresh";
+import { confirm, toastController } from "@/services/uiFeedback";
+import { useCatalogStoreRefresh } from "@/composables/useCatalogStoreRefresh";
 import type { EditingProviderData } from "../types";
 import type { EditingModelData } from "@/pages/model-edit/types";
-import LifecycleImpactDialog from "@/components/lifecycle/LifecycleImpactDialog.vue";
-import QuickPublishDialog from "@/components/lifecycle/QuickPublishDialog.vue";
 import ModelEditSheet from "@/pages/model-edit/components/ModelEditSheet.vue";
 import ModelCreateSheet from "@/pages/model-edit/components/ModelCreateSheet.vue";
-import ModelBillingStatus from "@/pages/model/components/ModelBillingStatus.vue";
 import ProviderModelLogicalLinks from "./ProviderModelLogicalLinks.vue";
 import MobileCrudCard from "@/components/MobileCrudCard.vue";
 import SectionHeader from "@/components/SectionHeader.vue";
@@ -270,20 +207,7 @@ const editingData = defineModel<EditingProviderData>("editingData", { required: 
 const isSheetOpen = ref(false);
 const sheetModelId = ref<number | null>(null);
 const isCreateSheetOpen = ref(false);
-const quickPublishOpen = ref(false);
-const quickPublishIndex = ref<number | null>(null);
-const quickPublishPending = ref(false);
-const quickPublishError = ref<string | null>(null);
-const { logicalModelStore, refreshLifecycleStores } = useLifecycleStoreRefresh();
-const lifecycle = useLifecycleDialog(refreshLifecycleStores);
-const quickPublishModel = computed(() =>
-  quickPublishIndex.value === null
-    ? null
-    : editingData.value.models[quickPublishIndex.value] ?? null,
-);
-const lifecycleDanger = computed(() =>
-  lifecycle.mutation.preview.value?.projection.operation.startsWith("DELETE") ?? false,
-);
+const { logicalModelStore, refreshCatalogStores } = useCatalogStoreRefresh();
 
 onMounted(() => {
   void logicalModelStore.fetchList().catch(() => undefined);
@@ -302,13 +226,12 @@ const handleModelSheetSaved = (savedModel: EditingModelData) => {
     revision: savedModel.revision,
     public_name: savedModel.public_name,
     upstream_model_name: savedModel.upstream_model_name,
-    model_kind: savedModel.model_kind,
-    billing_mode: savedModel.billing_mode,
-    persisted_billing_mode: savedModel.billing_mode,
-    billing_readiness: savedModel.billing_readiness,
-    channel: savedModel.channel,
+    capabilities: [...savedModel.capabilities],
+    default_image_tool_model_id: savedModel.default_image_tool_model_id,
+    billing_profiles: [...savedModel.billing_profiles],
+    channel_operations: [...savedModel.channel_operations],
     is_enabled: savedModel.is_enabled,
-    is_direct_access_enabled: savedModel.direct_access_enabled,
+    direct_access_enabled: savedModel.direct_access_enabled,
   });
 };
 
@@ -318,13 +241,12 @@ const handleCreateModelSaved = (savedModel: EditingModelData) => {
     revision: savedModel.revision,
     public_name: savedModel.public_name,
     upstream_model_name: savedModel.upstream_model_name,
-    model_kind: savedModel.model_kind,
-    billing_mode: savedModel.billing_mode,
-    persisted_billing_mode: savedModel.billing_mode,
-    billing_readiness: savedModel.billing_readiness,
-    channel: savedModel.channel,
+    capabilities: [...savedModel.capabilities],
+    default_image_tool_model_id: savedModel.default_image_tool_model_id,
+    billing_profiles: [...savedModel.billing_profiles],
+    channel_operations: [...savedModel.channel_operations],
     is_enabled: savedModel.is_enabled,
-    is_direct_access_enabled: savedModel.direct_access_enabled,
+    direct_access_enabled: savedModel.direct_access_enabled,
     isEditing: false,
     checkStatus: "unchecked",
   };
@@ -355,105 +277,23 @@ const handleDeleteModel = async (index: number) => {
       return;
     }
 
-    const reconcileCommittedDelete = () => {
-      const currentIndex = data.models.findIndex((item) => item.id === modelItem.id);
-      if (currentIndex >= 0) data.models.splice(currentIndex, 1);
-    };
-    await lifecycle.show({
+    if (!(await confirm({
       title: $t("lifecycle.deleteModel.title", { name: modelItem.public_name }),
       description: $t("lifecycle.deleteModel.description"),
-      confirmLabel: $t("lifecycle.deleteModel.confirm"),
-      preview: () => modelService.previewModelDeletion(modelItem.id!),
-      apply: (preview) =>
-        modelService.applyModelDeletion(modelItem.id!, {
-          contract_version: preview.projection.contract_version,
-          state_fingerprint: preview.state_fingerprint,
-        }),
-      onApplied: () => {
-        reconcileCommittedDelete();
-        toastController.success($t("providerEditPage.alert.modelDeleteSuccess"));
-      },
-      onCommitted: reconcileCommittedDelete,
-    });
+      confirmText: $t("lifecycle.deleteModel.confirm"),
+    }))) return;
+    try {
+      await modelService.deleteModel(modelItem.id, modelItem.revision);
+      const currentIndex = data.models.findIndex((item) => item.id === modelItem.id);
+      if (currentIndex >= 0) data.models.splice(currentIndex, 1);
+      toastController.success($t("providerEditPage.alert.modelDeleteSuccess"));
+      await refreshCatalogStores();
+    } catch (error) {
+      toastController.error($t("common.unknownError"), String(error));
+    }
   } else {
     data.models.splice(index, 1);
   }
 };
-
-function openQuickPublish(index: number): void {
-  if (!editingData.value.models[index]?.id || quickPublishPending.value) return;
-  quickPublishIndex.value = index;
-  quickPublishError.value = null;
-  quickPublishOpen.value = true;
-}
-
-async function submitQuickPublish(name: string | undefined): Promise<void> {
-  const model = quickPublishModel.value;
-  if (!model?.id || quickPublishPending.value) return;
-  quickPublishPending.value = true;
-  quickPublishError.value = null;
-  try {
-    const outcome = await modelService.quickPublishLogicalModel(
-      model.id,
-      name ? { name } : {},
-    );
-    if (outcome.outcome === "CREATED") {
-      quickPublishOpen.value = false;
-      toastController.success($t("lifecycle.quickPublish.created", { name: outcome.logical_model.public_name }));
-      await refreshLifecycleStores();
-      return;
-    }
-    if (outcome.outcome === "UNCHANGED") {
-      quickPublishOpen.value = false;
-      toastController.info($t("lifecycle.quickPublish.unchanged", { name: outcome.logical_model.public_name }));
-      await refreshLifecycleStores();
-      return;
-    }
-
-    quickPublishOpen.value = false;
-    await lifecycle.show({
-      title: $t("lifecycle.switch.title", { name: outcome.logical_model.public_name }),
-      description: $t("lifecycle.switch.description"),
-      confirmLabel: $t("lifecycle.switch.confirm"),
-      preview: () =>
-        logicalModelService.previewCurrentLogicalModelTargetSwitch(
-          outcome.logical_model.id,
-          model.id!,
-        ),
-      apply: (preview) =>
-        logicalModelService.applyPreviewedLogicalModelTargetSwitch(
-          outcome.logical_model.id,
-          model.id!,
-          preview,
-        ),
-      onApplied: () => {
-        toastController.success($t("lifecycle.switch.success", { name: outcome.logical_model.public_name }));
-      },
-    });
-  } catch (error) {
-    const normalized = normalizeLifecycleError(error);
-    if (normalized.committedRuntimeFailure) {
-      quickPublishOpen.value = false;
-      toastController.warn(
-        $t("lifecycle.committedTitle"),
-        $t("lifecycle.committedDescription"),
-      );
-      await refreshLifecycleStores().catch((refreshError) => {
-        console.error("Failed to refresh after committed quick publish:", refreshError);
-      });
-    } else {
-      quickPublishError.value = normalized.publicNameConflict
-        ? $t("lifecycle.quickPublish.publicNameConflict", {
-            name: normalized.publicNameConflict.publicName,
-            owners: normalized.publicNameConflict.owners
-              .map((owner) => `${owner.base_name} (#${owner.logical_model_id})`)
-              .join(", "),
-          })
-        : normalized.message;
-    }
-  } finally {
-    quickPublishPending.value = false;
-  }
-}
 
 </script>

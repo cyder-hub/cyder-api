@@ -311,7 +311,7 @@ async fn http_exposition_honors_4096_entity_budget_and_sticky_family_disable() {
         stage: ExecutionStage::DownstreamSend,
         duration_ms: 1,
         downstream_protocol: DownstreamProtocol::Openai,
-        operation: Some(RequestOperation::Generation),
+        operation: Some(RequestOperation::Conversation),
         requested_response_mode: None,
         actual_response_mode: None,
         downstream_http_status: Some(200),
@@ -363,7 +363,7 @@ async fn http_exposition_honors_4096_entity_budget_and_sticky_family_disable() {
             .contains("cyder_api_prometheus_entity_budget_overflows_total{family=\"requests\"} 1")
     );
     assert!(overflowed.contains(
-        "cyder_api_proxy_requests_completed_total{downstream_protocol=\"openai\",operation=\"generation\",status=\"success\",stage=\"downstream_send\"} 4097"
+        "cyder_api_proxy_requests_completed_total{downstream_protocol=\"openai\",operation=\"conversation\",status=\"success\",stage=\"downstream_send\"} 4097"
     ));
 }
 

@@ -7,7 +7,7 @@ Cyder R4.8 stores complete application-Body evidence and readable atomic stream 
 3. `UPSTREAM_RESPONSE`: a finite decoded application Body, or the exact accepted upstream SSE records and normal-EOF tail.
 4. `DOWNSTREAM_RESPONSE`: a finite Body materialized by the gateway, or the exact serialized downstream events accepted before guarded delivery.
 
-Generation, Embedding, Rerank, and CountTokens attempt the stages they reach. A legal zero-length Body is `COMPLETE`; a stage that never forms has no placeholder row. Models List is a local authenticated operation and creates no Artifact. Actual response shape, not request `stream` intent, owns response capture. A normal terminal forms `COMPLETE`, an atomically readable prefix may form `PARTIAL`, and a capture failure forms `FAILED`.
+Conversation, independent image generation/edit, Embedding, Rerank, and CountTokens attempt the stages they reach. JSON, multipart attachments, Base64 content, and streaming image events remain byte-transparent application bodies; the Artifact subsystem never fetches a referenced remote image. A legal zero-length Body is `COMPLETE`; a stage that never forms has no placeholder row. Models List is a local authenticated operation and creates no Artifact. Actual response shape, not request `stream` intent, owns response capture. A normal terminal forms `COMPLETE`, an atomically readable prefix may form `PARTIAL`, and a capture failure forms `FAILED`.
 
 Artifact failure is evidence degradation, not an execution dependency. Admission, capacity, compression, storage, timeout, reconciliation, read, or database failure does not change the already-selected proxy response. Cyder does not retry, backfill, sample, mirror, or fall back to another backend for an Artifact business write.
 
@@ -205,6 +205,11 @@ Local and S3 are intentionally indistinguishable to the workbench: the same appl
 - `DEGRADED`: fix permissions, policy, capacity, network, TLS, service health, or unknown namespace contents. Historical reads remain allowed when safe; new capture stays closed until recovery succeeds.
 
 The Artifact service has no multi-member gzip, index, Range API, presigned URL, cross-backend copy, dual write, automatic fallback, cleanup command, retention/deletion product, response sanitizer, server-side diff/search/export, bundle, replay, or native MinIO runtime path. R4.9 browser analysis does not change that storage/API boundary.
+
+The R10.2 business-schema cutover uses a new Artifact root or S3 prefix so the
+new reconciler cannot classify old metadata or objects as current orphans. The
+full stop, rebuild, verification, and rollback sequence is in the
+[R10.2 operator cutover](r10.2-operator-cutover.md).
 
 The surrounding Manager, outbound, deployment, and R9.7 acceptance boundaries
 are summarized in [Security hardening and acceptance](security-hardening.md).

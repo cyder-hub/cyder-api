@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::usage::UsageIssueReason;
+use crate::usage::v2::UsageV2IssueReason;
 
 pub use crate::payload::MAX_DIAGNOSTIC_PAYLOAD_BYTES;
 
@@ -17,7 +17,7 @@ pub(crate) const MAX_TRANSFORM_ISSUE_EVENTS_PER_SEGMENT_V5: usize = 32;
 pub(crate) const MAX_TRANSFORM_EVENTS_PER_SEGMENT_V5: usize = 34;
 pub(crate) const MAX_TRANSFORM_SEGMENTS_V5: usize = 2;
 pub(crate) const MAX_TRANSFORM_EVENTS_V5: usize = 66;
-pub(crate) const MAX_USAGE_EVENTS_V5: usize = UsageIssueReason::ALL.len();
+pub(crate) const MAX_USAGE_EVENTS_V5: usize = UsageV2IssueReason::ALL.len();
 
 pub(super) const MAX_RECORDED_DECISION_EVENTS_V5: usize = MAX_DIAGNOSTIC_EVENTS_V5 - 1;
 const _: () = assert!(

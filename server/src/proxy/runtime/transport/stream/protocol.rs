@@ -57,9 +57,9 @@ pub(super) async fn sync_stream_usage_to_evidence_context(
             Ok(Some(quantity)) => {
                 let context = evidence_context.lock().await;
                 match context.evidence.observe_usage_meter(
-                    UsageMeter::ImageOutputCount,
+                    WireMeter::ImageOutputCount,
                     quantity,
-                    UsageEvidenceSource::DerivedExact,
+                    WireEvidenceSource::DerivedExact,
                 ) {
                     Ok(true) => {}
                     Ok(false) => crate::warn_event!(
@@ -194,7 +194,20 @@ pub(super) fn is_downstream_terminal_event(
         return false;
     };
     match downstream_protocol {
-        DownstreamProtocol::Openai => data.get("error").is_some(),
+        DownstreamProtocol::Openai => {
+            data.get("error").is_some()
+                || matches!(
+                    data.get("type").and_then(serde_json::Value::as_str),
+                    Some(
+                        "image_generation.completed"
+                            | "image_generation.done"
+                            | "image_generation.failed"
+                            | "image_edit.completed"
+                            | "image_edit.done"
+                            | "image_edit.failed"
+                    )
+                )
+        }
         DownstreamProtocol::Responses => {
             event.event.as_deref() == Some("error")
                 || matches!(
@@ -227,6 +240,24 @@ pub(super) fn is_downstream_terminal_event(
                 || data
                     .pointer("/promptFeedback/blockReason")
                     .is_some_and(|reason| !reason.is_null())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_images_completed_event_is_terminal_without_done_event() {
+        for kind in ["image_generation.completed", "image_edit.completed"] {
+            assert!(is_downstream_terminal_event(
+                DownstreamProtocol::Openai,
+                &SseEvent {
+                    data: serde_json::json!({"type": kind, "b64_json": "AA=="}).to_string(),
+                    ..Default::default()
+                }
+            ));
         }
     }
 }

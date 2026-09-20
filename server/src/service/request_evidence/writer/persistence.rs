@@ -1,11 +1,99 @@
 use super::*;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum V17PersistOutcome {
+    Inserted {
+        request_record_id: i64,
+        credit_account: Option<CreditAccountSnapshot>,
+    },
+    AlreadyPersisted,
+    Conflict,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct V17PersistenceError {
+    pub(super) category: EvidenceErrorCategory,
+    pub(super) transient: bool,
+}
+
+impl V17PersistenceError {
+    const fn category(self) -> EvidenceErrorCategory {
+        self.category
+    }
+
+    const fn is_transient(self) -> bool {
+        self.transient
+    }
+
+    fn from_store(error: TerminalStoreV17Error) -> Self {
+        match error {
+            TerminalStoreV17Error::Persistence(error) => Self::from_persistence(error),
+            TerminalStoreV17Error::InvalidInput => Self {
+                category: EvidenceErrorCategory::Validation,
+                transient: false,
+            },
+            TerminalStoreV17Error::IdempotencyConflict
+            | TerminalStoreV17Error::InconsistentGraph
+            | TerminalStoreV17Error::CreditConflict => Self {
+                category: EvidenceErrorCategory::Invariant,
+                transient: false,
+            },
+        }
+    }
+
+    fn from_persistence(error: cyder_database::error::PersistenceError) -> Self {
+        use cyder_database::error::PersistenceError;
+        match error {
+            PersistenceError::QueueFull { .. } => Self {
+                category: EvidenceErrorCategory::RuntimeQueueFull,
+                transient: true,
+            },
+            PersistenceError::AcquireTimeout { .. } => Self {
+                category: EvidenceErrorCategory::AcquireTimeout,
+                transient: true,
+            },
+            PersistenceError::PoolAcquire { .. } => Self {
+                category: EvidenceErrorCategory::PoolAcquire,
+                transient: true,
+            },
+            PersistenceError::OperationDeadlineExceeded { .. } => Self {
+                category: EvidenceErrorCategory::OperationDeadline,
+                transient: true,
+            },
+            PersistenceError::ResultChannelClosed => Self {
+                category: EvidenceErrorCategory::ResultChannelClosed,
+                transient: true,
+            },
+            PersistenceError::Execution { .. } | PersistenceError::ReadinessUnavailable { .. } => {
+                Self {
+                    category: EvidenceErrorCategory::Execution,
+                    transient: true,
+                }
+            }
+            PersistenceError::ShuttingDown => Self {
+                category: EvidenceErrorCategory::Shutdown,
+                transient: false,
+            },
+            PersistenceError::ParamInvalid(_)
+            | PersistenceError::DatabaseFatal(_)
+            | PersistenceError::DatabaseDup(_)
+            | PersistenceError::NotFound(_)
+            | PersistenceError::ApiKeySecretUnavailable
+            | PersistenceError::InternalServerError(_)
+            | PersistenceError::NestedOperation => Self {
+                category: EvidenceErrorCategory::Invariant,
+                transient: false,
+            },
+        }
+    }
+}
+
 #[async_trait::async_trait]
 pub(super) trait EvidencePersister: Send + Sync {
     async fn persist(
         &self,
-        envelope: &EvidenceEnvelopeV16,
-    ) -> Result<PersistOutcome, EvidencePersistenceError>;
+        input: &TerminalRequestInputV17,
+    ) -> Result<V17PersistOutcome, V17PersistenceError>;
 }
 
 pub(super) struct RepositoryEvidencePersister {
@@ -16,9 +104,39 @@ pub(super) struct RepositoryEvidencePersister {
 impl EvidencePersister for RepositoryEvidencePersister {
     async fn persist(
         &self,
-        envelope: &EvidenceEnvelopeV16,
-    ) -> Result<PersistOutcome, EvidencePersistenceError> {
-        RequestRecordRepository::persist_envelope(self.database.as_ref(), envelope).await
+        input: &TerminalRequestInputV17,
+    ) -> Result<V17PersistOutcome, V17PersistenceError> {
+        match TerminalStoreV17::persist(self.database.as_ref(), input.clone()).await {
+            Ok(cyder_database::terminal_v17::TerminalPersistOutcomeV17::Inserted) => {
+                let credit_account = match input
+                    .envelope
+                    .request_record()
+                    .execution
+                    .as_ref()
+                    .and_then(|execution| execution.credit.as_ref())
+                {
+                    Some(credit) => cyder_database::credit_account::CreditAccountRepository::load(
+                        self.database.as_ref(),
+                        credit.credit_account_id,
+                    )
+                    .await
+                    .map_err(|_| V17PersistenceError {
+                        category: EvidenceErrorCategory::Invariant,
+                        transient: false,
+                    })?,
+                    None => None,
+                };
+                Ok(V17PersistOutcome::Inserted {
+                    request_record_id: input.record_id,
+                    credit_account,
+                })
+            }
+            Ok(cyder_database::terminal_v17::TerminalPersistOutcomeV17::Existing) => {
+                Ok(V17PersistOutcome::AlreadyPersisted)
+            }
+            Err(TerminalStoreV17Error::IdempotencyConflict) => Ok(V17PersistOutcome::Conflict),
+            Err(error) => Err(V17PersistenceError::from_store(error)),
+        }
     }
 }
 
@@ -42,7 +160,8 @@ pub(super) async fn process_submission(
     mut submission: BufferedSubmission,
     notification_sender: &mpsc::Sender<PostCommitNotification>,
 ) {
-    let envelope = submission.take_envelope();
+    let input = submission.take_input();
+    let envelope = &input.envelope;
     let request_id = envelope.request_id().as_str().to_string();
     let config = submission.shared.config.clone();
     let mut attempt_count = 1_u32;
@@ -54,7 +173,7 @@ pub(super) async fn process_submission(
             request_id = &request_id,
             attempt = attempt_count,
         );
-        let attempt = AssertUnwindSafe(persister.persist(&envelope))
+        let attempt = AssertUnwindSafe(persister.persist(&input))
             .catch_unwind()
             .await;
         let result = match attempt {
@@ -78,24 +197,23 @@ pub(super) async fn process_submission(
         };
 
         match result {
-            Ok(PersistOutcome::Inserted {
+            Ok(V17PersistOutcome::Inserted {
                 request_record_id,
                 credit_account,
             }) => {
                 record_recoveries(&submission.shared, &transient_categories, attempt_count);
                 let credit_lease = submission.take_credit_lease();
+                let record = envelope.request_record();
                 let context = RequestRecordPersistedContext {
                     request_record_id,
                     request_id: request_id.clone(),
-                    api_key_id: envelope.request_record().api_key().id,
-                    completed_at: envelope.request_record().timing().completed_at,
+                    api_key_id: record.api_key_id,
+                    completed_at: input.received_at.saturating_add(input.total_duration_ms),
                     credit_account,
                     #[cfg(test)]
-                    final_error_stage: (envelope.request_record().outcome().status
-                        != cyder_domain::enums::RequestRecordStatus::Success)
-                        .then_some(envelope.request_record().outcome().stage),
+                    final_error_stage: None,
                     #[cfg(test)]
-                    response_visibility: envelope.request_record().outcome().visibility,
+                    response_visibility: cyder_domain::enums::ResponseVisibility::Unknown,
                 };
                 crate::debug_event!(
                     "persistence.request_record_inserted",
@@ -112,7 +230,7 @@ pub(super) async fn process_submission(
                 .await;
                 return;
             }
-            Ok(PersistOutcome::AlreadyPersisted { .. }) => {
+            Ok(V17PersistOutcome::AlreadyPersisted) => {
                 record_recoveries(&submission.shared, &transient_categories, attempt_count);
                 if let Some(lease) = submission.take_credit_lease() {
                     lease.release().await;
@@ -129,22 +247,12 @@ pub(super) async fn process_submission(
                 );
                 return;
             }
-            Ok(PersistOutcome::Conflict {
-                existing_request_record_id,
-                conflict_kind,
-            }) => {
+            Ok(V17PersistOutcome::Conflict) => {
                 record_recoveries(&submission.shared, &transient_categories, attempt_count);
                 if let Some(lease) = submission.take_credit_lease() {
                     lease.release().await;
                 }
-                let reason = match conflict_kind {
-                    EvidenceConflictKind::ConflictingTerminal => {
-                        EvidenceGapReason::ConflictingTerminal
-                    }
-                    EvidenceConflictKind::RecordWithoutDetail => {
-                        EvidenceGapReason::RecordWithoutDetail
-                    }
-                };
+                let reason = EvidenceGapReason::ConflictingTerminal;
                 submission.complete(
                     EvidenceSubmissionOutcome::Conflict(reason),
                     attempt_count,
@@ -153,9 +261,8 @@ pub(super) async fn process_submission(
                 crate::warn_event!(
                     "persistence.request_record_conflict",
                     request_id = &request_id,
-                    existing_request_record_id = existing_request_record_id,
                     schema_version = envelope.schema_version(),
-                    digest_prefix = &envelope.content_sha256()[..12],
+                    digest_prefix = &envelope.content_digest()[..12],
                     reason = reason.as_str(),
                 );
                 return;

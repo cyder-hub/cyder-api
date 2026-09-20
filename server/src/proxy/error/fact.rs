@@ -104,7 +104,8 @@ impl ProxyErrorCodeExt for ProxyErrorCode {
             | Self::UpstreamRateLimitError => StatusCode::TOO_MANY_REQUESTS,
             Self::BillingServiceUnavailable
             | Self::ConfigurationRestartRequiredError
-            | Self::GatewayShutdownError => StatusCode::SERVICE_UNAVAILABLE,
+            | Self::GatewayShutdownError
+            | Self::ImageCapacityUnavailable => StatusCode::SERVICE_UNAVAILABLE,
             Self::ClientCancelledError => {
                 StatusCode::from_u16(499).expect("499 should be a valid status code")
             }
@@ -142,6 +143,9 @@ impl ProxyErrorCodeExt for ProxyErrorCode {
             Self::QuotaExhaustedError => "The API key quota was exhausted.",
             Self::CreditBalanceExhausted => "The API key credit balance is exhausted.",
             Self::BillingServiceUnavailable => "The service is temporarily unavailable.",
+            Self::ImageCapacityUnavailable => {
+                "The image generation service is temporarily at capacity."
+            }
             Self::ConfigurationRestartRequiredError => {
                 "The gateway configuration requires a process restart."
             }
@@ -189,7 +193,8 @@ impl ProxyErrorCodeExt for ProxyErrorCode {
             | Self::CreditBalanceExhausted
             | Self::ClientCancelledError
             | Self::ConfigurationRestartRequiredError
-            | Self::GatewayShutdownError => ProxyLogLevel::Debug,
+            | Self::GatewayShutdownError
+            | Self::ImageCapacityUnavailable => ProxyLogLevel::Debug,
             Self::RequestPatchConflictError
             | Self::ServerError
             | Self::BillingServiceUnavailable
@@ -515,7 +520,7 @@ mod tests {
 
     #[test]
     fn stable_error_metadata_is_exhaustive_and_unique() {
-        assert_eq!(ProxyErrorCode::ALL.len(), 30);
+        assert_eq!(ProxyErrorCode::ALL.len(), 31);
         let codes = ProxyErrorCode::ALL
             .iter()
             .map(|code| code.as_str())
@@ -530,6 +535,7 @@ mod tests {
                         ProxyErrorCode::CreditBalanceExhausted
                             | ProxyErrorCode::BillingServiceUnavailable
                             | ProxyErrorCode::ConfigurationRestartRequiredError
+                            | ProxyErrorCode::ImageCapacityUnavailable
                     )
             );
             assert!(!code.default_public_message().is_empty());
@@ -739,6 +745,10 @@ mod tests {
             (
                 ProxyErrorCode::UpstreamResponseError,
                 StatusCode::BAD_GATEWAY,
+            ),
+            (
+                ProxyErrorCode::ImageCapacityUnavailable,
+                StatusCode::SERVICE_UNAVAILABLE,
             ),
         ];
 

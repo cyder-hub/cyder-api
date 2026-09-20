@@ -4,16 +4,16 @@ use serde::{
 };
 use serde_json::{Map, Value};
 
-use cyder_domain::usage::{
-    UsageDomainError, UsageEvidenceSource, UsageField, UsageIssueReason, UsageMeter,
-    UsageObservation, UsageProducerProfile,
+use crate::wire_usage::{
+    WireEvidenceSource, WireField, WireIssueReason, WireMeter, WireUsageError,
+    WireUsageObservation, WireUsageProfile,
 };
 
-const TOKEN_FIELDS: [UsageField; 4] = [
-    UsageField::Meter(UsageMeter::TokenUncachedInput),
-    UsageField::Meter(UsageMeter::TokenCacheWrite),
-    UsageField::Meter(UsageMeter::TokenCacheRead),
-    UsageField::Meter(UsageMeter::TokenOutput),
+const TOKEN_FIELDS: [WireField; 4] = [
+    WireField::Meter(WireMeter::TokenUncachedInput),
+    WireField::Meter(WireMeter::TokenCacheWrite),
+    WireField::Meter(WireMeter::TokenCacheRead),
+    WireField::Meter(WireMeter::TokenOutput),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,12 +135,12 @@ struct AnthropicStreamEventKind<'a> {
 }
 
 impl WireQuantity {
-    const fn issue_reason(self) -> Option<UsageIssueReason> {
+    const fn issue_reason(self) -> Option<WireIssueReason> {
         match self {
             Self::Known(_) => None,
-            Self::Missing => Some(UsageIssueReason::ExpectedFieldMissing),
-            Self::Malformed => Some(UsageIssueReason::MalformedValue),
-            Self::Overflow => Some(UsageIssueReason::ArithmeticOverflow),
+            Self::Missing => Some(WireIssueReason::ExpectedFieldMissing),
+            Self::Malformed => Some(WireIssueReason::MalformedValue),
+            Self::Overflow => Some(WireIssueReason::ArithmeticOverflow),
         }
     }
 }
@@ -148,7 +148,7 @@ impl WireQuantity {
 #[derive(Clone, Copy, Debug, Default)]
 struct ReducedField {
     quantity: Option<i64>,
-    issue: Option<UsageIssueReason>,
+    issue: Option<WireIssueReason>,
 }
 
 impl ReducedField {
@@ -160,9 +160,9 @@ impl ReducedField {
                 Some(existing) => {
                     self.quantity = None;
                     self.issue = Some(if quantity < existing {
-                        UsageIssueReason::SnapshotRegression
+                        WireIssueReason::SnapshotRegression
                     } else {
-                        UsageIssueReason::ComponentConflict
+                        WireIssueReason::ComponentConflict
                     });
                 }
             },
@@ -181,7 +181,7 @@ impl ReducedField {
                 Some(existing) if quantity >= existing => self.quantity = Some(quantity),
                 Some(_) => {
                     self.quantity = None;
-                    self.issue = Some(UsageIssueReason::SnapshotRegression);
+                    self.issue = Some(WireIssueReason::SnapshotRegression);
                 }
             },
             WireQuantity::Missing => {}
@@ -195,7 +195,7 @@ impl ReducedField {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct AnthropicUsageReducer {
-    profile: Option<UsageProducerProfile>,
+    profile: Option<WireUsageProfile>,
     uncached_input: ReducedField,
     cache_write: ReducedField,
     cache_read: ReducedField,
@@ -206,14 +206,14 @@ pub(crate) struct AnthropicUsageReducer {
 impl AnthropicUsageReducer {
     pub(crate) fn deepseek_messages() -> Self {
         Self {
-            profile: Some(UsageProducerProfile::DeepseekMessagesGeneration),
+            profile: Some(WireUsageProfile::DeepseekMessagesConversation),
             ..Self::default()
         }
     }
     pub(crate) fn observe_event_bytes(&mut self, event: &str) -> bool {
-        if self.profile == Some(UsageProducerProfile::DeepseekMessagesGeneration) {
+        if self.profile == Some(WireUsageProfile::DeepseekMessagesConversation) {
             let conflicts = crate::transform::channel_usage::duplicate_fields(
-                UsageProducerProfile::DeepseekMessagesGeneration,
+                WireUsageProfile::DeepseekMessagesConversation,
                 event.as_bytes(),
             );
             if !conflicts.is_empty()
@@ -225,15 +225,13 @@ impl AnthropicUsageReducer {
                 let observed = self.observe_wire_event_bytes(&normalized);
                 for field in conflicts {
                     let reduced = match field {
-                        UsageField::Meter(UsageMeter::TokenUncachedInput) => {
-                            &mut self.uncached_input
-                        }
-                        UsageField::Meter(UsageMeter::TokenCacheRead) => &mut self.cache_read,
-                        UsageField::Meter(UsageMeter::TokenOutput) => &mut self.output,
+                        WireField::Meter(WireMeter::TokenUncachedInput) => &mut self.uncached_input,
+                        WireField::Meter(WireMeter::TokenCacheRead) => &mut self.cache_read,
+                        WireField::Meter(WireMeter::TokenOutput) => &mut self.output,
                         _ => continue,
                     };
                     reduced.quantity = None;
-                    reduced.issue = Some(UsageIssueReason::ComponentConflict);
+                    reduced.issue = Some(WireIssueReason::ComponentConflict);
                 }
                 return observed;
             }
@@ -251,13 +249,13 @@ impl AnthropicUsageReducer {
                 return match event_type {
                     Some("message_start") => {
                         self.saw_usage = true;
-                        self.degrade_input_fields(UsageIssueReason::MalformedValue);
+                        self.degrade_input_fields(WireIssueReason::MalformedValue);
                         true
                     }
                     Some("message_delta") => {
                         self.saw_usage = true;
                         self.output.quantity = None;
-                        self.output.issue = Some(UsageIssueReason::MalformedValue);
+                        self.output.issue = Some(WireIssueReason::MalformedValue);
                         true
                     }
                     _ => false,
@@ -303,12 +301,12 @@ impl AnthropicUsageReducer {
         };
         self.saw_usage = true;
         self.uncached_input.observe_fixed(usage.input_tokens);
-        if self.profile != Some(UsageProducerProfile::DeepseekMessagesGeneration) {
+        if self.profile != Some(WireUsageProfile::DeepseekMessagesConversation) {
             self.cache_write
                 .observe_fixed(usage.cache_creation_input_tokens);
         }
         self.cache_read.observe_fixed(usage.cache_read_input_tokens);
-        if self.profile == Some(UsageProducerProfile::DeepseekMessagesGeneration) {
+        if self.profile == Some(WireUsageProfile::DeepseekMessagesConversation) {
             self.output.observe_cumulative(usage.output_tokens);
         }
         true
@@ -330,12 +328,12 @@ impl AnthropicUsageReducer {
         };
         self.saw_usage = true;
         let Some(usage) = usage.as_object() else {
-            self.degrade_input_fields(UsageIssueReason::MalformedValue);
+            self.degrade_input_fields(WireIssueReason::MalformedValue);
             return true;
         };
         self.uncached_input
             .observe_fixed(read_quantity(usage, "input_tokens"));
-        if self.profile != Some(UsageProducerProfile::DeepseekMessagesGeneration) {
+        if self.profile != Some(WireUsageProfile::DeepseekMessagesConversation) {
             self.cache_write
                 .observe_fixed(read_quantity(usage, "cache_creation_input_tokens"));
         }
@@ -351,7 +349,7 @@ impl AnthropicUsageReducer {
         };
         self.saw_usage = true;
         let Some(usage) = usage.as_object() else {
-            self.output.issue = Some(UsageIssueReason::MalformedValue);
+            self.output.issue = Some(WireIssueReason::MalformedValue);
             self.output.quantity = None;
             return true;
         };
@@ -360,7 +358,7 @@ impl AnthropicUsageReducer {
         true
     }
 
-    fn degrade_input_fields(&mut self, reason: UsageIssueReason) {
+    fn degrade_input_fields(&mut self, reason: WireIssueReason) {
         for field in [
             &mut self.uncached_input,
             &mut self.cache_write,
@@ -379,72 +377,72 @@ impl AnthropicUsageReducer {
             self.output,
         ]
         .into_iter()
-        .any(|field| field.issue == Some(UsageIssueReason::SnapshotRegression))
+        .any(|field| field.issue == Some(WireIssueReason::SnapshotRegression))
     }
 
     pub(crate) fn finish(
         &self,
         usage_required: bool,
-    ) -> Result<Option<UsageObservation>, UsageDomainError> {
+    ) -> Result<Option<WireUsageObservation>, WireUsageError> {
         if !self.saw_usage && !usage_required {
             return Ok(None);
         }
         let profile = self
             .profile
-            .unwrap_or(UsageProducerProfile::AnthropicGeneration);
-        let mut observation = UsageObservation::dispatched(profile);
+            .unwrap_or(WireUsageProfile::AnthropicConversation);
+        let mut observation = WireUsageObservation::dispatched(profile);
         for (meter, field) in [
-            (UsageMeter::TokenUncachedInput, self.uncached_input),
-            (UsageMeter::TokenCacheWrite, self.cache_write),
-            (UsageMeter::TokenCacheRead, self.cache_read),
-            (UsageMeter::TokenOutput, self.output),
+            (WireMeter::TokenUncachedInput, self.uncached_input),
+            (WireMeter::TokenCacheWrite, self.cache_write),
+            (WireMeter::TokenCacheRead, self.cache_read),
+            (WireMeter::TokenOutput, self.output),
         ] {
             if !profile.is_meter_applicable(meter) {
                 continue;
             }
             match (field.quantity, field.issue) {
-                (_, Some(reason)) => observation.degrade(UsageField::Meter(meter), reason)?,
+                (_, Some(reason)) => observation.degrade(WireField::Meter(meter), reason)?,
                 (Some(quantity), None) => observation.observe_meter(
                     meter,
                     quantity,
-                    UsageEvidenceSource::ProviderReported,
+                    WireEvidenceSource::ProviderReported,
                 )?,
                 (None, None) if usage_required => observation.degrade(
-                    UsageField::Meter(meter),
-                    UsageIssueReason::ExpectedFieldMissing,
+                    WireField::Meter(meter),
+                    WireIssueReason::ExpectedFieldMissing,
                 )?,
                 (None, None) => {}
             }
         }
-        if profile == UsageProducerProfile::DeepseekMessagesGeneration {
+        if profile == WireUsageProfile::DeepseekMessagesConversation {
             let known = |meter| match observation.meters().get(meter) {
-                cyder_domain::usage::UsageValue::Known { quantity, .. } => Some(quantity.get()),
+                crate::wire_usage::WireValue::Known { quantity, .. } => Some(quantity.get()),
                 _ => None,
             };
             if let (Some(input), Some(cached)) = (
-                known(UsageMeter::TokenUncachedInput),
-                known(UsageMeter::TokenCacheRead),
+                known(WireMeter::TokenUncachedInput),
+                known(WireMeter::TokenCacheRead),
             ) {
                 if let Some(total_input) = input.checked_add(cached) {
-                    if known(UsageMeter::TokenOutput)
+                    if known(WireMeter::TokenOutput)
                         .is_some_and(|output| total_input.checked_add(output).is_none())
                     {
                         for meter in [
-                            UsageMeter::TokenUncachedInput,
-                            UsageMeter::TokenCacheRead,
-                            UsageMeter::TokenOutput,
+                            WireMeter::TokenUncachedInput,
+                            WireMeter::TokenCacheRead,
+                            WireMeter::TokenOutput,
                         ] {
                             observation.degrade(
-                                UsageField::Meter(meter),
-                                UsageIssueReason::ArithmeticOverflow,
+                                WireField::Meter(meter),
+                                WireIssueReason::ArithmeticOverflow,
                             )?;
                         }
                     }
                 } else {
-                    for meter in [UsageMeter::TokenUncachedInput, UsageMeter::TokenCacheRead] {
+                    for meter in [WireMeter::TokenUncachedInput, WireMeter::TokenCacheRead] {
                         observation.degrade(
-                            UsageField::Meter(meter),
-                            UsageIssueReason::ArithmeticOverflow,
+                            WireField::Meter(meter),
+                            WireIssueReason::ArithmeticOverflow,
                         )?;
                     }
                 }
@@ -458,7 +456,7 @@ impl AnthropicUsageReducer {
 fn observe_anthropic_stream_usage<'a>(
     events: impl IntoIterator<Item = &'a Value>,
     usage_required: bool,
-) -> Result<Option<UsageObservation>, UsageDomainError> {
+) -> Result<Option<WireUsageObservation>, WireUsageError> {
     let mut reducer = AnthropicUsageReducer::default();
     for event in events {
         reducer.observe_event(event);
@@ -469,7 +467,7 @@ fn observe_anthropic_stream_usage<'a>(
 pub fn observe_anthropic_response_usage_bytes(
     body: &[u8],
     usage_required: bool,
-) -> Result<Option<UsageObservation>, UsageDomainError> {
+) -> Result<Option<WireUsageObservation>, WireUsageError> {
     let body = match serde_json::from_slice::<Value>(body) {
         Ok(body) => body,
         Err(_) if usage_required => {
@@ -477,7 +475,7 @@ pub fn observe_anthropic_response_usage_bytes(
             degrade_fields(
                 &mut observation,
                 TOKEN_FIELDS,
-                UsageIssueReason::MalformedValue,
+                WireIssueReason::MalformedValue,
             )?;
             return Ok(Some(observation));
         }
@@ -489,7 +487,7 @@ pub fn observe_anthropic_response_usage_bytes(
             degrade_fields(
                 &mut observation,
                 TOKEN_FIELDS,
-                UsageIssueReason::ExpectedFieldMissing,
+                WireIssueReason::ExpectedFieldMissing,
             )?;
             Ok(Some(observation))
         } else {
@@ -501,7 +499,7 @@ pub fn observe_anthropic_response_usage_bytes(
         degrade_fields(
             &mut observation,
             TOKEN_FIELDS,
-            UsageIssueReason::MalformedValue,
+            WireIssueReason::MalformedValue,
         )?;
         return Ok(Some(observation));
     };
@@ -509,28 +507,28 @@ pub fn observe_anthropic_response_usage_bytes(
     let mut observation = anthropic_observation();
     for (meter, quantity) in [
         (
-            UsageMeter::TokenUncachedInput,
+            WireMeter::TokenUncachedInput,
             read_quantity(usage, "input_tokens"),
         ),
         (
-            UsageMeter::TokenCacheWrite,
+            WireMeter::TokenCacheWrite,
             read_quantity(usage, "cache_creation_input_tokens"),
         ),
         (
-            UsageMeter::TokenCacheRead,
+            WireMeter::TokenCacheRead,
             read_quantity(usage, "cache_read_input_tokens"),
         ),
         (
-            UsageMeter::TokenOutput,
+            WireMeter::TokenOutput,
             read_quantity(usage, "output_tokens"),
         ),
     ] {
         match quantity {
             WireQuantity::Known(quantity) => {
-                observation.observe_meter(meter, quantity, UsageEvidenceSource::ProviderReported)?
+                observation.observe_meter(meter, quantity, WireEvidenceSource::ProviderReported)?
             }
             other => observation.degrade(
-                UsageField::Meter(meter),
+                WireField::Meter(meter),
                 other
                     .issue_reason()
                     .expect("non-known Anthropic quantity must carry a controlled reason"),
@@ -540,8 +538,8 @@ pub fn observe_anthropic_response_usage_bytes(
     Ok(Some(observation))
 }
 
-fn anthropic_observation() -> UsageObservation {
-    UsageObservation::dispatched(UsageProducerProfile::AnthropicGeneration)
+fn anthropic_observation() -> WireUsageObservation {
+    WireUsageObservation::dispatched(WireUsageProfile::AnthropicConversation)
 }
 
 fn read_quantity(object: &Map<String, Value>, field: &str) -> WireQuantity {
@@ -563,10 +561,10 @@ fn read_quantity(object: &Map<String, Value>, field: &str) -> WireQuantity {
 }
 
 fn degrade_fields(
-    observation: &mut UsageObservation,
-    fields: impl IntoIterator<Item = UsageField>,
-    reason: UsageIssueReason,
-) -> Result<(), UsageDomainError> {
+    observation: &mut WireUsageObservation,
+    fields: impl IntoIterator<Item = WireField>,
+    reason: WireIssueReason,
+) -> Result<(), WireUsageError> {
     for field in fields {
         observation.degrade(field, reason)?;
     }
@@ -578,7 +576,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use cyder_domain::usage::UsageValue;
+    use crate::wire_usage::WireValue;
 
     #[test]
     fn non_stream_preserves_four_mutually_exclusive_components_and_zero() {
@@ -613,8 +611,8 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(
-            missing.meters().get(UsageMeter::TokenCacheWrite),
-            UsageValue::Unavailable,
+            missing.meters().get(WireMeter::TokenCacheWrite),
+            WireValue::Unavailable,
         );
         for bytes in [
             br#"{"usage":{"input_tokens":-1,"cache_creation_input_tokens":0,"cache_read_input_tokens":"three","output_tokens":7}}"#.as_slice(),
@@ -644,20 +642,20 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(
-            observed.meters().get(UsageMeter::TokenUncachedInput),
-            UsageValue::known(11, UsageEvidenceSource::ProviderReported).unwrap(),
+            observed.meters().get(WireMeter::TokenUncachedInput),
+            WireValue::known(11, WireEvidenceSource::ProviderReported).unwrap(),
         );
         assert_eq!(
-            observed.meters().get(UsageMeter::TokenCacheWrite),
-            UsageValue::known(2, UsageEvidenceSource::ProviderReported).unwrap(),
+            observed.meters().get(WireMeter::TokenCacheWrite),
+            WireValue::known(2, WireEvidenceSource::ProviderReported).unwrap(),
         );
         assert_eq!(
-            observed.meters().get(UsageMeter::TokenCacheRead),
-            UsageValue::known(3, UsageEvidenceSource::ProviderReported).unwrap(),
+            observed.meters().get(WireMeter::TokenCacheRead),
+            WireValue::known(3, WireEvidenceSource::ProviderReported).unwrap(),
         );
         assert_eq!(
-            observed.meters().get(UsageMeter::TokenOutput),
-            UsageValue::known(7, UsageEvidenceSource::ProviderReported).unwrap(),
+            observed.meters().get(WireMeter::TokenOutput),
+            WireValue::known(7, WireEvidenceSource::ProviderReported).unwrap(),
         );
     }
 
@@ -679,7 +677,7 @@ mod tests {
             observed
                 .issues()
                 .iter()
-                .any(|issue| issue.reason == UsageIssueReason::SnapshotRegression)
+                .any(|issue| issue.reason == WireIssueReason::SnapshotRegression)
         );
 
         let start_only = [json!({"type":"message_start","message":{"usage":{
@@ -692,8 +690,8 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(
-            partial.meters().get(UsageMeter::TokenOutput),
-            UsageValue::Unavailable,
+            partial.meters().get(WireMeter::TokenOutput),
+            WireValue::Unavailable,
         );
     }
 }

@@ -1,3 +1,0 @@
-ALTER TABLE cost_analysis_measure_projection DROP COLUMN usd_capture_source;
-ALTER TABLE cost_analysis_measure_projection DROP COLUMN usd_amount_picos;
-ALTER TABLE cost_analysis_measure_projection DROP COLUMN usd_coverage;

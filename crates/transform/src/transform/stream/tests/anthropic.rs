@@ -547,20 +547,20 @@ fn anthropic_strict_stream_usage_merges_start_and_cumulative_delta_fields() {
         .unwrap()
         .expect("Anthropic field reducer observation");
     assert_eq!(
-        observed.meters().get(UsageMeter::TokenUncachedInput),
-        UsageValue::known(11, UsageEvidenceSource::ProviderReported).unwrap(),
+        observed.meters().get(WireMeter::TokenUncachedInput),
+        WireValue::known(11, WireEvidenceSource::ProviderReported).unwrap(),
     );
     assert_eq!(
-        observed.meters().get(UsageMeter::TokenCacheWrite),
-        UsageValue::known(2, UsageEvidenceSource::ProviderReported).unwrap(),
+        observed.meters().get(WireMeter::TokenCacheWrite),
+        WireValue::known(2, WireEvidenceSource::ProviderReported).unwrap(),
     );
     assert_eq!(
-        observed.meters().get(UsageMeter::TokenCacheRead),
-        UsageValue::known(3, UsageEvidenceSource::ProviderReported).unwrap(),
+        observed.meters().get(WireMeter::TokenCacheRead),
+        WireValue::known(3, WireEvidenceSource::ProviderReported).unwrap(),
     );
     assert_eq!(
-        observed.meters().get(UsageMeter::TokenOutput),
-        UsageValue::known(7, UsageEvidenceSource::ProviderReported).unwrap(),
+        observed.meters().get(WireMeter::TokenOutput),
+        WireValue::known(7, WireEvidenceSource::ProviderReported).unwrap(),
     );
 }
 

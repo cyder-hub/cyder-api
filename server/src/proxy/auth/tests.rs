@@ -498,7 +498,7 @@ async fn async_auth_cache_and_database_failure_contracts_are_stable() {
 }
 
 #[tokio::test]
-async fn proxy_auth_api_key_rotation_immediately_replaces_hash_authentication() {
+async fn proxy_auth_api_key_rotation_and_explicit_replacement_update_authentication() {
     let database = TestDatabase::new_sqlite_default("proxy-api-key-rotation.sqlite").await;
     (async {
             let base = create_test_app_state(database.clone()).await;
@@ -571,6 +571,35 @@ let admin = Arc::new(AdminServices::new(
                 check_system_api_key(
                     &app_state,
                     &rotated.api_key,
+                    ApiKeyPosition::AuthorizationHeader,
+                )
+                .await
+                .is_ok()
+            );
+
+            let explicit_secret = "existing-production-api-key".to_string();
+            let replaced = app_state
+                .admin()
+                .api_key
+                .set_api_key_secret(created.detail.id, explicit_secret.clone())
+                .await
+                .expect("proxy key should accept an explicit replacement secret");
+            assert_eq!(replaced.api_key, explicit_secret);
+            let error = match check_system_api_key(
+                &app_state,
+                &rotated.api_key,
+                ApiKeyPosition::AuthorizationHeader,
+            )
+            .await
+            {
+                Err(error) => error,
+                Ok(_) => panic!("the credential replaced by an explicit secret must stop authenticating"),
+            };
+            assert_eq!(error.code(), ProxyErrorCode::AuthenticationError);
+            assert!(
+                check_system_api_key(
+                    &app_state,
+                    &explicit_secret,
                     ApiKeyPosition::AuthorizationHeader,
                 )
                 .await

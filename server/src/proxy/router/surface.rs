@@ -55,7 +55,7 @@ impl Drop for RequestObservationDropFinalizer {
                 stage: ExecutionStage::Receive,
                 duration_ms: request_duration_ms(&self.request_context),
                 downstream_protocol: self.downstream_protocol,
-                operation: route_metadata.map(|metadata| metadata.operation),
+                operation: route_metadata.and_then(|metadata| metadata.operation),
                 requested_response_mode: route_metadata
                     .map(|metadata| metadata.initial_stream_mode),
                 actual_response_mode: Some(cyder_domain::enums::ActualResponseMode::NotFormed),
@@ -289,7 +289,7 @@ async fn request_identity_middleware(
                     },
                     duration_ms: request_duration_ms(&request_context),
                     downstream_protocol,
-                    operation: route_metadata.map(|metadata| metadata.operation),
+                    operation: route_metadata.and_then(|metadata| metadata.operation),
                     requested_response_mode: route_metadata
                         .map(|metadata| metadata.initial_stream_mode),
                     actual_response_mode: Some(

@@ -111,7 +111,7 @@ fn manager_provider_openapi_matches_channel_routes_and_strict_fields() {
     let document: serde_yaml::Value =
         serde_yaml::from_str(source).expect("manager Provider OpenAPI should parse");
     assert_eq!(document["openapi"].as_str(), Some("3.1.0"));
-    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-r10.3"));
+    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-r10.2"));
 
     for path in [
         "/ai/manager/api/provider/channel-definitions",
@@ -122,6 +122,7 @@ fn manager_provider_openapi_matches_channel_routes_and_strict_fields() {
         "/ai/manager/api/provider/{id}/credentials/{key_id}/reveal",
         "/ai/manager/api/model/",
         "/ai/manager/api/model/{id}/channel",
+        "/ai/manager/api/model/{id}/billing-profile/{scene}",
         "/ai/manager/api/provider/{provider_id}/request-patches",
         "/ai/manager/api/provider/{provider_id}/models/{model_id}/request-patches",
     ] {
@@ -152,6 +153,9 @@ fn manager_provider_openapi_matches_channel_routes_and_strict_fields() {
         "profile_type",
         "path_override:",
         "reported_cost:",
+        "model_kind",
+        "quick-publish",
+        "deletion/preview",
     ] {
         assert!(!lower.contains(retired), "retired OpenAPI field {retired}");
     }

@@ -162,7 +162,7 @@ fn map_artifact_read_open_error(
     artifact_kind: ArtifactKindV4,
 ) -> RequestArtifactApiError {
     let ArtifactReadOpenError::StageNotFormed {
-        operation,
+        operation: _,
         actual_response_mode,
         downstream_http_status: _,
     } = error
@@ -174,7 +174,6 @@ fn map_artifact_read_open_error(
     }
     if artifact_kind == ArtifactKindV4::DownstreamResponse
         && actual_response_mode == ActualResponseMode::NonStreaming
-        && operation != RequestOperation::ModelsList
     {
         crate::warn_event!(
             "artifact.evidence_inconsistent",
@@ -476,7 +475,7 @@ pub(super) async fn get_request_evidence_runtime(
             cyder_domain::request_evidence::EvidenceWriterLifecycle::Failed
         );
     Ok(HttpResult::new(RequestEvidenceRuntimeResponse {
-        evidence_schema_version: EVIDENCE_ENVELOPE_SCHEMA_VERSION_V16,
+        evidence_schema_version: EVIDENCE_ENVELOPE_SCHEMA_VERSION_V17,
         lifecycle: snapshot.lifecycle.as_str(),
         accepting: snapshot.lifecycle.accepting(),
         degraded,

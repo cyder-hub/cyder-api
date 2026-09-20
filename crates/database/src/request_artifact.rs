@@ -5,6 +5,10 @@
 
 use std::fmt;
 
+use diesel::{
+    OptionalExtension, QueryableByName,
+    sql_types::{BigInt, Binary, Nullable, Text},
+};
 use thiserror::Error;
 
 use {
@@ -18,6 +22,11 @@ use {
     },
 };
 
+use crate::{
+    error::PersistenceError,
+    runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute},
+};
+
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct RequestArtifactRow {
     pub(crate) request_record_id: i64,
@@ -27,7 +36,7 @@ pub(crate) struct RequestArtifactRow {
     pub(crate) object_state: String,
     pub(crate) object_state_updated_at: i64,
     pub(crate) last_verified_at: Option<i64>,
-    pub(crate) manifest_schema_version: i16,
+    pub(crate) manifest_schema_version: i64,
     pub(crate) manifest_payload: String,
     pub(crate) manifest_sha256: Vec<u8>,
 }
@@ -41,7 +50,7 @@ pub(crate) struct NewRequestArtifactRow {
     pub(crate) object_state: String,
     pub(crate) object_state_updated_at: i64,
     pub(crate) last_verified_at: Option<i64>,
-    pub(crate) manifest_schema_version: i16,
+    pub(crate) manifest_schema_version: i64,
     pub(crate) manifest_payload: String,
     pub(crate) manifest_sha256: Vec<u8>,
 }
@@ -89,7 +98,7 @@ macro_rules! artifact_database_model {
                 object_state: String,
                 object_state_updated_at: i64,
                 last_verified_at: Option<i64>,
-                manifest_schema_version: i16,
+                manifest_schema_version: i64,
                 manifest_payload: String,
                 manifest_sha256: Vec<u8>,
             }
@@ -122,7 +131,7 @@ macro_rules! artifact_database_model {
                 object_state: String,
                 object_state_updated_at: i64,
                 last_verified_at: Option<i64>,
-                manifest_schema_version: i16,
+                manifest_schema_version: i64,
                 manifest_payload: String,
                 manifest_sha256: Vec<u8>,
             }
@@ -225,8 +234,7 @@ impl NewRequestArtifactRow {
             object_state: object_state.as_str().to_string(),
             object_state_updated_at: manifest.captured_at(),
             last_verified_at: None,
-            manifest_schema_version: i16::try_from(ARTIFACT_SCHEMA_VERSION_V4)
-                .expect("Artifact schema version fits SMALLINT"),
+            manifest_schema_version: i64::from(ARTIFACT_SCHEMA_VERSION_V4),
             manifest_payload: encoded.canonical_payload().to_string(),
             manifest_sha256: encoded.digest().as_bytes().to_vec(),
         })
@@ -299,6 +307,205 @@ impl RequestArtifactRow {
             last_verified_at: self.last_verified_at,
         })
     }
+}
+
+#[derive(QueryableByName)]
+struct ArtifactOwnerRow {
+    #[diesel(sql_type = BigInt)]
+    request_record_id: i64,
+    #[diesel(sql_type = Text)]
+    operation: String,
+    #[diesel(sql_type = Text)]
+    actual_response_mode: String,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    downstream_http_status: Option<i64>,
+}
+
+#[derive(QueryableByName)]
+struct ArtifactReadRow {
+    #[diesel(sql_type = BigInt)]
+    request_record_id: i64,
+    #[diesel(sql_type = Text)]
+    artifact_kind: String,
+    #[diesel(sql_type = Text)]
+    capture_outcome: String,
+    #[diesel(sql_type = Nullable<Text>)]
+    storage_backend: Option<String>,
+    #[diesel(sql_type = Text)]
+    object_state: String,
+    #[diesel(sql_type = BigInt)]
+    object_state_updated_at: i64,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    last_verified_at: Option<i64>,
+    #[diesel(sql_type = BigInt)]
+    manifest_schema_version: i64,
+    #[diesel(sql_type = Text)]
+    manifest_payload: String,
+    #[diesel(sql_type = Binary)]
+    manifest_sha256: Vec<u8>,
+}
+
+impl ArtifactReadRow {
+    fn into_row(self) -> RequestArtifactRow {
+        RequestArtifactRow {
+            request_record_id: self.request_record_id,
+            artifact_kind: self.artifact_kind,
+            capture_outcome: self.capture_outcome,
+            storage_backend: self.storage_backend,
+            object_state: self.object_state,
+            object_state_updated_at: self.object_state_updated_at,
+            last_verified_at: self.last_verified_at,
+            manifest_schema_version: self.manifest_schema_version,
+            manifest_payload: self.manifest_payload,
+            manifest_sha256: self.manifest_sha256,
+        }
+    }
+}
+
+#[derive(QueryableByName)]
+struct LifecycleReadRow {
+    #[diesel(sql_type = Text)]
+    request_id: String,
+    #[diesel(embed)]
+    artifact: ArtifactReadRow,
+}
+
+#[derive(QueryableByName)]
+struct CountReadRow {
+    #[diesel(sql_type = BigInt)]
+    count: i64,
+}
+
+pub struct RequestArtifactV4Repository;
+
+impl RequestArtifactV4Repository {
+    pub async fn get_record_context(
+        database: &DatabaseRuntime,
+        request_id: &str,
+    ) -> Result<RequestArtifactRecordContext, PersistenceError> {
+        let request_id = request_id.to_owned();
+        database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, {
+                let owner = diesel_async::RunQueryDsl::get_result::<ArtifactOwnerRow>(diesel::sql_query("SELECT r.record_id AS request_record_id,r.operation,d.actual_response_mode,d.downstream_http_status FROM request_record r JOIN request_record_detail d ON d.request_record_id=r.record_id WHERE r.request_id=$1").bind::<Text,_>(&request_id), &mut **conn).await.map_err(PersistenceError::from)?;
+                let rows = diesel_async::RunQueryDsl::load::<ArtifactReadRow>(diesel::sql_query("SELECT request_record_id,artifact_kind,capture_outcome,storage_backend,object_state,object_state_updated_at,last_verified_at,manifest_schema_version,manifest_payload,manifest_sha256 FROM request_artifact WHERE request_record_id=$1 ORDER BY artifact_kind").bind::<BigInt,_>(owner.request_record_id), &mut **conn).await.map_err(PersistenceError::from)?;
+                let mut artifacts = rows.into_iter().map(|row| row.into_row().try_into_persisted(request_id.clone()).map_err(|error| PersistenceError::DatabaseFatal(Some(error.to_string())))).collect::<Result<Vec<_>,_>>()?;
+                artifacts.sort_by_key(|artifact| artifact.initial_manifest.artifact_kind().canonical_order());
+                Ok(RequestArtifactRecordContext { operation: parse_operation(&owner.operation)?, actual_response_mode: parse_response_mode(&owner.actual_response_mode)?, downstream_http_status: owner.downstream_http_status.map(i32::try_from).transpose().map_err(|_| PersistenceError::DatabaseFatal(Some("invalid downstream status".into())))?, artifacts })
+            })
+        })).await
+    }
+
+    pub async fn final_reference_exists(
+        database: &DatabaseRuntime,
+        request_id: &RequestRecordId,
+        artifact_kind: ArtifactKindV4,
+    ) -> Result<bool, PersistenceError> {
+        let request_id = request_id.as_str().to_owned();
+        database.run_db(DatabaseWorkload::Background, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, {
+                diesel_async::RunQueryDsl::get_result::<CountReadRow>(diesel::sql_query("SELECT COUNT(*) AS count FROM request_artifact a JOIN request_record r ON r.record_id=a.request_record_id WHERE r.request_id=$1 AND a.artifact_kind=$2 AND a.capture_outcome IN ('COMPLETE','PARTIAL')").bind::<Text,_>(&request_id).bind::<Text,_>(artifact_kind.as_str()), &mut **conn).await.map(|row| row.count > 0).map_err(PersistenceError::from)
+            })
+        })).await
+    }
+
+    pub async fn transition_state(
+        database: &DatabaseRuntime,
+        request_id: &RequestRecordId,
+        artifact_kind: ArtifactKindV4,
+        expected_state: ArtifactObjectStateV4,
+        next_state: ArtifactObjectStateV4,
+        updated_at: i64,
+    ) -> Result<bool, PersistenceError> {
+        if !expected_state.can_transition_to(next_state) || updated_at < 0 {
+            return Err(PersistenceError::ParamInvalid(Some(
+                "invalid Artifact lifecycle transition".into(),
+            )));
+        }
+        let request_id = request_id.as_str().to_owned();
+        database.run_db(DatabaseWorkload::Background, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, {
+                diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE request_artifact SET object_state=$1,object_state_updated_at=$2 WHERE request_record_id=(SELECT record_id FROM request_record WHERE request_id=$3) AND artifact_kind=$4 AND object_state=$5 AND object_state_updated_at<=$2").bind::<Text,_>(next_state.as_str()).bind::<BigInt,_>(updated_at).bind::<Text,_>(&request_id).bind::<Text,_>(artifact_kind.as_str()).bind::<Text,_>(expected_state.as_str()), &mut **conn).await.map(|count| count == 1).map_err(PersistenceError::from)
+            })
+        })).await
+    }
+
+    pub async fn verify_state(
+        database: &DatabaseRuntime,
+        request_id: &RequestRecordId,
+        artifact_kind: ArtifactKindV4,
+        expected_state: ArtifactObjectStateV4,
+        verified_at: i64,
+    ) -> Result<bool, PersistenceError> {
+        if !matches!(
+            expected_state,
+            ArtifactObjectStateV4::Present | ArtifactObjectStateV4::Missing
+        ) || verified_at < 0
+        {
+            return Err(PersistenceError::ParamInvalid(Some(
+                "invalid Artifact verification".into(),
+            )));
+        }
+        let request_id = request_id.as_str().to_owned();
+        database.run_db(DatabaseWorkload::Background, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, {
+                let (next_state, require_updated) = if expected_state == ArtifactObjectStateV4::Missing { (ArtifactObjectStateV4::Present, true) } else { (ArtifactObjectStateV4::Present, false) };
+                let sql = if require_updated { "UPDATE request_artifact SET object_state=$1,object_state_updated_at=$2,last_verified_at=$2 WHERE request_record_id=(SELECT record_id FROM request_record WHERE request_id=$3) AND artifact_kind=$4 AND object_state=$5 AND object_state_updated_at<=$2 AND (last_verified_at IS NULL OR last_verified_at<=$2)" } else { "UPDATE request_artifact SET object_state=$1,last_verified_at=$2 WHERE request_record_id=(SELECT record_id FROM request_record WHERE request_id=$3) AND artifact_kind=$4 AND object_state=$5 AND (last_verified_at IS NULL OR last_verified_at<=$2)" };
+                diesel_async::RunQueryDsl::execute(diesel::sql_query(sql).bind::<Text,_>(next_state.as_str()).bind::<BigInt,_>(verified_at).bind::<Text,_>(&request_id).bind::<Text,_>(artifact_kind.as_str()).bind::<Text,_>(expected_state.as_str()), &mut **conn).await.map(|count| count == 1).map_err(PersistenceError::from)
+            })
+        })).await
+    }
+
+    pub async fn list_present(
+        database: &DatabaseRuntime,
+        cursor: Option<ArtifactLifecycleCursor>,
+        limit: usize,
+    ) -> Result<Vec<ArtifactLifecycleRecord>, PersistenceError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let limit = i64::try_from(limit).map_err(|_| {
+            PersistenceError::ParamInvalid(Some("Artifact lifecycle limit is too large".into()))
+        })?;
+        let cursor_id = cursor.as_ref().map(|value| value.request_record_id);
+        let cursor_kind = cursor
+            .as_ref()
+            .map(|value| value.artifact_kind.as_str().to_owned());
+        database.run_db(DatabaseWorkload::Background, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, {
+                let rows = diesel_async::RunQueryDsl::load::<LifecycleReadRow>(diesel::sql_query("SELECT r.request_id,a.request_record_id,a.artifact_kind,a.capture_outcome,a.storage_backend,a.object_state,a.object_state_updated_at,a.last_verified_at,a.manifest_schema_version,a.manifest_payload,a.manifest_sha256 FROM request_artifact a JOIN request_record r ON r.record_id=a.request_record_id WHERE a.object_state='PRESENT' AND ($1 IS NULL OR a.request_record_id>$1 OR (a.request_record_id=$1 AND a.artifact_kind>$2)) ORDER BY a.request_record_id,a.artifact_kind LIMIT $3").bind::<Nullable<BigInt>,_>(cursor_id).bind::<Nullable<Text>,_>(cursor_kind).bind::<BigInt,_>(limit), &mut **conn).await.map_err(PersistenceError::from)?;
+                rows.into_iter().map(|row| { let request_id = RequestRecordId::parse(row.request_id.clone()).map_err(|_| PersistenceError::DatabaseFatal(Some("invalid Artifact owner identity".into())))?; let artifact = row.artifact.into_row().try_into_persisted(row.request_id).map_err(|error| PersistenceError::DatabaseFatal(Some(error.to_string())))?; Ok(ArtifactLifecycleRecord { request_id, artifact }) }).collect()
+            })
+        })).await
+    }
+
+    pub async fn backend_mismatch_exists(
+        database: &DatabaseRuntime,
+        selected_backend: ArtifactStorageBackendV4,
+    ) -> Result<bool, PersistenceError> {
+        database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, {
+                diesel_async::RunQueryDsl::get_result::<CountReadRow>(diesel::sql_query("SELECT COUNT(*) AS count FROM request_artifact WHERE storage_backend IS NOT NULL AND storage_backend<>$1").bind::<Text,_>(selected_backend.as_str()), &mut **conn).await.map(|row| row.count > 0).map_err(PersistenceError::from)
+            })
+        })).await
+    }
+}
+
+fn parse_operation(value: &str) -> Result<RequestOperation, PersistenceError> {
+    RequestOperation::ALL
+        .into_iter()
+        .find(|item| item.as_str() == value)
+        .ok_or_else(|| {
+            PersistenceError::DatabaseFatal(Some("invalid persisted request operation".into()))
+        })
+}
+
+fn parse_response_mode(value: &str) -> Result<ActualResponseMode, PersistenceError> {
+    ActualResponseMode::ALL
+        .into_iter()
+        .find(|item| item.as_str() == value)
+        .ok_or_else(|| {
+            PersistenceError::DatabaseFatal(Some("invalid persisted response mode".into()))
+        })
 }
 
 #[derive(Debug, Error)]

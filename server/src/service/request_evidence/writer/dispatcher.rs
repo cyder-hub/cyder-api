@@ -9,7 +9,7 @@ pub(super) enum SubmissionPhase {
 pub(super) struct BufferedSubmission {
     pub(super) sequence: SubmissionSequence,
     pub(super) request_id: RequestRecordId,
-    pub(super) envelope: Option<EvidenceEnvelopeV16>,
+    pub(super) input: Option<TerminalRequestInputV17>,
     pub(super) resources: SubmissionResources,
     pub(super) _reservation: ByteReservation,
     pub(super) shared: Arc<WriterShared>,
@@ -20,15 +20,15 @@ pub(super) struct BufferedSubmission {
 impl BufferedSubmission {
     pub(super) fn new(
         sequence: SubmissionSequence,
-        envelope: EvidenceEnvelopeV16,
+        input: TerminalRequestInputV17,
         resources: SubmissionResources,
         reservation: ByteReservation,
         shared: Arc<WriterShared>,
     ) -> Self {
         Self {
             sequence,
-            request_id: envelope.request_id().clone(),
-            envelope: Some(envelope),
+            request_id: input.envelope.request_id().clone(),
+            input: Some(input),
             resources,
             _reservation: reservation,
             shared,
@@ -42,10 +42,10 @@ impl BufferedSubmission {
         self.shared.mark_in_flight();
     }
 
-    pub(super) fn take_envelope(&mut self) -> EvidenceEnvelopeV16 {
-        self.envelope
+    pub(super) fn take_input(&mut self) -> TerminalRequestInputV17 {
+        self.input
             .take()
-            .expect("buffered evidence Envelope should be consumed once")
+            .expect("buffered terminal Evidence input should be consumed once")
     }
 
     pub(super) fn take_credit_lease(&mut self) -> Option<CreditRuntimeLease> {

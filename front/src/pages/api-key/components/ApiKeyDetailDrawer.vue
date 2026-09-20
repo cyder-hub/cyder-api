@@ -41,6 +41,7 @@ defineProps<{
 defineEmits<{
   (event: "reveal", id: number): void;
   (event: "rotate", id: number): void;
+  (event: "setSecret", id: number): void;
   (event: "edit", id: number): void;
   (event: "delete", id: number): void;
   (event: "copySecret", secret: string): void;
@@ -92,6 +93,9 @@ const { t } = useI18n();
               </DropdownMenuItem>
               <DropdownMenuItem @select="$emit('rotate', detail.id)">
                 {{ t("apiKeyPage.actions.rotate") }}
+              </DropdownMenuItem>
+              <DropdownMenuItem @select="$emit('setSecret', detail.id)">
+                {{ t("apiKeyPage.actions.setSecret") }}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem class="text-destructive focus:text-destructive" @select="$emit('delete', detail.id)">

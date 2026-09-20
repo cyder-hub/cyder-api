@@ -1,5 +1,3 @@
-import type { PricingPayload } from "../../../services/types/rateCards";
-
 export type RateCardNumberErrorCode =
   | "EMPTY"
   | "INVALID_FORMAT"
@@ -41,7 +39,10 @@ export function parseSafeInteger(
     throw new RateCardNumberError("EMPTY", "A value is required");
   }
   if (value.startsWith("-")) {
-    throw new RateCardNumberError("NEGATIVE", "Negative values are not allowed");
+    throw new RateCardNumberError(
+      "NEGATIVE",
+      "Negative values are not allowed",
+    );
   }
   if (!/^\d+$/.test(value)) {
     throw new RateCardNumberError(
@@ -90,7 +91,10 @@ export function parseScaledNonNegativeInteger(
     throw new RateCardNumberError("EMPTY", "A value is required");
   }
   if (value.startsWith("-")) {
-    throw new RateCardNumberError("NEGATIVE", "Negative values are not allowed");
+    throw new RateCardNumberError(
+      "NEGATIVE",
+      "Negative values are not allowed",
+    );
   }
   const match = /^(\d+)(?:\.(\d+))?$/.exec(value);
   if (!match) {
@@ -166,16 +170,10 @@ export const parsePercentPpm = (raw: string): number =>
 export const formatPercentPpm = (value: number): string =>
   formatScaledInteger(value, 4);
 
-export function parseMinuteOfDay(
-  raw: string,
-  allowEndOfDay = false,
-): number {
+export function parseMinuteOfDay(raw: string, allowEndOfDay = false): number {
   const match = /^(\d{1,2}):(\d{2})$/.exec(raw.trim());
   if (!match) {
-    throw new RateCardNumberError(
-      "INVALID_FORMAT",
-      "Time must use HH:MM",
-    );
+    throw new RateCardNumberError("INVALID_FORMAT", "Time must use HH:MM");
   }
   const hour = Number(match[1]);
   const minute = Number(match[2]);
@@ -230,67 +228,4 @@ export function requireSafeApiInteger(
     );
   }
   return value;
-}
-
-export interface EditableIntegerIssue {
-  path: string;
-  code: RateCardNumberErrorCode;
-  message: string;
-}
-
-export function validatePricingPayloadIntegers(
-  pricing: PricingPayload,
-): EditableIntegerIssue[] {
-  const issues: EditableIntegerIssue[] = [];
-  const check = (value: number, path: string, bounds: IntegerBounds) => {
-    try {
-      requireSafeApiInteger(value, path, bounds);
-    } catch (error) {
-      const numberError = error as RateCardNumberError;
-      issues.push({
-        path,
-        code: numberError.code,
-        message: numberError.message,
-      });
-    }
-  };
-
-  const profiles = pricing.standard
-    ? [{ profile: pricing.standard, path: "standard" }]
-    : pricing.scheduled
-      ? [
-          { profile: pricing.scheduled.default_profile, path: "scheduled.default_profile" },
-          { profile: pricing.scheduled.alternate_profile, path: "scheduled.alternate_profile" },
-        ]
-      : [];
-  const bands = profiles.flatMap(({ profile, path }) => [
-    { band: profile.base, path: `${path}.base` },
-    ...profile.tiers.map((band, index) => ({ band, path: `${path}.tiers[${index}]` })),
-  ]);
-  bands.forEach(({ band, path: bandPath }) => {
-    check(band.min_total_input_tokens, `${bandPath}.min_total_input_tokens`, {
-      min: 0,
-    });
-    band.items.forEach((item, itemIndex) => {
-      check(item.amount_picos, `${bandPath}.items[${itemIndex}].amount_picos`, {
-        min: 0,
-      });
-      check(
-        item.pricing_quantity,
-        `${bandPath}.items[${itemIndex}].pricing_quantity`,
-        { min: 1 },
-      );
-    });
-  });
-  pricing.scheduled?.windows.forEach((window, index) => {
-    check(window.start_minute, `scheduled.windows[${index}].start_minute`, {
-      min: 0,
-      max: 1_439,
-    });
-    check(window.end_minute, `scheduled.windows[${index}].end_minute`, {
-      min: 1,
-      max: 1_440,
-    });
-  });
-  return issues;
 }

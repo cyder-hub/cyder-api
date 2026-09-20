@@ -6,11 +6,9 @@ use crate::transform::{
     TransformAction, TransformFailureOrigin, TransformOutcomeKind, TransformPhase,
     TransformReasonCode, TransformSemanticUnit,
 };
+use crate::wire_usage::{WireDetail, WireEvidenceSource, WireIssueReason, WireMeter, WireValue};
 use crate::{SourceStreamTermination, SseEvent, StreamFrameDisposition};
 use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
-use cyder_domain::usage::{
-    UsageDetail, UsageEvidenceSource, UsageIssueReason, UsageMeter, UsageValue,
-};
 use serde_json::{Value, json};
 
 const STREAM_DIAGNOSTIC_WINDOW: usize = 32;
@@ -25,7 +23,7 @@ fn sse(data: impl Into<String>) -> SseEvent {
 fn take_usage(
     transformer: &mut StreamTransformer,
     usage_required: bool,
-) -> cyder_domain::usage::UsageObservation {
+) -> crate::wire_usage::WireUsageObservation {
     transformer
         .observe_usage_fact(usage_required)
         .expect("strict stream Usage observation must be valid")

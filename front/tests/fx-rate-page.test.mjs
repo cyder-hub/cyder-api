@@ -94,13 +94,12 @@ test("provider failures map to closed safe copy and never expose a raw response"
 });
 
 test("FX history is available from Settings while services and stale guards remain wired", async () => {
-  const [router, service, state, page, settings, dashboard] = await Promise.all([
+  const [router, service, state, page, settings] = await Promise.all([
     readSource("src/router/index.ts"),
     readSource("src/services/fxRates.ts"),
     readSource("src/pages/fx-rate/composables/useFxRateData.ts"),
     readSource("src/pages/fx-rate/FxRatePage.vue"),
     readSource("src/pages/settings/components/SettingsFxSection.vue"),
-    readSource("src/pages/dashboard/components/DashboardFxRates.vue"),
   ]);
   const nav = navItems.find((item) => item.path === "/fx-rate");
   assert.equal(nav, undefined);
@@ -132,16 +131,13 @@ test("FX history is available from Settings while services and stale guards rema
   assert.match(page, /scrollIntoView/);
   assert.match(page, /<FxCurrentRatesPanel/);
   assert.match(page, /<FxUsdBackfillPanel/);
-  assert.match(dashboard, /getCurrentFxRates\(\)/);
-  assert.doesNotMatch(dashboard, /getFxRateFacts\(/);
 });
 
 test("FX source display follows the latest immutable observation after automatic enable", async () => {
-  const [types, service, banner, dashboard, facts, current, backfill] = await Promise.all([
+  const [types, service, banner, facts, current, backfill] = await Promise.all([
     readSource("src/services/types/fxRates.ts"),
     readSource("src/services/fxRates.ts"),
     readSource("src/pages/fx-rate/components/FxStatusBanner.vue"),
-    readSource("src/pages/dashboard/components/DashboardFxSignal.vue"),
     readSource("src/pages/fx-rate/components/FxFactList.vue"),
     readSource("src/pages/fx-rate/components/FxCurrentRatesPanel.vue"),
     readSource("src/pages/fx-rate/components/FxUsdBackfillPanel.vue"),
@@ -153,7 +149,6 @@ test("FX source display follows the latest immutable observation after automatic
   assert.doesNotMatch(service, /provider,\s*\n\s*\}/);
   assert.match(banner, /status\.latest_source === "manual"/);
   assert.match(banner, /status\.latest_source\?\.toUpperCase/);
-  assert.match(dashboard, /status\.latest_source\?\.toUpperCase/);
   assert.match(facts, /fact\.observed_at/);
   assert.match(facts, /`fx-fact-\$\{fact\.id\}`/);
   assert.doesNotMatch(facts, /fact\.created_at|fact\.fetched_at/);

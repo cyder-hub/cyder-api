@@ -1,89 +1,68 @@
 <script setup lang="ts">
-import { MoreHorizontal } from "lucide-vue-next";
-
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import type { LogicalModelDetail } from "@/services/types";
-import { buildLogicalRecordLocation } from "../composables/logicalOperationsLinks";
+import type { LogicalModelDetail, ModelSummaryItem } from "@/services/types";
 
-defineProps<{ items: LogicalModelDetail[]; busyId: number | null }>();
-defineEmits<{
-  availability: [id: number];
-  edit: [id: number];
-  rename: [item: LogicalModelDetail];
-  switch: [item: LogicalModelDetail];
-  delete: [item: LogicalModelDetail];
+const props = defineProps<{
+  items: LogicalModelDetail[];
+  models: ModelSummaryItem[];
+  busyId: number | null;
 }>();
+defineEmits<{ availability: [id: number]; edit: [id: number] }>();
+const target = (id: number) => props.models.find((model) => model.id === id);
 </script>
 
 <template>
-  <div class="app-table-region overflow-hidden rounded-lg border border-border bg-background">
+  <div class="app-table-region overflow-hidden rounded-lg border border-gray-200 bg-white">
     <Table scroll>
       <TableHeader sticky>
-        <TableRow class="bg-muted/50 hover:bg-muted/50">
+        <TableRow class="bg-gray-50/80 hover:bg-gray-50/80">
           <TableHead>{{ $t("logicalModelPage.table.logical") }}</TableHead>
           <TableHead>{{ $t("logicalModelPage.table.target") }}</TableHead>
-          <TableHead>{{ $t("logicalModelPage.table.kind") }}</TableHead>
+          <TableHead>{{ $t("logicalModelPage.policy.label") }}</TableHead>
+          <TableHead>{{ $t("modelPage.table.capabilities") }}</TableHead>
           <TableHead>{{ $t("logicalModelPage.table.status") }}</TableHead>
           <TableHead class="text-right">{{ $t("common.actions") }}</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
-        <TableRow v-for="item in items" :key="item.logical_model.id">
-          <TableCell class="font-mono text-sm font-medium">{{ item.logical_model.public_name }}</TableCell>
+        <TableRow v-for="item in items" :key="item.id">
           <TableCell>
-            <div class="flex flex-col gap-1 text-sm">
-              <Button as-child variant="link" class="h-auto justify-start p-0 font-normal">
-                <RouterLink :to="`/provider/edit/${item.target.provider.id}`">{{ item.target.provider.name }}</RouterLink>
-              </Button>
-              <Button as-child variant="link" class="h-auto justify-start p-0 font-mono text-xs">
-                <RouterLink :to="`/model/edit/${item.target.id}`">{{ item.target.public_name }}</RouterLink>
-              </Button>
-            </div>
+            <p class="font-mono text-sm font-medium">{{ item.public_name }}</p>
+            <p v-if="item.description" class="mt-1 max-w-64 truncate text-xs text-gray-500">{{ item.description }}</p>
           </TableCell>
           <TableCell>
-            <Badge variant="outline">{{ $t(`modelKinds.${item.logical_model.model_kind}`) }}</Badge>
+            <template v-if="target(item.target_model_id)">
+              <p class="text-sm text-gray-900">{{ target(item.target_model_id)?.provider_name }}</p>
+              <p class="font-mono text-xs text-gray-500">{{ target(item.target_model_id)?.public_name }}</p>
+            </template>
           </TableCell>
           <TableCell>
-            <Badge :variant="item.logical_model.is_enabled ? 'secondary' : 'outline'">
-              {{ item.logical_model.is_enabled ? $t("common.enabled") : $t("common.disabled") }}
+            <Badge variant="outline" class="text-[11px]">
+              {{ $t(`logicalModelPage.policy.${item.capability_policy.mode}`) }}
             </Badge>
           </TableCell>
           <TableCell>
-            <div class="flex items-center justify-end gap-1">
-              <Button variant="ghost" size="sm" :disabled="busyId === item.logical_model.id" @click="$emit('switch', item)">
-                {{ $t("lifecycle.switch.action") }}
+            <div class="flex max-w-sm flex-wrap gap-1.5">
+              <Badge v-for="capability in item.effective_capabilities" :key="capability" variant="secondary" class="text-[11px]">
+                {{ $t(`modelCapabilities.items.${capability}.label`) }}
+              </Badge>
+            </div>
+          </TableCell>
+          <TableCell>
+            <Badge :variant="item.is_enabled ? 'secondary' : 'outline'">
+              {{ item.is_enabled ? $t("common.enabled") : $t("common.disabled") }}
+            </Badge>
+          </TableCell>
+          <TableCell>
+            <div class="flex justify-end gap-1">
+              <Button variant="ghost" size="sm" :disabled="busyId === item.id" @click="$emit('availability', item.id)">
+                {{ $t("logicalModelPage.availability.action") }}
               </Button>
-              <Button variant="ghost" size="sm" :disabled="busyId === item.logical_model.id" @click="$emit('edit', item.logical_model.id)">
+              <Button variant="ghost" size="sm" :disabled="busyId === item.id" @click="$emit('edit', item.id)">
                 {{ $t("common.edit") }}
               </Button>
-              <DropdownMenu>
-                <DropdownMenuTrigger as-child>
-                  <Button variant="ghost" size="icon-sm" :aria-label="$t('common.more')"><MoreHorizontal /></Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuGroup>
-                    <DropdownMenuItem @select="$emit('availability', item.logical_model.id)">{{ $t("logicalModelPage.availability.action") }}</DropdownMenuItem>
-                    <DropdownMenuItem as-child>
-                      <RouterLink :to="buildLogicalRecordLocation(item.logical_model.id)">{{ $t("logicalModelPage.actions.viewRecords") }}</RouterLink>
-                    </DropdownMenuItem>
-                    <DropdownMenuItem @select="$emit('rename', item)">{{ $t("logicalModelPage.rename.action") }}</DropdownMenuItem>
-                  </DropdownMenuGroup>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuGroup>
-                    <DropdownMenuItem class="text-destructive" @select="$emit('delete', item)">{{ $t("common.delete") }}</DropdownMenuItem>
-                  </DropdownMenuGroup>
-                </DropdownMenuContent>
-              </DropdownMenu>
             </div>
           </TableCell>
         </TableRow>

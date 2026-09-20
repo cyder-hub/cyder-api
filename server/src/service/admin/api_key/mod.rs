@@ -27,6 +27,8 @@ pub enum ApiKeyAdminError {
     CreditRuntime(Option<String>),
     #[error("API key secret is unavailable")]
     SecretUnavailable,
+    #[error("API key secret is invalid")]
+    InvalidSecret(Option<String>),
     #[error("API key administration invariant failed")]
     Internal(Option<String>),
     #[error("API key ACL was committed, but its runtime snapshot could not be synchronized")]
@@ -288,10 +290,46 @@ impl ApiKeyAdminService {
     }
 
     async fn rotate_api_key_owned(&self, id: i64) -> Result<ApiKeyReveal, ApiKeyAdminError> {
+        self.replace_api_key_secret_owned(
+            id,
+            SensitiveSecret::new(generate_api_key_secret()),
+            "rotate",
+        )
+        .await
+    }
+
+    /// Temporarily allows an operator rebuilding an installation to preserve a
+    /// known downstream credential. The replacement still uses the normal
+    /// Credential transaction, encryption mode, cache invalidation, and audit event.
+    pub async fn set_api_key_secret(
+        &self,
+        id: i64,
+        api_key: String,
+    ) -> Result<ApiKeyReveal, ApiKeyAdminError> {
+        if api_key.is_empty() {
+            return Err(ApiKeyAdminError::InvalidSecret(Some(
+                "API key secret must not be empty".to_string(),
+            )));
+        }
+        let service = self.clone();
+        await_cancellation_safe(async move {
+            service
+                .replace_api_key_secret_owned(id, SensitiveSecret::new(api_key), "set_secret")
+                .await
+        })
+        .await
+        .map_err(api_key_mutation_task_error)?
+    }
+
+    async fn replace_api_key_secret_owned(
+        &self,
+        id: i64,
+        secret: SensitiveSecret,
+        mutation: &'static str,
+    ) -> Result<ApiKeyReveal, ApiKeyAdminError> {
         let database = self.mutation_runner.database();
         let existing = cyder_database::api_key::ApiKeyRepository::get_by_id(&database, id).await?;
         let old_hash = existing.api_key_hash.clone();
-        let secret = SensitiveSecret::new(generate_api_key_secret());
         let encrypted = self.encrypt_for_current_mode(id, &secret)?;
         let issuance = ApiKeyIssuance::new(
             crate::service::id_generator::generate_id(),
@@ -315,7 +353,7 @@ impl ApiKeyAdminService {
                 id: rotated.id,
             }),
             AdminMutationEffect::event(api_key_mutation_event(
-                "rotate",
+                mutation,
                 rotated.id,
                 Some(existing.is_enabled),
             )),
@@ -510,6 +548,7 @@ fn api_key_mutation_event(
         "create" => "manager.api_key_created",
         "update" => "manager.api_key_updated",
         "rotate" => "manager.api_key_rotated",
+        "set_secret" => "manager.api_key_secret_set",
         "delete" => "manager.api_key_deleted",
         _ => unreachable!("unsupported api key event action: {action}"),
     };

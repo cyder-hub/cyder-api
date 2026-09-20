@@ -1,9 +1,9 @@
 use super::*;
+use crate::wire_usage::WireValue;
 use cyder_domain::channel::{ChannelApiId, ChannelType};
-use cyder_domain::usage::UsageValue;
 use serde_json::json;
 
-fn observe(api_id: ChannelApiId, usage: Value) -> UsageObservation {
+fn observe(api_id: ChannelApiId, usage: Value) -> WireUsageObservation {
     let body = serde_json::to_vec(&json!({"usage":usage})).unwrap();
     observe_channel_generation_usage_bytes(
         &body,
@@ -16,9 +16,9 @@ fn observe(api_id: ChannelApiId, usage: Value) -> UsageObservation {
     .unwrap()
     .unwrap()
 }
-fn known(observation: &UsageObservation, meter: M) -> Option<i64> {
+fn known(observation: &WireUsageObservation, meter: M) -> Option<i64> {
     match observation.meters().get(meter) {
-        UsageValue::Known { quantity, .. } => Some(quantity.get()),
+        WireValue::Known { quantity, .. } => Some(quantity.get()),
         _ => None,
     }
 }
@@ -30,7 +30,7 @@ fn deepseek_chat_trusts_direct_splits_without_requiring_total_or_adding_reasonin
     );
     assert_eq!(
         observation.profile(),
-        UsageProducerProfile::DeepseekChatGeneration
+        WireUsageProfile::DeepseekChatConversation
     );
     assert_eq!(known(&observation, M::TokenUncachedInput), Some(20));
     assert_eq!(known(&observation, M::TokenCacheRead), Some(60));
@@ -38,11 +38,11 @@ fn deepseek_chat_trusts_direct_splits_without_requiring_total_or_adding_reasonin
     assert!(observation.issues().is_empty());
     assert_eq!(
         observation.details().get(D::ReasoningOutputTokens),
-        cyder_domain::usage::UsageValue::known(32, S::ProviderReported).unwrap()
+        crate::wire_usage::WireValue::known(32, S::ProviderReported).unwrap()
     );
     assert_eq!(
         observation.meters().get(M::TokenCacheWrite),
-        UsageValue::NotApplicable
+        WireValue::NotApplicable
     );
 }
 #[test]
@@ -66,14 +66,14 @@ fn deepseek_responses_preserves_output_with_unknown_input_and_cache_and_no_total
     let observation = observe(ChannelApiId::Responses, json!({"output_tokens":40}));
     assert_eq!(
         observation.profile(),
-        UsageProducerProfile::DeepseekResponsesGeneration
+        WireUsageProfile::DeepseekResponsesConversation
     );
     assert_eq!(known(&observation, M::TokenOutput), Some(40));
     assert_eq!(known(&observation, M::TokenUncachedInput), None);
     assert_eq!(known(&observation, M::TokenCacheRead), None);
     assert_eq!(
         observation.details().get(D::ReasoningOutputTokens),
-        UsageValue::Unavailable
+        WireValue::Unavailable
     );
 }
 #[test]
@@ -133,18 +133,18 @@ fn deepseek_messages_does_not_adopt_cache_creation_or_reasoning_by_wire_associat
     );
     assert_eq!(
         observation.profile(),
-        UsageProducerProfile::DeepseekMessagesGeneration
+        WireUsageProfile::DeepseekMessagesConversation
     );
     assert_eq!(known(&observation, M::TokenUncachedInput), Some(20));
     assert_eq!(known(&observation, M::TokenCacheRead), Some(60));
     assert_eq!(known(&observation, M::TokenOutput), Some(40));
     assert_eq!(
         observation.meters().get(M::TokenCacheWrite),
-        UsageValue::NotApplicable
+        WireValue::NotApplicable
     );
     assert_eq!(
         observation.details().get(D::ReasoningOutputTokens),
-        UsageValue::NotApplicable
+        WireValue::NotApplicable
     );
 }
 #[test]
@@ -222,7 +222,7 @@ fn frozen_channel_stream_reducers_preserve_native_profiles_and_never_sum_snapsho
         assert_eq!(known(&final_value, M::TokenOutput), Some(40));
         assert_eq!(
             final_value.profile(),
-            UsageProducerProfile::for_channel_api(&identity).unwrap()
+            WireUsageProfile::for_channel_api(&identity).unwrap()
         );
         assert!(reducer.take_observation(true).unwrap().is_none());
     }
@@ -247,14 +247,14 @@ fn deepseek_messages_stream_keeps_start_input_and_cumulative_output_without_cach
     let final_value = reducer.take_observation(true).unwrap().unwrap();
     assert_eq!(
         final_value.profile(),
-        UsageProducerProfile::DeepseekMessagesGeneration
+        WireUsageProfile::DeepseekMessagesConversation
     );
     assert_eq!(known(&final_value, M::TokenUncachedInput), Some(20));
     assert_eq!(known(&final_value, M::TokenCacheRead), Some(60));
     assert_eq!(known(&final_value, M::TokenOutput), Some(40));
     assert_eq!(
         final_value.meters().get(M::TokenCacheWrite),
-        UsageValue::NotApplicable
+        WireValue::NotApplicable
     );
     assert!(final_value.issues().is_empty());
 }
@@ -269,7 +269,7 @@ fn channel_stream_snapshot_regression_and_early_finish_do_not_turn_unknown_into_
     let absent = empty.take_observation(true).unwrap().unwrap();
     assert_eq!(
         absent.profile(),
-        UsageProducerProfile::DeepseekResponsesGeneration
+        WireUsageProfile::DeepseekResponsesConversation
     );
     assert_eq!(known(&absent, M::TokenOutput), None);
     let mut reducer = WireUsageStreamReducer::new_for_channel_api(&identity).unwrap();
@@ -289,7 +289,6 @@ fn channel_stream_snapshot_regression_and_early_finish_do_not_turn_unknown_into_
 
 #[test]
 fn independent_quantities_with_an_overflowing_sum_remain_freezable_without_fabricated_totals() {
-    use cyder_domain::usage::{UsageFact, UsageFinality};
     for (api_id, usage) in [
         (
             ChannelApiId::ChatCompletions,
@@ -313,7 +312,7 @@ fn independent_quantities_with_an_overflowing_sum_remain_freezable_without_fabri
                 .iter()
                 .any(|issue| issue.reason == R::ArithmeticOverflow)
         );
-        assert!(UsageFact::freeze(observation, UsageFinality::Final).is_ok());
+        assert!(!observation.issues().is_empty());
     }
 }
 
@@ -669,7 +668,6 @@ fn deepseek_chat_and_responses_plain_reasoning_survives_each_target_and_is_not_a
 #[test]
 fn deepseek_messages_stream_duplicate_fields_and_overflow_are_freezable() {
     use crate::transform::stream::usage::WireUsageStreamReducer;
-    use cyder_domain::usage::{UsageFact, UsageFinality};
     let identity = ChannelApiIdentity {
         channel_type: ChannelType::Deepseek,
         api_id: ChannelApiId::Messages,
@@ -690,14 +688,14 @@ fn deepseek_messages_stream_duplicate_fields_and_overflow_are_freezable() {
             .iter()
             .any(|issue| issue.reason == R::ComponentConflict)
     );
-    assert!(UsageFact::freeze(observation, UsageFinality::Final).is_ok());
+    assert!(!observation.issues().is_empty());
     let mut reducer = WireUsageStreamReducer::new_for_channel_api(&identity).unwrap();
     reducer.observe_event(&crate::SseEvent { data:json!({"type":"message_start","message":{"usage":{"input_tokens":i64::MAX,"cache_read_input_tokens":1,"output_tokens":0}}}).to_string(), ..Default::default() });
     let observation = reducer.take_observation(true).unwrap().unwrap();
     assert_eq!(known(&observation, M::TokenUncachedInput), None);
     assert_eq!(known(&observation, M::TokenCacheRead), None);
     assert_eq!(known(&observation, M::TokenOutput), Some(0));
-    assert!(UsageFact::freeze(observation, UsageFinality::Final).is_ok());
+    assert!(!observation.issues().is_empty());
 }
 
 #[test]

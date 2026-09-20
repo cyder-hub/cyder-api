@@ -42,10 +42,6 @@ impl AccountBalanceService {
             .proxy_lifecycle()
             .register_proxy_request()
             .map_err(|_| AccountBalanceError::ServiceUnavailable)?;
-        if !api_key_secret.starts_with("cyder-") {
-            return Err(AccountBalanceError::InvalidApiKey);
-        }
-
         let api_key_hash = hash_api_key(api_key_secret);
         let snapshot =
             ApiKeyRepository::get_account_balance_snapshot_by_hash(&self.database, &api_key_hash)

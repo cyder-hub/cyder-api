@@ -6,7 +6,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use {
     crate::service::app_state::{AppState, StateRouter, create_state_router},
@@ -33,6 +33,12 @@ struct ApiKeyRuntimeSnapshotResponse {
     month_bucket: Option<i64>,
     monthly_known_token_lower_bound: i64,
     monthly_token_usage_gap_count: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetApiKeySecretPayload {
+    api_key: String,
 }
 
 impl From<ApiKeyGovernanceSnapshot> for ApiKeyRuntimeSnapshotResponse {
@@ -118,6 +124,28 @@ async fn rotate_api_key(
     ))
 }
 
+// Temporary recovery surface for restoring a known downstream credential after
+// rebuilding the database. Remove this endpoint with the Portable Config recovery flow.
+async fn set_api_key_secret(
+    State(app_state): State<Arc<AppState>>,
+    Extension(auth_context): Extension<ManagerAuthContext>,
+    Path(id): Path<i64>,
+    payload: Result<Json<SetApiKeySecretPayload>, JsonRejection>,
+) -> Result<HttpResult<ApiKeyReveal>, Response> {
+    authorize_secret_governance_command(&app_state, &auth_context)?;
+    let Json(payload) = payload.map_err(|error| {
+        ManagerApiError::ParamInvalid(Some(format!("invalid JSON body: {error}"))).into_response()
+    })?;
+    Ok(HttpResult::new(
+        app_state
+            .admin()
+            .api_key
+            .set_api_key_secret(id, payload.api_key)
+            .await
+            .map_err(|error| ManagerApiError::from(error).into_response())?,
+    ))
+}
+
 async fn reveal_api_key(
     State(app_state): State<Arc<AppState>>,
     Extension(auth_context): Extension<ManagerAuthContext>,
@@ -188,6 +216,7 @@ pub(super) fn create_api_key_management_router() -> StateRouter {
                     .delete(delete_api_key),
             )
             .route("/{id}/rotate", post(rotate_api_key))
+            .route("/{id}/secret", post(set_api_key_secret))
             .route("/{id}/reveal", post(reveal_api_key))
             .route("/{id}/runtime", get(get_api_key_runtime_snapshot)),
     )

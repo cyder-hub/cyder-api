@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import ApiKeyDetailDrawer from "./components/ApiKeyDetailDrawer.vue";
 import ApiKeyEditDialog from "./components/ApiKeyEditDialog.vue";
 import ApiKeySecretDialog from "./components/ApiKeySecretDialog.vue";
+import ApiKeySetSecretDialog from "./components/ApiKeySetSecretDialog.vue";
 import ApiKeySensitiveActionDialog, {
   type ApiKeySensitiveAction,
 } from "./components/ApiKeySensitiveActionDialog.vue";
@@ -75,6 +76,7 @@ const {
   handleStartEditing,
   handleSaveSuccess,
   handleRotateKey,
+  handleSetKeySecret,
   handleDeleteKey,
 } = apiKeyGovernance;
 
@@ -89,12 +91,20 @@ const sensitiveAction = ref<{
   targetName: string;
 } | null>(null);
 const isSensitiveActionBusy = ref(false);
+const setSecretTarget = ref<{ id: number; targetName: string } | null>(null);
+const isSetSecretBusy = ref(false);
 const isSensitiveActionOpen = computed({
   get: () => sensitiveAction.value !== null,
   set: (open: boolean) => {
     if (!open && !isSensitiveActionBusy.value) {
       sensitiveAction.value = null;
     }
+  },
+});
+const isSetSecretOpen = computed({
+  get: () => setSecretTarget.value !== null,
+  set: (open: boolean) => {
+    if (!open && !isSetSecretBusy.value) setSecretTarget.value = null;
   },
 });
 
@@ -138,6 +148,27 @@ function openSensitiveAction(action: ApiKeySensitiveAction, id: number) {
   };
 }
 
+function openSetSecret(id: number) {
+  const target = apiKeys.value.find((item) => item.id === id);
+  setSecretTarget.value = {
+    id,
+    targetName: target?.name ?? String(id),
+  };
+}
+
+async function confirmSetSecret(apiKey: string) {
+  const pending = setSecretTarget.value;
+  if (!pending || isSetSecretBusy.value) return;
+  isSetSecretBusy.value = true;
+  try {
+    if (await handleSetKeySecret(pending.id, apiKey)) {
+      setSecretTarget.value = null;
+    }
+  } finally {
+    isSetSecretBusy.value = false;
+  }
+}
+
 async function confirmSensitiveAction() {
   const pending = sensitiveAction.value;
   if (!pending || isSensitiveActionBusy.value) return;
@@ -164,6 +195,7 @@ onMounted(() => {
 
 onBeforeRouteLeave(() => {
   sensitiveAction.value = null;
+  setSecretTarget.value = null;
   secretState.leaveRoute();
 });
 
@@ -172,6 +204,7 @@ watch(
   (lifecycle) => {
     if (lifecycle === "anonymous") {
       sensitiveAction.value = null;
+      setSecretTarget.value = null;
       secretState.logout();
     }
   },
@@ -252,6 +285,7 @@ watch(
       :logical-models="logicalModels"
       @reveal="openSensitiveAction('reveal', $event)"
       @rotate="openSensitiveAction('rotate', $event)"
+      @set-secret="openSetSecret"
       @edit="handleStartEditing"
       @delete="openSensitiveAction('delete', $event)"
       @copy-secret="copySecret"
@@ -276,6 +310,13 @@ watch(
         :target-name="sensitiveAction.targetName"
         :loading="isSensitiveActionBusy"
         @confirm="confirmSensitiveAction"
+      />
+      <ApiKeySetSecretDialog
+        v-if="setSecretTarget"
+        v-model:open="isSetSecretOpen"
+        :target-name="setSecretTarget.targetName"
+        :loading="isSetSecretBusy"
+        @confirm="confirmSetSecret"
       />
       <ApiKeySecretDialog
         :secret="secretState.issuedSecret.value"

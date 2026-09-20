@@ -1,5 +1,110 @@
 use super::*;
 
+#[derive(Default)]
+struct StreamNativeUsageReducers {
+    images: Option<cyder_transform::images::NativeImagesStreamReducer>,
+    gemini: Option<cyder_transform::gemini_images::GeminiNativeImageReducer>,
+    hosted_tool: Option<cyder_transform::responses_image_tool::ResponsesImageToolReducer>,
+    applied: bool,
+}
+
+impl StreamNativeUsageReducers {
+    fn new(response_mode: ProxyResponseMode) -> Self {
+        match response_mode {
+            ProxyResponseMode::Images {
+                bridge_to_gemini: false,
+                ..
+            } => Self {
+                images: Some(Default::default()),
+                ..Default::default()
+            },
+            ProxyResponseMode::Conversation {
+                native_image_output,
+                hosted_image_tool,
+                ..
+            } => Self {
+                gemini: native_image_output.then(Default::default),
+                hosted_tool: hosted_image_tool.then(Default::default),
+                ..Default::default()
+            },
+            _ => Self::default(),
+        }
+    }
+
+    fn observe_event(&mut self, event: &SseEvent) {
+        if event.data.trim() == "[DONE]" {
+            return;
+        }
+        if let Some(reducer) = self.images.as_mut() {
+            let _ = reducer.observe_json(event.data.as_bytes());
+        }
+        let parsed = serde_json::from_str::<serde_json::Value>(&event.data).ok();
+        if let (Some(reducer), Some(value)) = (self.gemini.as_mut(), parsed.as_ref())
+            && value.get("candidates").is_some()
+        {
+            let _ = reducer.observe_chunk(value);
+        }
+        if let (Some(reducer), Some(value)) = (self.hosted_tool.as_mut(), parsed.as_ref()) {
+            let relevant = value
+                .get("type")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|kind| {
+                    kind.starts_with("response.image_generation_call.")
+                        || matches!(
+                            kind,
+                            "response.completed"
+                                | "response.incomplete"
+                                | "response.failed"
+                                | "response.error"
+                        )
+                });
+            if relevant {
+                let _ = reducer.observe_stream_event(value);
+            }
+        }
+    }
+
+    async fn apply_once(&mut self, evidence_context: &Arc<TokioMutex<RequestEvidenceContext>>) {
+        if self.applied {
+            return;
+        }
+        self.applied = true;
+        let evidence = evidence_context.lock().await.evidence.clone();
+        let primary = evidence.usage_component_identity(1);
+        let primary_spec = evidence.component_image_spec(1);
+        let primary_observation = match (self.images.as_ref(), self.gemini.as_ref(), primary) {
+            (Some(reducer), _, Some(identity)) => reducer
+                .usage_observation(identity, primary_spec.as_ref())
+                .ok(),
+            (_, Some(reducer), Some(identity)) => reducer.usage_observation(identity).ok(),
+            _ => None,
+        };
+        if let Some(observation) = primary_observation
+            && !evidence.apply_native_usage_component(observation)
+        {
+            crate::warn_event!(
+                "usage.native_stream_component_not_applied",
+                reason = "identity_mismatch_duplicate_or_terminal",
+            );
+        }
+        if let Some(reducer) = self.hosted_tool.as_ref() {
+            let observation = evidence.usage_component_identity(2).and_then(|identity| {
+                reducer
+                    .usage_observation(identity, evidence.component_image_spec(2).as_ref())
+                    .ok()
+            });
+            if let Some(observation) = observation
+                && !evidence.apply_native_usage_component(observation)
+            {
+                crate::warn_event!(
+                    "usage.hosted_image_tool_stream_component_not_applied",
+                    reason = "identity_mismatch_duplicate_or_terminal",
+                );
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_guarded_stream_worker(
     app_state: Arc<AppState>,
@@ -14,6 +119,7 @@ pub(super) async fn run_guarded_stream_worker(
     mut api_key_request_lease: ApiKeyRequestLeaseFinalizer,
     downstream_protocol: DownstreamProtocol,
     upstream_protocol: UpstreamProtocol,
+    response_mode: ProxyResponseMode,
     proxy_timeouts: ProxyTimeoutConfig,
     sse_response_limits: SseResponseConfig,
     response_visibility: ResponseVisibilityTracker,
@@ -37,6 +143,7 @@ pub(super) async fn run_guarded_stream_worker(
         &mut api_key_request_lease,
         downstream_protocol,
         upstream_protocol,
+        response_mode,
         proxy_timeouts,
         sse_response_limits,
         response_visibility,
@@ -71,6 +178,7 @@ async fn run_guarded_stream_worker_body(
     api_key_request_lease: &mut ApiKeyRequestLeaseFinalizer,
     downstream_protocol: DownstreamProtocol,
     upstream_protocol: UpstreamProtocol,
+    response_mode: ProxyResponseMode,
     proxy_timeouts: ProxyTimeoutConfig,
     sse_response_limits: SseResponseConfig,
     response_visibility: ResponseVisibilityTracker,
@@ -101,10 +209,9 @@ async fn run_guarded_stream_worker_body(
     );
 
     let mut stream = response.bytes_stream();
-    let mut transformer = if channel_api
-        .definition()
-        .is_ok_and(|api| api.operation == cyder_domain::enums::RequestOperation::Generation)
-    {
+    let mut transformer = if channel_api.definition().is_ok_and(|api| {
+        api.implements_operation(cyder_domain::enums::RequestOperation::Conversation)
+    }) {
         StreamTransformer::new_for_channel_api(
             app_state.transform_context(),
             &channel_api,
@@ -121,6 +228,7 @@ async fn run_guarded_stream_worker_body(
         )
     };
     let mut parser = SseParser::new(sse_response_limits.clone());
+    let mut native_usage = StreamNativeUsageReducers::new(response_mode);
     let mut upstream_body_limit =
         SseBodyLimitCounter::new(sse_response_limits.upstream_body_limit_bytes);
     let mut saw_nonempty_raw_body = false;
@@ -380,6 +488,7 @@ async fn run_guarded_stream_worker_body(
             };
 
             if let SseFrame::Event(event) = frame {
+                native_usage.observe_event(&event);
                 let transform_output = match transformer.transform_event_with_observation(event) {
                     Ok(output) => output,
                     Err(failure) => {
@@ -452,6 +561,7 @@ async fn run_guarded_stream_worker_body(
                     .await;
                 let source_termination = transformer.source_termination();
                 if let Some(source_termination) = source_termination {
+                    native_usage.apply_once(&evidence_context).await;
                     sync_stream_usage_to_evidence_context(
                         &evidence_context,
                         &mut transformer,
@@ -755,6 +865,7 @@ async fn run_guarded_stream_worker_body(
         return;
     }
     sync_stream_usage_to_evidence_context(&evidence_context, &mut transformer, true).await;
+    native_usage.apply_once(&evidence_context).await;
     evidence_context
         .lock()
         .await

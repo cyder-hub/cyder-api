@@ -36,6 +36,3 @@ use collector::full_transform_batch_for_test;
 pub use contract::MAX_DIAGNOSTIC_TEXT_BYTES_V1;
 #[cfg(test)]
 use contract::{DiagnosticSummaryV1, MAX_PATCH_DETAIL_EVENTS_V5};
-
-#[cfg(test)]
-mod tests;

@@ -260,7 +260,10 @@ impl FrozenGenerationSelection {
             || self.model_version_id != identity.model_version_id()
             || self.downstream_protocol != downstream_protocol
             || self.selection_reason != reason
-            || identity.request_contract().operation() != RequestOperation::Generation
+            || !identity
+                .request_contract()
+                .implemented_operations()
+                .contains(&RequestOperation::Conversation)
         {
             return Err(GenerationSelectionEvidenceError::InconsistentSelection);
         }

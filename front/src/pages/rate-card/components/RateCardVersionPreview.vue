@@ -1,147 +1,164 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { useI18n } from "vue-i18n";
-
 import { Badge } from "@/components/ui/badge";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type {
-  DaySelector,
   PriceProfile,
+  PricingPayload,
   RateCardVersionDetail,
-  ScheduleWindow,
-  UsageMeter,
+  UnitPrice,
 } from "@/services/types";
-import { usageMeterLabel } from "@/utils/usageMeter";
 import { formatPicoAmount } from "../composables/rateCardNumbers";
+import { selectorId } from "../composables/pricingProfileEditor";
 
-const props = defineProps<{ version: RateCardVersionDetail; currency: string }>();
-const { t, locale } = useI18n();
-
-const profiles = computed(() => props.version.pricing.standard
-  ? [{
-      key: "standard",
-      label: t("rateCardEditPage.editor.standard"),
-      profile: props.version.pricing.standard,
-    }]
-  : [
-      {
-        key: "default",
-        label: t("rateCardEditPage.timeline.defaultPeriod"),
-        profile: props.version.pricing.scheduled!.default_profile,
-      },
-      {
-        key: "alternate",
-        label: t("rateCardEditPage.timeline.alternatePeriod"),
-        profile: props.version.pricing.scheduled!.alternate_profile,
-      },
-    ]);
-
-const schedule = computed(() => props.version.pricing.scheduled);
-const meters = (profile: PriceProfile) => profile.base.items.map((entry) => entry.meter);
-const item = (profile: PriceProfile, meter: UsageMeter, band: number) =>
-  (band === 0 ? profile.base : profile.tiers[band - 1])
-    ?.items.find((candidate) => candidate.meter === meter);
-
-function meterLabel(meter: UsageMeter): string {
-  return usageMeterLabel(meter, t);
+const props = defineProps<{
+  version?: RateCardVersionDetail;
+  pricing?: PricingPayload;
+  currency: string;
+}>();
+const payload = computed(() => props.pricing ?? props.version?.pricing ?? null);
+const profiles = computed(() => {
+  if (!payload.value) return [];
+  if (payload.value.standard)
+    return [{ key: "standard", profile: payload.value.standard }];
+  if (payload.value.scheduled)
+    return [
+      { key: "default", profile: payload.value.scheduled.default_profile },
+      { key: "alternate", profile: payload.value.scheduled.alternate_profile },
+    ];
+  return [];
+});
+function bands(profile: PriceProfile) {
+  return [profile.base, ...profile.tiers];
 }
-
-function triggerLabel(trigger: "UPSTREAM_SUCCESS" | "UPSTREAM_DISPATCHED" | null): string {
-  if (trigger === null) return "—";
-  return t(trigger === "UPSTREAM_DISPATCHED"
-    ? "rateCardEditPage.editor.triggerDispatched"
-    : "rateCardEditPage.editor.triggerSuccess");
-}
-
-function quantityLabel(value: number): string {
-  return new Intl.NumberFormat(locale.value, { maximumFractionDigits: 0 }).format(value);
-}
-
-function minuteLabel(value: number): string {
-  if (value === 1_440) return "24:00";
-  return `${String(Math.floor(value / 60)).padStart(2, "0")}:${String(value % 60).padStart(2, "0")}`;
-}
-
-function weekdayLabel(day: number): string {
-  return new Intl.DateTimeFormat(locale.value, { weekday: "short", timeZone: "UTC" })
-    .format(new Date(Date.UTC(2024, 0, day)));
-}
-
-function selectorLabel(selector: DaySelector): string {
-  if (selector.kind === "EVERY_DAY") return t("rateCardEditPage.editor.everyDay");
-  if (selector.kind === "WEEKDAYS") return t("rateCardEditPage.editor.weekdays");
-  if (selector.kind === "WEEKENDS") return t("rateCardEditPage.editor.weekends");
-  return new Intl.ListFormat(locale.value, { style: "short", type: "conjunction" })
-    .format(selector.weekdays.map(weekdayLabel));
-}
-
-function windowLabel(window: ScheduleWindow): string {
-  return `${selectorLabel(window.day_selector)} ${minuteLabel(window.start_minute)}–${minuteLabel(window.end_minute)}`;
+function amount(unit: UnitPrice): string {
+  return unit.mode === "FLAT" ? formatPicoAmount(unit.amount_picos) : "";
 }
 </script>
 
 <template>
-  <div class="flex min-w-0 flex-col gap-4">
-    <Tabs :key="version.id" :default-value="profiles[0]!.key" class="min-w-0">
-      <div class="flex min-h-7 items-start justify-between gap-3">
-        <Badge variant="outline" class="font-mono">{{ currency }}</Badge>
-        <TabsList v-if="profiles.length > 1" class="h-7 p-0.5">
-          <TabsTrigger v-for="entry in profiles" :key="entry.key" :value="entry.key" class="h-6 px-2 text-[11px]">
-            {{ entry.label }}
-          </TabsTrigger>
-        </TabsList>
-      </div>
-
-      <TabsContent
-        v-for="entry in profiles"
-        :key="entry.key"
-        :value="entry.key"
-        class="mt-3 min-w-0"
-      >
-        <Table scroll container-class="h-auto max-h-[28rem]" class="min-w-[36rem] text-xs">
-          <TableHeader sticky>
-            <TableRow class="hover:bg-transparent">
-              <TableHead>{{ t("rateCardEditPage.editor.meter") }}</TableHead>
-              <TableHead>{{ t("rateCardEditPage.editor.base") }}</TableHead>
-              <TableHead v-for="(tier, index) in entry.profile.tiers" :key="index">
-                <span class="block">{{ t("rateCardEditPage.editor.tier", { number: index + 1 }) }}</span>
-                <span class="font-normal text-muted-foreground">
-                  {{ t("rateCardEditPage.timeline.tierMinimum", { count: quantityLabel(tier.min_total_input_tokens) }) }}
-                </span>
-              </TableHead>
-              <TableHead>{{ t("rateCardEditPage.editor.trigger") }}</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            <TableRow v-for="meter in meters(entry.profile)" :key="meter">
-              <TableCell class="font-medium">{{ meterLabel(meter) }}</TableCell>
-              <TableCell
-                v-for="band in entry.profile.tiers.length + 1"
-                :key="band"
-                class="font-mono tabular-nums"
-              >
-                <template v-if="item(entry.profile, meter, band - 1)">
-                  <span class="font-medium">
-                    {{ formatPicoAmount(item(entry.profile, meter, band - 1)!.amount_picos) }}
-                  </span>
-                </template>
-                <span v-else>—</span>
-              </TableCell>
-              <TableCell class="text-muted-foreground">
-                {{ triggerLabel(item(entry.profile, meter, 0)?.charge_trigger ?? null) }}
-              </TableCell>
-            </TableRow>
-          </TableBody>
-        </Table>
-      </TabsContent>
-    </Tabs>
-
-    <div v-if="schedule" class="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border pt-3 text-xs text-muted-foreground">
-      <span class="font-mono text-foreground">{{ schedule.timezone }}</span>
-      <span v-for="(window, index) in schedule.windows" :key="index">
-        {{ windowLabel(window) }}
-      </span>
+  <section
+    class="space-y-4 rounded-xl border border-gray-200 bg-white p-4"
+    data-rate-card-version-preview
+  >
+    <div class="flex flex-wrap items-center gap-2">
+      <Badge variant="outline">{{ currency }}</Badge
+      ><Badge v-if="version" variant="outline">v{{ version.version_no }}</Badge
+      ><span class="text-xs text-gray-500">{{
+        $t("rateCardV2.previewExact")
+      }}</span>
     </div>
-  </div>
+    <div v-for="entry in profiles" :key="entry.key" class="space-y-3">
+      <h4 class="text-sm font-semibold text-gray-900">
+        {{ $t(`rateCardV2.profiles.${entry.key}`) }}
+      </h4>
+      <article
+        v-for="(band, bandIndex) in bands(entry.profile)"
+        :key="bandIndex"
+        class="rounded-lg border border-gray-200 p-3"
+      >
+        <p class="text-xs font-medium text-gray-600">
+          {{
+            bandIndex === 0
+              ? $t("rateCardEditPage.editor.base")
+              : $t("rateCardV2.bandFrom", { value: band.min_basis_quantity })
+          }}
+        </p>
+        <div class="mt-2 space-y-2">
+          <div
+            v-for="item in band.items"
+            :key="JSON.stringify(item.selector)"
+            class="rounded-md bg-gray-50 p-3 text-xs"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="font-medium text-gray-800">{{
+                $t(`rateCardV2.selectors.${selectorId(item.selector)}`)
+              }}</span
+              ><span class="font-mono font-semibold">{{
+                item.unit_price.mode === "FLAT"
+                  ? `${amount(item.unit_price)} ${currency}`
+                  : $t("rateCardV2.specTable")
+              }}</span>
+            </div>
+            <p class="mt-1 text-gray-500">
+              {{
+                $t("rateCardV2.perQuantity", {
+                  quantity: item.unit_price.pricing_quantity,
+                })
+              }}
+            </p>
+            <div
+              v-if="item.unit_price.mode === 'SPEC_TABLE'"
+              class="mt-3 space-y-2"
+            >
+              <p class="text-gray-600">
+                {{
+                  $t("rateCardV2.dimensionSummary", {
+                    pixel: item.unit_price.dimensions.pixel_size
+                      ? $t("common.yes")
+                      : $t("common.no"),
+                    resolution: item.unit_price.dimensions.resolution_tier
+                      ? $t("common.yes")
+                      : $t("common.no"),
+                    quality: item.unit_price.dimensions.quality
+                      ? $t("common.yes")
+                      : $t("common.no"),
+                  })
+                }}
+              </p>
+              <div
+                v-for="(row, rowIndex) in item.unit_price.rows"
+                :key="rowIndex"
+                class="grid grid-cols-1 gap-1 rounded border border-gray-200 bg-white p-2 sm:grid-cols-[1fr_auto]"
+              >
+                <span class="font-mono text-gray-600"
+                  >{{
+                    row.spec.width && row.spec.height
+                      ? `${row.spec.width}×${row.spec.height}`
+                      : ""
+                  }}
+                  {{
+                    row.spec.resolution_tier
+                      ? `${row.spec.resolution_tier.namespace}:${row.spec.resolution_tier.value}`
+                      : ""
+                  }}
+                  {{
+                    row.spec.quality
+                      ? `${row.spec.quality.namespace}:${row.spec.quality.value}`
+                      : ""
+                  }}</span
+                ><span class="font-mono font-semibold"
+                  >{{ formatPicoAmount(row.amount_picos) }} {{ currency }}</span
+                >
+              </div>
+              <p class="text-gray-600">
+                {{
+                  item.unit_price.unmatched_spec_default_price === null
+                    ? $t("rateCardV2.noUnmatchedDefault")
+                    : $t("rateCardV2.explicitUnmatchedDefault", {
+                        amount: formatPicoAmount(
+                          item.unit_price.unmatched_spec_default_price,
+                        ),
+                        currency,
+                      })
+                }}
+              </p>
+            </div>
+          </div>
+        </div>
+      </article>
+    </div>
+    <div
+      v-if="payload?.scheduled"
+      class="rounded-lg bg-gray-50 p-3 text-xs text-gray-600"
+    >
+      <p>{{ payload.scheduled.timezone }}</p>
+      <p class="mt-1">
+        {{
+          $t("rateCardV2.scheduleWindowCount", {
+            count: payload.scheduled.windows.length,
+          })
+        }}
+      </p>
+    </div>
+  </section>
 </template>

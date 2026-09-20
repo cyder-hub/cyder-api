@@ -24,8 +24,8 @@ export function aclRuleTarget(
     const logicalModel = logicalModelById.get(rule.logical_model_id ?? -1);
     return logicalModel
       ? t("apiKeyPage.rule.logicalTarget", {
-          name: logicalModel.logical_model.public_name,
-          id: logicalModel.logical_model.id,
+          name: logicalModel.public_name,
+          id: logicalModel.id,
         })
       : t("apiKeyPage.rule.logicalMissing", {
           id: rule.logical_model_id ?? "—",
@@ -42,12 +42,9 @@ export function logicalAclRuleSummary(
   if (rule.target_kind !== "LOGICAL_MODEL") return null;
   const logicalModel = logicalModelById.get(rule.logical_model_id ?? -1);
   if (!logicalModel) return null;
-  return t("apiKeyPage.rule.logicalSummary", {
-    target: `${logicalModel.target.provider.provider_key}/${logicalModel.target.public_name}`,
-    status: t(
-      logicalModel.logical_model.is_enabled
-        ? "apiKeyPage.rule.logicalEnabled"
-        : "apiKeyPage.rule.logicalDisabled",
-    ),
-  });
+  return t(
+    logicalModel.is_enabled
+      ? "apiKeyPage.rule.logicalEnabled"
+      : "apiKeyPage.rule.logicalDisabled",
+  );
 }

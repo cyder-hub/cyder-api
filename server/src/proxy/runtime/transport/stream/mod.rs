@@ -17,6 +17,7 @@ use tokio::{
 };
 
 use super::{
+    ProxyResponseMode,
     body::{
         BODY_FRAME_CHANNEL_CAPACITY, BodyFrame, FrameDeliveryError, GuardedBodyStream,
         guarded_body, send_body_frame, send_terminal_body_event,
@@ -58,8 +59,8 @@ use {
         SseBodyLimitCounter, SseFrame, SseNormalFinishItem, SseParser, SseRawRecord,
     },
     cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol},
-    cyder_domain::usage::{UsageEvidenceSource, UsageMeter},
     cyder_transform::SseEvent,
+    cyder_transform::wire_usage::{WireEvidenceSource, WireMeter},
     cyder_transform::{
         FatalStreamEncodeError, FatalStreamErrorFact, SourceStreamTermination, StreamTransformer,
         TransformFailure, TransformOutcomeSummary, encode_fatal_stream_error,
@@ -89,6 +90,7 @@ pub(super) async fn handle_streaming_response_guarded(
     api_key_request_lease: ApiKeyRequestLeaseFinalizer,
     downstream_protocol: DownstreamProtocol,
     upstream_protocol: UpstreamProtocol,
+    response_mode: ProxyResponseMode,
     proxy_timeouts: ProxyTimeoutConfig,
     sse_response_limits: SseResponseConfig,
     response_visibility: ResponseVisibilityTracker,
@@ -155,6 +157,7 @@ pub(super) async fn handle_streaming_response_guarded(
                     api_key_request_lease.with_coordinator(coordinator.clone()),
                     downstream_protocol,
                     upstream_protocol,
+                    response_mode,
                     proxy_timeouts,
                     sse_response_limits,
                     response_visibility.clone(),

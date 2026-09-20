@@ -26,7 +26,7 @@ pub(in crate::transform) fn validate_final_generation_request_for_downstream(
             path: "$",
             reason: "API is not defined for this channel",
         })?;
-    if api.operation != cyder_domain::enums::RequestOperation::Generation
+    if !api.implements_operation(cyder_domain::enums::RequestOperation::Conversation)
         || api.request_contract.wire_protocol() != upstream_protocol
     {
         return Err(FinalRequestValidationError {

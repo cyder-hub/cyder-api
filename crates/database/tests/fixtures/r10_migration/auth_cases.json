@@ -1,0 +1,40 @@
+{
+  "snapshot_at_ms": 1800000000000,
+  "encryption_key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "manager": {
+    "password": "r103 synthetic manager password",
+    "password_verifier": "$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00",
+    "totp_secret": "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
+    "credential_epoch": "00000000-0000-4000-8000-000000000102",
+    "last_accepted_step": 123456,
+    "remaining_recovery_code_ids": ["AB10"],
+    "consumed_recovery_code_ids": ["CD20"],
+    "active_session_ids": [40101],
+    "revoked_session_ids": [40102],
+    "expired_session_ids": [40103],
+    "totp_envelope": {
+      "ciphertext_hex": "334eaa093b2b8c10c91ea2dfd19746e6e02d1b794bf80d8734de63eb9491790630c54e1a47351504c07f2035a1529af4",
+      "nonce_hex": "0aad03660244a5a84d9e195bea445df9973e515c5a2e739f",
+      "format_version": 1,
+      "key_fingerprint": "630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd"
+    }
+  },
+  "api_keys": [
+    {"id": 10101, "secret": "r102-verifier-only-key", "expected": "TRANSFER", "can_reveal": false},
+    {"id": 10202, "secret": "r102-revealable-key", "expected": "TRANSFER", "can_reveal": true},
+    {"id": 10303, "secret": "r102-disabled-key", "expected": "SKIP_DISABLED", "can_reveal": false},
+    {"id": 10404, "secret": "r102-expired-key", "expected": "SKIP_EXPIRED", "can_reveal": false},
+    {"id": 10505, "secret": "r102-revoked-key", "expected": "SKIP_REVOKED_CREDENTIAL", "can_reveal": false},
+    {"id": 10606, "secret": "r102-deleted-key", "expected": "SKIP_DELETED", "can_reveal": false}
+  ],
+  "unrelated_business_sentinels": {
+    "provider_ids": [50101]
+  },
+  "revealable_key_envelope": {
+    "api_key_id": 10202,
+    "ciphertext_hex": "42ce94a822e31d87027ba3252ce1743dbc7d4e1b7e5efaa13a3bf5567c3d715a0c2733",
+    "nonce_hex": "db764be28ec4b444fbe8fca2daa547bf6d450ca6e8c85db7",
+    "format_version": 1,
+    "key_fingerprint": "630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd"
+  }
+}

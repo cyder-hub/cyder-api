@@ -26,11 +26,11 @@ INSERT INTO provider_credential (
      'fixture-fingerprint', 'fixture-hmac', {{TRUE}}, 0, 0);
 
 INSERT INTO model (
-    id, provider_id, current_version_id, current_public_name, model_kind,
-    billing_mode, revision, created_at, updated_at
+    id, provider_id, current_version_id, current_public_name,
+    revision, created_at, updated_at
 ) VALUES
-    (2, 1, 22, 'model', 'CHAT', 'FREE', 0, 0, 0),
-    (7, 6, 77, 'vertex-model', 'CHAT', 'FREE', 0, 0, 0);
+    (2, 1, 22, 'model', 0, 0, 0),
+    (7, 6, 77, 'vertex-model', 0, 0, 0);
 
 INSERT INTO model_version (
     id, model_id, provider_id, version_no, public_name, upstream_model_name,
@@ -38,6 +38,10 @@ INSERT INTO model_version (
 ) VALUES
     (22, 2, 1, 1, 'model', 'remote-model', {{TRUE}}, {{TRUE}}, 0),
     (77, 7, 6, 1, 'vertex-model', 'remote-vertex-model', {{TRUE}}, {{TRUE}}, 0);
+
+INSERT INTO model_version_capability(model_version_id, capability) VALUES
+    (22, 'CONVERSATION'),
+    (77, 'CONVERSATION');
 
 INSERT INTO api_key (
     id, current_version_id, current_name, revision, created_at, updated_at

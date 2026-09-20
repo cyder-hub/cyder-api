@@ -1,9 +1,7 @@
 import type {
-  BillingMode,
-  ModelBillingReadiness,
-  ModelChannelSummary,
-  ModelKind,
-  ModelRateCardSummary,
+  ModelBillingProfile,
+  ModelCapability,
+  ModelChannelOperation,
 } from "@/services/types";
 
 export interface EditingModelData {
@@ -12,11 +10,10 @@ export interface EditingModelData {
   provider_id: number;
   public_name: string;
   upstream_model_name: string;
-  model_kind: ModelKind;
-  billing_mode: BillingMode;
-  billing_readiness?: ModelBillingReadiness;
-  rate_card?: ModelRateCardSummary | null;
+  capabilities: ModelCapability[];
+  default_image_tool_model_id: number | null;
+  billing_profiles: ModelBillingProfile[];
   is_enabled: boolean;
   direct_access_enabled: boolean;
-  channel?: ModelChannelSummary;
+  channel_operations: ModelChannelOperation[];
 }

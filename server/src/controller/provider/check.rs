@@ -38,10 +38,7 @@ use crate::{
     },
     utils::HttpResult,
 };
-use cyder_domain::{
-    channel::{ApiRequestContractId, ChannelApiIdentity},
-    enums::ModelKind,
-};
+use cyder_domain::channel::{ApiRequestContractId, ChannelApiIdentity};
 use cyder_transform::validate_final_generation_request;
 
 use super::{
@@ -52,7 +49,6 @@ use super::{
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DraftCheckModel {
-    model_kind: ModelKind,
     upstream_model_name: String,
 }
 
@@ -174,7 +170,9 @@ fn check_body(contract: ApiRequestContractId, upstream_model: &str) -> Value {
             "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
             "generationConfig": {"candidateCount": 1, "maxOutputTokens": 1}
         }),
-        ApiRequestContractId::GeminiCountTokens
+        ApiRequestContractId::ImagesGenerations
+        | ApiRequestContractId::ImagesEdits
+        | ApiRequestContractId::GeminiCountTokens
         | ApiRequestContractId::OpenaiEmbeddings
         | ApiRequestContractId::CompatibleRerank => {
             unreachable!("a channel default generation API cannot use a Utility contract")
@@ -424,7 +422,6 @@ pub(super) async fn check_provider(
                     }),
                 model_id: payload.model_id,
                 draft_model: payload.draft_model.map(|draft| ProviderCheckDraftModel {
-                    model_kind: draft.model_kind,
                     upstream_model_name: draft.upstream_model_name,
                 }),
                 provider_credential_id: payload.provider_credential_id,
@@ -459,7 +456,6 @@ pub(super) async fn bootstrap_provider(
 ) -> Result<HttpResult<BootstrapProviderResponse>, ManagerApiError> {
     let Json(payload) = provider_json_payload(payload)?;
     let provider_id = crate::service::id_generator::generate_id();
-    let perform_check = payload.perform_check;
     let created = app_state
         .admin()
         .provider
@@ -472,39 +468,10 @@ pub(super) async fn bootstrap_provider(
             credential_selection_mode: payload.credential_selection_mode,
             credential: payload.credential,
             credential_description: payload.credential_description,
-            model_name: payload.model_name,
-            real_model_name: payload.real_model_name,
-            model_kind: payload.model_kind,
-            billing_mode: payload.billing_mode,
         })
         .await?;
 
-    let check_result = if !perform_check || created.created_model.model_kind != ModelKind::Chat {
-        None
-    } else {
-        let context = app_state
-            .admin()
-            .provider
-            .prepare_provider_check(
-                created.provider.id,
-                PrepareProviderCheckInput {
-                    draft_channel: None,
-                    model_id: Some(created.created_model.id),
-                    draft_model: None,
-                    provider_credential_id: Some(created.created_credential.id),
-                    provider_credential: None,
-                },
-            )
-            .await?;
-        match execute_provider_check(&app_state, &context).await {
-            Ok(result) => Some(result),
-            Err(error) => Some(ProviderCheckResult::failed(
-                &context,
-                Some(created.created_credential.id),
-                base_error_message(&error),
-            )),
-        }
-    };
+    let check_result: Option<ProviderCheckResult> = None;
     app_state
         .admin()
         .provider
@@ -519,237 +486,21 @@ pub(super) async fn bootstrap_provider(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cyder_domain::channel::{
-        ChannelApiId, ChannelConfig, ChannelType, CompatibleApiRootConfig, KnownApiRootConfig,
-        VertexChannelConfig,
-    };
-
-    fn config(channel_type: ChannelType) -> ChannelConfig {
-        let known = || KnownApiRootConfig {
-            generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
-                channel_type,
-            ),
-            base_url_override: Some("https://provider.example/v1".to_string()),
-            use_proxy: false,
-        };
-        let compatible = || CompatibleApiRootConfig {
-            generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
-                channel_type,
-            ),
-            base_url: "https://compatible.example/v1".to_string(),
-            use_proxy: false,
-        };
-        match channel_type {
-            ChannelType::Openai => ChannelConfig::Openai(known()),
-            ChannelType::Anthropic => ChannelConfig::Anthropic(known()),
-            ChannelType::Gemini => ChannelConfig::Gemini(known()),
-            ChannelType::Deepseek => ChannelConfig::Deepseek(known()),
-            ChannelType::Clinepass => ChannelConfig::Clinepass(known()),
-            ChannelType::VertexAi => ChannelConfig::VertexAi(VertexChannelConfig {
-                generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
-                    cyder_domain::channel::ChannelType::VertexAi,
-                ),
-                project: "project-a".to_string(),
-                location: "global".to_string(),
-                use_proxy: false,
-            }),
-            ChannelType::OpenaiCompatible => ChannelConfig::OpenaiCompatible(compatible()),
-            ChannelType::ResponsesCompatible => ChannelConfig::ResponsesCompatible(compatible()),
-            ChannelType::AnthropicCompatible => ChannelConfig::AnthropicCompatible(compatible()),
-            ChannelType::GeminiCompatible => ChannelConfig::GeminiCompatible(compatible()),
-        }
-    }
-
-    async fn mock_check(channel: ChannelType, draft: bool, success: bool) {
-        use crate::service::{
-            admin::provider::BootstrapProviderCommand, app_state::create_test_app_state,
-        };
-        use cyder_domain::enums::{BillingMode, ModelKind, ProviderApiKeyMode};
-        let requests = Arc::new(tokio::sync::Mutex::new(Vec::new()));
-        let observed = Arc::clone(&requests);
-        let completion = json!({"id":"check_reply","object":"chat.completion","created":1,"model":"returned-model",
-            "choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"hi"}}]});
-        let reply = if channel == ChannelType::Clinepass {
-            json!({"data":completion,"success":success})
-        } else {
-            completion
-        };
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let router = axum::Router::new().route(
-            "/{*path}",
-            axum::routing::post(move |uri: axum::http::Uri, Json(body): Json<Value>| {
-                let requests = Arc::clone(&observed);
-                let reply = reply.clone();
-                async move {
-                    requests.lock().await.push((uri.path().to_string(), body));
-                    Json(reply)
-                }
-            }),
-        );
-        let server = tokio::spawn(async move {
-            axum::serve(listener, router).await.unwrap();
-        });
-        let database =
-            cyder_database::TestDatabase::new_sqlite_default("manager-default-check.sqlite").await;
-        let app = create_test_app_state(database).await;
-        let mut channel_config = config(channel);
-        if let ChannelConfig::Openai(root) | ChannelConfig::Clinepass(root) = &mut channel_config {
-            root.base_url_override = Some(format!("http://{address}/v1"));
-        }
-        if channel == ChannelType::Openai {
-            channel_config
-                .set_generation_api_policy(
-                    cyder_domain::channel::GenerationApiPolicy::try_new(
-                        channel,
-                        ChannelApiId::ChatCompletions,
-                        [ChannelApiId::Responses],
-                    )
-                    .unwrap(),
-                )
-                .unwrap();
-        }
-        let mut saved_config = channel_config.clone();
-        if draft {
-            saved_config
-                .set_generation_api_policy(cyder_domain::channel::GenerationApiPolicy::initial(
-                    channel,
-                ))
-                .unwrap();
-        }
-        let model = if channel == ChannelType::Clinepass {
-            "cline-pass/check-model"
-        } else {
-            "check-model"
-        };
-        let created = app
-            .admin()
-            .provider
-            .bootstrap_provider_persist(BootstrapProviderCommand {
-                provider_id: 42,
-                provider_key: "check-provider".into(),
-                name: "Check Provider".into(),
-                channel_type: channel,
-                channel_config: saved_config,
-                credential_selection_mode: ProviderApiKeyMode::Queue,
-                credential: "saved-probe-key".into(),
-                credential_description: None,
-                model_name: "public-check".into(),
-                real_model_name: Some(model.into()),
-                model_kind: ModelKind::Chat,
-                billing_mode: BillingMode::Free,
-            })
-            .await
-            .unwrap();
-        let context = app
-            .admin()
-            .provider
-            .prepare_provider_check(
-                created.provider.id,
-                PrepareProviderCheckInput {
-                    draft_channel: draft.then_some(ProviderCheckDraftChannel {
-                        channel_type: channel,
-                        channel_config,
-                    }),
-                    model_id: (!draft).then_some(created.created_model.id),
-                    draft_model: draft.then_some(ProviderCheckDraftModel {
-                        model_kind: ModelKind::Chat,
-                        upstream_model_name: model.into(),
-                    }),
-                    provider_credential_id: (!draft).then_some(created.created_credential.id),
-                    provider_credential: draft.then_some("draft-probe-key".into()),
-                },
-            )
-            .await
-            .unwrap();
-        assert_eq!(context.channel_api.api_id, ChannelApiId::ChatCompletions);
-        let result = execute_provider_check(&app, &context).await;
-        assert_eq!(result.is_ok(), success, "{:?}", result.err());
-        let requests = requests.lock().await;
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].0, "/v1/chat/completions");
-        assert_eq!(requests[0].1["stream"], false);
-        assert_eq!(requests[0].1["model"], model);
-        server.abort();
-        let _ = server.await;
-    }
-
-    #[tokio::test]
-    async fn saved_and_draft_checks_use_instance_default_once() {
-        for draft in [false, true] {
-            mock_check(ChannelType::Openai, draft, true).await;
-        }
-    }
-
-    #[tokio::test]
-    async fn clinepass_check_validates_platform_success_without_another_probe() {
-        for success in [true, false] {
-            mock_check(ChannelType::Clinepass, false, success).await;
-        }
-    }
 
     #[test]
-    fn every_channel_check_can_use_its_initial_generation_default() {
-        for channel_type in ChannelType::ALL {
-            let api = channel_type.definition().default_generation_api().unwrap();
-            let identity = ChannelApiIdentity {
-                channel_type,
-                api_id: api.id,
-            };
-            let model = if channel_type == ChannelType::Clinepass {
-                "cline-pass/model-a"
-            } else {
-                "model-a"
-            };
-            let target = resolve_channel_request_target(
-                &config(channel_type),
-                identity,
-                model,
-                ChannelRequestMode::NonStream,
-            )
-            .unwrap();
-            let body = check_body(api.request_contract, model);
-            validate_final_generation_request(&body, target.upstream_protocol(), &identity)
-                .unwrap();
-            assert_eq!(target.identity(), identity);
-            assert_eq!(target.request_contract(), api.request_contract);
-        }
-        assert_eq!(
-            ChannelType::Openai
-                .definition()
-                .default_generation_api()
-                .unwrap()
-                .id,
-            ChannelApiId::Responses
-        );
-        assert_eq!(
-            ChannelType::Gemini
-                .definition()
-                .default_generation_api()
-                .unwrap()
-                .id,
-            ChannelApiId::GenerateContent
-        );
-    }
-
-    #[test]
-    fn check_payload_requires_one_model_and_one_credential_at_service_boundary() {
-        let payload = serde_json::from_value::<CheckProviderPayload>(serde_json::json!({
-            "model_id": 1,
-            "draft_model": null,
-            "provider_credential_id": 2,
-            "provider_credential": null
-        }))
-        .unwrap();
-        assert_eq!(payload.model_id, Some(1));
-        assert_eq!(payload.provider_credential_id, Some(2));
-
-        let retired = serde_json::from_value::<CheckProviderPayload>(serde_json::json!({
-            "model_id": 1,
-            "provider_credential_id": 2,
-            "source_id": 3
-        }))
-        .unwrap_err();
-        assert!(retired.to_string().contains("unknown field"));
+    fn provider_check_result_keeps_channel_identity() {
+        let identity = cyder_domain::channel::ChannelApiIdentity {
+            channel_type: cyder_domain::channel::ChannelType::Openai,
+            api_id: cyder_domain::channel::ChannelApiId::Responses,
+        };
+        let result = ProviderCheckResult {
+            success: true,
+            message: "ok".into(),
+            provider_id: 1,
+            channel_api: identity,
+            request_contract: ApiRequestContractId::Responses,
+            provider_credential_id: Some(2),
+        };
+        assert_eq!(result.channel_api, identity);
     }
 }

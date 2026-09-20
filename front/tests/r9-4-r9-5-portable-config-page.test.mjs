@@ -15,7 +15,7 @@ test("Portable Config deep links reach authenticated Settings without an old CRU
   await assert.rejects(source("src/pages/portable-config/PortableConfigPage.vue"), /ENOENT/);
 });
 
-test("R10.1 unavailable Portable UI is passive, responsive, and has two disabled shared buttons", async () => {
+test("R10.2 unavailable Portable UI is passive, responsive, and has two disabled shared buttons", async () => {
   const page = await source("src/pages/settings/components/PortableConfigSettingsSection.vue");
   assert.match(page, /id="portable-config"/);
   assert.match(page, /data-testid="portable-config-settings"/);
@@ -28,7 +28,7 @@ test("R10.1 unavailable Portable UI is passive, responsive, and has two disabled
   assert.doesNotMatch(page, /onMounted|fetch\(|\.post\(|\.get\(|localStorage|sessionStorage|indexedDB|v-html/);
 });
 
-test("R10.1 frontend has no Portable V2 reader, service, DTO, store, or package workflow", async () => {
+test("R10.2 frontend has no Portable V2 reader, service, DTO, store, or package workflow", async () => {
   for (const path of [
     "src/services/portableConfig.ts",
     "src/services/portableConfigDownload.ts",

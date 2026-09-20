@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { normalizeLifecycleError } from "../src/composables/lifecycleErrors.ts";
+import { normalizeMutationError } from "../src/composables/mutationErrors.ts";
 import {
   classifyPublicNameImpact,
   publicNameDiagnosticIdentity,
@@ -80,7 +80,7 @@ test("diagnostic identity is stable without serializing diagnostic reasons", () 
 });
 
 test("public-name stale and committed errors enter the shared lifecycle states", () => {
-  const stale = normalizeLifecycleError({
+  const stale = normalizeMutationError({
     response: {
       status: 409,
       data: {
@@ -96,7 +96,7 @@ test("public-name stale and committed errors enter the shared lifecycle states",
     root: { type: "PATCH_VARIANT", id: 19 },
   });
 
-  const committed = normalizeLifecycleError({
+  const committed = normalizeMutationError({
     response: {
       status: 503,
       data: {
@@ -117,7 +117,7 @@ test("public-name stale and committed errors enter the shared lifecycle states",
 });
 
 test("derived-name conflicts retain every server-reported base owner", () => {
-  const normalized = normalizeLifecycleError({
+  const normalized = normalizeMutationError({
     response: {
       status: 409,
       data: {

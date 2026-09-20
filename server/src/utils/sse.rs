@@ -751,6 +751,29 @@ mod tests {
     }
 
     #[test]
+    fn image_profile_accepts_one_large_event_atomically_without_truncation() {
+        const PAYLOAD_BYTES: usize = 8 * 1024 * 1024;
+        let mut input = Vec::with_capacity(PAYLOAD_BYTES + 8);
+        input.extend_from_slice(b"data:");
+        input.resize(input.len() + PAYLOAD_BYTES, b'x');
+        input.extend_from_slice(b"\n\n");
+
+        let chunks = input.chunks(64 * 1024).collect::<Vec<_>>();
+        let frames = collect(
+            &chunks,
+            limits(32 * 1024 * 1024, 32 * 1024 * 1024, 40 * 1024 * 1024, 1),
+        )
+        .expect("the image SSE profile must accept a bounded large event");
+
+        assert_eq!(frames.len(), 1);
+        assert!(matches!(
+            &frames[0],
+            SseFrame::Event(event)
+                if event.data.len() == PAYLOAD_BYTES && event.data.bytes().all(|byte| byte == b'x')
+        ));
+    }
+
+    #[test]
     fn terminators_count_toward_event_and_retained_limits() {
         assert!(collect(&[b"data:x\r\n\r\n"], limits(6, 10, 10, 1)).is_ok());
         assert_eq!(

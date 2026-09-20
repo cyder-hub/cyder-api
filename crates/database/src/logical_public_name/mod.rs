@@ -308,6 +308,8 @@ fn decode_contract(value: &str) -> Result<ApiRequestContractId, LogicalPublicNam
     match value {
         "CHAT_COMPLETIONS" => Ok(ApiRequestContractId::ChatCompletions),
         "RESPONSES" => Ok(ApiRequestContractId::Responses),
+        "IMAGES_GENERATIONS" => Ok(ApiRequestContractId::ImagesGenerations),
+        "IMAGES_EDITS" => Ok(ApiRequestContractId::ImagesEdits),
         "ANTHROPIC_MESSAGES" => Ok(ApiRequestContractId::AnthropicMessages),
         "GEMINI_GENERATE_CONTENT" => Ok(ApiRequestContractId::GeminiGenerateContent),
         _ => Err(PersistenceError::DatabaseFatal(Some(

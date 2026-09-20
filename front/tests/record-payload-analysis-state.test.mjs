@@ -38,10 +38,7 @@ const metadata = (requestId, artifacts, overrides = {}) => ({
   ...overrides,
 });
 
-const record = (downstream = "OPENAI", upstream = "ANTHROPIC") => ({
-  request: { downstream_protocol: downstream },
-  upstream: { protocol: upstream },
-});
+const record = () => ({ request_id: "request-a" });
 
 const buildInput = (overrides = {}) => ({
   requestId: "request-a",
@@ -167,7 +164,7 @@ class SupersedingClient extends ImmediateClient {
   }
 }
 
-test("analysis actions honor fixed stage, pair, scope, direction, and wire semantics", () => {
+test("analysis actions honor fixed stage, bounded scope, events, and unavailable wire evidence", () => {
   const allJson = [
     artifact("DOWNSTREAM_REQUEST"),
     artifact("UPSTREAM_REQUEST"),
@@ -192,11 +189,7 @@ test("analysis actions honor fixed stage, pair, scope, direction, and wire seman
       metadata: metadata("request-a", allJson),
     }),
   );
-  assert.equal(requestCompare.ok, true);
-  assert.equal(requestCompare.action.parameters.pair, "request");
-  assert.equal(requestCompare.action.parameters.sameWire, false);
-  assert.equal(requestCompare.action.parameters.leftWireFamily, "OPENAI");
-  assert.equal(requestCompare.action.parameters.rightWireFamily, "ANTHROPIC");
+  assert.deepEqual(requestCompare, { ok: false, reason: "upstream-wire-unavailable" });
 
   const responseCompare = buildPayloadAnalysisAction(
     buildInput({
@@ -205,13 +198,10 @@ test("analysis actions honor fixed stage, pair, scope, direction, and wire seman
       metadata: metadata("request-a", allJson, {
         actual_response_mode: "STREAMING",
       }),
-      record: record("OPENAI", "OPENAI"),
+      record: record(),
     }),
   );
-  assert.equal(responseCompare.ok, true);
-  assert.equal(responseCompare.action.parameters.pair, "response");
-  assert.equal(responseCompare.action.parameters.sameWire, true);
-  assert.equal(responseCompare.action.parameters.streamingResponse, true);
+  assert.deepEqual(responseCompare, { ok: false, reason: "upstream-wire-unavailable" });
 
   const search = buildPayloadAnalysisAction(
     buildInput({
@@ -265,7 +255,7 @@ test("analysis actions honor fixed stage, pair, scope, direction, and wire seman
 
   assert.deepEqual(
     buildPayloadAnalysisAction(
-      buildInput({ mode: "compare", record: record("OPENAI", null) }),
+      buildInput({ mode: "compare", record: record() }),
     ),
     { ok: false, reason: "upstream-wire-unavailable" },
   );
@@ -458,7 +448,7 @@ test("rerun rereads artifacts, keeps at most one result per mode, and reset clea
   assert.equal(client.actions.length, 2);
   assert.equal(state.results.inspect.value.result.result.ordinal, 2);
 
-  await state.run({ ...common, mode: "compare" });
+  assert.equal(await state.run({ ...common, mode: "compare" }), null);
   state.inputs.searchScope = "all";
   state.inputs.searchLiteral = "needle";
   await state.run({ ...common, mode: "search" });
@@ -478,7 +468,7 @@ test("rerun rereads artifacts, keeps at most one result per mode, and reset clea
   });
   assert.equal(
     Object.values(state.results).filter((slot) => slot.value !== null).length,
-    4,
+    3,
   );
 
   state.reset("auth-revoked");

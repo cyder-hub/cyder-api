@@ -165,6 +165,8 @@ pub(crate) fn resolve_channel_request_target(
     match api.endpoint {
         E::Responses => append_segments(&mut url, &["responses"]),
         E::ChatCompletions => append_segments(&mut url, &["chat", "completions"]),
+        E::ImagesGenerations => append_segments(&mut url, &["images", "generations"]),
+        E::ImagesEdits => append_segments(&mut url, &["images", "edits"]),
         E::Embeddings => append_segments(&mut url, &["embeddings"]),
         E::Messages => append_segments(&mut url, &["messages"]),
         E::DeepseekMessages => append_segments(&mut url, &["anthropic", "v1", "messages"]),

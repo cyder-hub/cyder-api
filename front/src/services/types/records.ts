@@ -1,25 +1,19 @@
-import type { ModelKind } from "./models";
 import type { ChannelApiId, ChannelType, GenerationApiPolicy } from "./providers";
-import type { ApiRequestContractId, RequestPatchApplicability, RequestPatchExplainStatus } from "./requestPatch";
 import type {
-  RequestUsageFact,
-  UsageBillability,
-  UsageCompleteness,
-  UsageFinality,
-} from "./usage";
+  ApiRequestContractId,
+  RequestPatchApplicability,
+} from "./requestPatch";
 
 export type DownstreamProtocol = "OPENAI" | "RESPONSES" | "ANTHROPIC" | "GEMINI";
 export type UpstreamProtocol = DownstreamProtocol;
 export type RequestOperation =
-  | "GENERATION"
+  | "CONVERSATION"
+  | "IMAGE_GENERATION"
+  | "IMAGE_EDIT"
   | "EMBEDDING"
   | "RERANK"
-  | "COUNT_TOKENS"
-  | "MODELS_LIST";
+  | "COUNT_TOKENS";
 export type RequestRecordStatus = "SUCCESS" | "ERROR" | "CANCELLED";
-export type RequestStreamMode = "STREAMING" | "NON_STREAMING" | "UNKNOWN";
-export type RequestedModelNamespace = "DIRECT" | "LOGICAL" | "UNKNOWN";
-export type RequestedModelVariant = "BASE" | "SUFFIX" | "UNKNOWN";
 export type ActualResponseMode =
   | "NOT_FORMED"
   | "NON_STREAMING"
@@ -41,53 +35,12 @@ export type ResponseVisibility =
   | "headers_committed"
   | "body_started"
   | "unknown";
-export type TimeoutPhase =
-  | "connect"
-  | "request_send"
-  | "first_byte"
-  | "response_idle"
-  | "total";
-export interface HistoricalCredential {
-  id: number;
-  key_prefix: string;
-  key_last4: string;
-}
-
-export interface HistoricalProviderCredential extends HistoricalCredential {
-  credential_form: "API_KEY" | "VERTEX_SERVICE_ACCOUNT";
-}
-
-export interface HistoricalApiKey {
-  id: number;
-  version_id: number;
-  version_no: number;
-  name: string;
-  credential: HistoricalCredential;
-}
-
-export interface HistoricalProvider {
-  id: number;
-  version_id: number;
-  version_no: number;
-  provider_key: string;
-  name: string;
-}
-
-export interface HistoricalModel {
-  id: number;
-  version_id: number;
-  version_no: number;
-  public_name: string;
-  upstream_model_name: string;
-  model_kind: ModelKind;
-}
-
 export interface ChannelApiIdentity {
   channel_type: ChannelType;
   api_id: ChannelApiId;
 }
 
-export interface FrozenChannelApiIdentity {
+interface FrozenChannelApiIdentity {
   provider_id: number;
   provider_version_id: number;
   model_id: number;
@@ -97,14 +50,17 @@ export interface FrozenChannelApiIdentity {
   rules_version: number;
 }
 
-export type ChannelApiSelectionReason =
+type ChannelApiSelectionReason =
   | "ONLY_LEGAL_API"
   | "LOWEST_LOSS"
   | "PROTOCOL_MATCH"
   | "CHANNEL_DEFAULT";
-export type CurrentGenerationSelectionReason = "PROTOCOL_MATCH" | "INSTANCE_DEFAULT" | "REMAINING_LOWEST_LOSS" | "REMAINING_PRIORITY";
-
-export interface FrozenGenerationApiPolicy {
+type CurrentGenerationSelectionReason =
+  | "PROTOCOL_MATCH"
+  | "INSTANCE_DEFAULT"
+  | "REMAINING_LOWEST_LOSS"
+  | "REMAINING_PRIORITY";
+interface FrozenGenerationApiPolicy {
   schema_version: 1;
   provider_id: number;
   provider_version_id: number;
@@ -112,135 +68,60 @@ export interface FrozenGenerationApiPolicy {
   rules_version: 2;
   policy: GenerationApiPolicy;
 }
-export interface GenerationCandidateEvidence {
+interface GenerationCandidateEvidence {
   api_id: ChannelApiId;
-  disposition: { eligibility: "ELIGIBLE"; loss: "LOSSLESS" | "CONTROLLED_MINOR" }
-    | { eligibility: "EXCLUDED"; reason: "DISABLED" | "UNSUPPORTED_OPERATION" | "STREAMING_UNSUPPORTED" | "PATCH_CONTRACT_MISMATCH" | "SEMANTIC_REJECTED" };
+  disposition:
+    | { eligibility: "ELIGIBLE"; loss: "LOSSLESS" | "CONTROLLED_MINOR" }
+    | { eligibility: "EXCLUDED"; reason: string };
 }
-export interface FrozenGenerationPlanningFailure {
+interface FrozenGenerationPlanningFailure {
   policy: FrozenGenerationApiPolicy;
   model_id: number;
   model_version_id: number;
   downstream_protocol: DownstreamProtocol;
   candidates: GenerationCandidateEvidence[];
 }
-export interface FrozenGenerationSelection extends FrozenGenerationPlanningFailure {
+interface FrozenGenerationSelection extends FrozenGenerationPlanningFailure {
   selected_api: ChannelApiId;
   selection_reason: CurrentGenerationSelectionReason;
 }
 
-export interface HistoricalChannelApiSummary {
-  identity: FrozenChannelApiIdentity;
-  selection_reason: ChannelApiSelectionReason | CurrentGenerationSelectionReason;
-}
-
-export interface HistoricalChannelApi extends HistoricalChannelApiSummary {
-  generation_api_policy?: FrozenGenerationApiPolicy | null;
-  generation_selection?: FrozenGenerationSelection | null;
-  provider_credential: HistoricalProviderCredential | null;
-  request_patch: {
-    provider_id: number;
-    model_id: number;
-    request_contract: ApiRequestContractId;
-    suffix: string | null;
-    provider_base: HistoricalPatchVariant | null;
-    model_base: HistoricalPatchVariant | null;
-    provider_suffix: HistoricalPatchVariant | null;
-    model_suffix: HistoricalPatchVariant | null;
-    executable: boolean;
-    has_conflicts: boolean;
-  } | null;
-  actual_upstream_method: string | null;
-  actual_upstream_url: string | null;
-  actual_upstream_url_truncated: boolean | null;
-  actual_upstream_url_original_bytes: number | null;
-}
-
-export interface HistoricalPatchVariant {
-  variant_id: number;
-  version_id: number;
-  enabled: boolean;
-  applicability: RequestPatchApplicability;
-  status: RequestPatchExplainStatus;
-}
-
-export interface HistoricalTargetSummary {
-  provider: HistoricalProvider;
-  model: HistoricalModel;
-  channel_api: HistoricalChannelApiSummary | null;
-}
-
-export interface HistoricalTarget {
-  provider: HistoricalProvider;
-  model: HistoricalModel;
-  channel_api: HistoricalChannelApi | null;
-}
-
-export interface RequestedModelIdentity {
-  namespace: RequestedModelNamespace;
-  variant: RequestedModelVariant;
-  full_name: string | null;
-  base_name: string | null;
-  suffix: string | null;
-}
-
-export interface HistoricalLogicalModel {
-  id: number;
-  version_id: number;
-  version_no: number;
-  public_name: string;
-  exists: boolean;
+export interface RequestCostSummary {
+  rating_status: string | null;
+  component_count: number;
+  unknown_component_count: number;
+  single_source_currency: string | null;
+  known_source_amount_picos: number | null;
+  usd_amount_picos: number | null;
 }
 
 export interface RequestRecordListItem {
-  identity: {
-    request_id: string;
-    client_request_id: string | null;
-  };
-  api_key: HistoricalApiKey;
-  request: {
-    operation: RequestOperation;
-    downstream_protocol: DownstreamProtocol;
-    stream_mode: RequestStreamMode;
-  };
-  requested_model: RequestedModelIdentity;
-  logical_model: HistoricalLogicalModel | null;
-  target: HistoricalTargetSummary | null;
-  outcome: {
-    status: RequestRecordStatus;
-    terminal_stage: ExecutionStage;
-    visibility: ResponseVisibility;
-    error_code: string | null;
-    error_http_status: number | null;
-    upstream_http_status: number | null;
-    upstream_outcome: "NOT_DISPATCHED" | "SUCCEEDED" | "FAILED" | "INDETERMINATE";
-    actual_response_mode: ActualResponseMode;
-    downstream_http_status: number | null;
-  };
-  timing: {
-    received_at: number;
-    completed_at: number;
-    total_duration_ms: number;
-    first_token_after_ms: number | null;
-  };
-  usage: {
-    fact_present: boolean;
-    billability: UsageBillability | null;
-    completeness: UsageCompleteness | null;
-    finality: UsageFinality | null;
-    total_input_tokens: number | null;
-    cache_read_input_tokens: number | null;
-    output_tokens: number | null;
-    observed_total_tokens: number | null;
-    known_token_lower_bound: number | null;
-    token_usage_gap: boolean;
-  };
-  cost: {
-    status: string;
-    currency: string | null;
-    amount_picos: number | null;
-    settled: boolean;
-  } | null;
+  record_id: number;
+  request_id: string;
+  api_key_id: number;
+  api_key_name: string;
+  operation: RequestOperation;
+  status: RequestRecordStatus;
+  terminal_stage: string;
+  visibility: ResponseVisibility;
+  error_code: string | null;
+  requested_model_name: string;
+  received_at: number;
+  total_duration_ms: number;
+  first_response_body_after_ms: number | null;
+  first_token_after_ms: number | null;
+  request_count: number;
+  usage_completeness: string | null;
+  usage_finality: string | null;
+  known_input_tokens: number | null;
+  known_cache_read_input_tokens: number | null;
+  known_output_tokens: number | null;
+  known_input_images: number | null;
+  known_output_images: number | null;
+  known_token_lower_bound: number | null;
+  unknown_usage_count: number;
+  settlement_status: string | null;
+  cost: RequestCostSummary;
 }
 
 export interface RequestRecordListPage {
@@ -252,61 +133,80 @@ export interface RequestRecordListPage {
   snapshot_at: number | null;
 }
 
-export interface RequestRecordDetail {
-  identity: {
-    request_id: string;
-    client_request_id: string | null;
-    client_ip: string | null;
-  };
-  api_key: HistoricalApiKey;
-  request: RequestRecordListItem["request"] & {
-    method: "GET" | "POST";
-    route_id: string;
-  };
-  requested_model: RequestedModelIdentity;
-  logical_model: HistoricalLogicalModel | null;
-  target: HistoricalTarget | null;
-  upstream: {
-    protocol: UpstreamProtocol | null;
-    outcome: "NOT_DISPATCHED" | "SUCCEEDED" | "FAILED" | "INDETERMINATE";
-    request_target: {
-      value: string;
-      truncated: boolean;
-      original_bytes: number;
-    } | null;
-    http_status: number | null;
-  };
-  outcome: {
-    status: RequestRecordStatus;
-    terminal_stage: ExecutionStage;
-    visibility: ResponseVisibility;
-    error_code: string | null;
-    error_http_status: number | null;
-    timeout_phase: TimeoutPhase | null;
-    retry_after_seconds: number | null;
-    error_summary: string | null;
-    error_summary_truncated: boolean | null;
-    error_summary_original_bytes: number | null;
-    actual_response_mode: ActualResponseMode;
-    downstream_http_status: number | null;
-  };
-  timing: {
-    received_at: number;
-    completed_at: number;
-    persisted_at: number;
-    total_duration_ms: number;
-    upstream_request_sent_at: number | null;
-    upstream_request_sent_after_ms: number | null;
-    upstream_response_headers_after_ms: number | null;
-    upstream_first_body_chunk_after_ms: number | null;
-    first_response_body_after_ms: number | null;
-    first_token_after_ms: number | null;
-    max_upstream_response_idle_ms: number | null;
-  };
-  evidence: {
-    schema_version: number;
-  };
-  usage_fact: RequestUsageFact | null;
+export interface RequestRecordDetail extends RequestRecordListItem {
+  usage_quantities: RequestUsageQuantity[];
+  image_results: RequestImageResult[];
+  cost_components: RequestCostComponent[];
+  credit_settlement: RequestCreditSettlement | null;
+  diagnostics: RequestDiagnostic[];
+}
+
+export interface RequestUsageQuantity {
+  component_ordinal: number;
+  quantity_ordinal: number;
+  measure: string;
+  direction: string;
+  modality: string;
+  cache_kind: string;
+  purpose: string;
+  observation_scope: string;
+  accounting_role: string;
+  availability: string;
+  quantity: number | null;
+  source: string | null;
+  unknown_reason: string | null;
+}
+
+export interface RequestImageResult {
+  component_ordinal: number;
+  result_ordinal: number;
+  result_id: string;
+  result_class: string;
+  source: string;
+  projected: boolean;
+  width: number | null;
+  height: number | null;
+  resolution_namespace: string | null;
+  resolution_value: string | null;
+  quality_namespace: string | null;
+  quality_value: string | null;
+}
+
+export interface RequestCostComponent {
+  component_ordinal: number;
+  component_role: string;
+  provider_id: number;
+  model_id: number;
+  rating_status: string;
+  source_currency_code: string | null;
+  source_amount_picos: number | null;
+  usd_amount_picos: number | null;
+}
+
+export interface RequestCreditSettlementComponent {
+  component_ordinal: number;
+  source_currency_code: string | null;
+  source_amount_picos: number | null;
+  account_currency_code: string | null;
+  converted_amount_picos: number | null;
+  issue_code: string | null;
+}
+
+export interface RequestCreditSettlement {
+  status: string;
+  credit_account_id: number | null;
+  account_currency_code: string | null;
+  converted_amount_picos: number | null;
+  unknown_exposure_added: boolean;
+  failure_reason: string | null;
+  components: RequestCreditSettlementComponent[];
+}
+
+export interface RequestDiagnostic {
+  ordinal: number;
+  code: string;
+  component_ordinal: number | null;
+  detail: string | null;
 }
 
 export type RequestEvidenceLifecycle = "OPEN" | "DRAINING" | "CLOSED" | "FAILED";
@@ -328,7 +228,7 @@ export interface EvidenceGapReasonCounts {
 }
 
 export interface RequestEvidenceRuntime {
-  evidence_schema_version: 16;
+  evidence_schema_version: 17;
   lifecycle: RequestEvidenceLifecycle;
   accepting: boolean;
   degraded: boolean;
@@ -800,6 +700,7 @@ export const TRANSFORM_REASON_CODES = [
   "USAGE_SNAPSHOT_REGRESSED",
   "USAGE_OVERFLOW",
   "STREAM_EVENT_TYPE_MISMATCH",
+  "STRICT_SCHEMA_CONSTRAINT_NOT_PORTABLE",
 ] as const;
 export type TransformReasonCode = (typeof TRANSFORM_REASON_CODES)[number];
 
@@ -1011,12 +912,9 @@ export interface TransformContext {
 }
 
 export interface RequestDiagnosticTimeline {
-  diagnostics_schema_version: 4;
+  diagnostics_schema_version: 17;
   request_id: string;
-  event_count: number;
-  has_truncation: boolean;
-  transform_context: TransformContext;
-  events: RequestDiagnosticEvent[];
+  events: RequestDiagnostic[];
 }
 
 export interface RequestRecordListParams {
@@ -1029,15 +927,11 @@ export interface RequestRecordListParams {
   api_id?: ChannelApiId;
   provider_credential_id?: number;
   logical_model_id?: number;
-  requested_model_namespace?: RequestedModelNamespace;
-  requested_model_variant?: RequestedModelVariant;
+  requested_model_namespace?: "DIRECT" | "LOGICAL" | "UNKNOWN";
+  requested_model_variant?: "BASE" | "SUFFIX" | "UNKNOWN";
   operation?: RequestOperation;
   status?: RequestRecordStatus;
-  stream_mode?: RequestStreamMode;
   downstream_protocol?: DownstreamProtocol;
-  upstream_protocol?: UpstreamProtocol;
-  upstream_protocol_is_null?: boolean;
-  terminal_stage?: ExecutionStage;
   visibility?: ResponseVisibility;
   error_code?: string;
   received_at_from?: number;

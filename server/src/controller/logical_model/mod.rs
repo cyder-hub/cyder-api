@@ -10,80 +10,172 @@ use axum::{
 use serde::Deserialize;
 
 use crate::{
-    service::admin::logical_model::LogicalModelAvailabilityView,
-    service::app_state::{AppState, StateRouter, create_state_router},
+    service::{
+        admin::logical_model::{
+            CreateLogicalModelInput, LogicalModelAvailabilityView, LogicalModelView,
+            UpdateLogicalModelInput,
+        },
+        app_state::{AppState, StateRouter, create_state_router},
+    },
     utils::HttpResult,
 };
-use cyder_database::logical_model::{
-    LogicalModelListFilter, LogicalModelRenamePreview, StoredLogicalModelDetail,
-};
 use cyder_domain::{
-    enums::ModelKind,
-    logical_model::{
-        CreateLogicalModelInput, LogicalPublicNameImpactFingerprint, LogicalPublicNameRegistry,
-        RenameLogicalModelInput, UpdateLogicalModelInput,
-    },
+    logical_model::LogicalPublicNameRegistry,
+    logical_model::capability::CapabilityLogicalModelDraft,
+    model::{LogicalCapabilityPolicy, ModelCapabilitySet},
 };
 
 use super::ManagerApiError;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateLogicalModelPayload {
+    public_name: String,
+    description: Option<String>,
+    target_model_id: i64,
+    #[serde(default = "default_true")]
+    is_enabled: bool,
+    capability_policy: LogicalCapabilityPolicy,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateLogicalModelPayload {
+    expected_revision: i64,
+    public_name: String,
+    description: Option<String>,
+    target_model_id: i64,
+    is_enabled: bool,
+    capability_policy: LogicalCapabilityPolicy,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteLogicalModelPayload {
+    expected_revision: i64,
+}
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ListLogicalModelsQuery {
     q: Option<String>,
     is_enabled: Option<bool>,
-    model_kind: Option<ModelKind>,
     target_model_id: Option<i64>,
-}
-
-impl From<ListLogicalModelsQuery> for LogicalModelListFilter {
-    fn from(value: ListLogicalModelsQuery) -> Self {
-        Self {
-            q: value.q,
-            is_enabled: value.is_enabled,
-            model_kind: value.model_kind,
-            target_model_id: value.target_model_id,
-        }
-    }
-}
-
-async fn create_logical_model(
-    State(app_state): State<Arc<AppState>>,
-    payload: Result<Json<CreateLogicalModelInput>, JsonRejection>,
-) -> Result<HttpResult<StoredLogicalModelDetail>, ManagerApiError> {
-    let Json(payload) = payload.map_err(|error| {
-        ManagerApiError::ParamInvalid(Some(format!("invalid JSON body: {error}")))
-    })?;
-    Ok(HttpResult::new(
-        app_state.admin().logical_model.create(payload).await?,
-    ))
-}
-
-async fn list_logical_models(
-    State(app_state): State<Arc<AppState>>,
-    query: Result<Query<ListLogicalModelsQuery>, QueryRejection>,
-) -> Result<HttpResult<Vec<StoredLogicalModelDetail>>, ManagerApiError> {
-    let Query(query) = query.map_err(|error| {
-        ManagerApiError::ParamInvalid(Some(format!("invalid query parameters: {error}")))
-    })?;
-    Ok(HttpResult::new(
-        app_state.admin().logical_model.list(query.into()).await?,
-    ))
-}
-
-async fn get_logical_model(
-    State(app_state): State<Arc<AppState>>,
-    Path(id): Path<i64>,
-) -> Result<HttpResult<StoredLogicalModelDetail>, ManagerApiError> {
-    Ok(HttpResult::new(
-        app_state.admin().logical_model.get(id).await?,
-    ))
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LogicalModelAvailabilityQuery {
     api_key_id: Option<i64>,
+}
+
+fn json_error(error: JsonRejection) -> ManagerApiError {
+    ManagerApiError::ParamInvalid(Some(format!(
+        "invalid Logical Model payload: {}",
+        error.body_text()
+    )))
+}
+
+async fn create_logical_model(
+    State(app_state): State<Arc<AppState>>,
+    payload: Result<Json<CreateLogicalModelPayload>, JsonRejection>,
+) -> Result<HttpResult<LogicalModelView>, ManagerApiError> {
+    let Json(payload) = payload.map_err(json_error)?;
+    Ok(HttpResult::new(
+        app_state
+            .admin()
+            .logical_model
+            .create(CreateLogicalModelInput {
+                public_name: payload.public_name,
+                description: payload.description,
+                target_model_id: payload.target_model_id,
+                is_enabled: payload.is_enabled,
+                capability_policy: payload.capability_policy,
+            })
+            .await?,
+    ))
+}
+
+async fn list_logical_models(
+    State(app_state): State<Arc<AppState>>,
+    query: Result<Query<ListLogicalModelsQuery>, QueryRejection>,
+) -> Result<HttpResult<Vec<LogicalModelView>>, ManagerApiError> {
+    let Query(query) = query.map_err(|error| {
+        ManagerApiError::ParamInvalid(Some(format!("invalid query parameters: {error}")))
+    })?;
+    let q = query.q.map(|value| value.to_lowercase());
+    let items = app_state
+        .admin()
+        .logical_model
+        .list()
+        .await?
+        .into_iter()
+        .filter(|item| {
+            q.as_ref()
+                .is_none_or(|q| item.public_name.to_lowercase().contains(q))
+                && query
+                    .is_enabled
+                    .is_none_or(|value| item.is_enabled == value)
+                && query
+                    .target_model_id
+                    .is_none_or(|value| item.target_model_id == value)
+        })
+        .collect();
+    Ok(HttpResult::new(items))
+}
+
+async fn get_logical_model(
+    State(app_state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<HttpResult<LogicalModelView>, ManagerApiError> {
+    Ok(HttpResult::new(
+        app_state.admin().logical_model.get(id).await?,
+    ))
+}
+
+async fn update_logical_model(
+    State(app_state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    payload: Result<Json<UpdateLogicalModelPayload>, JsonRejection>,
+) -> Result<HttpResult<LogicalModelView>, ManagerApiError> {
+    let Json(payload) = payload.map_err(json_error)?;
+    Ok(HttpResult::new(
+        app_state
+            .admin()
+            .logical_model
+            .update(
+                id,
+                UpdateLogicalModelInput {
+                    expected_revision: payload.expected_revision,
+                    draft: CapabilityLogicalModelDraft {
+                        public_name: payload.public_name,
+                        target_model_id: payload.target_model_id,
+                        is_enabled: payload.is_enabled,
+                        capability_policy: payload.capability_policy,
+                        description: payload.description,
+                    },
+                },
+            )
+            .await?,
+    ))
+}
+
+async fn delete_logical_model(
+    State(app_state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    payload: Result<Json<DeleteLogicalModelPayload>, JsonRejection>,
+) -> Result<HttpResult<()>, ManagerApiError> {
+    let Json(payload) = payload.map_err(json_error)?;
+    app_state
+        .admin()
+        .logical_model
+        .delete(id, payload.expected_revision)
+        .await?;
+    Ok(HttpResult::new(()))
 }
 
 async fn get_logical_model_availability(
@@ -103,28 +195,6 @@ async fn get_logical_model_availability(
     ))
 }
 
-async fn update_logical_model(
-    State(app_state): State<Arc<AppState>>,
-    Path(id): Path<i64>,
-    payload: Result<Json<UpdateLogicalModelInput>, JsonRejection>,
-) -> Result<HttpResult<StoredLogicalModelDetail>, ManagerApiError> {
-    let Json(payload) = payload.map_err(|error| {
-        ManagerApiError::ParamInvalid(Some(format!("invalid JSON body: {error}")))
-    })?;
-    Ok(HttpResult::new(
-        app_state.admin().logical_model.update(id, payload).await?,
-    ))
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RenameLogicalModelApplyRequest {
-    public_name: String,
-    expected_revision: i64,
-    contract_version: u16,
-    state_fingerprint: String,
-}
-
 async fn get_public_name_registry(
     State(app_state): State<Arc<AppState>>,
 ) -> Result<HttpResult<LogicalPublicNameRegistry>, ManagerApiError> {
@@ -137,51 +207,6 @@ async fn get_public_name_registry(
     ))
 }
 
-async fn preview_logical_model_rename(
-    State(app_state): State<Arc<AppState>>,
-    Path(id): Path<i64>,
-    payload: Result<Json<RenameLogicalModelInput>, JsonRejection>,
-) -> Result<HttpResult<LogicalModelRenamePreview>, ManagerApiError> {
-    let Json(input) = payload.map_err(|error| {
-        ManagerApiError::ParamInvalid(Some(format!("invalid JSON body: {error}")))
-    })?;
-    Ok(HttpResult::new(
-        app_state
-            .admin()
-            .logical_model
-            .preview_rename(id, input)
-            .await?,
-    ))
-}
-
-async fn apply_logical_model_rename(
-    State(app_state): State<Arc<AppState>>,
-    Path(id): Path<i64>,
-    payload: Result<Json<RenameLogicalModelApplyRequest>, JsonRejection>,
-) -> Result<HttpResult<StoredLogicalModelDetail>, ManagerApiError> {
-    let Json(payload) = payload.map_err(|error| {
-        ManagerApiError::ParamInvalid(Some(format!("invalid JSON body: {error}")))
-    })?;
-    let state_fingerprint =
-        LogicalPublicNameImpactFingerprint::parse_hex(&payload.state_fingerprint)
-            .map_err(|error| ManagerApiError::ParamInvalid(Some(error.to_string())))?;
-    Ok(HttpResult::new(
-        app_state
-            .admin()
-            .logical_model
-            .apply_rename(
-                id,
-                RenameLogicalModelInput {
-                    name: payload.public_name,
-                    expected_revision: payload.expected_revision,
-                },
-                payload.contract_version,
-                state_fingerprint,
-            )
-            .await?,
-    ))
-}
-
 pub(super) fn create_logical_model_router() -> StateRouter {
     create_state_router().nest(
         "/logical_model",
@@ -189,26 +214,13 @@ pub(super) fn create_logical_model_router() -> StateRouter {
             .route("/", post(create_logical_model))
             .route("/list", get(list_logical_models))
             .route("/public-name-registry", get(get_public_name_registry))
-            .route("/{id}", get(get_logical_model).put(update_logical_model))
-            .route("/{id}/availability", get(get_logical_model_availability))
-            .route("/{id}/rename/preview", post(preview_logical_model_rename))
-            .route("/{id}/rename/apply", post(apply_logical_model_rename))
             .route(
-                "/{id}/target-switch/preview",
-                post(super::lifecycle::preview_target_switch),
+                "/{id}",
+                get(get_logical_model)
+                    .put(update_logical_model)
+                    .delete(delete_logical_model),
             )
-            .route(
-                "/{id}/target-switch/apply",
-                post(super::lifecycle::apply_target_switch),
-            )
-            .route(
-                "/{id}/deletion/preview",
-                post(super::lifecycle::preview_logical_model_deletion),
-            )
-            .route(
-                "/{id}/deletion/apply",
-                post(super::lifecycle::apply_logical_model_deletion),
-            ),
+            .route("/{id}/availability", get(get_logical_model_availability)),
     )
 }
 

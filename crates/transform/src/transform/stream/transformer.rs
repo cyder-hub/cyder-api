@@ -1,5 +1,5 @@
+use crate::wire_usage::WireProfileError;
 use cyder_domain::channel::ChannelApiIdentity;
-use cyder_domain::usage::UsageProfileError;
 use std::collections::BTreeMap;
 
 use serde_json::Value;
@@ -21,9 +21,9 @@ use crate::transform::{
     TransformOutcomeSummary, TransformPhase, TransformReasonCode, TransformResult,
     TransformSemanticUnit, TransformSuccess,
 };
+use crate::wire_usage::{WireUsageError, WireUsageObservation};
 use crate::{SseEvent, TransformContext};
 use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
-use cyder_domain::usage::{UsageDomainError, UsageObservation};
 
 pub struct StreamTransformer {
     context: TransformContext,
@@ -210,7 +210,7 @@ impl StreamTransformer {
         channel_api: &ChannelApiIdentity,
         downstream_protocol: DownstreamProtocol,
         public_model_identity: Option<&str>,
-    ) -> Result<Self, UsageProfileError> {
+    ) -> Result<Self, WireProfileError> {
         let usage_reducer = WireUsageStreamReducer::new_for_channel_api(channel_api)?;
         let mut transformer = Self::new_with_public_model_identity(
             context,
@@ -341,7 +341,7 @@ impl StreamTransformer {
     pub fn observe_usage_fact(
         &mut self,
         usage_required: bool,
-    ) -> Result<Option<UsageObservation>, UsageDomainError> {
+    ) -> Result<Option<WireUsageObservation>, WireUsageError> {
         self.usage_reducer.take_observation(usage_required)
     }
 
@@ -650,9 +650,9 @@ impl StreamTransformer {
             && matches!(
                 self.usage_reducer.declared_channel_profile(),
                 Some(
-                    cyder_domain::usage::UsageProducerProfile::ClinepassChatGeneration
-                        | cyder_domain::usage::UsageProducerProfile::DeepseekChatGeneration
-                        | cyder_domain::usage::UsageProducerProfile::DeepseekResponsesGeneration
+                    crate::wire_usage::WireUsageProfile::ClinepassChatConversation
+                        | crate::wire_usage::WireUsageProfile::DeepseekChatConversation
+                        | crate::wire_usage::WireUsageProfile::DeepseekResponsesConversation
                 )
             )
         {
@@ -701,9 +701,9 @@ impl StreamTransformer {
             && matches!(
                 self.usage_reducer.declared_channel_profile(),
                 Some(
-                    cyder_domain::usage::UsageProducerProfile::ClinepassChatGeneration
-                        | cyder_domain::usage::UsageProducerProfile::DeepseekChatGeneration
-                        | cyder_domain::usage::UsageProducerProfile::DeepseekMessagesGeneration
+                    crate::wire_usage::WireUsageProfile::ClinepassChatConversation
+                        | crate::wire_usage::WireUsageProfile::DeepseekChatConversation
+                        | crate::wire_usage::WireUsageProfile::DeepseekMessagesConversation
                 )
             )
         {
@@ -1015,7 +1015,7 @@ impl StreamTransformer {
                 TransformPhase::StreamDecode,
                 TransformSemanticUnit::StreamError,
                 if self.usage_reducer.declared_channel_profile()
-                    == Some(cyder_domain::usage::UsageProducerProfile::ClinepassChatGeneration)
+                    == Some(crate::wire_usage::WireUsageProfile::ClinepassChatConversation)
                 {
                     TransformReasonCode::UpstreamApplicationFailed
                 } else {
@@ -1025,7 +1025,7 @@ impl StreamTransformer {
             ));
         }
         if self.usage_reducer.declared_channel_profile()
-            == Some(cyder_domain::usage::UsageProducerProfile::ClinepassChatGeneration)
+            == Some(crate::wire_usage::WireUsageProfile::ClinepassChatConversation)
         {
             self.prepare_clinepass_stream_frame(&mut body)?;
         }
@@ -1293,8 +1293,8 @@ impl StreamTransformer {
                     if matches!(
                         self.usage_reducer.declared_channel_profile(),
                         Some(
-                            cyder_domain::usage::UsageProducerProfile::ClinepassChatGeneration
-                                | cyder_domain::usage::UsageProducerProfile::DeepseekChatGeneration
+                            crate::wire_usage::WireUsageProfile::ClinepassChatConversation
+                                | crate::wire_usage::WireUsageProfile::DeepseekChatConversation
                         )
                     ) =>
                 {
@@ -1338,7 +1338,7 @@ impl StreamTransformer {
                     self.last_meaningful_output_observed =
                         success.value.meaningful_output_observed();
                     if self.usage_reducer.declared_channel_profile()
-                        == Some(cyder_domain::usage::UsageProducerProfile::ClinepassChatGeneration)
+                        == Some(crate::wire_usage::WireUsageProfile::ClinepassChatConversation)
                         && serde_json::from_str::<Value>(&event.data)
                             .ok()
                             .is_some_and(|body| {
@@ -1500,7 +1500,7 @@ impl StreamTransformer {
         }
     }
 
-    pub fn materialized_output_image_count(&self) -> Result<Option<i64>, UsageDomainError> {
+    pub fn materialized_output_image_count(&self) -> Result<Option<i64>, WireUsageError> {
         self.output_image_reducer.quantity()
     }
 }

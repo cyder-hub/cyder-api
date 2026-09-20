@@ -1,187 +1,202 @@
 // @generated automatically by Diesel CLI.
-// SQLite INTEGER widths follow the paired PostgreSQL contract; INTEGER primary
-// keys are non-null at rest despite SQLite CLI metadata reporting nullable.
 
 diesel::table! {
     api_key (id) {
-        id -> Int8,
-        current_version_id -> Int8,
+        id -> BigInt,
+        current_version_id -> BigInt,
         current_name -> Text,
         description -> Nullable<Text>,
-        revision -> Int8,
-        deleted_at -> Nullable<Int8>,
-        created_at -> Int8,
-        updated_at -> Int8,
+        revision -> BigInt,
+        deleted_at -> Nullable<BigInt>,
+        created_at -> BigInt,
+        updated_at -> BigInt,
     }
 }
 
 diesel::table! {
     api_key_credential (id) {
-        id -> Int8,
-        api_key_id -> Int8,
+        id -> BigInt,
+        api_key_id -> BigInt,
         api_key_hash -> Nullable<Text>,
         key_prefix -> Text,
         key_last4 -> Text,
         secret_ciphertext -> Nullable<Binary>,
         secret_nonce -> Nullable<Binary>,
-        secret_format_version -> Nullable<Int4>,
+        secret_format_version -> Nullable<Integer>,
         secret_key_fingerprint -> Nullable<Text>,
-        created_at -> Int8,
-        revoked_at -> Nullable<Int8>,
+        created_at -> BigInt,
+        revoked_at -> Nullable<BigInt>,
     }
 }
 
 diesel::table! {
     api_key_quota_rollup (api_key_id, window_kind, window_start) {
-        api_key_id -> Int8,
+        api_key_id -> BigInt,
         window_kind -> Text,
-        window_start -> Int8,
-        request_count -> Int8,
-        known_token_lower_bound -> Int8,
-        token_usage_gap_count -> Int8,
+        window_start -> BigInt,
+        request_count -> BigInt,
+        known_token_lower_bound -> BigInt,
+        token_usage_gap_count -> BigInt,
     }
 }
 
 diesel::table! {
     api_key_version (id) {
-        id -> Int8,
-        api_key_id -> Int8,
-        version_no -> Int8,
+        id -> BigInt,
+        api_key_id -> BigInt,
+        version_no -> BigInt,
         name -> Text,
         is_enabled -> Bool,
-        expires_at -> Nullable<Int8>,
+        expires_at -> Nullable<BigInt>,
         default_action -> Text,
-        rate_limit_rpm -> Nullable<Int4>,
-        max_concurrent_requests -> Nullable<Int4>,
-        quota_daily_requests -> Nullable<Int8>,
-        quota_daily_tokens -> Nullable<Int8>,
-        quota_monthly_tokens -> Nullable<Int8>,
-        created_at -> Int8,
+        rate_limit_rpm -> Nullable<Integer>,
+        max_concurrent_requests -> Nullable<Integer>,
+        quota_daily_requests -> Nullable<BigInt>,
+        quota_daily_tokens -> Nullable<BigInt>,
+        quota_monthly_tokens -> Nullable<BigInt>,
+        created_at -> BigInt,
     }
 }
 
 diesel::table! {
     api_key_version_acl_rule (api_key_version_id, rule_order) {
-        api_key_version_id -> Int8,
-        rule_order -> Int4,
+        api_key_version_id -> BigInt,
+        rule_order -> Integer,
         is_enabled -> Bool,
         effect -> Text,
         target_kind -> Text,
-        provider_id -> Nullable<Int8>,
-        model_id -> Nullable<Int8>,
-        logical_model_id -> Nullable<Int8>,
+        provider_id -> Nullable<BigInt>,
+        model_id -> Nullable<BigInt>,
+        logical_model_id -> Nullable<BigInt>,
         note -> Nullable<Text>,
     }
 }
 
 diesel::table! {
-    cost_analysis_measure_projection (request_record_id) {
-        request_record_id -> Int8,
-        token_uncached_input_quantity -> Nullable<Int8>,
-        token_uncached_input_source -> Nullable<Int2>,
-        token_cache_write_quantity -> Nullable<Int8>,
-        token_cache_write_source -> Nullable<Int2>,
-        token_cache_read_quantity -> Nullable<Int8>,
-        token_cache_read_source -> Nullable<Int2>,
-        token_output_quantity -> Nullable<Int8>,
-        token_output_source -> Nullable<Int2>,
-        image_input_count_quantity -> Nullable<Int8>,
-        image_input_count_source -> Nullable<Int2>,
-        image_output_count_quantity -> Nullable<Int8>,
-        image_output_count_source -> Nullable<Int2>,
-        reasoning_output_tokens_quantity -> Nullable<Int8>,
-        reasoning_output_tokens_source -> Nullable<Int2>,
-        image_input_tokens_quantity -> Nullable<Int8>,
-        image_input_tokens_source -> Nullable<Int2>,
-        image_output_tokens_quantity -> Nullable<Int8>,
-        image_output_tokens_source -> Nullable<Int2>,
-        calculated_amount_picos -> Nullable<Int8>,
-        known_subtotal_amount_picos -> Nullable<Int8>,
-        detail_schema_version -> Int2,
-        detail_sha256 -> Binary,
-        detail_payload -> Text,
-        usd_coverage -> Nullable<Text>,
-        usd_amount_picos -> Nullable<Int8>,
-        usd_capture_source -> Nullable<Text>,
+    cost_analysis_component_projection (request_record_id, component_ordinal) {
+        request_record_id -> BigInt,
+        component_ordinal -> BigInt,
+        component_role -> Text,
+        provider_id -> BigInt,
+        model_id -> BigInt,
+        billing_scene -> Text,
+        rating_status -> Text,
+        source_currency_code -> Nullable<Text>,
+        source_amount_picos -> Nullable<BigInt>,
+        account_amount_picos -> Nullable<BigInt>,
     }
 }
 
 diesel::table! {
     cost_analysis_projection_state (id) {
-        id -> Int2,
-        active_epoch -> Int8,
+        id -> BigInt,
+        active_epoch -> BigInt,
         mode -> Text,
         health -> Text,
-        rolling_audit_cursor_request_record_id -> Nullable<Int8>,
-        source_watermark_at -> Nullable<Int8>,
-        projected_watermark_at -> Nullable<Int8>,
-        last_success_at -> Nullable<Int8>,
-        last_reconciliation_at -> Nullable<Int8>,
-        last_rebuild_started_at -> Nullable<Int8>,
-        last_rebuild_completed_at -> Nullable<Int8>,
-        last_observed_pending -> Int8,
-        last_observed_scanned -> Int8,
-        last_observed_repaired -> Int8,
-        last_observed_failed -> Int8,
-        consecutive_failures -> Int8,
+        rolling_audit_cursor_request_record_id -> Nullable<BigInt>,
+        source_watermark_at -> Nullable<BigInt>,
+        projected_watermark_at -> Nullable<BigInt>,
+        last_success_at -> Nullable<BigInt>,
+        last_reconciliation_at -> Nullable<BigInt>,
+        last_rebuild_started_at -> Nullable<BigInt>,
+        last_rebuild_completed_at -> Nullable<BigInt>,
+        last_observed_pending -> BigInt,
+        last_observed_scanned -> BigInt,
+        last_observed_repaired -> BigInt,
+        last_observed_failed -> BigInt,
+        consecutive_failures -> BigInt,
         last_safe_error_code -> Nullable<Text>,
-        updated_at -> Int8,
+        updated_at -> BigInt,
     }
 }
 
 diesel::table! {
     cost_analysis_request_projection (request_record_id) {
-        request_record_id -> Int8,
-        projection_epoch -> Int8,
-        source_presence_mask -> Int2,
+        request_record_id -> BigInt,
+        projection_epoch -> BigInt,
+        source_presence_mask -> BigInt,
         source_fingerprint -> Binary,
-        source_changed_at -> Int8,
-        projected_at -> Int8,
-        cost_event_at -> Int8,
-        api_key_id -> Int8,
-        provider_id -> Nullable<Int8>,
-        model_id -> Nullable<Int8>,
-        logical_model_id -> Nullable<Int8>,
+        source_changed_at -> BigInt,
+        projected_at -> BigInt,
+        cost_event_at -> BigInt,
+        api_key_id -> BigInt,
+        logical_model_id -> Nullable<BigInt>,
         requested_model_namespace -> Text,
         requested_model_variant -> Text,
         downstream_protocol -> Text,
-        upstream_protocol -> Nullable<Text>,
-        model_kind -> Nullable<Text>,
+        request_operation -> Text,
         request_status -> Text,
         upstream_dispatched -> Bool,
-        usage_billability -> Nullable<Int2>,
-        usage_completeness -> Nullable<Int2>,
-        usage_finality -> Nullable<Int2>,
+        usage_applicability -> Nullable<Text>,
+        usage_completeness -> Nullable<Text>,
+        usage_finality -> Nullable<Text>,
         rating_status -> Nullable<Text>,
-        local_currency_code -> Nullable<Text>,
-        channel_type -> Nullable<Text>,
-        api_id -> Nullable<Text>,
+        settlement_status -> Nullable<Text>,
+        known_account_amount_picos -> Nullable<BigInt>,
+        account_currency_code -> Nullable<Text>,
+        component_count -> BigInt,
+        unknown_component_count -> BigInt,
+    }
+}
+
+diesel::table! {
+    cost_component (request_record_id, component_ordinal) {
+        request_record_id -> BigInt,
+        component_ordinal -> BigInt,
+        status -> Text,
+        billing_mode -> Text,
+        billing_scene -> Text,
+        currency_code -> Nullable<Text>,
+        known_subtotal_picos -> Nullable<BigInt>,
+        adjusted_subtotal_picos -> Nullable<BigInt>,
+        rate_card_id -> Nullable<BigInt>,
+        rate_card_version_id -> Nullable<BigInt>,
+        price_profile -> Nullable<Text>,
+        pricing_adjustment_id -> Nullable<BigInt>,
+        adjustment_factor_ppm -> Nullable<BigInt>,
     }
 }
 
 diesel::table! {
     cost_fact (request_record_id) {
-        request_record_id -> Int8,
-        fact_schema_version -> Int4,
-        detail_schema_version -> Int4,
-        pricing_schema_version -> Nullable<Int2>,
-        pricing_engine_version -> Int4,
-        billing_mode -> Text,
-        non_billable_reason -> Nullable<Text>,
-        rating_status -> Text,
-        context_state -> Nullable<Text>,
-        pricing_at -> Nullable<Int8>,
-        rate_card_id -> Nullable<Int8>,
-        rate_card_version_id -> Nullable<Int8>,
-        selected_price_profile -> Nullable<Text>,
-        pricing_adjustment_id -> Nullable<Int8>,
-        currency_code -> Nullable<Text>,
-        calculated_amount_picos -> Nullable<Int8>,
-        known_subtotal_amount_picos -> Nullable<Int8>,
+        request_record_id -> BigInt,
+        schema_version -> BigInt,
+        status -> Text,
+        pricing_at -> Nullable<BigInt>,
         input_fingerprint -> Binary,
-        detail_sha256 -> Binary,
-        detail_payload -> Text,
-        created_at -> Int8,
+        canonical_sha256 -> Binary,
+        created_at -> BigInt,
+    }
+}
+
+diesel::table! {
+    cost_issue (request_record_id, component_ordinal, issue_ordinal) {
+        request_record_id -> BigInt,
+        component_ordinal -> BigInt,
+        issue_ordinal -> BigInt,
+        code -> Text,
+        detail -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    cost_line (request_record_id, component_ordinal, line_ordinal) {
+        request_record_id -> BigInt,
+        component_ordinal -> BigInt,
+        line_ordinal -> BigInt,
+        selector_kind -> Text,
+        measure -> Nullable<Text>,
+        direction -> Nullable<Text>,
+        modality -> Nullable<Text>,
+        cache_kind -> Nullable<Text>,
+        purpose -> Nullable<Text>,
+        observation_scope -> Nullable<Text>,
+        quantity -> BigInt,
+        pricing_quantity -> BigInt,
+        unit_amount_picos -> BigInt,
+        amount_picos -> BigInt,
+        unit_price_source -> Text,
+        image_result_id -> Nullable<Text>,
     }
 }
 
@@ -189,178 +204,196 @@ diesel::table! {
     cost_usd_backfill_run (run_id) {
         run_id -> Text,
         status -> Text,
-        scan_upper_created_at -> Int8,
-        scan_upper_request_record_id -> Int8,
-        cursor_created_at -> Nullable<Int8>,
-        cursor_request_record_id -> Nullable<Int8>,
-        scanned_count -> Int8,
-        succeeded_count -> Int8,
-        skipped_count -> Int8,
-        failed_count -> Int8,
-        started_at -> Int8,
-        finished_at -> Nullable<Int8>,
+        scan_upper_created_at -> Nullable<BigInt>,
+        scan_upper_request_record_id -> Nullable<BigInt>,
+        cursor_created_at -> Nullable<BigInt>,
+        cursor_request_record_id -> Nullable<BigInt>,
+        scanned_count -> BigInt,
+        succeeded_count -> BigInt,
+        skipped_count -> BigInt,
+        failed_count -> BigInt,
+        started_at -> BigInt,
+        finished_at -> Nullable<BigInt>,
         error_code -> Nullable<Text>,
-        updated_at -> Int8,
+        updated_at -> BigInt,
+    }
+}
+
+diesel::table! {
+    cost_usd_component (request_record_id, component_ordinal) {
+        request_record_id -> BigInt,
+        component_ordinal -> BigInt,
+        source_currency_code -> Nullable<Text>,
+        source_amount_picos -> Nullable<BigInt>,
+        fx_rate_fact_id -> Nullable<BigInt>,
+        fx_numerator -> Nullable<BigInt>,
+        fx_denominator -> Nullable<BigInt>,
+        usd_amount_picos -> Nullable<BigInt>,
+        missing_reason -> Nullable<Text>,
     }
 }
 
 diesel::table! {
     cost_usd_fact (request_record_id) {
-        request_record_id -> Int8,
-        schema_version -> Int4,
+        request_record_id -> BigInt,
+        schema_version -> BigInt,
         source_coverage -> Text,
-        source_currency_code -> Text,
-        source_amount_picos -> Int8,
-        pricing_at -> Int8,
-        source_input_fingerprint -> Binary,
-        source_detail_sha256 -> Binary,
-        fx_rate_fact_id -> Nullable<Int8>,
-        fx_rate_observation_id -> Nullable<Int8>,
-        fx_rate_derivation -> Nullable<Text>,
-        fx_rate_provider -> Nullable<Text>,
-        fx_rate_numerator -> Int8,
-        fx_rate_denominator -> Int8,
-        fx_published_at -> Nullable<Int8>,
-        fx_observed_at -> Nullable<Int8>,
-        fx_effective_at -> Nullable<Int8>,
-        usd_amount_picos -> Int8,
+        usd_amount_picos -> Nullable<BigInt>,
+        input_fingerprint -> Binary,
+        canonical_sha256 -> Binary,
         capture_source -> Text,
-        created_at -> Int8,
+        created_at -> BigInt,
     }
 }
 
 diesel::table! {
     credit_account (id) {
-        id -> Int8,
-        api_key_id -> Int8,
+        id -> BigInt,
+        api_key_id -> BigInt,
         currency_code -> Text,
         status -> Text,
-        revision -> Int8,
-        created_at -> Int8,
-        updated_at -> Int8,
-        closed_at -> Nullable<Int8>,
+        revision -> BigInt,
+        created_at -> BigInt,
+        updated_at -> BigInt,
+        closed_at -> Nullable<BigInt>,
     }
 }
 
 diesel::table! {
     credit_adjustment_receipt (operation_id) {
         operation_id -> Text,
-        credit_account_id -> Int8,
+        credit_account_id -> BigInt,
         operation -> Text,
-        requested_amount_picos -> Int8,
-        applied_delta_picos -> Int8,
-        resulting_available_amount_picos -> Int8,
-        balance_revision -> Int8,
+        requested_amount_picos -> BigInt,
+        applied_delta_picos -> BigInt,
+        resulting_available_amount_picos -> BigInt,
+        balance_revision -> BigInt,
         reason -> Text,
-        created_at -> Int8,
+        created_at -> BigInt,
     }
 }
 
 diesel::table! {
     credit_balance_projection (credit_account_id) {
-        credit_account_id -> Int8,
-        revision -> Int8,
-        available_amount_picos -> Int8,
-        consumed_amount_picos -> Int8,
-        unknown_exposure_count -> Int8,
-        updated_at -> Int8,
+        credit_account_id -> BigInt,
+        revision -> BigInt,
+        available_amount_picos -> BigInt,
+        consumed_amount_picos -> BigInt,
+        unknown_exposure_count -> BigInt,
+        updated_at -> BigInt,
     }
 }
 
 diesel::table! {
     credit_replenishment_cycle (id) {
-        id -> Int8,
-        credit_account_id -> Int8,
-        plan_id -> Int8,
-        plan_version_id -> Int8,
+        id -> BigInt,
+        credit_account_id -> BigInt,
+        plan_id -> BigInt,
+        plan_version_id -> BigInt,
         local_cycle_key -> Text,
-        scheduled_at -> Int8,
-        balance_before_picos -> Int8,
-        granted_amount_picos -> Int8,
-        created_at -> Int8,
+        scheduled_at -> BigInt,
+        balance_before_picos -> BigInt,
+        granted_amount_picos -> BigInt,
+        created_at -> BigInt,
     }
 }
 
 diesel::table! {
     credit_replenishment_plan (id) {
-        id -> Int8,
-        credit_account_id -> Int8,
-        revision -> Int8,
+        id -> BigInt,
+        credit_account_id -> BigInt,
+        revision -> BigInt,
         enabled -> Bool,
-        next_scheduled_at -> Nullable<Int8>,
-        created_at -> Int8,
-        updated_at -> Int8,
+        next_scheduled_at -> Nullable<BigInt>,
+        created_at -> BigInt,
+        updated_at -> BigInt,
     }
 }
 
 diesel::table! {
     credit_replenishment_plan_version (id) {
-        id -> Int8,
-        plan_id -> Int8,
-        version_no -> Int8,
-        schema_version -> Int2,
+        id -> BigInt,
+        plan_id -> BigInt,
+        version_no -> BigInt,
+        schema_version -> SmallInt,
         mode -> Text,
-        amount_picos -> Int8,
-        cap_amount_picos -> Nullable<Int8>,
+        amount_picos -> BigInt,
+        cap_amount_picos -> Nullable<BigInt>,
         interval_kind -> Text,
         timezone -> Text,
-        effective_from -> Int8,
-        created_at -> Int8,
+        effective_from -> BigInt,
+        created_at -> BigInt,
     }
 }
 
 diesel::table! {
     credit_settlement (request_record_id) {
-        request_record_id -> Int8,
-        schema_version -> Int2,
-        api_key_id -> Int8,
-        credit_account_id -> Int8,
-        fx_rate_fact_id -> Int8,
+        request_record_id -> BigInt,
+        schema_version -> BigInt,
+        api_key_id -> BigInt,
+        credit_account_id -> Nullable<BigInt>,
         status -> Text,
-        account_currency_code -> Text,
-        converted_amount_picos -> Nullable<Int8>,
+        account_currency_code -> Nullable<Text>,
+        converted_amount_picos -> Nullable<BigInt>,
+        unknown_exposure_added -> Bool,
         failure_reason -> Nullable<Text>,
-        created_at -> Int8,
+        created_at -> BigInt,
+    }
+}
+
+diesel::table! {
+    credit_settlement_component (request_record_id, component_ordinal) {
+        request_record_id -> BigInt,
+        component_ordinal -> BigInt,
+        source_currency_code -> Nullable<Text>,
+        source_amount_picos -> Nullable<BigInt>,
+        fx_kind -> Nullable<Text>,
+        fx_rate_fact_id -> Nullable<BigInt>,
+        fx_numerator -> Nullable<BigInt>,
+        fx_denominator -> Nullable<BigInt>,
+        account_currency_code -> Nullable<Text>,
+        converted_amount_picos -> Nullable<BigInt>,
+        issue_code -> Nullable<Text>,
     }
 }
 
 diesel::table! {
     credit_transaction (id) {
-        id -> Int8,
-        credit_account_id -> Int8,
+        id -> BigInt,
+        credit_account_id -> BigInt,
         kind -> Text,
-        amount_picos -> Int8,
+        amount_picos -> BigInt,
         manager_operation_id -> Nullable<Text>,
-        request_record_id -> Nullable<Int8>,
-        replenishment_cycle_id -> Nullable<Int8>,
-        created_at -> Int8,
+        request_record_id -> Nullable<BigInt>,
+        replenishment_cycle_id -> Nullable<BigInt>,
+        created_at -> BigInt,
     }
 }
 
 diesel::table! {
     fx_rate_fact (id) {
-        id -> Int8,
-        observation_id -> Int8,
-        ordinal -> Int2,
+        id -> BigInt,
+        observation_id -> BigInt,
+        ordinal -> SmallInt,
         base_currency -> Text,
         quote_currency -> Text,
-        rate_numerator -> Int8,
-        rate_denominator -> Int8,
+        rate_numerator -> BigInt,
+        rate_denominator -> BigInt,
         derivation -> Text,
-        parent_fact_id_a -> Nullable<Int8>,
-        parent_fact_id_b -> Nullable<Int8>,
-        effective_at -> Int8,
+        parent_fact_id_a -> Nullable<BigInt>,
+        parent_fact_id_b -> Nullable<BigInt>,
+        effective_at -> BigInt,
     }
 }
 
 diesel::table! {
     fx_rate_observation (id) {
-        id -> Int8,
+        id -> BigInt,
         kind -> Text,
         provider -> Nullable<Text>,
         provider_date -> Nullable<Text>,
-        published_at -> Nullable<Int8>,
-        observed_at -> Int8,
+        published_at -> Nullable<BigInt>,
+        observed_at -> BigInt,
         server_local_date -> Text,
         idempotency_sha256 -> Binary,
         raw_sha256 -> Nullable<Binary>,
@@ -370,72 +403,79 @@ diesel::table! {
 
 diesel::table! {
     fx_rate_source_state (id) {
-        id -> Int2,
+        id -> SmallInt,
         automatic_enabled -> Bool,
-        revision -> Int8,
-        last_attempt_at -> Nullable<Int8>,
-        last_success_at -> Nullable<Int8>,
+        revision -> BigInt,
+        last_attempt_at -> Nullable<BigInt>,
+        last_success_at -> Nullable<BigInt>,
         last_error_code -> Nullable<Text>,
-        updated_at -> Int8,
+        updated_at -> BigInt,
     }
 }
 
 diesel::table! {
     logical_model (id) {
-        id -> Int8,
-        current_version_id -> Int8,
+        id -> BigInt,
+        current_version_id -> BigInt,
         current_public_name -> Text,
-        model_kind -> Text,
         description -> Nullable<Text>,
-        revision -> Int8,
-        deleted_at -> Nullable<Int8>,
-        created_at -> Int8,
-        updated_at -> Int8,
+        revision -> BigInt,
+        deleted_at -> Nullable<BigInt>,
+        created_at -> BigInt,
+        updated_at -> BigInt,
     }
 }
 
 diesel::table! {
     logical_model_version (id) {
-        id -> Int8,
-        logical_model_id -> Int8,
-        version_no -> Int8,
+        id -> BigInt,
+        logical_model_id -> BigInt,
+        version_no -> BigInt,
         public_name -> Text,
-        target_model_id -> Int8,
+        target_model_id -> BigInt,
         is_enabled -> Bool,
-        created_at -> Int8,
+        capability_policy -> Text,
+        created_at -> BigInt,
+    }
+}
+
+diesel::table! {
+    logical_model_version_capability (logical_model_version_id, capability) {
+        logical_model_version_id -> BigInt,
+        capability -> Text,
     }
 }
 
 diesel::table! {
     manager_auth_instance (id) {
-        id -> Int8,
+        id -> BigInt,
         current_refresh_jti -> Text,
-        refresh_generation -> Int8,
-        session_version -> Int8,
+        refresh_generation -> BigInt,
+        session_version -> BigInt,
         signing_key_id -> Text,
         credential_epoch -> Text,
-        created_at -> Int8,
-        last_rotated_at -> Int8,
-        idle_expires_at -> Int8,
-        absolute_expires_at -> Int8,
-        revoked_at -> Nullable<Int8>,
+        created_at -> BigInt,
+        last_rotated_at -> BigInt,
+        idle_expires_at -> BigInt,
+        absolute_expires_at -> BigInt,
+        revoked_at -> Nullable<BigInt>,
         revoked_reason -> Nullable<Text>,
     }
 }
 
 diesel::table! {
     manager_credential (singleton_id) {
-        singleton_id -> Int2,
+        singleton_id -> SmallInt,
         password_verifier -> Text,
         credential_epoch -> Text,
         totp_secret_ciphertext -> Nullable<Binary>,
         totp_secret_nonce -> Nullable<Binary>,
-        totp_secret_format_version -> Nullable<Int4>,
+        totp_secret_format_version -> Nullable<Integer>,
         totp_secret_key_fingerprint -> Nullable<Text>,
-        totp_last_accepted_step -> Nullable<Int8>,
-        totp_enabled_at -> Nullable<Int8>,
-        created_at -> Int8,
-        updated_at -> Int8,
+        totp_last_accepted_step -> Nullable<BigInt>,
+        totp_enabled_at -> Nullable<BigInt>,
+        created_at -> BigInt,
+        updated_at -> BigInt,
     }
 }
 
@@ -443,213 +483,301 @@ diesel::table! {
     manager_totp_recovery_code (code_id) {
         code_id -> Text,
         code_verifier -> Text,
-        created_at -> Int8,
+        created_at -> BigInt,
     }
 }
 
 diesel::table! {
     metric_http_status_rollup_minute (bucket_start_ms, scope_type, scope_id, http_status) {
-        bucket_start_ms -> Int8,
+        bucket_start_ms -> BigInt,
         scope_type -> Text,
         scope_id -> Text,
-        http_status -> Int4,
-        count -> Int8,
+        http_status -> BigInt,
+        count -> BigInt,
     }
 }
 
 diesel::table! {
     metric_ingested_request_record (request_record_id) {
-        request_record_id -> Int8,
-        ingested_at -> Int8,
+        request_record_id -> BigInt,
+        ingested_at -> BigInt,
     }
 }
 
 diesel::table! {
     metric_request_rollup_minute (bucket_start_ms, scope_type, scope_id) {
-        bucket_start_ms -> Int8,
+        bucket_start_ms -> BigInt,
         scope_type -> Text,
         scope_id -> Text,
-        scope_label -> Nullable<Text>,
-        label_received_at -> Nullable<Int8>,
-        label_request_record_id -> Nullable<Int8>,
-        request_count -> Int8,
-        success_count -> Int8,
-        error_count -> Int8,
-        cancelled_count -> Int8,
-        time_to_first_response_body_sum_ms -> Int8,
-        time_to_first_response_body_count -> Int8,
-        ttft_sum_ms -> Int8,
-        ttft_count -> Int8,
-        total_latency_sum_ms -> Int8,
-        total_latency_count -> Int8,
-        created_at -> Int8,
-        updated_at -> Int8,
+        scope_label -> Text,
+        label_received_at -> BigInt,
+        label_request_record_id -> BigInt,
+        request_count -> BigInt,
+        success_count -> BigInt,
+        error_count -> BigInt,
+        cancelled_count -> BigInt,
+        time_to_first_response_body_sum_ms -> BigInt,
+        time_to_first_response_body_count -> BigInt,
+        ttft_sum_ms -> BigInt,
+        ttft_count -> BigInt,
+        total_latency_sum_ms -> BigInt,
+        total_latency_count -> BigInt,
+        created_at -> BigInt,
+        updated_at -> BigInt,
     }
 }
 
 diesel::table! {
-    metric_usage_rollup_minute (bucket_start_ms, scope_type, scope_id) {
-        bucket_start_ms -> Int8,
+    metric_usage_rollup_minute (bucket_start_ms, scope_type, scope_id, measure, direction, modality, cache_kind, purpose, accounting_scope) {
+        bucket_start_ms -> BigInt,
         scope_type -> Text,
         scope_id -> Text,
-        token_uncached_input_sum -> Int8,
-        token_uncached_input_known_count -> Int8,
-        token_cache_write_sum -> Int8,
-        token_cache_write_known_count -> Int8,
-        token_cache_read_sum -> Int8,
-        token_cache_read_known_count -> Int8,
-        token_output_sum -> Int8,
-        token_output_known_count -> Int8,
-        image_input_count_sum -> Int8,
-        image_input_count_known_count -> Int8,
-        image_output_count_sum -> Int8,
-        image_output_count_known_count -> Int8,
-        reasoning_output_tokens_sum -> Int8,
-        reasoning_output_tokens_known_count -> Int8,
-        image_input_tokens_sum -> Int8,
-        image_input_tokens_known_count -> Int8,
-        image_output_tokens_sum -> Int8,
-        image_output_tokens_known_count -> Int8,
-        usage_fact_count -> Int8,
-        usage_partial_count -> Int8,
-        usage_non_final_count -> Int8,
-        token_usage_gap_count -> Int8,
+        measure -> Text,
+        direction -> Text,
+        modality -> Text,
+        cache_kind -> Text,
+        purpose -> Text,
+        accounting_scope -> Text,
+        known_quantity_sum -> BigInt,
+        known_count -> BigInt,
+        unknown_count -> BigInt,
+        partial_fact_count -> BigInt,
+        non_final_fact_count -> BigInt,
     }
 }
 
 diesel::table! {
     model (id) {
-        id -> Int8,
-        provider_id -> Int8,
-        current_version_id -> Int8,
+        id -> BigInt,
+        provider_id -> BigInt,
+        current_version_id -> BigInt,
         current_public_name -> Text,
-        model_kind -> Text,
+        revision -> BigInt,
+        deleted_at -> Nullable<BigInt>,
+        created_at -> BigInt,
+        updated_at -> BigInt,
+    }
+}
+
+diesel::table! {
+    model_billing_profile (id) {
+        id -> BigInt,
+        model_id -> BigInt,
+        billing_scene -> Text,
+        current_version_id -> BigInt,
+        revision -> BigInt,
+        created_at -> BigInt,
+        updated_at -> BigInt,
+    }
+}
+
+diesel::table! {
+    model_billing_profile_version (id) {
+        id -> BigInt,
+        profile_id -> BigInt,
+        model_id -> BigInt,
+        version_no -> BigInt,
         billing_mode -> Text,
-        current_rate_card_id -> Nullable<Int8>,
-        revision -> Int8,
-        deleted_at -> Nullable<Int8>,
-        created_at -> Int8,
-        updated_at -> Int8,
+        rate_card_id -> Nullable<BigInt>,
+        created_at -> BigInt,
     }
 }
 
 diesel::table! {
     model_version (id) {
-        id -> Int8,
-        model_id -> Int8,
-        provider_id -> Int8,
-        version_no -> Int8,
+        id -> BigInt,
+        model_id -> BigInt,
+        provider_id -> BigInt,
+        version_no -> BigInt,
         public_name -> Text,
         upstream_model_name -> Text,
         is_enabled -> Bool,
         direct_access_enabled -> Bool,
-        created_at -> Int8,
+        default_image_tool_model_id -> Nullable<BigInt>,
+        created_at -> BigInt,
+    }
+}
+
+diesel::table! {
+    model_version_capability (model_version_id, capability) {
+        model_version_id -> BigInt,
+        capability -> Text,
     }
 }
 
 diesel::table! {
     pricing_adjustment (id) {
-        id -> Int8,
-        model_id -> Int8,
+        id -> BigInt,
+        model_id -> BigInt,
         name -> Text,
         description -> Nullable<Text>,
-        factor_ppm -> Int8,
-        starts_at -> Int8,
-        ends_at -> Int8,
-        stopped_at -> Nullable<Int8>,
-        created_at -> Int8,
+        factor_ppm -> BigInt,
+        starts_at -> BigInt,
+        ends_at -> Nullable<BigInt>,
+        stopped_at -> Nullable<BigInt>,
+        created_at -> BigInt,
     }
 }
 
 diesel::table! {
     provider (id) {
-        id -> Int8,
-        current_version_id -> Int8,
+        id -> BigInt,
+        current_version_id -> BigInt,
         provider_key -> Text,
         current_name -> Text,
-        revision -> Int8,
-        deleted_at -> Nullable<Int8>,
-        created_at -> Int8,
-        updated_at -> Int8,
+        revision -> BigInt,
+        deleted_at -> Nullable<BigInt>,
+        created_at -> BigInt,
+        updated_at -> BigInt,
         balance_query_config_json -> Nullable<Text>,
     }
 }
 
 diesel::table! {
     provider_credential (id) {
-        id -> Int8,
-        provider_id -> Int8,
+        id -> BigInt,
+        provider_id -> BigInt,
         description -> Nullable<Text>,
         key_prefix -> Text,
         key_last4 -> Text,
         secret_ciphertext -> Nullable<Binary>,
         secret_nonce -> Nullable<Binary>,
-        secret_format_version -> Nullable<Int4>,
+        secret_format_version -> Nullable<Integer>,
         secret_key_fingerprint -> Nullable<Text>,
         secret_hmac -> Nullable<Text>,
         is_enabled -> Bool,
-        deleted_at -> Nullable<Int8>,
-        created_at -> Int8,
-        updated_at -> Int8,
+        deleted_at -> Nullable<BigInt>,
+        created_at -> BigInt,
+        updated_at -> BigInt,
         credential_form -> Text,
     }
 }
 
 diesel::table! {
     provider_version (id) {
-        id -> Int8,
-        provider_id -> Int8,
-        version_no -> Int8,
+        id -> BigInt,
+        provider_id -> BigInt,
+        version_no -> BigInt,
         name -> Text,
         is_enabled -> Bool,
         credential_selection_mode -> Text,
-        created_at -> Int8,
+        created_at -> BigInt,
         channel_type -> Text,
-        config_structure_version -> Int4,
+        config_structure_version -> Integer,
         config_json -> Text,
     }
 }
 
 diesel::table! {
     rate_card (id) {
-        id -> Int8,
+        id -> BigInt,
         name_key -> Text,
         name -> Text,
         description -> Nullable<Text>,
-        model_kind -> Text,
+        billing_scene -> Text,
         currency_code -> Text,
-        archived_at -> Nullable<Int8>,
-        revision -> Int8,
-        created_at -> Int8,
-        updated_at -> Int8,
+        current_version_id -> BigInt,
+        revision -> BigInt,
+        archived_at -> Nullable<BigInt>,
+        created_at -> BigInt,
+        updated_at -> BigInt,
     }
 }
 
 diesel::table! {
     rate_card_version (id) {
-        id -> Int8,
-        rate_card_id -> Int8,
-        version_no -> Int8,
-        effective_from -> Int8,
-        pricing_schema_version -> Int2,
-        pricing_payload -> Text,
-        payload_hash -> Binary,
-        cancelled_at -> Nullable<Int8>,
+        id -> BigInt,
+        rate_card_id -> BigInt,
+        version_no -> BigInt,
+        effective_from -> BigInt,
+        pricing_schema_version -> BigInt,
+        canonical_sha256 -> Binary,
+        cancelled_at -> Nullable<BigInt>,
         cancellation_reason -> Nullable<Text>,
-        created_at -> Int8,
+        created_at -> BigInt,
+    }
+}
+
+diesel::table! {
+    rate_image_spec_price (price_item_id, ordinal) {
+        price_item_id -> BigInt,
+        ordinal -> BigInt,
+        spec_key -> Text,
+        width -> Nullable<BigInt>,
+        height -> Nullable<BigInt>,
+        resolution_namespace -> Nullable<Text>,
+        resolution_value -> Nullable<Text>,
+        quality_namespace -> Nullable<Text>,
+        quality_value -> Nullable<Text>,
+        amount_picos -> BigInt,
+    }
+}
+
+diesel::table! {
+    rate_price_band (id) {
+        id -> BigInt,
+        price_profile_id -> BigInt,
+        ordinal -> BigInt,
+        min_basis_quantity -> BigInt,
+    }
+}
+
+diesel::table! {
+    rate_price_item (id) {
+        id -> BigInt,
+        price_band_id -> BigInt,
+        ordinal -> BigInt,
+        selector_kind -> Text,
+        measure -> Nullable<Text>,
+        direction -> Nullable<Text>,
+        modality -> Nullable<Text>,
+        cache_kind -> Nullable<Text>,
+        purpose -> Nullable<Text>,
+        accounting_scope -> Nullable<Text>,
+        unit_price_kind -> Text,
+        amount_picos -> Nullable<BigInt>,
+        pricing_quantity -> BigInt,
+        charge_trigger -> Nullable<Text>,
+        dimension_mask -> BigInt,
+        unmatched_spec_default_picos -> Nullable<BigInt>,
+    }
+}
+
+diesel::table! {
+    rate_price_profile (id) {
+        id -> BigInt,
+        rate_card_version_id -> BigInt,
+        profile_kind -> Text,
+        timezone -> Nullable<Text>,
+        tier_measure -> Nullable<Text>,
+        tier_direction -> Nullable<Text>,
+        tier_modality -> Nullable<Text>,
+        tier_cache -> Nullable<Text>,
+        tier_purpose -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    rate_schedule_window (price_profile_id, ordinal) {
+        price_profile_id -> BigInt,
+        ordinal -> BigInt,
+        day_selector -> Text,
+        weekdays_mask -> Nullable<BigInt>,
+        start_minute -> BigInt,
+        end_minute -> BigInt,
     }
 }
 
 diesel::table! {
     request_artifact (request_record_id, artifact_kind) {
-        request_record_id -> Int8,
+        request_record_id -> BigInt,
         artifact_kind -> Text,
         capture_outcome -> Text,
         storage_backend -> Nullable<Text>,
         object_state -> Text,
-        object_state_updated_at -> Int8,
-        last_verified_at -> Nullable<Int8>,
-        manifest_schema_version -> Int2,
+        object_state_updated_at -> BigInt,
+        last_verified_at -> Nullable<BigInt>,
+        manifest_schema_version -> BigInt,
         manifest_payload -> Text,
         manifest_sha256 -> Binary,
     }
@@ -657,193 +785,226 @@ diesel::table! {
 
 diesel::table! {
     request_channel_api_snapshot (request_record_id) {
-        request_record_id -> Int8,
-        provider_id -> Int8,
-        provider_version_id -> Int8,
-        model_id -> Int8,
-        model_version_id -> Int8,
+        request_record_id -> BigInt,
+        provider_id -> BigInt,
+        provider_version_id -> BigInt,
         channel_type -> Text,
         api_id -> Text,
         request_contract -> Text,
-        rules_version -> Int4,
+        rules_version -> BigInt,
         selection_reason -> Text,
-        provider_credential_id -> Nullable<Int8>,
-        credential_form -> Nullable<Text>,
-        credential_key_prefix -> Nullable<Text>,
-        credential_key_last4 -> Nullable<Text>,
-        patch_snapshot_schema_version -> Nullable<Int4>,
+        provider_credential_id -> BigInt,
+        credential_form -> Text,
+        credential_key_prefix -> Text,
+        credential_key_last4 -> Text,
+        patch_snapshot_schema_version -> Nullable<BigInt>,
         patch_snapshot_payload -> Nullable<Text>,
         patch_snapshot_sha256 -> Nullable<Binary>,
-        actual_upstream_method -> Nullable<Text>,
-        actual_upstream_url -> Nullable<Text>,
-        actual_upstream_url_truncated -> Nullable<Bool>,
-        actual_upstream_url_original_bytes -> Nullable<Int8>,
-        generation_api_policy_schema_version -> Nullable<Int4>,
-        generation_api_policy_payload -> Nullable<Text>,
-        generation_api_policy_sha256 -> Nullable<Binary>,
-        generation_selection_schema_version -> Nullable<Int4>,
-        generation_selection_payload -> Nullable<Text>,
-        generation_selection_sha256 -> Nullable<Binary>,
+        actual_upstream_method -> Text,
+        actual_upstream_url -> Text,
+        actual_upstream_url_truncated -> Bool,
+        actual_upstream_url_original_bytes -> BigInt,
     }
 }
 
 diesel::table! {
-    request_diagnostic (request_record_id) {
-        request_record_id -> Int8,
-        payload_schema_version -> Int4,
-        timeline_payload -> Text,
+    request_diagnostic (request_record_id, ordinal) {
+        request_record_id -> BigInt,
+        ordinal -> BigInt,
+        code -> Text,
+        component_ordinal -> Nullable<BigInt>,
+        detail -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    request_execution_component (request_record_id, component_ordinal) {
+        request_record_id -> BigInt,
+        component_ordinal -> BigInt,
+        component_role -> Text,
+        billing_scene -> Text,
+        provider_id -> BigInt,
+        provider_version_id -> BigInt,
+        model_id -> BigInt,
+        model_version_id -> BigInt,
+        public_name -> Text,
+        upstream_model_name -> Text,
+        billing_profile_id -> BigInt,
+        billing_profile_version_id -> BigInt,
+        producer_profile -> Text,
+        usage_finality -> Text,
+    }
+}
+
+diesel::table! {
+    request_image_result (request_record_id, component_ordinal, result_ordinal) {
+        request_record_id -> BigInt,
+        component_ordinal -> BigInt,
+        result_ordinal -> BigInt,
+        result_id -> Text,
+        result_class -> Text,
+        source -> Text,
+        phase -> Text,
+        occurrence_ordinal -> BigInt,
+        projected -> Bool,
+        content_sha256 -> Nullable<Binary>,
+    }
+}
+
+diesel::table! {
+    request_image_spec (request_record_id, component_ordinal, result_ordinal) {
+        request_record_id -> BigInt,
+        component_ordinal -> BigInt,
+        result_ordinal -> BigInt,
+        width -> Nullable<BigInt>,
+        width_source -> Nullable<Text>,
+        height -> Nullable<BigInt>,
+        height_source -> Nullable<Text>,
+        resolution_namespace -> Nullable<Text>,
+        resolution_value -> Nullable<Text>,
+        resolution_source -> Nullable<Text>,
+        quality_namespace -> Nullable<Text>,
+        quality_value -> Nullable<Text>,
+        quality_source -> Nullable<Text>,
     }
 }
 
 diesel::table! {
     request_patch_variant (id) {
-        id -> Int8,
-        model_id -> Nullable<Int8>,
-        current_version_id -> Int8,
+        id -> BigInt,
+        model_id -> Nullable<BigInt>,
+        current_version_id -> BigInt,
         current_suffix -> Nullable<Text>,
-        revision -> Int8,
-        deleted_at -> Nullable<Int8>,
-        created_at -> Int8,
-        updated_at -> Int8,
-        provider_id -> Int8,
+        revision -> BigInt,
+        deleted_at -> Nullable<BigInt>,
+        created_at -> BigInt,
+        updated_at -> BigInt,
+        provider_id -> BigInt,
         request_contract -> Text,
     }
 }
 
 diesel::table! {
     request_patch_variant_version (id) {
-        id -> Int8,
-        variant_id -> Int8,
-        version_no -> Int8,
+        id -> BigInt,
+        variant_id -> BigInt,
+        version_no -> BigInt,
         suffix -> Nullable<Text>,
         is_enabled -> Bool,
         expose_in_models -> Bool,
-        rules_schema_version -> Int2,
+        rules_schema_version -> SmallInt,
         rules_payload -> Text,
         payload_hash -> Binary,
-        created_at -> Int8,
+        created_at -> BigInt,
     }
 }
 
 diesel::table! {
     request_record (record_id) {
-        record_id -> Int8,
+        record_id -> BigInt,
         request_id -> Text,
         client_request_id -> Nullable<Text>,
-        api_key_id -> Int8,
-        api_key_version_id -> Int8,
-        api_key_credential_id -> Int8,
-        logical_model_id -> Nullable<Int8>,
-        logical_model_version_id -> Nullable<Int8>,
-        provider_id -> Nullable<Int8>,
-        provider_version_id -> Nullable<Int8>,
-        model_id -> Nullable<Int8>,
-        model_version_id -> Nullable<Int8>,
-        provider_credential_id -> Nullable<Int8>,
+        api_key_id -> BigInt,
+        api_key_version_id -> BigInt,
+        api_key_credential_id -> BigInt,
+        logical_model_id -> Nullable<BigInt>,
+        logical_model_version_id -> Nullable<BigInt>,
         operation -> Text,
         downstream_protocol -> Text,
-        upstream_protocol -> Nullable<Text>,
-        stream_mode -> Text,
-        requested_model_name -> Nullable<Text>,
+        requested_model_name -> Text,
         requested_model_namespace -> Text,
         requested_model_variant -> Text,
         status -> Text,
         terminal_stage -> Text,
         visibility -> Text,
         error_code -> Nullable<Text>,
-        received_at -> Int8,
-        persisted_at -> Int8,
-        total_duration_ms -> Int8,
-        upstream_request_sent_after_ms -> Nullable<Int8>,
-        first_response_body_after_ms -> Nullable<Int8>,
-        first_token_after_ms -> Nullable<Int8>,
-        channel_snapshot_record_id -> Nullable<Int8>,
+        received_at -> BigInt,
+        persisted_at -> BigInt,
+        total_duration_ms -> BigInt,
+        upstream_request_sent_after_ms -> Nullable<BigInt>,
+        first_response_body_after_ms -> Nullable<BigInt>,
+        first_token_after_ms -> Nullable<BigInt>,
+        evidence_schema_version -> BigInt,
+        evidence_content_sha256 -> Binary,
+        canonical_request_sha256 -> Binary,
     }
 }
 
 diesel::table! {
     request_record_detail (request_record_id) {
-        request_record_id -> Int8,
-        evidence_schema_version -> Int4,
-        evidence_content_sha256 -> Binary,
+        request_record_id -> BigInt,
         client_ip -> Nullable<Text>,
         downstream_route_id -> Text,
         base_requested_model_name -> Nullable<Text>,
         resolved_patch_suffix -> Nullable<Text>,
         upstream_outcome -> Text,
         actual_response_mode -> Text,
-        upstream_http_status -> Nullable<Int4>,
-        downstream_http_status -> Nullable<Int4>,
-        error_http_status -> Nullable<Int4>,
+        upstream_http_status -> Nullable<BigInt>,
+        downstream_http_status -> Nullable<BigInt>,
+        error_http_status -> Nullable<BigInt>,
         timeout_phase -> Nullable<Text>,
-        retry_after_seconds -> Nullable<Int8>,
+        retry_after_seconds -> Nullable<BigInt>,
         error_summary -> Nullable<Text>,
         error_summary_truncated -> Nullable<Bool>,
-        error_summary_original_bytes -> Nullable<Int8>,
-        upstream_request_sent_at -> Nullable<Int8>,
-        upstream_response_headers_after_ms -> Nullable<Int8>,
-        upstream_first_body_chunk_after_ms -> Nullable<Int8>,
-        max_upstream_response_idle_ms -> Nullable<Int8>,
-    }
-}
-
-diesel::table! {
-    request_record_usd_initial (request_record_id) {
-        request_record_id -> Int8,
-        payload_schema_version -> Int4,
-        payload -> Text,
-        payload_sha256 -> Binary,
-        created_at -> Int8,
+        error_summary_original_bytes -> Nullable<BigInt>,
+        upstream_request_sent_at -> Nullable<BigInt>,
+        upstream_response_headers_after_ms -> Nullable<BigInt>,
+        upstream_first_body_chunk_after_ms -> Nullable<BigInt>,
+        max_upstream_response_idle_ms -> Nullable<BigInt>,
     }
 }
 
 diesel::table! {
     request_transform_issue_projection (request_record_id, segment, issue_ordinal) {
-        request_record_id -> Int8,
+        request_record_id -> BigInt,
         segment -> Text,
-        issue_ordinal -> Int4,
+        issue_ordinal -> BigInt,
         outcome -> Text,
         action -> Text,
         reason_code -> Text,
         failure_origin -> Nullable<Text>,
-        occurrence_count -> Int8,
+        occurrence_count -> BigInt,
     }
 }
 
 diesel::table! {
     request_transform_segment_projection (request_record_id, segment) {
-        request_record_id -> Int8,
+        request_record_id -> BigInt,
         segment -> Text,
         highest_outcome -> Text,
     }
 }
 
 diesel::table! {
-    usage_fact (request_record_id) {
-        request_record_id -> Int8,
-        schema_version -> Int2,
-        billability -> Int2,
-        completeness -> Int2,
-        finality -> Int2,
-        token_uncached_input_quantity -> Nullable<Int8>,
-        token_uncached_input_source -> Nullable<Int2>,
-        token_cache_write_quantity -> Nullable<Int8>,
-        token_cache_write_source -> Nullable<Int2>,
-        token_cache_read_quantity -> Nullable<Int8>,
-        token_cache_read_source -> Nullable<Int2>,
-        token_output_quantity -> Nullable<Int8>,
-        token_output_source -> Nullable<Int2>,
-        image_input_count_quantity -> Nullable<Int8>,
-        image_input_count_source -> Nullable<Int2>,
-        image_output_count_quantity -> Nullable<Int8>,
-        image_output_count_source -> Nullable<Int2>,
-        reasoning_output_tokens_quantity -> Nullable<Int8>,
-        reasoning_output_tokens_source -> Nullable<Int2>,
-        image_input_tokens_quantity -> Nullable<Int8>,
-        image_input_tokens_source -> Nullable<Int2>,
-        image_output_tokens_quantity -> Nullable<Int8>,
-        image_output_tokens_source -> Nullable<Int2>,
-        known_token_lower_bound -> Int8,
+    request_usage_fact (request_record_id) {
+        request_record_id -> BigInt,
+        schema_version -> BigInt,
+        applicability -> Text,
+        completeness -> Text,
+        finality -> Text,
+        request_count -> Nullable<BigInt>,
+        known_token_lower_bound -> BigInt,
+        producer_profile -> Nullable<Text>,
+        created_at -> BigInt,
+    }
+}
+
+diesel::table! {
+    request_usage_quantity (request_record_id, component_ordinal, quantity_ordinal) {
+        request_record_id -> BigInt,
+        component_ordinal -> BigInt,
+        quantity_ordinal -> BigInt,
+        measure -> Text,
+        direction -> Text,
+        modality -> Text,
+        cache_kind -> Text,
+        purpose -> Text,
+        observation_scope -> Text,
+        accounting_role -> Text,
+        availability -> Text,
+        quantity -> Nullable<BigInt>,
+        source -> Nullable<Text>,
+        unknown_reason -> Nullable<Text>,
     }
 }
 
@@ -853,36 +1014,47 @@ diesel::joinable!(api_key_version_acl_rule -> api_key_version (api_key_version_i
 diesel::joinable!(api_key_version_acl_rule -> logical_model (logical_model_id));
 diesel::joinable!(api_key_version_acl_rule -> model (model_id));
 diesel::joinable!(api_key_version_acl_rule -> provider (provider_id));
-diesel::joinable!(cost_analysis_measure_projection -> cost_analysis_request_projection (request_record_id));
+diesel::joinable!(cost_analysis_component_projection -> cost_analysis_request_projection (request_record_id));
 diesel::joinable!(cost_analysis_request_projection -> request_record (request_record_id));
-diesel::joinable!(cost_fact -> pricing_adjustment (pricing_adjustment_id));
-diesel::joinable!(cost_fact -> rate_card (rate_card_id));
 diesel::joinable!(cost_fact -> request_record (request_record_id));
+diesel::joinable!(cost_usd_component -> cost_usd_fact (request_record_id));
 diesel::joinable!(cost_usd_fact -> cost_fact (request_record_id));
-diesel::joinable!(cost_usd_fact -> fx_rate_fact (fx_rate_fact_id));
-diesel::joinable!(cost_usd_fact -> fx_rate_observation (fx_rate_observation_id));
 diesel::joinable!(credit_account -> api_key (api_key_id));
 diesel::joinable!(credit_adjustment_receipt -> credit_account (credit_account_id));
 diesel::joinable!(credit_balance_projection -> credit_account (credit_account_id));
+diesel::joinable!(credit_replenishment_cycle -> credit_account (credit_account_id));
+diesel::joinable!(credit_replenishment_cycle -> credit_replenishment_plan_version (plan_version_id));
 diesel::joinable!(credit_replenishment_plan -> credit_account (credit_account_id));
 diesel::joinable!(credit_replenishment_plan_version -> credit_replenishment_plan (plan_id));
-diesel::joinable!(credit_settlement -> cost_fact (request_record_id));
-diesel::joinable!(credit_settlement -> fx_rate_fact (fx_rate_fact_id));
+diesel::joinable!(credit_settlement -> credit_account (credit_account_id));
+diesel::joinable!(credit_settlement -> request_record (request_record_id));
+diesel::joinable!(credit_settlement_component -> credit_settlement (request_record_id));
 diesel::joinable!(credit_transaction -> credit_account (credit_account_id));
+diesel::joinable!(credit_transaction -> request_record (request_record_id));
 diesel::joinable!(fx_rate_fact -> fx_rate_observation (observation_id));
 diesel::joinable!(logical_model_version -> model (target_model_id));
+diesel::joinable!(logical_model_version_capability -> logical_model_version (logical_model_version_id));
 diesel::joinable!(metric_ingested_request_record -> request_record (request_record_id));
 diesel::joinable!(model -> provider (provider_id));
+diesel::joinable!(model_billing_profile -> model (model_id));
+diesel::joinable!(model_billing_profile_version -> rate_card (rate_card_id));
+diesel::joinable!(model_version_capability -> model_version (model_version_id));
 diesel::joinable!(pricing_adjustment -> model (model_id));
 diesel::joinable!(provider_credential -> provider (provider_id));
-diesel::joinable!(rate_card_version -> rate_card (rate_card_id));
+diesel::joinable!(rate_image_spec_price -> rate_price_item (price_item_id));
+diesel::joinable!(rate_price_band -> rate_price_profile (price_profile_id));
+diesel::joinable!(rate_price_item -> rate_price_band (price_band_id));
+diesel::joinable!(rate_price_profile -> rate_card_version (rate_card_version_id));
+diesel::joinable!(rate_schedule_window -> rate_price_profile (price_profile_id));
 diesel::joinable!(request_artifact -> request_record (request_record_id));
+diesel::joinable!(request_channel_api_snapshot -> request_record (request_record_id));
 diesel::joinable!(request_diagnostic -> request_record (request_record_id));
+diesel::joinable!(request_execution_component -> request_record (request_record_id));
 diesel::joinable!(request_patch_variant -> provider (provider_id));
 diesel::joinable!(request_record_detail -> request_record (request_record_id));
-diesel::joinable!(request_record_usd_initial -> request_record (request_record_id));
-diesel::joinable!(request_transform_segment_projection -> request_diagnostic (request_record_id));
-diesel::joinable!(usage_fact -> request_record (request_record_id));
+diesel::joinable!(request_transform_issue_projection -> request_record (request_record_id));
+diesel::joinable!(request_transform_segment_projection -> request_record (request_record_id));
+diesel::joinable!(request_usage_fact -> request_record (request_record_id));
 
 diesel::allow_tables_to_appear_in_same_query!(
     api_key,
@@ -890,11 +1062,15 @@ diesel::allow_tables_to_appear_in_same_query!(
     api_key_quota_rollup,
     api_key_version,
     api_key_version_acl_rule,
-    cost_analysis_measure_projection,
+    cost_analysis_component_projection,
     cost_analysis_projection_state,
     cost_analysis_request_projection,
+    cost_component,
     cost_fact,
+    cost_issue,
+    cost_line,
     cost_usd_backfill_run,
+    cost_usd_component,
     cost_usd_fact,
     credit_account,
     credit_adjustment_receipt,
@@ -903,12 +1079,14 @@ diesel::allow_tables_to_appear_in_same_query!(
     credit_replenishment_plan,
     credit_replenishment_plan_version,
     credit_settlement,
+    credit_settlement_component,
     credit_transaction,
     fx_rate_fact,
     fx_rate_observation,
     fx_rate_source_state,
     logical_model,
     logical_model_version,
+    logical_model_version_capability,
     manager_auth_instance,
     manager_credential,
     manager_totp_recovery_code,
@@ -917,22 +1095,33 @@ diesel::allow_tables_to_appear_in_same_query!(
     metric_request_rollup_minute,
     metric_usage_rollup_minute,
     model,
+    model_billing_profile,
+    model_billing_profile_version,
     model_version,
+    model_version_capability,
     pricing_adjustment,
     provider,
     provider_credential,
     provider_version,
     rate_card,
     rate_card_version,
+    rate_image_spec_price,
+    rate_price_band,
+    rate_price_item,
+    rate_price_profile,
+    rate_schedule_window,
     request_artifact,
     request_channel_api_snapshot,
     request_diagnostic,
+    request_execution_component,
+    request_image_result,
+    request_image_spec,
     request_patch_variant,
     request_patch_variant_version,
     request_record,
     request_record_detail,
-    request_record_usd_initial,
     request_transform_issue_projection,
     request_transform_segment_projection,
-    usage_fact,
+    request_usage_fact,
+    request_usage_quantity,
 );

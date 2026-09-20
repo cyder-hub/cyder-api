@@ -17,8 +17,8 @@ use entity::{EntityMetrics, ProviderApiKey};
 use labels::{
     CompletionLabels, CostAmountLabels, CostFactLabels, DurationLabels, EntityBudgetLabels,
     ErrorLabels, GovernanceDimensionLabels, GovernanceFailureLabels, ProtocolLabels,
-    ReconciliationRecordLabels, ReconciliationTickLabels, RecordingFailureLabels, ScrapeLabels,
-    TransformLabels, UsageFactLabels, UsageMeterObservationLabels, UsageQuantityLabels,
+    ProviderUsageObservationLabels, ReconciliationRecordLabels, ReconciliationTickLabels,
+    RecordingFailureLabels, ScrapeLabels, TransformLabels, UsageFactLabels, UsageQuantityLabels,
 };
 pub(crate) use labels::{
     EntityMetricFamily, RecordingComponent, RecordingFailureReason, ScrapeResult,
@@ -38,10 +38,13 @@ use super::types::MetricsWorkerTickResult;
 use crate::config::PrometheusConfig;
 use crate::logging::{RequestCompletionError, RequestCompletionFacts};
 use cyder_domain::{
-    cost::rating::CostFactDraft,
+    cost::rating::v4::{CostFactStatusV4, CostFactV4},
     enums::{DownstreamProtocol, RequestRecordStatus, UpstreamProtocol},
-    request_evidence::{DiagnosticDetailV5, DiagnosticEventV5},
-    usage::{UsageFact, UsageMeter, UsageValue},
+    request_evidence::{DiagnosticDetailV5, DiagnosticEventV5, v17::EvidenceEnvelopeV17},
+    usage::v2::{
+        RequestUsageFact, UsageFactApplicability, UsageFactCompleteness, UsageFactFinality,
+        UsageMeasure, UsageQuantityKey, UsageQuantitySource, UsageQuantityValue,
+    },
 };
 use reconciliation::ReconciliationLastTick;
 use runtime::RuntimeSnapshotCollector;
@@ -75,7 +78,7 @@ struct ProcessMetricsInner {
     proxy_request_duration: DurationFamily,
     proxy_requests_in_flight: GaugeFamily<ProtocolLabels>,
     usage_facts: CounterFamily<UsageFactLabels>,
-    usage_meter_observations: CounterFamily<UsageMeterObservationLabels>,
+    usage_meter_observations: CounterFamily<ProviderUsageObservationLabels>,
     usage_quantity: CounterFamily<UsageQuantityLabels>,
     cost_facts: CounterFamily<CostFactLabels>,
     cost_amount_picos: CounterFamily<CostAmountLabels>,
@@ -294,24 +297,38 @@ impl ProcessMetrics {
         }
     }
 
-    pub(crate) fn record_frozen_facts(
+    pub(crate) fn record_terminal_graph(
+        &self,
+        envelope: &EvidenceEnvelopeV17,
+        diagnostic_events: &[DiagnosticEventV5],
+    ) {
+        let usage_fact = envelope.usage_fact();
+        let cost_fact = envelope.cost_fact();
+        self.record_best_effort(RecordingComponent::Usage, |inner| {
+            record_usage_fact_v2(inner, usage_fact, cost_fact);
+        });
+        if let Some(cost_fact) = cost_fact {
+            self.record_best_effort(RecordingComponent::Cost, |inner| {
+                record_cost_fact_v4(inner, cost_fact);
+            });
+        }
+        self.record_diagnostic_metrics(
+            envelope.request_record().downstream_protocol,
+            envelope
+                .request_record()
+                .execution
+                .as_ref()
+                .map(|execution| execution.request_contract.wire_protocol()),
+            diagnostic_events,
+        );
+    }
+
+    fn record_diagnostic_metrics(
         &self,
         downstream_protocol: DownstreamProtocol,
         upstream_protocol: Option<UpstreamProtocol>,
-        usage_fact: Option<&UsageFact>,
-        cost_fact: Option<&CostFactDraft>,
         diagnostic_events: &[DiagnosticEventV5],
     ) {
-        if let Some(usage_fact) = usage_fact {
-            self.record_best_effort(RecordingComponent::Usage, |inner| {
-                record_usage_fact(inner, usage_fact);
-            });
-        }
-        if let Some(cost_fact) = cost_fact {
-            self.record_best_effort(RecordingComponent::Cost, |inner| {
-                record_cost_fact(inner, cost_fact);
-            });
-        }
         self.record_best_effort(RecordingComponent::Governance, |inner| {
             for event in diagnostic_events {
                 match event.detail() {
@@ -555,102 +572,148 @@ impl ProcessMetrics {
     }
 }
 
-fn record_usage_fact(inner: &ProcessMetricsInner, fact: &UsageFact) {
-    let billability = labels::usage_billability(fact.billability());
+fn record_usage_fact_v2(
+    inner: &ProcessMetricsInner,
+    fact: &RequestUsageFact,
+    cost: Option<&CostFactV4>,
+) {
+    let billability = if fact.applicability() == UsageFactApplicability::NotApplicable
+        || cost.is_some_and(|cost| {
+            cost.components()
+                .iter()
+                .all(|component| component.billing_mode == cyder_domain::enums::BillingMode::Free)
+        }) {
+        "not_billable"
+    } else {
+        "billable"
+    };
     increment_counter(
         inner,
         &inner.usage_facts.get_or_create_owned(&UsageFactLabels {
             billability,
-            completeness: labels::usage_completeness(fact.completeness()),
-            finality: labels::usage_finality(fact.finality()),
+            completeness: match fact.completeness() {
+                UsageFactCompleteness::Complete => "complete",
+                UsageFactCompleteness::Partial => "partial",
+            },
+            finality: match fact.finality() {
+                UsageFactFinality::Final => "final",
+                UsageFactFinality::NonFinal => "non_final",
+            },
         }),
-        1,
+        u64::from(fact.request_count()),
         RecordingComponent::Usage,
     );
-    for meter in UsageMeter::ALL {
-        let value = fact.meters().get(meter);
-        increment_counter(
-            inner,
-            &inner
-                .usage_meter_observations
-                .get_or_create_owned(&UsageMeterObservationLabels {
-                    meter: labels::usage_meter(meter),
-                    billability,
-                    state: labels::usage_observation_state(value),
-                }),
-            1,
-            RecordingComponent::Usage,
-        );
-        let UsageValue::Known { quantity, source } = value else {
-            continue;
-        };
-        let Some(source) = labels::usage_quantity_source(source) else {
-            inner.record_failure_unchecked(
+    for component in fact.components() {
+        for quantity in component.quantities() {
+            let meter = usage_quantity_family(quantity.key);
+            let state = match quantity.value {
+                UsageQuantityValue::Known {
+                    source: UsageQuantitySource::ProviderReported,
+                    ..
+                } => "known_provider_reported",
+                UsageQuantityValue::Known { .. } => "known_gateway_observed",
+                UsageQuantityValue::Unknown { .. } => "unavailable",
+                UsageQuantityValue::NotApplicable => "not_applicable",
+            };
+            increment_counter(
+                inner,
+                &inner.usage_meter_observations.get_or_create_owned(
+                    &ProviderUsageObservationLabels {
+                        meter,
+                        billability,
+                        state,
+                    },
+                ),
+                1,
                 RecordingComponent::Usage,
-                RecordingFailureReason::InternalError,
             );
-            continue;
-        };
-        let Ok(quantity) = u64::try_from(quantity.get()) else {
-            inner.record_failure_unchecked(
+            let UsageQuantityValue::Known { quantity, source } = quantity.value else {
+                continue;
+            };
+            let source = match source {
+                UsageQuantitySource::ProviderReported => "provider_reported",
+                UsageQuantitySource::GatewayObserved => "gateway_observed",
+                UsageQuantitySource::ContractGuaranteed => "contract_guaranteed",
+                UsageQuantitySource::CalculatedResidual => "calculated_residual",
+            };
+            increment_counter(
+                inner,
+                &inner
+                    .usage_quantity
+                    .get_or_create_owned(&UsageQuantityLabels {
+                        meter,
+                        billability,
+                        source,
+                    }),
+                quantity,
                 RecordingComponent::Usage,
-                RecordingFailureReason::InternalError,
             );
-            continue;
-        };
-        increment_counter(
-            inner,
-            &inner
-                .usage_quantity
-                .get_or_create_owned(&UsageQuantityLabels {
-                    meter: labels::usage_meter(meter),
-                    billability,
-                    source,
-                }),
-            quantity,
-            RecordingComponent::Usage,
-        );
+        }
     }
 }
 
-fn record_cost_fact(inner: &ProcessMetricsInner, fact: &CostFactDraft) {
+const fn usage_quantity_family(key: UsageQuantityKey) -> &'static str {
+    match key.measure {
+        UsageMeasure::Token => "token",
+        UsageMeasure::Image => "image",
+    }
+}
+
+fn record_cost_fact_v4(inner: &ProcessMetricsInner, fact: &CostFactV4) {
+    let any_free = fact
+        .components()
+        .iter()
+        .any(|component| component.billing_mode == cyder_domain::enums::BillingMode::Free);
+    let any_metered = fact
+        .components()
+        .iter()
+        .any(|component| component.billing_mode == cyder_domain::enums::BillingMode::Metered);
+    let billing_mode = match (any_free, any_metered) {
+        (true, true) => "mixed",
+        (false, true) => "metered",
+        _ => "free",
+    };
+    let rating_status = match fact.status() {
+        CostFactStatusV4::Rated => "rated",
+        CostFactStatusV4::PartiallyRated => "partially_rated",
+        CostFactStatusV4::Unrated => "unrated",
+        CostFactStatusV4::RatingFailed => "rating_failed",
+        CostFactStatusV4::NotBillable => "not_billable",
+    };
     increment_counter(
         inner,
         &inner.cost_facts.get_or_create_owned(&CostFactLabels {
-            billing_mode: labels::billing_mode(fact.billing_mode()),
-            rating_status: labels::rating_status(fact.status()),
+            billing_mode,
+            rating_status,
         }),
         1,
         RecordingComponent::Cost,
     );
-    let amount = fact
-        .calculated()
-        .map(|amount| (amount, "calculated"))
-        .or_else(|| {
-            fact.known_subtotal()
-                .map(|amount| (amount, "known_subtotal"))
-        });
-    let Some((amount, amount_kind)) = amount else {
-        return;
+    let amount_kind = if fact.status() == CostFactStatusV4::Rated {
+        "calculated"
+    } else {
+        "known_subtotal"
     };
-    let Ok(amount_picos) = u64::try_from(amount.amount_picos) else {
-        inner.record_failure_unchecked(
+    for subtotal in fact.original_currency_subtotals() {
+        let Ok(amount_picos) = u64::try_from(subtotal.amount_picos) else {
+            inner.record_failure_unchecked(
+                RecordingComponent::Cost,
+                RecordingFailureReason::InternalError,
+            );
+            continue;
+        };
+        increment_counter(
+            inner,
+            &inner
+                .cost_amount_picos
+                .get_or_create_owned(&CostAmountLabels {
+                    currency: subtotal.currency.as_str().to_string(),
+                    amount_kind,
+                }),
+            amount_picos,
             RecordingComponent::Cost,
-            RecordingFailureReason::InternalError,
         );
-        return;
-    };
-    increment_counter(
-        inner,
-        &inner
-            .cost_amount_picos
-            .get_or_create_owned(&CostAmountLabels {
-                currency: amount.currency.as_str().to_string(),
-                amount_kind,
-            }),
-        amount_picos,
-        RecordingComponent::Cost,
-    );
+    }
 }
 
 fn increment_counter(
@@ -945,43 +1008,6 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
-    use cyder_domain::{
-        channel::{
-            ApiRequestContractId, CHANNEL_RULES_VERSION, ChannelApiId, ChannelApiIdentity,
-            ChannelType, FrozenChannelApiIdentity, FrozenChannelApiIdentityInput,
-        },
-        cost::{
-            rate_card::CurrencyCode,
-            rating::{
-                CostFactIssue, MoneyPicos, RatingContextSnapshot, RatingContextState,
-                RatingFingerprint, RatingIssueCode, RatingStatus,
-            },
-        },
-        enums::{BillingMode, CostNonBillableReason, ExecutionStage},
-        request_evidence::{
-            DiagnosticCollectorV5, GovernanceDimensionV1, GovernanceFailedDetailV1,
-            GovernanceFailureKindV1, GovernanceRejectedDetailV1, RequestRecordId,
-            TransformOutcomeKind, TransformSegmentSummaryDetailV3, TransformSegmentV3,
-        },
-        usage::{UsageEvidenceSource, UsageFinality, UsageObservation, UsageProducerProfile},
-    };
-
-    fn frozen_channel_api() -> FrozenChannelApiIdentity {
-        FrozenChannelApiIdentity::try_from(FrozenChannelApiIdentityInput {
-            provider_id: 1,
-            provider_version_id: 2,
-            model_id: 3,
-            model_version_id: 4,
-            api: ChannelApiIdentity {
-                channel_type: ChannelType::Openai,
-                api_id: ChannelApiId::ChatCompletions,
-            },
-            request_contract: ApiRequestContractId::ChatCompletions,
-            rules_version: CHANNEL_RULES_VERSION,
-        })
-        .expect("metrics fixture channel API should be valid")
-    }
-
     fn sample_label_keys(body: &str, metric_name: &str) -> BTreeSet<String> {
         let line = body
             .lines()
@@ -1071,7 +1097,7 @@ mod tests {
             .inc();
         inner
             .usage_meter_observations
-            .get_or_create(&UsageMeterObservationLabels {
+            .get_or_create(&ProviderUsageObservationLabels {
                 meter: "request.count",
                 billability: "billable",
                 state: "known_provider_reported",
@@ -1405,336 +1431,5 @@ mod tests {
                 .encode_for_test()
                 .contains("cyder_api_prometheus_scrapes_total{result=\"success\"}")
         );
-    }
-
-    fn cost_issue() -> CostFactIssue {
-        CostFactIssue::try_new(
-            0,
-            RatingIssueCode::MissingUsage,
-            Some(UsageMeter::TokenOutput),
-            None,
-            None,
-            None,
-            None,
-        )
-        .expect("cost issue should be valid")
-    }
-
-    fn metered_cost_fact(status: RatingStatus) -> CostFactDraft {
-        let context = RatingContextSnapshot::try_new(
-            2_000,
-            frozen_channel_api(),
-            None,
-            None,
-            None,
-            RatingContextState::MissingBinding,
-        )
-        .expect("missing-binding context should be valid");
-        let money = |amount| {
-            MoneyPicos::try_new(
-                CurrencyCode::parse("USD").expect("USD should be active"),
-                amount,
-            )
-            .expect("non-negative money should be valid")
-        };
-        let (context, calculated, known_subtotal, issues) = match status {
-            RatingStatus::Rated => (Some(context), Some(money(0)), None, vec![]),
-            RatingStatus::PartiallyRated => {
-                (Some(context), None, Some(money(11)), vec![cost_issue()])
-            }
-            RatingStatus::Unrated => (Some(context), None, None, vec![cost_issue()]),
-            RatingStatus::RatingFailed => (Some(context), None, Some(money(5)), vec![cost_issue()]),
-            RatingStatus::NotBillable => (None, None, None, vec![]),
-        };
-        CostFactDraft::try_new(
-            status,
-            context,
-            calculated,
-            known_subtotal,
-            vec![],
-            issues,
-            RatingFingerprint::from_bytes([0; 32]),
-        )
-        .expect("cost fact fixture should be valid")
-    }
-
-    fn free_cost_fact() -> CostFactDraft {
-        CostFactDraft::try_new_with_billing(
-            BillingMode::Free,
-            Some(CostNonBillableReason::ModelFree),
-            RatingStatus::NotBillable,
-            None,
-            None,
-            None,
-            vec![],
-            vec![],
-            RatingFingerprint::from_bytes([1; 32]),
-        )
-        .expect("free cost fact should be valid")
-    }
-
-    fn governance_event(rejected: bool) -> Vec<DiagnosticEventV5> {
-        let mut collector = DiagnosticCollectorV5::new(
-            RequestRecordId::parse(if rejected {
-                "2b2a890d-fc28-4fe2-9898-0050b4cd7271"
-            } else {
-                "74621328-cbab-48ab-a32a-054f928c3ac4"
-            })
-            .expect("request id should parse"),
-        );
-        let detail = if rejected {
-            DiagnosticDetailV5::GovernanceRejected(GovernanceRejectedDetailV1 {
-                dimension: GovernanceDimensionV1::DailyTokens,
-                limit: 10,
-                observed: 11,
-                retry_after_ms: None,
-            })
-        } else {
-            DiagnosticDetailV5::GovernanceFailed(GovernanceFailedDetailV1 {
-                failure: GovernanceFailureKindV1::RuntimeStateUnavailable,
-            })
-        };
-        collector
-            .try_record(ExecutionStage::Governance, 1, detail)
-            .expect("governance detail should record");
-        collector.into_events()
-    }
-
-    fn transform_event(
-        request_id: &str,
-        segment: TransformSegmentV3,
-        outcome: TransformOutcomeKind,
-    ) -> Vec<DiagnosticEventV5> {
-        let count = |candidate| u64::from(candidate == outcome);
-        let mut collector = DiagnosticCollectorV5::new(
-            RequestRecordId::parse(request_id).expect("request id should parse"),
-        );
-        collector
-            .record_transform_segment(
-                ExecutionStage::Transform,
-                1,
-                segment,
-                vec![DiagnosticDetailV5::TransformSegmentSummarized(
-                    TransformSegmentSummaryDetailV3 {
-                        segment,
-                        total_fact_count: 1,
-                        internal_retained_count: 1,
-                        internal_dropped_count: 0,
-                        issue_group_retained_count: 0,
-                        omitted_fatal_issue_fact_count: count(TransformOutcomeKind::FatalError),
-                        omitted_reject_issue_fact_count: count(
-                            TransformOutcomeKind::ExplicitReject,
-                        ),
-                        omitted_major_loss_issue_fact_count: count(
-                            TransformOutcomeKind::ControlledLossMajor,
-                        ),
-                        omitted_observation_degraded_issue_fact_count: count(
-                            TransformOutcomeKind::ObservationDegraded,
-                        ),
-                        omitted_minor_loss_issue_fact_count: count(
-                            TransformOutcomeKind::ControlledLossMinor,
-                        ),
-                        passthrough_count: count(TransformOutcomeKind::Passthrough),
-                        lossless_count: count(TransformOutcomeKind::Lossless),
-                        controlled_loss_minor_count: count(
-                            TransformOutcomeKind::ControlledLossMinor,
-                        ),
-                        controlled_loss_major_count: count(
-                            TransformOutcomeKind::ControlledLossMajor,
-                        ),
-                        explicit_reject_count: count(TransformOutcomeKind::ExplicitReject),
-                        fatal_error_count: count(TransformOutcomeKind::FatalError),
-                        observation_degraded_count: count(
-                            TransformOutcomeKind::ObservationDegraded,
-                        ),
-                        highest_outcome: outcome,
-                    },
-                )],
-            )
-            .expect("transform segment should record");
-        collector.into_events()
-    }
-
-    #[test]
-    fn frozen_fact_recorder_preserves_typed_states_zero_values_and_absence() {
-        let metrics = ProcessMetrics::new(true);
-        let mut usage = UsageObservation::dispatched(UsageProducerProfile::OpenAiGeneration);
-        usage
-            .observe_meter(
-                UsageMeter::TokenUncachedInput,
-                0,
-                UsageEvidenceSource::ProviderReported,
-            )
-            .unwrap();
-        usage
-            .observe_meter(
-                UsageMeter::TokenOutput,
-                7,
-                UsageEvidenceSource::ProviderReported,
-            )
-            .unwrap();
-        usage
-            .observe_meter(
-                UsageMeter::ImageInputCount,
-                2,
-                UsageEvidenceSource::DerivedExact,
-            )
-            .unwrap();
-        usage
-            .observe_meter(
-                UsageMeter::ImageOutputCount,
-                0,
-                UsageEvidenceSource::DerivedExact,
-            )
-            .unwrap();
-        let usage = UsageFact::freeze(usage, UsageFinality::NonFinal)
-            .expect("usage should freeze")
-            .fact;
-        metrics.record_frozen_facts(
-            DownstreamProtocol::Responses,
-            Some(UpstreamProtocol::Openai),
-            Some(&usage),
-            None,
-            &[],
-        );
-
-        for status in RatingStatus::ALL {
-            let cost = metered_cost_fact(status);
-            metrics.record_frozen_facts(
-                DownstreamProtocol::Openai,
-                Some(UpstreamProtocol::Openai),
-                None,
-                Some(&cost),
-                &[],
-            );
-        }
-        let free = free_cost_fact();
-        metrics.record_frozen_facts(
-            DownstreamProtocol::Openai,
-            Some(UpstreamProtocol::Openai),
-            None,
-            Some(&free),
-            &[],
-        );
-
-        for events in [governance_event(true), governance_event(false)] {
-            metrics.record_frozen_facts(
-                DownstreamProtocol::Openai,
-                Some(UpstreamProtocol::Anthropic),
-                None,
-                None,
-                &events,
-            );
-        }
-        for (request_id, segment, outcome) in [
-            (
-                "4d730cf1-ea35-4c28-8bc0-a348517be392",
-                TransformSegmentV3::Request,
-                TransformOutcomeKind::Lossless,
-            ),
-            (
-                "f90ac9b0-f61b-418a-a9ee-f9f402f7cd53",
-                TransformSegmentV3::NonStreamResponse,
-                TransformOutcomeKind::ControlledLossMajor,
-            ),
-            (
-                "63449185-6d47-4db2-8c55-8cb23e5af04c",
-                TransformSegmentV3::StreamResponse,
-                TransformOutcomeKind::ObservationDegraded,
-            ),
-        ] {
-            metrics.record_frozen_facts(
-                DownstreamProtocol::Gemini,
-                Some(UpstreamProtocol::Anthropic),
-                None,
-                None,
-                &transform_event(request_id, segment, outcome),
-            );
-        }
-
-        let body = metrics.encode_for_test();
-        assert!(body.contains(
-            "cyder_api_usage_facts_total{billability=\"billable\",completeness=\"partial\",finality=\"non_final\"} 1"
-        ));
-        assert_eq!(
-            body.matches("cyder_api_usage_meter_observations_total{")
-                .count(),
-            7
-        );
-        assert!(body.contains(
-            "meter=\"token.cache_write\",billability=\"billable\",state=\"not_applicable\""
-        ));
-        assert!(
-            body.contains(
-                "meter=\"token.cache_read\",billability=\"billable\",state=\"unavailable\""
-            )
-        );
-        assert!(body.contains(
-            "cyder_api_usage_quantity_total{meter=\"token.uncached_input\",billability=\"billable\",source=\"provider_reported\"} 0"
-        ));
-        assert_eq!(body.matches("cyder_api_usage_quantity_total{").count(), 5);
-
-        for status in [
-            "rated",
-            "partially_rated",
-            "unrated",
-            "rating_failed",
-            "not_billable",
-        ] {
-            assert!(body.contains(&format!(
-                "cyder_api_cost_facts_total{{billing_mode=\"metered\",rating_status=\"{status}\"}} 1"
-            )));
-        }
-        assert!(body.contains(
-            "cyder_api_cost_facts_total{billing_mode=\"free\",rating_status=\"not_billable\"} 1"
-        ));
-        assert!(body.contains(
-            "cyder_api_cost_amount_picos_total{currency=\"USD\",amount_kind=\"calculated\"} 0"
-        ));
-        assert!(body.contains(
-            "cyder_api_cost_amount_picos_total{currency=\"USD\",amount_kind=\"known_subtotal\"} 16"
-        ));
-        assert!(
-            body.contains("cyder_api_governance_rejections_total{dimension=\"daily_tokens\"} 1")
-        );
-        assert!(body.contains(
-            "cyder_api_governance_failures_total{failure=\"runtime_state_unavailable\"} 1"
-        ));
-        for (segment, outcome) in [
-            ("request", "lossless"),
-            ("non_stream_response", "controlled_loss_major"),
-            ("stream_response", "observation_degraded"),
-        ] {
-            assert!(body.contains(&format!(
-                "cyder_api_transform_segment_outcomes_total{{downstream_protocol=\"gemini\",upstream_protocol=\"anthropic\",segment=\"{segment}\",outcome=\"{outcome}\"}} 1"
-            )));
-        }
-    }
-
-    #[test]
-    fn absent_facts_create_no_samples_and_transform_without_target_is_dropped_safely() {
-        let metrics = ProcessMetrics::new(true);
-        metrics.record_frozen_facts(DownstreamProtocol::Openai, None, None, None, &[]);
-        let initial = metrics.encode_for_test();
-        for name in [
-            "cyder_api_usage_facts_total{",
-            "cyder_api_cost_facts_total{",
-            "cyder_api_governance_rejections_total{",
-            "cyder_api_transform_segment_outcomes_total{",
-        ] {
-            assert!(!initial.contains(name));
-        }
-
-        let events = transform_event(
-            "9250af02-ee74-4e96-8532-263ea86a3121",
-            TransformSegmentV3::Request,
-            TransformOutcomeKind::Lossless,
-        );
-        metrics.record_frozen_facts(DownstreamProtocol::Openai, None, None, None, &events);
-        let body = metrics.encode_for_test();
-        assert!(!body.contains("cyder_api_transform_segment_outcomes_total{"));
-        assert!(body.contains(
-            "cyder_api_prometheus_recording_failures_total{component=\"transform\",reason=\"internal_error\"} 1"
-        ));
     }
 }

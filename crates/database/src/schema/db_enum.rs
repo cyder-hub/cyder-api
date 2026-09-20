@@ -361,11 +361,6 @@ db_enum_mapping!(
     "channel_credential_form_enum",
     [ApiKey => "API_KEY", VertexServiceAccount => "VERTEX_SERVICE_ACCOUNT"]
 );
-db_enum_mapping!(model_kind, ModelKind, ModelKindMapping, "model_kind_enum", [
-    Chat => "CHAT",
-    Embedding => "EMBEDDING",
-    Rerank => "RERANK",
-]);
 db_enum_mapping!(
     downstream_protocol,
     DownstreamProtocol,
@@ -408,11 +403,12 @@ db_enum_mapping!(
     RequestOperationMapping,
     "request_operation_enum",
     [
-        Generation => "GENERATION",
+        Conversation => "CONVERSATION",
+        ImageGeneration => "IMAGE_GENERATION",
+        ImageEdit => "IMAGE_EDIT",
         Embedding => "EMBEDDING",
         Rerank => "RERANK",
         CountTokens => "COUNT_TOKENS",
-        ModelsList => "MODELS_LIST",
     ]
 );
 db_enum_mapping!(
@@ -607,7 +603,6 @@ db_enum_mapping!(
 
 pub(crate) type DbChannelType = channel_type::Value;
 pub(crate) type DbChannelCredentialForm = channel_credential_form::Value;
-pub(crate) type DbModelKind = model_kind::Value;
 pub(crate) type DbDownstreamProtocol = downstream_protocol::Value;
 pub(crate) type DbUpstreamProtocol = upstream_protocol::Value;
 pub(crate) type DbNullableUpstreamProtocol = upstream_protocol::NullableValue;
@@ -659,7 +654,6 @@ mod tests {
     fn every_domain_enum_has_an_explicit_bidirectional_database_mapping() {
         channel_type::assert_mapping_contract();
         channel_credential_form::assert_mapping_contract();
-        model_kind::assert_mapping_contract();
         downstream_protocol::assert_mapping_contract();
         upstream_protocol::assert_mapping_contract();
         upstream_outcome::assert_mapping_contract();
@@ -769,7 +763,6 @@ mod tests {
 
         channel_type::assert_postgres_round_trip(&mut connection);
         channel_credential_form::assert_postgres_round_trip(&mut connection);
-        model_kind::assert_postgres_round_trip(&mut connection);
         downstream_protocol::assert_postgres_round_trip(&mut connection);
         upstream_protocol::assert_postgres_round_trip(&mut connection);
         upstream_outcome::assert_postgres_round_trip(&mut connection);

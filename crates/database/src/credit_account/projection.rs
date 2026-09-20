@@ -4,12 +4,40 @@ use super::*;
 use cyder_domain::credit::{
     CreditSettlementProjectionEntry, adjustment_transaction_kind, rebuild_credit_balance,
 };
+use cyder_domain::enums::CreditSettlementStatus;
+use diesel::{
+    QueryableByName,
+    sql_types::{BigInt, Bool, Nullable, Text},
+};
+
+#[derive(Clone, Debug, QueryableByName)]
+struct SettlementProjectionRowV2 {
+    #[diesel(sql_type = BigInt)]
+    request_record_id: i64,
+    #[diesel(sql_type = Text)]
+    status: String,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    converted_amount_picos: Option<i64>,
+    #[diesel(sql_type = Bool)]
+    unknown_exposure_added: bool,
+    #[diesel(sql_type = BigInt)]
+    created_at: i64,
+}
+
+fn settlement_status(value: &str) -> Result<CreditSettlementStatus, CreditAccountRepositoryError> {
+    match value {
+        "SETTLED" => Ok(CreditSettlementStatus::Settled),
+        "PARTIALLY_SETTLED" => Ok(CreditSettlementStatus::PartiallySettled),
+        "UNSETTLED" => Ok(CreditSettlementStatus::Unsettled),
+        _ => Err(integrity("CreditSettlement status is invalid")),
+    }
+}
 
 fn replay_projection(
     account: &CreditAccountRow,
     transactions: &[CreditTransactionRow],
     receipts: &[CreditAdjustmentReceiptRow],
-    settlements: &[CreditSettlementRow],
+    settlements: &[SettlementProjectionRowV2],
 ) -> Result<CreditBalanceProjectionRow, CreditAccountRepositoryError> {
     let mut updated_at = account.created_at;
     let mut transaction_by_operation = HashMap::with_capacity(receipts.len());
@@ -86,21 +114,24 @@ fn replay_projection(
 
     let mut settlement_entries = Vec::with_capacity(settlements.len());
     let mut settlement_by_request = HashMap::with_capacity(settlements.len());
-    for row in settlements {
-        let settlement = decode_settlement(row.clone())?;
-        if settlement.credit_account_id != account.id
-            || settlement_by_request
-                .insert(settlement.request_record_id, settlement.clone())
-                .is_some()
+    for settlement in settlements {
+        if settlement_by_request
+            .insert(settlement.request_record_id, settlement.clone())
+            .is_some()
         {
             return Err(integrity(
                 "CreditSettlement ownership or uniqueness is invalid",
             ));
         }
         let projection_entry = CreditSettlementProjectionEntry {
-            status: settlement.status,
+            status: settlement_status(&settlement.status)?,
             converted_amount_picos: settlement.converted_amount_picos,
         };
+        if settlement.unknown_exposure_added != projection_entry.adds_unknown_exposure() {
+            return Err(integrity(
+                "CreditSettlement unknown exposure projection is inconsistent",
+            ));
+        }
         let transaction = transaction_by_request.get(&settlement.request_record_id);
         if projection_entry.has_transaction() {
             let expected_amount = settlement
@@ -196,21 +227,13 @@ impl CreditAccountRepository {
                             .into_iter()
                             .map(|row| row.from_db())
                             .collect::<Vec<_>>();
-                        let settlements = diesel_async::RunQueryDsl::load::<CreditSettlementRowDb>(
-                            credit_settlement::table
-                                .filter(credit_settlement::dsl::credit_account_id.eq(account_id))
-                                .order((
-                                    credit_settlement::dsl::created_at.asc(),
-                                    credit_settlement::dsl::request_record_id.asc(),
-                                ))
-                                .select(CreditSettlementRowDb::as_select()),
+                        let settlements = diesel_async::RunQueryDsl::load::<SettlementProjectionRowV2>(
+                            diesel::sql_query("SELECT request_record_id,status,converted_amount_picos,unknown_exposure_added,created_at FROM credit_settlement WHERE credit_account_id=$1 ORDER BY created_at,request_record_id")
+                                .bind::<BigInt, _>(account_id),
                             &mut *conn,
                         )
                         .await
-                        .map_err(|source| db_error("audit CreditSettlements", source))?
-                        .into_iter()
-                        .map(|row| row.from_db())
-                        .collect::<Vec<_>>();
+                        .map_err(|source| db_error("audit CreditSettlements", source))?;
                         let stored_row =
                             diesel_async::RunQueryDsl::first::<CreditBalanceProjectionRowDb>(
                                 credit_balance_projection::table
@@ -309,25 +332,13 @@ impl CreditAccountRepository {
                             .into_iter()
                             .map(|row| row.from_db())
                             .collect::<Vec<_>>();
-                            let settlements = diesel_async::RunQueryDsl::load::<
-                                CreditSettlementRowDb,
-                            >(
-                                credit_settlement::table
-                                    .filter(
-                                        credit_settlement::dsl::credit_account_id.eq(account_id),
-                                    )
-                                    .order((
-                                        credit_settlement::dsl::created_at.asc(),
-                                        credit_settlement::dsl::request_record_id.asc(),
-                                    ))
-                                    .select(CreditSettlementRowDb::as_select()),
+                            let settlements = diesel_async::RunQueryDsl::load::<SettlementProjectionRowV2>(
+                                diesel::sql_query("SELECT request_record_id,status,converted_amount_picos,unknown_exposure_added,created_at FROM credit_settlement WHERE credit_account_id=$1 ORDER BY created_at,request_record_id")
+                                    .bind::<BigInt, _>(account_id),
                                 &mut *conn,
                             )
                             .await
-                            .map_err(|source| db_error("rebuild CreditSettlements", source))?
-                            .into_iter()
-                            .map(|row| row.from_db())
-                            .collect::<Vec<_>>();
+                            .map_err(|source| db_error("rebuild CreditSettlements", source))?;
                             let rebuilt_row = replay_projection(
                                 &account,
                                 &transactions,
@@ -353,5 +364,48 @@ impl CreditAccountRepository {
                 })
             })
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partially_settled_credit_replay_preserves_known_debit_and_unknown_exposure() {
+        let account = CreditAccountRow {
+            id: 7,
+            api_key_id: 8,
+            currency_code: AccountCurrency::Cny,
+            status: CreditAccountStatus::Open,
+            revision: 0,
+            created_at: 1,
+            updated_at: 1,
+            closed_at: None,
+        };
+        let transaction = CreditTransactionRow {
+            id: 9,
+            credit_account_id: account.id,
+            kind: CreditTransactionKind::CostDebit,
+            amount_picos: -28,
+            manager_operation_id: None,
+            request_record_id: Some(10),
+            replenishment_cycle_id: None,
+            created_at: 2,
+        };
+        let settlement = SettlementProjectionRowV2 {
+            request_record_id: 10,
+            status: "PARTIALLY_SETTLED".to_string(),
+            converted_amount_picos: Some(28),
+            unknown_exposure_added: true,
+            created_at: 2,
+        };
+
+        let projection = replay_projection(&account, &[transaction], &[], &[settlement])
+            .expect("partial settlement is a valid known debit plus unknown exposure");
+        assert_eq!(projection.revision, 1);
+        assert_eq!(projection.available_amount_picos, -28);
+        assert_eq!(projection.consumed_amount_picos, 28);
+        assert_eq!(projection.unknown_exposure_count, 1);
     }
 }

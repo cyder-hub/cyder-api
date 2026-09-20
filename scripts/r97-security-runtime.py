@@ -1174,16 +1174,12 @@ class RuntimeHarness:
                 "channel_type": "OPENAI_COMPATIBLE",
                 "channel_config": {
                     "channel_type": "OPENAI_COMPATIBLE",
-                    "config": {"base_url": upstream_base, "use_proxy": False},
+                    "config": {"base_url": upstream_base, "use_proxy": False, "generation_api_policy": {"default_api": "chat_completions", "disabled_apis": []}},
                 },
                 "credential": instance.secrets["provider_secret"],
                 "credential_description": "R9.7 isolated runtime fixture",
-                "model_name": f"r97-{instance.layout}-model",
                 "name": f"R9.7 {instance.layout} provider",
                 "provider_key": f"r97-{instance.layout}-provider",
-                "real_model_name": "r97-upstream-model",
-                "model_kind": "CHAT",
-                "billing_mode": "FREE",
                 "perform_check": False,
             },
             authenticated=True,
@@ -1192,6 +1188,30 @@ class RuntimeHarness:
             raise HarnessError(f"provider bootstrap failed: HTTP {provider.status}")
         if provider.header("Cache-Control") != "no-store":
             raise HarnessError("Manager provider mutation was not no-store")
+        provider_id = provider.json()["data"]["provider"]["id"]
+        model = client.request(
+            "POST",
+            "/ai/manager/api/model/",
+            json_body={
+                "provider_id": provider_id,
+                "public_name": f"r97-{instance.layout}-model",
+                "upstream_model_name": "r97-upstream-model",
+                "capabilities": ["CONVERSATION"],
+                "default_image_tool_model_id": None,
+                "is_enabled": True,
+                "direct_access_enabled": True,
+                "billing_profiles": [
+                    {
+                        "scene": "CONVERSATION",
+                        "mode": "FREE",
+                        "rate_card_id": None,
+                    }
+                ],
+            },
+            authenticated=True,
+        )
+        if model.status != 200 or model.header("Cache-Control") != "no-store":
+            raise HarnessError(f"Model create failed or cacheable: HTTP {model.status}")
         created = client.request(
             "POST",
             "/ai/manager/api/api_key",

@@ -148,7 +148,8 @@ fn scan_source(path: &Path, contents: &str, is_database_file: bool) -> Vec<Viola
     // live repository. Keep the exception exact so production proxy code and
     // every other test remain behind cyder-database APIs.
     let is_cross_layer_transfer_fixture = normalized_path
-        .ends_with("/proxy/direct_execution_regression/harness/transfer_acceptance.rs");
+        .ends_with("/proxy/direct_execution_regression/harness/transfer_acceptance.rs")
+        || normalized_path.ends_with("/proxy/direct_execution_regression/images/r102_postgres.rs");
     if !is_database_file && !is_cross_layer_transfer_fixture {
         violations.extend(find_patterns(
             path,
@@ -452,6 +453,14 @@ mod tests {
                 Path::new(
                     "server/src/proxy/direct_execution_regression/harness/transfer_acceptance.rs"
                 ),
+                source,
+                false,
+            )
+            .is_empty()
+        );
+        assert!(
+            scan_source(
+                Path::new("server/src/proxy/direct_execution_regression/images/r102_postgres.rs"),
                 source,
                 false,
             )

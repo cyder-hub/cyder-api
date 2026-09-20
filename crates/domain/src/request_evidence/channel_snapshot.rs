@@ -182,9 +182,33 @@ impl SelectedChannelApiSnapshot {
 
     /// Current admission requires a policy for every API and a complete proof
     /// for generation. Legacy construction remains readable but cannot be
-    /// admitted to an Evidence V16 payload.
+    /// admitted to a sealed Evidence V17 payload.
     pub fn try_new_current(
         identity: FrozenChannelApiIdentity,
+        selection_reason: ChannelApiSelectionReason,
+        credential: Option<&ProviderCredentialSummary>,
+        request_patch: Option<FrozenRequestPatchSnapshot>,
+        policy: FrozenGenerationApiPolicy,
+        selection: Option<FrozenGenerationSelection>,
+    ) -> Result<Self, RequestRecordValidationError> {
+        Self::try_new_current_for_operation(
+            identity,
+            crate::enums::RequestOperation::Conversation,
+            selection_reason,
+            credential,
+            request_patch,
+            policy,
+            selection,
+        )
+    }
+
+    /// Freeze a current selected API using the admitted business operation.
+    /// This is required when an Images operation deliberately executes through
+    /// GenerateContent: the wire contract is generation-capable, while the
+    /// request is not part of generation API candidate selection.
+    pub fn try_new_current_for_operation(
+        identity: FrozenChannelApiIdentity,
+        operation: crate::enums::RequestOperation,
         selection_reason: ChannelApiSelectionReason,
         credential: Option<&ProviderCredentialSummary>,
         request_patch: Option<FrozenRequestPatchSnapshot>,
@@ -197,7 +221,7 @@ impl SelectedChannelApiSnapshot {
                 "must match the frozen provider version and rules",
             )
         })?;
-        if identity.request_contract().operation() == crate::enums::RequestOperation::Generation {
+        if matches!(operation, crate::enums::RequestOperation::Conversation) {
             let selection = selection.as_ref().ok_or_else(|| {
                 invalid("target.generation_selection", "is required for generation")
             })?;
@@ -284,8 +308,10 @@ impl SelectedChannelApiSnapshot {
             GenerationCandidateExclusion, GenerationCandidateLoss,
         };
         let channel = identity.api().channel_type;
-        let generation =
-            identity.request_contract().operation() == crate::enums::RequestOperation::Generation;
+        let generation = identity
+            .request_contract()
+            .implemented_operations()
+            .contains(&crate::enums::RequestOperation::Conversation);
         let policy = FrozenGenerationApiPolicy::capture(
             identity.provider_id(),
             identity.provider_version_id(),

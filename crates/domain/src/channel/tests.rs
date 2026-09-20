@@ -1,5 +1,31 @@
 use super::*;
-use crate::enums::{ModelKind, RequestOperation, UpstreamProtocol};
+use crate::enums::{RequestOperation, UpstreamProtocol};
+
+#[test]
+fn request_contracts_expose_explicit_multi_operation_sets() {
+    assert_eq!(
+        ApiRequestContractId::ChatCompletions.implemented_operations(),
+        &[RequestOperation::Conversation]
+    );
+    assert_eq!(
+        ApiRequestContractId::GeminiGenerateContent.implemented_operations(),
+        &[
+            RequestOperation::Conversation,
+            RequestOperation::ImageGeneration,
+            RequestOperation::ImageEdit,
+        ]
+    );
+    let gemini = ChannelType::Gemini.definition();
+    assert!(gemini.implements_request_operation(RequestOperation::Conversation));
+    assert!(gemini.implements_request_operation(RequestOperation::ImageGeneration));
+    assert!(gemini.implements_request_operation(RequestOperation::ImageEdit));
+    assert!(!gemini.implements_request_operation(RequestOperation::Rerank));
+    assert!(
+        !ChannelType::Anthropic
+            .definition()
+            .implements_request_operation(RequestOperation::ImageGeneration)
+    );
+}
 
 #[test]
 fn known_parameter_validation_is_typed_bounded_and_does_not_filter_business_json() {
@@ -150,7 +176,6 @@ fn stable_channels_have_unique_apis_and_one_generation_default() {
                 .count(),
             1
         );
-        assert!(!definition.supports_operation(RequestOperation::ModelsList));
     }
     assert!(serde_json::from_str::<ChannelType>("\"GEMINI_OPENAI\"").is_err());
     assert!(serde_json::from_str::<ChannelType>("\"OLLAMA\"").is_err());
@@ -158,57 +183,83 @@ fn stable_channels_have_unique_apis_and_one_generation_default() {
 
 #[test]
 fn api_names_and_full_initial_operation_matrix_are_frozen() {
-    let expected: [(ChannelType, &[(&str, RequestOperation)]); 8] = [
+    use RequestOperation as O;
+    let expected = [
         (
             ChannelType::Openai,
-            &[
-                ("responses", RequestOperation::Generation),
-                ("chat_completions", RequestOperation::Generation),
-                ("embeddings", RequestOperation::Embedding),
+            vec![
+                ("responses", vec![O::Conversation]),
+                ("chat_completions", vec![O::Conversation]),
+                ("images_generations", vec![O::ImageGeneration]),
+                ("images_edits", vec![O::ImageEdit]),
+                ("embeddings", vec![O::Embedding]),
             ],
         ),
         (
             ChannelType::Anthropic,
-            &[("messages", RequestOperation::Generation)],
+            vec![("messages", vec![O::Conversation])],
         ),
         (
             ChannelType::Gemini,
-            &[
-                ("generate_content", RequestOperation::Generation),
-                ("count_tokens", RequestOperation::CountTokens),
-                ("openai_chat", RequestOperation::Generation),
-                ("openai_embeddings", RequestOperation::Embedding),
+            vec![
+                (
+                    "generate_content",
+                    vec![O::Conversation, O::ImageGeneration, O::ImageEdit],
+                ),
+                ("count_tokens", vec![O::CountTokens]),
+                ("openai_chat", vec![O::Conversation]),
+                ("openai_embeddings", vec![O::Embedding]),
             ],
         ),
         (
             ChannelType::VertexAi,
-            &[
-                ("generate_content", RequestOperation::Generation),
-                ("count_tokens", RequestOperation::CountTokens),
+            vec![
+                (
+                    "generate_content",
+                    vec![O::Conversation, O::ImageGeneration, O::ImageEdit],
+                ),
+                ("count_tokens", vec![O::CountTokens]),
             ],
         ),
         (
             ChannelType::OpenaiCompatible,
-            &[
-                ("chat_completions", RequestOperation::Generation),
-                ("embeddings", RequestOperation::Embedding),
-                ("rerank", RequestOperation::Rerank),
+            vec![
+                ("chat_completions", vec![O::Conversation]),
+                ("images_generations", vec![O::ImageGeneration]),
+                ("images_edits", vec![O::ImageEdit]),
+                ("embeddings", vec![O::Embedding]),
+                ("rerank", vec![O::Rerank]),
             ],
         ),
         (
             ChannelType::ResponsesCompatible,
-            &[("responses", RequestOperation::Generation)],
+            vec![("responses", vec![O::Conversation])],
         ),
         (
             ChannelType::AnthropicCompatible,
-            &[("messages", RequestOperation::Generation)],
+            vec![("messages", vec![O::Conversation])],
         ),
         (
             ChannelType::GeminiCompatible,
-            &[
-                ("generate_content", RequestOperation::Generation),
-                ("count_tokens", RequestOperation::CountTokens),
+            vec![
+                (
+                    "generate_content",
+                    vec![O::Conversation, O::ImageGeneration, O::ImageEdit],
+                ),
+                ("count_tokens", vec![O::CountTokens]),
             ],
+        ),
+        (
+            ChannelType::Deepseek,
+            vec![
+                ("chat_completions", vec![O::Conversation]),
+                ("responses", vec![O::Conversation]),
+                ("messages", vec![O::Conversation]),
+            ],
+        ),
+        (
+            ChannelType::Clinepass,
+            vec![("chat_completions", vec![O::Conversation])],
         ),
     ];
     for (channel, apis) in expected {
@@ -216,23 +267,22 @@ fn api_names_and_full_initial_operation_matrix_are_frozen() {
             .definition()
             .apis
             .iter()
-            .map(|a| {
+            .map(|api| {
                 (
-                    serde_json::to_value(a.id)
+                    serde_json::to_value(api.id)
                         .unwrap()
                         .as_str()
                         .unwrap()
                         .to_owned(),
-                    a.operation,
+                    api.implemented_operations().to_vec(),
                 )
             })
             .collect::<Vec<_>>();
-        assert_eq!(
-            actual,
-            apis.iter()
-                .map(|(id, op)| (id.to_string(), *op))
-                .collect::<Vec<_>>()
-        );
+        let expected = apis
+            .into_iter()
+            .map(|(id, operations)| (id.to_string(), operations))
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
     }
 }
 
@@ -298,7 +348,7 @@ fn malformed_declarations_cannot_select_by_array_order() {
         ChannelApiDefinition {
             id: ChannelApiId::Responses,
             request_contract: ApiRequestContractId::Responses,
-            operation: RequestOperation::Generation,
+            operations: ApiRequestContractId::Responses.implemented_operations(),
             supports_streaming: true,
             is_default_generation: true,
             auth: ChannelApiAuth::BearerApiKey,
@@ -309,7 +359,7 @@ fn malformed_declarations_cannot_select_by_array_order() {
         ChannelApiDefinition {
             id: ChannelApiId::ChatCompletions,
             request_contract: ApiRequestContractId::Responses,
-            operation: RequestOperation::Generation,
+            operations: ApiRequestContractId::Responses.implemented_operations(),
             supports_streaming: true,
             is_default_generation: true,
             auth: ChannelApiAuth::BearerApiKey,
@@ -344,19 +394,9 @@ fn malformed_declarations_cannot_select_by_array_order() {
 }
 
 #[test]
-fn incompatible_models_and_credentials_are_rejected_by_pure_rules() {
+fn incompatible_credentials_are_rejected_by_pure_rules() {
     for channel in ChannelType::ALL {
         let definition = channel.definition();
-        assert!(
-            definition
-                .validate_model_operation(ModelKind::Chat, RequestOperation::Generation)
-                .is_ok()
-        );
-        assert!(
-            definition
-                .validate_model_operation(ModelKind::Embedding, RequestOperation::Generation)
-                .is_err()
-        );
         let correct = definition.credential_form;
         let wrong = if correct == ChannelCredentialForm::ApiKey {
             ChannelCredentialForm::VertexServiceAccount
@@ -368,16 +408,6 @@ fn incompatible_models_and_credentials_are_rejected_by_pure_rules() {
             definition.validate_credential(wrong),
             Err(ChannelContractError::IncompatibleCredential)
         );
-        for (kind, operation) in [
-            (ModelKind::Embedding, RequestOperation::Embedding),
-            (ModelKind::Rerank, RequestOperation::Rerank),
-            (ModelKind::Chat, RequestOperation::CountTokens),
-        ] {
-            assert_eq!(
-                definition.validate_model_operation(kind, operation).is_ok(),
-                definition.supports_operation(operation)
-            );
-        }
     }
 }
 
@@ -701,12 +731,9 @@ fn deepseek_is_a_current_only_three_wire_generation_channel() {
         ]
     );
     assert_eq!(definition.apis.len(), 3);
-    assert!(
-        definition
-            .apis
-            .iter()
-            .all(|api| api.operation == RequestOperation::Generation && api.supports_streaming)
-    );
+    assert!(definition.apis.iter().all(|api| {
+        api.implements_operation(RequestOperation::Conversation) && api.supports_streaming
+    }));
     assert!(!definition.supports_operation(RequestOperation::Embedding));
     assert!(channel_rules_definition(channel, HISTORICAL_CHANNEL_RULES_V1).is_err());
     let config = ChannelConfig::Deepseek(KnownApiRootConfig::for_channel(channel));

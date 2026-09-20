@@ -12,9 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     service::{
         admin::{
-            model::{
-                ModelBillingReadiness, ModelChannelSummary, ModelDetail, ModelRateCardSummary,
-            },
+            model::ModelDetail,
             provider::{
                 BootstrapProviderCommand, ChannelSwitchPreview, CreateProviderCredentialInput,
                 ProviderAdminDetail, ProviderCredentialReveal, ProviderModelAdminDetail,
@@ -29,7 +27,7 @@ use crate::{
 use cyder_database::provider::BootstrapProviderResult;
 use cyder_domain::{
     channel::{CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, ChannelDefinition, ChannelType},
-    enums::{BillingMode, ModelKind, ProviderApiKeyMode},
+    enums::ProviderApiKeyMode,
     provider::{
         ProviderAggregate, ProviderCredentialSummary, ProviderSummaryItem,
         balance::ProviderBalanceQueryConfig,
@@ -52,18 +50,12 @@ struct ChannelDefinitionResponse {
 struct ProviderModelDetailResponse {
     #[serde(flatten)]
     detail: ModelDetail,
-    channel: ModelChannelSummary,
-    rate_card: Option<ModelRateCardSummary>,
-    billing_readiness: ModelBillingReadiness,
 }
 
 impl From<ProviderModelAdminDetail> for ProviderModelDetailResponse {
     fn from(detail: ProviderModelAdminDetail) -> Self {
         Self {
             detail: detail.detail,
-            channel: detail.channel,
-            rate_card: detail.rate_card,
-            billing_readiness: detail.billing_readiness,
         }
     }
 }
@@ -399,14 +391,6 @@ pub(super) fn create_provider_router() -> StateRouter {
             .route("/{id}/channel-switch/preview", post(preview_channel_switch))
             .route("/{id}/check", post(check::check_provider))
             .route(
-                "/{id}/deletion/preview",
-                post(super::lifecycle::preview_provider_deletion),
-            )
-            .route(
-                "/{id}/deletion/apply",
-                post(super::lifecycle::apply_provider_deletion),
-            )
-            .route(
                 "/{id}/credentials",
                 get(list_provider_credentials).post(add_provider_credential),
             )
@@ -434,10 +418,6 @@ struct BootstrapProviderPayload {
     credential_selection_mode: ProviderApiKeyMode,
     credential: String,
     credential_description: Option<String>,
-    model_name: String,
-    real_model_name: Option<String>,
-    model_kind: ModelKind,
-    billing_mode: BillingMode,
     #[serde(default)]
     perform_check: bool,
 }

@@ -2,8 +2,8 @@ import { ref } from "vue";
 import { defineStore } from "pinia";
 
 import * as logicalModelService from "@/services/logicalModels";
-import { getModelSummaryList } from "@/services/models";
-import { getProviderSummaryList } from "@/services/providers";
+import { useModelStore } from "./modelStore";
+import { useProviderStore } from "./providerStore";
 import type {
   LogicalModelDetail,
   LogicalModelListQuery,
@@ -13,6 +13,8 @@ import type {
 import { normalizeError } from "@/utils/error";
 
 export const useLogicalModelStore = defineStore("logical-model", () => {
+  const modelStore = useModelStore();
+  const providerStore = useProviderStore();
   const items = ref<LogicalModelDetail[]>([]);
   const models = ref<ModelSummaryItem[]>([]);
   const providers = ref<ProviderSummaryItem[]>([]);
@@ -49,12 +51,12 @@ export const useLogicalModelStore = defineStore("logical-model", () => {
     targetsLoading.value = true;
     targetError.value = null;
     try {
-      const [modelItems, providerItems] = await Promise.all([
-        getModelSummaryList(),
-        getProviderSummaryList(),
+      await Promise.all([
+        modelStore.fetchModels(),
+        providerStore.fetchProviders(),
       ]);
-      models.value = modelItems || [];
-      providers.value = providerItems || [];
+      models.value = modelStore.models;
+      providers.value = providerStore.providers;
     } catch (cause) {
       const normalized = normalizeError(cause);
       targetError.value = normalized.message;

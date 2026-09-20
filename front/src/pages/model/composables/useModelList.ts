@@ -14,22 +14,18 @@ export function useModelList() {
   const logicalModelStore = useLogicalModelStore();
   const query = ref("");
   const providerFilter = ref("ALL");
-  const kindFilter = ref("ALL");
-  const billingFilter = ref("ALL");
-  const channelFilter = ref("ALL");
+  const capabilityFilter = ref("ALL");
   const enabledFilter = ref("ALL");
   const modelPageState = computed(() => {
     const base = buildModelPageState(modelStore.models, query.value);
     const filteredItems = base.filteredItems.filter((model) => {
       if (providerFilter.value !== "ALL" && String(model.provider_id) !== providerFilter.value) return false;
-      if (kindFilter.value !== "ALL" && model.model_kind !== kindFilter.value) return false;
-      if (billingFilter.value !== "ALL" && model.billing_mode !== billingFilter.value) return false;
+      if (
+        capabilityFilter.value !== "ALL" &&
+        !model.capabilities.includes(capabilityFilter.value as never)
+      ) return false;
       if (enabledFilter.value === "ENABLED" && !model.is_enabled) return false;
       if (enabledFilter.value === "DISABLED" && model.is_enabled) return false;
-      if (
-        channelFilter.value !== "ALL" &&
-        model.channel.channel_type !== channelFilter.value
-      ) return false;
       return true;
     });
     return {
@@ -49,19 +45,12 @@ export function useModelList() {
       ).values(),
     ).sort((left, right) => left.label.localeCompare(right.label)),
   );
-  const channelOptions = computed(() =>
-    Array.from(
-      new Set(
-        modelStore.models.map((model) => model.channel.channel_type),
-      ),
-    ).sort(),
-  );
   const logicalNamesByModelId = computed(() => {
     const map = new Map<number, string[]>();
     for (const logical of logicalModelStore.items) {
-      const names = map.get(logical.target.id) ?? [];
-      names.push(logical.logical_model.public_name);
-      map.set(logical.target.id, names);
+      const names = map.get(logical.target_model_id) ?? [];
+      names.push(logical.public_name);
+      map.set(logical.target_model_id, names);
     }
     return map;
   });
@@ -98,12 +87,9 @@ export function useModelList() {
   return {
     query,
     providerFilter,
-    kindFilter,
-    billingFilter,
-    channelFilter,
+    capabilityFilter,
     enabledFilter,
     providerOptions,
-    channelOptions,
     logicalNamesByModelId,
     modelStore,
     modelPageState,

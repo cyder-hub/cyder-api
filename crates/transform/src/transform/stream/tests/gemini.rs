@@ -89,28 +89,28 @@ fn gemini_stream_usage_uses_last_cumulative_snapshot_with_inclusive_components()
 
     let observed = take_usage(&mut transformer, false);
     assert_eq!(
-        observed.meters().get(UsageMeter::TokenUncachedInput),
-        UsageValue::known(9, UsageEvidenceSource::DerivedExact).unwrap(),
+        observed.meters().get(WireMeter::TokenUncachedInput),
+        WireValue::known(9, WireEvidenceSource::DerivedExact).unwrap(),
     );
     assert_eq!(
-        observed.meters().get(UsageMeter::TokenCacheRead),
-        UsageValue::known(3, UsageEvidenceSource::ProviderReported).unwrap(),
+        observed.meters().get(WireMeter::TokenCacheRead),
+        WireValue::known(3, WireEvidenceSource::ProviderReported).unwrap(),
     );
     assert_eq!(
-        observed.meters().get(UsageMeter::TokenOutput),
-        UsageValue::known(9, UsageEvidenceSource::DerivedExact).unwrap(),
+        observed.meters().get(WireMeter::TokenOutput),
+        WireValue::known(9, WireEvidenceSource::DerivedExact).unwrap(),
     );
     assert_eq!(
-        observed.details().get(UsageDetail::ReasoningOutputTokens),
-        UsageValue::known(2, UsageEvidenceSource::ProviderReported).unwrap(),
+        observed.details().get(WireDetail::ReasoningOutputTokens),
+        WireValue::known(2, WireEvidenceSource::ProviderReported).unwrap(),
     );
     assert_eq!(
-        observed.details().get(UsageDetail::ImageInputTokens),
-        UsageValue::known(3, UsageEvidenceSource::DerivedExact).unwrap(),
+        observed.details().get(WireDetail::ImageInputTokens),
+        WireValue::known(3, WireEvidenceSource::DerivedExact).unwrap(),
     );
     assert_eq!(
-        observed.details().get(UsageDetail::ImageOutputTokens),
-        UsageValue::known(2, UsageEvidenceSource::DerivedExact).unwrap(),
+        observed.details().get(WireDetail::ImageOutputTokens),
+        WireValue::known(2, WireEvidenceSource::DerivedExact).unwrap(),
     );
 }
 
@@ -142,14 +142,14 @@ fn gemini_stream_usage_regression_is_nonfatal_and_omits_cross_wire_projection() 
         .expect("regressed cross-wire snapshot must not replace model status");
     let observed = take_usage(&mut cross_wire, false);
     assert_eq!(
-        observed.meters().get(UsageMeter::TokenOutput),
-        UsageValue::Unavailable,
+        observed.meters().get(WireMeter::TokenOutput),
+        WireValue::Unavailable,
     );
     assert!(
         observed
             .issues()
             .iter()
-            .any(|issue| issue.reason == UsageIssueReason::SnapshotRegression)
+            .any(|issue| issue.reason == WireIssueReason::SnapshotRegression)
     );
 
     let mut same_wire = StreamTransformer::new(
@@ -167,8 +167,8 @@ fn gemini_stream_usage_regression_is_nonfatal_and_omits_cross_wire_projection() 
     assert_eq!(
         take_usage(&mut same_wire, false)
             .meters()
-            .get(UsageMeter::TokenOutput),
-        UsageValue::Unavailable,
+            .get(WireMeter::TokenOutput),
+        WireValue::Unavailable,
     );
 }
 
@@ -193,7 +193,7 @@ fn gemini_same_wire_terminal_survives_malformed_or_regressed_usage_observation()
         take_usage(&mut malformed, false)
             .issues()
             .iter()
-            .any(|issue| issue.reason == UsageIssueReason::MalformedValue)
+            .any(|issue| issue.reason == WireIssueReason::MalformedValue)
     );
     malformed
         .validate_source_termination()
@@ -230,7 +230,7 @@ fn gemini_same_wire_terminal_survives_malformed_or_regressed_usage_observation()
         take_usage(&mut regressed, false)
             .issues()
             .iter()
-            .any(|issue| issue.reason == UsageIssueReason::SnapshotRegression)
+            .any(|issue| issue.reason == WireIssueReason::SnapshotRegression)
     );
     regressed
         .validate_source_termination()
@@ -255,14 +255,14 @@ fn gemini_stream_total_mismatch_is_nonfatal_and_auditable() {
 
     let observed = take_usage(&mut transformer, false);
     assert_eq!(
-        observed.meters().get(UsageMeter::TokenOutput),
-        UsageValue::Unavailable,
+        observed.meters().get(WireMeter::TokenOutput),
+        WireValue::Unavailable,
     );
     assert!(
         observed
             .issues()
             .iter()
-            .any(|issue| issue.reason == UsageIssueReason::ComponentConflict)
+            .any(|issue| issue.reason == WireIssueReason::ComponentConflict)
     );
 }
 
@@ -330,8 +330,8 @@ fn gemini_stream_state_machine_accepts_multiframe_thought_tool_finish_and_usage_
         assert_eq!(
             take_usage(&mut transformer, true)
                 .meters()
-                .get(UsageMeter::TokenOutput),
-            UsageValue::known(7, UsageEvidenceSource::DerivedExact).unwrap(),
+                .get(WireMeter::TokenOutput),
+            WireValue::known(7, WireEvidenceSource::DerivedExact).unwrap(),
             "{downstream:?}"
         );
 
@@ -948,12 +948,12 @@ fn gemini_usage_uses_only_strict_wire_reducer_and_missing_is_controlled() {
         .expect("valid Gemini Usage snapshot should transform");
     let observed = take_usage(&mut transformer, false);
     assert_eq!(
-        observed.meters().get(UsageMeter::TokenOutput),
-        UsageValue::known(5, UsageEvidenceSource::DerivedExact).unwrap(),
+        observed.meters().get(WireMeter::TokenOutput),
+        WireValue::known(5, WireEvidenceSource::DerivedExact).unwrap(),
     );
     assert_eq!(
-        observed.meters().get(UsageMeter::TokenCacheRead),
-        UsageValue::Unavailable,
+        observed.meters().get(WireMeter::TokenCacheRead),
+        WireValue::Unavailable,
     );
 
     let mut cache_miss = StreamTransformer::new(
@@ -966,7 +966,7 @@ fn gemini_usage_uses_only_strict_wire_reducer_and_missing_is_controlled() {
         missing
             .issues()
             .iter()
-            .any(|issue| issue.reason == UsageIssueReason::ExpectedFieldMissing)
+            .any(|issue| issue.reason == WireIssueReason::ExpectedFieldMissing)
     );
 }
 

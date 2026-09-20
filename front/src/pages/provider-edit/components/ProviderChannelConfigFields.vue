@@ -38,7 +38,7 @@ const definition = computed(
 const defaultApi = computed(() =>
   definition.value ? defaultGenerationApi(definition.value, draft.value.generation_api_policy) : null,
 );
-const generationApis = computed(() => definition.value?.apis.filter((api) => api.operation === "GENERATION") ?? []);
+const generationApis = computed(() => definition.value?.apis.filter((api) => api.operations.includes("CONVERSATION")) ?? []);
 function setApiEnabled(id: ChannelApiId, enabled: boolean): void {
   const disabled = draft.value.generation_api_policy.disabled_apis;
   draft.value.generation_api_policy.disabled_apis = enabled

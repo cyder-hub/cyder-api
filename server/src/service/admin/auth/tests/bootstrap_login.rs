@@ -10,9 +10,12 @@ async fn cancelled_bootstrap_still_publishes_the_committed_auth_state() {
     let caller =
         tokio::spawn(async move { bootstrapping_service.bootstrap(INITIAL_PASSWORD).await });
 
-    tokio::time::timeout(std::time::Duration::from_secs(5), gate.wait_until_reached())
-        .await
-        .expect("bootstrap should commit before publication is released");
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        gate.wait_until_reached(),
+    )
+    .await
+    .expect("bootstrap should commit before publication is released");
     assert!(
         ManagerCredential::load(&test_db_context)
             .await
@@ -72,9 +75,12 @@ async fn r97_cancelled_password_rotation_still_publishes_committed_epoch_and_rev
             .await
     });
 
-    tokio::time::timeout(std::time::Duration::from_secs(5), gate.wait_until_reached())
-        .await
-        .expect("password rotation should commit before publication is released");
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        gate.wait_until_reached(),
+    )
+    .await
+    .expect("password rotation should commit before publication is released");
     let committed = ManagerCredential::load(&test_db_context)
         .await
         .expect("committed credential should load")

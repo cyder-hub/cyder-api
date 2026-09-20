@@ -350,7 +350,7 @@ impl StartupSecretStore<'_> {
                 .filter(provider_credential::dsl::deleted_at.is_null())
                 .order(provider_credential::dsl::id.asc())
                 .select((
-                    provider_credential::dsl::id,
+                    provider_credential::dsl::id.assume_not_null(),
                     provider_credential::dsl::provider_id,
                     provider_credential::dsl::secret_ciphertext,
                     provider_credential::dsl::secret_nonce,
@@ -381,7 +381,7 @@ impl StartupSecretStore<'_> {
                         secret: StoredProviderSecretEnvelopeState::classify(
                             ciphertext,
                             nonce,
-                            format_version,
+                            format_version.and_then(|value| i32::try_from(value).ok()),
                             key_fingerprint,
                             hmac,
                         ),

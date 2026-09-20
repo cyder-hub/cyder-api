@@ -32,32 +32,16 @@ function rule(overrides = {}) {
 
 function logicalModel(name = "reasoning", id = 31) {
   return {
-    logical_model: {
-      id,
-      public_name: name,
-      description: null,
-      model_kind: "CHAT",
-      target_model_id: 22,
-      is_enabled: true,
-      revision: 3,
-      deleted_at: null,
-      created_at: 1,
-      updated_at: 2,
-    },
-    target: {
-      id: 22,
-      provider_id: 11,
-      public_name: "gpt-5",
-      upstream_model_name: "gpt-5",
-      model_kind: "CHAT",
-      is_enabled: true,
-      provider: {
-        id: 11,
-        provider_key: "openai",
-        name: "OpenAI",
-        is_enabled: true,
-      },
-    },
+    id,
+    version_id: 301,
+    revision: 3,
+    public_name: name,
+    description: null,
+    target_model_id: 22,
+    is_enabled: true,
+    capability_policy: { mode: "FOLLOW_TARGET" },
+    effective_capabilities: ["CONVERSATION"],
+    operations: [{ operation: "CONVERSATION", executable: true }],
   };
 }
 
@@ -166,7 +150,7 @@ test("Logical ACL detail follows stable ID and displays the latest renamed name"
   );
   assert.equal(
     logicalAclRuleSummary(aclRule, logicalById, t),
-    'apiKeyPage.rule.logicalSummary:{"target":"openai/gpt-5","status":"apiKeyPage.rule.logicalEnabled"}',
+    "apiKeyPage.rule.logicalEnabled",
   );
 });
 

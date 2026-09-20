@@ -4,7 +4,7 @@ use {
     crate::db_object_no_default,
     cyder_domain::enums::{
         AccountCurrency, CreditAccountStatus, CreditReplenishmentInterval, CreditReplenishmentMode,
-        CreditSettlementStatus, CreditTransactionKind,
+        CreditTransactionKind,
     },
 };
 
@@ -65,26 +65,6 @@ db_object_no_default! {
         pub(crate) resulting_available_amount_picos: i64,
         pub(crate) balance_revision: i64,
         pub(crate) reason: String,
-        pub(crate) created_at: i64,
-    }
-
-    #[derive(Queryable, Selectable, Insertable, Identifiable, Debug, Clone, PartialEq, Eq)]
-    #[diesel(table_name = credit_settlement)]
-    #[diesel(primary_key(request_record_id))]
-    pub struct CreditSettlementRow {
-        pub(crate) request_record_id: i64,
-        pub(crate) schema_version: i16,
-        pub(crate) api_key_id: i64,
-        pub(crate) credit_account_id: i64,
-        pub(crate) fx_rate_fact_id: i64,
-        #[diesel(deserialize_as = crate::schema::db_enum::DbCreditSettlementStatus)]
-        #[diesel(serialize_as = crate::schema::db_enum::DbCreditSettlementStatus)]
-        pub(crate) status: CreditSettlementStatus,
-        #[diesel(deserialize_as = crate::schema::db_enum::DbAccountCurrency)]
-        #[diesel(serialize_as = crate::schema::db_enum::DbAccountCurrency)]
-        pub(crate) account_currency_code: AccountCurrency,
-        pub(crate) converted_amount_picos: Option<i64>,
-        pub(crate) failure_reason: Option<String>,
         pub(crate) created_at: i64,
     }
 

@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { ArrowLeftRight, Loader2, Search } from "lucide-vue-next";
+import { ArrowLeftRight, Loader2, Plus, Search } from "lucide-vue-next";
 
 import CatalogViewTabs from "@/components/catalog/CatalogViewTabs.vue";
 import CrudPageLayout from "@/components/CrudPageLayout.vue";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -13,26 +14,31 @@ import ModelTable from "./components/ModelTable.vue";
 import { useModelList } from "./composables/useModelList";
 import { useI18n } from "vue-i18n";
 import ModelEditSheet from "@/pages/model-edit/components/ModelEditSheet.vue";
+import ModelCreateSheet from "@/pages/model-edit/components/ModelCreateSheet.vue";
+import { useProviderStore } from "@/store/providerStore";
+import { MODEL_CAPABILITIES } from "@/pages/model-edit/composables/modelCapabilities";
 
 const { t } = useI18n();
 const route = useRoute();
 const router = useRouter();
 const editorOpen = ref(false);
 const editingModelId = ref<number | null>(null);
+const creatorOpen = ref(false);
+const providerStore = useProviderStore();
+const createProviderId = ref("NONE");
 
 const {
   query,
   providerFilter,
-  kindFilter,
-  billingFilter,
-  channelFilter,
+  capabilityFilter,
   enabledFilter,
   providerOptions,
-  channelOptions,
   logicalNamesByModelId,
   modelStore,
   modelPageState,
 } = useModelList();
+
+void providerStore.fetchProviders().catch(() => undefined);
 
 const openModel = (id: number) => {
   void router.push({ name: "Model", query: { ...route.query, edit: String(id) } });
@@ -71,6 +77,20 @@ watch(editorOpen, (open) => {
     <template #navigation>
       <CatalogViewTabs model-value="models" />
     </template>
+    <template #actions>
+      <div class="flex w-full gap-2 sm:w-auto">
+        <Select v-model="createProviderId">
+          <SelectTrigger class="min-w-44 flex-1 sm:flex-none"><SelectValue :placeholder="t('modelPage.filters.provider')" /></SelectTrigger>
+          <SelectContent><SelectGroup>
+            <SelectItem value="NONE">{{ t('modelPage.selectProvider') }}</SelectItem>
+            <SelectItem v-for="provider in providerStore.providers" :key="provider.id" :value="String(provider.id)">{{ provider.name }}</SelectItem>
+          </SelectGroup></SelectContent>
+        </Select>
+        <Button variant="outline" :disabled="createProviderId === 'NONE'" @click="creatorOpen = true">
+          <Plus class="mr-1.5 h-4 w-4" />{{ t('modelPage.create') }}
+        </Button>
+      </div>
+    </template>
 
     <template #loading>
       <div class="flex items-center justify-center py-16 text-gray-400">
@@ -92,7 +112,7 @@ watch(editorOpen, (open) => {
       </div>
     </template>
 
-    <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-6">
+    <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
       <Input
         v-model="query"
         :placeholder="$t('modelPage.searchPlaceholder')"
@@ -108,26 +128,11 @@ watch(editorOpen, (open) => {
           </SelectGroup></SelectContent>
         </Select>
       </div>
-      <Select v-model="kindFilter">
-        <SelectTrigger class="w-full"><SelectValue :placeholder="t('modelPage.filters.kind')" /></SelectTrigger>
+      <Select v-model="capabilityFilter">
+        <SelectTrigger class="w-full"><SelectValue :placeholder="t('modelPage.filters.capability')" /></SelectTrigger>
         <SelectContent><SelectGroup>
           <SelectItem value="ALL">{{ t("common.all") }}</SelectItem>
-          <SelectItem v-for="kind in ['CHAT', 'EMBEDDING', 'RERANK']" :key="kind" :value="kind">{{ t(`modelKinds.${kind}`) }}</SelectItem>
-        </SelectGroup></SelectContent>
-      </Select>
-      <Select v-model="billingFilter">
-        <SelectTrigger class="w-full"><SelectValue :placeholder="t('modelPage.filters.billing')" /></SelectTrigger>
-        <SelectContent><SelectGroup>
-          <SelectItem value="ALL">{{ t("common.all") }}</SelectItem>
-          <SelectItem value="FREE">{{ t("modelBilling.mode.FREE") }}</SelectItem>
-          <SelectItem value="METERED">{{ t("modelBilling.mode.METERED") }}</SelectItem>
-        </SelectGroup></SelectContent>
-      </Select>
-      <Select v-model="channelFilter">
-        <SelectTrigger class="w-full"><SelectValue :placeholder="t('modelPage.filters.channel')" /></SelectTrigger>
-        <SelectContent><SelectGroup>
-          <SelectItem value="ALL">{{ t("common.all") }}</SelectItem>
-          <SelectItem v-for="channel in channelOptions" :key="channel" :value="channel">{{ t(`providerEditPage.channel.types.${channel}`) }}</SelectItem>
+          <SelectItem v-for="capability in MODEL_CAPABILITIES" :key="capability" :value="capability">{{ t(`modelCapabilities.items.${capability}.label`) }}</SelectItem>
         </SelectGroup></SelectContent>
       </Select>
       <Select v-model="enabledFilter">
@@ -167,4 +172,8 @@ watch(editorOpen, (open) => {
   </CrudPageLayout>
 
   <ModelEditSheet v-model:open="editorOpen" :model-id="editingModelId" />
+  <ModelCreateSheet
+    v-model:open="creatorOpen"
+    :provider-id="createProviderId === 'NONE' ? null : Number(createProviderId)"
+  />
 </template>

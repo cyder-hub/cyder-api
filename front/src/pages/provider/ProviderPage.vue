@@ -13,7 +13,6 @@ import ProviderBalanceDetails from "./components/ProviderBalanceDetails.vue";
 import ProviderTable from "./components/ProviderTable.vue";
 import { useProviderList } from "./composables/useProviderList";
 import type { ProviderSummaryItem } from "@/services/types";
-import LifecycleImpactDialog from "@/components/lifecycle/LifecycleImpactDialog.vue";
 import { useProviderBalanceStore } from "@/store/providerBalanceStore";
 import { formatTimestamp } from "@/utils/datetime";
 
@@ -38,8 +37,6 @@ const {
   runtimeBadgeClass,
   providerStateLabel,
   providerStateClass,
-  deleteProvider,
-  lifecycle,
 } = useProviderList();
 
 const openProviderEdit = (provider: ProviderSummaryItem) => {
@@ -153,7 +150,6 @@ const queryBalances = () => {
         :balance-loading="balanceLoading"
         @edit="openProviderEdit"
         @records="openProviderRecords"
-        @delete="deleteProvider"
         @balance-details="openBalanceDetails"
       />
 
@@ -169,27 +165,11 @@ const queryBalances = () => {
         :balance-loading="balanceLoading"
         @edit="openProviderEdit"
         @records="openProviderRecords"
-        @delete="deleteProvider"
         @balance-details="openBalanceDetails"
       />
     </template>
 
     <template #modals>
-      <LifecycleImpactDialog
-        :open="lifecycle.open.value"
-        :title="lifecycle.intent.value?.title ?? ''"
-        :description="lifecycle.intent.value?.description ?? ''"
-        :confirm-label="lifecycle.intent.value?.confirmLabel ?? ''"
-        :preview="lifecycle.mutation.preview.value"
-        :phase="lifecycle.mutation.phase.value"
-        :error="lifecycle.mutation.error.value"
-        :committed-runtime-failure="lifecycle.mutation.committedRuntimeFailure.value"
-        :refresh-error="lifecycle.mutation.refreshError.value"
-        danger
-        @cancel="lifecycle.close"
-        @confirm="lifecycle.confirm"
-        @repreview="lifecycle.repreview"
-      />
       <ProviderBalanceDetails
         v-model:open="balanceDetailsOpen"
         :provider-name="selectedBalanceProvider?.name ?? ''"

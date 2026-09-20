@@ -16,19 +16,21 @@ use {
     crate::service::request_evidence::RequestEvidenceHandle,
     cyder_domain::request_patch::{
         RequestPatchConflict, RequestPatchEvaluation, RequestPatchExplainEntry,
-        RequestPatchExplainStatus, RequestPatchLayerState, RequestPatchSource,
-        RequestPatchTargetRelation, RequestPatchVariantOrigin, RuntimeRequestPatchConflict,
-        RuntimeResolvedRequestPatch, validate_reserved_target,
+        RequestPatchExplainStatus, RequestPatchLayerState, RequestPatchProtectionContext,
+        RequestPatchSource, RequestPatchTargetRelation, RequestPatchVariantOrigin,
+        RuntimeRequestPatchConflict, RuntimeResolvedRequestPatch,
+        project_request_semantic_identity, validate_projected_semantic_identity_unchanged,
+        validate_reserved_target_for_context,
     },
     cyder_domain::{
         channel::ApiRequestContractId,
-        enums::{RequestPatchOperation, RequestPatchPlacement},
+        enums::{RequestOperation, RequestPatchOperation, RequestPatchPlacement},
     },
 };
 
 mod apply;
 
-pub(crate) use apply::apply_request_patches;
+pub(crate) use apply::{apply_request_patches, apply_request_patches_with_context};
 
 fn patch_error(message: impl Into<String>) -> ProxyError {
     ProxyError::gateway(

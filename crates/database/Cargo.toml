@@ -3,6 +3,7 @@ name = "cyder-database"
 version = "0.1.0"
 edition = "2024"
 publish = false
+autotests = false
 
 [features]
 default = []
@@ -37,3 +38,11 @@ cyder-database = { path = ".", features = ["test-support"] }
 cyder-domain = { workspace = true, features = ["test-support"] }
 tempfile = "3.24.0"
 tokio = { version = "1.49.0", features = ["full", "test-util"] }
+
+[[test]]
+name = "r102_query_v2"
+path = "tests/r102_query_v2.rs"
+
+[[test]]
+name = "r102_postgres"
+path = "tests/r102_postgres.rs"

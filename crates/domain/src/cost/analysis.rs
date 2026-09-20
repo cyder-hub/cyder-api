@@ -1,50 +1,10 @@
+//! Shared bounded time-range contract for current cost and credit projections.
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{
-    channel::{ChannelApiId, ChannelType},
-    enums::{DownstreamProtocol, ModelKind, RequestRecordStatus, UpstreamProtocol},
-    logical_model::{RequestedModelNamespace, RequestedModelVariant},
-    {
-        cost::{rate_card::CurrencyCode, rating::RatingStatus},
-        usage::{UsageCompleteness, UsageFinality},
-    },
-};
-
-pub use crate::payload::{
-    AnalysisMeasureBoundError, MAX_ANALYSIS_GAPS, MAX_ANALYSIS_MEASURE_DETAIL_BYTES,
-    MAX_ANALYSIS_SAFE_MESSAGE_CHARS, validate_analysis_measure_bounds,
-};
-
-mod detail;
-mod logical;
-
-pub use detail::*;
-pub use logical::*;
-
 pub const MAX_ANALYSIS_RANGE_DAYS: i64 = 1_827;
 pub const MAX_ANALYSIS_RANGE_MS: i64 = MAX_ANALYSIS_RANGE_DAYS * 86_400_000;
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct CostAnalysisFilter {
-    pub api_key_id: Option<i64>,
-    pub provider_id: Option<i64>,
-    pub model_id: Option<i64>,
-    pub channel_type: Option<ChannelType>,
-    pub api_id: Option<ChannelApiId>,
-    pub logical_model_id: Option<i64>,
-    pub requested_model_namespace: Option<RequestedModelNamespace>,
-    pub requested_model_variant: Option<RequestedModelVariant>,
-    pub downstream_protocol: Option<DownstreamProtocol>,
-    pub upstream_protocol: Option<UpstreamProtocol>,
-    pub model_kind: Option<ModelKind>,
-    pub request_status: Option<RequestRecordStatus>,
-    pub usage_completeness: Option<UsageCompleteness>,
-    pub usage_finality: Option<UsageFinality>,
-    pub rating_status: Option<RatingStatus>,
-    pub currency_code: Option<CurrencyCode>,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -88,7 +48,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn range_and_filter_contracts_are_strict_without_application_dependencies() {
+    fn range_is_half_open_and_bounded() {
         assert_eq!(
             CostAnalysisTimeRange::try_new(0, MAX_ANALYSIS_RANGE_MS)
                 .unwrap()
@@ -99,13 +59,5 @@ mod tests {
             CostAnalysisTimeRange::try_new(0, MAX_ANALYSIS_RANGE_MS + 1),
             Err(TimeRangeError::RangeTooLarge)
         );
-        assert!(serde_json::from_str::<CostAnalysisFilter>(r#"{"workspace_id":1}"#).is_err());
-        assert!(serde_json::from_str::<CostAnalysisFilter>(r#"{"source_id":1}"#).is_err());
-        let filter: CostAnalysisFilter =
-            serde_json::from_str(r#"{"channel_type":"OPENAI","api_id":"chat_completions"}"#)
-                .unwrap();
-        assert_eq!(filter.channel_type, Some(ChannelType::Openai));
-        assert_eq!(filter.api_id, Some(ChannelApiId::ChatCompletions));
-        assert!(serde_json::from_str::<CostAnalysisFilter>(r#"{"api_id":"custom_path"}"#).is_err());
     }
 }

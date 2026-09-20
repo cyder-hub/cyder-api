@@ -107,7 +107,7 @@ fn openai_strict_stream_usage_is_final_only_and_reads_original_wire() {
         missing
             .issues()
             .iter()
-            .any(|issue| issue.reason == UsageIssueReason::ExpectedFieldMissing)
+            .any(|issue| issue.reason == WireIssueReason::ExpectedFieldMissing)
     );
 
     let mut reducer = WireUsageStreamReducer::new(UpstreamProtocol::Openai);
@@ -130,16 +130,16 @@ fn openai_strict_stream_usage_is_final_only_and_reads_original_wire() {
         .unwrap()
         .expect("final OpenAI Usage snapshot");
     assert_eq!(
-        observed.meters().get(UsageMeter::TokenUncachedInput),
-        UsageValue::known(7, UsageEvidenceSource::DerivedExact).unwrap(),
+        observed.meters().get(WireMeter::TokenUncachedInput),
+        WireValue::known(7, WireEvidenceSource::DerivedExact).unwrap(),
     );
     assert_eq!(
-        observed.meters().get(UsageMeter::TokenCacheRead),
-        UsageValue::known(3, UsageEvidenceSource::ProviderReported).unwrap(),
+        observed.meters().get(WireMeter::TokenCacheRead),
+        WireValue::known(3, WireEvidenceSource::ProviderReported).unwrap(),
     );
     assert_eq!(
-        observed.details().get(UsageDetail::ReasoningOutputTokens),
-        UsageValue::known(2, UsageEvidenceSource::ProviderReported).unwrap(),
+        observed.details().get(WireDetail::ReasoningOutputTokens),
+        WireValue::known(2, WireEvidenceSource::ProviderReported).unwrap(),
     );
 }
 

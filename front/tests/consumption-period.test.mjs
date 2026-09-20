@@ -73,38 +73,3 @@ test("a later consumption load invalidates an older response", () => {
   assert.equal(gate.isCurrent(first), false);
   assert.equal(gate.isCurrent(second), true);
 });
-
-test("Dashboard period view keeps original money and uses USD only for cost ordering", async () => {
-  const [component, service, types] = await Promise.all([
-    readSource("src/pages/dashboard/components/DashboardPeriodOverview.vue"),
-    readSource("src/services/costAnalysis.ts"),
-    readSource("src/services/types/costAnalysis.ts"),
-  ]);
-
-  assert.match(component, /getCostAnalysisPeriodSummary\(\{[\s\S]*scope,/);
-  assert.match(component, /getCostAnalysisStatus\(\)/);
-  assert.match(component, /status\?\.mode === "REBUILDING"/);
-  assert.match(component, /scheduleProjectionRetry\(\)/);
-  assert.match(component, /onBeforeUnmount\(clearProjectionRetry\)/);
-  assert.match(component, /provider_id/);
-  assert.match(component, /api_key_id/);
-  assert.match(component, /cacheWrite/);
-  assert.match(component, /top\.cost/);
-  assert.match(component, /point\.original_costs/);
-  assert.match(component, /costCurrencies/);
-  assert.doesNotMatch(component, /usdAmountPicos|dashboard\.period\.usdSpend|top\.usd_cost/);
-  assert.match(component, /loadGate/);
-  assert.match(component, /formatPicoAmount/);
-  assert.match(component, /dataBasis/);
-  assert.doesNotMatch(component, /<Badge/);
-  assert.doesNotMatch(component, /evidenceCount/);
-  assert.doesNotMatch(component, /coverageValue/);
-  assert.match(service, /post\(`\$\{COST_ANALYSIS_BASE\}\/period-summary`/);
-  const periodContract = types.slice(
-    types.indexOf("export interface CostAnalysisPeriodMoney"),
-    types.indexOf("export interface CostAnalysisRequestUsageMeterValue"),
-  );
-  assert.match(periodContract, /original_costs: CostAnalysisPeriodMoney\[\]/);
-  assert.match(periodContract, /metric: "COST"; original_costs: CostAnalysisPeriodMoney\[\]/);
-  assert.doesNotMatch(periodContract, /usd_amount_picos|usd_request_count|USD_COST|usd_cost/);
-});

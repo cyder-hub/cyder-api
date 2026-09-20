@@ -1,7 +1,5 @@
+use crate::wire_usage::{WireDetail, WireMeter, WireUsageObservation, WireUsageProfile, WireValue};
 use cyder_domain::channel::{ChannelApiIdentity, ChannelType};
-use cyder_domain::usage::{
-    UsageDetail, UsageMeter, UsageObservation, UsageProducerProfile, UsageValue,
-};
 use serde_json::Value;
 
 use super::adapter::{downstream_adapter_for, upstream_adapter_for};
@@ -15,8 +13,8 @@ use super::{
     TransformReasonCode, TransformResult, TransformSafeSummary, TransformSemanticUnit,
     TransformSuccess,
 };
+use crate::wire_usage::WireIssueReason;
 use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
-use cyder_domain::usage::UsageIssueReason;
 
 #[derive(Debug, Clone)]
 pub struct ResponseTransformValue {
@@ -270,14 +268,14 @@ fn transform_result_for_channel_api_with_observation(
     channel_api: &ChannelApiIdentity,
     downstream_protocol: DownstreamProtocol,
     public_model_identity: Option<&str>,
-    source_usage: Option<&UsageObservation>,
+    source_usage: Option<&WireUsageObservation>,
 ) -> TransformResult<ResponseTransformValue> {
     let api = channel_api
         .definition()
         .map_err(|_| invalid_channel_response_identity())?;
-    UsageProducerProfile::for_channel_api(channel_api)
+    WireUsageProfile::for_channel_api(channel_api)
         .map_err(|_| invalid_channel_response_identity())?;
-    if api.operation != cyder_domain::enums::RequestOperation::Generation {
+    if !api.implements_operation(cyder_domain::enums::RequestOperation::Conversation) {
         return Err(invalid_channel_response_identity());
     }
     let mut data = if channel_api.channel_type == ChannelType::Clinepass {
@@ -357,7 +355,7 @@ fn transform_result_with_usage_profile(
     downstream_protocol: DownstreamProtocol,
     public_model_identity: Option<&str>,
     channel_api: Option<&ChannelApiIdentity>,
-    source_usage: Option<&UsageObservation>,
+    source_usage: Option<&WireUsageObservation>,
 ) -> TransformResult<ResponseTransformValue> {
     let is_deepseek =
         channel_api.is_some_and(|identity| identity.channel_type == ChannelType::Deepseek);
@@ -529,7 +527,7 @@ fn transform_result_with_usage_inner(
     application_outcome: ResponseApplicationOutcome,
     public_model_identity: Option<&str>,
     channel_api: Option<&ChannelApiIdentity>,
-    source_usage: Option<&UsageObservation>,
+    source_usage: Option<&WireUsageObservation>,
 ) -> TransformResult<ResponseTransformValue> {
     if channel_api.is_some_and(|identity| identity.channel_type == ChannelType::Deepseek)
         && upstream_protocol == UpstreamProtocol::Anthropic
@@ -654,7 +652,7 @@ fn wire_usage_present(data: &Value, protocol: UpstreamProtocol) -> bool {
 
 fn usage_projection_omission_summary(
     omitted: bool,
-    issue: Option<UsageIssueReason>,
+    issue: Option<WireIssueReason>,
     action: TransformAction,
 ) -> TransformOutcomeSummary {
     if !omitted {
@@ -680,8 +678,8 @@ fn strict_channel_usage_issue(
     data: &Value,
     protocol: UpstreamProtocol,
     channel_api: Option<&ChannelApiIdentity>,
-    source_usage: Option<&UsageObservation>,
-) -> Option<UsageIssueReason> {
+    source_usage: Option<&WireUsageObservation>,
+) -> Option<WireIssueReason> {
     let Some(channel_api) = channel_api.filter(|identity| {
         matches!(
             identity.channel_type,
@@ -696,29 +694,26 @@ fn strict_channel_usage_issue(
         }
     }
     if wire_usage_projection_overflows(data, protocol) {
-        return Some(UsageIssueReason::ArithmeticOverflow);
+        return Some(WireIssueReason::ArithmeticOverflow);
     }
-    let profile = UsageProducerProfile::for_channel_api(channel_api).ok()?;
+    let profile = WireUsageProfile::for_channel_api(channel_api).ok()?;
     let observation = super::channel_usage::observe_declared_usage(profile, data, true).ok()??;
     observation.issues().first().map(|issue| issue.reason)
 }
 
 pub(in crate::transform) fn project_channel_usage(
-    observation: &UsageObservation,
+    observation: &WireUsageObservation,
 ) -> Option<super::unified::UnifiedUsage> {
     let known = |meter| match observation.meters().get(meter) {
-        UsageValue::Known { quantity, .. } => u32::try_from(quantity.get()).ok(),
+        WireValue::Known { quantity, .. } => u32::try_from(quantity.get()).ok(),
         _ => None,
     };
-    let uncached = known(UsageMeter::TokenUncachedInput)?;
-    let cached = known(UsageMeter::TokenCacheRead)?;
+    let uncached = known(WireMeter::TokenUncachedInput)?;
+    let cached = known(WireMeter::TokenCacheRead)?;
     let input_tokens = uncached.checked_add(cached)?;
-    let output_tokens = known(UsageMeter::TokenOutput)?;
-    let reasoning_tokens = match observation
-        .details()
-        .get(UsageDetail::ReasoningOutputTokens)
-    {
-        UsageValue::Known { quantity, .. } => Some(u32::try_from(quantity.get()).ok()?),
+    let output_tokens = known(WireMeter::TokenOutput)?;
+    let reasoning_tokens = match observation.details().get(WireDetail::ReasoningOutputTokens) {
+        WireValue::Known { quantity, .. } => Some(u32::try_from(quantity.get()).ok()?),
         _ => None,
     };
     Some(super::unified::UnifiedUsage {
@@ -736,7 +731,7 @@ fn decode_channel_response(
     context: &crate::TransformContext,
     protocol: UpstreamProtocol,
     channel_api: Option<&ChannelApiIdentity>,
-    source_usage: Option<&UsageObservation>,
+    source_usage: Option<&WireUsageObservation>,
 ) -> TransformResult<super::unified::UnifiedResponse> {
     let adapter = upstream_adapter_for(protocol);
     let Some(channel_api) = channel_api.filter(|identity| {
@@ -750,7 +745,7 @@ fn decode_channel_response(
     if channel_api.channel_type == ChannelType::Clinepass {
         super::clinepass_response::prepare_content(&mut data, false)?;
     }
-    let profile = UsageProducerProfile::for_channel_api(channel_api)
+    let profile = WireUsageProfile::for_channel_api(channel_api)
         .map_err(|_| invalid_channel_response_identity())?;
     let observed = if let Some(observation) = source_usage {
         if observation.profile() != profile {
@@ -795,9 +790,9 @@ fn decode_channel_response(
     Ok(decoded)
 }
 
-fn strict_usage_issue(data: &Value, protocol: UpstreamProtocol) -> Option<UsageIssueReason> {
+fn strict_usage_issue(data: &Value, protocol: UpstreamProtocol) -> Option<WireIssueReason> {
     if wire_usage_projection_overflows(data, protocol) {
-        return Some(UsageIssueReason::ArithmeticOverflow);
+        return Some(WireIssueReason::ArithmeticOverflow);
     }
     let observation = match protocol {
         UpstreamProtocol::Openai => {
@@ -816,12 +811,12 @@ fn strict_usage_issue(data: &Value, protocol: UpstreamProtocol) -> Option<UsageI
         }
     }?;
     [
-        UsageIssueReason::ArithmeticOverflow,
-        UsageIssueReason::ComponentConflict,
-        UsageIssueReason::MalformedValue,
-        UsageIssueReason::ExpectedFieldMissing,
-        UsageIssueReason::SnapshotRegression,
-        UsageIssueReason::TerminalUsageNotObserved,
+        WireIssueReason::ArithmeticOverflow,
+        WireIssueReason::ComponentConflict,
+        WireIssueReason::MalformedValue,
+        WireIssueReason::ExpectedFieldMissing,
+        WireIssueReason::SnapshotRegression,
+        WireIssueReason::TerminalUsageNotObserved,
     ]
     .into_iter()
     .find(|reason| {
@@ -889,14 +884,14 @@ fn wire_usage_projection_overflows(data: &Value, protocol: UpstreamProtocol) -> 
     }
 }
 
-const fn transform_reason_for_usage_issue(reason: UsageIssueReason) -> TransformReasonCode {
+const fn transform_reason_for_usage_issue(reason: WireIssueReason) -> TransformReasonCode {
     match reason {
-        UsageIssueReason::ArithmeticOverflow => TransformReasonCode::UsageOverflow,
-        UsageIssueReason::ComponentConflict => TransformReasonCode::UsageComponentConflict,
-        UsageIssueReason::ExpectedFieldMissing => TransformReasonCode::UpstreamUsageMissing,
-        UsageIssueReason::MalformedValue
-        | UsageIssueReason::SnapshotRegression
-        | UsageIssueReason::TerminalUsageNotObserved => TransformReasonCode::ObservationParseFailed,
+        WireIssueReason::ArithmeticOverflow => TransformReasonCode::UsageOverflow,
+        WireIssueReason::ComponentConflict => TransformReasonCode::UsageComponentConflict,
+        WireIssueReason::ExpectedFieldMissing => TransformReasonCode::UpstreamUsageMissing,
+        WireIssueReason::MalformedValue
+        | WireIssueReason::SnapshotRegression
+        | WireIssueReason::TerminalUsageNotObserved => TransformReasonCode::ObservationParseFailed,
     }
 }
 

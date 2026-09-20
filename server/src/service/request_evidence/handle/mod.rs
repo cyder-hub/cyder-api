@@ -1,8 +1,6 @@
-use cyder_domain::request_evidence::{
-    ArtifactKindV4, BillingContextSnapshot, build_initial_cost_fact,
-    build_terminal_credit_settlement,
-};
+use cyder_domain::request_evidence::ArtifactKindV4;
 use std::{
+    collections::BTreeMap,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -12,31 +10,25 @@ use std::{
 
 use crate::service::artifact::ArtifactCaptureHandle;
 use crate::service::runtime::credit::CreditRuntimeLease;
-use cyder_domain::cost::{
-    UsdCostCoverage, UsdFxSnapshot, UsdInitialCapture, UsdSourceCost, UsdValuation,
-    rating::{RatingContextSnapshot, RatingStatus, encode_cost_fact_detail},
-};
 use cyder_domain::enums::{
     ActualResponseMode, DownstreamProtocol, ExecutionStage, ProxyErrorCode, RequestOperation,
     RequestRecordStatus, RequestStreamMode, ResponseVisibility, UpstreamOutcome,
 };
-use cyder_domain::usage::{
-    UsageBillability, UsageDetail, UsageDomainError, UsageEvidenceSource, UsageFact, UsageField,
-    UsageFinality, UsageIssueReason, UsageMeter, UsageObservation, UsageProducerProfile,
-    UsageValue,
+use cyder_transform::wire_usage::{
+    WireDetail, WireEvidenceSource, WireField, WireFinality, WireIssueReason, WireMeter,
+    WireUsageError, WireUsageObservation, WireUsageProfile, WireValue,
 };
 use cyder_transform::{TransformFailure, TransformOutcomeSummary};
 
 use super::{
-    ApiKeySnapshot, BillingDecisionDetailV1, BillingDiagnosticReasonV1, DiagnosticCollectorV5,
-    DiagnosticDetailV5, DiagnosticValidationError, ErrorFacts, EvidenceEnvelopeValidationError,
-    EvidenceErrorCategory, EvidenceFinalizer, EvidenceGapReason, EvidenceWriter,
+    ApiKeySnapshot, DiagnosticCollectorV5, DiagnosticDetailV5, DiagnosticValidationError,
+    ErrorFacts, EvidenceErrorCategory, EvidenceFinalizer, EvidenceGapReason, EvidenceWriter,
     FrozenRequestEvidence, LogicalModelSnapshot, ModelSnapshot, PatchConflictDetailV2,
     PatchEvaluatedDetailV2, PatchLayerDetailV2, PatchRuleAppliedDetailV2,
     PatchRuleOverriddenDetailV2, ProviderSnapshot, RequestRecord, RequestRecordId,
     RequestRecordInput, RequestRecordValidationError, RequestTiming, RequestTimingInput,
     SelectedChannelApiSnapshot, TargetSnapshot, TerminalOutcome, TransformSegmentV3,
-    UpstreamSnapshot, UrlSnapshot, envelope_failure, project_transform_segment,
+    UpstreamSnapshot, UrlSnapshot, project_transform_segment,
 };
 use crate::logging::{RequestCompletionError, RequestCompletionFacts};
 
@@ -105,64 +97,12 @@ struct RequestEvidenceDraft {
     downstream_http_status: Option<u16>,
     actual_response_recorded: bool,
     timing: RequestEvidenceTimingFacts,
-    usage_observation: Option<UsageObservation>,
-    usage_finality: UsageFinality,
-    rating_context_frozen: bool,
-    rating_context: Option<RatingContextSnapshot>,
-    billing_context_frozen: bool,
-    billing_context: Option<BillingContextSnapshot>,
-    usd_dispatch_frozen: bool,
-    usd_fx: Option<UsdFxSnapshot>,
-    usd_fx_lookup_failed: bool,
+    usage_observation: Option<WireUsageObservation>,
+    native_usage_components: BTreeMap<u16, cyder_domain::usage::v2::UsageComponentObservation>,
+    usage_finality: WireFinality,
+    dispatch_pricing: Option<cyder_domain::cost::preflight::FrozenDispatchPricingV3>,
+    billing_profiles: Vec<cyder_database::terminal_v17::BillingProfileSnapshotV17>,
     diagnostics: DiagnosticCollectorV5,
-}
-
-fn build_usd_initial_capture(
-    initial_cost_fact: Option<&cyder_domain::cost::rating::CostFactDraft>,
-    billing_context: Option<&BillingContextSnapshot>,
-    usd_fx: Option<&UsdFxSnapshot>,
-    usd_fx_lookup_failed: bool,
-) -> Option<UsdInitialCapture> {
-    let Some(fact) = initial_cost_fact else {
-        return None;
-    };
-    if fact.status() == RatingStatus::NotBillable {
-        return None;
-    }
-    let detail = encode_cost_fact_detail(fact).ok()?;
-    let money = fact.calculated().or_else(|| fact.known_subtotal());
-    let currency = money.map(|money| money.currency.clone()).or_else(|| {
-        fact.context()
-            .and_then(|context| context.version())
-            .map(|version| version.currency().clone())
-    });
-    let source = UsdSourceCost::try_new(
-        match fact.status() {
-            RatingStatus::Rated => UsdCostCoverage::Complete,
-            RatingStatus::PartiallyRated => UsdCostCoverage::Partial,
-            RatingStatus::RatingFailed if money.is_some() => UsdCostCoverage::Partial,
-            RatingStatus::Unrated | RatingStatus::RatingFailed | RatingStatus::NotBillable => {
-                UsdCostCoverage::Unknown
-            }
-        },
-        currency,
-        money.map(|money| money.amount_picos),
-        fact.context()
-            .map(|context| context.pricing_at())
-            .or_else(|| billing_context.map(BillingContextSnapshot::pricing_at))
-            .unwrap_or(0),
-        fact.input_fingerprint(),
-        *detail.digest().as_bytes(),
-    )
-    .ok()?;
-    let valuation = match (source.amount_picos(), usd_fx, usd_fx_lookup_failed) {
-        (Some(_), Some(fx), _) => UsdValuation::from_source(&source, Some(fx.clone())),
-        (Some(_), None, true) => UsdValuation::unavailable_due_to_fx_failure(&source),
-        (None, _, _) => UsdValuation::from_source(&source, None),
-        (_, None, _) => UsdValuation::from_source(&source, None),
-    }
-    .ok()?;
-    UsdInitialCapture::try_new(source, valuation).ok()
 }
 
 struct RequestEvidenceInner {
@@ -311,14 +251,10 @@ impl RequestEvidenceHandle {
                     actual_response_recorded: false,
                     timing: RequestEvidenceTimingFacts::default(),
                     usage_observation: None,
-                    usage_finality: UsageFinality::NonFinal,
-                    rating_context_frozen: false,
-                    rating_context: None,
-                    billing_context_frozen: false,
-                    billing_context: None,
-                    usd_dispatch_frozen: false,
-                    usd_fx: None,
-                    usd_fx_lookup_failed: false,
+                    native_usage_components: BTreeMap::new(),
+                    usage_finality: WireFinality::NonFinal,
+                    dispatch_pricing: None,
+                    billing_profiles: Vec::new(),
                     diagnostics,
                 }),
                 artifact_captures: Mutex::new(ArtifactCaptureSlots::default()),
@@ -593,13 +529,14 @@ impl RequestEvidenceHandle {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn begin_usage_observation(
         &self,
-        profile: UsageProducerProfile,
+        profile: WireUsageProfile,
         input_image_count: i64,
-    ) -> Result<bool, UsageDomainError> {
+    ) -> Result<bool, WireUsageError> {
         if input_image_count < 0 {
-            return Err(UsageDomainError::NegativeQuantity(input_image_count));
+            return Err(WireUsageError::NegativeQuantity(input_image_count));
         }
         if self.is_terminal() {
             return Ok(false);
@@ -613,61 +550,137 @@ impl RequestEvidenceHandle {
             .as_ref()
             .and_then(|target| target.channel_api.as_ref())
             .and_then(|channel_api| {
-                UsageProducerProfile::for_channel_api(&channel_api.identity().api()).ok()
+                WireUsageProfile::for_channel_api(&channel_api.identity().api()).ok()
             });
         if expected_profile != Some(profile) {
             return Ok(false);
         }
-        let mut observation = UsageObservation::dispatched(profile);
+        let mut observation = WireUsageObservation::dispatched(profile);
         observation.observe_meter(
-            UsageMeter::ImageInputCount,
+            WireMeter::ImageInputCount,
             input_image_count,
-            UsageEvidenceSource::DerivedExact,
+            WireEvidenceSource::DerivedExact,
         )?;
         draft.usage_observation = Some(observation);
-        draft.usage_finality = UsageFinality::NonFinal;
+        draft.usage_finality = WireFinality::NonFinal;
         draft.upstream_outcome = UpstreamOutcome::Indeterminate;
         Ok(true)
     }
 
-    pub(crate) fn freeze_rating_context(&self, context: Option<RatingContextSnapshot>) -> bool {
-        self.mutate(|draft| {
-            if draft.rating_context_frozen {
-                return false;
-            }
-            draft.rating_context_frozen = true;
-            draft.rating_context = context;
-            true
-        })
-    }
-
-    pub(crate) fn freeze_billing_context(&self, context: BillingContextSnapshot) -> bool {
-        self.mutate(|draft| {
-            if draft.billing_context_frozen {
-                return false;
-            }
-            draft.billing_context_frozen = true;
-            draft.billing_context = Some(context);
-            true
-        })
-    }
-
-    pub(crate) fn freeze_usd_dispatch_context(
+    pub(crate) fn begin_dispatch_evidence(
         &self,
-        usd_fx: Option<UsdFxSnapshot>,
-        lookup_failed: bool,
+        pricing: cyder_domain::cost::preflight::FrozenDispatchPricingV3,
+        billing_profiles: Vec<cyder_database::terminal_v17::BillingProfileSnapshotV17>,
+        profile: WireUsageProfile,
+        input_image_count: i64,
+        credit_lease: Option<CreditRuntimeLease>,
+    ) -> Result<bool, WireUsageError> {
+        if input_image_count < 0 {
+            return Err(WireUsageError::NegativeQuantity(input_image_count));
+        }
+        if self.is_terminal() {
+            return Ok(false);
+        }
+        let mut lease_slot = self
+            .inner
+            .credit_lease
+            .lock()
+            .expect("request credit lease lock poisoned");
+        let mut draft = self.lock_draft();
+        let expected_profile = draft
+            .target
+            .as_ref()
+            .and_then(|target| target.channel_api.as_ref())
+            .and_then(|channel_api| {
+                WireUsageProfile::for_channel_api(&channel_api.identity().api()).ok()
+            });
+        if self.is_terminal()
+            || draft.dispatch_pricing.is_some()
+            || draft.usage_observation.is_some()
+            || expected_profile != Some(profile)
+            || (credit_lease.is_some() && lease_slot.is_some())
+            || pricing.credit.is_some() != credit_lease.is_some()
+        {
+            return Ok(false);
+        }
+        let mut observation = WireUsageObservation::dispatched(profile);
+        observation.observe_meter(
+            WireMeter::ImageInputCount,
+            input_image_count,
+            WireEvidenceSource::DerivedExact,
+        )?;
+        draft.dispatch_pricing = Some(pricing);
+        draft.billing_profiles = billing_profiles;
+        draft.usage_observation = Some(observation);
+        draft.usage_finality = WireFinality::NonFinal;
+        draft.upstream_outcome = UpstreamOutcome::Indeterminate;
+        *lease_slot = credit_lease;
+        Ok(true)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn freeze_dispatch_pricing(
+        &self,
+        pricing: cyder_domain::cost::preflight::FrozenDispatchPricingV3,
+        billing_profiles: Vec<cyder_database::terminal_v17::BillingProfileSnapshotV17>,
     ) -> bool {
         self.mutate(|draft| {
-            if draft.usd_dispatch_frozen {
+            if draft.dispatch_pricing.is_some() {
                 return false;
             }
-            draft.usd_dispatch_frozen = true;
-            draft.usd_fx = usd_fx;
-            draft.usd_fx_lookup_failed = lookup_failed;
+            draft.dispatch_pricing = Some(pricing);
+            draft.billing_profiles = billing_profiles;
             true
         })
     }
 
+    pub(crate) fn usage_component_identity(
+        &self,
+        component_id: u16,
+    ) -> Option<cyder_domain::usage::v2::UsageComponentIdentity> {
+        self.lock_draft()
+            .dispatch_pricing
+            .as_ref()?
+            .rating
+            .component(component_id)
+            .map(|component| component.identity.clone())
+    }
+
+    pub(crate) fn component_image_spec(
+        &self,
+        component_id: u16,
+    ) -> Option<cyder_domain::usage::v2::ImageSpec> {
+        self.lock_draft()
+            .dispatch_pricing
+            .as_ref()?
+            .known_facts()
+            .iter()
+            .find(|fact| fact.component_id == component_id)
+            .and_then(|fact| fact.image_spec.clone())
+    }
+
+    pub(crate) fn apply_native_usage_component(
+        &self,
+        component: cyder_domain::usage::v2::UsageComponentObservation,
+    ) -> bool {
+        self.mutate(|draft| {
+            let component_id = component.identity().component_id;
+            let identity_matches = draft
+                .dispatch_pricing
+                .as_ref()
+                .and_then(|pricing| pricing.rating.component(component_id))
+                .is_some_and(|expected| expected.identity == *component.identity());
+            if !identity_matches || draft.native_usage_components.contains_key(&component_id) {
+                return false;
+            }
+            draft
+                .native_usage_components
+                .insert(component_id, component);
+            true
+        })
+    }
+
+    #[cfg(test)]
     pub(crate) fn attach_credit_lease(&self, lease: CreditRuntimeLease) -> bool {
         if self.is_terminal() {
             return false;
@@ -684,18 +697,12 @@ impl RequestEvidenceHandle {
         true
     }
 
-    #[cfg(test)]
-    pub(crate) fn rating_context_snapshot(&self) -> (bool, Option<RatingContextSnapshot>) {
-        let draft = self.lock_draft();
-        (draft.rating_context_frozen, draft.rating_context.clone())
-    }
-
     pub(crate) fn observe_usage_meter(
         &self,
-        meter: UsageMeter,
+        meter: WireMeter,
         quantity: i64,
-        source: UsageEvidenceSource,
-    ) -> Result<bool, UsageDomainError> {
+        source: WireEvidenceSource,
+    ) -> Result<bool, WireUsageError> {
         self.mutate_usage_observation(|observation| {
             observation.observe_meter(meter, quantity, source)
         })
@@ -704,10 +711,10 @@ impl RequestEvidenceHandle {
     #[cfg(test)]
     pub(crate) fn observe_usage_detail(
         &self,
-        detail: UsageDetail,
+        detail: WireDetail,
         quantity: i64,
-        source: UsageEvidenceSource,
-    ) -> Result<bool, UsageDomainError> {
+        source: WireEvidenceSource,
+    ) -> Result<bool, WireUsageError> {
         self.mutate_usage_observation(|observation| {
             observation.observe_detail(detail, quantity, source)
         })
@@ -715,15 +722,15 @@ impl RequestEvidenceHandle {
 
     pub(crate) fn apply_usage_observation(
         &self,
-        observed: &UsageObservation,
-    ) -> Result<bool, UsageDomainError> {
+        observed: &WireUsageObservation,
+    ) -> Result<bool, WireUsageError> {
         self.mutate_usage_observation(|current| merge_usage_observation(current, observed))
     }
 
     fn mutate_usage_observation(
         &self,
-        mutate: impl FnOnce(&mut UsageObservation) -> Result<(), UsageDomainError>,
-    ) -> Result<bool, UsageDomainError> {
+        mutate: impl FnOnce(&mut WireUsageObservation) -> Result<(), WireUsageError>,
+    ) -> Result<bool, WireUsageError> {
         if self.is_terminal() {
             return Ok(false);
         }
@@ -751,10 +758,10 @@ impl RequestEvidenceHandle {
 
     pub(crate) fn mark_usage_final(&self) -> bool {
         self.mutate(|draft| {
-            if draft.usage_observation.is_none() || draft.usage_finality == UsageFinality::Final {
+            if draft.usage_observation.is_none() || draft.usage_finality == WireFinality::Final {
                 return false;
             }
-            draft.usage_finality = UsageFinality::Final;
+            draft.usage_finality = WireFinality::Final;
             true
         })
     }
@@ -782,7 +789,7 @@ impl RequestEvidenceHandle {
                 )
                 && draft.usage_observation.is_some()
             {
-                draft.usage_finality = UsageFinality::Final;
+                draft.usage_finality = WireFinality::Final;
             }
             true
         })
@@ -1113,82 +1120,58 @@ impl RequestEvidenceHandle {
 
         let record = RequestRecord::try_new(input)
             .map_err(|error| self.invalid_snapshot(&request_id, error))?;
-        let usage_fact = match draft.usage_observation {
+        let wire_usage_observation = match draft.usage_observation {
             Some(mut observation) => {
-                for field in UsageField::ALL {
+                for field in WireField::ALL {
                     let value = match field {
-                        UsageField::Meter(meter) => observation.meters().get(meter),
-                        UsageField::Detail(detail) => observation.details().get(detail),
+                        WireField::Meter(meter) => observation.meters().get(meter),
+                        WireField::Detail(detail) => observation.details().get(detail),
                     };
                     let already_diagnosed = observation
                         .issues()
                         .iter()
                         .any(|issue| issue.affected_fields.contains(field));
-                    if value == UsageValue::Unavailable && !already_diagnosed {
+                    if value == WireValue::Unavailable && !already_diagnosed {
                         observation
-                            .degrade(field, UsageIssueReason::TerminalUsageNotObserved)
+                            .degrade(field, WireIssueReason::TerminalUsageNotObserved)
                             .map_err(|error| self.invalid_usage(&request_id, error))?;
                     }
                 }
-                let frozen = UsageFact::freeze(observation, draft.usage_finality)
-                    .map_err(|error| self.invalid_usage(&request_id, error))?;
-                for issue in frozen.issues {
+                for issue in observation.issues() {
                     diagnostics
                         .try_record(
                             terminal_stage,
                             total_duration_ms,
                             DiagnosticDetailV5::UsageObservationDegraded(
                                 super::UsageObservationDegradedDetailV1 {
-                                    reason: issue.reason,
-                                    affected_fields: issue.affected_fields,
+                                    reason: cyder_transform::wire_usage::issue_reason_v2(
+                                        issue.reason,
+                                    ),
+                                    quantity_key: issue
+                                        .affected_fields
+                                        .fields()
+                                        .find_map(cyder_transform::wire_usage::field_quantity_key),
                                 },
                             ),
                         )
                         .map_err(|error| self.invalid_diagnostic(&request_id, error))?;
                 }
-                Some(frozen.fact)
+                Some(observation)
             }
             None => None,
         };
-        let usage_is_not_billable = usage_fact
-            .as_ref()
-            .is_some_and(|usage| usage.billability() == UsageBillability::NotBillable);
-        let billing_context = (!usage_is_not_billable)
-            .then_some(draft.billing_context)
-            .flatten();
-        let rating_context = (!usage_is_not_billable)
-            .then_some(draft.rating_context)
-            .flatten();
-        let initial_cost_fact = build_initial_cost_fact(
-            &record,
-            usage_fact.as_ref(),
-            billing_context.as_ref(),
-            rating_context.as_ref(),
-        )
-        .map_err(|error| self.invalid_envelope(&request_id, error))?;
-        let usd_initial_capture = build_usd_initial_capture(
-            initial_cost_fact.as_ref(),
-            billing_context.as_ref(),
-            draft.usd_fx.as_ref(),
-            draft.usd_fx_lookup_failed,
-        );
-        let terminal_credit =
-            build_terminal_credit_settlement(billing_context.as_ref(), initial_cost_fact.as_ref())
-                .map_err(|error| self.invalid_envelope(&request_id, error))?;
-        if terminal_credit
-            .as_ref()
-            .is_some_and(|draft| draft.is_unknown())
-        {
-            diagnostics
-                .try_record(
-                    terminal_stage,
-                    total_duration_ms,
-                    DiagnosticDetailV5::BillingDecision(BillingDecisionDetailV1 {
-                        reason: BillingDiagnosticReasonV1::SettlementUnknown,
-                    }),
-                )
-                .map_err(|error| self.invalid_diagnostic(&request_id, error))?;
-        }
+        let usage_fact = match draft.dispatch_pricing.as_ref() {
+            Some(pricing) => super::project_request_usage_v2(
+                wire_usage_observation.as_ref(),
+                draft.usage_finality,
+                &pricing.rating,
+                draft.native_usage_components.into_values().collect(),
+                record.facts().outcome.status == RequestRecordStatus::Success,
+                record.facts().actual_response_mode != ActualResponseMode::NotFormed,
+            )
+            .map_err(|error| self.invalid_usage_projection(&request_id, error))?,
+            None => cyder_domain::usage::v2::RequestUsageFact::not_applicable(),
+        };
         let diagnostic_events = diagnostics.into_events();
         let artifact_captures = std::mem::take(
             &mut *self
@@ -1202,14 +1185,11 @@ impl RequestEvidenceHandle {
             request_id,
             request_record: record,
             usage_fact,
-            billing_context,
-            rating_context,
-            initial_cost_fact,
-            usd_initial_capture,
-            terminal_credit,
             diagnostic_events,
             artifact_captures,
             credit_lease,
+            dispatch_pricing: draft.dispatch_pricing,
+            billing_profiles: draft.billing_profiles,
         })
     }
 
@@ -1280,31 +1260,20 @@ impl RequestEvidenceHandle {
         RequestEvidenceFinish::InvalidSnapshot
     }
 
-    fn invalid_envelope(
-        &self,
-        request_id: &RequestRecordId,
-        error: EvidenceEnvelopeValidationError,
-    ) -> RequestEvidenceFinish {
-        let (reason, category) = envelope_failure(&error);
-        crate::error_event!(
-            "persistence.request_record_freeze_failed",
-            request_id = request_id.as_str(),
-            field = "envelope",
-            reason = reason.as_str(),
-        );
-        let sequence = self.inner.writer.allocate_submission_sequence();
-        self.inner
-            .writer
-            .complete_freeze_gap(sequence, request_id, reason, category);
-        RequestEvidenceFinish::InvalidSnapshot
-    }
-
     fn invalid_usage(
         &self,
         request_id: &RequestRecordId,
-        error: UsageDomainError,
+        error: WireUsageError,
     ) -> RequestEvidenceFinish {
         self.invalid_domain_snapshot(request_id, "usage_fact", &error.to_string())
+    }
+
+    fn invalid_usage_projection(
+        &self,
+        request_id: &RequestRecordId,
+        error: &'static str,
+    ) -> RequestEvidenceFinish {
+        self.invalid_domain_snapshot(request_id, "usage_v2", error)
     }
 
     fn invalid_diagnostic(
@@ -1390,45 +1359,40 @@ fn evidence_upstream_protocol(
 }
 
 fn merge_usage_observation(
-    current: &mut UsageObservation,
-    observed: &UsageObservation,
-) -> Result<(), UsageDomainError> {
+    current: &mut WireUsageObservation,
+    observed: &WireUsageObservation,
+) -> Result<(), WireUsageError> {
     let replace_snapshot = matches!(
         observed.profile(),
-        UsageProducerProfile::ResponsesGeneration
-            | UsageProducerProfile::AnthropicGeneration
-            | UsageProducerProfile::GeminiGeneration
-            | UsageProducerProfile::DeepseekChatGeneration
-            | UsageProducerProfile::DeepseekResponsesGeneration
-            | UsageProducerProfile::DeepseekMessagesGeneration
-            | UsageProducerProfile::ClinepassChatGeneration
+        WireUsageProfile::ResponsesConversation
+            | WireUsageProfile::AnthropicConversation
+            | WireUsageProfile::GeminiConversation
+            | WireUsageProfile::DeepseekChatConversation
+            | WireUsageProfile::DeepseekResponsesConversation
+            | WireUsageProfile::DeepseekMessagesConversation
+            | WireUsageProfile::ClinepassChatConversation
     );
     if current.profile() != observed.profile() {
-        return Err(UsageDomainError::ProducerProfileMismatch {
+        return Err(WireUsageError::ProducerProfileMismatch {
             expected: current.profile(),
             observed: observed.profile(),
         });
     }
-    for meter in UsageMeter::ALL {
-        if let UsageValue::Known { quantity, source } = observed.meters().get(meter) {
+    for meter in WireMeter::ALL {
+        if let WireValue::Known { quantity, source } = observed.meters().get(meter) {
             if replace_snapshot {
-                replace_snapshot_field(current, UsageField::Meter(meter), quantity.get(), source)?;
+                replace_snapshot_field(current, WireField::Meter(meter), quantity.get(), source)?;
             } else {
-                merge_observed_field(current, UsageField::Meter(meter), quantity.get(), source)?;
+                merge_observed_field(current, WireField::Meter(meter), quantity.get(), source)?;
             }
         }
     }
-    for detail in UsageDetail::ALL {
-        if let UsageValue::Known { quantity, source } = observed.details().get(detail) {
+    for detail in WireDetail::ALL {
+        if let WireValue::Known { quantity, source } = observed.details().get(detail) {
             if replace_snapshot {
-                replace_snapshot_field(
-                    current,
-                    UsageField::Detail(detail),
-                    quantity.get(),
-                    source,
-                )?;
+                replace_snapshot_field(current, WireField::Detail(detail), quantity.get(), source)?;
             } else {
-                merge_observed_field(current, UsageField::Detail(detail), quantity.get(), source)?;
+                merge_observed_field(current, WireField::Detail(detail), quantity.get(), source)?;
             }
         }
     }
@@ -1441,25 +1405,25 @@ fn merge_usage_observation(
 }
 
 fn merge_observed_field(
-    current: &mut UsageObservation,
-    field: UsageField,
+    current: &mut WireUsageObservation,
+    field: WireField,
     quantity: i64,
-    source: UsageEvidenceSource,
-) -> Result<(), UsageDomainError> {
+    source: WireEvidenceSource,
+) -> Result<(), WireUsageError> {
     let observed = match field {
-        UsageField::Meter(meter) => current.observe_meter(meter, quantity, source),
-        UsageField::Detail(detail) => current.observe_detail(detail, quantity, source),
+        WireField::Meter(meter) => current.observe_meter(meter, quantity, source),
+        WireField::Detail(detail) => current.observe_detail(detail, quantity, source),
     };
     match observed {
         Ok(()) => Ok(()),
-        Err(UsageDomainError::ObservationConflict {
+        Err(WireUsageError::ObservationConflict {
             existing, observed, ..
         }) => {
             let reason = match (existing.quantity(), observed.quantity()) {
                 (Some(existing), Some(observed)) if observed < existing => {
-                    UsageIssueReason::SnapshotRegression
+                    WireIssueReason::SnapshotRegression
                 }
-                _ => UsageIssueReason::ComponentConflict,
+                _ => WireIssueReason::ComponentConflict,
             };
             current.degrade(field, reason)
         }
@@ -1468,25 +1432,24 @@ fn merge_observed_field(
 }
 
 fn replace_snapshot_field(
-    current: &mut UsageObservation,
-    field: UsageField,
+    current: &mut WireUsageObservation,
+    field: WireField,
     quantity: i64,
-    source: UsageEvidenceSource,
-) -> Result<(), UsageDomainError> {
+    source: WireEvidenceSource,
+) -> Result<(), WireUsageError> {
     if current.issues().iter().any(|issue| {
-        issue.reason == UsageIssueReason::SnapshotRegression
-            && issue.affected_fields.contains(field)
+        issue.reason == WireIssueReason::SnapshotRegression && issue.affected_fields.contains(field)
     }) {
         return Ok(());
     }
     let observed = match field {
-        UsageField::Meter(meter) => current.replace_meter(meter, quantity, source),
-        UsageField::Detail(detail) => current.replace_detail(detail, quantity, source),
+        WireField::Meter(meter) => current.replace_meter(meter, quantity, source),
+        WireField::Detail(detail) => current.replace_detail(detail, quantity, source),
     };
     match observed {
         Ok(()) => Ok(()),
-        Err(UsageDomainError::ObservationConflict { .. }) => {
-            current.degrade(field, UsageIssueReason::SnapshotRegression)
+        Err(WireUsageError::ObservationConflict { .. }) => {
+            current.degrade(field, WireIssueReason::SnapshotRegression)
         }
         Err(error) => Err(error),
     }

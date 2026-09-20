@@ -532,6 +532,31 @@ provider!(
         .sse_response
         .downstream_body_limit_bytes
 );
+provider!(
+    default_proxy_image_max_in_flight,
+    ProxyRequestConfig::default().image_generation.max_in_flight
+);
+provider!(
+    default_proxy_image_sse_line_limit_bytes,
+    ProxyRequestConfig::default()
+        .image_generation
+        .sse_framing
+        .line_limit_bytes
+);
+provider!(
+    default_proxy_image_sse_event_limit_bytes,
+    ProxyRequestConfig::default()
+        .image_generation
+        .sse_framing
+        .event_limit_bytes
+);
+provider!(
+    default_proxy_image_sse_buffer_limit_bytes,
+    ProxyRequestConfig::default()
+        .image_generation
+        .sse_framing
+        .buffer_limit_bytes
+);
 provider!(default_cache_backend, CacheCatalogConfig::default().backend);
 provider!(default_cache_ttl, CacheCatalogConfig::default().ttl);
 provider!(
@@ -1354,6 +1379,46 @@ static FIELDS: &[FieldSpec] = &[
         "SSE downstream body limit"
     ),
     field!(
+        "proxy_request.image_generation.max_in_flight",
+        Some(default_proxy_image_max_in_flight),
+        Code,
+        Public,
+        Optional,
+        Always,
+        None,
+        "Process-local image generation concurrency limit"
+    ),
+    field!(
+        "proxy_request.image_generation.sse_framing.line_limit_bytes",
+        Some(default_proxy_image_sse_line_limit_bytes),
+        Code,
+        Public,
+        Optional,
+        Always,
+        None,
+        "Image SSE line limit"
+    ),
+    field!(
+        "proxy_request.image_generation.sse_framing.event_limit_bytes",
+        Some(default_proxy_image_sse_event_limit_bytes),
+        Code,
+        Public,
+        Optional,
+        Always,
+        None,
+        "Image SSE event limit"
+    ),
+    field!(
+        "proxy_request.image_generation.sse_framing.buffer_limit_bytes",
+        Some(default_proxy_image_sse_buffer_limit_bytes),
+        Code,
+        Public,
+        Optional,
+        Always,
+        None,
+        "Image SSE parser buffer limit"
+    ),
+    field!(
         "cache.catalog.backend",
         Some(default_cache_backend),
         Code,
@@ -1492,7 +1557,7 @@ mod tests {
             .map(|field| field.path)
             .collect::<BTreeSet<_>>();
         assert_eq!(canonical.len(), ConfigSpec::canonical_fields().count());
-        assert_eq!(canonical.len(), 96);
+        assert_eq!(canonical.len(), 100);
 
         for required in [
             "jwt_secret",
@@ -1506,6 +1571,10 @@ mod tests {
             "shutdown.request_grace_seconds",
             "shutdown.force_cancel_grace_seconds",
             "shutdown.total_timeout_seconds",
+            "proxy_request.image_generation.max_in_flight",
+            "proxy_request.image_generation.sse_framing.line_limit_bytes",
+            "proxy_request.image_generation.sse_framing.event_limit_bytes",
+            "proxy_request.image_generation.sse_framing.buffer_limit_bytes",
         ] {
             assert!(canonical.contains(required), "missing spec for {required}");
         }

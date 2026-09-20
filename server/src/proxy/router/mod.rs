@@ -28,6 +28,7 @@ use crate::service::lifecycle::WorkerPolicy;
 
 use super::gemini::handle_gemini_request;
 use super::handlers::{list_models_handler, openai_utility_handler};
+use super::images::images_proxy_handler;
 use super::request_context::{
     ProxyRequestContext, ProxyRequestControl, X_CLIENT_REQUEST_ID, X_REQUEST_ID,
 };

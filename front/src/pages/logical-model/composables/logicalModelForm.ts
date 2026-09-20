@@ -1,8 +1,10 @@
 import type {
   CreateLogicalModelPayload,
   LogicalModelDetail,
+  ModelCapability,
   UpdateLogicalModelPayload,
 } from "@/services/types";
+import { normalizeModelCapabilities } from "../../model-edit/composables/modelCapabilities.ts";
 
 export type LogicalModelFormMode = "create" | "edit";
 export type LogicalModelFormField = "name" | "description" | "target_model_id";
@@ -18,6 +20,8 @@ export interface LogicalModelFormDraft {
   description: string;
   target_model_id: string;
   is_enabled: boolean;
+  policy_mode: "FOLLOW_TARGET" | "ALLOW_ONLY";
+  allowed_capabilities: ModelCapability[];
   expected_revision: number | null;
 }
 
@@ -43,17 +47,22 @@ export function createLogicalModelFormDraft(
   detail?: LogicalModelDetail | null,
 ): LogicalModelFormDraft {
   return {
-    name: detail?.logical_model.public_name ?? "",
-    description: detail?.logical_model.description ?? "",
-    target_model_id: detail ? String(detail.logical_model.target_model_id) : "",
-    is_enabled: detail?.logical_model.is_enabled ?? true,
-    expected_revision: detail?.logical_model.revision ?? null,
+    name: detail?.public_name ?? "",
+    description: detail?.description ?? "",
+    target_model_id: detail ? String(detail.target_model_id) : "",
+    is_enabled: detail?.is_enabled ?? true,
+    policy_mode: detail?.capability_policy.mode ?? "FOLLOW_TARGET",
+    allowed_capabilities:
+      detail?.capability_policy.mode === "ALLOW_ONLY"
+        ? [...detail.capability_policy.capabilities]
+        : [],
+    expected_revision: detail?.revision ?? null,
   };
 }
 
 export function validateLogicalModelForm(
   draft: LogicalModelFormDraft,
-  mode: LogicalModelFormMode,
+  _mode: LogicalModelFormMode,
 ): LogicalModelFormErrors {
   const errors: LogicalModelFormErrors = {};
   const name = draft.name.trim();
@@ -66,8 +75,7 @@ export function validateLogicalModelForm(
   } else if (CONTROL_CHARACTER.test(draft.description)) {
     errors.description = "CONTROL_CHARACTER";
   }
-
-  if (mode === "create" && parseTargetId(draft.target_model_id) === null) {
+  if (parseTargetId(draft.target_model_id) === null) {
     errors.target_model_id = "INVALID_TARGET";
   }
   return errors;
@@ -88,22 +96,22 @@ export function buildLogicalModelPayload(
   if (Object.keys(validateLogicalModelForm(draft, mode)).length > 0) {
     throw new Error("Logical Model form is invalid");
   }
-  const common = {
+  const common: CreateLogicalModelPayload = {
+    public_name: draft.name.trim(),
     description: draft.description.trim() || null,
+    target_model_id: parseTargetId(draft.target_model_id) as number,
     is_enabled: draft.is_enabled,
+    capability_policy:
+      draft.policy_mode === "FOLLOW_TARGET"
+        ? { mode: "FOLLOW_TARGET" }
+        : {
+            mode: "ALLOW_ONLY",
+            capabilities: normalizeModelCapabilities(draft.allowed_capabilities),
+          },
   };
-  if (mode === "create") {
-    return {
-      ...common,
-      public_name: draft.name.trim(),
-      target_model_id: parseTargetId(draft.target_model_id) as number,
-    };
-  }
+  if (mode === "create") return common;
   if (draft.expected_revision === null || draft.expected_revision < 0) {
     throw new Error("Logical Model revision is missing");
   }
-  return {
-    ...common,
-    expected_revision: draft.expected_revision,
-  };
+  return { ...common, expected_revision: draft.expected_revision };
 }

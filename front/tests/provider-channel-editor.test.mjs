@@ -60,7 +60,10 @@ function definition(channelType) {
       : ["responses"]).map((id, index) => ({
         id,
         request_contract: id === "generate_content" ? "GEMINI_GENERATE_CONTENT" : id.toUpperCase(),
-        operation: "GENERATION", supports_streaming: true, is_default_generation: index === 0,
+        operations: id === "generate_content"
+          ? ["CONVERSATION", "IMAGE_GENERATION", "IMAGE_EDIT"]
+          : ["CONVERSATION"],
+        supports_streaming: true, is_default_generation: index === 0,
         auth: vertex ? "VERTEX_OAUTH_BEARER" : "BEARER_API_KEY",
         endpoint: `/${id}`, constraint_policy: channelType, response_adapter: id.toUpperCase(),
       })),
@@ -194,9 +197,10 @@ test("bootstrap and update payloads use channel DTOs and keep plaintext outside 
   assert.equal("default_source_id" in update, false);
 });
 
-test("bootstrap hydration preserves models and credential form without Source state", () => {
+test("bootstrap hydration preserves the separate model list and credential form without Source state", () => {
   const openai = definition("OPENAI");
   const editing = createEmptyEditingProviderData(openai);
+  editing.models.push({ id: 99, public_name: "existing-model" });
   const response = {
     provider: {
       id: 7,
@@ -225,35 +229,20 @@ test("bootstrap hydration preserves models and credential form without Source st
       created_at: 1,
       updated_at: 1,
     },
-    created_model: {
-      id: 9,
-      provider_id: 7,
-      current_version_id: 90,
-      revision: 0,
-      public_name: "model-a",
-      upstream_model_name: null,
-      model_kind: "CHAT",
-      billing_mode: "FREE",
-      deleted_at: null,
-      is_enabled: true,
-      direct_access_enabled: true,
-      created_at: 1,
-      updated_at: 1,
-    },
     check_result: null,
   };
   hydrateEditingProviderDataFromBootstrap(editing, response);
   assert.equal(editing.id, 7);
   assert.equal(editing.provider_credentials[0].credential_form, "API_KEY");
-  assert.equal(editing.models[0].public_name, "model-a");
+  assert.equal(editing.models[0].public_name, "existing-model");
   assert.equal("upstream_sources" in editing, false);
 });
 
-test("simple-check options use enabled CHAT models and target credential form", () => {
+test("simple-check options use enabled conversation-capable models and target credential form", () => {
   const models = [
-    { id: 1, model_kind: "CHAT", is_enabled: true, public_name: "chat" },
-    { id: 2, model_kind: "EMBEDDING", is_enabled: true, public_name: "embed" },
-    { id: 3, model_kind: "CHAT", is_enabled: false, public_name: "off" },
+    { id: 1, capabilities: ["CONVERSATION", "EMBEDDING"], is_enabled: true, public_name: "chat" },
+    { id: 2, capabilities: ["EMBEDDING"], is_enabled: true, public_name: "embed" },
+    { id: 3, capabilities: ["CONVERSATION"], is_enabled: false, public_name: "off" },
   ];
   const keys = [
     { id: 4, is_enabled: true, credential_form: "API_KEY", description: "key" },
@@ -324,7 +313,7 @@ function multiApiDefinition() {
   item.apis = [
     { ...item.apis[0], id: "responses", request_contract: "RESPONSES" },
     { ...item.apis[0], id: "chat_completions", request_contract: "CHAT_COMPLETIONS", is_default_generation: false },
-    { ...item.apis[0], id: "embeddings", request_contract: "EMBEDDINGS", operation: "EMBEDDING", is_default_generation: false },
+    { ...item.apis[0], id: "embeddings", request_contract: "EMBEDDINGS", operations: ["EMBEDDING"], is_default_generation: false },
   ];
   return item;
 }

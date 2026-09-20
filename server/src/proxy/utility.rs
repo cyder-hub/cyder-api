@@ -42,7 +42,9 @@ impl UtilityOperation {
             RequestOperation::Embedding => UtilityResponseKind::Embeddings,
             RequestOperation::Rerank => UtilityResponseKind::Rerank,
             RequestOperation::CountTokens => UtilityResponseKind::GeminiCountTokens,
-            RequestOperation::Generation | RequestOperation::ModelsList => {
+            RequestOperation::Conversation
+            | RequestOperation::ImageGeneration
+            | RequestOperation::ImageEdit => {
                 unreachable!("registered utility operation must use a utility request operation")
             }
         }

@@ -35,18 +35,17 @@ export function useModelEdit(
 
   function projectEditingData(detail: ModelDetailResponse): EditingModelData {
     return {
-      id: detail.model.id,
-      revision: detail.model.revision,
-      provider_id: detail.model.provider_id,
-      public_name: detail.model.public_name,
-      upstream_model_name: detail.model.upstream_model_name ?? "",
-      model_kind: detail.model.model_kind,
-      billing_mode: detail.model.billing_mode,
-      billing_readiness: detail.billing_readiness,
-      rate_card: detail.rate_card,
-      is_enabled: detail.model.is_enabled,
-      direct_access_enabled: detail.model.direct_access_enabled,
-      channel: detail.channel,
+      id: detail.id,
+      revision: detail.revision,
+      provider_id: detail.provider_id,
+      public_name: detail.public_name,
+      upstream_model_name: detail.upstream_model_name,
+      capabilities: [...detail.capabilities],
+      default_image_tool_model_id: detail.default_image_tool_model_id,
+      billing_profiles: [...detail.billing_profiles],
+      is_enabled: detail.is_enabled,
+      direct_access_enabled: detail.direct_access_enabled,
+      channel_operations: [...detail.channel_operations],
     };
   }
 
@@ -99,9 +98,8 @@ export function useModelEdit(
       ) return;
       modelDetail.value = detail;
       if (editingData.value) {
-        editingData.value.billing_readiness = detail.billing_readiness;
-        editingData.value.rate_card = detail.rate_card;
-        editingData.value.channel = detail.channel;
+        editingData.value.billing_profiles = [...detail.billing_profiles];
+        editingData.value.channel_operations = [...detail.channel_operations];
       }
     } catch (caught) {
       const error = normalizeError(caught, t("common.unknownError"));
@@ -126,7 +124,8 @@ export function useModelEdit(
         public_name: draft.public_name.trim(),
         upstream_model_name:
           draft.upstream_model_name.trim() || draft.public_name.trim(),
-        billing_mode: draft.billing_mode,
+        capabilities: draft.capabilities,
+        default_image_tool_model_id: draft.default_image_tool_model_id,
         is_enabled: draft.is_enabled,
         direct_access_enabled: draft.direct_access_enabled,
       });
@@ -171,6 +170,7 @@ export function useModelEdit(
     if (autoLoad && next !== previous) void fetchData();
   });
   onMounted(() => {
+    void modelStore.fetchModels().catch(() => undefined);
     if (autoLoad) void fetchData();
   });
 
@@ -181,6 +181,7 @@ export function useModelEdit(
     modelDetail,
     editingData,
     currentProvider,
+    modelStore,
     fetchData,
     refreshRateCard,
     handleSaveModel,

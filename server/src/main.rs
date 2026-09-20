@@ -17,8 +17,8 @@ use cyder_api::service::id_generator::install_process_id_generator;
 use cyder_api::service::secret_encryption::{
     ManagerTotpPreparationState, prepare_secrets_before_startup,
 };
-use cyder_database::runtime::DatabaseRuntime;
 use cyder_database::startup::StartupDatabaseConnection;
+use cyder_database::{DatabaseInitError, runtime::DatabaseRuntime};
 
 struct ShutdownSignals {
     #[cfg(unix)]
@@ -154,7 +154,14 @@ fn run_serve() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let result = runtime.block_on(run_server());
+    let result = match runtime.block_on(run_server()) {
+        Ok(result) => result,
+        Err(error) => {
+            eprintln!("{}", startup_database_error_message(&error));
+            shutdown_runtime(runtime, Duration::ZERO);
+            return ExitCode::from(1);
+        }
+    };
     let exit_code = ExitCode::from(result.outcome.process_exit_code());
     shutdown_runtime(runtime, result.runtime_shutdown_budget);
     exit_code
@@ -164,7 +171,14 @@ fn shutdown_runtime(runtime: tokio::runtime::Runtime, remaining_budget: Duration
     runtime.shutdown_timeout(remaining_budget);
 }
 
-async fn run_server() -> ServeRunResult {
+fn startup_database_error_message(error: &DatabaseInitError) -> String {
+    format!(
+        "failed to prepare startup database: category={}: {error}",
+        error.category()
+    )
+}
+
+async fn run_server() -> Result<ServeRunResult, DatabaseInitError> {
     logging::init(&CONFIG.log_level);
     let addr = format!("{}:{}", &CONFIG.host, CONFIG.port);
     if matches!(
@@ -181,13 +195,7 @@ async fn run_server() -> ServeRunResult {
     let mut startup_database = StartupDatabaseConnection::establish(
         &CONFIG.db_url,
         CONFIG.database_io.sqlite_busy_timeout(),
-    )
-    .unwrap_or_else(|error| {
-        panic!(
-            "failed to prepare startup database: category={}",
-            error.category()
-        )
-    });
+    )?;
     let secret_preparation =
         prepare_secrets_before_startup(&CONFIG.secret_encryption, &mut startup_database)
             .unwrap_or_else(|error| {
@@ -261,10 +269,10 @@ async fn run_server() -> ServeRunResult {
             failure_category = error.as_str(),
         );
         let runtime_shutdown_budget = app_state.shutdown_persistence().await;
-        return ServeRunResult {
+        return Ok(ServeRunResult {
             outcome: ServeOutcome::CriticalTaskShutdown,
             runtime_shutdown_budget,
-        };
+        });
     }
     let client_identity_resolver =
         std::sync::Arc::new(ClientIdentityResolver::new(&CONFIG.client_identity));
@@ -325,10 +333,10 @@ async fn run_server() -> ServeRunResult {
     let outcome = shutdown_outcome_receiver
         .await
         .unwrap_or(ServeOutcome::CriticalTaskShutdown);
-    ServeRunResult {
+    Ok(ServeRunResult {
         outcome,
         runtime_shutdown_budget,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -337,6 +345,23 @@ mod tests {
         sync::{Arc, Condvar, Mutex, mpsc},
         time::Duration,
     };
+
+    use cyder_database::DatabaseInitError;
+
+    #[test]
+    fn startup_database_error_includes_category_and_migration_reason() {
+        let error = DatabaseInitError::Migration {
+            backend: "sqlite",
+            source: "existing schema is not the current baseline".to_string(),
+        };
+
+        let message = super::startup_database_error_message(&error);
+
+        assert_eq!(
+            message,
+            "failed to prepare startup database: category=migration: failed to run sqlite migrations: existing schema is not the current baseline"
+        );
+    }
 
     #[test]
     fn runtime_shutdown_timeout_does_not_wait_for_a_controlled_blocking_task() {

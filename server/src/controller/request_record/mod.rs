@@ -34,11 +34,12 @@ use {
         RequestRecordStatus, RequestStreamMode, ResponseVisibility, UpstreamProtocol,
     },
     cyder_domain::logical_model::{RequestedModelNamespace, RequestedModelVariant},
+    cyder_domain::request_evidence::v17::EVIDENCE_ENVELOPE_SCHEMA_VERSION_V17,
     cyder_domain::request_evidence::{
         ARTIFACT_SCHEMA_VERSION_V4, ArtifactContentEncodingV4, ArtifactContentTypeV4,
-        ArtifactKindV4, ArtifactStorageBackendV4, EVIDENCE_ENVELOPE_SCHEMA_VERSION_V16,
-        EvidenceGapReason, RequestRecordId, TransformAction, TransformFailureOrigin,
-        TransformProjectionOutcome, TransformReasonCode, TransformSegmentV3,
+        ArtifactKindV4, ArtifactStorageBackendV4, EvidenceGapReason, RequestRecordId,
+        TransformAction, TransformFailureOrigin, TransformProjectionOutcome, TransformReasonCode,
+        TransformSegmentV3,
     },
 };
 

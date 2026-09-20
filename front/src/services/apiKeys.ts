@@ -6,6 +6,7 @@ import type {
   ApiKeyItem,
   ApiKeyReveal,
   ApiKeyRevisionCommand,
+  ApiKeySetSecretPayload,
   ApiKeyRuntimeSnapshot,
   ApiKeyUpdatePayload,
 } from "./types";
@@ -44,6 +45,14 @@ export function rotateApiKey(
   payload: ApiKeyRevisionCommand,
 ): Promise<ApiKeyReveal> {
   return request.post(`/ai/manager/api/api_key/${id}/rotate`, payload);
+}
+
+/** Temporary recovery operation; remove with the Portable Config recovery flow. */
+export function setApiKeySecret(
+  id: number,
+  payload: ApiKeySetSecretPayload,
+): Promise<ApiKeyReveal> {
+  return request.post(`/ai/manager/api/api_key/${id}/secret`, payload);
 }
 
 export function revealApiKey(id: number): Promise<ApiKeyReveal> {

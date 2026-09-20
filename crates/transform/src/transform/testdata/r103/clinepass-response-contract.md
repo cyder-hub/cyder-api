@@ -20,8 +20,8 @@ the full original envelope; the general channel usage observer accepts decoded
 completion/SSE content bytes. Production transport must choose the correct
 entry point from the frozen actual mode (task 9).
 
-CLINEPASS_CHAT_GENERATION is an independent appended producer. Historical
-wire-only OpenAI selection remains OPENAI_GENERATION. Input includes cached
+CLINEPASS_CHAT_CONVERSATION is an independent appended producer. Historical
+wire-only OpenAI selection remains OPENAI_CONVERSATION. Input includes cached
 input: uncached = prompt_tokens - prompt_tokens_details.cached_tokens only when
 both fields are independently valid. Missing cache keeps both split meters
 unavailable; it is never inferred as zero from total/input/output. Output is

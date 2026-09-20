@@ -1,10 +1,10 @@
 use super::*;
+use crate::wire_usage::WireUsageProfile;
 use cyder_domain::channel::{ChannelApiId, ChannelApiIdentity, ChannelType};
-use cyder_domain::usage::UsageProducerProfile;
 
-fn known(usage: &cyder_domain::usage::UsageObservation, meter: UsageMeter) -> Option<i64> {
+fn known(usage: &crate::wire_usage::WireUsageObservation, meter: WireMeter) -> Option<i64> {
     match usage.meters().get(meter) {
-        UsageValue::Known { quantity, .. } => Some(quantity.get()),
+        WireValue::Known { quantity, .. } => Some(quantity.get()),
         _ => None,
     }
 }
@@ -86,12 +86,12 @@ fn deepseek_actual_stream_transformers_preserve_content_and_meter_identity_for_a
             let usage = take_usage(&mut transformer, true);
             assert_eq!(
                 usage.profile(),
-                UsageProducerProfile::for_channel_api(&identity).unwrap()
+                WireUsageProfile::for_channel_api(&identity).unwrap()
             );
             for (meter, expected) in [
-                (UsageMeter::TokenUncachedInput, 20),
-                (UsageMeter::TokenCacheRead, 60),
-                (UsageMeter::TokenOutput, 40),
+                (WireMeter::TokenUncachedInput, 20),
+                (WireMeter::TokenCacheRead, 60),
+                (WireMeter::TokenOutput, 40),
             ] {
                 assert_eq!(
                     known(&usage, meter),
@@ -102,7 +102,7 @@ fn deepseek_actual_stream_transformers_preserve_content_and_meter_identity_for_a
             assert!(
                 !usage
                     .profile()
-                    .is_meter_applicable(UsageMeter::TokenCacheWrite)
+                    .is_meter_applicable(WireMeter::TokenCacheWrite)
             );
             assert!(transformer.observe_usage_fact(true).unwrap().is_none());
         }
@@ -142,7 +142,7 @@ fn deepseek_responses_eof_before_terminal_preserves_dispatch_usage_without_succe
     assert!(transformer.validate_source_termination().is_err());
     assert_eq!(transformer.source_termination(), None);
     let usage = take_usage(&mut transformer, true);
-    assert_eq!(known(&usage, UsageMeter::TokenOutput), Some(10));
+    assert_eq!(known(&usage, WireMeter::TokenOutput), Some(10));
 }
 
 #[test]
@@ -166,10 +166,7 @@ fn deepseek_chat_requires_done_and_keeps_reported_usage_on_early_eof() {
     assert!(transformer.validate_source_termination().is_err());
     assert_eq!(transformer.source_termination(), None);
     assert_eq!(
-        known(
-            &take_usage(&mut transformer, false),
-            UsageMeter::TokenOutput
-        ),
+        known(&take_usage(&mut transformer, false), WireMeter::TokenOutput),
         Some(40)
     );
     transformer.transform_event(done).unwrap();
@@ -226,17 +223,14 @@ fn deepseek_native_stream_preserves_original_usage_frames_and_malformed_output_i
         }
         transformer.validate_source_termination().unwrap();
         let observation = take_usage(&mut transformer, true);
-        assert_eq!(known(&observation, UsageMeter::TokenOutput), None);
-        assert_eq!(
-            known(&observation, UsageMeter::TokenUncachedInput),
-            Some(20)
-        );
-        assert_eq!(known(&observation, UsageMeter::TokenCacheRead), Some(60));
+        assert_eq!(known(&observation, WireMeter::TokenOutput), None);
+        assert_eq!(known(&observation, WireMeter::TokenUncachedInput), Some(20));
+        assert_eq!(known(&observation, WireMeter::TokenCacheRead), Some(60));
         assert!(
             observation
                 .issues()
                 .iter()
-                .any(|issue| issue.reason == UsageIssueReason::MalformedValue)
+                .any(|issue| issue.reason == WireIssueReason::MalformedValue)
         );
     }
 }
@@ -274,7 +268,7 @@ fn deepseek_midstream_error_is_a_delivery_failure_and_retains_reported_usage() {
             Some(SourceStreamTermination::Failed)
         );
         assert_eq!(
-            known(&take_usage(&mut transformer, true), UsageMeter::TokenOutput),
+            known(&take_usage(&mut transformer, true), WireMeter::TokenOutput),
             Some(40)
         );
         assert!(transformer.transform_event(sse("[DONE]")).is_err());
@@ -349,8 +343,8 @@ fn deepseek_native_custom_stream_preserves_raw_frames_and_usage_without_function
         Some(SourceStreamTermination::Succeeded)
     );
     let usage = take_usage(&mut transformer, true);
-    assert_eq!(known(&usage, UsageMeter::TokenOutput), Some(40));
-    assert_eq!(known(&usage, UsageMeter::TokenUncachedInput), Some(20));
+    assert_eq!(known(&usage, WireMeter::TokenOutput), Some(40));
+    assert_eq!(known(&usage, WireMeter::TokenUncachedInput), Some(20));
     for target in [
         DownstreamProtocol::Openai,
         DownstreamProtocol::Anthropic,
@@ -645,7 +639,7 @@ fn deepseek_stream_reasoning_and_two_function_calls_keep_ids_and_text_once_for_e
                 "{api:?}->{target:?}"
             );
             assert_eq!(
-                known(&take_usage(&mut transformer, true), UsageMeter::TokenOutput),
+                known(&take_usage(&mut transformer, true), WireMeter::TokenOutput),
                 Some(40)
             );
         }
@@ -682,7 +676,7 @@ fn deepseek_chat_rejects_bare_done_and_frames_after_a_valid_done() {
             .is_err()
     );
     assert_eq!(
-        known(&take_usage(&mut transformer, true), UsageMeter::TokenOutput),
+        known(&take_usage(&mut transformer, true), WireMeter::TokenOutput),
         Some(40)
     );
 }
@@ -809,7 +803,6 @@ fn deepseek_responses_named_sse_type_mismatch_is_rejected() {
 
 #[test]
 fn deepseek_stream_and_nonstream_observations_match_and_interrupted_messages_remain_nonfinal() {
-    use cyder_domain::usage::{UsageFact, UsageFinality};
     for api_id in [
         ChannelApiId::ChatCompletions,
         ChannelApiId::Responses,
@@ -865,13 +858,11 @@ fn deepseek_stream_and_nonstream_observations_match_and_interrupted_messages_rem
     }
     assert!(transformer.validate_source_termination().is_err());
     let observation = take_usage(&mut transformer, true);
-    assert_eq!(
-        known(&observation, UsageMeter::TokenUncachedInput),
-        Some(20)
+    assert_eq!(known(&observation, WireMeter::TokenUncachedInput), Some(20));
+    assert_eq!(known(&observation, WireMeter::TokenOutput), Some(0));
+    assert!(
+        observation.profile().operation() == crate::wire_usage::WireUsageOperation::Conversation
     );
-    assert_eq!(known(&observation, UsageMeter::TokenOutput), Some(0));
-    let frozen = UsageFact::freeze(observation, UsageFinality::NonFinal).unwrap();
-    assert_eq!(frozen.fact.finality(), UsageFinality::NonFinal);
 }
 
 #[test]
@@ -928,7 +919,7 @@ fn deepseek_responses_incomplete_and_failed_terminal_usage_is_observed_without_d
                 })
             );
             assert_eq!(
-                known(&take_usage(&mut transformer, true), UsageMeter::TokenOutput),
+                known(&take_usage(&mut transformer, true), WireMeter::TokenOutput),
                 Some(40)
             );
         }
@@ -986,7 +977,7 @@ fn deepseek_custom_stream_limits_input_and_rejects_missing_or_mismatched_termina
                 .is_err()
         );
         assert_eq!(
-            known(&take_usage(&mut transformer, true), UsageMeter::TokenOutput),
+            known(&take_usage(&mut transformer, true), WireMeter::TokenOutput),
             Some(40)
         );
     }
@@ -1020,7 +1011,7 @@ fn deepseek_custom_stream_limits_input_and_rejects_missing_or_mismatched_termina
         Some(SourceStreamTermination::Failed)
     );
     assert_eq!(
-        known(&take_usage(&mut transformer, true), UsageMeter::TokenOutput),
+        known(&take_usage(&mut transformer, true), WireMeter::TokenOutput),
         Some(3)
     );
 }

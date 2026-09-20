@@ -43,7 +43,7 @@ const runtimeRejection = computed(() =>
 const logicalModelById = computed(
   () =>
     new Map(
-      props.logicalModels.map((item) => [item.logical_model.id, item] as const),
+      props.logicalModels.map((item) => [item.id, item] as const),
     ),
 );
 </script>

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Cyder Manager API Key Living Contract
-  version: 1.0.0-pre.6
+  version: 1.0.0-pre.7
   description: Downstream API key and mandatory one-to-one credit-account lifecycle contract for the single-manager control plane.
 servers:
   - url: /
@@ -10,7 +10,7 @@ security:
 x-cyder-default-cache-control: no-store
 x-cyder-web-security-client-identity-contract: ../web-security-client-identity.md
 x-cyder-access-guard-error-codes: [1431, 1432, 1433, 1434, 1435, 1436]
-x-cyder-secret-governance-reauth-operation-ids: [createApiKey, deleteApiKey, rotateApiKey, revealApiKey]
+x-cyder-secret-governance-reauth-operation-ids: [createApiKey, deleteApiKey, rotateApiKey, setApiKeySecret, revealApiKey]
 paths:
   /ai/manager/api/api_key/list:
     get:
@@ -175,6 +175,45 @@ paths:
         "422":
           $ref: "#/components/responses/ManagerError"
         "403":
+          $ref: "#/components/responses/ManagerError"
+        "500":
+          $ref: "#/components/responses/ManagerError"
+        "503":
+          $ref: "#/components/responses/ManagerError"
+  /ai/manager/api/api_key/{id}/secret:
+    parameters:
+      - $ref: "#/components/parameters/ApiKeyId"
+    post:
+      operationId: setApiKeySecret
+      description: Temporary database-rebuild recovery operation. Replaces the active Credential with the exact supplied plaintext, immediately invalidates the previous secret, and returns the replacement plaintext. A current-session secret_governance reauthentication grant is required. The request must not be replayed automatically. Remove this operation with the Portable Config recovery flow.
+      x-cyder-error-codes: [1001, 1002, 1100, 1101, 1431, 1432, 1433, 1434, 1435, 1436, 1479, 1480, 1491]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApiKeySetSecretMutation"
+      responses:
+        "200":
+          description: The supplied plaintext is now the active downstream API key.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiKeyRevealEnvelope"
+        "400":
+          $ref: "#/components/responses/ManagerError"
+        "401":
+          $ref: "#/components/responses/ManagerError"
+        "403":
+          $ref: "#/components/responses/ManagerError"
+        "404":
+          $ref: "#/components/responses/ManagerError"
+        "409":
+          $ref: "#/components/responses/ManagerError"
+        "422":
           $ref: "#/components/responses/ManagerError"
         "500":
           $ref: "#/components/responses/ManagerError"
@@ -349,6 +388,16 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ApiKeyAclRuleInput"
+    ApiKeySetSecretMutation:
+      type: object
+      additionalProperties: false
+      required: [api_key]
+      properties:
+        api_key:
+          type: string
+          format: password
+          minLength: 1
+          description: Temporary operator-supplied downstream credential. The server stores the exact non-empty value without adding a prefix or trimming whitespace.
     ApiKeyAction:
       type: string
       enum: [ALLOW, DENY]

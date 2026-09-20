@@ -5,9 +5,9 @@ are synthetic. No real account, provider request or credential was used.
 
 | Frozen API / producer | Independent fields | Exact relation and unavailable fields |
 | --- | --- | --- |
-| Chat / DEEPSEEK_CHAT_GENERATION | prompt_cache_miss_tokens, prompt_cache_hit_tokens, completion_tokens; optional completion_tokens_details.reasoning_tokens | prompt_tokens includes hit + miss; prompt_tokens_details.cached_tokens aliases hit. Derive miss from input - cached only when both are trusted. Conflicting aliases remain unavailable. Reasoning is included in output. |
-| Responses / DEEPSEEK_RESPONSES_GENERATION | input_tokens, input_tokens_details.cached_tokens, output_tokens; optional output_tokens_details.reasoning_tokens | Cached input is included in input; exact uncached split requires both counters. Reasoning is included in output. Terminal usage is inside response on completed/incomplete/failed events; no DONE is required. |
-| Messages / DEEPSEEK_MESSAGES_GENERATION | input_tokens, cache_read_input_tokens, output_tokens | Native Messages input and cache-read counters are disjoint. Start usage and cumulative output deltas are reduced independently. Cache creation and independent reasoning/image token details are not declared for this DeepSeek producer. |
+| Chat / DEEPSEEK_CHAT_CONVERSATION | prompt_cache_miss_tokens, prompt_cache_hit_tokens, completion_tokens; optional completion_tokens_details.reasoning_tokens | prompt_tokens includes hit + miss; prompt_tokens_details.cached_tokens aliases hit. Derive miss from input - cached only when both are trusted. Conflicting aliases remain unavailable. Reasoning is included in output. |
+| Responses / DEEPSEEK_RESPONSES_CONVERSATION | input_tokens, input_tokens_details.cached_tokens, output_tokens; optional output_tokens_details.reasoning_tokens | Cached input is included in input; exact uncached split requires both counters. Reasoning is included in output. Terminal usage is inside response on completed/incomplete/failed events; no DONE is required. |
+| Messages / DEEPSEEK_MESSAGES_CONVERSATION | input_tokens, cache_read_input_tokens, output_tokens | Native Messages input and cache-read counters are disjoint. Start usage and cumulative output deltas are reduced independently. Cache creation and independent reasoning/image token details are not declared for this DeepSeek producer. |
 
 Sources: [Chat reference](https://api-docs.deepseek.com/api/create-chat-completion/),
 [Responses reference](https://api-docs.deepseek.com/api/create-response/),

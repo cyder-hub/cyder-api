@@ -1,44 +1,52 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-
 const read = (path) => readFile(new URL(path, import.meta.url), "utf8");
 
-test("Rate Card icon controls have localized accessible names", async () => {
-  const editor = await read("../src/pages/rate-card/components/RateCardVersionEditor.vue");
-  const iconButtons = editor.match(/<Button\b[^>]*size="icon-sm"[^>]*>/g) ?? [];
-  assert.ok(iconButtons.length >= 3);
-  for (const button of iconButtons) assert.match(button, /:aria-label=/);
-  assert.match(editor, /removeMeter/);
-  assert.match(editor, /rateCardEditPage\.editor\.removeWindow/);
-  assert.match(editor, /splitCrossMidnightWindow/);
-});
-
-test("Rate Card forms connect labels to current Version and preview controls", async () => {
-  const [editor, preview, list, create] = await Promise.all([
+test("Rate Card icon controls expose names and every top-level field is labelled", async () => {
+  const [editor, specEditor, list, create] = await Promise.all([
     read("../src/pages/rate-card/components/RateCardVersionEditor.vue"),
-    read("../src/pages/rate-card/components/RateCardPreviewPanel.vue"),
+    read("../src/pages/rate-card/components/RateCardSpecPriceEditor.vue"),
     read("../src/pages/rate-card/RateCardPage.vue"),
     read("../src/pages/rate-card/RateCardNewPage.vue"),
   ]);
+  const iconButtons =
+    `${editor}\n${specEditor}`.match(
+      /<Button\b[^>]*size="icon-sm"[^>]*>/g,
+    ) ?? [];
+  assert.ok(iconButtons.length >= 3);
+  for (const button of iconButtons) assert.match(button, /:aria-label=/);
   for (const id of [
     "rate-card-effective-from",
     "rate-card-pricing-mode",
     "rate-card-timezone",
+    "rate-card-tier-basis",
   ]) {
     assert.match(editor, new RegExp(`for="${id}"`));
     assert.match(editor, new RegExp(`id="${id}"`));
   }
-  assert.match(preview, /for="rate-card-preview-source"/);
-  assert.match(preview, /id="rate-card-preview-outcome"/);
-  assert.match(list, /id="rate-card-model-kind-filter"/);
-  assert.match(list, /id="rate-card-currency"/);
-  assert.match(list, /id="rate-card-state-filter"/);
-  assert.match(create, /id="rate-card-kind"/);
-  assert.match(create, /id="rate-card-currency"/);
+  for (const id of [
+    "rate-card-search",
+    "rate-card-scene-filter",
+    "rate-card-currency",
+  ]) {
+    assert.match(list, new RegExp(`for="${id}"`));
+    assert.match(list, new RegExp(`id="${id}"`));
+  }
+  for (const id of [
+    "rate-card-name",
+    "rate-card-scene",
+    "rate-card-currency",
+    "rate-card-description",
+  ]) {
+    assert.match(create, new RegExp(`for="${id}"`));
+    assert.match(create, new RegExp(`id="${id}"`));
+  }
+  assert.match(editor, /splitCrossMidnightWindow/);
+  assert.match(specEditor, /specRows\.splice/);
 });
 
-test("terminal Version, preview, issue, and Model binding terminology is localized", async () => {
+test("scene pricing, selectors, dimensions, phases, and adjustment phases are localized", async () => {
   const locales = await Promise.all(
     ["en", "zh"].map((locale) =>
       read(`../src/i18n/locales/${locale}/messages.json`).then(JSON.parse),
@@ -51,18 +59,33 @@ test("terminal Version, preview, issue, and Model binding terminology is localiz
       "HISTORICAL",
       "CANCELLED",
     ]);
-    assert.equal(Object.keys(locale.rateCardPricingIssue).length, 4);
-    assert.equal(Object.keys(locale.modelRateCard.state).length, 5);
-    assert.ok(locale.rateCardEditPage.editor.removeMeter);
-    assert.ok(locale.rateCardEditPage.editor.removeWindow);
+    assert.deepEqual(Object.keys(locale.pricingAdjustmentPage.phases), [
+      "SCHEDULED",
+      "ACTIVE",
+      "STOPPED",
+      "EXPIRED",
+    ]);
+    assert.equal(Object.keys(locale.rateCardV2.selectors).length, 10);
+    for (const key of [
+      "scene",
+      "currencyAlways",
+      "flat",
+      "specTable",
+      "specDimensions",
+      "unmatchedDefaultHint",
+      "modelBillingTitle",
+      "freeBindingHint",
+    ])
+      assert.ok(locale.rateCardV2[key]);
   }
 });
 
-test("Rate Card and Model actions remain usable in narrow layouts", async () => {
+test("Rate Card and per-scene Model billing remain reachable on narrow screens", async () => {
   const sources = await Promise.all([
     read("../src/pages/rate-card/RateCardEditPage.vue"),
     read("../src/pages/rate-card/components/RateCardVersionEditor.vue"),
-    read("../src/pages/rate-card/components/RateCardPreviewPanel.vue"),
+    read("../src/pages/rate-card/components/RateCardSpecPriceEditor.vue"),
+    read("../src/pages/rate-card/components/RateCardVersionPreview.vue"),
     read("../src/pages/rate-card/components/RateCardTimeline.vue"),
     read("../src/pages/model-edit/components/ModelRateCardPanel.vue"),
   ]);
@@ -70,19 +93,30 @@ test("Rate Card and Model actions remain usable in narrow layouts", async () => 
     assert.match(source, /flex-col|grid-cols-1/);
     assert.match(source, /sm:/);
   }
+  const editor = sources[1];
+  const specEditor = sources[2];
+  assert.match(editor, /data-rate-card-matrix/);
+  assert.match(editor, /data-rate-card-mobile-matrix/);
+  assert.match(editor, /hidden[^\"]*lg:block/);
+  assert.match(editor, /lg:hidden/);
+  assert.match(specEditor, /data-rate-card-spec-matrix/);
+  assert.match(specEditor, /hidden[^\"]*md:block/);
+  assert.match(specEditor, /md:hidden/);
 });
 
-test("pricing preview is independent from direct Rate Card persistence", async () => {
-  const [page, createPage, preview] = await Promise.all([
+test("preview is read-only and persistence always rebuilds and validates the draft", async () => {
+  const [edit, create, preview] = await Promise.all([
     read("../src/pages/rate-card/RateCardEditPage.vue"),
     read("../src/pages/rate-card/RateCardNewPage.vue"),
-    read("../src/pages/rate-card/components/RateCardPreviewPanel.vue"),
+    read("../src/pages/rate-card/components/RateCardVersionPreview.vue"),
   ]);
-  assert.match(page, /store\.runPreview\(\{/);
-  assert.match(page, /createRateCardVersion/);
-  assert.match(createPage, /createRateCardWithVersion/);
-  assert.doesNotMatch(createPage, /previewResult\.value[^\n]*create/);
-  assert.match(preview, /result\.total_amount_picos/);
-  assert.match(preview, /selectedUsage/);
-  assert.doesNotMatch(preview, /total_amount_picos\s*[+*]/);
+  assert.match(edit, /buildPricingPayload/);
+  assert.match(edit, /createRateCardVersion/);
+  assert.match(create, /buildPricingPayload/);
+  assert.match(create, /createRateCard/);
+  assert.match(preview, /Read-only|previewExact/);
+  assert.doesNotMatch(
+    preview,
+    /request\.|createRateCard|createRateCardVersion/,
+  );
 });

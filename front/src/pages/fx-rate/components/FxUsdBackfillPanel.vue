@@ -9,10 +9,10 @@ import {
   getCostAnalysisUsdBackfillStatus,
   startCostAnalysisUsdBackfill,
 } from "@/services/costAnalysis";
-import type { CostUsdBackfillRun, CostUsdBackfillStatus } from "@/services/types";
+import type { CostAnalysisUsdBackfillRun } from "@/services/types";
 
 const { t, locale } = useI18n();
-const run = ref<CostUsdBackfillRun | null>(null);
+const run = ref<CostAnalysisUsdBackfillRun | null>(null);
 const loading = ref(true);
 const starting = ref(false);
 const error = ref("");
@@ -25,10 +25,8 @@ const statusClass = computed(() => {
   switch (run.value?.status) {
     case "COMPLETED":
       return "border-gray-200 bg-gray-50 text-gray-700";
-    case "FAILED":
+    case "COMPLETED_WITH_ERRORS":
       return "border-red-200 bg-red-50 text-red-700";
-    case "INTERRUPTED":
-      return "border-amber-200 bg-amber-50 text-amber-800";
     default:
       return "border-blue-200 bg-blue-50 text-blue-800";
   }
@@ -41,8 +39,8 @@ function clearPoll(): void {
   }
 }
 
-function isTerminal(status: CostUsdBackfillStatus | undefined): boolean {
-  return status === "COMPLETED" || status === "FAILED" || status === "INTERRUPTED";
+function isTerminal(status: string | undefined): boolean {
+  return status === "COMPLETED" || status === "COMPLETED_WITH_ERRORS";
 }
 
 function schedulePoll(): void {
@@ -147,7 +145,7 @@ onBeforeUnmount(() => {
     <div v-if="run" class="mt-4 border-t border-gray-100 pt-4">
       <div class="flex flex-wrap items-center gap-2">
         <Badge variant="outline" :class="statusClass">{{ t(`fxRatePage.backfill.status.${run.status}`) }}</Badge>
-        <span class="text-xs text-gray-500">{{ t("fxRatePage.backfill.updated", { time: timestamp(run.updated_at) }) }}</span>
+        <span class="text-xs text-gray-500">{{ t("fxRatePage.backfill.updated", { time: timestamp(run.finished_at || run.started_at) }) }}</span>
       </div>
       <dl class="mt-3 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
         <div><dt class="text-gray-400">{{ t("fxRatePage.backfill.scanned") }}</dt><dd class="mt-1 font-mono font-medium text-gray-800" data-fx-backfill-scanned>{{ run.scanned_count }}</dd></div>
@@ -156,7 +154,6 @@ onBeforeUnmount(() => {
         <div><dt class="text-gray-400">{{ t("fxRatePage.backfill.failed") }}</dt><dd class="mt-1 font-mono font-medium text-gray-800">{{ run.failed_count }}</dd></div>
       </dl>
       <p v-if="run.finished_at != null" class="mt-3 text-xs text-gray-500">{{ t("fxRatePage.backfill.finished", { time: timestamp(run.finished_at) }) }}</p>
-      <p v-if="run.error_code" class="mt-2 text-xs text-red-700">{{ t("fxRatePage.backfill.failureCode", { code: run.error_code }) }}</p>
     </div>
   </section>
 </template>

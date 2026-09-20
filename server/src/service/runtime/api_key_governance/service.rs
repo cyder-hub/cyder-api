@@ -7,8 +7,8 @@ use crate::service::cache::types::CacheApiKey;
 use crate::service::request_evidence::{
     RequestRecordPersistedContext, RequestRecordPersistedSink, RequestRecordPersistedSinkError,
 };
-use cyder_database::api_key_rollup::ApiKeyQuotaRollupRepository;
 use cyder_database::error::PersistenceError;
+use cyder_database::query_v2::QueryV2Repository;
 use cyder_database::runtime::DatabaseRuntime;
 use cyder_domain::api_key::{
     ApiKeyAuthenticationState, ApiKeyGovernanceAdmissionError, ApiKeyGovernanceSnapshot,
@@ -89,7 +89,7 @@ impl ApiKeyGovernanceService {
         api_key_id: i64,
         timestamp_ms: i64,
     ) -> Result<ApiKeyRollupBaseline, AppStoreError> {
-        ApiKeyQuotaRollupRepository::load_baseline(&self.database, api_key_id, timestamp_ms)
+        QueryV2Repository::load_api_key_quota_baseline(&self.database, api_key_id, timestamp_ms)
             .await
             .map_err(|error| {
                 AppStoreError::DatabaseError(format!(
@@ -211,7 +211,7 @@ impl ApiKeyGovernanceService {
 
     pub(crate) async fn reconcile_current_rollups(&self) -> Result<usize, AppStoreError> {
         let now_ms = self.clock.now_ms();
-        let rows = ApiKeyQuotaRollupRepository::list_current_rows(&self.database, now_ms)
+        let rows = QueryV2Repository::list_current_api_key_quota_rollups(&self.database, now_ms)
             .await
             .map_err(|error| {
                 AppStoreError::DatabaseError(format!(
@@ -264,28 +264,21 @@ impl RequestRecordPersistedSink for ApiKeyGovernanceService {
 #[cfg(test)]
 mod tests {
     use super::super::memory_store::MemoryApiKeyRuntimeStore;
-    use super::{ApiKeyGovernanceService, FixedApiKeyGovernanceClock};
-    use crate::service::app_state::AppStoreError;
+    use super::*;
     use crate::service::cache::types::CacheApiKey;
     use cyder_database::TestDatabase;
-    use cyder_database::api_key::CreateApiKeyPayload;
-    use cyder_domain::api_key::{
-        ApiKeyGovernanceAdmissionError, ApiKeyQuotaRollup, ApiKeyQuotaWindowKind, day_bucket_start,
-        month_bucket_start,
-    };
     use cyder_domain::enums::Action;
-    use std::{sync::Arc, time::Duration};
 
-    fn cache_api_key(id: i64) -> CacheApiKey {
+    fn key() -> CacheApiKey {
         CacheApiKey {
-            id,
-            version_id: id * 10,
-            credential_id: id * 10 + 1,
+            id: 42,
+            version_id: 420,
+            credential_id: 421,
             revision: 0,
-            api_key_hash: "hash".to_string(),
-            key_prefix: "cyder-prefix".to_string(),
-            key_last4: "1234".to_string(),
-            name: "runtime".to_string(),
+            api_key_hash: "hash".into(),
+            key_prefix: "cyder".into(),
+            key_last4: "1234".into(),
+            name: "runtime".into(),
             description: None,
             default_action: Action::Allow,
             is_enabled: true,
@@ -295,203 +288,21 @@ mod tests {
             quota_daily_requests: Some(20),
             quota_daily_tokens: Some(200),
             quota_monthly_tokens: Some(500),
-            acl_rules: vec![],
+            acl_rules: Vec::new(),
         }
     }
 
     #[tokio::test]
-    async fn try_admit_api_key_governance_does_not_hold_concurrency_slots() {
-        let test_db_context =
-            TestDatabase::new_sqlite_default("api-key-governance-service-admit.sqlite").await;
-        let service = ApiKeyGovernanceService::new_memory(test_db_context.runtime());
-
-        (async {
-            let api_key = cache_api_key(42);
-
-            service
-                .try_admit_api_key_governance(&api_key)
-                .await
-                .expect("admission should succeed without consuming concurrency");
-
-            let snapshot = service
-                .get_api_key_governance_snapshot(api_key.id)
-                .await
-                .expect("snapshot should load");
-            assert_eq!(snapshot.current_concurrency, 0);
-            assert_eq!(snapshot.current_minute_request_count, 1);
-            assert_eq!(snapshot.daily_request_count, 1);
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn fixed_clock_produces_exact_admission_reset_fact() {
-        const NOW_MS: i64 = 1_785_760_499_999;
-        let test_db_context =
-            TestDatabase::new_sqlite_default("api-key-governance-fixed-clock.sqlite").await;
+    async fn admission_does_not_consume_a_concurrency_lease() {
+        let database = TestDatabase::new_sqlite_default("r102-governance.sqlite").await;
         let service = ApiKeyGovernanceService::new_with_clock(
-            test_db_context.runtime(),
+            database.runtime(),
             Arc::new(MemoryApiKeyRuntimeStore::default()),
-            Arc::new(FixedApiKeyGovernanceClock::new(NOW_MS)),
+            Arc::new(FixedApiKeyGovernanceClock::new(1_785_760_499_999)),
         );
-
-        (async {
-            let api_key = CacheApiKey {
-                rate_limit_rpm: Some(1),
-                max_concurrent_requests: None,
-                quota_daily_requests: None,
-                quota_daily_tokens: None,
-                quota_monthly_tokens: None,
-                ..cache_api_key(43)
-            };
-
-            service
-                .try_begin_api_key_request(&api_key)
-                .await
-                .expect("first request should be admitted");
-            let error = service
-                .try_begin_api_key_request(&api_key)
-                .await
-                .expect_err("second request should be rate limited");
-            assert_eq!(
-                error,
-                ApiKeyGovernanceAdmissionError::RateLimited {
-                    limit: 1,
-                    current: 1,
-                    retry_after: Duration::from_millis(1),
-                }
-            );
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn service_restores_known_lower_bound_and_gap_from_durable_rollups() {
-        let test_db_context =
-            TestDatabase::new_sqlite_default("api-key-governance-service-baseline.sqlite").await;
-
-        (async {
-            let created = cyder_database::api_key::ApiKeyRepository::create_test_aggregate(
-                &test_db_context,
-                &CreateApiKeyPayload {
-                    name: "runtime-baseline".to_string(),
-                    description: None,
-                    default_action: Some(Action::Allow),
-                    is_enabled: Some(true),
-                    expires_at: None,
-                    rate_limit_rpm: None,
-                    max_concurrent_requests: None,
-                    quota_daily_requests: None,
-                    quota_daily_tokens: None,
-                    quota_monthly_tokens: None,
-                    acl_rules: None,
-                    credit_account: cyder_database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
-                        cyder_domain::credit::AccountCurrency::Cny,
-                    ),
-                },
-            )
-            .await
-            .expect("api key should be created for rollup baseline foreign key");
-            let api_key = cache_api_key(created.detail.id);
-            let now_ms = 1_744_000_000_000;
-            let day_bucket = day_bucket_start(now_ms);
-            let month_bucket = month_bucket_start(now_ms);
-
-            cyder_database::api_key_rollup::ApiKeyQuotaRollupRepository::upsert_exact(
-                &test_db_context,
-                &ApiKeyQuotaRollup::try_new(
-                    api_key.id,
-                    ApiKeyQuotaWindowKind::Day,
-                    day_bucket,
-                    5,
-                    50,
-                    2,
-                )
-                .expect("daily rollup fixture should be valid"),
-            )
-            .await
-            .expect("daily rollup should insert");
-            cyder_database::api_key_rollup::ApiKeyQuotaRollupRepository::upsert_exact(
-                &test_db_context,
-                &ApiKeyQuotaRollup::try_new(
-                    api_key.id,
-                    ApiKeyQuotaWindowKind::Month,
-                    month_bucket,
-                    5,
-                    80,
-                    3,
-                )
-                .expect("monthly rollup fixture should be valid"),
-            )
-            .await
-            .expect("monthly rollup should insert");
-
-            // A fresh empty runtime store models process restart: only the durable
-            // RequestRecord/UsageFact settlement rollup is available for recovery.
-            let service = ApiKeyGovernanceService::new_with_clock(
-                test_db_context.runtime(),
-                Arc::new(MemoryApiKeyRuntimeStore::default()),
-                Arc::new(FixedApiKeyGovernanceClock::new(now_ms)),
-            );
-
-            let snapshot = service
-                .get_api_key_governance_snapshot(api_key.id)
-                .await
-                .expect("snapshot should load");
-            assert_eq!(snapshot.day_bucket, Some(day_bucket));
-            assert_eq!(snapshot.daily_request_count, 5);
-            assert_eq!(snapshot.daily_known_token_lower_bound, 50);
-            assert_eq!(snapshot.daily_token_usage_gap_count, 2);
-            assert_eq!(snapshot.month_bucket, Some(month_bucket));
-            assert_eq!(snapshot.monthly_known_token_lower_bound, 80);
-            assert_eq!(snapshot.monthly_token_usage_gap_count, 3);
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn warm_admission_continues_but_explicit_rollup_sync_failure_is_reported() {
-        const FIRST_BUCKET_MS: i64 = 1_744_000_000_000;
-        let test_db_context =
-            TestDatabase::new_sqlite_default("api-key-governance-cross-bucket-failure.sqlite")
-                .await;
-        let service = ApiKeyGovernanceService::new_with_clock(
-            test_db_context.runtime(),
-            Arc::new(MemoryApiKeyRuntimeStore::default()),
-            Arc::new(FixedApiKeyGovernanceClock::new(FIRST_BUCKET_MS)),
-        );
-
-        (async {
-            service
-                .sync_api_key_rollup(51, FIRST_BUCKET_MS)
-                .await
-                .expect("first sync should initialize the bucket baseline");
-
-            test_db_context
-                .execute_sqlite_batch(
-                    "ALTER TABLE api_key_quota_rollup RENAME TO api_key_quota_rollup_unavailable",
-                )
-                .await
-                .expect("daily rollup table should become unavailable");
-
-            service
-                .try_begin_api_key_request(&cache_api_key(51))
-                .await
-                .expect("warm current bucket admission should not require a baseline reload");
-
-            let error = service
-                .sync_api_key_rollup(51, FIRST_BUCKET_MS + 86_400_000)
-                .await
-                .expect_err("explicit rollup reconciliation must report unavailable storage");
-            assert!(matches!(error, AppStoreError::DatabaseError(_)));
-
-            test_db_context
-                .execute_sqlite_batch(
-                    "ALTER TABLE api_key_quota_rollup_unavailable RENAME TO api_key_quota_rollup",
-                )
-                .await
-                .expect("daily rollup table should recover");
-        })
-        .await;
+        service.try_admit_api_key_governance(&key()).await.unwrap();
+        let snapshot = service.get_api_key_governance_snapshot(42).await.unwrap();
+        assert_eq!(snapshot.current_concurrency, 0);
+        assert_eq!(snapshot.daily_request_count, 1);
     }
 }

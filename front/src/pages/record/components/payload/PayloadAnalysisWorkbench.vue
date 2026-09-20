@@ -87,11 +87,11 @@
     >
       <p class="text-gray-600">
         {{ t("recordPage.payload.workbench.downstreamWire") }}:
-        <span class="font-mono text-gray-900">{{ record?.request.downstream_protocol ?? "/" }}</span>
+        <span class="font-mono text-gray-900">/</span>
       </p>
       <p class="text-gray-600">
         {{ t("recordPage.payload.workbench.upstreamWire") }}:
-        <span class="font-mono text-gray-900">{{ record?.upstream.protocol ?? "/" }}</span>
+        <span class="font-mono text-gray-900">/</span>
       </p>
       <p class="sm:col-span-2 text-gray-500">
         {{ compareHint }}
@@ -296,11 +296,7 @@ const errorText = computed(() => {
   return "";
 });
 const compareHint = computed(() => {
-  const downstream = props.record?.request.downstream_protocol;
-  const upstream = props.record?.upstream.protocol;
-  return downstream && upstream && downstream !== upstream
-    ? t("recordPage.payload.workbench.crossWireHint")
-    : t("recordPage.payload.workbench.sameWireHint");
+  return t("recordPage.payload.workbench.unavailable.upstream-wire-unavailable");
 });
 const eventControls = computed(() => [
   {

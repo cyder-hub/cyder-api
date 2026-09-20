@@ -88,10 +88,15 @@ impl CatalogService {
             &cache_key,
             "timeline",
             || async {
-                let aggregate = match RateCardV1Repository::get(&self.database, rate_card_id).await
+                let aggregate = match CatalogV2Repository::get_rate_card(
+                    &self.database,
+                    rate_card_id,
+                    chrono::Utc::now().timestamp_millis(),
+                )
+                .await
                 {
                     Ok(aggregate) => aggregate,
-                    Err(cyder_database::rate_card::RateCardV1ReadError::Persistence(
+                    Err(cyder_database::catalog_v2::CatalogV2PersistenceError::Persistence(
                         PersistenceError::NotFound(_),
                     )) => return Ok(None),
                     Err(error) => {
@@ -120,7 +125,10 @@ impl CatalogService {
                         "ACTIVE"
                     }
                     .to_string(),
-                    model_kind: aggregate.root.model_kind,
+                    billing_scene: crate::service::cache::types::billing_scene_name(
+                        aggregate.root.scene,
+                    )
+                    .to_string(),
                     currency_code: aggregate.root.currency_code.as_str().to_string(),
                     versions,
                 }))
@@ -139,7 +147,7 @@ impl CatalogService {
             &cache_key,
             "pricing_adjustment_timeline",
             || async {
-                let rows = RateCardV1Repository::list_adjustments(&self.database, Some(model_id))
+                let rows = CatalogV2Repository::list_adjustments(&self.database, Some(model_id))
                     .await
                     .map_err(|error| {
                         AppStoreError::DatabaseError(format!(
@@ -212,12 +220,18 @@ impl CatalogService {
             &cache_key,
             "published_version",
             || async {
-                match RateCardV1Repository::get_version(&self.database, version_id).await {
+                match CatalogV2Repository::get_rate_card_version(
+                    &self.database,
+                    version_id,
+                    chrono::Utc::now().timestamp_millis(),
+                )
+                .await
+                {
                     Ok((root, version)) if version.cancelled_at.is_none() => Ok(Some(
                         CachePublishedVersionSnapshot::from_persisted(&root, &version),
                     )),
                     Ok(_) => Ok(None),
-                    Err(cyder_database::rate_card::RateCardV1ReadError::Persistence(
+                    Err(cyder_database::catalog_v2::CatalogV2PersistenceError::Persistence(
                         PersistenceError::NotFound(_),
                     )) => Ok(None),
                     Err(error) => Err(AppStoreError::DatabaseError(format!(

@@ -291,14 +291,14 @@ fn test_stream_session_records_usage_finish_and_bounded_windows() {
     );
     let observed = take_usage(&mut usage_transformer, false);
     for (meter, expected) in [
-        (UsageMeter::TokenUncachedInput, 11),
-        (UsageMeter::TokenCacheWrite, 2),
-        (UsageMeter::TokenCacheRead, 3),
-        (UsageMeter::TokenOutput, 7),
+        (WireMeter::TokenUncachedInput, 11),
+        (WireMeter::TokenCacheWrite, 2),
+        (WireMeter::TokenCacheRead, 3),
+        (WireMeter::TokenOutput, 7),
     ] {
         assert_eq!(
             observed.meters().get(meter),
-            UsageValue::known(expected, UsageEvidenceSource::ProviderReported).unwrap(),
+            WireValue::known(expected, WireEvidenceSource::ProviderReported).unwrap(),
             "{meter}",
         );
     }

@@ -16,9 +16,6 @@ import type {
   ProviderCredentialCreatePayload,
   ProviderCredentialUpdatePayload,
   ProviderListItem,
-  LifecycleApplyPayload,
-  LifecycleApplyResult,
-  LifecyclePreviewData,
   ProviderSummaryItem,
   ProviderUpdatePayload,
 } from "./types";
@@ -64,22 +61,6 @@ export function updateProvider(
   payload: ProviderUpdatePayload,
 ): Promise<ProviderBase> {
   return request.put(`/ai/manager/api/provider/${id}`, payload);
-}
-
-export function previewProviderDeletion(
-  id: number | string,
-): Promise<LifecyclePreviewData> {
-  return request.post(`/ai/manager/api/provider/${id}/deletion/preview`, {});
-}
-
-export function applyProviderDeletion(
-  id: number | string,
-  payload: LifecycleApplyPayload,
-): Promise<LifecycleApplyResult> {
-  return request.post(
-    `/ai/manager/api/provider/${id}/deletion/apply`,
-    payload,
-  );
 }
 
 export function getProviderDetail(

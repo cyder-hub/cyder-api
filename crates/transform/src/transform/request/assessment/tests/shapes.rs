@@ -4,7 +4,7 @@ fn check_message_shapes(source: DownstreamProtocol, field: &str, invalid: &[Valu
     let mut cells = 0;
     for channel_type in ChannelType::ALL {
         for api in channel_type.definition().apis {
-            if api.operation != RequestOperation::Generation {
+            if !api.implements_operation(RequestOperation::Conversation) {
                 continue;
             }
             let target = ChannelApiIdentity {
@@ -149,7 +149,7 @@ fn native_gemini_file_reference_allows_omitted_mime_type() {
 
     for channel_type in ChannelType::ALL {
         for api in channel_type.definition().apis {
-            if api.operation != RequestOperation::Generation
+            if !api.implements_operation(RequestOperation::Conversation)
                 || api.request_contract.wire_protocol() != UpstreamProtocol::Gemini
             {
                 continue;

@@ -1,6 +1,6 @@
 use axum::{
     body::Bytes,
-    http::{HeaderMap, HeaderValue},
+    http::{HeaderMap, HeaderValue, header::CONTENT_TYPE},
 };
 use reqwest::header::{
     ACCEPT_ENCODING, AUTHORIZATION, CONTENT_LENGTH, COOKIE, HOST, PROXY_AUTHORIZATION,
@@ -14,7 +14,7 @@ use crate::{
         request_context::{ProxyRequestContext, X_CLIENT_REQUEST_ID, X_REQUEST_ID},
         runtime::{
             header_policy::remove_unsupported_observability_headers,
-            request_patch::apply_request_patches, route_resolver::ExecutionTarget,
+            request_patch::apply_request_patches_with_context, route_resolver::ExecutionTarget,
             transport::ProxyResponseMode,
         },
         utility::{
@@ -33,19 +33,77 @@ use crate::{
 };
 use cyder_domain::{
     channel::ChannelApiId,
+    cost::{preflight::KnownDispatchPriceFactV3, rate_card::v2::PriceSelectorV2},
     enums::{DownstreamProtocol, RequestOperation, UpstreamProtocol},
-    request_patch::RuntimeResolvedRequestPatch,
-    usage::UsageProducerProfile,
+    request_patch::{RequestPatchProtectionContext, RuntimeResolvedRequestPatch},
+    usage::v2::{
+        IMAGE_OUTPUT_FINAL, ImageSpec, ImageSpecSource, ImageSpecValue, NamespacedImageSpecValue,
+    },
 };
+use cyder_transform::images::{
+    ImagesRequest, MultipartAttachment, materialize_openai_images_request,
+};
+use cyder_transform::images_bridge::{GeminiImagesBridgeProfile, bridge_images_request_to_gemini};
+use cyder_transform::wire_usage::WireUsageProfile;
 
 pub(in crate::proxy) struct MaterializedRequest {
     pub final_url: String,
     pub final_headers: HeaderMap,
     pub final_body: Bytes,
     pub response_mode: ProxyResponseMode,
-    pub usage_profile: UsageProducerProfile,
+    pub usage_profile: WireUsageProfile,
     pub input_image_count: i64,
+    pub known_price_facts: Vec<KnownDispatchPriceFactV3>,
     pub channel_target: ChannelRequestTarget,
+}
+
+fn image_spec_from_request(
+    size: Option<&str>,
+    quality: Option<&str>,
+    namespace: &str,
+) -> Result<ImageSpec, ProxyError> {
+    let (width, height) = match size.filter(|value| *value != "auto") {
+        Some(value) => {
+            let (width, height) = value.split_once('x').ok_or_else(|| {
+                patch_validation_error("/size", "size must be auto or WIDTHxHEIGHT")
+            })?;
+            let width = width
+                .parse::<u32>()
+                .map_err(|_| patch_validation_error("/size", "image width is invalid"))?;
+            let height = height
+                .parse::<u32>()
+                .map_err(|_| patch_validation_error("/size", "image height is invalid"))?;
+            if width == 0 || height == 0 {
+                return Err(patch_validation_error(
+                    "/size",
+                    "image dimensions must be positive",
+                ));
+            }
+            (
+                Some(ImageSpecValue {
+                    value: width,
+                    source: ImageSpecSource::RequestDeclared,
+                }),
+                Some(ImageSpecValue {
+                    value: height,
+                    source: ImageSpecSource::RequestDeclared,
+                }),
+            )
+        }
+        None => (None, None),
+    };
+    let quality = quality
+        .map(|value| {
+            NamespacedImageSpecValue::new(namespace, value, ImageSpecSource::RequestDeclared)
+                .map_err(|_| patch_validation_error("/quality", "image quality is invalid"))
+        })
+        .transpose()?;
+    Ok(ImageSpec {
+        width,
+        height,
+        resolution_tier: None,
+        quality,
+    })
 }
 
 fn adapter_error(error: ChannelAdapterError) -> ProxyError {
@@ -65,6 +123,16 @@ fn patch_validation_error(path: &str, reason: &str) -> ProxyError {
         ResponseVisibility::NotVisible,
         None,
         format!("final patched request is invalid at {path}: {reason}"),
+    )
+}
+
+fn images_request_materialization_error(reason: &str) -> ProxyError {
+    ProxyError::gateway(
+        ProxyErrorCode::InvalidRequestError,
+        ExecutionStage::Materialize,
+        ResponseVisibility::NotVisible,
+        Some(reason.to_owned()),
+        format!("Images request cannot be materialized: {reason}"),
     )
 }
 
@@ -179,7 +247,52 @@ pub(in crate::proxy) async fn materialize_generation_request(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    apply_request_patches(&mut body, &mut url, &mut headers, &patches)?;
+    let request_contract = target.channel_api.request_contract();
+    apply_request_patches_with_context(
+        &mut body,
+        &mut url,
+        &mut headers,
+        &patches,
+        RequestPatchProtectionContext {
+            request_contract,
+            operation: RequestOperation::Conversation,
+            multipart: false,
+        },
+    )?;
+    let mut known_price_facts = Vec::new();
+    if let Some(tool) = target.hosted_image_tool.as_ref() {
+        let rewrite = cyder_transform::responses_image_tool::rewrite_responses_image_tool(
+            &mut body,
+            &tool.identity,
+        )
+        .map_err(|error| {
+            ProxyError::gateway(
+                ProxyErrorCode::InvalidRequestError,
+                ExecutionStage::Materialize,
+                ResponseVisibility::NotVisible,
+                Some("The hosted image tool configuration is invalid.".into()),
+                format!("hosted image tool rewrite failed: {error}"),
+            )
+        })?;
+        let tool_body = body
+            .get("tools")
+            .and_then(Value::as_array)
+            .and_then(|tools| tools.get(rewrite.tool_ordinal))
+            .ok_or_else(|| patch_validation_error("/tools", "hosted image tool is missing"))?;
+        let spec = image_spec_from_request(
+            tool_body.get("size").and_then(Value::as_str),
+            tool_body.get("quality").and_then(Value::as_str),
+            "responses.image_generation",
+        )?;
+        known_price_facts.push(KnownDispatchPriceFactV3 {
+            component_id: 2,
+            selector: PriceSelectorV2::Usage {
+                key: IMAGE_OUTPUT_FINAL,
+            },
+            tier_basis_quantity: None,
+            image_spec: Some(spec),
+        });
+    }
     assessment
         .validate_after_patch(&body)
         .map_err(|error| patch_validation_error(error.path, error.reason))?;
@@ -190,18 +303,22 @@ pub(in crate::proxy) async fn materialize_generation_request(
         &target.channel_api.identity(),
     )
     .map_err(|error| usage_profile_error(error.to_string()))?;
-    let usage_profile = UsageProducerProfile::for_channel_api(&target.channel_api.identity())
+    let usage_profile = WireUsageProfile::for_channel_api(&target.channel_api.identity())
         .map_err(|error| usage_profile_error(error.to_string()))?;
     Ok(MaterializedRequest {
         final_url: url.to_string(),
         final_headers: headers,
         final_body: serialize_body(&body)?,
-        response_mode: ProxyResponseMode::Generation {
+        response_mode: ProxyResponseMode::Conversation {
             downstream_protocol: target.downstream_protocol,
             upstream_protocol,
+            native_image_output: target.requires_image_resources
+                && target.channel_api.identity().api_id == ChannelApiId::GenerateContent,
+            hosted_image_tool: target.hosted_image_tool.is_some(),
         },
         usage_profile,
         input_image_count,
+        known_price_facts,
         channel_target,
     })
 }
@@ -257,7 +374,7 @@ pub(in crate::proxy) async fn materialize_utility_request(
     );
     apply_upstream_accept_encoding(&mut headers, false);
     let upstream_protocol = channel_target.upstream_protocol();
-    let usage_profile = UsageProducerProfile::for_channel_api(&target.channel_api.identity())
+    let usage_profile = WireUsageProfile::for_channel_api(&target.channel_api.identity())
         .map_err(|error| usage_profile_error(error.to_string()))?;
     let input_image_count = materialized_input_image_count(upstream_protocol, &data)?;
     Ok(MaterializedRequest {
@@ -271,6 +388,160 @@ pub(in crate::proxy) async fn materialize_utility_request(
         },
         usage_profile,
         input_image_count,
+        known_price_facts: Vec::new(),
+        channel_target,
+    })
+}
+
+pub(in crate::proxy) async fn materialize_images_request(
+    target: &ExecutionTarget,
+    request: &ImagesRequest,
+    attachments: &[MultipartAttachment],
+    original_headers: &HeaderMap,
+    max_body_size: usize,
+) -> Result<MaterializedRequest, ProxyError> {
+    let is_stream = request.stream.unwrap_or(false);
+    let channel_target = resolve_target(
+        target,
+        if is_stream {
+            ChannelRequestMode::Stream
+        } else {
+            ChannelRequestMode::NonStream
+        },
+    )?;
+    let bridge_to_gemini = matches!(
+        target.provider.channel_type,
+        cyder_domain::channel::ChannelType::Gemini
+            | cyder_domain::channel::ChannelType::VertexAi
+            | cyder_domain::channel::ChannelType::GeminiCompatible
+    );
+    let mut materialized = if bridge_to_gemini {
+        let bridged = bridge_images_request_to_gemini(
+            request,
+            attachments,
+            &GeminiImagesBridgeProfile {
+                size_mappings: Default::default(),
+                output_format_mime: Default::default(),
+                max_materialized_body_bytes: max_body_size,
+            },
+        )
+        .map_err(|error| images_request_materialization_error(&error.to_string()))?;
+        cyder_transform::images::MaterializedImagesRequest {
+            content_type: "application/json".into(),
+            body: serde_json::to_vec(&bridged.body)
+                .map(Bytes::from)
+                .map_err(|error| patch_validation_error("/", &error.to_string()))?,
+        }
+    } else {
+        materialize_openai_images_request(request, upstream_model(target), attachments)
+            .map_err(|error| images_request_materialization_error(&error.to_string()))?
+    };
+    let mut url = channel_target.url().clone();
+    let mut headers = build_headers(
+        original_headers,
+        DownstreamProtocol::Openai,
+        channel_target.upstream_protocol(),
+    );
+    let patches = target
+        .channel_api
+        .request_patch()
+        .map(|evaluation| {
+            evaluation
+                .effective_rules
+                .iter()
+                .cloned()
+                .map(RuntimeResolvedRequestPatch::from)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let multipart = materialized
+        .content_type
+        .starts_with("multipart/form-data;");
+    let mut patch_body = if multipart {
+        Value::Null
+    } else {
+        serde_json::from_slice(&materialized.body)
+            .map_err(|error| patch_validation_error("/", &error.to_string()))?
+    };
+    apply_request_patches_with_context(
+        &mut patch_body,
+        &mut url,
+        &mut headers,
+        &patches,
+        RequestPatchProtectionContext {
+            request_contract: target.channel_api.request_contract(),
+            operation: match request.operation {
+                cyder_transform::images::ImagesOperation::Generation => {
+                    RequestOperation::ImageGeneration
+                }
+                cyder_transform::images::ImagesOperation::Edit => RequestOperation::ImageEdit,
+            },
+            multipart,
+        },
+    )?;
+    if !multipart {
+        materialized.body = serde_json::to_vec(&patch_body)
+            .map(Bytes::from)
+            .map_err(|error| patch_validation_error("/", &error.to_string()))?;
+    }
+    headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_str(&materialized.content_type).map_err(|error| {
+            ProxyError::gateway(
+                ProxyErrorCode::ProviderConfigurationError,
+                ExecutionStage::Materialize,
+                ResponseVisibility::NotVisible,
+                None,
+                format!("invalid materialized Images content type: {error}"),
+            )
+        })?,
+    );
+    apply_upstream_accept_encoding(&mut headers, is_stream);
+    let usage_profile = WireUsageProfile::for_channel_api(&target.channel_api.identity())
+        .map_err(|error| usage_profile_error(error.to_string()))?;
+    if materialized.body.len() > max_body_size {
+        return Err(ProxyError::gateway(
+            ProxyErrorCode::RequestBodyTooLargeError,
+            ExecutionStage::Materialize,
+            ResponseVisibility::NotVisible,
+            Some("The final upstream request is too large.".to_string()),
+            "materialized Images request exceeds max_body_size",
+        ));
+    }
+    let namespace = if bridge_to_gemini {
+        "gemini.images"
+    } else {
+        "openai.images"
+    };
+    let (patched_size, patched_quality) = if !bridge_to_gemini && !multipart {
+        (
+            patch_body.get("size").and_then(Value::as_str),
+            patch_body.get("quality").and_then(Value::as_str),
+        )
+    } else {
+        (request.size.as_deref(), request.quality.as_deref())
+    };
+    let image_spec = image_spec_from_request(patched_size, patched_quality, namespace)?;
+    Ok(MaterializedRequest {
+        final_url: url.to_string(),
+        final_headers: headers,
+        final_body: materialized.body,
+        response_mode: ProxyResponseMode::Images {
+            operation: request.operation,
+            upstream_protocol: channel_target.upstream_protocol(),
+            is_stream,
+            bridge_to_gemini,
+        },
+        usage_profile,
+        input_image_count: i64::try_from(request.images.len()).unwrap_or(i64::MAX),
+        known_price_facts: vec![KnownDispatchPriceFactV3 {
+            component_id: 1,
+            selector: PriceSelectorV2::Usage {
+                key: IMAGE_OUTPUT_FINAL,
+            },
+            tier_basis_quantity: request.n.map(u64::from),
+            image_spec: Some(image_spec),
+        }],
         channel_target,
     })
 }

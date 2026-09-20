@@ -14,10 +14,7 @@ export function buildLogicalAvailabilityLocation(
 }
 
 export function buildLogicalRecordLocation(
-  logicalModelId: number,
+  _logicalModelId: number,
 ): RouteLocationRaw {
-  return {
-    name: "Record",
-    query: { logical_model_id: String(logicalModelId) },
-  };
+  return { name: "Record" };
 }

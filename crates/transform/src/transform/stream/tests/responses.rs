@@ -276,16 +276,16 @@ fn responses_portable_text_refusal_function_reasoning_lifecycle_transforms_once(
     );
     let observed = take_usage(&mut transformer, false);
     assert_eq!(
-        observed.meters().get(UsageMeter::TokenUncachedInput),
-        UsageValue::known(3, UsageEvidenceSource::DerivedExact).unwrap(),
+        observed.meters().get(WireMeter::TokenUncachedInput),
+        WireValue::known(3, WireEvidenceSource::DerivedExact).unwrap(),
     );
     assert_eq!(
-        observed.meters().get(UsageMeter::TokenCacheRead),
-        UsageValue::known(1, UsageEvidenceSource::ProviderReported).unwrap(),
+        observed.meters().get(WireMeter::TokenCacheRead),
+        WireValue::known(1, WireEvidenceSource::ProviderReported).unwrap(),
     );
     assert_eq!(
-        observed.meters().get(UsageMeter::TokenOutput),
-        UsageValue::known(6, UsageEvidenceSource::ProviderReported).unwrap(),
+        observed.meters().get(WireMeter::TokenOutput),
+        WireValue::known(6, WireEvidenceSource::ProviderReported).unwrap(),
     );
     let downstream_values = downstream
         .iter()
@@ -1027,8 +1027,8 @@ fn responses_same_wire_preserves_extensions_while_core_usage_and_failures_remain
     assert_eq!(
         take_usage(&mut transformer, false)
             .meters()
-            .get(UsageMeter::TokenOutput),
-        UsageValue::known(1, UsageEvidenceSource::ProviderReported).unwrap(),
+            .get(WireMeter::TokenOutput),
+        WireValue::known(1, WireEvidenceSource::ProviderReported).unwrap(),
     );
 
     let failed = responses_event(
@@ -1147,12 +1147,12 @@ fn responses_same_wire_degraded_terminal_observation_preserves_core_terminal_and
         );
         let observed = take_usage(&mut transformer, false);
         assert_eq!(
-            observed.meters().get(UsageMeter::TokenUncachedInput),
-            UsageValue::known(8, UsageEvidenceSource::DerivedExact).unwrap(),
+            observed.meters().get(WireMeter::TokenUncachedInput),
+            WireValue::known(8, WireEvidenceSource::DerivedExact).unwrap(),
         );
         assert_eq!(
-            observed.meters().get(UsageMeter::TokenOutput),
-            UsageValue::known(7, UsageEvidenceSource::ProviderReported).unwrap(),
+            observed.meters().get(WireMeter::TokenOutput),
+            WireValue::known(7, WireEvidenceSource::ProviderReported).unwrap(),
         );
         transformer
             .validate_source_termination()
@@ -1255,8 +1255,8 @@ fn responses_strict_stream_usage_reads_latest_snapshot_and_failed_terminal() {
         .unwrap()
         .expect("standalone Responses Usage snapshot");
     assert_eq!(
-        snapshot.meters().get(UsageMeter::TokenOutput),
-        UsageValue::known(4, UsageEvidenceSource::ProviderReported).unwrap(),
+        snapshot.meters().get(WireMeter::TokenOutput),
+        WireValue::known(4, WireEvidenceSource::ProviderReported).unwrap(),
     );
 
     reducer.observe_event(&sse(json!({
@@ -1279,15 +1279,15 @@ fn responses_strict_stream_usage_reads_latest_snapshot_and_failed_terminal() {
         .unwrap()
         .expect("failed Responses terminal can still carry final Usage");
     assert_eq!(
-        terminal.meters().get(UsageMeter::TokenUncachedInput),
-        UsageValue::known(7, UsageEvidenceSource::DerivedExact).unwrap(),
+        terminal.meters().get(WireMeter::TokenUncachedInput),
+        WireValue::known(7, WireEvidenceSource::DerivedExact).unwrap(),
     );
     assert_eq!(
-        terminal.meters().get(UsageMeter::TokenOutput),
-        UsageValue::known(5, UsageEvidenceSource::ProviderReported).unwrap(),
+        terminal.meters().get(WireMeter::TokenOutput),
+        WireValue::known(5, WireEvidenceSource::ProviderReported).unwrap(),
     );
     assert_eq!(
-        terminal.details().get(UsageDetail::ReasoningOutputTokens),
-        UsageValue::known(2, UsageEvidenceSource::ProviderReported).unwrap(),
+        terminal.details().get(WireDetail::ReasoningOutputTokens),
+        WireValue::known(2, WireEvidenceSource::ProviderReported).unwrap(),
     );
 }

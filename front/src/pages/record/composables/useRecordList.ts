@@ -1,48 +1,41 @@
 import { computed, ref } from "vue";
-import type { RequestRecordListPage } from "@/services/types";
+import type { RequestRecordListPage, RequestRecordListParams } from "../../../services/types/index.ts";
 import { useRequestRecordStore } from "../../../store/requestRecordStore.ts";
 import { normalizeError } from "../../../utils/error.ts";
-import type { RecordFilters } from "../types";
+import type { RecordFilters } from "../types.ts";
 import { buildRecordListParams, recordFilterSignature } from "./useRecordQuery.ts";
 
-export interface RequestRecordListApi {
-  getRequestRecordList: (
-    params: ReturnType<typeof buildRecordListParams>,
-  ) => Promise<RequestRecordListPage>;
+export interface RecordListApi {
+  getRequestRecordList: (params: RequestRecordListParams) => Promise<RequestRecordListPage>;
 }
 
 export const useRecordList = (
   translate: (key: string) => string,
-  api: RequestRecordListApi,
+  api: RecordListApi,
 ) => {
   const store = useRequestRecordStore();
   const loading = ref(false);
   const loadingMore = ref(false);
   const error = ref<string | null>(null);
-  let requestGeneration = 0;
+  let generation = 0;
 
-  const loadFirst = async (
-    filters: RecordFilters,
-    initialCursor: string,
-    limit: number,
-  ) => {
-    const generation = ++requestGeneration;
-    const signature = recordFilterSignature(filters, initialCursor, limit);
-    store.startQuery(filters, initialCursor, limit, signature);
+  const loadFirst = async (filters: RecordFilters, cursor: string, limit: number) => {
+    store.startQuery(filters, cursor, limit, recordFilterSignature(filters, cursor, limit));
+    const current = ++generation;
     loading.value = true;
     loadingMore.value = false;
     error.value = null;
     try {
       const response = await api.getRequestRecordList(
-        buildRecordListParams(filters, initialCursor, limit, 1),
+        buildRecordListParams(filters, cursor, limit, 1),
       );
-      if (generation === requestGeneration) store.acceptNumberedPage(response);
-    } catch (cause: unknown) {
-      if (generation === requestGeneration) {
+      if (current === generation) store.acceptNumberedPage(response);
+    } catch (cause) {
+      if (current === generation) {
         error.value = normalizeError(cause, translate("recordPage.fetchFailed")).message;
       }
     } finally {
-      if (generation === requestGeneration) loading.value = false;
+      if (current === generation) loading.value = false;
     }
   };
 
@@ -54,7 +47,7 @@ export const useRecordList = (
       targetPage > pageCount ||
       targetPage === store.page
     ) return;
-    const generation = requestGeneration;
+    const current = generation;
     const signature = store.querySignature;
     loadingMore.value = true;
     error.value = null;
@@ -68,25 +61,17 @@ export const useRecordList = (
           store.snapshotAt,
         ),
       );
-      if (generation === requestGeneration && signature === store.querySignature) {
+      if (current === generation && signature === store.querySignature) {
         store.acceptNumberedPage(response);
       }
-    } catch (cause: unknown) {
-      if (generation === requestGeneration) {
+    } catch (cause) {
+      if (current === generation) {
         error.value = normalizeError(cause, translate("recordPage.fetchFailed")).message;
       }
     } finally {
-      if (generation === requestGeneration) loadingMore.value = false;
+      if (current === generation) loadingMore.value = false;
     }
   };
-
-  const matchesCache = (
-    filters: RecordFilters,
-    initialCursor: string,
-    limit: number,
-  ) =>
-    store.initialized &&
-    store.querySignature === recordFilterSignature(filters, initialCursor, limit);
 
   return {
     records: computed(() => store.items),
@@ -102,7 +87,8 @@ export const useRecordList = (
     loadNext: () => loadPage(store.page + 1),
     loadPrevious: () => loadPage(store.page - 1),
     loadPage,
-    matchesCache,
+    matchesCache: (filters: RecordFilters, cursor: string, limit: number) =>
+      store.initialized && store.querySignature === recordFilterSignature(filters, cursor, limit),
     store,
   };
 };

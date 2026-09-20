@@ -47,7 +47,7 @@ use {
             UpstreamResponseArtifactBody, normalize_content_type, parse_content_encoding,
         },
     },
-    cyder_domain::usage::{UsageEvidenceSource, UsageMeter},
+    cyder_transform::wire_usage::{WireEvidenceSource, WireMeter},
     cyder_transform::{
         ResponseApplicationOutcome, TransformContext, TransformDiagnosticCollector,
         TransformDiagnosticFact, TransformFailure, TransformOutcomeSummary, TransformSafeSummary,
@@ -144,9 +144,10 @@ fn observe_wire_usage(
     usage_required: bool,
 ) {
     let observation = match response_mode {
-        ProxyResponseMode::Generation { .. } => {
+        ProxyResponseMode::Conversation { .. } => {
             observe_channel_non_stream_generation_usage_bytes(body, channel_api, usage_required)
         }
+        ProxyResponseMode::Images { .. } => Ok(None),
         ProxyResponseMode::Utility {
             kind: UtilityResponseKind::Embeddings,
             ..
@@ -191,9 +192,9 @@ fn observe_materialized_output_image_count(
         return;
     };
     match evidence.observe_usage_meter(
-        UsageMeter::ImageOutputCount,
+        WireMeter::ImageOutputCount,
         output_image_count,
-        UsageEvidenceSource::DerivedExact,
+        WireEvidenceSource::DerivedExact,
     ) {
         Ok(true) => {}
         Ok(false) => crate::warn_event!(
@@ -204,12 +205,131 @@ fn observe_materialized_output_image_count(
     }
 }
 
+fn observe_native_v2_usage(
+    evidence: &RequestEvidenceHandle,
+    response_mode: ProxyResponseMode,
+    body: &[u8],
+) {
+    use cyder_domain::usage::v2::{
+        IMAGE_OUTPUT_FINAL, ImageResultClass, ImageResultIdentity, ImageResultSource,
+        UsageAccountingRole, UsageComponentObservation, UsageObservationSemantics,
+        UsageProducerProfileV2, UsageQuantitySource,
+    };
+
+    let observed = match response_mode {
+        ProxyResponseMode::Images {
+            bridge_to_gemini: false,
+            ..
+        } => evidence.usage_component_identity(1).and_then(|identity| {
+            cyder_transform::images::NativeImagesResponse::parse(body)
+                .ok()
+                .and_then(|response| {
+                    cyder_transform::images::observe_native_images_usage(
+                        identity,
+                        UsageProducerProfileV2::OpenAiImages,
+                        &response,
+                        evidence.component_image_spec(1).as_ref(),
+                    )
+                    .ok()
+                })
+        }),
+        ProxyResponseMode::Images {
+            bridge_to_gemini: true,
+            ..
+        } => evidence.usage_component_identity(1).and_then(|identity| {
+            cyder_transform::images_bridge::project_gemini_bridge_response(
+                &serde_json::from_slice(body).ok()?,
+                None,
+            )
+            .ok()?;
+            let mut observation = UsageComponentObservation::new(
+                identity,
+                UsageProducerProfileV2::GeminiImagesBridge,
+            )
+            .ok()?;
+            observation
+                .observe_quantity(
+                    IMAGE_OUTPUT_FINAL,
+                    1,
+                    UsageQuantitySource::GatewayObserved,
+                    UsageAccountingRole::Chargeable,
+                    UsageObservationSemantics::TerminalAbsolute,
+                )
+                .ok()?;
+            observation
+                .observe_image_result(
+                    ImageResultIdentity::new("gemini.images.bridge", "1").ok()?,
+                    ImageResultClass::Final,
+                    ImageResultSource::GatewayDecoded,
+                    evidence.component_image_spec(1),
+                    true,
+                    false,
+                )
+                .ok()?;
+            observation.observe_terminal();
+            Some(observation)
+        }),
+        ProxyResponseMode::Conversation {
+            native_image_output: true,
+            ..
+        } => evidence.usage_component_identity(1).and_then(|identity| {
+            let response = serde_json::from_slice(body).ok()?;
+            let mut reducer = cyder_transform::gemini_images::GeminiNativeImageReducer::default();
+            reducer.observe_chunk(&response).ok()?;
+            reducer.usage_observation(identity).ok()
+        }),
+        _ => None,
+    };
+    if let Some(observed) = observed
+        && !evidence.apply_native_usage_component(observed)
+    {
+        crate::warn_event!(
+            "usage.native_component_not_applied",
+            reason = "identity_mismatch_duplicate_or_terminal",
+        );
+    }
+
+    if matches!(
+        response_mode,
+        ProxyResponseMode::Conversation {
+            hosted_image_tool: true,
+            ..
+        }
+    ) {
+        let Some(identity) = evidence.usage_component_identity(2) else {
+            crate::error_event!("usage.hosted_image_tool_identity_missing");
+            return;
+        };
+        let Some(response) = serde_json::from_slice(body).ok() else {
+            crate::error_event!("usage.hosted_image_tool_response_invalid");
+            return;
+        };
+        let mut reducer =
+            cyder_transform::responses_image_tool::ResponsesImageToolReducer::default();
+        match reducer
+            .observe_non_stream_response(&response)
+            .and_then(|_| {
+                reducer.usage_observation(identity, evidence.component_image_spec(2).as_ref())
+            }) {
+            Ok(observation) => {
+                if !evidence.apply_native_usage_component(observation) {
+                    crate::warn_event!(
+                        "usage.hosted_image_tool_component_not_applied",
+                        reason = "identity_mismatch_duplicate_or_terminal",
+                    );
+                }
+            }
+            Err(_) => crate::error_event!("usage.hosted_image_tool_response_invalid"),
+        }
+    }
+}
+
 fn observe_explicit_wire_outcome(
     evidence: &RequestEvidenceHandle,
     response_mode: ProxyResponseMode,
     body: &[u8],
 ) {
-    let ProxyResponseMode::Generation {
+    let ProxyResponseMode::Conversation {
         upstream_protocol: cyder_domain::enums::UpstreamProtocol::Responses,
         ..
     } = response_mode
@@ -382,7 +502,7 @@ pub(super) async fn handle_non_streaming_response(
             content_encoding = complete_body.encoding.as_str(),
         );
         let output_image_count = match response_mode {
-            ProxyResponseMode::Generation { .. }
+            ProxyResponseMode::Conversation { .. }
                 if matches!(
                     channel_api.channel_type,
                     cyder_domain::channel::ChannelType::Deepseek
@@ -391,7 +511,7 @@ pub(super) async fn handle_non_streaming_response(
             {
                 None
             }
-            ProxyResponseMode::Generation {
+            ProxyResponseMode::Conversation {
                 upstream_protocol, ..
             } => serde_json::from_slice::<serde_json::Value>(&decompressed_body)
                 .ok()
@@ -399,6 +519,25 @@ pub(super) async fn handle_non_streaming_response(
                     materialized_response_output_image_count(&body, upstream_protocol)
                 }),
             ProxyResponseMode::Utility { .. } => None,
+            ProxyResponseMode::Images {
+                bridge_to_gemini, ..
+            } => {
+                if bridge_to_gemini {
+                    serde_json::from_slice::<serde_json::Value>(&decompressed_body)
+                        .ok()
+                        .and_then(|response| {
+                            cyder_transform::images_bridge::project_gemini_bridge_response(
+                                &response, None,
+                            )
+                            .ok()
+                        })
+                        .map(|_| 1)
+                } else {
+                    cyder_transform::images::NativeImagesResponse::parse(&decompressed_body)
+                        .ok()
+                        .and_then(|response| i64::try_from(response.data.len()).ok())
+                }
+            }
         };
         let upstream_response_capture = complete_upstream_response_capture(
             artifact_store,
@@ -419,13 +558,17 @@ pub(super) async fn handle_non_streaming_response(
                 true,
             );
             observe_materialized_output_image_count(&context.evidence, output_image_count);
+            observe_native_v2_usage(&context.evidence, response_mode, &decompressed_body);
             observe_explicit_wire_outcome(&context.evidence, response_mode, &decompressed_body);
             context.evidence.mark_usage_final();
         }
-        let is_generation_response = matches!(response_mode, ProxyResponseMode::Generation { .. });
+        let is_generation_response = matches!(
+            response_mode,
+            ProxyResponseMode::Conversation { .. } | ProxyResponseMode::Images { .. }
+        );
         let mut utility_observation_degraded = false;
         let transformed = match response_mode {
-            ProxyResponseMode::Generation {
+            ProxyResponseMode::Conversation {
                 downstream_protocol,
                 ..
             } => process_success_response_body_for_channel_api(
@@ -476,6 +619,40 @@ pub(super) async fn handle_non_streaming_response(
                     ResponseApplicationOutcome::Success,
                     Default::default(),
                 ))
+            }
+            ProxyResponseMode::Images {
+                bridge_to_gemini, ..
+            } => {
+                let projected = if bridge_to_gemini {
+                    serde_json::from_slice::<serde_json::Value>(&decompressed_body)
+                        .map_err(|_| ())
+                        .and_then(|response| {
+                            cyder_transform::images_bridge::project_gemini_bridge_response(
+                                &response, None,
+                            )
+                            .map_err(|_| ())
+                        })
+                } else {
+                    cyder_transform::images::NativeImagesResponse::parse(&decompressed_body)
+                        .map(|_| decompressed_body.clone())
+                        .map_err(|_| ())
+                };
+                match projected {
+                    Ok(body) => Ok((
+                        body,
+                        ResponseApplicationOutcome::Success,
+                        Default::default(),
+                    )),
+                    Err(_) => Err(cyder_transform::transform_failure(
+                        cyder_domain::request_evidence::TransformFailureOrigin::UpstreamPayload,
+                        cyder_domain::request_evidence::TransformPhase::ResponseDecode,
+                        cyder_domain::request_evidence::TransformSemanticUnit::ResponseEnvelope,
+                        cyder_domain::request_evidence::TransformReasonCode::InvalidProtocolShape,
+                        Some(cyder_transform::TransformSafeSummary::from_bytes(
+                            &decompressed_body,
+                        )),
+                    )),
+                }
             }
         };
         let (final_body, application_outcome, mut transform_summary) = match transformed {

@@ -1,5 +1,10 @@
 {
-  "pricing": { "tabs": { "rateCards": "费率卡", "adjustments": "价格调整" } },
+  "pricing": {
+    "tabs": {
+      "rateCards": "费率卡",
+      "adjustments": "价格调整"
+    }
+  },
   "catalog": {
     "tabs": {
       "providers": "渠道",
@@ -206,7 +211,14 @@
   "dashboard": {
     "title": "仪表盘",
     "period": {
-      "ranges": { "today": "今天", "yesterday": "昨天", "last7": "近 7 天", "last30": "近 30 天", "month": "本月", "previousMonth": "上月" },
+      "ranges": {
+        "today": "今天",
+        "yesterday": "昨天",
+        "last7": "近 7 天",
+        "last30": "近 30 天",
+        "month": "本月",
+        "previousMonth": "上月"
+      },
       "range": "时间范围",
       "provider": "渠道",
       "allProviders": "全部渠道",
@@ -248,8 +260,17 @@
       },
       "loadFailed": "周期数据暂时不可用"
     },
-    "latestFx": { "title": "最新汇率" },
-    "activeRuntime": { "title": "最近一小时活跃渠道", "provider": "渠道 / 通道 API", "requests": "请求", "successRate": "成功率", "latency": "总耗时", "lastRequest": "最近请求" },
+    "latestFx": {
+      "title": "最新汇率"
+    },
+    "activeRuntime": {
+      "title": "最近一小时活跃渠道",
+      "provider": "渠道 / 通道 API",
+      "requests": "请求",
+      "successRate": "成功率",
+      "latency": "总耗时",
+      "lastRequest": "最近请求"
+    },
     "sections": {
       "resources": {
         "title": "系统资源"
@@ -384,7 +405,7 @@
     "operationsGroups": {
       "degraded": "观测到劣化的渠道",
       "topErrors": "最近错误最多"
-   },
+    },
     "transform": {
       "title": "转换诊断",
       "window": "{window}窗口 · 范围内 {scope} 个请求",
@@ -707,303 +728,7 @@
     }
   },
   "costPage": {
-    "title": "成本分析",
-    "description": "查看网关请求的投影成本、用量、覆盖情况与证据。",
-    "common": {
-      "requests": "个请求"
-    },
-    "filter": {
-      "title": "分析范围",
-      "description": "URL 会保留半开时间范围和每个单值筛选条件。",
-      "all": "全部",
-      "start": "开始时间",
-      "end": "结束时间",
-      "timezone": "IANA 时区",
-      "serverTimezone": "使用服务端时区",
-      "currency": "币种",
-      "currencyPartition": "全部币种（仅覆盖率）",
-      "apiKey": "API Key",
-      "provider": "Provider",
-      "model": "模型",
-      "channelType": "通道类型",
-      "channelApi": "通道 API",
-      "logicalModel": "Logical Model",
-      "requestedNamespace": "请求命名空间",
-      "requestedVariant": "请求变体",
-      "deletedSnapshot": "已删除快照",
-      "directRequests": "直接请求",
-      "unresolvedLogicalRequests": "未解析 Logical 请求",
-      "unknownNamespaceRequests": "未知命名空间请求",
-      "appliedLogicalFilters": "已应用的 Logical 身份筛选",
-      "removeFilter": "移除{label}筛选",
-      "snapshotUnavailable": "历史快照",
-      "advanced": "协议与证据筛选",
-      "downstreamProtocol": "下游协议",
-      "upstreamProtocol": "上游协议",
-      "modelKind": "模型类型",
-      "requestStatus": "请求状态",
-      "usageCompleteness": "用量完整度",
-      "usageFinality": "用量终态",
-      "ratingStatus": "计价状态",
-      "interval": "趋势粒度",
-      "topN": "Top N",
-      "preset24Hours": "24 小时",
-      "preset7Days": "7 天",
-      "preset30Days": "30 天",
-      "preset90Days": "90 天",
-      "apply": "应用筛选",
-      "reset": "重置",
-      "invalidRange": "请选择有效且非空的时间范围。",
-      "invalidTimezone": "请输入有效的 IANA 时区，或留空使用服务端回退。"
-    },
-    "interval": {
-      "auto": "自动",
-      "minute": "分钟",
-      "hour": "小时",
-      "day": "天",
-      "month": "月"
-    },
-    "requestStatus": {
-      "success": "成功",
-      "error": "错误",
-      "cancelled": "已取消"
-    },
-    "usageCompleteness": {
-      "complete": "完整",
-      "partial": "部分"
-    },
-    "usageFinality": {
-      "final": "终态",
-      "nonFinal": "非终态"
-    },
-    "ratingStatus": {
-      "rated": "已计价",
-      "partiallyRated": "部分计价",
-      "unrated": "未计价",
-      "ratingFailed": "计价失败",
-      "notBillable": "不计费"
-    },
-    "contextState": {
-      "resolved": "已解析",
-      "missingBinding": "缺少绑定",
-      "missingEffectiveVersion": "缺少生效版本",
-      "resolutionFailed": "解析失败"
-    },
-    "usageEvidence": {
-      "providerReported": "Provider 报告",
-      "derivedExact": "精确派生",
-      "unavailable": "不可用"
-    },
-    "usageBillability": {
-      "billable": "可计费",
-      "notBillable": "不可计费"
-    },
-    "projection": {
-      "title": "投影新鲜度",
-      "description": "分析数据来自终态请求证据派生的当前不可变投影。",
-      "healthy": "健康",
-      "degraded": "降级",
-      "rebuilding": "重建中",
-      "rebuildFailed": "重建失败",
-      "unavailable": "不可用",
-      "epoch": "Epoch {epoch}",
-      "rebuildingDescription": "投影正在重建；新 epoch 就绪前不会展示已被替代的分析。",
-      "rebuildFailedDescription": "最近一次重建失败。再次重建前请检查恢复状态。",
-      "upgradeRebuildRequired": "投影 schema 已变化，分析数据按设计不可用。请检查恢复边界后，由管理员显式启动 V2 rebuild；任何事实都不会被改写。",
-      "analysisHiddenRebuilding": "新投影 epoch 重建期间，分析数据已隐藏。",
-      "analysisHiddenFailed": "投影重建失败，分析数据已隐藏。",
-      "lag": "新鲜度延迟",
-      "lagMilliseconds": "{value} 毫秒",
-      "lagSeconds": "{value} 秒",
-      "lagMinutes": "{value} 分钟",
-      "sourceWatermark": "事实水位",
-      "projectedWatermark": "投影水位",
-      "lastSuccess": "最近成功",
-      "pendingRepaired": "待处理 / 已修复",
-      "failed": "失败"
-    },
-    "recovery": {
-      "open": "恢复",
-      "title": "投影恢复",
-      "description": "先预览有界 reconciliation，再修复记录；也可将完整投影重建到新 epoch。",
-      "reconciliationTitle": "有界 Reconciliation",
-      "reconciliationDescription": "预览会在当前时间范围内无写入地分类最多 500 个候选。",
-      "preview": "刷新预览",
-      "run": "执行修复",
-      "rebuildTitle": "完整重建",
-      "rebuildDescription": "重建会创建新投影 epoch，并在验证成功前隐藏已被替代的分析。",
-      "upgradeRebuildDescription": "本次 schema 升级只清除了可重建投影。启动 V2 rebuild 必须由管理员显式确认；RequestRecord、UsageFact、CostFact、Evidence 与 Artifact 历史均保持不变。",
-      "rebuild": "开始完整重建",
-      "counts": {
-        "scanned": "已扫描",
-        "pending": "待处理",
-        "missing": "缺失投影",
-        "conflict": "指纹冲突",
-        "corrupt": "损坏子项",
-        "invalid": "无效引用",
-        "failed": "失败",
-        "repaired": "已修复"
-      }
-    },
-    "export": {
-      "action": "导出 CSV",
-      "title": "导出请求成本证据",
-      "description": "服务端会精确预检范围，并把确认操作绑定到当前筛选条件。",
-      "previewing": "正在检查导出范围…",
-      "rows": "精确行数",
-      "timezone": "有效时区",
-      "range": "半开时间范围",
-      "sensitiveWarning": "CSV 包含请求运维元数据、API Key 前缀与末四位、上下文快照和请求级成本证据。请谨慎存储和分享。",
-      "confirm": "确认并下载",
-      "browserSaveFailed": "浏览器无法保存已生成的 CSV，请重试下载。",
-      "identityTitle": "身份列与当前范围",
-      "identityDescription": "每个导出行都包含请求时 requested identity、不可变 Logical 快照及当前存在性，以及实际物理 Provider/Model/通道 API 列。",
-      "requestedIdentity": "请求身份",
-      "logicalIdentity": "Logical 身份",
-      "physicalIdentity": "物理身份"
-    },
-    "analysis": {
-      "loading": "正在加载成本分析…",
-      "empty": "当前范围内没有请求",
-      "emptyDescription": "请调整时间范围或筛选条件以查看其他投影范围。"
-    },
-    "coverage": {
-      "title": "请求与计价覆盖率",
-      "total": "请求总数",
-      "billable": "已调度可计费",
-      "nonBillable": "不计费",
-      "notDispatched": "未调度",
-      "assignedCurrency": "已分配币种",
-      "unassignedCurrency": "币种未知",
-      "ratingEvidenceMissing": "缺失计价证据"
-    },
-    "currency": {
-      "title": "币种分区",
-      "onlyUnknown": "此范围内全部请求的本地币种均未知，因此不会展示成本总额、平均值、趋势或排名。",
-      "requestsRated": "{requests} 个请求 · {rated} 个已计价"
-    },
-    "money": {
-      "title": "{currency} 成本摘要",
-      "complete": "完整成本",
-      "known": "已知成本",
-      "lowerBound": "已知下限",
-      "averageRated": "已计价请求平均成本",
-      "knownPerBillable": "已知成本 / 可计费请求",
-      "completeRatedContribution": "完整计价贡献",
-      "partialKnownContribution": "部分计价已知贡献",
-      "failedKnownContribution": "计价失败已知贡献"
-    },
-    "usage": {
-      "title": "用量证据",
-      "billability": "计费属性",
-      "coverage": "{known} 个已知 / {applicable} 个适用",
-      "tokenUncachedInput": "未缓存输入 Token",
-      "tokenCacheWrite": "缓存写入 Token",
-      "tokenCacheRead": "缓存读取 Token",
-      "tokenOutput": "输出 Token",
-      "requestCount": "请求计数",
-      "imageInputCount": "输入图片数",
-      "imageOutputCount": "输出图片数",
-      "reasoningOutputTokens": "推理输出 Token",
-      "imageInputTokens": "图片输入 Token",
-      "imageOutputTokens": "图片输出 Token"
-    },
-    "charts": {
-      "title": "趋势",
-      "requestTrend": "请求趋势",
-      "usageTrend": "用量趋势",
-      "usageMetric": "用量指标",
-      "costTrend": "成本趋势",
-      "requests": "请求数",
-      "timezone": "有效时区",
-      "utcBoundary": "UTC 边界",
-      "partialBucket": "边界部分桶",
-      "completeBucket": "完整桶"
-    },
-    "top": {
-      "provider": "Provider 排名",
-      "model": "模型排名",
-      "apiKey": "API Key 排名",
-      "channelApi": "通道 API 排名",
-      "logicalModel": "请求 Logical 身份排名",
-      "empty": "当前范围没有排名数据。"
-    },
-    "logicalBucket": {
-      "direct": "直接请求",
-      "unresolved": "未解析 Logical 请求",
-      "unknown": "未知请求身份",
-      "deleted": "已删除快照"
-    },
-    "gaps": {
-      "title": "证据缺口",
-      "empty": "当前范围没有证据缺口。"
-    },
-    "gapCode": {
-      "RATING_EVIDENCE_MISSING": "缺失计价证据",
-      "USAGE_EVIDENCE_MISSING": "缺失用量证据",
-      "MISSING_BINDING": "缺失 Rate Card 绑定",
-      "MISSING_EFFECTIVE_VERSION": "缺失有效 Rate Card 版本",
-      "MISSING_USAGE": "缺失必要用量",
-      "MISSING_PRICE": "缺失必要价格",
-      "TIER_BASIS_UNAVAILABLE": "阶梯依据不可用",
-      "OVERFLOW": "金额溢出",
-      "CONTEXT_RESOLUTION_FAILED": "计价上下文解析失败",
-      "INTERNAL_RATING_FAILURE": "内部计价失败",
-      "PROJECTION_INTEGRITY": "投影完整性异常"
-    },
-    "requests": {
-      "title": "请求证据",
-      "loading": "正在加载请求证据…",
-      "empty": "没有请求记录匹配当前范围。",
-      "request": "请求身份",
-      "context": "上下文快照",
-      "status": "状态",
-      "rating": "计价",
-      "knownCost": "本地成本证据",
-      "gaps": "缺口",
-      "gapCount": "{count} 个缺口",
-      "inspect": "查看成本证据",
-      "firstPage": "第一页",
-      "nextPage": "下一页"
-    },
-    "detail": {
-      "title": "请求成本证据",
-      "identity": "请求与上下文快照",
-      "requestIdentity": "请求与 Logical 身份",
-      "requestedFullName": "请求完整名称",
-      "requestedBaseName": "请求基础名称",
-      "requestedNamespaceVariant": "命名空间 / 变体",
-      "requestedSuffix": "请求后缀",
-      "logicalSnapshot": "不可变 Logical 快照",
-      "unresolvedLogical": "该请求使用 Logical 命名空间，但未形成有效的不可变 Logical 快照。",
-      "currentLogicalHint": "当前 Logical Model 仍存在；可打开查看现有 Availability，请求时快照不会改变。",
-      "deletedLogicalReadOnly": "当前 Logical Model 已删除；此历史快照保持只读且不提供变更入口。",
-      "unresolvedLogicalReadOnly": "没有形成有效 Logical 快照，因此没有可打开的当前对象。",
-      "openLogical": "打开当前 Logical Model",
-      "costEvent": "请求收到时间（分析归属）",
-      "protocol": "Wire 协议",
-      "localCost": "本地成本证据",
-      "calculated": "计算金额",
-      "sourceCalculated": "原币 CostFact 金额",
-      "knownSubtotal": "已知小计",
-      "contextState": "计价上下文",
-      "rateCard": "Rate Card / 版本",
-      "pricingAdjustment": "价格调整",
-      "snapshotEvidence": "这是历史快照证据，不会用当前资源数据替换。",
-      "contextUnavailable": "历史上下文不可用",
-      "openRecord": "打开请求记录",
-      "settlementTitle": "额度结算",
-      "settlementDescription": "请求级结算事实独立加载，绝不会改变 Cost Explorer 的原币汇总。",
-      "settlementLoading": "正在加载结算事实……",
-      "settlementLoadFailed": "结算事实当前不可用；上方原币成本保持不变。"
-    },
-    "errors": {
-      "scopeTooLarge": "当前范围超过 1,000,000 条投影请求，请缩小时间范围或筛选条件。",
-      "projectionUnavailable": "成本投影当前不可用，请检查恢复状态后重试。",
-      "exportTooLarge": "当前导出超过 50,000 行，请缩小时间范围或筛选条件。",
-      "rebuildInProgress": "已有 reconciliation 或 rebuild 操作正在进行。",
-      "amountOutOfRange": "聚合金额超出浏览器安全输出范围，请缩小查询范围。"
-    }
+    "title": "成本分析"
   },
   "providerRuntimePage": {
     "title": "渠道 Runtime",
@@ -1131,37 +856,7 @@
     "title": "设置",
     "back": "返回管理控制台",
     "costAnalysis": {
-      "title": "成本分析",
-      "description": "查看并重建成本分析的派生投影。",
-      "projection": "请求投影",
-      "epoch": "世代 {epoch}",
-      "lastCompleted": "最近一次重建完成时间：{value}",
-      "loadFailed": "暂时无法获取成本分析投影状态。",
-      "upgradeRequired": "此现有系统需要手动重建一次，之后才能使用成本分析。不可变的用量与成本事实不会被修改。",
-      "rebuildingDescription": "投影正在后台重建，本页会自动刷新状态。",
-      "rebuildFailedDescription": "上一次投影重建失败。请检查服务日志并排除原因后重新启动。",
-      "readyDescription": "投影已就绪。新安装不需要执行初始重建。",
-      "rebuild": "重建投影",
-      "started": "成本分析重建已启动",
-      "startFailed": "启动成本分析重建失败。",
-      "status": {
-        "unavailable": "不可用",
-        "ready": "已就绪",
-        "degraded": "已降级",
-        "rebuilding": "重建中",
-        "rebuildFailed": "需要重建"
-      },
-      "notice": {
-        "title": "成本分析需要重建",
-        "description": "本次升级变更了成本分析的派生投影。请在方便时前往设置手动启动重建。网关请求和不可变成本证据不受影响。",
-        "later": "稍后处理",
-        "openSettings": "前往设置"
-      },
-      "confirm": {
-        "title": "重建成本分析投影？",
-        "description": "系统会依据不可变的请求、用量和成本事实在后台重建。完成前成本分析暂不可用。",
-        "action": "开始重建"
-      }
+      "title": "成本分析"
     },
     "fx": {
       "lastObserved": "最近观测时间"
@@ -1223,7 +918,7 @@
       "durationMaxLabel": "最大总耗时",
       "knownTokensMinLabel": "已知 Token 下界最小值",
       "knownTokensMaxLabel": "已知 Token 下界最大值",
-      "helpText": "筛选条件采用精确值或固定类型；应用后会开启新的 keyset 游标链。",
+      "helpText": "筛选条件采用精确值或固定类型；应用后会开启新的快照分页。",
       "applyButton": "应用筛选",
       "resetButton": "重置",
       "showFilters": "展开筛选",
@@ -1424,6 +1119,7 @@
       },
       "usageSource": {
         "PROVIDER_REPORTED": "Provider 报告",
+        "PROVIDER_RESPONSE": "Provider 响应",
         "DERIVED_EXACT": "精确派生",
         "UNAVAILABLE": "不可用"
       },
@@ -1596,7 +1292,6 @@
         "retryAfterMs": "建议重试时间",
         "strategy": "选择策略",
         "providerKeyId": "Provider Key ID",
-        "modelId": "模型 ID",
         "suffix": "已解析后缀",
         "suffixTruncated": "后缀已截断",
         "suffixOriginalBytes": "后缀原始字节数",
@@ -1705,7 +1400,64 @@
         "RESPONSES": "Responses",
         "ANTHROPIC": "Anthropic",
         "GEMINI": "Gemini",
-        "GENERATION": "生成",
+        "CONVERSATION": "会话",
+        "IMAGE_GENERATION": "图片生成",
+        "IMAGE_EDIT": "图片编辑",
+        "EMBEDDING": "嵌入",
+        "RERANK": "重排",
+        "COUNT_TOKENS": "Token 计数",
+        "COMPLETE": "完整",
+        "PARTIAL": "部分",
+        "FINAL": "最终",
+        "NON_FINAL": "非最终",
+        "RATED": "已计价",
+        "PARTIALLY_RATED": "部分计价",
+        "UNRATED": "未计价",
+        "RATING_FAILED": "计价失败",
+        "NOT_BILLABLE": "不计费",
+        "SETTLED": "已结算",
+        "PARTIALLY_SETTLED": "部分结算",
+        "UNSETTLED": "未结算",
+        "PRIMARY": "主模型",
+        "HOSTED_IMAGE_TOOL": "托管图片工具",
+        "TOKEN": "Token",
+        "IMAGE": "图片",
+        "INPUT": "输入",
+        "OUTPUT": "输出",
+        "TOTAL": "总量",
+        "TEXT": "文本",
+        "ALL": "全部",
+        "NOT_APPLICABLE": "不适用",
+        "UNCACHED": "未缓存",
+        "READ": "缓存读取",
+        "WRITE": "缓存写入",
+        "AGGREGATE": "聚合",
+        "STANDARD": "标准",
+        "REASONING": "推理",
+        "REFERENCE_IMAGE": "参考图片",
+        "MASK_IMAGE": "蒙版图片",
+        "FINAL_IMAGE": "最终图片",
+        "PROVIDER_TOTAL": "供应商总量",
+        "COMPONENT": "组成",
+        "INVOCATION": "调用",
+        "CHARGEABLE": "可计费数量",
+        "BILLABLE_LEAF": "可计费数量",
+        "DETAIL": "明细数量",
+        "RECONCILIATION_TOTAL": "对账总量",
+        "EXCLUSIVE": "互斥",
+        "KNOWN": "已知",
+        "UNKNOWN": "未知",
+        "PROVIDER_REPORTED": "供应商报告",
+        "GATEWAY_OBSERVED": "网关观测",
+        "CONTRACT_GUARANTEED": "契约保证",
+        "CALCULATED_RESIDUAL": "计算残差",
+        "NOT_OBSERVED": "未观测",
+        "MISSING_PARTITION_MEMBER": "缺少分区成员",
+        "CONFLICTING_OBSERVATION": "观测冲突",
+        "SNAPSHOT_REGRESSION": "快照回退",
+        "TERMINAL_NOT_OBSERVED": "未观测到终态",
+        "PROVIDER_RESPONSE": "供应商响应",
+        "MISSING_FX": "缺少汇率",
         "responses": "Responses API",
         "chat_completions": "Chat Completions API",
         "openai_chat": "OpenAI 兼容 Chat API",
@@ -1975,134 +1727,164 @@
     },
     "payload": {
       "title": "Payload Evidence",
-    "description": "查看请求与响应的四阶段链路，包括完整 Body 与已保存的流式原子前缀。元数据按需加载，正文只会在主动查看或下载时获取。",
-    "workbench": {
-      "description": "先定位证据阶段，再执行一个有界的浏览器分析动作。采集、读取验证与分析完成度分别呈现。",
-      "stageMatrix": "四阶段证据矩阵",
-      "stageMatrixDescription": "读取正文前，先选择阶段并核对采集、对象、表示、大小和当前可读性。",
-      "sizes": "应用层 / 存储",
-      "readEligibility": "当前可读性",
-      "partialReason": "已保存前缀：{reason}",
-      "eligibility": {
-        "inspect-json": "可查看 JSON、搜索和下载",
-        "inspect-text": "可查看文本、搜索和下载",
-        "search-download": "可搜索或下载；超过内联查看上限",
-        "search-only": "仅可搜索",
-        "download-only": "不透明证据；仅可下载",
-        "capture-failed": "采集失败；无可读对象",
-        "object-not-present": "对象当前不可用",
-        "source-encoded": "源编码证据保持不透明",
-        "size-unavailable": "应用层大小不可用",
-        "not-formed": "阶段未形成"
+      "description": "查看请求与响应的四阶段链路，包括完整 Body 与已保存的流式原子前缀。元数据按需加载，正文只会在主动查看或下载时获取。",
+      "workbench": {
+        "description": "先定位证据阶段，再执行一个有界的浏览器分析动作。采集、读取验证与分析完成度分别呈现。",
+        "stageMatrix": "四阶段证据矩阵",
+        "stageMatrixDescription": "读取正文前，先选择阶段并核对采集、对象、表示、大小和当前可读性。",
+        "sizes": "应用层 / 存储",
+        "readEligibility": "当前可读性",
+        "partialReason": "已保存前缀：{reason}",
+        "eligibility": {
+          "inspect-json": "可查看 JSON、搜索和下载",
+          "inspect-text": "可查看文本、搜索和下载",
+          "search-download": "可搜索或下载；超过内联查看上限",
+          "search-only": "仅可搜索",
+          "download-only": "不透明证据；仅可下载",
+          "capture-failed": "采集失败；无可读对象",
+          "object-not-present": "对象当前不可用",
+          "source-encoded": "源编码证据保持不透明",
+          "size-unavailable": "应用层大小不可用",
+          "not-formed": "阶段未形成"
+        },
+        "evidenceAxes": "Payload 三个独立证据轴",
+        "captureAxis": "采集",
+        "captureAxisDescription": "COMPLETE、PARTIAL 或 FAILED 仅描述网关保存了什么。",
+        "readAxis": "读取验证",
+        "readAxisDescription": "应用字节流到达并通过校验的 EOF 后才标记为已验证。",
+        "analysisAxis": "分析",
+        "analysisAxisDescription": "完成、截断、资源停止或无结果仅描述浏览器分析。",
+        "analysisTitle": "分析工作台",
+        "analysisDescription": "动作在一个同源 Worker 内运行，并受固定字节、时间、节点和结果上限约束。",
+        "modeLabel": "Payload 分析模式",
+        "modes": {
+          "inspect": "查看",
+          "compare": "比较",
+          "search": "搜索",
+          "events": "事件"
+        },
+        "stageMatrixModes": {
+          "inspect": "证据阶段",
+          "compare": "比较链路",
+          "search": "搜索阶段",
+          "events": "响应阶段"
+        },
+        "searchScope": "范围",
+        "currentStage": "当前阶段",
+        "allStages": "全部可读阶段",
+        "searchLiteral": "字面查询",
+        "searchPlaceholder": "空白字符有意义",
+        "caseMode": "大小写匹配",
+        "exact": "精确",
+        "asciiInsensitive": "忽略 ASCII 大小写",
+        "direction": "方向",
+        "directions": {
+          "upstream": "上游",
+          "downstream": "下游",
+          "both": "双向"
+        },
+        "dispatch": "派发状态",
+        "dispatches": {
+          "all": "全部记录",
+          "dispatched": "已派发",
+          "non-dispatched": "未派发"
+        },
+        "downstreamWire": "下游 Wire",
+        "upstreamWire": "上游 Wire",
+        "sameWireHint": "同 Wire 的有限 JSON pair 会生成结构差异。",
+        "crossWireHint": "不同 Wire 只并排呈现；语义转换证据由 Transform 负责。",
+        "run": "运行分析",
+        "rerun": "从源重新运行",
+        "actions": {
+          "inspect": "查看内容",
+          "compare": "比较请求",
+          "search": "搜索",
+          "events": "解析事件"
+        },
+        "ready": {
+          "inspect": "从源读取所选 JSON 或小文本 Artifact。",
+          "compare": "从源读取 request 或 response 的两个 JSON Artifact。",
+          "search": "按固定证据顺序扫描可读 UTF-8 阶段。",
+          "events": "按方向独立解析已保存的 SSE 记录；不推断事件时间。"
+        },
+        "unavailable": {
+          "metadata-unavailable": "Payload 元数据不可用。",
+          "stage-unreadable": "所选阶段没有可读对象。",
+          "inspect-size-limit": "该阶段超过内联查看上限；请使用搜索或下载。",
+          "inspect-content-type": "二进制、未知或源编码证据不可查看。",
+          "pair-unavailable": "pair 的两个 JSON 阶段都必须可读且不超过查看上限。",
+          "upstream-wire-unavailable": "未记录选定的上游 Wire family。",
+          "search-query-required": "请输入非空字面查询；空白会保留。",
+          "no-readable-stage": "所选范围没有可用于此分析的阶段。",
+          "response-not-streaming": "事件检查要求实际响应为流式。",
+          "events-response-only": "事件检查仅适用于响应阶段。"
+        },
+        "scanned": "已扫描 {current} / {total} 应用层字节",
+        "elapsed": "已用 {seconds} 秒",
+        "retained": "Worker 当前保留 {bytes} 个有界输入字节",
+        "actionFailed": "分析未产生可用结果",
+        "noResult": "此模式暂无结果",
+        "noResultDescription": "选择有效阶段并显式运行分析；返回此 Tab 不会自动重跑。",
+        "completion": {
+          "complete": "分析完成",
+          "truncated": "结果已截断",
+          "resource-stop": "资源停止",
+          "no-result": "无结果"
+        },
+        "resultResources": "保留节点 {nodes} · 结果集 {results}",
+        "path": "路径",
+        "type": "类型",
+        "value": "有界值",
+        "children": "{count} 个子项",
+        "previewTruncated": "（预览已截断）",
+        "showMore": "显示更多（剩余 {count}）",
+        "sideBySide": {
+          "cross-wire": "跨 Wire 证据仅并排呈现",
+          "streaming-response": "流式响应 JSON 仅并排呈现，不生成差异"
+        },
+        "transformHint": "请打开诊断 Tab 查看网关负责的协议转换证据。",
+        "diffSummary": "返回 {count} 项结构差异",
+        "searchSummary": "返回 {count} 项字面命中",
+        "eventsSummary": "返回 {count} 条匹配 SSE 记录",
+        "line": "第 {line} 行",
+        "recordsScanned": "已扫描 {count} 条记录",
+        "dispatched": "已派发",
+        "notDispatched": "未派发",
+        "readVerified": "读取已验证",
+        "readUnverified": "读取未验证",
+        "sse": {
+          "expand": "展开 SSE 事件 {order}",
+          "collapse": "收起 SSE 事件 {order}",
+          "field": {
+            "event": "事件",
+            "id": "ID",
+            "data": "数据"
+          },
+          "emptyValue": "（空）",
+          "previewOnly": "这里只显示保留的有界预览，不代表完整 JSON 值。",
+          "range": "字节 {start}–{end}",
+          "retry": "重试 {milliseconds} 毫秒"
+        },
+        "analysisUnavailable": "分析结果不可用"
       },
-      "evidenceAxes": "Payload 三个独立证据轴",
-      "captureAxis": "采集",
-      "captureAxisDescription": "COMPLETE、PARTIAL 或 FAILED 仅描述网关保存了什么。",
-      "readAxis": "读取验证",
-      "readAxisDescription": "应用字节流到达并通过校验的 EOF 后才标记为已验证。",
-      "analysisAxis": "分析",
-      "analysisAxisDescription": "完成、截断、资源停止或无结果仅描述浏览器分析。",
-      "analysisTitle": "分析工作台",
-      "analysisDescription": "动作在一个同源 Worker 内运行，并受固定字节、时间、节点和结果上限约束。",
-      "modeLabel": "Payload 分析模式",
-      "modes": { "inspect": "查看", "compare": "比较", "search": "搜索", "events": "事件" },
-      "stageMatrixModes": { "inspect": "证据阶段", "compare": "比较链路", "search": "搜索阶段", "events": "响应阶段" },
-      "searchScope": "范围",
-      "currentStage": "当前阶段",
-      "allStages": "全部可读阶段",
-      "searchLiteral": "字面查询",
-      "searchPlaceholder": "空白字符有意义",
-      "caseMode": "大小写匹配",
-      "exact": "精确",
-      "asciiInsensitive": "忽略 ASCII 大小写",
-      "direction": "方向",
-      "directions": { "upstream": "上游", "downstream": "下游", "both": "双向" },
-      "dispatch": "派发状态",
-      "dispatches": { "all": "全部记录", "dispatched": "已派发", "non-dispatched": "未派发" },
-      "downstreamWire": "下游 Wire",
-      "upstreamWire": "上游 Wire",
-      "sameWireHint": "同 Wire 的有限 JSON pair 会生成结构差异。",
-      "crossWireHint": "不同 Wire 只并排呈现；语义转换证据由 Transform 负责。",
-      "run": "运行分析",
-      "rerun": "从源重新运行",
-      "actions": {
-        "inspect": "查看内容",
-        "compare": "比较请求",
-        "search": "搜索",
-        "events": "解析事件"
+      "output": {
+        "download": "下载所选阶段",
+        "downloading": "正在下载...",
+        "copyComplete": "复制完整内容",
+        "copyPath": "复制路径",
+        "copyValue": "复制值",
+        "copySnippet": "复制片段",
+        "copyField": "复制 {field}",
+        "eofTail": "未终止的 EOF 尾部预览",
+        "copyEofTail": "复制 EOF 预览",
+        "copied": "已复制",
+        "copyFailed": "复制失败",
+        "copyTooLarge": "该值超过 2 MiB 复制上限",
+        "export": "导出有界结果",
+        "exportTitle": "导出客户端派生的 Payload 证据？",
+        "exportWarning": "此 UTF-8 JSON 文件包含敏感的 Payload 派生数据，以及下方显示的完整分析查询或过滤条件。如不希望包含这些参数，请取消导出。",
+        "confirmExport": "导出敏感结果"
       },
-      "ready": {
-        "inspect": "从源读取所选 JSON 或小文本 Artifact。",
-        "compare": "从源读取 request 或 response 的两个 JSON Artifact。",
-        "search": "按固定证据顺序扫描可读 UTF-8 阶段。",
-        "events": "按方向独立解析已保存的 SSE 记录；不推断事件时间。"
-      },
-      "unavailable": {
-        "metadata-unavailable": "Payload 元数据不可用。",
-        "stage-unreadable": "所选阶段没有可读对象。",
-        "inspect-size-limit": "该阶段超过内联查看上限；请使用搜索或下载。",
-        "inspect-content-type": "二进制、未知或源编码证据不可查看。",
-        "pair-unavailable": "pair 的两个 JSON 阶段都必须可读且不超过查看上限。",
-        "upstream-wire-unavailable": "未记录选定的上游 Wire family。",
-        "search-query-required": "请输入非空字面查询；空白会保留。",
-        "no-readable-stage": "所选范围没有可用于此分析的阶段。",
-        "response-not-streaming": "事件检查要求实际响应为流式。",
-        "events-response-only": "事件检查仅适用于响应阶段。"
-      },
-      "scanned": "已扫描 {current} / {total} 应用层字节",
-      "elapsed": "已用 {seconds} 秒",
-      "retained": "Worker 当前保留 {bytes} 个有界输入字节",
-      "actionFailed": "分析未产生可用结果",
-      "noResult": "此模式暂无结果",
-      "noResultDescription": "选择有效阶段并显式运行分析；返回此 Tab 不会自动重跑。",
-      "completion": { "complete": "分析完成", "truncated": "结果已截断", "resource-stop": "资源停止", "no-result": "无结果" },
-      "resultResources": "保留节点 {nodes} · 结果集 {results}",
-      "path": "路径",
-      "type": "类型",
-      "value": "有界值",
-      "children": "{count} 个子项",
-      "previewTruncated": "（预览已截断）",
-      "showMore": "显示更多（剩余 {count}）",
-      "sideBySide": { "cross-wire": "跨 Wire 证据仅并排呈现", "streaming-response": "流式响应 JSON 仅并排呈现，不生成差异" },
-      "transformHint": "请打开诊断 Tab 查看网关负责的协议转换证据。",
-      "diffSummary": "返回 {count} 项结构差异",
-      "searchSummary": "返回 {count} 项字面命中",
-      "eventsSummary": "返回 {count} 条匹配 SSE 记录",
-      "line": "第 {line} 行",
-      "recordsScanned": "已扫描 {count} 条记录",
-      "dispatched": "已派发",
-      "notDispatched": "未派发",
-      "readVerified": "读取已验证",
-      "readUnverified": "读取未验证",
-      "sse": {
-        "expand": "展开 SSE 事件 {order}",
-        "collapse": "收起 SSE 事件 {order}",
-        "field": { "event": "事件", "id": "ID", "data": "数据" },
-        "emptyValue": "（空）",
-        "previewOnly": "这里只显示保留的有界预览，不代表完整 JSON 值。",
-        "range": "字节 {start}–{end}",
-        "retry": "重试 {milliseconds} 毫秒"
-      },
-      "analysisUnavailable": "分析结果不可用"
-    },
-    "output": {
-      "download": "下载所选阶段",
-      "downloading": "正在下载...",
-      "copyComplete": "复制完整内容",
-      "copyPath": "复制路径",
-      "copyValue": "复制值",
-      "copySnippet": "复制片段",
-      "copyField": "复制 {field}",
-      "eofTail": "未终止的 EOF 尾部预览",
-      "copyEofTail": "复制 EOF 预览",
-      "copied": "已复制",
-      "copyFailed": "复制失败",
-      "copyTooLarge": "该值超过 2 MiB 复制上限",
-      "export": "导出有界结果",
-      "exportTitle": "导出客户端派生的 Payload 证据？",
-      "exportWarning": "此 UTF-8 JSON 文件包含敏感的 Payload 派生数据，以及下方显示的完整分析查询或过滤条件。如不希望包含这些参数，请取消导出。",
-      "confirmExport": "导出敏感结果"
-    },
       "loading": "正在加载 Payload 元数据...",
       "metadataErrorTitle": "Payload 元数据当前不可用",
       "modelsNotApplicableTitle": "模型列表不适用 Payload",
@@ -2328,7 +2110,7 @@
         "cacheWriteTokens": "缓存写入 Tokens",
         "reasoningTokens": "推理 Tokens",
         "totalTokens": "Tokens 总数"
-     }
+      }
     }
   },
   "ui": {
@@ -2379,7 +2161,9 @@
     "all": "全部",
     "back": "返回",
     "previous": "上一页",
-    "next": "下一页"
+    "next": "下一页",
+    "add": "添加",
+    "open": "打开"
   },
   "loginPage": {
     "title": "管理员登录",
@@ -2614,6 +2398,8 @@
   },
   "modelPage": {
     "title": "模型库",
+    "create": "创建模型",
+    "selectProvider": "选择渠道",
     "actions": {
       "backToProviders": "返回渠道",
       "viewCosts": "查看成本",
@@ -2640,6 +2426,8 @@
       "realModel": "真实模型",
       "billing": "计费",
       "channel": "渠道类型",
+      "capabilities": "能力",
+      "operations": "可执行操作",
       "rateCard": "Rate Card",
       "enabled": "启用"
     },
@@ -2648,6 +2436,7 @@
       "kind": "类型",
       "billing": "计费方式",
       "channel": "渠道类型",
+      "capability": "能力",
       "enabled": "启用状态"
     },
     "billingStatus": {
@@ -2655,6 +2444,57 @@
       "tiers": "另有 {count} 个阶梯价"
     },
     "logicalNames": "逻辑模型"
+  },
+  "modelCapabilities": {
+    "title": "能力",
+    "help": "选择该物理模型能够执行的全部操作和参与角色。",
+    "conversationDependency": "会话图片输出依赖会话能力；表单会保持两项同时选中。",
+    "defaultTool": "默认图片工具",
+    "noDefaultTool": "不设置默认图片工具",
+    "defaultToolHelp": "候选项仅包含同一渠道下已启用且具有托管图片工具能力的模型；保存的是稳定 Model ID。",
+    "directAccessHelp": "直接访问控制公开物理模型请求；托管工具参与仍独立进行权限治理。",
+    "items": {
+      "CONVERSATION": {
+        "label": "会话",
+        "help": "聊天和消息生成。"
+      },
+      "IMAGE_GENERATION": {
+        "label": "图片生成",
+        "help": "通过 Images 端点创建图片。"
+      },
+      "IMAGE_EDIT": {
+        "label": "图片编辑",
+        "help": "编辑提供的图片和遮罩。"
+      },
+      "EMBEDDING": {
+        "label": "向量嵌入",
+        "help": "生成向量嵌入。"
+      },
+      "RERANK": {
+        "label": "重排",
+        "help": "对文档评分并重新排序。"
+      },
+      "COUNT_TOKENS": {
+        "label": "Token 计数",
+        "help": "执行 Token 计数工具。"
+      },
+      "CONVERSATION_IMAGE_OUTPUT": {
+        "label": "会话图片输出",
+        "help": "允许会话响应返回原生图片 part。"
+      },
+      "HOSTED_IMAGE_TOOL": {
+        "label": "托管图片工具",
+        "help": "作为独立授权的图片工具参与执行。"
+      }
+    }
+  },
+  "modelOperations": {
+    "CONVERSATION": "会话",
+    "IMAGE_GENERATION": "图片生成",
+    "IMAGE_EDIT": "图片编辑",
+    "EMBEDDING": "向量嵌入",
+    "RERANK": "重排",
+    "COUNT_TOKENS": "Token 计数"
   },
   "logicalModelPage": {
     "title": "逻辑模型",
@@ -2692,6 +2532,12 @@
       "apiKeyTitle": "API Key 与 Logical ACL",
       "apiKeyNotEvaluated": "选择 API Key 后可评估其状态与 Logical Model ACL。仅配置结果与请求可用性始终分开显示。",
       "apiKey": "API Key",
+      "apiKeyResult": "API Key 结果",
+      "apiKeyActive": "Key 有效",
+      "aclAllowed": "Logical ACL 允许",
+      "executable": "可执行",
+      "blocked": "已阻断",
+      "stale": "当前结果可能已过期，请重试刷新。",
       "keyState": "Key 状态",
       "aclDecision": "Logical ACL",
       "matchedRule": "命中规则",
@@ -2802,10 +2648,21 @@
       "status": "状态",
       "revision": "Revision"
     },
+    "policy": {
+      "label": "能力策略",
+      "FOLLOW_TARGET": "跟随目标",
+      "ALLOW_ONLY": "仅允许所选能力",
+      "effective": "实际生效能力",
+      "empty": "当前没有实际生效的能力。",
+      "help": {
+        "FOLLOW_TARGET": "使用目标模型当前的全部能力。",
+        "ALLOW_ONLY": "切换目标时保留显式允许集合；执行能力取其与目标能力的交集。空集合是有效配置。"
+      }
+    },
     "form": {
       "createTitle": "创建逻辑模型",
       "editTitle": "编辑逻辑模型",
-      "description": "配置公开名称和管理员元数据；R5.1 中物理目标不可变。",
+      "description": "配置公开名称、物理目标和能力策略。",
       "name": "逻辑名称",
       "nameHelp": "使用 1–128 个 ASCII 字母、数字、点、下划线或连字符，首尾必须是字母或数字。",
       "descriptionLabel": "管理员描述",
@@ -2815,7 +2672,7 @@
       "boundTarget": "已绑定物理目标",
       "physicalModel": "模型",
       "provider": "渠道",
-      "targetReadonly": "本阶段目标和模型类型均为只读。",
+      "targetReadonly": "切换目标不会改写 Logical Model 的稳定身份。",
       "inactiveTargetWarning": "此模型或所属渠道当前已停用。仍可保存，但物理目标重新启用前，该逻辑名称不可执行。",
       "enabled": "启用逻辑模型",
       "enabledHelp": "停用后仍保留配置，但不会参与请求解析和模型目录。",
@@ -3013,8 +2870,8 @@
       "suffix": "后缀",
       "target": "目标",
       "value": "值",
-      "variant": "Variant"
-      ,"requestContract": "API 请求契约"
+      "variant": "Variant",
+      "requestContract": "API 请求契约"
     },
     "manager": {
       "loading": "正在加载请求改写 Variant……",
@@ -3138,6 +2995,7 @@
     "actions": {
       "reveal": "显示密钥",
       "rotate": "轮换密钥",
+      "setSecret": "指定密钥（临时）",
       "copySecret": "复制密钥",
       "viewCosts": "查看成本",
       "explainLogicalAcl": "解释此 Logical ACL"
@@ -3210,7 +3068,7 @@
       "dailyRequests": "已达到每日请求配额",
       "dailyTokens": "已达到每日 Token 配额",
       "monthlyTokens": "已达到每月 Token 配额"
-   },
+    },
     "rule": {
       "logicalUnavailable": "此规则保留稳定 Logical ID，但当前对象不可用，因此不提供可写的 Availability 跳转。",
       "enabled": "已启用",
@@ -3236,6 +3094,15 @@
       "recoverableTitle": "API Key 已就绪",
       "recoverableDescription": "此密钥已加密保存。你可以现在复制，也可以稍后在 API Key 详情中查看。",
       "close": "关闭"
+    },
+    "setSecret": {
+      "title": "为 API Key“{name}”指定密钥",
+      "description": "这是数据库重建期间使用的临时恢复能力。写入后，当前密钥会立即失效。",
+      "label": "完整 API Key 密钥",
+      "placeholder": "输入需要继续使用的原密钥",
+      "help": "输入内容会按原样写入，不会自动添加前缀或去除空格。",
+      "confirm": "写入并替换",
+      "failed": "写入 API Key 密钥失败：{error}"
     },
     "noRules": "当前没有配置 ACL 规则，将按默认动作执行。",
     "loadDetailFailed": "加载 API Key 详情失败: {error}",
@@ -3412,7 +3279,7 @@
       "throughputDescription": "控制每分钟请求速率和同时处理的并发数。",
       "quotaTitle": "请求与 Token 配额",
       "quotaDescription": "用于限制每日请求量、每日 Token 和每月 Token 消耗。"
-   },
+    },
     "addRule": "添加规则",
     "noRules": "当前还没有 ACL 规则。",
     "ruleTitle": "规则 {index}",
@@ -3870,7 +3737,14 @@
     "review": "预览并创建",
     "previewTitle": "确认费率配置",
     "created": "费率卡和首个版本已创建",
-    "presets": { "normal": "普通对话", "cache": "缓存读取", "cacheWrite": "缓存写入", "large": "大上下文", "request": "按请求计费", "image": "图片请求" },
+    "presets": {
+      "normal": "普通对话",
+      "cache": "缓存读取",
+      "cacheWrite": "缓存写入",
+      "large": "大上下文",
+      "request": "按请求计费",
+      "image": "图片请求"
+    },
     "validation": {
       "name": {
         "required": "名称不能为空。",
@@ -3972,9 +3846,16 @@
       "sourceRequired": "请选择未保存价格或一个已持久化 Version。",
       "run": "运行预览",
       "coverage": "覆盖状态",
-      "coverageValues": { "REQUEST_ONLY": "仅请求计费", "USAGE_AWARE": "按用量计费" },
+      "coverageValues": {
+        "REQUEST_ONLY": "仅请求计费",
+        "USAGE_AWARE": "按用量计费"
+      },
       "profile": "选中 Profile",
-      "profileValues": { "STANDARD": "标准价格", "DEFAULT": "默认时段价格", "ALTERNATE": "周期替代价格" },
+      "profileValues": {
+        "STANDARD": "标准价格",
+        "DEFAULT": "默认时段价格",
+        "ALTERNATE": "周期替代价格"
+      },
       "adjustment": "Adjustment 因子",
       "total": "服务端总额",
       "issues": "计价问题",
@@ -4024,10 +3905,25 @@
   "pricingAdjustmentPage": {
     "title": "价格调整",
     "empty": "当前视图没有匹配的模型价格调整。",
-    "actions": { "create": "创建 Adjustment", "stop": "立即停止" },
-    "filters": { "model": "模型", "phase": "阶段" },
-    "phases": { "FUTURE": "计划生效", "CURRENT": "当前生效", "HISTORICAL": "已结束", "STOPPED": "已停止" },
-    "table": { "identity": "Adjustment", "factor": "因子", "interval": "UTC 区间" },
+    "actions": {
+      "create": "创建 Adjustment",
+      "stop": "立即停止"
+    },
+    "filters": {
+      "model": "模型",
+      "phase": "阶段"
+    },
+    "phases": {
+      "SCHEDULED": "待生效",
+      "ACTIVE": "生效中",
+      "STOPPED": "已停止",
+      "EXPIRED": "已过期"
+    },
+    "table": {
+      "identity": "Adjustment",
+      "factor": "因子",
+      "interval": "UTC 区间"
+    },
     "form": {
       "title": "创建模型价格调整",
       "description": "Adjustment 精确指向一个模型，在有限 UTC 区间内对所有计价行应用同一精确因子。",
@@ -4071,7 +3967,6 @@
     },
     "labelModelName": "模型名称",
     "labelRealModelName": "真实模型名称",
-    "labelModelKind": "模型类型",
     "modelKindCreateHelp": "选择模型所属的操作类别；模型创建后不可修改。",
     "modelKindImmutableHelp": "模型类型在创建后固定不变。",
     "labelEnabled": "已启用",
@@ -4088,5 +3983,220 @@
       "createSuccess": "模型创建成功。",
       "createFailed": "创建模型失败：{error}"
     }
+  },
+  "rateCardV2": {
+    "scene": "计费场景",
+    "identityImmutable": "创建后场景和币种不可变；首个定价负载保存为版本 1。",
+    "immutableIdentity": "场景、币种以及每个已保存版本均不可变；如需改价，请创建未来版本。",
+    "currencyAlways": "以下金额均使用 {currency}。空值表示缺失，0 表示明确的零价格。",
+    "selectorTitle": "用量选择器与阶梯",
+    "selectorHint": "选择器是类型化用量分区；汇总分区不能与成员分区重叠。",
+    "matrixHint": "每行为一个计价维度，每列为基础档或阶梯档；各价格档共享计价结构。",
+    "addSelector": "添加用量选择器",
+    "tierBasis": "Token 阶梯依据",
+    "tierBasisPlaceholder": "选择用于确定阶梯的 Token 数量",
+    "tierBasisAllInput": "全部输入 Token",
+    "tierBasisAllInputHint": "按非缓存输入、缓存读取输入与缓存写入输入之和选择阶梯，无需添加额外计价行。",
+    "tierBasisLegacy": "历史自定义 Token 依据",
+    "tierBasisLegacyHint": "此版本沿用已保存的自定义依据；保存新版本时不会静默改写。删除全部阶梯后再添加可恢复为全部输入 Token。",
+    "bandCurrency": "本价格带的所有金额均使用 {currency}。",
+    "minimumBasis": "最小依据数量",
+    "amountCurrency": "金额使用 {currency}；空值与零不同。",
+    "amountForBand": "{band} 金额（{currency}）",
+    "otherSettings": "其他配置",
+    "unitMode": "单位价格模式",
+    "flat": "固定价格",
+    "specTable": "图片规格价格表",
+    "defaultAmount": "默认时段金额（{currency}）",
+    "alternateAmount": "替代时段金额（{currency}）",
+    "specDimensions": "参与匹配的图片规格维度",
+    "pixelSize": "像素尺寸",
+    "resolutionTier": "分辨率等级",
+    "quality": "质量",
+    "specRow": "规格行 {number}",
+    "specification": "图片规格",
+    "specRowCount": "{count} 个规格价格",
+    "specAmountLabel": "规格 {number} 的 {band} 金额（{currency}）",
+    "specAlternateAmountLabel": "规格 {number} 的 {band} 替代金额（{currency}）",
+    "editSpecifications": "编辑规格价格",
+    "expandAlternate": "展开替代时段金额",
+    "collapseAlternate": "收起替代时段金额",
+    "width": "宽度",
+    "height": "高度",
+    "resolutionNamespace": "分辨率命名空间",
+    "resolutionValue": "分辨率值",
+    "qualityNamespace": "质量命名空间",
+    "qualityValue": "质量值",
+    "addSpecRow": "添加规格行",
+    "unmatchedDefault": "启用明确的未匹配规格默认价",
+    "unmatchedDefaultHint": "仅当已完整观测规格但没有匹配行时使用；缺失或未知规格不会因此被覆盖。",
+    "previewExact": "只读负载预览；已保存版本保持不可变。",
+    "bandFrom": "从 {value} 起的阶梯",
+    "perQuantity": "每 {quantity} 个观测单位",
+    "dimensionSummary": "维度 — 像素：{pixel}；分辨率：{resolution}；质量：{quality}",
+    "noUnmatchedDefault": "没有未匹配规格默认价；未知或未匹配规格保持未定价。",
+    "explicitUnmatchedDefault": "明确的未匹配规格默认价：{amount} {currency}",
+    "scheduleWindowCount": "{count} 个替代排期窗口",
+    "profiles": {
+      "standard": "标准配置",
+      "default": "默认时段配置",
+      "alternate": "替代时段配置"
+    },
+    "versionCount": "{count} 个不可变版本",
+    "versions": "版本",
+    "modelBillingTitle": "按场景计费",
+    "modelBillingHint": "分别配置每个能力场景。模型只绑定费率卡，具体版本由请求时刻自动解析。",
+    "noBillingScenes": "请先选择可计费的模型能力。",
+    "billingMode": "计费模式",
+    "free": "免费",
+    "metered": "计费",
+    "freeBindingHint": "FREE 不会收费；可保留费率卡绑定，以便之后切换为 METERED。",
+    "searchRateCard": "搜索匹配费率卡",
+    "rateCard": "费率卡",
+    "unbound": "不绑定费率卡",
+    "effectiveVersionAutomatic": "请求执行时自动使用该费率卡唯一的当前生效版本；没有有效版本时，METERED 请求会被拒绝。",
+    "clearBinding": "清除绑定",
+    "selectors": {
+      "request": "请求次数",
+      "token_input_uncached": "未缓存输入文本 Token",
+      "token_input_cache_read": "缓存读取输入文本 Token",
+      "token_input_cache_write": "缓存写入输入文本 Token",
+      "token_input_aggregate": "汇总输入文本 Token",
+      "token_output": "标准输出文本 Token",
+      "token_reasoning": "推理输出文本 Token",
+      "image_reference": "参考输入图片",
+      "image_mask": "遮罩输入图片",
+      "image_final": "最终输出图片"
+    },
+    "errors": {
+      "loadCards": "无法加载匹配的费率卡。",
+      "meteredBinding": "METERED 必须绑定费率卡。",
+      "saveScene": "无法保存计费场景。",
+      "create": "无法创建费率卡。"
+    },
+    "messages": {
+      "sceneSaved": "计费场景已保存。"
+    }
+  },
+  "recordV2": {
+    "apiKey": "API Key",
+    "usage": "用量证据",
+    "firstResponseBody": "首个响应 Body",
+    "unknownUsage": "{count} 项未知用量",
+    "usageMetric": {
+      "inputTokens": "输入 {value}",
+      "outputTokens": "输出 {value}",
+      "inputImages": "输入图片 {value}",
+      "outputImages": "输出图片 {value}",
+      "knownTokenLowerBound": "已知 Token ≥ {value}"
+    },
+    "timingMetric": {
+      "ttft": "TTFT {value}",
+      "tps": "TPS {value}",
+      "total": "总计 {value}"
+    },
+    "pageCount": "本页 {count} 条请求",
+    "previous": "上一页",
+    "next": "下一页",
+    "mixedCurrencies": "多个原币种",
+    "component": "组成 {ordinal}",
+    "noUsage": "未记录用量数量。",
+    "imageResults": "图片结果",
+    "produced": "已产出",
+    "materialized": "已物化到下游",
+    "delivery": "交付",
+    "dimensions": "像素尺寸",
+    "resolution": "分辨率规格",
+    "quality": "质量规格",
+    "noImages": "未记录图片结果。",
+    "unknownComponents": "{count} 个组成的费用未知",
+    "providerModelIds": "供应商 #{provider} · 模型 #{model}",
+    "originalAmount": "原币金额",
+    "usdProjection": "FX 换算为 USD",
+    "accountAmount": "账户币种金额",
+    "missingSourceAmount": "原币金额缺失，不按零处理。",
+    "missingUsdProjection": "USD FX 投影缺失，不按零处理。",
+    "missingAccountAmount": "账户换算金额缺失，不按零处理。",
+    "noCostComponents": "未记录费用组成。",
+    "settlement": "信用账户结算",
+    "status": "状态",
+    "creditAccount": "信用账户 ID",
+    "unknownExposure": "本次结算记录了未知敞口。",
+    "requestId": "请求 ID",
+    "visibility": "响应可见性",
+    "requestCount": "请求数",
+    "usageCompleteness": "用量完整性",
+    "usageFinality": "用量终态",
+    "usageAndImages": "用量与图片证据",
+    "costAndSettlement": "费用与结算",
+    "openDiagnostics": "打开诊断",
+    "diagnosticCount": "{count} 条诊断事件",
+    "noDiagnostics": "未记录诊断事件。"
+  },
+  "costV2": {
+    "description": "费用投影健康、有限范围对账和 USD 回填。逐请求原币及账户金额请在请求记录中查看。",
+    "loadFailed": "无法加载费用分析状态。",
+    "reconcileFailed": "无法执行对账。",
+    "backfillFailed": "无法启动 USD 回填。",
+    "projection": "费用分析投影",
+    "generatedAt": "生成于 {value}",
+    "schema": "Schema 版本",
+    "background": "接受后台工作",
+    "requestEvidence": "请求费用证据",
+    "openRecords": "打开请求记录",
+    "reconciliation": "对账",
+    "reconciliationHint": "在有限时间范围内修复缺失投影。",
+    "start": "开始",
+    "end": "结束",
+    "invalidRange": "请选择早于结束时间的有效开始时间。",
+    "runReconciliation": "执行对账",
+    "reconciliationResult": "待处理 {pending} · 已修复 {repaired} · 失败 {failed}",
+    "usdBackfill": "USD 回填",
+    "usdBackfillHint": "为符合条件的历史 V17 费用组成生成 USD 投影。",
+    "startBackfill": "启动 USD 回填",
+    "status": "状态",
+    "scanned": "已扫描",
+    "succeeded": "成功",
+    "skipped": "跳过",
+    "failed": "失败",
+    "finished": "完成时间",
+    "noBackfill": "尚无 USD 回填记录。"
+  },
+  "dashboardV2": {
+    "requests": "今日请求",
+    "success": "成功",
+    "errors": "错误",
+    "cancelled": "已取消",
+    "providers": "已启用供应商",
+    "models": "已启用模型",
+    "providerRuntime": "今日供应商运行状态",
+    "generatedAt": "生成于 {value}",
+    "openRuntime": "打开供应商运行状态",
+    "providerId": "供应商 ID",
+    "lastRequest": "最近请求",
+    "outcomeCounts": "成功 {success} · 错误 {error} · 取消 {cancelled}",
+    "noTraffic": "该时段未记录供应商流量。",
+    "usage24h": "类型化用量指标 · 最近 24 小时",
+    "metric": "用量数量",
+    "scope": "记账范围",
+    "knownQuantity": "已知数量",
+    "knownFacts": "已知事实",
+    "unknownFacts": "未知事实",
+    "partialFacts": "部分事实",
+    "nonFinalFacts": "非终态事实",
+    "noUsage": "未记录类型化用量指标。"
+  },
+  "providerRuntimeV2": {
+    "providers": "供应商",
+    "requests": "请求",
+    "success": "成功",
+    "errors": "错误",
+    "cancelled": "已取消",
+    "generatedAt": "生成于 {value}",
+    "provider": "供应商 #{id}",
+    "providerId": "供应商 ID",
+    "lastRequest": "最近请求",
+    "lastError": "最近错误",
+    "empty": "未记录供应商运行活动。"
   }
 }

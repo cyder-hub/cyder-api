@@ -5,6 +5,8 @@ import type { LogicalPublicNameImpact } from "./publicNames";
 export type ApiRequestContractId =
   | "CHAT_COMPLETIONS"
   | "RESPONSES"
+  | "IMAGES_GENERATIONS"
+  | "IMAGES_EDITS"
   | "ANTHROPIC_MESSAGES"
   | "GEMINI_GENERATE_CONTENT"
   | "GEMINI_COUNT_TOKENS"

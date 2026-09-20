@@ -1,20 +1,20 @@
 use serde_json::{Map, Value};
 
 use crate::transform::unified::UnifiedUsage;
-use cyder_domain::usage::{
-    UsageDetail, UsageDomainError, UsageEvidenceSource, UsageField, UsageIssueReason, UsageMeter,
-    UsageObservation, UsageProducerProfile,
+use crate::wire_usage::{
+    WireDetail, WireEvidenceSource, WireField, WireIssueReason, WireMeter, WireUsageError,
+    WireUsageObservation, WireUsageProfile,
 };
 
 use super::payload::{GeminiUsageMetadata, Modality, ModalityTokenCount};
 
-const GEMINI_USAGE_FIELDS: [UsageField; 6] = [
-    UsageField::Meter(UsageMeter::TokenUncachedInput),
-    UsageField::Meter(UsageMeter::TokenCacheRead),
-    UsageField::Meter(UsageMeter::TokenOutput),
-    UsageField::Detail(UsageDetail::ReasoningOutputTokens),
-    UsageField::Detail(UsageDetail::ImageInputTokens),
-    UsageField::Detail(UsageDetail::ImageOutputTokens),
+const GEMINI_USAGE_FIELDS: [WireField; 6] = [
+    WireField::Meter(WireMeter::TokenUncachedInput),
+    WireField::Meter(WireMeter::TokenCacheRead),
+    WireField::Meter(WireMeter::TokenOutput),
+    WireField::Detail(WireDetail::ReasoningOutputTokens),
+    WireField::Detail(WireDetail::ImageInputTokens),
+    WireField::Detail(WireDetail::ImageOutputTokens),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,21 +27,21 @@ enum WireQuantity {
 }
 
 impl WireQuantity {
-    const fn issue_reason(self) -> Option<UsageIssueReason> {
+    const fn issue_reason(self) -> Option<WireIssueReason> {
         match self {
             Self::Known(_) => None,
-            Self::Missing => Some(UsageIssueReason::ExpectedFieldMissing),
-            Self::Malformed => Some(UsageIssueReason::MalformedValue),
-            Self::Overflow => Some(UsageIssueReason::ArithmeticOverflow),
-            Self::ComponentConflict => Some(UsageIssueReason::ComponentConflict),
+            Self::Missing => Some(WireIssueReason::ExpectedFieldMissing),
+            Self::Malformed => Some(WireIssueReason::MalformedValue),
+            Self::Overflow => Some(WireIssueReason::ArithmeticOverflow),
+            Self::ComponentConflict => Some(WireIssueReason::ComponentConflict),
         }
     }
 
-    const fn invalid_reason(self) -> Option<UsageIssueReason> {
+    const fn invalid_reason(self) -> Option<WireIssueReason> {
         match self {
-            Self::Malformed => Some(UsageIssueReason::MalformedValue),
-            Self::Overflow => Some(UsageIssueReason::ArithmeticOverflow),
-            Self::ComponentConflict => Some(UsageIssueReason::ComponentConflict),
+            Self::Malformed => Some(WireIssueReason::MalformedValue),
+            Self::Overflow => Some(WireIssueReason::ArithmeticOverflow),
+            Self::ComponentConflict => Some(WireIssueReason::ComponentConflict),
             Self::Known(_) | Self::Missing => None,
         }
     }
@@ -50,21 +50,21 @@ impl WireQuantity {
 #[derive(Clone, Copy, Debug, Default)]
 struct ResolvedQuantity {
     quantity: Option<i64>,
-    source: Option<UsageEvidenceSource>,
+    source: Option<WireEvidenceSource>,
 }
 
 impl ResolvedQuantity {
     const fn provider(quantity: i64) -> Self {
         Self {
             quantity: Some(quantity),
-            source: Some(UsageEvidenceSource::ProviderReported),
+            source: Some(WireEvidenceSource::ProviderReported),
         }
     }
 
     const fn derived(quantity: i64) -> Self {
         Self {
             quantity: Some(quantity),
-            source: Some(UsageEvidenceSource::DerivedExact),
+            source: Some(WireEvidenceSource::DerivedExact),
         }
     }
 }
@@ -76,14 +76,14 @@ impl ResolvedQuantity {
 pub(crate) fn observe_gemini_usage(
     body: &Value,
     usage_required: bool,
-) -> Result<Option<UsageObservation>, UsageDomainError> {
+) -> Result<Option<WireUsageObservation>, WireUsageError> {
     let Some(usage) = body.get("usageMetadata").filter(|usage| !usage.is_null()) else {
         return if usage_required {
             let mut observation = gemini_observation();
             degrade_fields(
                 &mut observation,
                 GEMINI_USAGE_FIELDS,
-                UsageIssueReason::ExpectedFieldMissing,
+                WireIssueReason::ExpectedFieldMissing,
             )?;
             Ok(Some(observation))
         } else {
@@ -95,7 +95,7 @@ pub(crate) fn observe_gemini_usage(
         degrade_fields(
             &mut observation,
             GEMINI_USAGE_FIELDS,
-            UsageIssueReason::MalformedValue,
+            WireIssueReason::MalformedValue,
         )?;
         return Ok(Some(observation));
     };
@@ -152,7 +152,7 @@ pub(crate) fn observe_gemini_usage(
 pub fn observe_gemini_usage_bytes(
     body: &[u8],
     usage_required: bool,
-) -> Result<Option<UsageObservation>, UsageDomainError> {
+) -> Result<Option<WireUsageObservation>, WireUsageError> {
     match serde_json::from_slice::<Value>(body) {
         Ok(body) => observe_gemini_usage(&body, usage_required),
         Err(_) if usage_required => {
@@ -160,7 +160,7 @@ pub fn observe_gemini_usage_bytes(
             degrade_fields(
                 &mut observation,
                 GEMINI_USAGE_FIELDS,
-                UsageIssueReason::MalformedValue,
+                WireIssueReason::MalformedValue,
             )?;
             Ok(Some(observation))
         }
@@ -168,8 +168,8 @@ pub fn observe_gemini_usage_bytes(
     }
 }
 
-fn gemini_observation() -> UsageObservation {
-    UsageObservation::dispatched(UsageProducerProfile::GeminiGeneration)
+fn gemini_observation() -> WireUsageObservation {
+    WireUsageObservation::dispatched(WireUsageProfile::GeminiConversation)
 }
 
 fn read_quantity(object: &Map<String, Value>, field: &str) -> WireQuantity {
@@ -196,7 +196,7 @@ fn resolve_gemini_components(
     candidates: WireQuantity,
     tool_use: WireQuantity,
     thoughts: WireQuantity,
-) -> Result<(ResolvedQuantity, ResolvedQuantity, ResolvedQuantity), UsageIssueReason> {
+) -> Result<(ResolvedQuantity, ResolvedQuantity, ResolvedQuantity), WireIssueReason> {
     let mut resolved = [candidates, tool_use, thoughts].map(|value| match value {
         WireQuantity::Known(quantity) => ResolvedQuantity::provider(quantity),
         WireQuantity::Missing => ResolvedQuantity::default(),
@@ -210,13 +210,13 @@ fn resolve_gemini_components(
             .map_or(Some(sum), |quantity| sum.checked_add(quantity))
     });
     let Some(known_sum) = known_sum else {
-        return Err(UsageIssueReason::ArithmeticOverflow);
+        return Err(WireIssueReason::ArithmeticOverflow);
     };
     let Some(residual) = total.checked_sub(known_sum) else {
-        return Err(UsageIssueReason::ArithmeticOverflow);
+        return Err(WireIssueReason::ArithmeticOverflow);
     };
     if residual < 0 {
-        return Err(UsageIssueReason::ComponentConflict);
+        return Err(WireIssueReason::ComponentConflict);
     }
     let missing = resolved
         .iter()
@@ -225,7 +225,7 @@ fn resolve_gemini_components(
         .collect::<Vec<_>>();
     match missing.as_slice() {
         [] if residual == 0 => {}
-        [] => return Err(UsageIssueReason::ComponentConflict),
+        [] => return Err(WireIssueReason::ComponentConflict),
         [index] => resolved[*index] = ResolvedQuantity::derived(residual),
         _ if residual == 0 => {
             for index in missing {
@@ -238,20 +238,20 @@ fn resolve_gemini_components(
 }
 
 fn observe_gemini_token_components(
-    observation: &mut UsageObservation,
+    observation: &mut WireUsageObservation,
     prompt: i64,
     cached: WireQuantity,
     total: i64,
     _candidates: ResolvedQuantity,
     tool_use: ResolvedQuantity,
     thoughts: ResolvedQuantity,
-) -> Result<(), UsageDomainError> {
+) -> Result<(), WireUsageError> {
     match cached {
         WireQuantity::Known(cached) if cached <= prompt => {
             observation.observe_meter(
-                UsageMeter::TokenCacheRead,
+                WireMeter::TokenCacheRead,
                 cached,
-                UsageEvidenceSource::ProviderReported,
+                WireEvidenceSource::ProviderReported,
             )?;
             if let Some(tool_use) = tool_use.quantity {
                 let Some(uncached) = prompt
@@ -260,36 +260,36 @@ fn observe_gemini_token_components(
                 else {
                     degrade_fields(
                         observation,
-                        [UsageField::Meter(UsageMeter::TokenUncachedInput)],
-                        UsageIssueReason::ArithmeticOverflow,
+                        [WireField::Meter(WireMeter::TokenUncachedInput)],
+                        WireIssueReason::ArithmeticOverflow,
                     )?;
                     return Ok(());
                 };
                 observation.observe_meter(
-                    UsageMeter::TokenUncachedInput,
+                    WireMeter::TokenUncachedInput,
                     uncached,
-                    UsageEvidenceSource::DerivedExact,
+                    WireEvidenceSource::DerivedExact,
                 )?;
             } else {
                 observation.degrade(
-                    UsageField::Meter(UsageMeter::TokenUncachedInput),
-                    UsageIssueReason::ExpectedFieldMissing,
+                    WireField::Meter(WireMeter::TokenUncachedInput),
+                    WireIssueReason::ExpectedFieldMissing,
                 )?;
             }
         }
         WireQuantity::Known(_) => degrade_fields(
             observation,
             [
-                UsageField::Meter(UsageMeter::TokenUncachedInput),
-                UsageField::Meter(UsageMeter::TokenCacheRead),
+                WireField::Meter(WireMeter::TokenUncachedInput),
+                WireField::Meter(WireMeter::TokenCacheRead),
             ],
-            UsageIssueReason::ComponentConflict,
+            WireIssueReason::ComponentConflict,
         )?,
         other => degrade_fields(
             observation,
             [
-                UsageField::Meter(UsageMeter::TokenUncachedInput),
-                UsageField::Meter(UsageMeter::TokenCacheRead),
+                WireField::Meter(WireMeter::TokenUncachedInput),
+                WireField::Meter(WireMeter::TokenCacheRead),
             ],
             other
                 .issue_reason()
@@ -303,46 +303,46 @@ fn observe_gemini_token_components(
             .and_then(|rest| rest.checked_sub(tool_use))
         {
             Some(output) if output >= 0 => observation.observe_meter(
-                UsageMeter::TokenOutput,
+                WireMeter::TokenOutput,
                 output,
-                UsageEvidenceSource::DerivedExact,
+                WireEvidenceSource::DerivedExact,
             )?,
             Some(_) => observation.degrade(
-                UsageField::Meter(UsageMeter::TokenOutput),
-                UsageIssueReason::ComponentConflict,
+                WireField::Meter(WireMeter::TokenOutput),
+                WireIssueReason::ComponentConflict,
             )?,
             None => observation.degrade(
-                UsageField::Meter(UsageMeter::TokenOutput),
-                UsageIssueReason::ArithmeticOverflow,
+                WireField::Meter(WireMeter::TokenOutput),
+                WireIssueReason::ArithmeticOverflow,
             )?,
         }
     } else {
         observation.degrade(
-            UsageField::Meter(UsageMeter::TokenOutput),
-            UsageIssueReason::ExpectedFieldMissing,
+            WireField::Meter(WireMeter::TokenOutput),
+            WireIssueReason::ExpectedFieldMissing,
         )?;
     }
 
     match (thoughts.quantity, thoughts.source) {
         (Some(quantity), Some(source)) => {
-            observation.observe_detail(UsageDetail::ReasoningOutputTokens, quantity, source)?
+            observation.observe_detail(WireDetail::ReasoningOutputTokens, quantity, source)?
         }
         _ => observation.degrade(
-            UsageField::Detail(UsageDetail::ReasoningOutputTokens),
-            UsageIssueReason::ExpectedFieldMissing,
+            WireField::Detail(WireDetail::ReasoningOutputTokens),
+            WireIssueReason::ExpectedFieldMissing,
         )?,
     }
     Ok(())
 }
 
 fn observe_gemini_image_details(
-    observation: &mut UsageObservation,
+    observation: &mut WireUsageObservation,
     usage: &Map<String, Value>,
     prompt: i64,
     candidates: ResolvedQuantity,
     tool_use: ResolvedQuantity,
     cached: WireQuantity,
-) -> Result<(), UsageDomainError> {
+) -> Result<(), WireUsageError> {
     if let WireQuantity::Known(cached) = cached
         && usage.contains_key("cacheTokensDetails")
     {
@@ -351,8 +351,8 @@ fn observe_gemini_image_details(
             degrade_fields(
                 observation,
                 [
-                    UsageField::Meter(UsageMeter::TokenUncachedInput),
-                    UsageField::Meter(UsageMeter::TokenCacheRead),
+                    WireField::Meter(WireMeter::TokenUncachedInput),
+                    WireField::Meter(WireMeter::TokenCacheRead),
                 ],
                 reason,
             )?;
@@ -365,18 +365,18 @@ fn observe_gemini_image_details(
         (WireQuantity::Known(prompt), WireQuantity::Known(tool)) => {
             match prompt.checked_add(tool) {
                 Some(quantity) => observation.observe_detail(
-                    UsageDetail::ImageInputTokens,
+                    WireDetail::ImageInputTokens,
                     quantity,
-                    UsageEvidenceSource::DerivedExact,
+                    WireEvidenceSource::DerivedExact,
                 )?,
                 None => observation.degrade(
-                    UsageField::Detail(UsageDetail::ImageInputTokens),
-                    UsageIssueReason::ArithmeticOverflow,
+                    WireField::Detail(WireDetail::ImageInputTokens),
+                    WireIssueReason::ArithmeticOverflow,
                 )?,
             }
         }
         (left, right) => observation.degrade(
-            UsageField::Detail(UsageDetail::ImageInputTokens),
+            WireField::Detail(WireDetail::ImageInputTokens),
             left.issue_reason()
                 .or_else(|| right.issue_reason())
                 .expect("a non-known Gemini input modality breakdown must have a reason"),
@@ -385,12 +385,12 @@ fn observe_gemini_image_details(
 
     match exact_image_total(usage, "candidatesTokensDetails", candidates.quantity) {
         WireQuantity::Known(quantity) => observation.observe_detail(
-            UsageDetail::ImageOutputTokens,
+            WireDetail::ImageOutputTokens,
             quantity,
-            UsageEvidenceSource::DerivedExact,
+            WireEvidenceSource::DerivedExact,
         )?,
         other => observation.degrade(
-            UsageField::Detail(UsageDetail::ImageOutputTokens),
+            WireField::Detail(WireDetail::ImageOutputTokens),
             other
                 .issue_reason()
                 .expect("a non-known Gemini output modality breakdown must have a reason"),
@@ -445,10 +445,10 @@ fn exact_image_total(usage: &Map<String, Value>, field: &str, parent: Option<i64
 }
 
 fn degrade_fields(
-    observation: &mut UsageObservation,
-    fields: impl IntoIterator<Item = UsageField>,
-    reason: UsageIssueReason,
-) -> Result<(), UsageDomainError> {
+    observation: &mut WireUsageObservation,
+    fields: impl IntoIterator<Item = WireField>,
+    reason: WireIssueReason,
+) -> Result<(), WireUsageError> {
     for field in fields {
         observation.degrade(field, reason)?;
     }
@@ -526,7 +526,7 @@ pub(crate) fn gemini_usage_to_unified(
         wire(usage.thoughts_token_count),
     )
     .map_err(|reason| match reason {
-        UsageIssueReason::ArithmeticOverflow => GeminiUsageError::Overflow,
+        WireIssueReason::ArithmeticOverflow => GeminiUsageError::Overflow,
         _ => GeminiUsageError::ComponentConflict,
     })?;
     let candidates_tokens = candidates
@@ -647,9 +647,9 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use cyder_domain::usage::UsageValue;
+    use crate::wire_usage::WireValue;
 
-    fn strict_observation(usage: Value) -> UsageObservation {
+    fn strict_observation(usage: Value) -> WireUsageObservation {
         observe_gemini_usage(&json!({"usageMetadata": usage}), true)
             .unwrap()
             .expect("required Gemini Usage must yield an observation")
@@ -673,28 +673,28 @@ mod tests {
             "toolUsePromptTokensDetails":[{"modality":"TEXT","tokenCount":1}]
         }));
         assert_eq!(
-            observed.meters().get(UsageMeter::TokenUncachedInput),
-            UsageValue::known(9, UsageEvidenceSource::DerivedExact).unwrap(),
+            observed.meters().get(WireMeter::TokenUncachedInput),
+            WireValue::known(9, WireEvidenceSource::DerivedExact).unwrap(),
         );
         assert_eq!(
-            observed.meters().get(UsageMeter::TokenCacheRead),
-            UsageValue::known(3, UsageEvidenceSource::ProviderReported).unwrap(),
+            observed.meters().get(WireMeter::TokenCacheRead),
+            WireValue::known(3, WireEvidenceSource::ProviderReported).unwrap(),
         );
         assert_eq!(
-            observed.meters().get(UsageMeter::TokenOutput),
-            UsageValue::known(9, UsageEvidenceSource::DerivedExact).unwrap(),
+            observed.meters().get(WireMeter::TokenOutput),
+            WireValue::known(9, WireEvidenceSource::DerivedExact).unwrap(),
         );
         assert_eq!(
-            observed.details().get(UsageDetail::ReasoningOutputTokens),
-            UsageValue::known(2, UsageEvidenceSource::ProviderReported).unwrap(),
+            observed.details().get(WireDetail::ReasoningOutputTokens),
+            WireValue::known(2, WireEvidenceSource::ProviderReported).unwrap(),
         );
         assert_eq!(
-            observed.details().get(UsageDetail::ImageInputTokens),
-            UsageValue::known(3, UsageEvidenceSource::DerivedExact).unwrap(),
+            observed.details().get(WireDetail::ImageInputTokens),
+            WireValue::known(3, WireEvidenceSource::DerivedExact).unwrap(),
         );
         assert_eq!(
-            observed.details().get(UsageDetail::ImageOutputTokens),
-            UsageValue::known(0, UsageEvidenceSource::DerivedExact).unwrap(),
+            observed.details().get(WireDetail::ImageOutputTokens),
+            WireValue::known(0, WireEvidenceSource::DerivedExact).unwrap(),
         );
         assert!(observed.issues().is_empty());
     }
@@ -710,22 +710,22 @@ mod tests {
             "totalTokenCount":0
         }));
         assert_eq!(
-            explicit_zero.meters().get(UsageMeter::TokenUncachedInput),
-            UsageValue::known(0, UsageEvidenceSource::DerivedExact).unwrap(),
+            explicit_zero.meters().get(WireMeter::TokenUncachedInput),
+            WireValue::known(0, WireEvidenceSource::DerivedExact).unwrap(),
         );
         assert_eq!(
-            explicit_zero.meters().get(UsageMeter::TokenCacheRead),
-            UsageValue::known(0, UsageEvidenceSource::ProviderReported).unwrap(),
+            explicit_zero.meters().get(WireMeter::TokenCacheRead),
+            WireValue::known(0, WireEvidenceSource::ProviderReported).unwrap(),
         );
         assert_eq!(
-            explicit_zero.meters().get(UsageMeter::TokenOutput),
-            UsageValue::known(0, UsageEvidenceSource::DerivedExact).unwrap(),
+            explicit_zero.meters().get(WireMeter::TokenOutput),
+            WireValue::known(0, WireEvidenceSource::DerivedExact).unwrap(),
         );
         assert_eq!(
             explicit_zero
                 .details()
-                .get(UsageDetail::ReasoningOutputTokens),
-            UsageValue::known(0, UsageEvidenceSource::ProviderReported).unwrap(),
+                .get(WireDetail::ReasoningOutputTokens),
+            WireValue::known(0, WireEvidenceSource::ProviderReported).unwrap(),
         );
 
         let unique_zero = strict_observation(json!({
@@ -734,18 +734,16 @@ mod tests {
             "totalTokenCount":18
         }));
         assert_eq!(
-            unique_zero.meters().get(UsageMeter::TokenOutput),
-            UsageValue::known(7, UsageEvidenceSource::DerivedExact).unwrap(),
+            unique_zero.meters().get(WireMeter::TokenOutput),
+            WireValue::known(7, WireEvidenceSource::DerivedExact).unwrap(),
         );
         assert_eq!(
-            unique_zero
-                .details()
-                .get(UsageDetail::ReasoningOutputTokens),
-            UsageValue::known(0, UsageEvidenceSource::DerivedExact).unwrap(),
+            unique_zero.details().get(WireDetail::ReasoningOutputTokens),
+            WireValue::known(0, WireEvidenceSource::DerivedExact).unwrap(),
         );
         assert_eq!(
-            unique_zero.meters().get(UsageMeter::TokenCacheRead),
-            UsageValue::Unavailable,
+            unique_zero.meters().get(WireMeter::TokenCacheRead),
+            WireValue::Unavailable,
         );
 
         let ambiguous = strict_observation(json!({
@@ -755,16 +753,16 @@ mod tests {
             "totalTokenCount":20
         }));
         assert_eq!(
-            ambiguous.meters().get(UsageMeter::TokenUncachedInput),
-            UsageValue::Unavailable,
+            ambiguous.meters().get(WireMeter::TokenUncachedInput),
+            WireValue::Unavailable,
         );
         assert_eq!(
-            ambiguous.meters().get(UsageMeter::TokenOutput),
-            UsageValue::Unavailable,
+            ambiguous.meters().get(WireMeter::TokenOutput),
+            WireValue::Unavailable,
         );
         assert_eq!(
-            ambiguous.details().get(UsageDetail::ReasoningOutputTokens),
-            UsageValue::Unavailable,
+            ambiguous.details().get(WireDetail::ReasoningOutputTokens),
+            WireValue::Unavailable,
         );
     }
 
@@ -785,18 +783,18 @@ mod tests {
             ]
         }));
         assert_eq!(
-            observed.details().get(UsageDetail::ImageInputTokens),
-            UsageValue::Unavailable,
+            observed.details().get(WireDetail::ImageInputTokens),
+            WireValue::Unavailable,
         );
         assert_eq!(
-            observed.details().get(UsageDetail::ImageOutputTokens),
-            UsageValue::known(2, UsageEvidenceSource::DerivedExact).unwrap(),
+            observed.details().get(WireDetail::ImageOutputTokens),
+            WireValue::known(2, WireEvidenceSource::DerivedExact).unwrap(),
         );
         assert!(
             observed
                 .issues()
                 .iter()
-                .any(|issue| issue.reason == UsageIssueReason::ComponentConflict)
+                .any(|issue| issue.reason == WireIssueReason::ComponentConflict)
         );
     }
 
@@ -809,21 +807,21 @@ mod tests {
                     "thoughtsTokenCount":2,"toolUsePromptTokenCount":1,
                     "totalTokenCount":999
                 }),
-                UsageIssueReason::ComponentConflict,
+                WireIssueReason::ComponentConflict,
             ),
             (
                 json!({
                     "promptTokenCount":"eleven","candidatesTokenCount":7,
                     "totalTokenCount":18
                 }),
-                UsageIssueReason::MalformedValue,
+                WireIssueReason::MalformedValue,
             ),
             (
                 json!({
                     "promptTokenCount":9223372036854775808_u64,
                     "candidatesTokenCount":0,"totalTokenCount":0
                 }),
-                UsageIssueReason::ArithmeticOverflow,
+                WireIssueReason::ArithmeticOverflow,
             ),
         ] {
             let observed = strict_observation(usage);
@@ -832,8 +830,8 @@ mod tests {
                 "{reason:?}"
             );
             assert_eq!(
-                observed.meters().get(UsageMeter::TokenOutput),
-                UsageValue::Unavailable,
+                observed.meters().get(WireMeter::TokenOutput),
+                WireValue::Unavailable,
             );
         }
     }

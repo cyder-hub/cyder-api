@@ -1,24 +1,16 @@
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
-import { toastController } from "@/services/uiFeedback";
 import { normalizeError } from "@/utils/error";
 import * as providerRuntimeService from "@/services/providerRuntime";
-import * as providerService from "@/services/providers";
 import { useProviderStore } from "@/store/providerStore";
-import { useProviderBalanceStore } from "@/store/providerBalanceStore";
 import type { ProviderRuntimeLevel, ProviderSummaryItem } from "@/services/types";
 import type { ProviderRuntimeLevelMap, ProviderSummaryCard } from "../types";
 import { aggregateProviderRuntimeLevels } from "./providerRuntimeAggregation";
-import { useLifecycleDialog } from "@/composables/useLifecycleDialog";
-import { useLifecycleStoreRefresh } from "@/composables/useLifecycleStoreRefresh";
 
 export function useProviderList() {
   const { t } = useI18n();
   const store = useProviderStore();
-  const providerBalanceStore = useProviderBalanceStore();
-  const { refreshLifecycleStores } = useLifecycleStoreRefresh();
-  const lifecycle = useLifecycleDialog(refreshLifecycleStores);
 
   const isLoading = ref(true);
   const error = ref<string | null>(null);
@@ -67,7 +59,6 @@ export function useProviderList() {
     try {
       const { items: runtimeItems } = await providerRuntimeService.getProviderRuntimeSnapshot({
         window: "1h",
-        only_enabled: false,
       });
       providerRuntimeLevelMap.value = aggregateProviderRuntimeLevels(runtimeItems);
     } catch (err) {
@@ -91,25 +82,6 @@ export function useProviderList() {
     }
   };
 
-  const deleteProvider = async (provider: ProviderSummaryItem) => {
-    await lifecycle.show({
-      title: t("lifecycle.deleteProvider.title", { name: provider.name }),
-      description: t("lifecycle.deleteProvider.description"),
-      confirmLabel: t("lifecycle.deleteProvider.confirm"),
-      preview: () => providerService.previewProviderDeletion(provider.id),
-      apply: (preview) =>
-        providerService.applyProviderDeletion(provider.id, {
-          contract_version: preview.projection.contract_version,
-          state_fingerprint: preview.state_fingerprint,
-        }),
-      onApplied: () => {
-        providerBalanceStore.invalidateProvider(provider.id);
-        toastController.success(t("providerPage.deleteSuccess"));
-        void loadRuntimeLevels();
-      },
-    });
-  };
-
   onMounted(() => {
     void loadData();
   });
@@ -125,7 +97,5 @@ export function useProviderList() {
     providerStateLabel,
     providerStateClass,
     loadData,
-    deleteProvider,
-    lifecycle,
   };
 }

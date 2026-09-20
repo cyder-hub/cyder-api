@@ -2,12 +2,8 @@ import type {
   ChannelApiId,
   ChannelType,
   DownstreamProtocol,
-  ExecutionStage,
   RequestOperation,
   RequestRecordStatus,
-  RequestStreamMode,
-  RequestedModelNamespace,
-  RequestedModelVariant,
   ResponseVisibility,
   TransformAction,
   TransformDiagnosticOutcome,
@@ -15,11 +11,12 @@ import type {
   TransformIssueOutcome,
   TransformReasonCode,
   TransformSegment,
-  UpstreamProtocol,
 } from "@/services/types";
 
 export type AllValue = "ALL";
 export type NullPredicateValue = "NULL" | "NOT_NULL";
+export type RequestedModelNamespaceFilter = "DIRECT" | "LOGICAL";
+export type RequestedModelVariantFilter = "BASE" | "SUFFIX";
 
 export interface RecordFilters {
   request_id: string;
@@ -31,14 +28,11 @@ export interface RecordFilters {
   api_id: AllValue | ChannelApiId;
   provider_credential_id: string;
   logical_model_id: string;
-  requested_model_namespace: AllValue | RequestedModelNamespace;
-  requested_model_variant: AllValue | RequestedModelVariant;
+  requested_model_namespace: AllValue | RequestedModelNamespaceFilter;
+  requested_model_variant: AllValue | RequestedModelVariantFilter;
   operation: AllValue | RequestOperation;
   status: AllValue | RequestRecordStatus;
-  stream_mode: AllValue | RequestStreamMode;
   downstream_protocol: AllValue | DownstreamProtocol;
-  upstream_protocol: AllValue | NullPredicateValue | UpstreamProtocol;
-  terminal_stage: AllValue | ExecutionStage;
   visibility: AllValue | ResponseVisibility;
   error_code: string;
   received_at_from: string;
@@ -57,7 +51,6 @@ export interface RecordFilters {
     | NullPredicateValue
     | TransformFailureOrigin;
 }
-
 export interface FilterOption {
   value: string;
   label: string;

@@ -832,7 +832,7 @@ fn request_artifact_defaults_yaml_and_resolved_root_match_the_contract() {
 #[test]
 fn request_artifact_local_and_s3_yaml_are_discriminated_and_redacted() {
     let config = load_user_yaml(
-            "max_body_size: 1048576\nproxy_request:\n  non_stream_response:\n    decoded_body_limit_bytes: 1048576\nrequest_artifact:\n  backend:\n    type: LOCAL\n    root: /srv/cyder-artifacts\n    min_free_bytes: 1\n    min_free_percent: 50\n  queue_capacity: 65536\n  worker_concurrency: 32\n  max_buffered_plaintext_bytes: 1048576\n  completion_timeout_seconds: 3600\n  shutdown_drain_timeout_seconds: 3600\n  orphan_grace_seconds: 604800\n  reconcile_interval_seconds: 3600\n  reconcile_batch_size: 4096\n",
+            "max_body_size: 1048576\nproxy_request:\n  non_stream_response:\n    decoded_body_limit_bytes: 1048576\n  image_generation:\n    sse_framing:\n      line_limit_bytes: 1048576\n      event_limit_bytes: 1048576\n      buffer_limit_bytes: 1048576\nrequest_artifact:\n  backend:\n    type: LOCAL\n    root: /srv/cyder-artifacts\n    min_free_bytes: 1\n    min_free_percent: 50\n  queue_capacity: 65536\n  worker_concurrency: 32\n  max_buffered_plaintext_bytes: 1048576\n  completion_timeout_seconds: 3600\n  shutdown_drain_timeout_seconds: 3600\n  orphan_grace_seconds: 604800\n  reconcile_interval_seconds: 3600\n  reconcile_batch_size: 4096\n",
         )
         .expect("inclusive request Artifact boundaries should load");
     let artifact = config.request_artifact;
@@ -935,7 +935,7 @@ fn request_artifact_rejects_retired_flat_local_fields_with_migration_error() {
 #[test]
 fn request_artifact_plaintext_budget_covers_request_and_decoded_response_limits() {
     let exact = load_user_yaml(
-            "max_body_size: 1048576\nproxy_request:\n  non_stream_response:\n    decoded_body_limit_bytes: 2097152\nrequest_artifact:\n  max_buffered_plaintext_bytes: 2097152\n",
+            "max_body_size: 1048576\nproxy_request:\n  non_stream_response:\n    decoded_body_limit_bytes: 2097152\n  image_generation:\n    sse_framing:\n      line_limit_bytes: 1048576\n      event_limit_bytes: 2097152\n      buffer_limit_bytes: 2097152\nrequest_artifact:\n  max_buffered_plaintext_bytes: 2097152\n",
         )
         .expect("shared plaintext budget should accept the larger decoded response limit");
     assert_eq!(
@@ -947,11 +947,11 @@ fn request_artifact_plaintext_budget_covers_request_and_decoded_response_limits(
     );
 
     let error = load_user_yaml(
-            "max_body_size: 1048576\nproxy_request:\n  non_stream_response:\n    decoded_body_limit_bytes: 2097152\nrequest_artifact:\n  max_buffered_plaintext_bytes: 2097151\n",
+            "max_body_size: 1048576\nproxy_request:\n  non_stream_response:\n    decoded_body_limit_bytes: 2097152\n  image_generation:\n    sse_framing:\n      line_limit_bytes: 1048576\n      event_limit_bytes: 2097152\n      buffer_limit_bytes: 2097152\nrequest_artifact:\n  max_buffered_plaintext_bytes: 2097151\n",
         )
         .expect_err("shared plaintext budget below the decoded response limit must fail startup");
     assert!(error.to_string().contains(
-            "request_artifact.max_buffered_plaintext_bytes must be >= max(max_body_size, proxy_request.non_stream_response.decoded_body_limit_bytes)"
+            "request_artifact.max_buffered_plaintext_bytes must be >= max(max_body_size, proxy_request.non_stream_response.decoded_body_limit_bytes, proxy_request.image_generation.sse_framing.buffer_limit_bytes)"
         ));
 }
 
@@ -966,7 +966,7 @@ fn request_artifact_s3_budget_reserves_gzip_output_headroom() {
     let backend = "  backend:\n    type: S3\n    endpoint_url: https://s3.example.internal\n    region: us-east-1\n    bucket: bucket-name\n    access_key_id: access\n    secret_access_key: secret\n";
 
     let error = load_user_yaml(&format!(
-            "max_body_size: {maximum_capture}\nproxy_request:\n  non_stream_response:\n    decoded_body_limit_bytes: {maximum_capture}\nrequest_artifact:\n{backend}  max_buffered_plaintext_bytes: {maximum_capture}\n"
+            "max_body_size: {maximum_capture}\nproxy_request:\n  non_stream_response:\n    decoded_body_limit_bytes: {maximum_capture}\n  image_generation:\n    sse_framing:\n      line_limit_bytes: {maximum_capture}\n      event_limit_bytes: {maximum_capture}\n      buffer_limit_bytes: {maximum_capture}\nrequest_artifact:\n{backend}  max_buffered_plaintext_bytes: {maximum_capture}\n"
         ))
         .expect_err("S3 budget without compressed-output headroom must fail startup");
     assert!(
@@ -976,7 +976,7 @@ fn request_artifact_s3_budget_reserves_gzip_output_headroom() {
     );
 
     let config = load_user_yaml(&format!(
-            "max_body_size: {maximum_capture}\nproxy_request:\n  non_stream_response:\n    decoded_body_limit_bytes: {maximum_capture}\nrequest_artifact:\n{backend}  max_buffered_plaintext_bytes: {required_budget}\n"
+            "max_body_size: {maximum_capture}\nproxy_request:\n  non_stream_response:\n    decoded_body_limit_bytes: {maximum_capture}\n  image_generation:\n    sse_framing:\n      line_limit_bytes: {maximum_capture}\n      event_limit_bytes: {maximum_capture}\n      buffer_limit_bytes: {maximum_capture}\nrequest_artifact:\n{backend}  max_buffered_plaintext_bytes: {required_budget}\n"
         ))
         .expect("the exact conservative S3 memory requirement should load");
     assert_eq!(
@@ -1215,7 +1215,7 @@ fn proxy_request_response_limits_accept_exact_boundaries() {
         (536_870_912, 536_870_912, 10_000_000),
     ] {
         let yaml = format!(
-            "proxy_request:\n  upstream_error_body_limit_bytes: 1024\n  non_stream_response:\n    raw_body_limit_bytes: {body_limit}\n    decoded_body_limit_bytes: {body_limit}\n  sse_response:\n    line_limit_bytes: {sse_limit}\n    event_limit_bytes: {sse_limit}\n    buffer_limit_bytes: {sse_limit}\n    frame_count_limit: {frame_limit}\n    upstream_body_limit_bytes: {body_limit}\n    downstream_body_limit_bytes: {body_limit}\n"
+            "proxy_request:\n  upstream_error_body_limit_bytes: 1024\n  non_stream_response:\n    raw_body_limit_bytes: {body_limit}\n    decoded_body_limit_bytes: {body_limit}\n  sse_response:\n    line_limit_bytes: {sse_limit}\n    event_limit_bytes: {sse_limit}\n    buffer_limit_bytes: {sse_limit}\n    frame_count_limit: {frame_limit}\n    upstream_body_limit_bytes: {body_limit}\n    downstream_body_limit_bytes: {body_limit}\n  image_generation:\n    sse_framing:\n      line_limit_bytes: {sse_limit}\n      event_limit_bytes: {sse_limit}\n      buffer_limit_bytes: {sse_limit}\n"
         );
         let config = load_user_yaml(&yaml).expect("exact response boundaries should load");
         assert_eq!(

@@ -178,7 +178,7 @@ fn test_gemini_request_to_unified() {
         )),
         tools: None,
         tool_config: None,
-        generation_config: Some(GeminiGenerationConfig {
+        generation_config: Some(GeminiConversationConfig {
             candidate_count: None,
             temperature: Some(0.8),
             max_output_tokens: Some(100),

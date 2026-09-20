@@ -14,14 +14,13 @@ use crate::{
 };
 use cyder_domain::{
     api_key::{ApiKeyAuthenticationState, classify_api_key_authentication_snapshot},
-    enums::{Action, DownstreamProtocol, ModelKind, RequestOperation},
+    enums::{Action, DownstreamProtocol, RequestOperation},
     logical_model::{
         AvailabilityCellConclusion, AvailabilityCellKey, AvailabilityCellResult,
         AvailabilityReasonCode, AvailabilityStage, AvailabilityStageDecision,
         AvailabilityStageStatus, LogicalPublicNameEntry, RequestedModelVariant,
         availability_cell_spec,
     },
-    model::validate_model_operation,
     request_patch::RequestPatchEvaluation,
 };
 
@@ -78,6 +77,17 @@ pub struct DirectModelDirectoryInput<'a> {
     pub requested_patch_suffix: Option<&'a str>,
 }
 
+fn operation_capability_name(operation: RequestOperation) -> Option<&'static str> {
+    match operation {
+        RequestOperation::Conversation => Some("CONVERSATION"),
+        RequestOperation::ImageGeneration => Some("IMAGE_GENERATION"),
+        RequestOperation::ImageEdit => Some("IMAGE_EDIT"),
+        RequestOperation::Embedding => Some("EMBEDDING"),
+        RequestOperation::Rerank => Some("RERANK"),
+        RequestOperation::CountTokens => Some("COUNT_TOKENS"),
+    }
+}
+
 /// Evaluates direct-name directory visibility without selecting a request API.
 /// The same static Channel API proof is shared with Logical Model availability;
 /// request-body-aware API selection remains exclusively in the runtime planner.
@@ -85,30 +95,38 @@ pub fn is_direct_model_directory_visible(input: DirectModelDirectoryInput<'_>) -
     if !input.model.is_direct_access_enabled {
         return false;
     }
-    let operation = match input.model.model_kind {
-        ModelKind::Chat => RequestOperation::Generation,
-        ModelKind::Embedding => RequestOperation::Embedding,
-        ModelKind::Rerank => RequestOperation::Rerank,
-    };
-    if AvailabilityCellKey::try_new(input.downstream_protocol, operation).is_err() {
-        return false;
-    }
-    evaluate_static_channel_apis(StaticChannelApiInput {
-        provider: input.provider,
-        model: input.model,
-        request_patch_variants: &input.catalog.request_patch_variants,
-        requested_patch_suffix: input.requested_patch_suffix,
-        operation,
-        is_stream: false,
+    [
+        RequestOperation::Conversation,
+        RequestOperation::ImageGeneration,
+        RequestOperation::ImageEdit,
+        RequestOperation::Embedding,
+        RequestOperation::Rerank,
+        RequestOperation::CountTokens,
+    ]
+    .into_iter()
+    .filter(|operation| {
+        input.requested_patch_suffix.is_none() || *operation == RequestOperation::Conversation
     })
-    .is_ok_and(|set| {
-        input.requested_patch_suffix.is_none()
-            || set.candidates.iter().any(|candidate| {
-                candidate
-                    .request_patch
-                    .as_ref()
-                    .is_some_and(|patch| patch.exposed_in_models)
-            })
+    .filter(|operation| input.model.supports_operation(*operation))
+    .filter(|operation| AvailabilityCellKey::try_new(input.downstream_protocol, *operation).is_ok())
+    .any(|operation| {
+        evaluate_static_channel_apis(StaticChannelApiInput {
+            provider: input.provider,
+            model: input.model,
+            request_patch_variants: &input.catalog.request_patch_variants,
+            requested_patch_suffix: input.requested_patch_suffix,
+            operation,
+            is_stream: false,
+        })
+        .is_ok_and(|set| {
+            input.requested_patch_suffix.is_none()
+                || set.candidates.iter().any(|candidate| {
+                    candidate
+                        .request_patch
+                        .as_ref()
+                        .is_some_and(|patch| patch.exposed_in_models)
+                })
+        })
     })
 }
 
@@ -173,9 +191,21 @@ pub fn evaluate_model_availability(
         evaluate_api_key(input.api_key, logical_model.id, input.now_ms)?;
     let (target_stage, resolved_target) = resolve_physical_target(input.catalog, logical_model);
 
+    let operation_supported = resolved_target.as_ref().is_some_and(|target| {
+        target.model.supports_operation(input.cell.operation())
+            && (logical_model.capability_policy == "FOLLOW_TARGET"
+                || logical_model.declared_capabilities.iter().any(|value| {
+                    target
+                        .model
+                        .capabilities
+                        .iter()
+                        .any(|target| target == value)
+                        && operation_capability_name(input.cell.operation()) == Some(value.as_str())
+                }))
+    });
     let operation_stage = if !cell_applicable {
         not_applicable(AvailabilityStage::OperationCapability)
-    } else if validate_model_operation(logical_model.model_kind, input.cell.operation()).is_ok() {
+    } else if operation_supported {
         decision(
             AvailabilityStage::OperationCapability,
             AvailabilityStageStatus::Passed,
@@ -184,7 +214,7 @@ pub fn evaluate_model_availability(
     } else {
         blocked(
             AvailabilityStage::OperationCapability,
-            AvailabilityReasonCode::OperationModelKindMismatch,
+            AvailabilityReasonCode::OperationCapabilityMissing,
         )
     };
 
@@ -494,15 +524,6 @@ fn resolve_physical_target(
             None,
         );
     };
-    if model.model_kind != logical_model.model_kind {
-        return (
-            blocked(
-                AvailabilityStage::TargetResolution,
-                AvailabilityReasonCode::TargetKindInvariant,
-            ),
-            None,
-        );
-    }
     let Some(provider) = catalog
         .providers
         .iter()

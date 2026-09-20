@@ -38,6 +38,72 @@ pub(super) struct JsonRequestParseOutcome {
     artifact_capture: ArtifactCaptureHandle,
 }
 
+#[derive(Debug)]
+pub(super) struct RawRequestParseOutcome {
+    parsed: Result<Bytes, ProxyError>,
+    artifact_capture: ArtifactCaptureHandle,
+}
+
+impl RawRequestParseOutcome {
+    pub(super) fn into_parts(self) -> (Result<Bytes, ProxyError>, ArtifactCaptureHandle) {
+        (self.parsed, self.artifact_capture)
+    }
+}
+
+pub(super) async fn parse_raw_request(
+    request: Request<Body>,
+    max_body_size: usize,
+    request_id: RequestRecordId,
+    artifact_store: &dyn ArtifactStore,
+) -> Result<RawRequestParseOutcome, ProxyError> {
+    let content_type =
+        ArtifactContentTypeV4::classify(single_header_value(request.headers(), &CONTENT_TYPE));
+    let content_encoding = ArtifactContentEncodingV4::classify(single_header_value(
+        request.headers(),
+        &CONTENT_ENCODING,
+    ));
+    let body_bytes = match axum::body::to_bytes(request.into_body(), max_body_size).await {
+        Ok(body_bytes) => body_bytes,
+        Err(error) => {
+            let error = classify_request_body_error(error.to_string());
+            let failure_code = if error.code() == ProxyErrorCode::RequestBodyTooLargeError {
+                ArtifactFailureCodeV4::BodyLimitExceeded
+            } else {
+                ArtifactFailureCodeV4::BodyReadFailed
+            };
+            let artifact_capture =
+                ArtifactCaptureHandle::try_ready_failed(FailedArtifactManifestInputV4 {
+                    request_id,
+                    artifact_kind: ArtifactKindV4::DownstreamRequest,
+                    failure_code,
+                    content_type,
+                    content_encoding,
+                    original_size_bytes: None,
+                    captured_at: capture_time(),
+                })
+                .map_err(|_| artifact_capture_contract_error())?;
+            return Ok(RawRequestParseOutcome {
+                parsed: Err(error),
+                artifact_capture,
+            });
+        }
+    };
+    let capture_request = ArtifactCaptureRequestV4::try_new(
+        request_id.as_str(),
+        ArtifactKindV4::DownstreamRequest,
+        content_type,
+        content_encoding,
+        body_bytes.clone(),
+        capture_time(),
+    )
+    .map_err(|_| artifact_capture_contract_error())?;
+    let artifact_capture = artifact_store.capture_when_available(capture_request).await;
+    Ok(RawRequestParseOutcome {
+        parsed: Ok(body_bytes),
+        artifact_capture,
+    })
+}
+
 impl JsonRequestParseOutcome {
     pub(super) fn into_parts(
         self,

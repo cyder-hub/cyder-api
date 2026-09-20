@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use diesel::{
-    Connection, QueryableByName, RunQueryDsl, SqliteConnection,
+    Connection, PgConnection, QueryableByName, RunQueryDsl, SqliteConnection,
     connection::SimpleConnection,
     sql_types::{BigInt, Text},
 };
@@ -20,6 +20,574 @@ struct TextValue {
 struct IntegerValue {
     #[diesel(sql_type = BigInt)]
     value: i64,
+}
+
+const SQLITE_R103_BASELINE: &str =
+    include_str!("../../migrations/sqlite_r102/2026-09-16-090000_r101_channel_baseline/up.sql");
+const SQLITE_R103_POLICY: &str =
+    include_str!("../../migrations/sqlite_r102/2026-09-18-090000_r103_channel_policy/up.sql");
+const SQLITE_R103_AUTH_DATA: &str =
+    include_str!("../../tests/fixtures/r10_migration/sqlite_auth_data.sql");
+const POSTGRES_R103_BASELINE: &str =
+    include_str!("../../migrations/postgres_r102/2026-09-16-090000_r101_channel_baseline/up.sql");
+const POSTGRES_R103_POLICY: &str =
+    include_str!("../../migrations/postgres_r102/2026-09-18-090000_r103_channel_policy/up.sql");
+const POSTGRES_R103_AUTH_DATA: &str =
+    include_str!("../../tests/fixtures/r10_migration/postgres_auth_data.sql");
+const R101_MARKER: &str = "CREATE TABLE __diesel_schema_migrations (version VARCHAR(50) PRIMARY KEY NOT NULL, run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP);INSERT INTO __diesel_schema_migrations(version) VALUES('20260916090000');";
+const R103_MARKER: &str = "CREATE TABLE __diesel_schema_migrations (version VARCHAR(50) PRIMARY KEY NOT NULL, run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP);INSERT INTO __diesel_schema_migrations(version) VALUES('20260916090000'),('20260918090000');";
+const SQLITE_R103_RETAINED_GRAPH: &str = r#"
+BEGIN;
+INSERT INTO provider_credential(
+    id,provider_id,description,key_prefix,key_last4,secret_ciphertext,secret_nonce,
+    secret_format_version,secret_key_fingerprint,secret_hmac,is_enabled,created_at,
+    updated_at,credential_form
+) VALUES(50002,50101,'retained credential','sk-test','1234',X'0102',X'0304',1,
+    'retained-fingerprint','retained-hmac',1,1000,1000,'API_KEY');
+
+INSERT INTO model(
+    id,provider_id,current_version_id,current_public_name,model_kind,billing_mode,
+    current_rate_card_id,revision,created_at,updated_at
+) VALUES(70001,50101,70002,'retained-model','CHAT','METERED',NULL,4,1000,2000);
+INSERT INTO model_version(
+    id,model_id,provider_id,version_no,public_name,upstream_model_name,is_enabled,
+    direct_access_enabled,created_at
+) VALUES(70002,70001,50101,1,'retained-model','upstream-retained',1,1,1000);
+
+INSERT INTO logical_model(
+    id,current_version_id,current_public_name,model_kind,description,revision,created_at,updated_at
+) VALUES(71001,71002,'retained-logical','CHAT','retained logical',3,1000,2000);
+INSERT INTO logical_model_version(
+    id,logical_model_id,version_no,public_name,target_model_id,is_enabled,created_at
+) VALUES(71002,71001,1,'retained-logical',70001,1,1000);
+
+INSERT INTO request_patch_variant(
+    id,model_id,current_version_id,current_suffix,revision,created_at,updated_at,
+    provider_id,request_contract
+) VALUES(72001,70001,72002,'retained',2,1000,2000,50101,'CHAT_COMPLETIONS');
+INSERT INTO request_patch_variant_version(
+    id,variant_id,version_no,suffix,is_enabled,expose_in_models,rules_schema_version,
+    rules_payload,payload_hash,created_at
+) VALUES(72002,72001,1,'retained',1,1,1,'[]',zeroblob(32),1000);
+
+INSERT INTO pricing_adjustment(
+    id,model_id,name,description,factor_ppm,starts_at,ends_at,created_at
+) VALUES(72501,70001,'retained adjustment',NULL,1100000,1000,3000,1000);
+
+INSERT INTO api_key_version_acl_rule(
+    api_key_version_id,rule_order,is_enabled,effect,target_kind,model_id,note
+) VALUES(20101,1,1,'ALLOW','MODEL',70001,'retained ACL');
+INSERT INTO api_key_quota_rollup(
+    api_key_id,window_kind,window_start,request_count,known_token_lower_bound,token_usage_gap_count
+) VALUES(10101,'DAY',0,7,1234,2);
+
+INSERT INTO credit_account(
+    id,api_key_id,currency_code,status,revision,created_at,updated_at
+) VALUES(73001,10101,'USD','OPEN',2,1000,2000);
+INSERT INTO credit_balance_projection(
+    credit_account_id,revision,available_amount_picos,consumed_amount_picos,
+    unknown_exposure_count,updated_at
+) VALUES(73001,2,5000000,2000000,1,2000);
+INSERT INTO credit_adjustment_receipt(
+    operation_id,credit_account_id,operation,requested_amount_picos,applied_delta_picos,
+    resulting_available_amount_picos,balance_revision,reason,created_at
+) VALUES('00000000-0000-4000-8000-000000000731',73001,'ADD',5000000,5000000,
+    5000000,2,'retained adjustment',2000);
+INSERT INTO credit_transaction(
+    id,credit_account_id,kind,amount_picos,manager_operation_id,created_at
+) VALUES(73002,73001,'MANUAL_ADD',5000000,'00000000-0000-4000-8000-000000000731',2000);
+
+INSERT INTO fx_rate_observation(
+    id,kind,observed_at,server_local_date,idempotency_sha256,manual_reason
+) VALUES(74001,'MANUAL',2000,'2026-09-20',zeroblob(32),'retained FX');
+INSERT INTO fx_rate_fact(
+    id,observation_id,ordinal,base_currency,quote_currency,rate_numerator,
+    rate_denominator,derivation,effective_at
+) VALUES(74002,74001,0,'USD','CNY',7,1,'DIRECT',2000);
+
+INSERT INTO rate_card(
+    id,name_key,name,model_kind,currency_code,revision,created_at,updated_at
+) VALUES(75001,'retired-v1-rate','Retired V1 Rate','CHAT','USD',0,1000,1000);
+INSERT INTO rate_card_version(
+    id,rate_card_id,version_no,effective_from,pricing_schema_version,pricing_payload,
+    payload_hash,created_at
+) VALUES(75002,75001,1,1000,1,'{}',zeroblob(32),1000);
+COMMIT;
+"#;
+const POSTGRES_R103_RETAINED_GRAPH: &str = r#"
+BEGIN;
+INSERT INTO provider_credential(
+    id,provider_id,description,key_prefix,key_last4,secret_ciphertext,secret_nonce,
+    secret_format_version,secret_key_fingerprint,secret_hmac,is_enabled,created_at,
+    updated_at,credential_form
+) VALUES(50002,50101,'retained credential','sk-test','1234',decode('0102','hex'),
+    decode('0304','hex'),1,'retained-fingerprint','retained-hmac',TRUE,1000,1000,'API_KEY');
+
+INSERT INTO model(
+    id,provider_id,current_version_id,current_public_name,model_kind,billing_mode,
+    current_rate_card_id,revision,created_at,updated_at
+) VALUES(70001,50101,70002,'retained-model','CHAT','METERED',NULL,4,1000,2000);
+INSERT INTO model_version(
+    id,model_id,provider_id,version_no,public_name,upstream_model_name,is_enabled,
+    direct_access_enabled,created_at
+) VALUES(70002,70001,50101,1,'retained-model','upstream-retained',TRUE,TRUE,1000);
+
+INSERT INTO logical_model(
+    id,current_version_id,current_public_name,model_kind,description,revision,created_at,updated_at
+) VALUES(71001,71002,'retained-logical','CHAT','retained logical',3,1000,2000);
+INSERT INTO logical_model_version(
+    id,logical_model_id,version_no,public_name,target_model_id,is_enabled,created_at
+) VALUES(71002,71001,1,'retained-logical',70001,TRUE,1000);
+
+INSERT INTO request_patch_variant(
+    id,model_id,current_version_id,current_suffix,revision,created_at,updated_at,
+    provider_id,request_contract
+) VALUES(72001,70001,72002,'retained',2,1000,2000,50101,'CHAT_COMPLETIONS');
+INSERT INTO request_patch_variant_version(
+    id,variant_id,version_no,suffix,is_enabled,expose_in_models,rules_schema_version,
+    rules_payload,payload_hash,created_at
+) VALUES(72002,72001,1,'retained',TRUE,TRUE,1,'[]',decode(repeat('00',32),'hex'),1000);
+
+INSERT INTO pricing_adjustment(
+    id,model_id,name,description,factor_ppm,starts_at,ends_at,created_at
+) VALUES(72501,70001,'retained adjustment',NULL,1100000,1000,3000,1000);
+
+INSERT INTO api_key_version_acl_rule(
+    api_key_version_id,rule_order,is_enabled,effect,target_kind,model_id,note
+) VALUES(20101,1,TRUE,'ALLOW','MODEL',70001,'retained ACL');
+INSERT INTO api_key_quota_rollup(
+    api_key_id,window_kind,window_start,request_count,known_token_lower_bound,token_usage_gap_count
+) VALUES(10101,'DAY',0,7,1234,2);
+
+INSERT INTO credit_account(
+    id,api_key_id,currency_code,status,revision,created_at,updated_at
+) VALUES(73001,10101,'USD','OPEN',2,1000,2000);
+INSERT INTO credit_balance_projection(
+    credit_account_id,revision,available_amount_picos,consumed_amount_picos,
+    unknown_exposure_count,updated_at
+) VALUES(73001,2,5000000,2000000,1,2000);
+INSERT INTO credit_adjustment_receipt(
+    operation_id,credit_account_id,operation,requested_amount_picos,applied_delta_picos,
+    resulting_available_amount_picos,balance_revision,reason,created_at
+) VALUES('00000000-0000-4000-8000-000000000731',73001,'ADD',5000000,5000000,
+    5000000,2,'retained adjustment',2000);
+INSERT INTO credit_transaction(
+    id,credit_account_id,kind,amount_picos,manager_operation_id,created_at
+) VALUES(73002,73001,'MANUAL_ADD',5000000,'00000000-0000-4000-8000-000000000731',2000);
+
+INSERT INTO fx_rate_observation(
+    id,kind,observed_at,server_local_date,idempotency_sha256,manual_reason
+) VALUES(74001,'MANUAL',2000,'2026-09-20',decode(repeat('00',32),'hex'),'retained FX');
+INSERT INTO fx_rate_fact(
+    id,observation_id,ordinal,base_currency,quote_currency,rate_numerator,
+    rate_denominator,derivation,effective_at
+) VALUES(74002,74001,0,'USD','CNY',7,1,'DIRECT',2000);
+
+INSERT INTO rate_card(
+    id,name_key,name,model_kind,currency_code,revision,created_at,updated_at
+) VALUES(75001,'retired-v1-rate','Retired V1 Rate','CHAT','USD',0,1000,1000);
+INSERT INTO rate_card_version(
+    id,rate_card_id,version_no,effective_from,pricing_schema_version,pricing_payload,
+    payload_hash,created_at
+) VALUES(75002,75001,1,1000,1,'{}',decode(repeat('00',32),'hex'),1000);
+COMMIT;
+"#;
+
+fn install_r103_sqlite_fixture(db_url: &str) {
+    install_r103_sqlite_fixture_with_graph(db_url, SQLITE_R103_RETAINED_GRAPH);
+}
+
+fn install_r101_sqlite_fixture(db_url: &str) {
+    let mut fixture = SqliteConnection::establish(db_url).expect("R10.1 fixture should connect");
+    fixture
+        .batch_execute("PRAGMA foreign_keys=ON;")
+        .expect("R10.1 fixture foreign keys should enable");
+    fixture
+        .batch_execute(SQLITE_R103_BASELINE)
+        .expect("R10.1 baseline should install");
+    fixture
+        .batch_execute(R101_MARKER)
+        .expect("R10.1 registration should install");
+    fixture
+        .batch_execute(SQLITE_R103_AUTH_DATA)
+        .expect("R10.1 retained authentication should install");
+    fixture
+        .batch_execute(SQLITE_R103_RETAINED_GRAPH)
+        .expect("R10.1 retained graph should install");
+}
+
+fn install_r103_sqlite_fixture_with_graph(db_url: &str, retained_graph: &str) {
+    let mut fixture = SqliteConnection::establish(db_url).expect("R10.3 fixture should connect");
+    fixture
+        .batch_execute("PRAGMA foreign_keys=ON;")
+        .expect("R10.3 fixture foreign keys should enable");
+    fixture
+        .batch_execute(SQLITE_R103_BASELINE)
+        .expect("R10.3 baseline should install");
+    fixture
+        .batch_execute(SQLITE_R103_POLICY)
+        .expect("R10.3 policy should install");
+    fixture
+        .batch_execute(R103_MARKER)
+        .expect("R10.3 registrations should install");
+    fixture
+        .batch_execute(SQLITE_R103_AUTH_DATA)
+        .expect("R10.3 retained state should install");
+    fixture
+        .batch_execute(retained_graph)
+        .expect("R10.3 configuration and governance graph should install");
+}
+
+#[test]
+fn sqlite_startup_upgrades_r103_prefix_and_preserves_complete_authentication_state() {
+    let temp_dir = tempfile::tempdir().expect("R10.3 upgrade temp dir should create");
+    let path = temp_dir.path().join("r103.sqlite");
+    let db_url = path.to_str().expect("sqlite path should be UTF-8");
+    install_r103_sqlite_fixture(db_url);
+
+    drop(
+        StartupDatabaseConnection::establish(db_url, Duration::from_secs(5))
+            .expect("R10.3 registration prefix should upgrade"),
+    );
+
+    let mut upgraded = SqliteConnection::establish(db_url).expect("upgraded database should open");
+    for (table, expected) in [
+        ("api_key", 6),
+        ("api_key_version", 6),
+        ("api_key_credential", 6),
+        ("manager_credential", 1),
+        ("manager_auth_instance", 3),
+        ("manager_totp_recovery_code", 1),
+        ("provider", 1),
+        ("provider_version", 1),
+        ("provider_credential", 1),
+        ("model", 1),
+        ("model_version", 1),
+        ("model_version_capability", 1),
+        ("logical_model", 1),
+        ("logical_model_version", 1),
+        ("model_billing_profile", 1),
+        ("model_billing_profile_version", 1),
+        ("request_patch_variant", 1),
+        ("request_patch_variant_version", 1),
+        ("api_key_version_acl_rule", 1),
+        ("api_key_quota_rollup", 1),
+        ("credit_account", 1),
+        ("credit_balance_projection", 1),
+        ("credit_adjustment_receipt", 1),
+        ("credit_transaction", 1),
+        ("fx_rate_observation", 1),
+        ("fx_rate_fact", 1),
+        ("pricing_adjustment", 1),
+    ] {
+        let count = diesel::sql_query(format!("SELECT COUNT(*) AS value FROM {table}"))
+            .get_result::<IntegerValue>(&mut upgraded)
+            .expect("retained table should query")
+            .value;
+        assert_eq!(count, expected, "{table} must retain every R10.3 row");
+    }
+    assert_eq!(
+        diesel::sql_query(
+            "SELECT capability AS value FROM model_version_capability WHERE model_version_id=70002",
+        )
+        .get_result::<TextValue>(&mut upgraded)
+        .unwrap()
+        .value,
+        "CONVERSATION"
+    );
+    assert_eq!(
+        diesel::sql_query(
+            "SELECT capability_policy AS value FROM logical_model_version WHERE id=71002",
+        )
+        .get_result::<TextValue>(&mut upgraded)
+        .unwrap()
+        .value,
+        "FOLLOW_TARGET"
+    );
+    assert_eq!(
+        diesel::sql_query(
+            "SELECT billing_mode AS value FROM model_billing_profile_version WHERE model_id=70001",
+        )
+        .get_result::<TextValue>(&mut upgraded)
+        .unwrap()
+        .value,
+        "METERED"
+    );
+    assert_eq!(
+        diesel::sql_query("SELECT available_amount_picos AS value FROM credit_balance_projection WHERE credit_account_id=73001")
+            .get_result::<IntegerValue>(&mut upgraded)
+            .unwrap()
+            .value,
+        5_000_000
+    );
+    assert_eq!(
+        diesel::sql_query("SELECT COUNT(*) AS value FROM rate_card")
+            .get_result::<IntegerValue>(&mut upgraded)
+            .unwrap()
+            .value,
+        0,
+        "R10.3 pricing V1 cannot be treated as R10.2 pricing V2"
+    );
+    assert_eq!(
+        diesel::sql_query(
+            "SELECT COUNT(*) AS value FROM __diesel_schema_migrations WHERE version='20260919090000'",
+        )
+        .get_result::<IntegerValue>(&mut upgraded)
+        .unwrap()
+        .value,
+        1
+    );
+    assert_eq!(
+        diesel::sql_query("SELECT COUNT(*) AS value FROM __diesel_schema_migrations")
+            .get_result::<IntegerValue>(&mut upgraded)
+            .unwrap()
+            .value,
+        4
+    );
+    assert_eq!(
+        diesel::sql_query(
+            "SELECT COUNT(*) AS value FROM sqlite_master WHERE type='table' AND name='request_usage_fact'",
+        )
+        .get_result::<IntegerValue>(&mut upgraded)
+        .unwrap()
+        .value,
+        1,
+        "R10.2 request evidence tables should be rebuilt"
+    );
+    assert_eq!(
+        diesel::sql_query(
+            "SELECT COUNT(*) AS value FROM sqlite_master WHERE type='table' AND name='usage_fact'",
+        )
+        .get_result::<IntegerValue>(&mut upgraded)
+        .unwrap()
+        .value,
+        0,
+        "retired R10.3 usage table must be removed"
+    );
+    drop(upgraded);
+
+    drop(
+        StartupDatabaseConnection::establish(db_url, Duration::from_secs(5))
+            .expect("upgraded R10.2 database should restart without another migration"),
+    );
+}
+
+#[test]
+fn sqlite_startup_applies_r103_and_r102_increments_from_r101() {
+    let temp_dir = tempfile::tempdir().expect("R10.1 upgrade temp dir should create");
+    let path = temp_dir.path().join("r101.sqlite");
+    let db_url = path.to_str().expect("sqlite path should be UTF-8");
+    install_r101_sqlite_fixture(db_url);
+
+    drop(
+        StartupDatabaseConnection::establish(db_url, Duration::from_secs(5))
+            .expect("R10.1 database should apply both pending increments"),
+    );
+
+    let mut upgraded = SqliteConnection::establish(db_url).expect("upgraded database should open");
+    assert_eq!(
+        diesel::sql_query("SELECT COUNT(*) AS value FROM __diesel_schema_migrations")
+            .get_result::<IntegerValue>(&mut upgraded)
+            .unwrap()
+            .value,
+        4
+    );
+    assert_eq!(
+        diesel::sql_query("SELECT COUNT(*) AS value FROM api_key")
+            .get_result::<IntegerValue>(&mut upgraded)
+            .unwrap()
+            .value,
+        6,
+        "both increments must retain every API key state"
+    );
+    assert_eq!(
+        diesel::sql_query("SELECT COUNT(*) AS value FROM manager_auth_instance")
+            .get_result::<IntegerValue>(&mut upgraded)
+            .unwrap()
+            .value,
+        3,
+        "both increments must retain Manager sessions"
+    );
+    assert_eq!(
+        diesel::sql_query(
+            "SELECT capability AS value FROM model_version_capability WHERE model_version_id=70002"
+        )
+        .get_result::<TextValue>(&mut upgraded)
+        .unwrap()
+        .value,
+        "CONVERSATION"
+    );
+    assert_eq!(
+        diesel::sql_query("SELECT COUNT(*) AS value FROM provider WHERE id=50101")
+            .get_result::<IntegerValue>(&mut upgraded)
+            .unwrap()
+            .value,
+        1
+    );
+}
+
+#[test]
+fn sqlite_r103_upgrade_rolls_back_schema_and_data_when_retained_state_is_invalid() {
+    let temp_dir = tempfile::tempdir().expect("R10.3 rollback temp dir should create");
+    let path = temp_dir.path().join("r103-invalid.sqlite");
+    let db_url = path.to_str().expect("sqlite path should be UTF-8");
+    let invalid_graph = SQLITE_R103_RETAINED_GRAPH
+        .replacen("BEGIN;", "PRAGMA ignore_check_constraints=ON;BEGIN;", 1)
+        .replacen("'CHAT','METERED'", "'INVALID_KIND','METERED'", 1)
+        .replacen("COMMIT;", "COMMIT;PRAGMA ignore_check_constraints=OFF;", 1);
+    install_r103_sqlite_fixture_with_graph(db_url, &invalid_graph);
+
+    let error = StartupDatabaseConnection::establish(db_url, Duration::from_secs(5))
+        .err()
+        .expect("invalid retained state must fail the R10.3 upgrade");
+    assert!(matches!(
+        error,
+        DatabaseInitError::Migration {
+            backend: "sqlite",
+            ..
+        }
+    ));
+
+    let mut fixture =
+        SqliteConnection::establish(db_url).expect("rolled-back source should reopen");
+    assert_eq!(
+        diesel::sql_query("SELECT model_kind AS value FROM model WHERE id=70001")
+            .get_result::<TextValue>(&mut fixture)
+            .unwrap()
+            .value,
+        "INVALID_KIND",
+        "failed migration must restore the exact source data"
+    );
+    assert_eq!(
+        diesel::sql_query("SELECT COUNT(*) AS value FROM __diesel_schema_migrations")
+            .get_result::<IntegerValue>(&mut fixture)
+            .unwrap()
+            .value,
+        2,
+        "failed migration must retain both R10.3 registrations"
+    );
+    assert_eq!(
+        diesel::sql_query(
+            "SELECT COUNT(*) AS value FROM sqlite_master WHERE type='table' AND name='usage_fact'",
+        )
+        .get_result::<IntegerValue>(&mut fixture)
+        .unwrap()
+        .value,
+        1,
+        "failed migration must retain the R10.3 schema"
+    );
+    assert_eq!(
+        diesel::sql_query(
+            "SELECT COUNT(*) AS value FROM sqlite_master WHERE type='table' AND name='request_usage_fact'",
+        )
+        .get_result::<IntegerValue>(&mut fixture)
+        .unwrap()
+        .value,
+        0,
+        "failed migration must not leave R10.2 tables"
+    );
+}
+
+#[test]
+#[ignore = "requires the dedicated PostgreSQL 17 CYDER_TEST_POSTGRES_URL database"]
+fn postgres_startup_upgrades_r101_and_r103_prefixes_and_preserves_retained_state() {
+    let db_url = std::env::var("CYDER_TEST_POSTGRES_URL")
+        .expect("CYDER_TEST_POSTGRES_URL must target the dedicated PostgreSQL database");
+    for (source, policy, marker) in [
+        ("R10.1", None, R101_MARKER),
+        ("R10.3", Some(POSTGRES_R103_POLICY), R103_MARKER),
+    ] {
+        let mut fixture =
+            PgConnection::establish(&db_url).expect("PostgreSQL fixture should connect");
+        fixture
+            .batch_execute("DROP SCHEMA public CASCADE;CREATE SCHEMA public;")
+            .expect("PostgreSQL fixture schema should reset");
+        fixture
+            .batch_execute(POSTGRES_R103_BASELINE)
+            .expect("PostgreSQL R10.1 baseline should install");
+        if let Some(policy) = policy {
+            fixture
+                .batch_execute(policy)
+                .expect("PostgreSQL R10.3 increment should install");
+        }
+        fixture
+            .batch_execute(marker)
+            .expect("PostgreSQL source registrations should install");
+        fixture
+            .batch_execute(POSTGRES_R103_AUTH_DATA)
+            .expect("PostgreSQL authentication state should install");
+        fixture
+            .batch_execute(POSTGRES_R103_RETAINED_GRAPH)
+            .expect("PostgreSQL retained graph should install");
+        drop(fixture);
+
+        drop(
+            StartupDatabaseConnection::establish(&db_url, Duration::from_secs(5)).unwrap_or_else(
+                |error| panic!("PostgreSQL {source} database should upgrade: {error}"),
+            ),
+        );
+
+        let mut upgraded =
+            PgConnection::establish(&db_url).expect("upgraded PostgreSQL should open");
+        for (table, expected) in [
+            ("api_key", 6),
+            ("manager_auth_instance", 3),
+            ("provider_credential", 1),
+            ("model", 1),
+            ("model_version_capability", 1),
+            ("logical_model", 1),
+            ("model_billing_profile", 1),
+            ("request_patch_variant", 1),
+            ("api_key_version_acl_rule", 1),
+            ("api_key_quota_rollup", 1),
+            ("credit_account", 1),
+            ("credit_transaction", 1),
+            ("fx_rate_fact", 1),
+            ("pricing_adjustment", 1),
+        ] {
+            let count = diesel::sql_query(format!("SELECT COUNT(*) AS value FROM {table}"))
+                .get_result::<IntegerValue>(&mut upgraded)
+                .expect("retained PostgreSQL table should query")
+                .value;
+            assert_eq!(
+                count, expected,
+                "{source}/{table} must retain every selected row"
+            );
+        }
+        assert_eq!(
+            diesel::sql_query(
+                "SELECT capability AS value FROM model_version_capability WHERE model_version_id=70002",
+            )
+            .get_result::<TextValue>(&mut upgraded)
+            .unwrap()
+            .value,
+            "CONVERSATION"
+        );
+        assert_eq!(
+            diesel::sql_query("SELECT COUNT(*) AS value FROM rate_card")
+                .get_result::<IntegerValue>(&mut upgraded)
+                .unwrap()
+                .value,
+            0
+        );
+        assert_eq!(
+            diesel::sql_query("SELECT COUNT(*) AS value FROM __diesel_schema_migrations")
+                .get_result::<IntegerValue>(&mut upgraded)
+                .unwrap()
+                .value,
+            3
+        );
+        drop(upgraded);
+        drop(
+            StartupDatabaseConnection::establish(&db_url, Duration::from_secs(5))
+                .expect("upgraded PostgreSQL R10.2 database should restart"),
+        );
+    }
+
+    let mut cleanup = PgConnection::establish(&db_url).expect("PostgreSQL cleanup should connect");
+    cleanup
+        .batch_execute("DROP SCHEMA public CASCADE;CREATE SCHEMA public;")
+        .expect("PostgreSQL fixture schema should clean up");
 }
 
 #[test]
@@ -71,108 +639,32 @@ fn sqlite_startup_connection_applies_migrations_and_fixed_pragmas() {
 }
 
 #[test]
-fn sqlite_startup_rejects_a_partial_current_schema_before_writing() {
-    let temp_dir = tempfile::tempdir().expect("sqlite startup temp dir should create");
-    let db_url = temp_dir.path().join("invalid-foreign-key.sqlite");
-    let db_url = db_url.to_str().expect("sqlite path should be UTF-8");
-    drop(
-        StartupDatabaseConnection::establish(db_url, Duration::from_secs(5))
-            .expect("initial sqlite startup should establish"),
-    );
-
-    let mut fixture = SqliteConnection::establish(db_url).expect("sqlite fixture should connect");
-    fixture
-        .batch_execute(
-            "DROP TABLE metric_http_status_rollup_minute;
-             PRAGMA wal_checkpoint(TRUNCATE);
-             PRAGMA journal_mode=DELETE;",
-        )
-        .expect("partial schema fixture should apply");
-    drop(fixture);
-
-    let original_bytes = std::fs::read(db_url).expect("partial fixture should read");
-
-    let error = StartupDatabaseConnection::establish(db_url, Duration::from_secs(5))
-        .err()
-        .expect("startup must reject the partial schema");
-    assert!(matches!(
-        error,
-        DatabaseInitError::Migration {
-            backend: "sqlite",
-            ..
-        }
-    ));
-    assert_eq!(
-        std::fs::read(db_url).expect("rejected fixture should read"),
-        original_bytes,
-        "schema rejection must not change even the journal-mode header"
-    );
-
-    let mut fixture = SqliteConnection::establish(db_url).expect("sqlite fixture should reconnect");
-    assert_eq!(
-        diesel::sql_query(
-            "SELECT COUNT(*) AS value FROM sqlite_master
-             WHERE type='table' AND name='metric_http_status_rollup_minute'",
-        )
-        .get_result::<IntegerValue>(&mut fixture)
-        .unwrap()
-        .value,
-        0,
-        "rejected startup must not repair or rewrite the partial database"
-    );
-}
-
-#[test]
-fn sqlite_startup_rejects_unknown_schema_without_enabling_wal_or_creating_marker() {
-    let temp_dir = tempfile::tempdir().expect("unknown schema temp dir should create");
-    let path = temp_dir.path().join("unknown.sqlite");
+fn sqlite_startup_runs_the_registered_chain_without_catalog_fingerprinting() {
+    let temp_dir = tempfile::tempdir().expect("unregistered schema temp dir should create");
+    let path = temp_dir.path().join("unregistered.sqlite");
     let db_url = path.to_str().expect("sqlite path should be UTF-8");
     let mut fixture = SqliteConnection::establish(db_url).expect("fixture should connect");
     fixture
         .batch_execute(
-            "PRAGMA journal_mode=DELETE;
-             CREATE TABLE unrelated_data (id INTEGER PRIMARY KEY, value TEXT NOT NULL);
-             INSERT INTO unrelated_data VALUES (1, 'preserve-me');",
+            "CREATE TABLE unrelated_data (id INTEGER PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO unrelated_data VALUES (1, 'preserve-me');
+             CREATE VIEW unrelated_view AS SELECT id FROM unrelated_data;",
         )
-        .expect("unknown schema fixture should apply");
+        .expect("unrelated fixture should apply");
     drop(fixture);
-    let original_bytes = std::fs::read(&path).expect("fixture should read");
 
-    // A rejected startup remains rejected on retry; it must not leave behind
-    // migration bookkeeping that makes the next attempt appear supported.
-    for _ in 0..2 {
-        let error = StartupDatabaseConnection::establish(db_url, Duration::from_secs(5))
-            .err()
-            .expect("unknown schema must be rejected");
-        assert!(matches!(
-            error,
-            DatabaseInitError::Migration {
-                backend: "sqlite",
-                ..
-            }
-        ));
-        assert_eq!(std::fs::read(&path).unwrap(), original_bytes);
-        assert!(!path.with_file_name("unknown.sqlite-wal").exists());
-        assert!(!path.with_file_name("unknown.sqlite-shm").exists());
-    }
+    drop(
+        StartupDatabaseConnection::establish(db_url, Duration::from_secs(5))
+            .expect("normal migrations should initialize an unregistered database"),
+    );
 
     let mut fixture = SqliteConnection::establish(db_url).expect("fixture should reconnect");
     assert_eq!(
-        diesel::sql_query("SELECT journal_mode AS value FROM pragma_journal_mode")
-            .get_result::<TextValue>(&mut fixture)
+        diesel::sql_query("SELECT COUNT(*) AS value FROM __diesel_schema_migrations")
+            .get_result::<IntegerValue>(&mut fixture)
             .unwrap()
             .value,
-        "delete"
-    );
-    assert_eq!(
-        diesel::sql_query(
-            "SELECT COUNT(*) AS value FROM sqlite_master
-             WHERE name='__diesel_schema_migrations'",
-        )
-        .get_result::<IntegerValue>(&mut fixture)
-        .unwrap()
-        .value,
-        0
+        4
     );
     assert_eq!(
         diesel::sql_query("SELECT value FROM unrelated_data WHERE id=1")
@@ -181,71 +673,6 @@ fn sqlite_startup_rejects_unknown_schema_without_enabling_wal_or_creating_marker
             .value,
         "preserve-me"
     );
-}
-
-#[test]
-fn sqlite_startup_does_not_treat_a_view_only_schema_as_empty() {
-    let temp_dir = tempfile::tempdir().expect("view schema temp dir should create");
-    let path = temp_dir.path().join("view-only.sqlite");
-    let db_url = path.to_str().expect("sqlite path should be UTF-8");
-    let mut fixture = SqliteConnection::establish(db_url).expect("fixture should connect");
-    fixture
-        .batch_execute("CREATE VIEW unexpected_view AS SELECT 1 AS id;")
-        .expect("view fixture should apply");
-    drop(fixture);
-    let original_bytes = std::fs::read(&path).expect("fixture should read");
-
-    let error = StartupDatabaseConnection::establish(db_url, Duration::from_secs(5))
-        .err()
-        .expect("view-only schema must not be initialized as an empty target");
-    assert!(matches!(
-        error,
-        DatabaseInitError::Migration {
-            backend: "sqlite",
-            ..
-        }
-    ));
-    assert_eq!(std::fs::read(&path).unwrap(), original_bytes);
-
-    let mut fixture = SqliteConnection::establish(db_url).expect("fixture should reconnect");
-    assert_eq!(
-        diesel::sql_query(
-            "SELECT COUNT(*) AS value FROM sqlite_master
-             WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%'",
-        )
-        .get_result::<IntegerValue>(&mut fixture)
-        .unwrap()
-        .value,
-        1,
-        "only the original view may remain after rejection"
-    );
-}
-
-#[test]
-fn sqlite_startup_does_not_ignore_a_table_with_a_sqlite_prefix_lookalike() {
-    let temp_dir = tempfile::tempdir().expect("prefix fixture temp dir should create");
-    let path = temp_dir.path().join("prefix-lookalike.sqlite");
-    let db_url = path.to_str().expect("sqlite path should be UTF-8");
-    let mut fixture = SqliteConnection::establish(db_url).expect("fixture should connect");
-    // In LIKE 'sqlite_%', '_' is a wildcard. Only the literal 'sqlite_'
-    // prefix is reserved by SQLite; sqlitex_* is ordinary user-owned data.
-    fixture
-        .batch_execute("CREATE TABLE sqlitex_user_data (id INTEGER PRIMARY KEY);")
-        .expect("lookalike table fixture should install");
-    drop(fixture);
-    let original_bytes = std::fs::read(&path).unwrap();
-
-    let error = StartupDatabaseConnection::establish(db_url, Duration::from_secs(5))
-        .err()
-        .expect("a user-owned prefix lookalike is not an empty schema");
-    assert!(matches!(
-        error,
-        DatabaseInitError::Migration {
-            backend: "sqlite",
-            ..
-        }
-    ));
-    assert_eq!(std::fs::read(&path).unwrap(), original_bytes);
 }
 
 #[test]

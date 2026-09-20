@@ -41,10 +41,7 @@ const metadata = (artifacts, overrides = {}) => ({
   artifacts,
   ...overrides,
 });
-const record = (downstream = "OPENAI", upstream = "OPENAI") => ({
-  request: { downstream_protocol: downstream },
-  upstream: { protocol: upstream },
-});
+const record = () => ({ request_id: "request-a" });
 const availability = (overrides = {}) =>
   payloadModeUnavailableReason({
     mode: "inspect",
@@ -108,7 +105,7 @@ test("stage readability keeps every capture, object, representation, and size st
   );
 });
 
-test("mode availability covers inspect, same/cross-wire compare, search, and streaming events", () => {
+test("mode availability covers inspect, unavailable wire compare, search, and streaming events", () => {
   assert.equal(availability(), null);
   assert.equal(
     availability({
@@ -128,11 +125,11 @@ test("mode availability covers inspect, same/cross-wire compare, search, and str
         artifact("DOWNSTREAM_REQUEST"),
         artifact("UPSTREAM_REQUEST"),
       ]),
-      record: record("OPENAI", "ANTHROPIC"),
+      record: record(),
     }),
-    null,
+    "upstream-wire-unavailable",
   );
-  assert.equal(availability({ mode: "compare", record: record("OPENAI", null) }), "upstream-wire-unavailable");
+  assert.equal(availability({ mode: "compare", record: record() }), "upstream-wire-unavailable");
   assert.equal(availability({ mode: "search", searchLiteral: "" }), "search-query-required");
   assert.equal(
     availability({

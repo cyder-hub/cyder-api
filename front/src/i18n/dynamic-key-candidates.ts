@@ -144,7 +144,8 @@ export const DYNAMIC_I18N_KEY_SOURCES = [
         "monthlyTokens",
       ],
     },
-    valueSource: "front/src/pages/api-key/** lifecycle and runtime rejection values",
+    valueSource:
+      "front/src/pages/api-key/** lifecycle and runtime rejection values",
   },
   {
     id: "api-key-edit-modal",
@@ -169,27 +170,6 @@ export const DYNAMIC_I18N_KEY_SOURCES = [
     valueSource: "front/src/pages/model*/** model kind selectors and summaries",
   },
   {
-    id: "model-rate-card-state",
-    keyTemplates: ["modelRateCard.state.{state}"],
-    values: [
-      "UNBOUND",
-      "CURRENT",
-      "FUTURE_ONLY",
-      "NO_EFFECTIVE_VERSION",
-      "ARCHIVED_BOUND",
-    ],
-    placeholders: {
-      state: [
-        "UNBOUND",
-        "CURRENT",
-        "FUTURE_ONLY",
-        "NO_EFFECTIVE_VERSION",
-        "ARCHIVED_BOUND",
-      ],
-    },
-    valueSource: "front/src/pages/model/components/ModelRateCardStatus.vue",
-  },
-  {
     id: "rate-card-version-state-phase",
     keyTemplates: ["rateCardVersion.phase.{phase}"],
     values: ["CANCELLED", "FUTURE", "CURRENT", "HISTORICAL"],
@@ -199,32 +179,45 @@ export const DYNAMIC_I18N_KEY_SOURCES = [
     valueSource: "front/src/pages/rate-card/components/RateCardTimeline.vue",
   },
   {
-    id: "rate-card-pricing-issue",
-    keyTemplates: ["rateCardPricingIssue.{issue}"],
-    values: ["missing_price", "missing_usage", "tier_basis_unavailable", "overflow"],
-    placeholders: {
-      issue: ["missing_price", "missing_usage", "tier_basis_unavailable", "overflow"],
-    },
-    valueSource: "front/src/pages/rate-card/components/RateCardPreviewPanel.vue",
-  },
-  {
-    id: "model-rate-card-warning",
-    keyTemplates: ["rateCardPage.warning.{warning}"],
+    id: "rate-card-v2-selector",
+    keyTemplates: ["rateCardV2.selectors.{selector}"],
     values: [
-      "ARCHIVED",
-      "NO_CURRENT_VERSION",
-      "FUTURE_ONLY",
-      "RELOAD_ON_REVISION_CONFLICT",
+      "request",
+      "token_input_uncached",
+      "token_input_cache_read",
+      "token_input_cache_write",
+      "token_input_aggregate",
+      "token_output",
+      "token_reasoning",
+      "image_reference",
+      "image_mask",
+      "image_final",
     ],
     placeholders: {
-      warning: [
-        "ARCHIVED",
-        "NO_CURRENT_VERSION",
-        "FUTURE_ONLY",
-        "RELOAD_ON_REVISION_CONFLICT",
+      selector: [
+        "request",
+        "token_input_uncached",
+        "token_input_cache_read",
+        "token_input_cache_write",
+        "token_input_aggregate",
+        "token_output",
+        "token_reasoning",
+        "image_reference",
+        "image_mask",
+        "image_final",
       ],
     },
-    valueSource: "front/src/pages/model-edit/components/ModelRateCardPanel.vue",
+    valueSource:
+      "front/src/pages/rate-card/composables/pricingProfileEditor.ts PRICE_SELECTOR_OPTIONS",
+  },
+  {
+    id: "pricing-adjustment-phase-v2",
+    keyTemplates: ["pricingAdjustmentPage.phases.{phase}"],
+    values: ["SCHEDULED", "ACTIVE", "STOPPED", "EXPIRED"],
+    placeholders: {
+      phase: ["SCHEDULED", "ACTIVE", "STOPPED", "EXPIRED"],
+    },
+    valueSource: "front/src/services/types/pricingAdjustments.ts",
   },
   {
     id: "provider-channel-types",

@@ -31,24 +31,8 @@ pub(super) fn validate_openai_stream_frame(
         })?;
         require_object(delta, TransformSemanticUnit::StreamFrame)?;
 
-        let known_delta_fields = [
-            "role",
-            "content",
-            "reasoning_content",
-            "tool_calls",
-            "refusal",
-            "name",
-        ];
-        if delta.as_object().is_some_and(|object| {
-            object
-                .keys()
-                .any(|key| !known_delta_fields.contains(&key.as_str()))
-        }) {
-            return Err(SourceStreamSemanticError::unknown(
-                TransformSemanticUnit::StreamFrame,
-            ));
-        }
-
+        // Keep the source schema open for provider extensions. The checks below
+        // remain strict for every field whose semantics the gateway owns.
         if let Some(role) = delta.get("role").filter(|value| !value.is_null()) {
             if role.as_str() != Some("assistant") {
                 return Err(SourceStreamSemanticError::unknown(

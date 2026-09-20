@@ -1,9 +1,8 @@
-export type PricingAdjustmentPhase = "FUTURE" | "CURRENT" | "HISTORICAL" | "STOPPED";
-
+export type PricingAdjustmentPhase =
+  "SCHEDULED" | "ACTIVE" | "STOPPED" | "EXPIRED";
 export interface PricingAdjustmentDetail {
   id: number;
   model_id: number;
-  model_public_name: string | null;
   name: string;
   description: string | null;
   factor_ppm: number;
@@ -12,10 +11,7 @@ export interface PricingAdjustmentDetail {
   stopped_at: number | null;
   created_at: number;
   phase: PricingAdjustmentPhase;
-  can_stop: boolean;
-  can_delete: boolean;
 }
-
 export interface PricingAdjustmentListQuery {
   model_id?: number;
   phase?: PricingAdjustmentPhase;
@@ -23,14 +19,12 @@ export interface PricingAdjustmentListQuery {
   page?: number;
   page_size?: number;
 }
-
 export interface PricingAdjustmentListPage {
   page: number;
   page_size: number;
   total: number;
   items: PricingAdjustmentDetail[];
 }
-
 export interface CreatePricingAdjustmentPayload {
   model_id: number;
   name: string;
@@ -39,7 +33,6 @@ export interface CreatePricingAdjustmentPayload {
   starts_at: number;
   ends_at: number;
 }
-
 export interface StopPricingAdjustmentPayload {
   stopped_at: number;
 }

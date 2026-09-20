@@ -1,277 +1,126 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { Download, Loader2 } from "lucide-vue-next";
-
+import { computed, onMounted, ref } from "vue";
+import { useI18n } from "vue-i18n";
+import { useRouter } from "vue-router";
+import { Loader2, RefreshCw } from "lucide-vue-next";
 import PageHeader from "@/components/PageHeader.vue";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { useAppI18n } from "@/i18n";
-import * as costAnalysisService from "@/services/costAnalysis";
-import { saveCostAnalysisCsv } from "@/services/costAnalysisDownload";
-import type { CostAnalysisRequestDetail } from "@/services/types";
-import CostAnalysisCharts from "./components/CostAnalysisCharts.vue";
-import CostAnalysisOverview from "./components/CostAnalysisOverview.vue";
-import CostExportDialog from "./components/CostExportDialog.vue";
-import CostFilterPanel from "./components/CostFilterPanel.vue";
-import CostFreshnessPanel from "./components/CostFreshnessPanel.vue";
-import CostRecoveryDialog from "./components/CostRecoveryDialog.vue";
-import CostRequestDrawer from "./components/CostRequestDrawer.vue";
-import CostRequestList from "./components/CostRequestList.vue";
-import {
-  buildCostExplorerViewModel,
-  type CostAnalysisClientError,
-} from "./composables/costViewModel";
-import { useCostExplorerData } from "./composables/useCostExplorerData";
-import {
-  costAnalysisScopeFromRoute,
-  useCostRouteState,
-  type CostRoutePatch,
-  type CostRouteState,
-} from "./composables/useCostRouteState";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import * as api from "@/services/costAnalysis";
+import type { CostAnalysisReconciliationResult, CostAnalysisStatus, CostAnalysisUsdBackfillRun } from "@/services/types";
+import { formatTimestamp } from "@/utils/datetime";
+import { normalizeError } from "@/utils/error";
 
-const { t } = useAppI18n();
-const routeState = useCostRouteState();
-const explorer = useCostExplorerData({
-  api: costAnalysisService,
-  fallbackError: t("common.unknownError"),
-});
+const { t, locale } = useI18n();
+const router = useRouter();
+const status = ref<CostAnalysisStatus | null>(null);
+const backfill = ref<CostAnalysisUsdBackfillRun | null>(null);
+const reconciliation = ref<CostAnalysisReconciliationResult | null>(null);
+const loading = ref(false);
+const action = ref<"reconcile" | "backfill" | null>(null);
+const error = ref("");
+const now = Date.now();
+const startInput = ref(new Date(now - 24 * 60 * 60 * 1000).toISOString().slice(0, 16));
+const endInput = ref(new Date(now).toISOString().slice(0, 16));
+const range = computed(() => ({ start_time: new Date(startInput.value).getTime(), end_time: new Date(endInput.value).getTime() }));
+const validRange = computed(() => Number.isFinite(range.value.start_time) && Number.isFinite(range.value.end_time) && range.value.start_time < range.value.end_time);
 
-const exportOpen = ref(false);
-const exportState = ref<CostRouteState | null>(null);
-const browserExportError = ref("");
-const recoveryOpen = ref(false);
-const selectedRequest = ref<CostAnalysisRequestDetail | null>(null);
-let lastAnalysisSignature = "";
-let rebuildPoll: ReturnType<typeof setInterval> | null = null;
-
-function analysisSignature(state: CostRouteState): string {
-  return JSON.stringify({
-    scope: costAnalysisScopeFromRoute(state),
-    interval: state.interval,
-    top_n: state.top_n,
-  });
-}
-
-watch(
-  routeState.state,
-  (state) => {
-    const signature = analysisSignature(state);
-    if (signature === lastAnalysisSignature && explorer.status.value?.mode === "READY") {
-      void explorer.loadRequestPage(state);
-    } else {
-      lastAnalysisSignature = signature;
-      void explorer.load(state);
-    }
-  },
-  { deep: true, immediate: true },
-);
-
-watch(
-  () => explorer.status.value?.mode,
-  (mode) => {
-    if (rebuildPoll) {
-      clearInterval(rebuildPoll);
-      rebuildPoll = null;
-    }
-    if (mode === "REBUILDING") {
-      rebuildPoll = setInterval(() => void explorer.load(routeState.state.value), 3_000);
-    }
-  },
-  { immediate: true },
-);
-
-onBeforeUnmount(() => {
-  if (rebuildPoll) clearInterval(rebuildPoll);
-});
-
-const viewModel = computed(() =>
-  explorer.status.value
-    ? buildCostExplorerViewModel(explorer.status.value, explorer.query.value)
-    : null,
-);
-
-const analysisEnabled = computed(
-  () => explorer.status.value?.mode === "READY",
-);
-
-function errorText(error: CostAnalysisClientError | null): string | null {
-  if (!error) return null;
-  if (error.scope_too_large) return t("costPage.errors.scopeTooLarge");
-  if (error.projection_unavailable) return t("costPage.errors.projectionUnavailable");
-  if (error.export_too_large) return t("costPage.errors.exportTooLarge");
-  if (error.rebuild_in_progress) return t("costPage.errors.rebuildInProgress");
-  if (error.amount_out_of_range) return t("costPage.errors.amountOutOfRange");
-  return error.message;
-}
-
-async function applyFilters(patch: CostRoutePatch): Promise<void> {
-  selectedRequest.value = null;
-  await routeState.replace(patch);
-}
-
-function selectCurrency(currencyCode: string): void {
-  void applyFilters({ filters: { currency_code: currencyCode } });
-}
-
-function retryAnalysis(): void {
-  lastAnalysisSignature = "";
-  void explorer.load(routeState.state.value);
-}
-
-function openExport(): void {
-  const current = routeState.state.value;
-  exportState.value = {
-    ...current,
-    range: { ...current.range },
-    filters: { ...current.filters },
-  };
-  exportOpen.value = true;
-  browserExportError.value = "";
-  explorer.clearExport();
-  void explorer.previewExport(exportState.value);
-}
-
-async function confirmExport(): Promise<void> {
-  if (!exportState.value) return;
-  const download = await explorer.downloadExport(exportState.value);
-  if (!download) return;
+const load = async () => {
+  loading.value = true;
+  error.value = "";
   try {
-    saveCostAnalysisCsv(download);
-    exportOpen.value = false;
-    explorer.clearExport();
-  } catch {
-    browserExportError.value = t("costPage.export.browserSaveFailed");
+    [status.value, backfill.value] = await Promise.all([api.getCostAnalysisStatus(), api.getCostAnalysisUsdBackfillStatus()]);
+  } catch (cause) {
+    error.value = normalizeError(cause, t("costV2.loadFailed")).message;
+  } finally {
+    loading.value = false;
   }
-}
-
-function closeExport(): void {
-  exportOpen.value = false;
-  exportState.value = null;
-  browserExportError.value = "";
-  explorer.clearExport();
-}
-
-function openRecovery(): void {
-  recoveryOpen.value = true;
-  explorer.clearRecovery();
-  void explorer.previewReconciliation(routeState.state.value);
-}
-
-function closeRecovery(): void {
-  recoveryOpen.value = false;
-  explorer.clearRecovery();
-}
-
-async function runReconciliation(): Promise<void> {
-  if (await explorer.runReconciliation(routeState.state.value)) {
-    lastAnalysisSignature = analysisSignature(routeState.state.value);
+};
+const reconcile = async () => {
+  if (!validRange.value) return;
+  action.value = "reconcile";
+  error.value = "";
+  try {
+    reconciliation.value = await api.runCostAnalysisReconciliation({ ...range.value, limit: 500 });
+    await load();
+  } catch (cause) {
+    error.value = normalizeError(cause, t("costV2.reconcileFailed")).message;
+  } finally {
+    action.value = null;
   }
-}
-
-async function startRebuild(): Promise<void> {
-  if (await explorer.startRebuild(routeState.state.value)) {
-    recoveryOpen.value = false;
+};
+const startBackfill = async () => {
+  action.value = "backfill";
+  error.value = "";
+  try {
+    backfill.value = await api.startCostAnalysisUsdBackfill();
+    await load();
+  } catch (cause) {
+    error.value = normalizeError(cause, t("costV2.backfillFailed")).message;
+  } finally {
+    action.value = null;
   }
-}
+};
+const date = (value: number | null | undefined) => value == null ? t("common.notAvailable") : formatTimestamp(value, locale.value) || t("common.notAvailable");
+onMounted(load);
 </script>
 
 <template>
-  <div class="app-page overflow-x-hidden">
-    <div class="app-page-shell">
+  <div class="app-page">
+    <div class="app-page-shell space-y-6">
       <PageHeader :title="t('costPage.title')">
-        <template #meta>
-          <p class="mt-1 max-w-3xl text-sm leading-6 text-gray-500">
-            {{ t("costPage.description") }}
-          </p>
-        </template>
+        <template #meta><p class="mt-1 max-w-3xl text-sm text-muted-foreground">{{ t("costV2.description") }}</p></template>
         <template #actions>
-          <Button class="w-full sm:w-auto" :disabled="!analysisEnabled || explorer.queryLoading.value || !explorer.query.value" @click="openExport">
-            <Loader2 v-if="explorer.exportLoading.value" class="h-4 w-4 animate-spin" />
-            <Download v-else class="h-4 w-4" />
-            {{ t("costPage.export.action") }}
-          </Button>
+          <Button variant="outline" :disabled="loading" @click="load"><RefreshCw class="size-4" />{{ t("common.refresh") }}</Button>
         </template>
       </PageHeader>
 
-      <CostFreshnessPanel
-        :status="explorer.status.value"
-        :loading="explorer.statusLoading.value"
-        :error="errorText(explorer.statusError.value)"
-        @refresh="retryAnalysis"
-        @recovery="openRecovery"
-      />
+      <div v-if="loading && !status" class="flex justify-center py-16"><Loader2 class="size-5 animate-spin" /></div>
+      <p v-if="error" class="rounded-lg border border-destructive/20 bg-destructive/5 px-4 py-3 text-sm text-destructive" role="alert">{{ error }}</p>
 
-      <template v-if="analysisEnabled">
-        <CostFilterPanel
-          :state="routeState.state.value"
-          :facets="explorer.facets.value"
-          :loading="explorer.facetsLoading.value"
-          :disabled="explorer.statusLoading.value"
-          @apply="applyFilters"
-        />
-        <p v-if="explorer.facetsError.value" class="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800" role="alert">
-          {{ errorText(explorer.facetsError.value) }}
-        </p>
+      <section v-if="status" class="rounded-xl border border-border bg-background p-5">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div><h2 class="text-sm font-semibold">{{ t("costV2.projection") }}</h2><p class="mt-1 text-xs text-muted-foreground">{{ t("costV2.generatedAt", { value: date(status.generated_at) }) }}</p></div>
+          <Badge variant="outline">{{ status.projection_mode }}</Badge>
+        </div>
+        <dl class="mt-4 grid gap-4 text-sm sm:grid-cols-3">
+          <div><dt class="text-muted-foreground">{{ t("costV2.schema") }}</dt><dd class="mt-1 font-mono">{{ status.schema_version }}</dd></div>
+          <div><dt class="text-muted-foreground">{{ t("costV2.background") }}</dt><dd class="mt-1">{{ status.accepting_background_work ? t("common.yes") : t("common.no") }}</dd></div>
+          <div><dt class="text-muted-foreground">{{ t("costV2.requestEvidence") }}</dt><dd class="mt-1"><Button variant="link" class="h-auto p-0" @click="router.push({ name: 'Record' })">{{ t("costV2.openRecords") }}</Button></dd></div>
+        </dl>
+      </section>
 
-        <CostAnalysisOverview
-          :query="explorer.query.value"
-          :view-model="viewModel"
-          :loading="explorer.queryLoading.value"
-          :error="errorText(explorer.queryError.value)"
-          @retry="retryAnalysis"
-          @currency="selectCurrency"
-        />
+      <section class="rounded-xl border border-border bg-background p-5">
+        <h2 class="text-sm font-semibold">{{ t("costV2.reconciliation") }}</h2>
+        <p class="mt-1 text-xs text-muted-foreground">{{ t("costV2.reconciliationHint") }}</p>
+        <div class="mt-4 grid gap-4 sm:grid-cols-2">
+          <div><Label for="cost-start">{{ t("costV2.start") }}</Label><Input id="cost-start" v-model="startInput" class="mt-1" type="datetime-local" /></div>
+          <div><Label for="cost-end">{{ t("costV2.end") }}</Label><Input id="cost-end" v-model="endInput" class="mt-1" type="datetime-local" /></div>
+        </div>
+        <p v-if="!validRange" class="mt-2 text-xs text-destructive">{{ t("costV2.invalidRange") }}</p>
+        <div class="mt-4 flex flex-wrap items-center gap-3">
+          <Button :disabled="!validRange || action !== null" @click="reconcile"><Loader2 v-if="action === 'reconcile'" class="size-4 animate-spin" />{{ t("costV2.runReconciliation") }}</Button>
+          <p v-if="reconciliation" class="text-xs text-muted-foreground">{{ t("costV2.reconciliationResult", reconciliation.counts) }}</p>
+        </div>
+      </section>
 
-        <CostAnalysisCharts
-          v-if="explorer.query.value && !viewModel?.empty"
-          :query="explorer.query.value"
-        />
-
-        <CostRequestList
-          :response="explorer.requests.value"
-          :loading="explorer.requestsLoading.value"
-          :error="errorText(explorer.requestsError.value)"
-          :current-cursor="routeState.state.value.cursor"
-          @retry="explorer.loadRequestPage(routeState.state.value)"
-          @open="selectedRequest = $event"
-          @first="routeState.replace({ cursor: undefined })"
-          @next="routeState.replace({ cursor: $event })"
-        />
-      </template>
-
-      <div
-        v-else-if="explorer.status.value && !explorer.statusLoading.value"
-        class="rounded-xl border border-dashed border-gray-200 bg-gray-50 px-5 py-12 text-center text-sm text-gray-600"
-      >
-        {{ explorer.status.value.mode === "REBUILDING" ? t("costPage.projection.analysisHiddenRebuilding") : t("costPage.projection.analysisHiddenFailed") }}
-      </div>
+      <section class="rounded-xl border border-border bg-background p-5">
+        <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+          <div><h2 class="text-sm font-semibold">{{ t("costV2.usdBackfill") }}</h2><p class="mt-1 text-xs text-muted-foreground">{{ t("costV2.usdBackfillHint") }}</p></div>
+          <Button variant="outline" :disabled="action !== null || !status?.accepting_background_work" @click="startBackfill"><Loader2 v-if="action === 'backfill'" class="size-4 animate-spin" />{{ t("costV2.startBackfill") }}</Button>
+        </div>
+        <dl v-if="backfill" class="mt-4 grid gap-3 text-sm sm:grid-cols-3 lg:grid-cols-6">
+          <div><dt class="text-muted-foreground">{{ t("costV2.status") }}</dt><dd class="mt-1">{{ backfill.status }}</dd></div>
+          <div><dt class="text-muted-foreground">{{ t("costV2.scanned") }}</dt><dd class="mt-1 font-mono">{{ backfill.scanned_count }}</dd></div>
+          <div><dt class="text-muted-foreground">{{ t("costV2.succeeded") }}</dt><dd class="mt-1 font-mono">{{ backfill.succeeded_count }}</dd></div>
+          <div><dt class="text-muted-foreground">{{ t("costV2.skipped") }}</dt><dd class="mt-1 font-mono">{{ backfill.skipped_count }}</dd></div>
+          <div><dt class="text-muted-foreground">{{ t("costV2.failed") }}</dt><dd class="mt-1 font-mono">{{ backfill.failed_count }}</dd></div>
+          <div><dt class="text-muted-foreground">{{ t("costV2.finished") }}</dt><dd class="mt-1">{{ date(backfill.finished_at) }}</dd></div>
+        </dl>
+        <p v-else class="mt-4 text-sm text-muted-foreground">{{ t("costV2.noBackfill") }}</p>
+      </section>
     </div>
-
-    <CostRequestDrawer
-      :open="selectedRequest !== null"
-      :request="selectedRequest"
-      @close="selectedRequest = null"
-    />
-    <CostExportDialog
-      :open="exportOpen"
-      :filters="exportState?.filters ?? routeState.state.value.filters"
-      :preview="explorer.exportPreview.value"
-      :loading="explorer.exportLoading.value"
-      :error="browserExportError || errorText(explorer.exportError.value)"
-      @close="closeExport"
-      @confirm="confirmExport"
-    />
-    <CostRecoveryDialog
-      :open="recoveryOpen"
-      :status="explorer.status.value"
-      :reconciliation="explorer.reconciliation.value"
-      :reconciliation-loading="explorer.reconciliationLoading.value"
-      :reconciliation-error="errorText(explorer.reconciliationError.value)"
-      :rebuild-loading="explorer.rebuildLoading.value"
-      :rebuild-error="errorText(explorer.rebuildError.value)"
-      @close="closeRecovery"
-      @preview="explorer.previewReconciliation(routeState.state.value)"
-      @run="runReconciliation"
-      @rebuild="startRebuild"
-    />
   </div>
 </template>

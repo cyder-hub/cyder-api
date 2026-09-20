@@ -48,12 +48,29 @@ fn gemini_stream_tool_calls_require_a_stable_correlation_seed() {
 }
 
 #[test]
-fn source_stream_audit_rejects_unknown_semantics_for_all_wire_families() {
+fn source_stream_audit_allows_unknown_openai_extension_fields() {
+    validate(
+        UpstreamProtocol::Openai,
+        json!({
+            "id":"c",
+            "object":"chat.completion.chunk",
+            "created":1,
+            "model":"m",
+            "future_root_extension":{"opaque":true},
+            "choices":[{
+                "index":0,
+                "delta":{"audio":{"id":"a"}},
+                "finish_reason":null,
+                "future_choice_extension":1
+            }]
+        }),
+    )
+    .expect("unknown OpenAI extension fields must not close the response schema");
+}
+
+#[test]
+fn source_stream_audit_rejects_unknown_discriminators_for_closed_wire_semantics() {
     let cases = [
-        (
-            UpstreamProtocol::Openai,
-            json!({"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"audio":{"id":"a"}},"finish_reason":null}]}),
-        ),
         (
             UpstreamProtocol::Responses,
             json!({"type":"response.future.delta"}),

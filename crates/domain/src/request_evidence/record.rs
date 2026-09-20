@@ -6,8 +6,8 @@ use super::shared::{
 };
 use super::*;
 use crate::enums::{
-    ActualResponseMode, DownstreamProtocol, ExecutionStage, RequestOperation, RequestRecordStatus,
-    RequestStreamMode, ResponseVisibility, UpstreamOutcome,
+    ActualResponseMode, DownstreamProtocol, ExecutionStage, ProxyErrorCode, RequestOperation,
+    RequestRecordStatus, RequestStreamMode, ResponseVisibility, UpstreamOutcome,
 };
 use serde::Serialize;
 
@@ -98,22 +98,40 @@ impl RequestRecord {
             ));
         }
 
-        if input.operation != RequestOperation::Generation
-            && input.stream_mode != RequestStreamMode::NonStreaming
+        if !matches!(
+            input.operation,
+            RequestOperation::Conversation
+                | RequestOperation::ImageGeneration
+                | RequestOperation::ImageEdit
+        ) && input.stream_mode != RequestStreamMode::NonStreaming
         {
             return Err(invalid(
                 "request.stream_mode",
                 "non-generation operations must be NON_STREAMING",
             ));
         }
+        let unknown_during_parse = matches!(
+            input.operation,
+            RequestOperation::Conversation
+                | RequestOperation::ImageGeneration
+                | RequestOperation::ImageEdit
+        ) && input.outcome.stage == ExecutionStage::Parse;
+        let unknown_at_image_capacity = matches!(
+            input.operation,
+            RequestOperation::ImageGeneration | RequestOperation::ImageEdit
+        ) && input.outcome.stage == ExecutionStage::Governance
+            && input
+                .outcome
+                .error
+                .as_ref()
+                .is_some_and(|error| error.code == ProxyErrorCode::ImageCapacityUnavailable);
         if input.stream_mode == RequestStreamMode::Unknown
-            && (input.operation != RequestOperation::Generation
-                || input.outcome.status == RequestRecordStatus::Success
-                || input.outcome.stage != ExecutionStage::Parse)
+            && (input.outcome.status == RequestRecordStatus::Success
+                || !(unknown_during_parse || unknown_at_image_capacity))
         {
             return Err(invalid(
                 "request.stream_mode",
-                "UNKNOWN is only valid for generation failures during body parsing",
+                "UNKNOWN is only valid before image capacity admission or during body parsing",
             ));
         }
 
@@ -138,22 +156,9 @@ impl RequestRecord {
             ));
         }
 
-        if input.operation == RequestOperation::ModelsList {
-            if input.target.is_some()
-                || input.upstream.is_some()
-                || dispatched
-                || input.upstream_outcome != UpstreamOutcome::NotDispatched
-            {
-                return Err(invalid(
-                    "request.operation",
-                    "MODELS_LIST cannot contain target, upstream, outcome, or upstream timing facts",
-                ));
-            }
-        }
-
         match input.outcome.status {
             RequestRecordStatus::Success => {
-                if input.operation != RequestOperation::ModelsList && !dispatched {
+                if !dispatched {
                     return Err(invalid(
                         "upstream.outcome",
                         "successful model execution requires a real dispatch",
@@ -195,13 +200,12 @@ impl RequestRecord {
                     }
                     ActualResponseMode::NonStreaming | ActualResponseMode::Streaming => {}
                 }
-                if input.operation != RequestOperation::ModelsList
-                    && (input
-                        .target
-                        .as_ref()
-                        .and_then(|target| target.channel_api.as_ref())
-                        .is_none()
-                        || input.upstream.is_none())
+                if input
+                    .target
+                    .as_ref()
+                    .and_then(|target| target.channel_api.as_ref())
+                    .is_none()
+                    || input.upstream.is_none()
                 {
                     return Err(invalid(
                         "target",
@@ -227,8 +231,12 @@ impl RequestRecord {
         }
 
         if let Some(suffix) = input.resolved_patch_suffix.as_deref() {
-            if input.operation != RequestOperation::Generation
-                || crate::request_patch::validate_request_patch_suffix(suffix).is_err()
+            if !matches!(
+                input.operation,
+                RequestOperation::Conversation
+                    | RequestOperation::ImageGeneration
+                    | RequestOperation::ImageEdit
+            ) || crate::request_patch::validate_request_patch_suffix(suffix).is_err()
             {
                 return Err(invalid(
                     "request.resolved_patch_suffix",
@@ -265,7 +273,7 @@ impl RequestRecord {
                     "dispatch requires an applicable frozen credential",
                 ));
             }
-            if input.operation == RequestOperation::Generation
+            if input.operation == RequestOperation::Conversation
                 && !api.request_patch().is_some_and(|patch| patch.executable())
             {
                 return Err(invalid(
@@ -391,10 +399,13 @@ fn validate_target(input: &RequestRecordInput) -> Result<(), RequestRecordValida
             || identity.provider_version_id() != target.provider.version_id
             || identity.model_id() != target.model.id
             || identity.model_version_id() != target.model.version_id
-            || identity.request_contract().operation() != input.operation
-            || !identity.rules_definition().is_ok_and(|rules| {
-                rules.supports_model_operation(target.model.model_kind, input.operation)
-            })
+            || !identity
+                .request_contract()
+                .implemented_operations()
+                .contains(&input.operation)
+            || !identity
+                .rules_definition()
+                .is_ok_and(|rules| rules.supports_operation(input.operation))
             || (input.stream_mode == RequestStreamMode::Streaming
                 && !identity
                     .rules_definition()
@@ -479,6 +490,3 @@ fn validate_timing(timing: &RequestTiming) -> Result<(), RequestRecordValidation
     }
     Ok(())
 }
-
-#[cfg(test)]
-pub(crate) mod tests;

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Run the R10.1 baseline plus R10.3 increment; historical inputs stay frozen."""
+"""Run the current R10.2 native schema contract; historical inputs stay frozen."""
 from __future__ import annotations
 
 import sqlite3
 import subprocess
 import sys
 
-from r101_schema_contract import main
+from r102_schema_contract import main
 
 
 if __name__ == "__main__":

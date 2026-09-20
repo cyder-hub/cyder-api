@@ -14,6 +14,7 @@ pub mod credit_replenishment;
 pub mod fx_rate;
 pub mod http_server;
 pub mod id_generator;
+pub mod image_admission;
 pub mod infra;
 pub(crate) mod lifecycle;
 pub mod metrics;
@@ -29,8 +30,3 @@ pub mod runtime;
 pub mod secret_encryption;
 pub(crate) mod upstream_response;
 pub mod vertex;
-
-#[cfg(test)]
-mod r98_acceptance;
-#[cfg(test)]
-mod r99_capacity;

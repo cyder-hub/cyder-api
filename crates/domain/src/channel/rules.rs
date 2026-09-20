@@ -8,6 +8,7 @@ use super::{
 use thiserror::Error;
 
 pub const HISTORICAL_CHANNEL_RULES_V1: ChannelRulesVersion = ChannelRulesVersion(1);
+pub const HISTORICAL_CHANNEL_RULES_V2: ChannelRulesVersion = ChannelRulesVersion(2);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChannelRulesApi {
@@ -34,16 +35,12 @@ pub enum ChannelRulesRegistryError {
 }
 
 impl ChannelRulesDefinition {
-    pub fn supports_model_operation(
-        &self,
-        kind: crate::enums::ModelKind,
-        operation: crate::enums::RequestOperation,
-    ) -> bool {
-        crate::model::validate_model_operation(kind, operation).is_ok()
-            && self
-                .apis
-                .iter()
-                .any(|api| api.request_contract.operation() == operation)
+    pub fn supports_operation(&self, operation: crate::enums::RequestOperation) -> bool {
+        self.apis.iter().any(|api| {
+            api.request_contract
+                .implemented_operations()
+                .contains(&operation)
+        })
     }
     pub const fn channel_type(&self) -> ChannelType {
         self.channel_type
@@ -156,10 +153,108 @@ pub fn channel_rules_definition(
                 .map(|&(api_id, request_contract)| ChannelRulesApi {
                     api_id,
                     request_contract,
-                    supports_streaming: matches!(
-                        request_contract.operation(),
-                        crate::enums::RequestOperation::Generation
-                    ),
+                    supports_streaming: request_contract
+                        .implemented_operations()
+                        .contains(&crate::enums::RequestOperation::Conversation),
+                })
+                .collect(),
+        });
+    }
+    if rules == HISTORICAL_CHANNEL_RULES_V2 {
+        use ApiRequestContractId as C;
+        use ChannelApiId as I;
+        let (credential_form, initial_default_api, apis): (
+            _,
+            _,
+            &[(ChannelApiId, ApiRequestContractId)],
+        ) = match channel {
+            ChannelType::Openai => (
+                ChannelCredentialForm::ApiKey,
+                I::Responses,
+                &[
+                    (I::Responses, C::Responses),
+                    (I::ChatCompletions, C::ChatCompletions),
+                    (I::Embeddings, C::OpenaiEmbeddings),
+                ],
+            ),
+            ChannelType::Anthropic => (
+                ChannelCredentialForm::ApiKey,
+                I::Messages,
+                &[(I::Messages, C::AnthropicMessages)],
+            ),
+            ChannelType::Gemini => (
+                ChannelCredentialForm::ApiKey,
+                I::GenerateContent,
+                &[
+                    (I::GenerateContent, C::GeminiGenerateContent),
+                    (I::CountTokens, C::GeminiCountTokens),
+                    (I::OpenaiChat, C::ChatCompletions),
+                    (I::OpenaiEmbeddings, C::OpenaiEmbeddings),
+                ],
+            ),
+            ChannelType::VertexAi => (
+                ChannelCredentialForm::VertexServiceAccount,
+                I::GenerateContent,
+                &[
+                    (I::GenerateContent, C::GeminiGenerateContent),
+                    (I::CountTokens, C::GeminiCountTokens),
+                ],
+            ),
+            ChannelType::OpenaiCompatible => (
+                ChannelCredentialForm::ApiKey,
+                I::ChatCompletions,
+                &[
+                    (I::ChatCompletions, C::ChatCompletions),
+                    (I::Embeddings, C::OpenaiEmbeddings),
+                    (I::Rerank, C::CompatibleRerank),
+                ],
+            ),
+            ChannelType::ResponsesCompatible => (
+                ChannelCredentialForm::ApiKey,
+                I::Responses,
+                &[(I::Responses, C::Responses)],
+            ),
+            ChannelType::AnthropicCompatible => (
+                ChannelCredentialForm::ApiKey,
+                I::Messages,
+                &[(I::Messages, C::AnthropicMessages)],
+            ),
+            ChannelType::GeminiCompatible => (
+                ChannelCredentialForm::ApiKey,
+                I::GenerateContent,
+                &[
+                    (I::GenerateContent, C::GeminiGenerateContent),
+                    (I::CountTokens, C::GeminiCountTokens),
+                ],
+            ),
+            ChannelType::Deepseek => (
+                ChannelCredentialForm::ApiKey,
+                I::ChatCompletions,
+                &[
+                    (I::ChatCompletions, C::ChatCompletions),
+                    (I::Responses, C::Responses),
+                    (I::Messages, C::AnthropicMessages),
+                ],
+            ),
+            ChannelType::Clinepass => (
+                ChannelCredentialForm::ApiKey,
+                I::ChatCompletions,
+                &[(I::ChatCompletions, C::ChatCompletions)],
+            ),
+        };
+        return Ok(ChannelRulesDefinition {
+            channel_type: channel,
+            rules_version: rules,
+            credential_form,
+            initial_default_api,
+            apis: apis
+                .iter()
+                .map(|&(api_id, request_contract)| ChannelRulesApi {
+                    api_id,
+                    request_contract,
+                    supports_streaming: request_contract
+                        .implemented_operations()
+                        .contains(&crate::enums::RequestOperation::Conversation),
                 })
                 .collect(),
         });

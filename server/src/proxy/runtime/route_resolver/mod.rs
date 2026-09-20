@@ -27,8 +27,8 @@ use crate::{
     },
 };
 use cyder_domain::{
-    channel::{FrozenChannelApiIdentity, FrozenChannelApiIdentityInput},
-    enums::{DownstreamProtocol, ModelKind, RequestOperation},
+    channel::{ChannelApiId, FrozenChannelApiIdentity, FrozenChannelApiIdentityInput},
+    enums::{DownstreamProtocol, RequestOperation},
     logical_model::{
         AvailabilityCellConclusion, AvailabilityCellKey, AvailabilityReasonCode, AvailabilityStage,
         LogicalPublicNameEntry,
@@ -53,6 +53,14 @@ pub(crate) struct ExecutionTarget {
     pub frozen_channel_api: FrozenChannelApiIdentity,
     pub selected_credential: SelectedProviderCredential,
     pub requested_patch_suffix: Option<String>,
+    pub hosted_image_tool: Option<HostedImageToolTarget>,
+    pub requires_image_resources: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct HostedImageToolTarget {
+    pub model: Arc<CacheModel>,
+    pub identity: cyder_transform::responses_image_tool::FrozenHostedImageToolIdentity,
 }
 
 #[cfg(test)]
@@ -88,6 +96,8 @@ impl ExecutionTarget {
             channel_api,
             frozen_channel_api,
             requested_patch_suffix: None,
+            hosted_image_tool: None,
+            requires_image_resources: false,
         }
     }
 }
@@ -105,6 +115,8 @@ impl fmt::Debug for ExecutionTarget {
             .field("frozen_channel_api", &self.frozen_channel_api)
             .field("selected_credential", &self.selected_credential)
             .field("requested_patch_suffix", &self.requested_patch_suffix)
+            .field("hosted_image_tool", &self.hosted_image_tool)
+            .field("requires_image_resources", &self.requires_image_resources)
             .finish()
     }
 }
@@ -134,6 +146,7 @@ impl RequestedModelNamespace {
 
 #[derive(Debug)]
 pub(crate) struct ExecutionPlan {
+    pub operation: RequestOperation,
     pub requested_name: String,
     pub base_requested_name: String,
     pub resolved_patch_suffix: Option<String>,
@@ -151,7 +164,7 @@ pub(crate) enum ExecutionPlanBuildError {
     PatchConfiguration(String),
     TargetNotFound(String),
     AccessDenied(String),
-    ModelKindMismatch(String),
+    CapabilityMismatch(String),
     UnsupportedCapability(String),
     TargetInvariant(String),
     ProviderConfiguration(String),
@@ -167,7 +180,7 @@ impl ExecutionPlanBuildError {
             | Self::PatchConfiguration(message)
             | Self::TargetNotFound(message)
             | Self::AccessDenied(message)
-            | Self::ModelKindMismatch(message)
+            | Self::CapabilityMismatch(message)
             | Self::UnsupportedCapability(message)
             | Self::TargetInvariant(message)
             | Self::ProviderConfiguration(message)
@@ -278,9 +291,6 @@ fn resolve_catalog_model(
             else {
                 return Err(exact_error);
             };
-            if resolved.model.model_kind != ModelKind::Chat {
-                return Err(exact_error);
-            }
             resolved.requested_name = suffix_name.original_requested_name;
             resolved.base_requested_name = suffix_name.base_requested_name;
             resolved.requested_patch_suffix = suffix_name.requested_suffix;
@@ -341,16 +351,16 @@ fn resolved_logical_catalog_model(
     })
 }
 
-fn ensure_model_kind(
+fn ensure_model_capability(
     resolved: &ResolvedCatalogModel,
-    required_model_kind: ModelKind,
+    operation: RequestOperation,
 ) -> Result<(), ExecutionPlanBuildError> {
-    if resolved.model.model_kind == required_model_kind {
+    if resolved.model.supports_operation(operation) {
         Ok(())
     } else {
-        Err(ExecutionPlanBuildError::ModelKindMismatch(format!(
-            "Model kind {:?} cannot execute an operation that requires {:?}.",
-            resolved.model.model_kind, required_model_kind
+        Err(ExecutionPlanBuildError::CapabilityMismatch(format!(
+            "Model '{}' does not expose the {:?} capability.",
+            resolved.model.model_name, operation
         )))
     }
 }
@@ -372,7 +382,7 @@ fn availability_invariant_error(
 
 fn logical_availability_error(
     evaluation: &ModelAvailabilityEvaluation,
-    required_model_kind: ModelKind,
+    operation: RequestOperation,
 ) -> ExecutionPlanBuildError {
     if evaluation.static_channel_error == Some(ChannelPlanningFailure::InvalidPatch) {
         return if evaluation
@@ -397,9 +407,9 @@ fn logical_availability_error(
             )
         }
         Some((AvailabilityStage::OperationCapability, _)) => {
-            ExecutionPlanBuildError::ModelKindMismatch(format!(
-                "Logical model kind {:?} cannot execute an operation that requires {:?}.",
-                evaluation.logical_model.model_kind, required_model_kind
+            ExecutionPlanBuildError::CapabilityMismatch(format!(
+                "Logical model '{}' does not expose the {:?} capability.",
+                evaluation.logical_model.name, operation
             ))
         }
         Some((AvailabilityStage::LogicalModelState | AvailabilityStage::TargetResolution, _)) => {
@@ -461,7 +471,6 @@ fn record_resolved_target(evidence: &RequestEvidenceHandle, resolved: &ResolvedC
             version_id: resolved.model.version_id,
             name: resolved.model.model_name.clone(),
             real_model_name: real_model_name.to_string(),
-            model_kind: resolved.model.model_kind,
         },
     ) {
         crate::warn_event!(
@@ -545,6 +554,145 @@ fn provider_key_failure(
     }
 }
 
+fn resolve_image_execution_requirements(
+    catalog: &CacheModelsCatalog,
+    api_key: &CacheApiKey,
+    resolved: &ResolvedCatalogModel,
+    channel_api: cyder_domain::channel::ChannelApiIdentity,
+    operation: RequestOperation,
+    request_body: Option<&Value>,
+) -> Result<(Option<HostedImageToolTarget>, bool), ExecutionPlanBuildError> {
+    use cyder_transform::gemini_images::{GeminiOutputIntent, classify_gemini_output_intent};
+
+    let mut requires_image_resources = matches!(
+        operation,
+        RequestOperation::ImageGeneration | RequestOperation::ImageEdit
+    );
+    if operation != RequestOperation::Conversation {
+        return Ok((None, requires_image_resources));
+    }
+
+    if channel_api.api_id == ChannelApiId::GenerateContent {
+        let body = request_body.ok_or_else(|| {
+            ExecutionPlanBuildError::InvalidRequest(
+                "GenerateContent capability planning requires the request body.".into(),
+            )
+        })?;
+        let intent = classify_gemini_output_intent(
+            body,
+            resolved
+                .model
+                .supports_capability("CONVERSATION_IMAGE_OUTPUT"),
+        )
+        .map_err(|error| {
+            ExecutionPlanBuildError::InvalidRequest(format!(
+                "Invalid Gemini response modalities: {error}."
+            ))
+        })?;
+        if intent == GeminiOutputIntent::IncludesImage {
+            if !resolved
+                .model
+                .supports_capability("CONVERSATION_IMAGE_OUTPUT")
+            {
+                return Err(ExecutionPlanBuildError::UnsupportedCapability(
+                    "The selected model does not expose conversation image output.".into(),
+                ));
+            }
+            requires_image_resources = true;
+        }
+    }
+
+    if channel_api.api_id != ChannelApiId::Responses {
+        return Ok((None, requires_image_resources));
+    }
+    let Some(tools) = request_body
+        .and_then(|body| body.get("tools"))
+        .and_then(Value::as_array)
+    else {
+        return Ok((None, requires_image_resources));
+    };
+    let image_tools = tools
+        .iter()
+        .filter(|tool| tool.get("type").and_then(Value::as_str) == Some("image_generation"))
+        .collect::<Vec<_>>();
+    if image_tools.is_empty() {
+        return Ok((None, requires_image_resources));
+    }
+    if image_tools.len() != 1 {
+        return Err(ExecutionPlanBuildError::InvalidRequest(
+            "A Responses request may contain exactly one image_generation tool.".into(),
+        ));
+    }
+    if !resolved
+        .model
+        .supports_capability("CONVERSATION_IMAGE_OUTPUT")
+    {
+        return Err(ExecutionPlanBuildError::UnsupportedCapability(
+            "The selected model does not expose conversation image output.".into(),
+        ));
+    }
+    let configured = image_tools[0].get("model");
+    let tool = match configured {
+        None | Some(Value::Null) => resolved
+            .model
+            .default_image_tool_model_id
+            .and_then(|id| catalog.models.iter().find(|model| model.id == id)),
+        Some(Value::String(name))
+            if !name.is_empty()
+                && name.trim() == name
+                && !name.contains('/')
+                && !name.contains('@') =>
+        {
+            catalog.models.iter().find(|model| {
+                model.provider_id == resolved.provider.id && model.model_name == *name
+            })
+        }
+        Some(Value::String(_)) => {
+            return Err(ExecutionPlanBuildError::InvalidRequest(
+                "Hosted image tool model must be an exact physical name.".into(),
+            ));
+        }
+        Some(_) => {
+            return Err(ExecutionPlanBuildError::InvalidRequest(
+                "Hosted image tool model must be a string or null.".into(),
+            ));
+        }
+    }
+    .filter(|model| {
+        model.provider_id == resolved.provider.id
+            && model.is_enabled
+            && model.supports_capability("HOSTED_IMAGE_TOOL")
+    })
+    .ok_or_else(|| {
+        ExecutionPlanBuildError::UnsupportedCapability(
+            "The configured hosted image tool is unavailable.".into(),
+        )
+    })?;
+    if !evaluate_access_control(api_key, &resolved.provider, tool).is_allowed() {
+        return Err(ExecutionPlanBuildError::AccessDenied(
+            "The API key does not permit the hosted image tool model.".into(),
+        ));
+    }
+    let upstream_model_name = tool
+        .real_model_name
+        .clone()
+        .unwrap_or_else(|| tool.model_name.clone());
+    requires_image_resources = true;
+    Ok((
+        Some(HostedImageToolTarget {
+            model: Arc::new(tool.clone()),
+            identity: cyder_transform::responses_image_tool::FrozenHostedImageToolIdentity {
+                provider_id: tool.provider_id,
+                model_id: tool.id,
+                model_version_id: tool.version_id,
+                public_name: tool.model_name.clone(),
+                upstream_model_name,
+            },
+        }),
+        requires_image_resources,
+    ))
+}
+
 pub(crate) async fn build_execution_plan(
     app_state: &Arc<AppState>,
     api_key: &CacheApiKey,
@@ -555,9 +703,12 @@ pub(crate) async fn build_execution_plan(
     request_body: Option<&Value>,
     is_stream: bool,
 ) -> Result<ExecutionPlan, ExecutionPlanBuildError> {
-    let required_model_kind = cyder_domain::model::required_model_kind(request_operation)
-        .expect("proxy execution plan must use a model execution operation");
-    let allow_patch_suffix = request_operation == RequestOperation::Generation;
+    let allow_patch_suffix = matches!(
+        request_operation,
+        RequestOperation::Conversation
+            | RequestOperation::ImageGeneration
+            | RequestOperation::ImageEdit
+    );
     let namespace = classify_requested_model_namespace(requested_name)?;
     let catalog_error = |err| {
         error!(
@@ -586,17 +737,16 @@ pub(crate) async fn build_execution_plan(
                 "Access denied by api key access control: {reason}"
             )));
         }
-        ensure_model_kind(&resolved, required_model_kind)?;
+        ensure_model_capability(&resolved, request_operation)?;
         resolved
     } else {
         let (public_name, logical_model) =
             resolve_logical_public_name(catalog.as_ref(), requested_name)?;
-        let (base_requested_name, resolved_patch_suffix) =
-            if request_operation == RequestOperation::Generation {
-                (&public_name.base_name, public_name.suffix.as_deref())
-            } else {
-                (&public_name.public_name, None)
-            };
+        let (base_requested_name, resolved_patch_suffix) = if allow_patch_suffix {
+            (&public_name.base_name, public_name.suffix.as_deref())
+        } else {
+            (&public_name.public_name, None)
+        };
         if !evidence.record_requested_model(
             &public_name.public_name,
             base_requested_name,
@@ -625,7 +775,7 @@ pub(crate) async fn build_execution_plan(
         }
         let cell =
             AvailabilityCellKey::try_new(downstream_protocol, request_operation).map_err(|_| {
-                ExecutionPlanBuildError::ModelKindMismatch(format!(
+                ExecutionPlanBuildError::CapabilityMismatch(format!(
                     "The requested protocol does not define the {:?} operation.",
                     request_operation
                 ))
@@ -696,7 +846,7 @@ pub(crate) async fn build_execution_plan(
                     );
                 }
             }
-            return Err(logical_availability_error(&evaluation, required_model_kind));
+            return Err(logical_availability_error(&evaluation, request_operation));
         }
         resolved_logical_catalog_model(&evaluation)?
     };
@@ -794,7 +944,7 @@ pub(crate) async fn build_execution_plan(
             return Err(planning_error(error));
         }
     };
-    if request_operation == RequestOperation::Generation {
+    if request_operation == RequestOperation::Conversation {
         let summary = channel_api
             .generation_summary()
             .expect("generation plan must freeze one Transform summary");
@@ -819,6 +969,14 @@ pub(crate) async fn build_execution_plan(
             ),
         }
     }
+    let (hosted_image_tool, requires_image_resources) = resolve_image_execution_requirements(
+        catalog.as_ref(),
+        api_key,
+        &resolved,
+        channel_api.identity(),
+        request_operation,
+        request_body,
+    )?;
     let frozen_channel_api = FrozenChannelApiIdentity::try_from(FrozenChannelApiIdentityInput {
         provider_id: resolved.provider.id,
         provider_version_id: resolved.provider.version_id,
@@ -880,8 +1038,9 @@ pub(crate) async fn build_execution_plan(
                 "Selected Request Patch identity could not be frozen: {error}."
             ))
         })?;
-    let selected_snapshot = SelectedChannelApiSnapshot::try_new_current(
+    let selected_snapshot = SelectedChannelApiSnapshot::try_new_current_for_operation(
         frozen_channel_api,
+        request_operation,
         channel_api.selection_reason(),
         Some(&selected_credential.evidence_summary()),
         frozen_patch,
@@ -925,6 +1084,7 @@ pub(crate) async fn build_execution_plan(
         .as_ref()
         .map(|_| resolved.requested_name.clone());
     Ok(ExecutionPlan {
+        operation: request_operation,
         requested_name: resolved.requested_name,
         base_requested_name: resolved.base_requested_name,
         resolved_patch_suffix: resolved.requested_patch_suffix.clone(),
@@ -939,6 +1099,8 @@ pub(crate) async fn build_execution_plan(
             frozen_channel_api,
             selected_credential,
             requested_patch_suffix: resolved.requested_patch_suffix,
+            hosted_image_tool,
+            requires_image_resources,
         },
     })
 }

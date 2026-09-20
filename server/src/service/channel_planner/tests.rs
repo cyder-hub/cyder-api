@@ -5,9 +5,7 @@ use cyder_domain::{
         ApiRequestContractId, CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelApiId, ChannelConfig,
         ChannelCredentialForm, ChannelType, CompatibleApiRootConfig, KnownApiRootConfig,
     },
-    enums::{
-        BillingMode, ModelKind, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement,
-    },
+    enums::{ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement},
     request_evidence::ChannelApiSelectionReason,
     request_patch::CatalogRequestPatchVariant,
 };
@@ -52,9 +50,9 @@ fn model() -> CacheModel {
         provider_id: 10,
         model_name: "public-model".to_string(),
         real_model_name: Some("upstream-model".to_string()),
-        model_kind: ModelKind::Chat,
-        billing_mode: BillingMode::Metered,
-        rate_card_binding: None,
+        capabilities: vec!["CONVERSATION".into(), "COUNT_TOKENS".into()],
+        default_image_tool_model_id: None,
+        billing_profiles: Vec::new(),
         is_enabled: true,
         is_direct_access_enabled: true,
     }
@@ -126,7 +124,7 @@ fn plan(
         request_patch_variants: variants,
         requested_patch_suffix: suffix,
         downstream_protocol,
-        operation: RequestOperation::Generation,
+        operation: RequestOperation::Conversation,
         request_body: Some(body),
         upstream_model: "upstream-model",
         is_stream: false,
@@ -274,7 +272,7 @@ fn incompatible_or_missing_credentials_fail_before_any_api_is_executable() {
         request_patch_variants: &[],
         requested_patch_suffix: None,
         downstream_protocol: DownstreamProtocol::Openai,
-        operation: RequestOperation::Generation,
+        operation: RequestOperation::Conversation,
         request_body: Some(&body),
         upstream_model: "upstream-model",
         is_stream: false,
@@ -329,7 +327,7 @@ fn malformed_generation_body_has_no_legal_api_before_dispatch() {
 fn channel_without_the_requested_operation_rejects_before_candidate_ranking() {
     let provider = provider(ChannelType::Openai);
     let mut model = model();
-    model.model_kind = ModelKind::Chat;
+    model.capabilities = vec!["CONVERSATION".into()];
     let credentials = [credential(ChannelCredentialForm::ApiKey)];
     let context = context();
     let error = plan_channel_api(ChannelPlanningInput {
@@ -354,7 +352,7 @@ fn channel_without_the_requested_operation_rejects_before_candidate_ranking() {
 fn utility_selection_is_unique_and_never_uses_generation_default() {
     let mut provider = provider(ChannelType::Gemini);
     let mut model = model();
-    model.model_kind = ModelKind::Chat;
+    model.capabilities = vec!["COUNT_TOKENS".into()];
     let credentials = [credential(ChannelCredentialForm::ApiKey)];
     let context = context();
     let plan = plan_channel_api(ChannelPlanningInput {
@@ -403,31 +401,31 @@ fn utility_selection_is_unique_and_never_uses_generation_default() {
 fn every_utility_selects_only_its_declared_channel_api_and_rejects_suffixes() {
     let context = context();
     let credentials = [credential(ChannelCredentialForm::ApiKey)];
-    for (channel_type, model_kind, protocol, operation, expected_api) in [
+    for (channel_type, capability, protocol, operation, expected_api) in [
         (
             ChannelType::Openai,
-            ModelKind::Embedding,
+            "EMBEDDING",
             DownstreamProtocol::Openai,
             RequestOperation::Embedding,
             ChannelApiId::Embeddings,
         ),
         (
             ChannelType::Gemini,
-            ModelKind::Embedding,
+            "EMBEDDING",
             DownstreamProtocol::Openai,
             RequestOperation::Embedding,
             ChannelApiId::OpenaiEmbeddings,
         ),
         (
             ChannelType::OpenaiCompatible,
-            ModelKind::Rerank,
+            "RERANK",
             DownstreamProtocol::Openai,
             RequestOperation::Rerank,
             ChannelApiId::Rerank,
         ),
         (
             ChannelType::Gemini,
-            ModelKind::Chat,
+            "COUNT_TOKENS",
             DownstreamProtocol::Gemini,
             RequestOperation::CountTokens,
             ChannelApiId::CountTokens,
@@ -435,7 +433,7 @@ fn every_utility_selects_only_its_declared_channel_api_and_rejects_suffixes() {
     ] {
         let provider = provider(channel_type);
         let mut model = model();
-        model.model_kind = model_kind;
+        model.capabilities = vec![capability.into()];
         let plan = plan_channel_api(ChannelPlanningInput {
             provider: &provider,
             model: &model,
@@ -560,7 +558,7 @@ fn planner_excludes_disabled_apis_before_assessment_and_freezes_instance_policy(
         request_patch_variants: &[],
         requested_patch_suffix: None,
         downstream_protocol: DownstreamProtocol::Openai,
-        operation: RequestOperation::Generation,
+        operation: RequestOperation::Conversation,
         request_body: Some(&body),
         upstream_model: "upstream-model",
         is_stream: false,
@@ -624,7 +622,7 @@ fn planner_uses_configured_default_for_a_protocol_without_a_matching_api() {
         request_patch_variants: &[],
         requested_patch_suffix: None,
         downstream_protocol: DownstreamProtocol::Anthropic,
-        operation: RequestOperation::Generation,
+        operation: RequestOperation::Conversation,
         request_body: Some(&body),
         upstream_model: "upstream-model",
         is_stream: false,

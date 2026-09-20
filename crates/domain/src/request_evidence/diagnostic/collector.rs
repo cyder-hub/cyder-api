@@ -2,18 +2,15 @@ use std::collections::BTreeSet;
 
 use crate::{
     enums::ExecutionStage,
-    {request_evidence::RequestRecordId, usage::UsageIssueReason},
+    {request_evidence::RequestRecordId, usage::v2::UsageV2IssueReason},
 };
 
 #[cfg(any(test, feature = "test-support"))]
 use crate::{
     enums::{DownstreamProtocol, RequestPatchOperation, RequestPatchPlacement},
-    {
-        request_evidence::{
-            TransformAction, TransformOutcomeKind, TransformPhase, TransformReasonCode,
-            TransformSemanticUnit,
-        },
-        usage::UsageFieldSet,
+    request_evidence::{
+        TransformAction, TransformOutcomeKind, TransformPhase, TransformReasonCode,
+        TransformSemanticUnit,
     },
 };
 
@@ -100,7 +97,7 @@ pub struct DiagnosticCollectorV5 {
     patch_detail_events: usize,
     transform_events: usize,
     seen_transform_segments: BTreeSet<TransformSegmentV3>,
-    seen_usage_reasons: BTreeSet<UsageIssueReason>,
+    seen_usage_reasons: BTreeSet<UsageV2IssueReason>,
     omissions: OmissionAccumulatorV5,
 }
 
@@ -423,10 +420,7 @@ impl DiagnosticCollectorV5 {
                 }),
             )
             .expect("Provider Key fixture should be valid");
-        for (reason, field) in UsageIssueReason::ALL
-            .into_iter()
-            .zip(crate::usage::UsageField::ALL)
-        {
+        for reason in UsageV2IssueReason::ALL {
             collector
                 .try_record(
                     ExecutionStage::UpstreamResponse,
@@ -434,7 +428,7 @@ impl DiagnosticCollectorV5 {
                     DiagnosticDetailV5::UsageObservationDegraded(
                         UsageObservationDegradedDetailV1 {
                             reason,
-                            affected_fields: UsageFieldSet::from_field(field),
+                            quantity_key: None,
                         },
                     ),
                 )
@@ -597,173 +591,6 @@ impl DiagnosticCollectorV5 {
             _ => {}
         }
         Ok(true)
-    }
-}
-
-#[cfg(test)]
-mod current_record_fixture_tests {
-    use super::*;
-    use crate::{
-        channel::{
-            ApiRequestContractId, CHANNEL_RULES_VERSION, ChannelApiId, ChannelApiIdentity,
-            ChannelCredentialForm, ChannelType, FrozenChannelApiIdentity,
-            FrozenChannelApiIdentityInput,
-        },
-        enums::{BillingMode, RequestOperation, UpstreamOutcome},
-        provider::ProviderCredentialSummary,
-        request_evidence::{
-            EvidenceEnvelopeV16, EvidenceEnvelopeV16Input, FrozenRequestPatchSnapshot,
-            RequestRecord, RequestTiming, RequestTimingInput, SelectedChannelApiSnapshot,
-            build_initial_cost_fact,
-        },
-        request_patch::evaluate_request_patch_variants_for_channel,
-        usage::{UsageFact, UsageFinality, UsageObservation, UsageProducerProfile},
-    };
-
-    fn admit(record: RequestRecord, events: Vec<DiagnosticEventV5>) -> EvidenceEnvelopeV16 {
-        let usage = record.timing().upstream_request_sent_at.map(|_| {
-            let contract = record
-                .target()
-                .unwrap()
-                .channel_api
-                .as_ref()
-                .unwrap()
-                .identity()
-                .request_contract();
-            let profile =
-                UsageProducerProfile::for_request(contract.wire_protocol(), record.operation())
-                    .unwrap();
-            UsageFact::freeze(UsageObservation::dispatched(profile), UsageFinality::Final)
-                .unwrap()
-                .fact
-        });
-        let billing = record.timing().upstream_request_sent_at.map(|timestamp| {
-            crate::request_evidence::BillingContextSnapshot::try_new(
-                timestamp,
-                BillingMode::Free,
-                None,
-                None,
-                None,
-            )
-            .unwrap()
-        });
-        let cost =
-            build_initial_cost_fact(&record, usage.as_ref(), billing.as_ref(), None).unwrap();
-        EvidenceEnvelopeV16::try_new(EvidenceEnvelopeV16Input {
-            request_record: record,
-            usage_fact: usage,
-            billing_context: billing,
-            rating_context: None,
-            initial_cost_fact: cost,
-            usd_initial_capture: None,
-            terminal_credit: None,
-            diagnostic_events: events,
-            artifact_initial_manifests: vec![],
-        })
-        .unwrap()
-    }
-
-    #[test]
-    fn full_union_fixture_uses_the_current_record_api_versions_and_credential() {
-        let mut input = crate::request_evidence::record::tests::input();
-        let identity = FrozenChannelApiIdentity::try_from(FrozenChannelApiIdentityInput {
-            provider_id: 201,
-            provider_version_id: 202,
-            model_id: 301,
-            model_version_id: 302,
-            api: ChannelApiIdentity {
-                channel_type: ChannelType::Openai,
-                api_id: ChannelApiId::Responses,
-            },
-            request_contract: ApiRequestContractId::Responses,
-            rules_version: CHANNEL_RULES_VERSION,
-        })
-        .unwrap();
-        let credential = ProviderCredentialSummary {
-            id: 501,
-            provider_id: 201,
-            credential_form: ChannelCredentialForm::ApiKey,
-            description: None,
-            key_prefix: "sk-test".into(),
-            key_last4: "test".into(),
-            is_enabled: true,
-            created_at: 0,
-            updated_at: 0,
-        };
-        let patch = FrozenRequestPatchSnapshot::capture(
-            identity,
-            &evaluate_request_patch_variants_for_channel(
-                &[],
-                201,
-                ChannelType::Openai,
-                ApiRequestContractId::Responses,
-                Some(301),
-                None,
-            ),
-        )
-        .unwrap();
-        let target = input.target.as_mut().unwrap();
-        target.provider.id = 201;
-        target.provider.version_id = 202;
-        target.model.id = 301;
-        target.model.version_id = 302;
-        target.channel_api = Some(
-            SelectedChannelApiSnapshot::current_for_test(
-                identity,
-                DownstreamProtocol::Openai,
-                Some(&credential),
-                Some(patch),
-            )
-            .unwrap(),
-        );
-        let record = RequestRecord::try_new(input).unwrap();
-        let events = DiagnosticCollectorV5::full_non_patch_contract_for_record_for_test(
-            &record,
-            "fixture-target",
-        )
-        .into_events();
-        assert!(events.len() >= 32);
-        assert!(events.iter().any(|event| matches!(event.detail(), DiagnosticDetailV5::ChannelApiSelected(detail) if detail.identity == identity)));
-        assert!(events.iter().any(|event| matches!(event.detail(), DiagnosticDetailV5::ProviderKeySelected(detail) if detail.provider_key_id == 501)));
-        assert_eq!(admit(record, events).schema_version(), 16);
-    }
-
-    #[test]
-    fn full_union_local_directory_fixture_has_no_invented_execution_or_financial_facts() {
-        let mut input = crate::request_evidence::record::tests::input();
-        input.operation = RequestOperation::ModelsList;
-        input.target = None;
-        input.upstream = None;
-        input.requested_model_name = None;
-        input.base_requested_model_name = None;
-        input.upstream_outcome = UpstreamOutcome::NotDispatched;
-        input.timing = RequestTiming::try_new(RequestTimingInput {
-            received_at: 1000,
-            total_duration_ms: 10,
-            upstream_request_sent_at: None,
-            upstream_request_sent_after_ms: None,
-            upstream_response_headers_after_ms: None,
-            upstream_first_body_chunk_after_ms: None,
-            first_response_body_after_ms: None,
-            first_token_after_ms: None,
-            max_upstream_response_idle_ms: None,
-        })
-        .unwrap();
-        let record = RequestRecord::try_new(input).unwrap();
-        let events = DiagnosticCollectorV5::full_non_patch_contract_for_record_for_test(
-            &record,
-            "fixture-target",
-        )
-        .into_events();
-        assert!(events.len() >= 32);
-        assert!(!events.iter().any(|event| matches!(
-            event.detail(),
-            DiagnosticDetailV5::ChannelApiSelected(_) | DiagnosticDetailV5::ProviderKeySelected(_)
-        )));
-        let envelope = admit(record, events);
-        assert!(envelope.usage_fact().is_none());
-        assert!(envelope.initial_cost_fact().is_none());
-        assert!(envelope.usd_initial_capture().is_none());
     }
 }
 

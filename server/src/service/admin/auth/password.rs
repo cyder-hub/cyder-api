@@ -355,6 +355,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn frozen_r102_manager_password_verifies_with_the_production_engine() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../crates/database/tests/fixtures/r10_migration/auth_cases.json"
+        )))
+        .unwrap();
+        let manager = &fixture["manager"];
+        PasswordEngine::new()
+            .verify(
+                normalize_password(manager["password"].as_str().unwrap()).unwrap(),
+                Zeroizing::new(manager["password_verifier"].as_str().unwrap().to_string()),
+            )
+            .await
+            .expect("the frozen original Manager password must verify");
+    }
+
+    #[tokio::test]
     async fn manager_password_engine_rejects_second_operation_without_waiting() {
         let engine = PasswordEngine::new();
         let _occupied = engine

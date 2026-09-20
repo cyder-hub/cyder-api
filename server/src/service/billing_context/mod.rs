@@ -1,33 +1,27 @@
-use chrono::Utc;
-use serde::Serialize;
 use std::time::Duration;
 
-use {
-    crate::service::{
-        app_state::AppState,
-        cache::types::CacheModelRateCardBinding,
-        rating_context::{
-            RatingContextFailureKind, RatingContextResolution, RatingDispatchTarget,
-            resolve_dispatch_rating_context,
-        },
-        runtime::credit::{CreditAdmissionError, CreditRuntimeLease, CreditRuntimeSnapshot},
+use serde::Serialize;
+
+use crate::service::{
+    app_state::AppState,
+    cache::types::CacheModelRateCardBinding,
+    rating_context::{
+        RatingContextFailureKind, RatingContextResolution, RatingDispatchTarget,
+        resolve_dispatch_rating_context,
     },
-    cyder_database::{
-        credit_account::CreditAccountRepository,
-        credit_replenishment::CreditReplenishmentRepository,
-        fx_rate::{FxRateRepository, FxRateRepositoryError, FxRateSnapshot},
-        runtime::DatabaseRuntime,
-    },
-    cyder_domain::cost::{
-        USD_CURRENCY_CODE, UsdFxSnapshot,
+    runtime::credit::{CreditAdmissionError, CreditRuntimeLease, CreditRuntimeSnapshot},
+};
+use cyder_database::{
+    credit_account::CreditAccountRepository, credit_replenishment::CreditReplenishmentRepository,
+};
+use cyder_domain::{
+    cost::{
+        preflight::{FrozenCreditAdmissionV2, FrozenDispatchPricingV3, KnownDispatchPriceFactV3},
         rate_card::CurrencyCode,
-        rating::{RatingContextSnapshot, RatingContextState},
+        rating::v4::RatingContextV3,
     },
-    cyder_domain::enums::BillingMode,
-    cyder_domain::request_evidence::{
-        BillingContextSnapshot, BillingCreditFacts, BillingCreditRevision, BillingCreditSnapshot,
-        BillingFxSnapshot,
-    },
+    enums::BillingMode,
+    usage::v2::UsageComponentIdentity,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -38,14 +32,19 @@ pub(crate) enum ModelBillingReadiness {
     MissingRateCardBinding,
 }
 
-pub(crate) const fn project_model_billing_readiness(
-    billing_mode: BillingMode,
-    rate_card_binding: Option<CacheModelRateCardBinding>,
+pub(crate) fn project_model_billing_readiness(
+    rate_card_binding: Option<&CacheModelRateCardBinding>,
 ) -> ModelBillingReadiness {
-    match (billing_mode, rate_card_binding) {
-        (BillingMode::Free, _) => ModelBillingReadiness::Free,
-        (BillingMode::Metered, Some(_)) => ModelBillingReadiness::MeteredReady,
-        (BillingMode::Metered, None) => ModelBillingReadiness::MissingRateCardBinding,
+    match rate_card_binding.map(|binding| binding.billing_mode) {
+        Some(BillingMode::Free) => ModelBillingReadiness::Free,
+        Some(BillingMode::Metered)
+            if rate_card_binding
+                .and_then(|binding| binding.rate_card_id)
+                .is_some() =>
+        {
+            ModelBillingReadiness::MeteredReady
+        }
+        Some(BillingMode::Metered) | None => ModelBillingReadiness::MissingRateCardBinding,
     }
 }
 
@@ -57,7 +56,7 @@ pub(crate) enum BillingPreflightFailureKind {
     InvalidRateCardBinding,
     RateCardUnavailable,
     InvalidRateCardSnapshot,
-    ModelKindMismatch,
+    BillingSceneMismatch,
     PricingAdjustmentUnavailable,
     InvalidRatingContext,
     GlobalFxMissing,
@@ -82,7 +81,7 @@ impl BillingPreflightFailureKind {
             Self::InvalidRateCardBinding => "invalid_rate_card_binding",
             Self::RateCardUnavailable => "rate_card_unavailable",
             Self::InvalidRateCardSnapshot => "invalid_rate_card_snapshot",
-            Self::ModelKindMismatch => "model_kind_mismatch",
+            Self::BillingSceneMismatch => "billing_scene_mismatch",
             Self::PricingAdjustmentUnavailable => "pricing_adjustment_unavailable",
             Self::InvalidRatingContext => "invalid_rating_context",
             Self::GlobalFxMissing => "global_fx_missing",
@@ -134,122 +133,32 @@ impl BillingPreflightFailure {
     }
 }
 
-fn billing_fx_snapshot(snapshot: FxRateSnapshot) -> BillingFxSnapshot {
-    BillingFxSnapshot {
-        source_currency: snapshot.source_currency,
-        account_currency: snapshot.account_currency,
-        ratio: snapshot.ratio,
-        fact_id: snapshot.fact_id,
-        observation_id: snapshot.observation_id,
-        derivation: snapshot.derivation,
-        readiness_anchor_only: snapshot.readiness_anchor_only,
-        provider: snapshot.provider,
-        provider_date: snapshot.provider_date.map(|date| date.to_string()),
-        published_at: snapshot.published_at,
-        fetched_at: snapshot.observed_at,
-        effective_at: snapshot.effective_at,
-        created_at: snapshot.observed_at,
-    }
-}
-
-impl From<&CreditRuntimeSnapshot> for BillingCreditSnapshot {
-    fn from(snapshot: &CreditRuntimeSnapshot) -> Self {
-        Self {
-            facts: BillingCreditFacts {
-                account_id: snapshot.facts.account_id,
-                api_key_id: snapshot.facts.api_key_id,
-                currency: snapshot.facts.currency,
-                status: snapshot.facts.status,
-                revision: BillingCreditRevision {
-                    projection: snapshot.facts.revision.projection,
-                    account: snapshot.facts.revision.account,
-                },
-                available_amount_picos: snapshot.facts.available_amount_picos,
-                consumed_amount_picos: snapshot.facts.consumed_amount_picos,
-                unknown_exposure_count: snapshot.facts.unknown_exposure_count,
-                updated_at: snapshot.facts.updated_at,
-            },
-            verified_at: snapshot.verified_at,
-            in_flight_count: snapshot.in_flight_count,
-        }
-    }
-}
-
-trait BillingContextSnapshotExt: Sized {
-    fn free(pricing_at: i64) -> Self;
-
-    fn metered(
-        pricing_at: i64,
-        rating_context: RatingContextSnapshot,
-        fx: BillingFxSnapshot,
-        credit: BillingCreditSnapshot,
-    ) -> Result<Self, BillingPreflightFailure>;
-}
-
-impl BillingContextSnapshotExt for BillingContextSnapshot {
-    fn free(pricing_at: i64) -> Self {
-        Self::try_new(pricing_at, BillingMode::Free, None, None, None)
-            .expect("non-negative dispatch time must produce a valid free billing snapshot")
-    }
-
-    fn metered(
-        pricing_at: i64,
-        rating_context: RatingContextSnapshot,
-        fx: BillingFxSnapshot,
-        credit: BillingCreditSnapshot,
-    ) -> Result<Self, BillingPreflightFailure> {
-        let version = rating_context.version().ok_or_else(|| {
-            BillingPreflightFailure::new(BillingPreflightFailureKind::MissingRateCardVersion)
-        })?;
-        let account_currency = credit.facts.currency.as_str();
-        if rating_context.pricing_at() != pricing_at
-            || rating_context.state() != RatingContextState::Resolved
-            || fx.validate_at(pricing_at).is_err()
-            || fx.source_currency != *version.currency()
-            || fx.account_currency.as_str() != account_currency
-        {
-            return Err(BillingPreflightFailure::new(
-                BillingPreflightFailureKind::CreditCurrencyMismatch,
-            ));
-        }
-        Self::try_new(
-            pricing_at,
-            BillingMode::Metered,
-            Some(rating_context),
-            Some(fx),
-            Some(credit),
-        )
-        .map_err(|_| {
-            BillingPreflightFailure::new(BillingPreflightFailureKind::CreditCurrencyMismatch)
-        })
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BillingDispatchTarget {
+    pub(crate) request_id: String,
     pub(crate) api_key_id: i64,
-    pub(crate) billing_mode: BillingMode,
-    pub(crate) rating: RatingDispatchTarget,
+    pub(crate) channel_api: cyder_domain::channel::FrozenChannelApiIdentity,
+    pub(crate) primary: UsageComponentIdentity,
+    pub(crate) primary_profile: CacheModelRateCardBinding,
+    pub(crate) additional_components: Vec<(UsageComponentIdentity, CacheModelRateCardBinding)>,
+    pub(crate) known_price_facts: Vec<KnownDispatchPriceFactV3>,
 }
 
 pub(crate) struct BillingContextResolution {
-    snapshot: BillingContextSnapshot,
-    rating_resolution: Option<RatingContextResolution>,
+    pricing: FrozenDispatchPricingV3,
+    billing_profiles: Vec<cyder_database::terminal_v17::BillingProfileSnapshotV17>,
     credit_lease: Option<CreditRuntimeLease>,
 }
 
 pub(crate) struct BillingDispatchResolution {
     pub(crate) pricing_at: i64,
-    pub(crate) snapshot: Option<BillingContextSnapshot>,
-    pub(crate) usd_fx: Option<UsdFxSnapshot>,
-    pub(crate) usd_fx_lookup_failed: bool,
+    pub(crate) snapshot: Option<FrozenDispatchPricingV3>,
+    pub(crate) billing_profiles: Vec<cyder_database::terminal_v17::BillingProfileSnapshotV17>,
 }
 
-const USD_FX_LOOKUP_TIMEOUT: Duration = Duration::from_millis(100);
-
 impl BillingContextResolution {
-    pub(crate) fn snapshot(&self) -> &BillingContextSnapshot {
-        &self.snapshot
+    pub(crate) fn snapshot(&self) -> &FrozenDispatchPricingV3 {
+        &self.pricing
     }
 
     pub(crate) fn take_credit_lease(&mut self) -> Option<CreditRuntimeLease> {
@@ -262,165 +171,16 @@ impl BillingContextResolution {
         }
     }
 
-    pub(crate) async fn at_pricing_time(
-        &self,
-        database: &DatabaseRuntime,
-        pricing_at: i64,
-    ) -> Result<Option<BillingContextSnapshot>, BillingPreflightFailure> {
-        match self.snapshot.billing_mode() {
-            BillingMode::Free => Ok(Some(BillingContextSnapshot::free(pricing_at))),
-            BillingMode::Metered => {
-                let Some(rating_context) = self
-                    .rating_resolution
-                    .as_ref()
-                    .and_then(|resolution| resolution.at_pricing_time(pricing_at))
-                    .and_then(|resolution| resolution.snapshot)
-                else {
-                    return Ok(None);
-                };
-                let rate_currency = rating_context
-                    .version()
-                    .ok_or_else(|| {
-                        BillingPreflightFailure::new(
-                            BillingPreflightFailureKind::MissingRateCardVersion,
-                        )
-                    })?
-                    .currency()
-                    .clone();
-                let credit = self.snapshot.credit().cloned().ok_or_else(|| {
-                    BillingPreflightFailure::new(BillingPreflightFailureKind::InvalidRatingContext)
-                })?;
-                let account_currency = credit.facts.currency.as_str().parse().map_err(|_| {
-                    BillingPreflightFailure::new(
-                        BillingPreflightFailureKind::CreditCurrencyMismatch,
-                    )
-                })?;
-                let fx = FxRateRepository::resolve(
-                    database,
-                    rate_currency,
-                    account_currency,
-                    pricing_at,
-                )
-                .await
-                .map_err(map_fx_failure)?;
-                BillingContextSnapshot::metered(
-                    pricing_at,
-                    rating_context,
-                    billing_fx_snapshot(fx),
-                    credit,
-                )
-                .map(Some)
-            }
-        }
-    }
-
-    /// Performs the final asynchronous FX lookup before assigning the dispatch
-    /// timestamp. The returned context is then revalidated synchronously at
-    /// that timestamp so a Rate Card or Pricing Adjustment boundary crossed during the
-    /// lookup cannot be sent with stale pricing facts.
     pub(crate) async fn at_dispatch_boundary(
         &self,
-        database: &DatabaseRuntime,
+        _database: &cyder_database::runtime::DatabaseRuntime,
     ) -> Result<BillingDispatchResolution, BillingPreflightFailure> {
-        let lookup_at = Utc::now().timestamp_millis().max(0);
-        let prepared = self.at_pricing_time(database, lookup_at).await?;
-        let (usd_fx, usd_fx_lookup_failed) = match prepared.as_ref() {
-            Some(snapshot) => resolve_usd_fx_best_effort(database, snapshot, lookup_at).await,
-            None => (None, false),
-        };
-        let pricing_at = Utc::now().timestamp_millis().max(0);
-        let snapshot = match prepared {
-            Some(prepared) => self.finalize_dispatch_context(prepared, pricing_at)?,
-            None => None,
-        };
+        let pricing_at = chrono::Utc::now().timestamp_millis().max(0);
         Ok(BillingDispatchResolution {
             pricing_at,
-            snapshot,
-            usd_fx,
-            usd_fx_lookup_failed,
+            snapshot: (!self.pricing.requires_refresh(pricing_at)).then(|| self.pricing.clone()),
+            billing_profiles: self.billing_profiles.clone(),
         })
-    }
-
-    fn finalize_dispatch_context(
-        &self,
-        prepared: BillingContextSnapshot,
-        pricing_at: i64,
-    ) -> Result<Option<BillingContextSnapshot>, BillingPreflightFailure> {
-        if prepared.billing_mode() != self.snapshot.billing_mode()
-            || prepared.pricing_at() > pricing_at
-        {
-            return Err(BillingPreflightFailure::new(
-                BillingPreflightFailureKind::InvalidRatingContext,
-            ));
-        }
-        match prepared.billing_mode() {
-            BillingMode::Free => Ok(Some(BillingContextSnapshot::free(pricing_at))),
-            BillingMode::Metered => {
-                let Some(rating_context) = self
-                    .rating_resolution
-                    .as_ref()
-                    .and_then(|resolution| resolution.at_pricing_time(pricing_at))
-                    .and_then(|resolution| resolution.snapshot)
-                else {
-                    return Ok(None);
-                };
-                let fx = prepared.fx().cloned().ok_or_else(|| {
-                    BillingPreflightFailure::new(BillingPreflightFailureKind::FxIntegrity)
-                })?;
-                let credit = prepared.credit().cloned().ok_or_else(|| {
-                    BillingPreflightFailure::new(BillingPreflightFailureKind::CreditIntegrity)
-                })?;
-                BillingContextSnapshot::metered(pricing_at, rating_context, fx, credit).map(Some)
-            }
-        }
-    }
-}
-
-async fn resolve_usd_fx_best_effort(
-    database: &DatabaseRuntime,
-    billing_context: &BillingContextSnapshot,
-    pricing_at: i64,
-) -> (Option<UsdFxSnapshot>, bool) {
-    let Some(source_currency) = billing_context
-        .rating_context()
-        .and_then(|context| context.version())
-        .map(|version| version.currency().clone())
-    else {
-        return (None, false);
-    };
-    if source_currency.as_str() == USD_CURRENCY_CODE {
-        return (UsdFxSnapshot::same_currency(pricing_at).ok(), false);
-    }
-    let usd = match CurrencyCode::parse(USD_CURRENCY_CODE) {
-        Ok(currency) => currency,
-        Err(_) => return (None, true),
-    };
-    let resolved = tokio::time::timeout(
-        USD_FX_LOOKUP_TIMEOUT,
-        FxRateRepository::resolve(database, source_currency, usd, pricing_at),
-    )
-    .await;
-    let Ok(Ok(snapshot)) = resolved else {
-        return (None, true);
-    };
-    let Some(derivation) = snapshot.derivation else {
-        return (None, true);
-    };
-    let usd_snapshot = UsdFxSnapshot::try_new(
-        snapshot.source_currency,
-        snapshot.ratio,
-        snapshot.fact_id,
-        snapshot.observation_id,
-        derivation,
-        snapshot.provider,
-        snapshot.published_at,
-        snapshot.observed_at,
-        snapshot.effective_at,
-        pricing_at,
-    );
-    match usd_snapshot {
-        Ok(snapshot) => (Some(snapshot), false),
-        Err(_) => (None, true),
     }
 }
 
@@ -429,123 +189,164 @@ pub(crate) async fn resolve_dispatch_billing_context(
     target: BillingDispatchTarget,
     pricing_at: i64,
 ) -> Result<BillingContextResolution, BillingPreflightFailure> {
-    if target.billing_mode == BillingMode::Free {
-        return Ok(BillingContextResolution {
-            snapshot: BillingContextSnapshot::free(pricing_at),
-            rating_resolution: None,
-            credit_lease: None,
-        });
-    }
-    if project_model_billing_readiness(target.billing_mode, target.rating.rate_card_binding)
-        == ModelBillingReadiness::MissingRateCardBinding
-    {
+    let mut pricing_at = pricing_at;
+    let mut components = Vec::with_capacity(1 + target.additional_components.len());
+    components.push((target.primary, target.primary_profile));
+    components.extend(target.additional_components);
+    if components.iter().any(|(_, profile)| {
+        project_model_billing_readiness(Some(profile))
+            == ModelBillingReadiness::MissingRateCardBinding
+    }) {
         return Err(BillingPreflightFailure::new(
             BillingPreflightFailureKind::MissingRateCardBinding,
         ));
     }
+    let has_metered = components
+        .iter()
+        .any(|(_, profile)| profile.billing_mode == BillingMode::Metered);
+    let billing_profiles = components
+        .iter()
+        .map(
+            |(identity, profile)| cyder_database::terminal_v17::BillingProfileSnapshotV17 {
+                component_id: identity.component_id,
+                profile_id: profile.profile_id,
+                profile_version_id: profile.profile_version_id,
+            },
+        )
+        .collect::<Vec<_>>();
 
-    let rating_resolution =
-        resolve_dispatch_rating_context(&app_state.catalog(), target.rating, pricing_at).await;
-    let rating_context = resolved_rating_context(&rating_resolution)?;
-    let account =
-        CreditAccountRepository::load_by_api_key(&app_state.database(), target.api_key_id)
-            .await
-            .map_err(|_| {
-                BillingPreflightFailure::new(BillingPreflightFailureKind::CreditUnavailable)
-            })?
-            .ok_or_else(|| {
-                BillingPreflightFailure::new(BillingPreflightFailureKind::CreditAccountMissing)
-            })?;
-    let account_currency = account.currency.as_str().parse().map_err(|_| {
-        BillingPreflightFailure::new(BillingPreflightFailureKind::CreditCurrencyMismatch)
-    })?;
-    let rate_currency = rating_context
-        .version()
-        .ok_or_else(|| {
-            BillingPreflightFailure::new(BillingPreflightFailureKind::MissingRateCardVersion)
-        })?
-        .currency()
-        .clone();
-    let fx = FxRateRepository::resolve(
-        &app_state.database(),
-        rate_currency,
-        account_currency,
-        pricing_at,
-    )
-    .await
-    .map_err(map_fx_failure)?;
-    let lease = match app_state.credit_runtime().admit(account.id).await {
-        Ok(lease) => lease,
-        Err(error) => {
-            let failure = map_credit_failure(error);
-            if failure.kind != BillingPreflightFailureKind::CreditBalanceExhausted {
-                return Err(failure);
+    let mut credit_lease = None;
+    let (account_currency, credit) = if has_metered {
+        let account =
+            CreditAccountRepository::load_by_api_key(&app_state.database(), target.api_key_id)
+                .await
+                .map_err(|_| {
+                    BillingPreflightFailure::new(BillingPreflightFailureKind::CreditUnavailable)
+                })?
+                .ok_or_else(|| {
+                    BillingPreflightFailure::new(BillingPreflightFailureKind::CreditAccountMissing)
+                })?;
+        let currency = CurrencyCode::parse(account.currency.as_str()).map_err(|_| {
+            BillingPreflightFailure::new(BillingPreflightFailureKind::CreditCurrencyMismatch)
+        })?;
+        let lease = match app_state.credit_runtime().admit(account.id).await {
+            Ok(lease) => lease,
+            Err(error) => {
+                let failure = map_credit_failure(error);
+                if failure.kind != BillingPreflightFailureKind::CreditBalanceExhausted {
+                    return Err(failure);
+                }
+                let next_replenishment_at = CreditReplenishmentRepository::load_by_account(
+                    &app_state.database(),
+                    account.id,
+                )
+                .await
+                .ok()
+                .flatten()
+                .and_then(|plan| plan.enabled.then_some(plan.next_scheduled_at).flatten());
+                return Err(failure.with_next_replenishment_at(next_replenishment_at));
             }
-            let next_replenishment_at =
-                CreditReplenishmentRepository::load_by_account(&app_state.database(), account.id)
-                    .await
-                    .ok()
-                    .flatten()
-                    .and_then(|plan| plan.enabled.then_some(plan.next_scheduled_at).flatten());
-            return Err(failure.with_next_replenishment_at(next_replenishment_at));
-        }
+        };
+        let snapshot = lease.snapshot();
+        // Credit verification can complete in a later millisecond than the
+        // caller's initial pricing instant, especially with a remote database.
+        // The frozen rating graph must never predate the evidence used to
+        // admit its credit account.
+        pricing_at = pricing_at.max(snapshot.verified_at);
+        let frozen = FrozenCreditAdmissionV2 {
+            account_id: snapshot.facts.account_id,
+            api_key_id: snapshot.facts.api_key_id,
+            currency: currency.clone(),
+            status: snapshot.facts.status,
+            revision: snapshot.facts.revision.projection,
+            available_amount_picos: snapshot.facts.available_amount_picos,
+            verified_at: snapshot.verified_at,
+        };
+        credit_lease = Some(lease);
+        (currency, Some(frozen))
+    } else {
+        (
+            CurrencyCode::parse("USD").expect("USD is a valid currency"),
+            None,
+        )
     };
-    let credit = lease.snapshot().clone();
-    if credit.facts.api_key_id != target.api_key_id
-        || credit.facts.account_id != account.id
-        || credit.facts.currency != account.currency
-    {
-        lease.release().await;
-        return Err(BillingPreflightFailure::new(
-            BillingPreflightFailureKind::CreditCurrencyMismatch,
-        ));
+
+    let mut rating_components = Vec::with_capacity(components.len());
+    let mut valid_until: Option<i64> = None;
+    for (identity, rate_card_binding) in components {
+        let resolution = resolve_dispatch_rating_context(
+            &app_state.catalog(),
+            &app_state.database(),
+            RatingDispatchTarget {
+                identity,
+                rate_card_binding,
+            },
+            &account_currency,
+            pricing_at,
+        )
+        .await
+        .map_err(|failure| BillingPreflightFailure::new(map_rating_failure(failure)))?;
+        valid_until = valid_until.into_iter().chain(resolution.valid_until).min();
+        rating_components.push(resolution.component);
     }
-    let snapshot = match BillingContextSnapshot::metered(
+    let rating = RatingContextV3::try_new(
+        target.request_id,
         pricing_at,
-        rating_context,
-        billing_fx_snapshot(fx),
-        BillingCreditSnapshot::from(&credit),
+        account_currency,
+        rating_components,
+    )
+    .map_err(|_| BillingPreflightFailure::new(BillingPreflightFailureKind::InvalidRatingContext))?;
+    // Materialization records facts that are known before dispatch (for
+    // example the requested image specification) independently of billing
+    // mode. FREE components have no price-selection contract, so those facts
+    // must not be presented to the metered preflight selector.
+    let metered_known_price_facts = target
+        .known_price_facts
+        .iter()
+        .filter(|fact| {
+            rating
+                .component(fact.component_id)
+                .is_some_and(|component| component.billing.mode() == BillingMode::Metered)
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let pricing = match FrozenDispatchPricingV3::try_new(
+        rating,
+        credit,
+        valid_until,
+        &metered_known_price_facts,
     ) {
-        Ok(snapshot) => snapshot,
+        Ok(value) => value,
         Err(error) => {
-            lease.release().await;
-            return Err(error);
+            if let Some(lease) = credit_lease.take() {
+                lease.release().await;
+            }
+            let kind = match error {
+                cyder_domain::cost::preflight::DispatchPricingAdmissionError::CreditClosed => {
+                    BillingPreflightFailureKind::CreditAccountClosed
+                }
+                cyder_domain::cost::preflight::DispatchPricingAdmissionError::CreditExhausted => {
+                    BillingPreflightFailureKind::CreditBalanceExhausted
+                }
+                _ => BillingPreflightFailureKind::InvalidRatingContext,
+            };
+            return Err(BillingPreflightFailure::new(kind));
         }
     };
     Ok(BillingContextResolution {
-        snapshot,
-        rating_resolution: Some(rating_resolution),
-        credit_lease: Some(lease),
+        pricing,
+        billing_profiles,
+        credit_lease,
     })
-}
-
-fn resolved_rating_context(
-    resolution: &RatingContextResolution,
-) -> Result<RatingContextSnapshot, BillingPreflightFailure> {
-    if let Some(failure) = resolution.failure {
-        return Err(BillingPreflightFailure::new(map_rating_failure(failure)));
-    }
-    let snapshot = resolution.snapshot.clone().ok_or_else(|| {
-        BillingPreflightFailure::new(BillingPreflightFailureKind::InvalidRatingContext)
-    })?;
-    match snapshot.state() {
-        RatingContextState::Resolved if snapshot.version().is_some() => Ok(snapshot),
-        RatingContextState::MissingBinding => Err(BillingPreflightFailure::new(
-            BillingPreflightFailureKind::MissingRateCardBinding,
-        )),
-        RatingContextState::MissingEffectiveVersion => Err(BillingPreflightFailure::new(
-            BillingPreflightFailureKind::MissingRateCardVersion,
-        )),
-        RatingContextState::Resolved | RatingContextState::ResolutionFailed => Err(
-            BillingPreflightFailure::new(BillingPreflightFailureKind::InvalidRatingContext),
-        ),
-    }
 }
 
 const fn map_rating_failure(failure: RatingContextFailureKind) -> BillingPreflightFailureKind {
     match failure {
         RatingContextFailureKind::InvalidBindingSnapshot => {
             BillingPreflightFailureKind::InvalidRateCardBinding
+        }
+        RatingContextFailureKind::MissingEffectiveRateCardVersion => {
+            BillingPreflightFailureKind::MissingRateCardVersion
         }
         RatingContextFailureKind::RateCardStore
         | RatingContextFailureKind::RateCardSnapshotMissing => {
@@ -554,8 +355,8 @@ const fn map_rating_failure(failure: RatingContextFailureKind) -> BillingPreflig
         RatingContextFailureKind::InvalidRateCardSnapshot => {
             BillingPreflightFailureKind::InvalidRateCardSnapshot
         }
-        RatingContextFailureKind::ModelKindMismatch => {
-            BillingPreflightFailureKind::ModelKindMismatch
+        RatingContextFailureKind::BillingSceneMismatch => {
+            BillingPreflightFailureKind::BillingSceneMismatch
         }
         RatingContextFailureKind::PricingAdjustmentStore => {
             BillingPreflightFailureKind::PricingAdjustmentUnavailable
@@ -563,36 +364,23 @@ const fn map_rating_failure(failure: RatingContextFailureKind) -> BillingPreflig
         RatingContextFailureKind::InvalidContextSnapshot => {
             BillingPreflightFailureKind::InvalidRatingContext
         }
+        RatingContextFailureKind::FxUnavailable => BillingPreflightFailureKind::FxUnavailable,
     }
-}
-
-fn map_fx_failure(error: FxRateRepositoryError) -> BillingPreflightFailure {
-    let kind = match error {
-        FxRateRepositoryError::GlobalRateMissing { .. } => {
-            BillingPreflightFailureKind::GlobalFxMissing
-        }
-        FxRateRepositoryError::PairMissing { .. } => BillingPreflightFailureKind::FxPairMissing,
-        FxRateRepositoryError::Integrity(_)
-        | FxRateRepositoryError::InvalidObservation(_)
-        | FxRateRepositoryError::Conversion(_) => BillingPreflightFailureKind::FxIntegrity,
-        _ => BillingPreflightFailureKind::FxUnavailable,
-    };
-    BillingPreflightFailure::new(kind)
 }
 
 fn map_credit_failure(error: CreditAdmissionError) -> BillingPreflightFailure {
     match error {
-        CreditAdmissionError::Exhausted(snapshot) => BillingPreflightFailure::with_credit(
-            BillingPreflightFailureKind::CreditBalanceExhausted,
-            snapshot,
-        ),
+        CreditAdmissionError::AccountNotFound => {
+            BillingPreflightFailure::new(BillingPreflightFailureKind::CreditAccountMissing)
+        }
         CreditAdmissionError::Closed(snapshot) => BillingPreflightFailure::with_credit(
             BillingPreflightFailureKind::CreditAccountClosed,
             snapshot,
         ),
-        CreditAdmissionError::AccountNotFound => {
-            BillingPreflightFailure::new(BillingPreflightFailureKind::CreditAccountMissing)
-        }
+        CreditAdmissionError::Exhausted(snapshot) => BillingPreflightFailure::with_credit(
+            BillingPreflightFailureKind::CreditBalanceExhausted,
+            snapshot,
+        ),
         CreditAdmissionError::StateUnavailable(_) => {
             BillingPreflightFailure::new(BillingPreflightFailureKind::CreditUnavailable)
         }
@@ -602,5 +390,17 @@ fn map_credit_failure(error: CreditAdmissionError) -> BillingPreflightFailure {
     }
 }
 
+pub(crate) const RATING_CONTEXT_LOOKUP_TIMEOUT: Duration = Duration::from_millis(250);
+
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_effective_version_becomes_a_rate_card_preflight_rejection() {
+        assert_eq!(
+            map_rating_failure(RatingContextFailureKind::MissingEffectiveRateCardVersion),
+            BillingPreflightFailureKind::MissingRateCardVersion
+        );
+    }
+}

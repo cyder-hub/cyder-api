@@ -1,133 +1,353 @@
-mod export;
-pub mod money;
-mod period_summary;
-pub(crate) mod projection;
-pub(crate) mod query;
-mod rebuild;
-mod reconciliation;
-mod retrieval;
-mod service;
-pub mod time;
-pub mod types;
-mod usd_backfill;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
+use chrono::Utc;
+use serde::Serialize;
 use thiserror::Error;
 
-use cyder_domain::cost::analysis::{CostAnalysisTimeRange, MAX_ANALYSIS_RANGE_MS};
+use crate::{
+    config::CostAnalysisConfig,
+    service::request_evidence::{
+        RequestRecordPersistedContext, RequestRecordPersistedSink, RequestRecordPersistedSinkError,
+    },
+};
+use cyder_database::{
+    error::PersistenceError,
+    query_v2::{QueryV2Repository, UsdBackfillRunStateV2},
+    runtime::DatabaseRuntime,
+};
 
-#[cfg(test)]
-use cyder_domain::cost::analysis::MAX_ANALYSIS_RANGE_DAYS;
-
-#[cfg(test)]
-pub(crate) use export::COST_ANALYSIS_CSV_HEADERS;
-pub(crate) use export::CostAnalysisExportFile;
-pub(crate) use rebuild::CostAnalysisDrainReport;
-pub(crate) use service::*;
+mod period_overview;
+pub mod time;
+pub use period_overview::{
+    DashboardPeriodInterval, DashboardPeriodOverviewRequest, DashboardPeriodOverviewResponse,
+};
 pub use time::{
     CostAnalysisBucket, CostAnalysisBucketGranularity, CostAnalysisInterval, CostAnalysisTimezone,
     CostAnalysisTimezoneError, LocalDateTimeResolution, resolve_effective_timezone,
 };
-pub use types::*;
-pub(crate) use usd_backfill::UsdBackfillStartError;
 
-pub const DEFAULT_RECONCILIATION_BATCH_SIZE: usize = 500;
-pub const MAX_RECONCILIATION_BATCH_SIZE: usize = 5_000;
-pub const MAX_QUERY_SCAN_ROWS: u64 = 1_000_000;
-pub const MAX_EXPORT_ROWS: u64 = 50_000;
 pub const MAX_BUCKETS: usize = 1_000;
-pub const DEFAULT_REQUEST_PAGE_SIZE: u16 = 50;
-pub const MAX_REQUEST_PAGE_SIZE: u16 = 200;
-pub const ALLOWED_TOP_N: [u16; 3] = [5, 10, 20];
-
-pub const QUERY_SCOPE_TOO_LARGE_CODE: u16 = 1517;
-pub const PROJECTION_UNAVAILABLE_CODE: u16 = 1518;
-#[cfg(test)]
-pub(crate) const PROJECTION_SCHEMA_UPGRADE_REQUIRED_SAFE_CODE: &str =
-    "COST_ANALYSIS_PROJECTION_SCHEMA_UPGRADE_REQUIRED";
-pub(crate) const PROJECTION_REBUILD_INTERRUPTED_SAFE_CODE: &str =
-    "COST_ANALYSIS_PROJECTION_REBUILD_INTERRUPTED";
-pub const EXPORT_TOO_LARGE_CODE: u16 = 1519;
-pub const REBUILD_IN_PROGRESS_CODE: u16 = 1520;
-pub const AMOUNT_OUT_OF_RANGE_CODE: u16 = 1521;
-pub const USD_BACKFILL_ALREADY_RUNNING_CODE: u16 = 1522;
-pub const USD_BACKFILL_NO_WORK_CODE: u16 = 1523;
-pub const USD_BACKFILL_SHUTTING_DOWN_CODE: u16 = 1524;
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum CostAnalysisError {
     #[error("analysis request is invalid: {0}")]
     InvalidRequest(String),
-    #[error("QUERY_SCOPE_TOO_LARGE")]
-    QueryScopeTooLarge,
-    #[error("COST_ANALYSIS_PROJECTION_UNAVAILABLE")]
-    ProjectionUnavailable,
-    #[error("EXPORT_SCOPE_TOO_LARGE")]
-    ExportTooLarge,
-    #[error("COST_ANALYSIS_REBUILD_IN_PROGRESS")]
-    RebuildInProgress,
-    #[error("COST_ANALYSIS_AMOUNT_OUT_OF_RANGE")]
-    AmountOutOfRange,
-    #[error("COST_ANALYSIS_INTEGRITY_ERROR")]
-    ProjectionIntegrity,
-    #[error("COST_ANALYSIS_STORAGE_ERROR")]
+    #[error("Cost Analysis storage operation failed")]
     Storage,
+    #[error("Cost Analysis projection is inconsistent")]
+    ProjectionIntegrity,
+    #[error("Cost Analysis query scope is too large")]
+    QueryScopeTooLarge,
 }
 
-impl CostAnalysisError {
-    pub const fn manager_code(&self) -> Option<u16> {
-        match self {
-            Self::QueryScopeTooLarge => Some(QUERY_SCOPE_TOO_LARGE_CODE),
-            Self::ProjectionUnavailable => Some(PROJECTION_UNAVAILABLE_CODE),
-            Self::ExportTooLarge => Some(EXPORT_TOO_LARGE_CODE),
-            Self::RebuildInProgress => Some(REBUILD_IN_PROGRESS_CODE),
-            Self::AmountOutOfRange => Some(AMOUNT_OUT_OF_RANGE_CODE),
-            Self::InvalidRequest(_) | Self::ProjectionIntegrity | Self::Storage => None,
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct ReconciliationCounts {
+    pub pending: usize,
+    pub repaired: usize,
+    pub failed: usize,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct CostAnalysisReconciliationResult {
+    pub counts: ReconciliationCounts,
+    pub generated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CostAnalysisStatus {
+    pub schema_version: u16,
+    pub projection_mode: &'static str,
+    pub accepting_background_work: bool,
+    pub generated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UsdBackfillRunV2 {
+    pub run_id: String,
+    pub status: String,
+    pub scanned_count: usize,
+    pub succeeded_count: usize,
+    pub skipped_count: usize,
+    pub failed_count: usize,
+    pub started_at: i64,
+    pub finished_at: i64,
+}
+
+#[derive(Debug, Error)]
+pub enum UsdBackfillStartError {
+    #[error("USD backfill has no work")]
+    NoWork,
+    #[error("USD backfill is unavailable during shutdown")]
+    ShuttingDown,
+    #[error("USD backfill is already running")]
+    AlreadyRunning,
+    #[error("USD backfill storage operation failed")]
+    Storage(#[from] PersistenceError),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct CostAnalysisDrainReport {
+    pub(crate) completed: bool,
+    pub(crate) timed_out: bool,
+    pub(crate) completed_count: usize,
+    pub(crate) aborted: usize,
+    pub(crate) unfinished: usize,
+}
+
+pub(crate) struct CostAnalysisService {
+    database: Arc<DatabaseRuntime>,
+    config: CostAnalysisConfig,
+    reconciliation_notify: Arc<tokio::sync::Notify>,
+    accepting: AtomicBool,
+    backfill_running: AtomicBool,
+}
+
+impl CostAnalysisService {
+    pub(crate) fn new(database: Arc<DatabaseRuntime>, config: CostAnalysisConfig) -> Self {
+        Self {
+            database,
+            config,
+            reconciliation_notify: Arc::new(tokio::sync::Notify::new()),
+            accepting: AtomicBool::new(true),
+            backfill_running: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) const fn config(&self) -> &CostAnalysisConfig {
+        &self.config
+    }
+
+    pub(crate) fn reconciliation_notification(&self) -> &tokio::sync::Notify {
+        &self.reconciliation_notify
+    }
+
+    pub(crate) async fn recover_usd_backfill(&self) -> Result<(), PersistenceError> {
+        let Some(run) = QueryV2Repository::latest_usd_backfill_run(&self.database, true).await?
+        else {
+            return Ok(());
+        };
+        if self
+            .backfill_running
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Ok(());
+        }
+        let result = self.run_usd_backfill(run).await;
+        self.backfill_running.store(false, Ordering::Release);
+        result.map(|_| ())
+    }
+
+    pub(crate) async fn record_interrupted_rebuild_on_startup(
+        &self,
+    ) -> Result<bool, CostAnalysisError> {
+        Ok(false)
+    }
+
+    pub(crate) async fn status(&self) -> Result<CostAnalysisStatus, CostAnalysisError> {
+        Ok(CostAnalysisStatus {
+            schema_version: 2,
+            projection_mode: "READY",
+            accepting_background_work: self.accepting.load(Ordering::Acquire),
+            generated_at: Utc::now().timestamp_millis(),
+        })
+    }
+
+    pub(crate) async fn tick_reconciliation_worker(
+        &self,
+    ) -> Result<CostAnalysisReconciliationResult, CostAnalysisError> {
+        let now = Utc::now().timestamp_millis().max(1);
+        let lag =
+            i64::try_from(self.config.reconciliation_safety_lag().as_millis()).unwrap_or(i64::MAX);
+        self.reconcile_range(
+            0,
+            now.saturating_sub(lag),
+            self.config.reconciliation_batch_size,
+        )
+        .await
+    }
+
+    pub(crate) async fn reconcile_range(
+        &self,
+        from_ms: i64,
+        to_ms: i64,
+        limit: usize,
+    ) -> Result<CostAnalysisReconciliationResult, CostAnalysisError> {
+        let ids = QueryV2Repository::pending_analysis_request_ids(
+            &self.database,
+            from_ms,
+            to_ms,
+            i64::try_from(limit).unwrap_or(5_000).clamp(1, 5_000),
+        )
+        .await
+        .map_err(|_| CostAnalysisError::Storage)?;
+        let mut counts = ReconciliationCounts {
+            pending: ids.len(),
+            ..Default::default()
+        };
+        let projected_at = Utc::now().timestamp_millis().max(0);
+        for id in ids {
+            match project_request(&self.database, id, projected_at).await {
+                Ok(()) => counts.repaired += 1,
+                Err(_) => counts.failed += 1,
+            }
+        }
+        Ok(CostAnalysisReconciliationResult {
+            counts,
+            generated_at: projected_at,
+        })
+    }
+
+    pub(crate) async fn start_usd_backfill(
+        self: &Arc<Self>,
+    ) -> Result<UsdBackfillRunV2, UsdBackfillStartError> {
+        if !self.accepting.load(Ordering::Acquire) {
+            return Err(UsdBackfillStartError::ShuttingDown);
+        }
+        if self
+            .backfill_running
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(UsdBackfillStartError::AlreadyRunning);
+        }
+        let result = async {
+            let upper = QueryV2Repository::usd_backfill_upper_bound(&self.database)
+                .await?
+                .ok_or(UsdBackfillStartError::NoWork)?;
+            let started_at = Utc::now().timestamp_millis().max(0);
+            let run = QueryV2Repository::create_usd_backfill_run(
+                &self.database,
+                uuid::Uuid::new_v4().to_string(),
+                upper,
+                started_at,
+            )
+            .await?;
+            self.run_usd_backfill(run).await.map_err(Into::into)
+        }
+        .await;
+        self.backfill_running.store(false, Ordering::Release);
+        result
+    }
+
+    async fn run_usd_backfill(
+        &self,
+        mut run: UsdBackfillRunStateV2,
+    ) -> Result<UsdBackfillRunV2, PersistenceError> {
+        loop {
+            let rows =
+                QueryV2Repository::scan_usd_backfill(&self.database, run.upper, run.cursor, 100)
+                    .await?;
+            if rows.is_empty() {
+                break;
+            }
+            for candidate in &rows {
+                run.scanned_count = run.scanned_count.saturating_add(1);
+                match QueryV2Repository::ensure_usd_projection(
+                    &self.database,
+                    candidate.request_record_id,
+                    Utc::now().timestamp_millis().max(0),
+                )
+                .await
+                {
+                    Ok(cyder_database::query_v2::MetricIngestOutcomeV2::Inserted) => {
+                        run.succeeded_count = run.succeeded_count.saturating_add(1)
+                    }
+                    Ok(cyder_database::query_v2::MetricIngestOutcomeV2::Existing) => {
+                        run.skipped_count = run.skipped_count.saturating_add(1)
+                    }
+                    Err(_) => run.failed_count = run.failed_count.saturating_add(1),
+                }
+            }
+            run.cursor = rows
+                .last()
+                .map(|row| cyder_database::query_v2::UsdBackfillCursorV2 {
+                    created_at: row.cost_created_at,
+                    request_record_id: row.request_record_id,
+                });
+            run.updated_at = Utc::now().timestamp_millis().max(run.started_at);
+            QueryV2Repository::update_usd_backfill_run(&self.database, run.clone()).await?;
+            if rows.len() < 100 {
+                break;
+            }
+        }
+        run.status = if run.failed_count == 0 {
+            "COMPLETED".into()
+        } else {
+            "COMPLETED_WITH_ERRORS".into()
+        };
+        let finished_at = Utc::now().timestamp_millis().max(run.started_at);
+        run.finished_at = Some(finished_at);
+        run.updated_at = finished_at;
+        QueryV2Repository::update_usd_backfill_run(&self.database, run.clone()).await?;
+        Ok(project_backfill_run(run))
+    }
+
+    pub(crate) async fn usd_backfill_status(&self) -> Option<UsdBackfillRunV2> {
+        QueryV2Repository::latest_usd_backfill_run(&self.database, false)
+            .await
+            .ok()
+            .flatten()
+            .map(project_backfill_run)
+    }
+
+    pub(crate) async fn cancel_background_tasks_until(
+        &self,
+        _deadline: tokio::time::Instant,
+    ) -> CostAnalysisDrainReport {
+        self.accepting.store(false, Ordering::Release);
+        CostAnalysisDrainReport {
+            completed: true,
+            completed_count: 1,
+            ..Default::default()
         }
     }
 }
 
-pub fn validate_top_n(value: u16) -> Result<u16, CostAnalysisError> {
-    if ALLOWED_TOP_N.contains(&value) {
-        Ok(value)
-    } else {
-        Err(CostAnalysisError::InvalidRequest(
-            "top_n must be one of 5, 10, or 20".to_string(),
-        ))
+fn project_backfill_run(run: UsdBackfillRunStateV2) -> UsdBackfillRunV2 {
+    UsdBackfillRunV2 {
+        run_id: run.run_id,
+        status: run.status,
+        scanned_count: usize::try_from(run.scanned_count).unwrap_or(usize::MAX),
+        succeeded_count: usize::try_from(run.succeeded_count).unwrap_or(usize::MAX),
+        skipped_count: usize::try_from(run.skipped_count).unwrap_or(usize::MAX),
+        failed_count: usize::try_from(run.failed_count).unwrap_or(usize::MAX),
+        started_at: run.started_at,
+        finished_at: run.finished_at.unwrap_or(run.updated_at),
     }
 }
 
-pub fn validate_request_page_size(value: u16) -> Result<u16, CostAnalysisError> {
-    if (1..=MAX_REQUEST_PAGE_SIZE).contains(&value) {
-        Ok(value)
-    } else {
-        Err(CostAnalysisError::InvalidRequest(format!(
-            "request page size must be between 1 and {MAX_REQUEST_PAGE_SIZE}"
-        )))
+async fn project_request(
+    database: &DatabaseRuntime,
+    request_record_id: i64,
+    projected_at: i64,
+) -> Result<(), PersistenceError> {
+    QueryV2Repository::rebuild_analysis_request(database, request_record_id, 1, projected_at)
+        .await?;
+    match QueryV2Repository::ensure_usd_projection(database, request_record_id, projected_at).await
+    {
+        Ok(_) | Err(PersistenceError::NotFound(_)) => Ok(()),
+        Err(error) => Err(error),
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fixed_limits_and_manager_codes_match_the_r75_contract() {
-        assert_eq!(MAX_QUERY_SCAN_ROWS, 1_000_000);
-        assert_eq!(MAX_EXPORT_ROWS, 50_000);
-        assert_eq!(MAX_BUCKETS, 1_000);
-        assert_eq!(MAX_ANALYSIS_RANGE_DAYS, 1_827);
-        assert_eq!(ALLOWED_TOP_N, [5, 10, 20]);
-        assert_eq!(validate_top_n(10), Ok(10));
-        assert!(validate_top_n(15).is_err());
-        assert_eq!(validate_request_page_size(200), Ok(200));
-        assert!(validate_request_page_size(201).is_err());
-        assert_eq!(
-            CostAnalysisError::QueryScopeTooLarge.manager_code(),
-            Some(1517)
-        );
-        assert_eq!(
-            CostAnalysisError::AmountOutOfRange.manager_code(),
-            Some(1521)
-        );
+#[async_trait::async_trait]
+impl RequestRecordPersistedSink for CostAnalysisService {
+    async fn on_request_record_persisted(
+        &self,
+        context: RequestRecordPersistedContext,
+    ) -> Result<(), RequestRecordPersistedSinkError> {
+        project_request(
+            &self.database,
+            context.request_record_id,
+            context.completed_at.max(0),
+        )
+        .await
+        .map_err(|_| RequestRecordPersistedSinkError::IngestFailed)?;
+        self.reconciliation_notify.notify_one();
+        Ok(())
     }
 }

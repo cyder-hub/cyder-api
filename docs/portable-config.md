@@ -31,9 +31,8 @@ Portable 专属 Domain/Database/admin 服务、Reader/Writer/Apply graph 与 pro
 普通 Manager 认证、共享密码算法及 Secret 加密/轮换、Provider 与 API Key 余额查询、Proxy、readiness、
 Evidence/Artifact 和固定生命周期监督继续使用各自所有者，不依赖 Portable 运行状态。
 
-旧数据库 receipt 与旧 SQL 在 R10.1 Schema 替换前只是旧 Schema 合同，不能用来启用导入。
-冻结 V1 样本只在 Database 历史夹具中保留原字节身份，不构成受支持的 Reader。
-R10.1 的白名单旧库维护搬迁是独立源码流程，不是 Portable 产品，也不恢复旧业务图。
+R10.2 不读取旧数据库 receipt 或旧业务 SQL，也不能用 Portable 路径启用导入。
+唯一的冻结源输入属于 feature-gated 认证搬迁夹具，只复制允许的 Manager 认证和 active API Key 材料；它不是 Portable 产品，也不恢复旧业务图。
 
 ## 数据保留责任
 

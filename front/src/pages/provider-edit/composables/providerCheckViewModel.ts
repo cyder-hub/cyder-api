@@ -26,7 +26,7 @@ export function buildEnabledModelOptions(
     .map((model, index) => ({ model, index }))
     .filter(
       ({ model }) =>
-        model.id !== null && model.model_kind === "CHAT" && model.is_enabled,
+        model.id !== null && model.capabilities.includes("CONVERSATION") && model.is_enabled,
     )
     .map(({ model, index }, optionIndex) => ({
       value: index,

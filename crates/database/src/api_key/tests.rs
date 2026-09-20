@@ -342,9 +342,9 @@ async fn api_key_aggregate_round_trips_logical_and_physical_acl_scopes() {
              ) VALUES (1101, 101, 1, 'R5.1 ACL Provider', TRUE, 'QUEUE', 'OPENAI', 1,
                 '{\"base_url_override\":null,\"use_proxy\":false}', 1);
              INSERT INTO model (
-                id, provider_id, current_version_id, current_public_name, model_kind,
-                billing_mode, current_rate_card_id, revision, deleted_at, created_at, updated_at
-             ) VALUES (201, 101, 1201, 'r51-acl-model', 'CHAT', 'METERED', NULL, 0, NULL, 1, 1);
+                id, provider_id, current_version_id, current_public_name,
+                revision, deleted_at, created_at, updated_at
+             ) VALUES (201, 101, 1201, 'r51-acl-model', 0, NULL, 1, 1);
              INSERT INTO model_version (
                 id, model_id, provider_id, version_no, public_name, upstream_model_name,
                 is_enabled, direct_access_enabled, created_at
@@ -352,14 +352,16 @@ async fn api_key_aggregate_round_trips_logical_and_physical_acl_scopes() {
                 1201, 201, 101, 1, 'r51-acl-model', 'r51-acl-model',
                 TRUE, TRUE, 1
              );
+             INSERT INTO model_version_capability(model_version_id, capability)
+             VALUES (1201, 'CONVERSATION');
              INSERT INTO logical_model (
-                id, current_version_id, current_public_name, model_kind, description,
+                id, current_version_id, current_public_name, description,
                 revision, deleted_at, created_at, updated_at
-             ) VALUES (301, 1301, 'r51-acl-logical', 'CHAT', NULL, 0, NULL, 1, 1);
+             ) VALUES (301, 1301, 'r51-acl-logical', NULL, 0, NULL, 1, 1);
              INSERT INTO logical_model_version (
                 id, logical_model_id, version_no, public_name, target_model_id,
-                is_enabled, created_at
-             ) VALUES (1301, 301, 1, 'r51-acl-logical', 201, TRUE, 1);
+                is_enabled, capability_policy, created_at
+             ) VALUES (1301, 301, 1, 'r51-acl-logical', 201, TRUE, 'FOLLOW_TARGET', 1);
              COMMIT;",
         )
         .await;

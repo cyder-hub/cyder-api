@@ -5,9 +5,8 @@ use chrono::Utc;
 use serde::Serialize;
 
 use super::{
-    ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility,
-    auth::admit_api_key_request_with_evidence, auth::evaluate_access_control,
-    request_context::ProxyRequestContext,
+    ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility, auth::admit_api_key_request,
+    auth::evaluate_access_control, request_context::ProxyRequestContext,
 };
 use cyder_tools::log::{debug, error};
 use {
@@ -22,7 +21,7 @@ use {
         },
     },
     cyder_domain::{
-        enums::{DownstreamProtocol, ModelKind, RequestOperation},
+        enums::{DownstreamProtocol, RequestOperation},
         logical_model::AvailabilityCellKey,
     },
 };
@@ -68,11 +67,7 @@ pub(super) async fn execute_models_listing(
     downstream_protocol: DownstreamProtocol,
     request_context: Arc<ProxyRequestContext>,
 ) -> Result<Response<Body>, ProxyError> {
-    let evidence = request_context
-        .evidence()
-        .expect("authenticated request evidence should be attached");
-    let request_lease =
-        admit_api_key_request_with_evidence(&app_state, &api_key, &evidence).await?;
+    let request_lease = admit_api_key_request(&app_state, &api_key).await?;
     let mut request_lease = super::runtime::api_key_lease::ApiKeyRequestLeaseFinalizer::new(
         &app_state,
         request_lease,
@@ -210,7 +205,7 @@ fn collect_accessible_models_from_snapshots(
                 &provider.provider_key,
             );
 
-            if model.model_kind != ModelKind::Chat {
+            if !model.supports_operation(RequestOperation::Conversation) {
                 continue;
             }
 
@@ -257,10 +252,24 @@ fn collect_accessible_models_from_snapshots(
             );
             continue;
         };
-        let operation = match logical_model.model_kind {
-            ModelKind::Chat => RequestOperation::Generation,
-            ModelKind::Embedding => RequestOperation::Embedding,
-            ModelKind::Rerank => RequestOperation::Rerank,
+        let Some(target) = catalog
+            .models
+            .iter()
+            .find(|model| model.id == logical_model.target_model_id)
+        else {
+            continue;
+        };
+        let Some(operation) = [
+            RequestOperation::Conversation,
+            RequestOperation::ImageGeneration,
+            RequestOperation::ImageEdit,
+            RequestOperation::Embedding,
+            RequestOperation::Rerank,
+            RequestOperation::CountTokens,
+        ]
+        .into_iter()
+        .find(|operation| target.supports_operation(*operation)) else {
+            continue;
         };
         let Ok(cell) = AvailabilityCellKey::try_new(downstream_protocol, operation) else {
             continue;
@@ -337,8 +346,7 @@ mod channel_tests {
             CompatibleApiRootConfig, KnownApiRootConfig,
         },
         enums::{
-            Action, BillingMode, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement,
-            RuleScope,
+            Action, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement, RuleScope,
         },
         logical_model::LogicalPublicNameEntry,
         request_patch::{CatalogRequestPatchRule, CatalogRequestPatchVariant},
@@ -367,7 +375,7 @@ mod channel_tests {
         }
     }
 
-    fn catalog(channel_type: ChannelType, model_kind: ModelKind) -> CacheModelsCatalog {
+    fn catalog(channel_type: ChannelType, capability: &str) -> CacheModelsCatalog {
         let channel_config = match channel_type {
             ChannelType::Openai => ChannelConfig::Openai(KnownApiRootConfig::default()),
             ChannelType::OpenaiCompatible => {
@@ -399,9 +407,9 @@ mod channel_tests {
                 provider_id: 1,
                 model_name: "physical".to_string(),
                 real_model_name: None,
-                model_kind,
-                billing_mode: BillingMode::Metered,
-                rate_card_binding: None,
+                capabilities: vec![capability.to_string()],
+                default_image_tool_model_id: None,
+                billing_profiles: Vec::new(),
                 is_enabled: true,
                 is_direct_access_enabled: true,
             }],
@@ -450,8 +458,9 @@ mod channel_tests {
             id: 41,
             version_id: 410,
             name: "public".to_string(),
-            model_kind: catalog.models[0].model_kind,
             target_model_id: 3,
+            capability_policy: "FOLLOW_TARGET".into(),
+            declared_capabilities: Vec::new(),
             is_enabled: true,
             revision: 1,
         });
@@ -486,15 +495,43 @@ mod channel_tests {
 
     #[test]
     fn direct_directory_uses_channel_candidates_and_contract_scoped_tombstones() {
-        let mut catalog = catalog(ChannelType::Openai, ModelKind::Chat);
+        let mut catalog = catalog(ChannelType::Openai, "CONVERSATION");
+        let base_proof = crate::service::channel_planner::evaluate_static_channel_apis(
+            crate::service::channel_planner::StaticChannelApiInput {
+                provider: &catalog.providers[0],
+                model: &catalog.models[0],
+                request_patch_variants: &catalog.request_patch_variants,
+                requested_patch_suffix: None,
+                operation: RequestOperation::Conversation,
+                is_stream: false,
+            },
+        );
+        assert!(base_proof.is_ok(), "{base_proof:?}");
         catalog.request_patch_variants.extend([
             suffix_variant(50, ApiRequestContractId::Responses, true, true),
             suffix_variant(51, ApiRequestContractId::ChatCompletions, true, true),
         ]);
+        let base_after_suffixes = crate::service::channel_planner::evaluate_static_channel_apis(
+            crate::service::channel_planner::StaticChannelApiInput {
+                provider: &catalog.providers[0],
+                model: &catalog.models[0],
+                request_patch_variants: &catalog.request_patch_variants,
+                requested_patch_suffix: None,
+                operation: RequestOperation::Conversation,
+                is_stream: false,
+            },
+        );
+        assert!(base_after_suffixes.is_ok(), "{base_after_suffixes:?}");
         for protocol in DownstreamProtocol::ALL {
             let models = ids(&catalog, &api_key(Action::Allow), protocol);
-            assert!(models.contains(&"provider/physical".to_string()));
-            assert!(models.contains(&"provider/physical-fast".to_string()));
+            assert!(
+                models.contains(&"provider/physical".to_string()),
+                "{protocol:?}: {models:?}"
+            );
+            assert!(
+                models.contains(&"provider/physical-fast".to_string()),
+                "{protocol:?}: {models:?}"
+            );
         }
 
         catalog.request_patch_variants.extend([
@@ -512,7 +549,7 @@ mod channel_tests {
 
     #[test]
     fn utility_kinds_are_only_listed_in_applicable_protocol_directories() {
-        let embeddings = catalog(ChannelType::Openai, ModelKind::Embedding);
+        let embeddings = catalog(ChannelType::Openai, "EMBEDDING");
         assert!(
             ids(
                 &embeddings,
@@ -529,7 +566,7 @@ mod channel_tests {
             assert!(ids(&embeddings, &api_key(Action::Allow), protocol).is_empty());
         }
 
-        let rerank = catalog(ChannelType::OpenaiCompatible, ModelKind::Rerank);
+        let rerank = catalog(ChannelType::OpenaiCompatible, "RERANK");
         assert!(
             ids(&rerank, &api_key(Action::Allow), DownstreamProtocol::Openai)
                 .contains(&"provider/physical".to_string())
@@ -538,7 +575,7 @@ mod channel_tests {
 
     #[test]
     fn logical_directory_keeps_independent_acl_and_physical_target_identity() {
-        let mut catalog = catalog(ChannelType::Openai, ModelKind::Chat);
+        let mut catalog = catalog(ChannelType::Openai, "CONVERSATION");
         catalog.request_patch_variants.extend([
             suffix_variant(50, ApiRequestContractId::Responses, true, true),
             suffix_variant(51, ApiRequestContractId::ChatCompletions, true, true),

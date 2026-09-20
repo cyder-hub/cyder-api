@@ -19,6 +19,7 @@ use crate::service::cost_analysis::{
 };
 use crate::service::credit_replenishment::CreditReplenishmentService;
 use crate::service::fx_rate::FxRateService;
+use crate::service::image_admission::ImageGenerationAdmission;
 use crate::service::infra::AppInfra;
 use crate::service::lifecycle::{
     AppLifecycle, InvalidShutdownPhaseTransition, LifecycleSnapshot, LifecycleStartupError,
@@ -89,6 +90,8 @@ pub(super) struct RequestSettings {
     pub(super) max_body_size: usize,
     pub(super) timezone: Option<String>,
     pub(super) cost_analysis_timezone: CostAnalysisTimezone,
+    pub(super) image_generation_admission: Arc<ImageGenerationAdmission>,
+    pub(super) image_sse_response: crate::config::SseResponseConfig,
 }
 
 #[cfg(test)]
@@ -324,7 +327,7 @@ impl AppState {
 
     pub(crate) async fn start_usd_backfill(
         &self,
-    ) -> Result<cyder_database::cost_usd::CostUsdBackfillRun, UsdBackfillStartError> {
+    ) -> Result<crate::service::cost_analysis::UsdBackfillRunV2, UsdBackfillStartError> {
         if self.lifecycle_snapshot().phase != ShutdownPhase::Running {
             return Err(UsdBackfillStartError::ShuttingDown);
         }
@@ -361,6 +364,14 @@ impl AppState {
 
     pub(crate) const fn max_body_size(&self) -> usize {
         self.settings.max_body_size
+    }
+
+    pub(crate) fn image_generation_admission(&self) -> &Arc<ImageGenerationAdmission> {
+        &self.settings.image_generation_admission
+    }
+
+    pub(crate) fn image_sse_response(&self) -> &crate::config::SseResponseConfig {
+        &self.settings.image_sse_response
     }
 
     pub(crate) fn artifact_writer(&self) -> &Arc<ArtifactWriter> {

@@ -233,7 +233,7 @@ struct ExpectedProxyContract {
     retry_after: Option<&'static str>,
 }
 
-const EXPECTED_PROXY_CONTRACTS: [ExpectedProxyContract; 30] = [
+const EXPECTED_PROXY_CONTRACTS: [ExpectedProxyContract; 31] = [
     ExpectedProxyContract {
         code: ProxyErrorCode::AuthenticationError,
         stable_code: "authentication_error",
@@ -584,6 +584,15 @@ const EXPECTED_PROXY_CONTRACTS: [ExpectedProxyContract; 30] = [
         upstream: None,
         retry_after: None,
     },
+    ExpectedProxyContract {
+        code: ProxyErrorCode::ImageCapacityUnavailable,
+        stable_code: "image_capacity_unavailable",
+        status: 503,
+        message: "The image generation service is temporarily at capacity.",
+        categories: ["server_error", "server_error", "api_error", "UNAVAILABLE"],
+        upstream: None,
+        retry_after: None,
+    },
 ];
 
 #[derive(Clone, Copy)]
@@ -828,7 +837,7 @@ async fn assert_exact_contract(
 }
 
 #[tokio::test]
-async fn protocol_error_contracts_cover_all_116_proxy_and_8_router_combinations() {
+async fn protocol_error_contracts_cover_all_124_proxy_and_8_router_combinations() {
     assert_eq!(EXPECTED_PROXY_CONTRACTS.len(), ProxyErrorCode::ALL.len());
     assert_eq!(EXPECTED_ROUTER_CONTRACTS.len(), RouterRejection::ALL.len());
     assert_eq!(DownstreamProtocol::ALL.len(), 4);
@@ -857,7 +866,7 @@ async fn protocol_error_contracts_cover_all_116_proxy_and_8_router_combinations(
             proxy_combinations += 1;
         }
     }
-    assert_eq!(proxy_combinations, 120);
+    assert_eq!(proxy_combinations, 124);
 
     let mut router_combinations = 0;
     for (expected, actual_rejection) in EXPECTED_ROUTER_CONTRACTS.iter().zip(RouterRejection::ALL) {

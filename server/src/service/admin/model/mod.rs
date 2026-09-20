@@ -1,32 +1,29 @@
-use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
-use serde::Serialize;
-
-use crate::service::cache::types::{CacheModel, CacheProvider};
 use cyder_database::{
-    error::PersistenceError, model::UpdateModelData, rate_card::RateCardV1Repository,
+    catalog_v2::{CatalogV2PersistenceError, CatalogV2Repository},
+    provider::ProviderVersionedRepository,
     request_patch::RequestPatchVariantRepository,
 };
 use cyder_domain::{
-    enums::{BillingMode, ModelKind},
-    model::{Model, ModelSummaryItem},
-    provider::Provider,
-};
-
-use super::{
-    event::{AdminMutationEvent, AdminMutationEventField},
-    mutation::{
-        AdminCatalogInvalidation, AdminCatalogWriteError, AdminModelCacheName,
-        AdminModelsCatalogWriter, AdminMutationEffect, AdminMutationRunner,
+    enums::{BillingMode, RequestOperation},
+    model::{
+        BillingScene, CapabilityContractError, CapabilityModelDraft, CapabilityModelRoot,
+        CapabilityModelVersion, ModelBillingProfileDraft, ModelBillingProfileRoot,
+        ModelBillingProfileVersion, ModelCapability, ModelCapabilitySet, VersionedCapabilityModel,
+        VersionedModelBillingProfile,
     },
-    rate_card::project_summary,
+};
+use serde::Serialize;
+
+use crate::service::{
+    cache::types::{CacheModel, CacheProvider},
+    channel_planner::{StaticChannelApiInput, evaluate_static_channel_apis},
 };
 
-mod query;
-pub use query::*;
+use super::mutation::{AdminCatalogWriteError, AdminModelsCatalogWriter, AdminMutationRunner};
+
+pub mod capability_v2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ModelAdminCommitReceipt {
@@ -37,13 +34,10 @@ pub struct ModelAdminCommitReceipt {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ModelAdminError {
-    #[error("Model persistence operation failed")]
-    Persistence(#[from] PersistenceError),
-    #[error("Model {model_id} is still referenced by active Logical Models")]
-    LogicalModelReferences {
-        model_id: i64,
-        logical_model_ids: Vec<i64>,
-    },
+    #[error(transparent)]
+    Contract(#[from] CapabilityContractError),
+    #[error(transparent)]
+    Persistence(#[from] CatalogV2PersistenceError),
     #[error("Model administration invariant failed")]
     Invariant(Option<String>),
     #[error("Model mutation committed but Models Catalog synchronization failed")]
@@ -52,83 +46,89 @@ pub enum ModelAdminError {
     Internal,
 }
 
-#[derive(Debug, Serialize)]
-pub struct ModelDetail {
-    pub model: Model,
-    pub request_patch_variants: Vec<cyder_database::request_patch::RequestPatchVariantAggregate>,
+#[derive(Debug, Clone)]
+pub struct CreateBillingProfileInput {
+    pub scene: BillingScene,
+    pub mode: BillingMode,
+    pub rate_card_id: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
 pub struct CreateModelInput {
     pub provider_id: i64,
     pub public_name: String,
-    pub upstream_model_name: Option<String>,
-    pub model_kind: ModelKind,
-    pub billing_mode: BillingMode,
+    pub upstream_model_name: String,
     pub is_enabled: bool,
+    pub direct_access_enabled: bool,
+    pub capabilities: ModelCapabilitySet,
+    pub default_image_tool_model_id: Option<i64>,
+    pub billing_profiles: Vec<CreateBillingProfileInput>,
 }
 
 #[derive(Debug, Clone)]
 pub struct UpdateModelInput {
     pub expected_revision: i64,
-    pub public_name: String,
-    pub upstream_model_name: String,
-    pub billing_mode: BillingMode,
-    pub is_enabled: bool,
-    pub direct_access_enabled: bool,
+    pub draft: CapabilityModelDraft,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum ModelRateCardWarning {
-    NoEffectiveVersion,
-    ArchivedBinding,
+#[derive(Debug, Clone)]
+pub struct UpdateBillingProfileInput {
+    pub expected_revision: i64,
+    pub draft: ModelBillingProfileDraft,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ModelRateCardMutationResult {
-    pub model_id: i64,
+pub struct BillingProfileView {
+    pub id: i64,
+    pub version_id: i64,
     pub revision: i64,
-    pub current_rate_card_id: Option<i64>,
-    pub warnings: Vec<ModelRateCardWarning>,
-    pub rate_card: Option<crate::service::admin::rate_card::RateCardSummary>,
+    pub scene: BillingScene,
+    pub mode: BillingMode,
+    pub rate_card_id: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ModelRateCardSummary {
-    pub rate_card_id: i64,
-    pub model_revision: i64,
-    pub name: String,
-    pub currency_code: String,
-    pub state: crate::service::admin::rate_card::CardState,
-    pub current_version: Option<crate::service::admin::rate_card::RateCardVersionSummary>,
-    pub next_future_version: Option<crate::service::admin::rate_card::RateCardVersionSummary>,
-    pub warnings: Vec<crate::service::admin::rate_card::RateCardWarning>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum ModelBillingReadiness {
-    Free,
-    MeteredReady,
-    RateCardNotReady,
-    FxNotReady,
-}
-
-pub const fn project_model_billing_readiness(
-    billing_mode: BillingMode,
-    rate_card_ready: bool,
-    global_fx_ready: bool,
-) -> ModelBillingReadiness {
-    match (billing_mode, rate_card_ready, global_fx_ready) {
-        (BillingMode::Free, _, _) => ModelBillingReadiness::Free,
-        (BillingMode::Metered, false, _) => ModelBillingReadiness::RateCardNotReady,
-        (BillingMode::Metered, true, false) => ModelBillingReadiness::FxNotReady,
-        (BillingMode::Metered, true, true) => ModelBillingReadiness::MeteredReady,
+impl From<&VersionedModelBillingProfile> for BillingProfileView {
+    fn from(value: &VersionedModelBillingProfile) -> Self {
+        Self {
+            id: value.root.id,
+            version_id: value.current.id,
+            revision: value.root.revision,
+            scene: value.root.scene,
+            mode: value.current.mode,
+            rate_card_id: value.current.rate_card_id,
+        }
     }
 }
 
-pub const MODEL_RATE_CARD_SUMMARY_QUERY_COUNT: usize = 7;
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ModelChannelOperationView {
+    pub operation: RequestOperation,
+    pub executable: bool,
+    pub failure: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CapabilityModelView {
+    pub id: i64,
+    pub version_id: i64,
+    pub provider_id: i64,
+    pub revision: i64,
+    pub public_name: String,
+    pub upstream_model_name: String,
+    pub is_enabled: bool,
+    pub direct_access_enabled: bool,
+    pub capabilities: Vec<ModelCapability>,
+    pub default_image_tool_model_id: Option<i64>,
+    pub billing_profiles: Vec<BillingProfileView>,
+    pub channel_operations: Vec<ModelChannelOperationView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ModelDetail {
+    #[serde(flatten)]
+    pub model: CapabilityModelView,
+    pub request_patch_variants: Vec<cyder_database::request_patch::RequestPatchVariantAggregate>,
+}
 
 pub struct ModelAdminService {
     mutation_runner: Arc<AdminMutationRunner>,
@@ -139,431 +139,427 @@ impl ModelAdminService {
         Self { mutation_runner }
     }
 
-    #[cfg(test)]
     pub(crate) fn mutation_runner(&self) -> &Arc<AdminMutationRunner> {
         &self.mutation_runner
     }
 
-    pub async fn create_model(&self, input: CreateModelInput) -> Result<Model, ModelAdminError> {
+    pub async fn create_model(
+        &self,
+        input: CreateModelInput,
+    ) -> Result<CapabilityModelView, ModelAdminError> {
         let database = self.mutation_runner.database();
-        let provider_id = input.provider_id;
-        let created = self
-            .run_catalog_write(
-                AdminModelsCatalogWriter::ModelCreate { provider_id },
+        let now = chrono::Utc::now().timestamp_millis().max(0);
+        let model_id = database.id_generator().generate_id();
+        let version_id = database.id_generator().generate_id();
+        let aggregate = VersionedCapabilityModel {
+            root: CapabilityModelRoot {
+                id: model_id,
+                provider_id: input.provider_id,
+                current_version_id: version_id,
+                current_public_name: input.public_name.clone(),
+                revision: 0,
+                deleted_at: None,
+                created_at: now,
+                updated_at: now,
+            },
+            current: CapabilityModelVersion {
+                id: version_id,
+                model_id,
+                provider_id: input.provider_id,
+                version_no: 1,
+                public_name: input.public_name,
+                upstream_model_name: input.upstream_model_name,
+                is_enabled: input.is_enabled,
+                direct_access_enabled: input.direct_access_enabled,
+                capabilities: input.capabilities,
+                default_image_tool_model_id: input.default_image_tool_model_id,
+                created_at: now,
+            },
+        };
+        aggregate.validate()?;
+        self.validate_default_tool(&aggregate).await?;
+        let profiles = input
+            .billing_profiles
+            .into_iter()
+            .map(|input| {
+                let id = database.id_generator().generate_id();
+                let version_id = database.id_generator().generate_id();
+                VersionedModelBillingProfile {
+                    root: ModelBillingProfileRoot {
+                        id,
+                        model_id,
+                        scene: input.scene,
+                        current_version_id: version_id,
+                        revision: 0,
+                        created_at: now,
+                        updated_at: now,
+                    },
+                    current: ModelBillingProfileVersion {
+                        id: version_id,
+                        profile_id: id,
+                        model_id,
+                        version_no: 1,
+                        mode: input.mode,
+                        rate_card_id: input.rate_card_id,
+                        created_at: now,
+                    },
+                }
+            })
+            .collect::<Vec<_>>();
+        let returned = aggregate.clone();
+        let returned_profiles = profiles.clone();
+        let (model, profiles) = self
+            .run_write(
+                AdminModelsCatalogWriter::ModelCreate {
+                    provider_id: input.provider_id,
+                },
                 async move {
-                    Ok(cyder_database::model::ModelRepository::create(
-                        &database,
-                        provider_id,
-                        &input.public_name,
-                        input.upstream_model_name.as_deref(),
-                        input.model_kind,
-                        input.billing_mode,
-                        input.is_enabled,
+                    CatalogV2Repository::insert_model_with_billing_profiles(
+                        &database, aggregate, profiles,
                     )
-                    .await?)
+                    .await?;
+                    Ok((returned, returned_profiles))
                 },
-                |_| true,
-                move |model| {
-                    crate::service::catalog::ModelsCatalogCommittedResource::new(
-                        "model",
-                        model.id,
-                        Some(model.revision),
-                    )
-                },
+                model_id,
+                Some(0),
             )
             .await?;
-        let provider = cyder_database::provider::ProviderRepository::get_by_id(
-            &self.mutation_runner.database(),
-            provider_id,
-        )
-        .await?;
-        self.run_post_commit_effects(vec![
-            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Model {
-                id: created.id,
-                name: Some(model_cache_name(&provider.provider, &created.model_name)),
-                previous_name: None,
-            }),
-            AdminMutationEffect::event(model_mutation_event("create", &created)),
-        ])
-        .await;
-        Ok(created)
+        self.project_model(model, profiles).await
     }
 
-    pub async fn list_models(&self) -> Result<Vec<Model>, ModelAdminError> {
-        Ok(
-            cyder_database::model::ModelRepository::list_all(&self.mutation_runner.database())
-                .await?,
-        )
-    }
-
-    pub async fn list_model_summaries(&self) -> Result<Vec<ModelSummaryItem>, ModelAdminError> {
-        Ok(
-            cyder_database::model::ModelRepository::list_summary(&self.mutation_runner.database())
-                .await?,
-        )
-    }
-
-    pub async fn get_model_detail(&self, model_id: i64) -> Result<ModelDetail, ModelAdminError> {
-        let detail = cyder_database::model::ModelRepository::get_detail_by_id(
-            &self.mutation_runner.database(),
-            model_id,
-        )
-        .await?;
-        Ok(ModelDetail {
-            model: detail.model,
-            request_patch_variants: detail.request_patch_variants,
-        })
+    pub async fn list_models(&self) -> Result<Vec<CapabilityModelView>, ModelAdminError> {
+        let database = self.mutation_runner.database();
+        let models = CatalogV2Repository::list_models(&database, false).await?;
+        let profiles = CatalogV2Repository::list_billing_profiles(&database, None).await?;
+        let mut grouped = BTreeMap::<i64, Vec<VersionedModelBillingProfile>>::new();
+        for profile in profiles {
+            grouped
+                .entry(profile.root.model_id)
+                .or_default()
+                .push(profile);
+        }
+        let mut views = Vec::with_capacity(models.len());
+        for model in models {
+            let id = model.root.id;
+            views.push(
+                self.project_model(model, grouped.remove(&id).unwrap_or_default())
+                    .await?,
+            );
+        }
+        Ok(views)
     }
 
     pub async fn list_models_by_provider_id(
         &self,
         provider_id: i64,
-    ) -> Result<Vec<Model>, ModelAdminError> {
-        Ok(cyder_database::model::ModelRepository::list_by_provider_id(
-            &self.mutation_runner.database(),
-            provider_id,
-        )
-        .await?)
+    ) -> Result<Vec<CapabilityModelView>, ModelAdminError> {
+        Ok(self
+            .list_models()
+            .await?
+            .into_iter()
+            .filter(|model| model.provider_id == provider_id)
+            .collect())
     }
 
-    pub async fn explain_model_channel(
-        &self,
-        model_id: i64,
-    ) -> Result<ModelChannelSummary, ModelAdminError> {
+    pub async fn get_model_detail(&self, model_id: i64) -> Result<ModelDetail, ModelAdminError> {
         let database = self.mutation_runner.database();
-        let model = cyder_database::model::ModelVersionedRepository::get(&database, model_id)
-            .await
-            .map_err(|error| ModelAdminError::Invariant(Some(error.to_string())))?;
-        let provider = cyder_database::provider::ProviderVersionedRepository::get(
-            &database,
-            model.root.provider_id,
-        )
-        .await
-        .map_err(|error| ModelAdminError::Invariant(Some(error.to_string())))?;
-        let variants =
+        let model = CatalogV2Repository::get_model(&database, model_id).await?;
+        let profiles =
+            CatalogV2Repository::list_billing_profiles(&database, Some(model_id)).await?;
+        let request_patch_variants =
             RequestPatchVariantRepository::list_by_provider(&database, model.root.provider_id)
-                .await?
+                .await
+                .map_err(|error| ModelAdminError::Invariant(Some(error.to_string())))?
                 .into_iter()
-                .map(crate::service::cache::types::catalog_request_patch_variant)
-                .collect::<Vec<_>>();
-        Ok(build_model_channel_summary(
-            &CacheProvider::from(&provider),
-            &CacheModel::from_versioned(&model),
-            &variants,
-        ))
-    }
-
-    pub async fn load_rate_card_summaries(
-        &self,
-        model_ids: &[i64],
-    ) -> Result<HashMap<i64, ModelRateCardSummary>, ModelAdminError> {
-        if model_ids.is_empty() {
-            return Ok(HashMap::new());
-        }
-        let database = self.mutation_runner.database();
-        let requested = model_ids.iter().copied().collect::<BTreeSet<_>>();
-        let models = cyder_database::model::ModelVersionedRepository::list(&database)
-            .await
-            .map_err(|error| ModelAdminError::Invariant(Some(error.to_string())))?;
-        let cards = RateCardV1Repository::list(&database)
-            .await
-            .map_err(|error| ModelAdminError::Invariant(Some(error.to_string())))?
-            .into_iter()
-            .map(|aggregate| (aggregate.root.id, aggregate))
-            .collect::<BTreeMap<_, _>>();
-        let now = chrono::Utc::now().timestamp_millis().max(0);
-        models
-            .into_iter()
-            .filter(|model| requested.contains(&model.root.id))
-            .filter_map(|model| {
-                model
-                    .root
-                    .current_rate_card_id
-                    .map(|rate_card_id| (model, rate_card_id))
-            })
-            .map(|(model, rate_card_id)| {
-                let aggregate = cards.get(&rate_card_id).ok_or_else(|| {
-                    ModelAdminError::Invariant(Some(format!(
-                        "Rate Card {rate_card_id} bound to Model {} was not loaded",
-                        model.root.id
-                    )))
-                })?;
-                let summary = project_summary(aggregate, 0, now);
-                Ok((
-                    model.root.id,
-                    ModelRateCardSummary {
-                        rate_card_id: summary.id,
-                        model_revision: model.root.revision,
-                        name: summary.name,
-                        currency_code: summary.currency_code,
-                        state: summary.state,
-                        current_version: summary.current_version,
-                        next_future_version: summary.next_future_version,
-                        warnings: summary.warnings,
-                    },
-                ))
-            })
-            .collect()
+                .filter(|variant| variant.variant.model_id == Some(model_id))
+                .collect();
+        Ok(ModelDetail {
+            model: self.project_model(model, profiles).await?,
+            request_patch_variants,
+        })
     }
 
     pub async fn update_model(
         &self,
-        id: i64,
+        model_id: i64,
         input: UpdateModelInput,
-    ) -> Result<Model, ModelAdminError> {
+    ) -> Result<CapabilityModelView, ModelAdminError> {
         let database = self.mutation_runner.database();
-        let (existing, provider, updated) = self
-            .run_catalog_write(
-                AdminModelsCatalogWriter::Model { model_id: id },
+        let existing = CatalogV2Repository::get_model(&database, model_id).await?;
+        let now = chrono::Utc::now().timestamp_millis().max(0);
+        let plan = existing.plan_update(
+            input.expected_revision,
+            database.id_generator().generate_id(),
+            now,
+            input.draft,
+        )?;
+        let projected = match &plan {
+            cyder_domain::model::CapabilityModelMutationPlan::Noop => existing.clone(),
+            cyder_domain::model::CapabilityModelMutationPlan::AppendVersion {
+                new_revision,
+                version,
+                ..
+            } => VersionedCapabilityModel {
+                root: CapabilityModelRoot {
+                    current_version_id: version.id,
+                    current_public_name: version.public_name.clone(),
+                    revision: *new_revision,
+                    updated_at: now,
+                    ..existing.root.clone()
+                },
+                current: version.clone(),
+            },
+        };
+        self.validate_default_tool(&projected).await?;
+        let profiles =
+            CatalogV2Repository::list_billing_profiles(&database, Some(model_id)).await?;
+        let returned = projected.clone();
+        let revision = returned.root.revision;
+        let (model, profiles) = self
+            .run_write(
+                AdminModelsCatalogWriter::Model { model_id },
                 async move {
-                    let existing =
-                        cyder_database::model::ModelRepository::get_by_id(&database, id).await?;
-                    if existing.revision != input.expected_revision {
-                        return Err(ModelAdminError::Invariant(Some(
-                            "Model revision conflict".to_string(),
-                        )));
-                    }
-                    let provider = cyder_database::provider::ProviderRepository::get_by_id(
-                        &database,
-                        existing.provider_id,
-                    )
-                    .await?;
-                    let updated = cyder_database::model::ModelRepository::update(
-                        &database,
-                        id,
-                        &UpdateModelData {
-                            model_name: Some(input.public_name),
-                            real_model_name: Some(Some(input.upstream_model_name)),
-                            billing_mode: Some(input.billing_mode),
-                            is_enabled: Some(input.is_enabled),
-                            is_direct_access_enabled: Some(input.direct_access_enabled),
-                        },
-                    )
-                    .await?;
-                    Ok((existing, provider, updated))
+                    CatalogV2Repository::commit_model(&database, plan, now).await?;
+                    Ok((returned, profiles))
                 },
-                |_| true,
-                move |(_, _, model)| {
-                    crate::service::catalog::ModelsCatalogCommittedResource::new(
-                        "model",
-                        id,
-                        Some(model.revision),
-                    )
-                },
+                model_id,
+                Some(revision),
             )
             .await?;
-        let previous_name = (existing.model_name != updated.model_name)
-            .then(|| model_cache_name(&provider.provider, &existing.model_name));
-        self.run_post_commit_effects(vec![
-            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Model {
-                id: updated.id,
-                name: Some(model_cache_name(&provider.provider, &updated.model_name)),
-                previous_name,
-            }),
-            AdminMutationEffect::event(model_mutation_event("update", &updated)),
-        ])
-        .await;
-        Ok(updated)
+        self.project_model(model, profiles).await
     }
 
-    pub async fn update_rate_card_governance(
+    pub async fn update_billing_profile(
+        &self,
+        model_id: i64,
+        scene: BillingScene,
+        input: UpdateBillingProfileInput,
+    ) -> Result<BillingProfileView, ModelAdminError> {
+        let database = self.mutation_runner.database();
+        CatalogV2Repository::get_model(&database, model_id).await?;
+        let existing = CatalogV2Repository::list_billing_profiles(&database, Some(model_id))
+            .await?
+            .into_iter()
+            .find(|profile| profile.root.scene == scene);
+        let now = chrono::Utc::now().timestamp_millis().max(0);
+        let (projected, plan) = match existing {
+            Some(existing) => {
+                let plan = existing.plan_update(
+                    input.expected_revision,
+                    database.id_generator().generate_id(),
+                    now,
+                    input.draft,
+                )?;
+                let projected = match &plan {
+                    cyder_domain::model::ModelBillingProfileMutationPlan::Noop => existing,
+                    cyder_domain::model::ModelBillingProfileMutationPlan::AppendVersion {
+                        new_revision,
+                        version,
+                        ..
+                    } => VersionedModelBillingProfile {
+                        root: ModelBillingProfileRoot {
+                            current_version_id: version.id,
+                            revision: *new_revision,
+                            updated_at: now,
+                            ..existing.root
+                        },
+                        current: version.clone(),
+                    },
+                };
+                (projected, Some(plan))
+            }
+            None if input.expected_revision == 0 => {
+                let id = database.id_generator().generate_id();
+                let version_id = database.id_generator().generate_id();
+                let profile = VersionedModelBillingProfile {
+                    root: ModelBillingProfileRoot {
+                        id,
+                        model_id,
+                        scene,
+                        current_version_id: version_id,
+                        revision: 0,
+                        created_at: now,
+                        updated_at: now,
+                    },
+                    current: ModelBillingProfileVersion {
+                        id: version_id,
+                        profile_id: id,
+                        model_id,
+                        version_no: 1,
+                        mode: input.draft.mode,
+                        rate_card_id: input.draft.rate_card_id,
+                        created_at: now,
+                    },
+                };
+                profile.validate()?;
+                (profile, None)
+            }
+            None => return Err(CapabilityContractError::RevisionConflict.into()),
+        };
+        let returned = projected.clone();
+        let revision = projected.root.revision;
+        let profile = self
+            .run_write(
+                AdminModelsCatalogWriter::ModelRateCardGovernance { model_id },
+                async move {
+                    match plan {
+                        Some(plan) => {
+                            CatalogV2Repository::commit_billing_profile(&database, plan, now)
+                                .await?;
+                        }
+                        None => {
+                            CatalogV2Repository::insert_billing_profile(&database, projected)
+                                .await?;
+                        }
+                    }
+                    Ok(returned)
+                },
+                model_id,
+                Some(revision),
+            )
+            .await?;
+        Ok(BillingProfileView::from(&profile))
+    }
+
+    pub async fn delete_model(
         &self,
         model_id: i64,
         expected_revision: i64,
-        billing_mode: BillingMode,
-        current_rate_card_id: Option<i64>,
-    ) -> Result<ModelRateCardMutationResult, ModelAdminError> {
+    ) -> Result<(), ModelAdminError> {
         let database = self.mutation_runner.database();
-        let (_, updated) = self
-            .run_catalog_write(
-                AdminModelsCatalogWriter::ModelRateCardGovernance { model_id },
+        let now = chrono::Utc::now().timestamp_millis().max(0);
+        self.mutation_runner
+            .run_models_catalog_write(
+                AdminModelsCatalogWriter::Model { model_id },
                 async move {
-                    let aggregate =
-                        cyder_database::model::ModelVersionedRepository::get(&database, model_id)
-                            .await
-                            .map_err(|error| ModelAdminError::Invariant(Some(error.to_string())))?;
-                    let plan = aggregate
-                        .plan_governance_update(
-                            expected_revision,
-                            billing_mode,
-                            current_rate_card_id,
-                        )
-                        .map_err(|error| ModelAdminError::Invariant(Some(error.to_string())))?;
-                    let changed = cyder_database::model::ModelVersionedWriter::commit_governance(
-                        &database,
-                        model_id,
-                        plan,
-                        chrono::Utc::now().timestamp_millis(),
-                    )
-                    .await
-                    .map_err(|error| ModelAdminError::Invariant(Some(error.to_string())))?;
-                    let updated =
-                        cyder_database::model::ModelVersionedRepository::get(&database, model_id)
-                            .await
-                            .map_err(|error| ModelAdminError::Invariant(Some(error.to_string())))?;
-                    Ok((changed, updated))
-                },
-                |(changed, _)| *changed,
-                move |(_, updated)| {
-                    crate::service::catalog::ModelsCatalogCommittedResource::new(
-                        "model_rate_card_governance",
-                        model_id,
-                        Some(updated.root.revision),
-                    )
-                },
-            )
-            .await?;
-        let rate_card = match updated.root.current_rate_card_id {
-            Some(rate_card_id) => {
-                let aggregate =
-                    RateCardV1Repository::get(&self.mutation_runner.database(), rate_card_id)
+                    CatalogV2Repository::delete_model(&database, model_id, expected_revision, now)
                         .await
-                        .map_err(|error| ModelAdminError::Invariant(Some(error.to_string())))?;
-                Some(project_summary(
-                    &aggregate,
-                    0,
-                    chrono::Utc::now().timestamp_millis(),
-                ))
-            }
-            None => None,
-        };
-        let mut warnings = Vec::new();
-        if let Some(summary) = rate_card.as_ref() {
-            if summary.current_version.is_none() {
-                warnings.push(ModelRateCardWarning::NoEffectiveVersion);
-            }
-            if summary.state == super::rate_card::CardState::Archived {
-                warnings.push(ModelRateCardWarning::ArchivedBinding);
-            }
-        }
-        Ok(ModelRateCardMutationResult {
-            model_id,
-            revision: updated.root.revision,
-            current_rate_card_id: updated.root.current_rate_card_id,
-            warnings,
-            rate_card,
-        })
-    }
-
-    pub async fn delete_model(&self, id: i64) -> Result<(), ModelAdminError> {
-        let database = self.mutation_runner.database();
-        let (model, provider, result) = self
-            .run_catalog_write(
-                AdminModelsCatalogWriter::Model { model_id: id },
-                async move {
-                    let model =
-                        cyder_database::model::ModelRepository::get_by_id(&database, id).await?;
-                    let provider = cyder_database::provider::ProviderRepository::get_by_id(
-                        &database,
-                        model.provider_id,
-                    )
-                    .await?;
-                    let result = cyder_database::model::ModelRepository::delete_with_dependents(
-                        &database, id,
-                    )
-                    .await
-                    .map_err(|error| match error {
-                        cyder_database::model::ModelDeleteError::LogicalModelReferences {
-                            model_id,
-                            logical_model_ids,
-                        } => ModelAdminError::LogicalModelReferences {
-                            model_id,
-                            logical_model_ids,
-                        },
-                        cyder_database::model::ModelDeleteError::Persistence(error) => {
-                            ModelAdminError::Persistence(error)
-                        }
-                    })?;
-                    Ok((model, provider, result))
+                        .map_err(ModelAdminError::from)
                 },
-                |(_, _, result)| result.updated != 0,
+                |changed| *changed,
                 move |_| {
-                    crate::service::catalog::ModelsCatalogCommittedResource::new("model", id, None)
+                    crate::service::catalog::ModelsCatalogCommittedResource::new(
+                        "model", model_id, None,
+                    )
                 },
             )
-            .await?;
-        if result.updated == 0 {
-            return Ok(());
-        }
-        let mut effects = vec![
-            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Model {
-                id,
-                name: Some(model_cache_name(&provider.provider, &model.model_name)),
-                previous_name: None,
-            }),
-            AdminMutationEffect::event(model_mutation_event("delete", &model)),
-        ];
-        effects.extend(
-            result
-                .affected_rate_card_ids
-                .into_iter()
-                .map(|rate_card_id| {
-                    AdminMutationEffect::catalog_invalidation(
-                        AdminCatalogInvalidation::RateCardTimeline { rate_card_id },
-                    )
-                }),
-        );
-        self.run_post_commit_effects(effects).await;
+            .await
+            .map_err(map_write_error)?;
         Ok(())
     }
 
-    async fn run_post_commit_effects(&self, effects: Vec<AdminMutationEffect>) {
-        let _ = self.mutation_runner.execute(&effects).await;
+    async fn validate_default_tool(
+        &self,
+        aggregate: &VersionedCapabilityModel,
+    ) -> Result<(), ModelAdminError> {
+        let referenced = match aggregate.current.default_image_tool_model_id {
+            Some(id) => {
+                Some(CatalogV2Repository::get_model(&self.mutation_runner.database(), id).await?)
+            }
+            None => None,
+        };
+        aggregate.validate_default_image_tool_reference(referenced.as_ref())?;
+        if referenced
+            .as_ref()
+            .is_some_and(|model| !model.can_participate_as_hosted_image_tool())
+        {
+            return Err(CapabilityContractError::InvalidDefaultToolOwner.into());
+        }
+        Ok(())
     }
 
-    async fn run_catalog_write<T, F, C, R>(
+    async fn project_model(
+        &self,
+        aggregate: VersionedCapabilityModel,
+        profiles: Vec<VersionedModelBillingProfile>,
+    ) -> Result<CapabilityModelView, ModelAdminError> {
+        let database = self.mutation_runner.database();
+        let provider = ProviderVersionedRepository::get(&database, aggregate.root.provider_id)
+            .await
+            .map_err(|error| ModelAdminError::Invariant(Some(error.to_string())))?;
+        let variants =
+            RequestPatchVariantRepository::list_by_provider(&database, aggregate.root.provider_id)
+                .await
+                .map_err(|error| ModelAdminError::Invariant(Some(error.to_string())))?
+                .into_iter()
+                .map(crate::service::cache::types::catalog_request_patch_variant)
+                .collect::<Vec<_>>();
+        let cache_provider = CacheProvider::from(&provider);
+        let mut cache_model = CacheModel::from_versioned(&aggregate);
+        cache_model.set_billing_profiles(profiles.clone());
+        let channel_operations = RequestOperation::EXECUTION_ALL
+            .into_iter()
+            .map(|operation| {
+                let result = evaluate_static_channel_apis(StaticChannelApiInput {
+                    provider: &cache_provider,
+                    model: &cache_model,
+                    request_patch_variants: &variants,
+                    requested_patch_suffix: None,
+                    operation,
+                    is_stream: false,
+                });
+                ModelChannelOperationView {
+                    operation,
+                    executable: result.is_ok(),
+                    failure: result.err().map(|error| error.failure.as_key()),
+                }
+            })
+            .collect();
+        Ok(CapabilityModelView {
+            id: aggregate.root.id,
+            version_id: aggregate.current.id,
+            provider_id: aggregate.root.provider_id,
+            revision: aggregate.root.revision,
+            public_name: aggregate.current.public_name,
+            upstream_model_name: aggregate.current.upstream_model_name,
+            is_enabled: aggregate.current.is_enabled,
+            direct_access_enabled: aggregate.current.direct_access_enabled,
+            capabilities: aggregate.current.capabilities.iter().collect(),
+            default_image_tool_model_id: aggregate.current.default_image_tool_model_id,
+            billing_profiles: profiles.iter().map(BillingProfileView::from).collect(),
+            channel_operations,
+        })
+    }
+
+    async fn run_write<T, F>(
         &self,
         writer: AdminModelsCatalogWriter,
         operation: F,
-        changed: C,
-        committed_resource: R,
+        model_id: i64,
+        revision: Option<i64>,
     ) -> Result<T, ModelAdminError>
     where
         T: Send + 'static,
         F: std::future::Future<Output = Result<T, ModelAdminError>> + Send + 'static,
-        C: FnOnce(&T) -> bool + Send + 'static,
-        R: FnOnce(&T) -> crate::service::catalog::ModelsCatalogCommittedResource + Send + 'static,
     {
         self.mutation_runner
-            .run_models_catalog_write(writer, operation, changed, committed_resource)
-            .await
-            .map_err(|error| match error {
-                AdminCatalogWriteError::Operation(error) => error,
-                AdminCatalogWriteError::RuntimeSync {
-                    committed_resource, ..
-                } => ModelAdminError::RuntimeSync {
-                    receipt: ModelAdminCommitReceipt {
-                        resource_kind: committed_resource.resource_kind,
-                        resource_id: committed_resource.resource_id,
-                        revision: committed_resource.revision,
-                    },
+            .run_models_catalog_write(
+                writer,
+                operation,
+                |_| true,
+                move |_| {
+                    crate::service::catalog::ModelsCatalogCommittedResource::new(
+                        "model", model_id, revision,
+                    )
                 },
-                AdminCatalogWriteError::Internal(_) => ModelAdminError::Internal,
-            })
+            )
+            .await
+            .map_err(map_write_error)
     }
 }
 
-fn model_cache_name(provider: &Provider, model_name: &str) -> AdminModelCacheName {
-    AdminModelCacheName::new(provider.provider_key.clone(), model_name.to_string())
+fn map_write_error(error: AdminCatalogWriteError<ModelAdminError>) -> ModelAdminError {
+    match error {
+        AdminCatalogWriteError::Operation(error) => error,
+        AdminCatalogWriteError::RuntimeSync {
+            committed_resource, ..
+        } => ModelAdminError::RuntimeSync {
+            receipt: ModelAdminCommitReceipt {
+                resource_kind: committed_resource.resource_kind,
+                resource_id: committed_resource.resource_id,
+                revision: committed_resource.revision,
+            },
+        },
+        AdminCatalogWriteError::Internal(_) => ModelAdminError::Internal,
+    }
 }
-
-fn model_mutation_event(action: &'static str, model: &Model) -> AdminMutationEvent {
-    let event_name = match action {
-        "create" => "manager.model_created",
-        "update" => "manager.model_updated",
-        "delete" => "manager.model_deleted",
-        _ => unreachable!("unsupported model event action: {action}"),
-    };
-    AdminMutationEvent::with_fields(
-        event_name,
-        [
-            AdminMutationEventField::new("action", action),
-            AdminMutationEventField::new("model_id", model.id),
-            AdminMutationEventField::new("provider_id", model.provider_id),
-            AdminMutationEventField::new("is_enabled", model.is_enabled),
-        ],
-    )
-}
-
-#[cfg(test)]
-mod tests;

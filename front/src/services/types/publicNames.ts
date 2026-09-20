@@ -154,3 +154,5 @@ export interface ManagerCommitReceipt {
 export type PublicNameRuntimeSyncResource =
   | { type: "LOGICAL_MODEL"; id: number; revision: number }
   | { type: "MODEL" | "PROVIDER" | "REQUEST_PATCH"; receipt: ManagerCommitReceipt };
+
+export type ManagerRuntimeSyncResource = PublicNameRuntimeSyncResource;

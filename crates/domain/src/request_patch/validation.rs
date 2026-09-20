@@ -5,7 +5,7 @@ use serde_json::Value;
 use crate::{
     canonical::BoundedJsonValue,
     channel::ApiRequestContractId,
-    enums::{RequestPatchOperation, RequestPatchPlacement},
+    enums::{RequestOperation, RequestPatchOperation, RequestPatchPlacement},
     payload::{BoundedPayload, PayloadKind},
 };
 
@@ -382,8 +382,125 @@ pub fn validate_reserved_target(
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RequestPatchProtectionContext {
+    pub request_contract: ApiRequestContractId,
+    pub operation: RequestOperation,
+    pub multipart: bool,
+}
+
+/// Runtime and Manager validation share this contract-aware protection table.
+/// Parent and child JSON pointers are both protected so replacing `/tools`
+/// cannot bypass a protected `/tools/0/model` leaf.
+pub fn validate_reserved_target_for_context(
+    context: RequestPatchProtectionContext,
+    placement: RequestPatchPlacement,
+    target: &str,
+) -> RequestPatchValidationResult<()> {
+    validate_reserved_target(placement, target).or_else(|error| {
+        if placement == RequestPatchPlacement::Body
+            && matches!(
+                context.operation,
+                RequestOperation::ImageGeneration | RequestOperation::ImageEdit
+            )
+            && (target == "/background"
+                || matches_body_prefix(target, "/background")
+                || matches_body_prefix("/background", target))
+        {
+            Ok(())
+        } else {
+            Err(error)
+        }
+    })?;
+    if placement != RequestPatchPlacement::Body {
+        return Ok(());
+    }
+    let protected = ["/tools", "/model", "/stream"];
+    if protected.iter().any(|prefix| {
+        target == *prefix
+            || matches_body_prefix(target, prefix)
+            || matches_body_prefix(prefix, target)
+    }) || (context.multipart
+        && ["/image", "/image[]", "/mask", "/boundary"]
+            .iter()
+            .any(|prefix| {
+                target == *prefix
+                    || matches_body_prefix(target, prefix)
+                    || matches_body_prefix(prefix, target)
+            }))
+        || (matches!(context.operation, RequestOperation::Conversation)
+            && (target == "/background"
+                || matches_body_prefix(target, "/background")
+                || matches_body_prefix("/background", target)))
+    {
+        return Err(RequestPatchValidationError::ParamInvalid(Some(format!(
+            "BODY target '{target}' is protected for {:?}/{:?}",
+            context.request_contract, context.operation
+        ))));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestSemanticIdentity {
+    pub model: Option<String>,
+    pub stream: Option<bool>,
+    pub hosted_image_tool_models: Vec<Option<String>>,
+}
+
+pub fn project_request_semantic_identity(body: &Value) -> RequestSemanticIdentity {
+    let hosted_image_tool_models = body
+        .get("tools")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|tool| tool.get("type").and_then(Value::as_str) == Some("image_generation"))
+        .map(|tool| tool.get("model").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    RequestSemanticIdentity {
+        model: body.get("model").and_then(Value::as_str).map(str::to_owned),
+        stream: body.get("stream").and_then(Value::as_bool),
+        hosted_image_tool_models,
+    }
+}
+
+pub fn validate_semantic_identity_unchanged(
+    before: &Value,
+    after: &Value,
+) -> RequestPatchValidationResult<RequestSemanticIdentity> {
+    let before = project_request_semantic_identity(before);
+    validate_projected_semantic_identity_unchanged(&before, after)
+}
+
+pub fn validate_projected_semantic_identity_unchanged(
+    before: &RequestSemanticIdentity,
+    after: &Value,
+) -> RequestPatchValidationResult<RequestSemanticIdentity> {
+    let after = project_request_semantic_identity(after);
+    if *before != after {
+        return Err(RequestPatchValidationError::ParamInvalid(Some(
+            "Request Patch changed model, stream, or hosted image tool identity".to_string(),
+        )));
+    }
+    Ok(after)
+}
+
 pub fn normalize_rules(
     inputs: &[RequestPatchRuleInput],
+) -> RequestPatchValidationResult<Vec<NormalizedRequestPatchRule>> {
+    normalize_rules_inner(inputs, None)
+}
+
+pub fn normalize_rules_for_context(
+    inputs: &[RequestPatchRuleInput],
+    context: RequestPatchProtectionContext,
+) -> RequestPatchValidationResult<Vec<NormalizedRequestPatchRule>> {
+    normalize_rules_inner(inputs, Some(context))
+}
+
+fn normalize_rules_inner(
+    inputs: &[RequestPatchRuleInput],
+    context: Option<RequestPatchProtectionContext>,
 ) -> RequestPatchValidationResult<Vec<NormalizedRequestPatchRule>> {
     if inputs.len() > MAX_REQUEST_PATCH_RULES {
         return Err(RequestPatchValidationError::ParamInvalid(Some(format!(
@@ -411,7 +528,12 @@ pub fn normalize_rules(
             ))));
         }
         identities.push((input.placement, target.clone()));
-        validate_reserved_target(input.placement, &target)?;
+        match context {
+            Some(context) => {
+                validate_reserved_target_for_context(context, input.placement, &target)?
+            }
+            None => validate_reserved_target(input.placement, &target)?,
+        }
         let value_json =
             validate_value_for_placement(input.placement, input.operation, &input.value_json)?;
         normalized.push(NormalizedRequestPatchRule {
@@ -513,7 +635,14 @@ fn normalize_variant_input_inner(
         )));
     }
     let suffix = normalize_suffix(input.suffix.as_deref())?;
-    let normalized_rules = normalize_rules(&input.rules)?;
+    let normalized_rules = normalize_rules_for_context(
+        &input.rules,
+        RequestPatchProtectionContext {
+            request_contract: input.request_contract,
+            operation: RequestOperation::Conversation,
+            multipart: false,
+        },
+    )?;
     if allow_empty_base && suffix.is_none() && normalized_rules.is_empty() {
         if input.expose_in_models {
             return Err(RequestPatchValidationError::ParamInvalid(Some(

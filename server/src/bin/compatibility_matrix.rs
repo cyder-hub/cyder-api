@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     env,
     fmt::Write as _,
     fs,
@@ -10,11 +10,10 @@ use std::{
 use cyder_domain::{
     channel::{ChannelApiId, ChannelType},
     enums::{DownstreamProtocol, RequestOperation, UpstreamProtocol},
-    usage::{UsageDetail, UsageMeter, UsageProducerProfile},
 };
 use serde::Deserialize;
 
-const SCHEMA_VERSION: u32 = 9;
+const SCHEMA_VERSION: u32 = 11;
 const SOURCE_RELATIVE_PATH: &str = "docs/protocol-compatibility.yaml";
 const GENERATED_RELATIVE_PATH: &str = "docs/protocol-compatibility.md";
 
@@ -86,6 +85,6 @@ fn workspace_root() -> Result<PathBuf, String> {
         .ok_or_else(|| "server manifest directory has no workspace parent".to_string())
 }
 
-include!("compatibility_matrix/validate/mod.rs");
+include!("compatibility_matrix/validate.rs");
 include!("compatibility_matrix/render.rs");
 include!("compatibility_matrix/tests.rs");

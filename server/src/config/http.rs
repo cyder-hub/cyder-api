@@ -135,6 +135,89 @@ impl SseResponseConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ImageSseFramingConfig {
+    #[serde(default = "default_image_sse_line_limit_bytes")]
+    pub line_limit_bytes: usize,
+    #[serde(default = "default_image_sse_event_limit_bytes")]
+    pub event_limit_bytes: usize,
+    #[serde(default = "default_image_sse_buffer_limit_bytes")]
+    pub buffer_limit_bytes: usize,
+}
+
+impl Default for ImageSseFramingConfig {
+    fn default() -> Self {
+        Self {
+            line_limit_bytes: default_image_sse_line_limit_bytes(),
+            event_limit_bytes: default_image_sse_event_limit_bytes(),
+            buffer_limit_bytes: default_image_sse_buffer_limit_bytes(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ImageGenerationConfig {
+    #[serde(default = "default_image_max_in_flight")]
+    pub max_in_flight: usize,
+    #[serde(default)]
+    pub sse_framing: ImageSseFramingConfig,
+}
+
+impl Default for ImageGenerationConfig {
+    fn default() -> Self {
+        Self {
+            max_in_flight: default_image_max_in_flight(),
+            sse_framing: ImageSseFramingConfig::default(),
+        }
+    }
+}
+
+impl ImageGenerationConfig {
+    pub const MIN_MAX_IN_FLIGHT: usize = 1;
+    pub const MAX_MAX_IN_FLIGHT: usize = 64;
+
+    fn validate(&self, upstream_body_limit_bytes: usize) -> Result<(), String> {
+        if !(Self::MIN_MAX_IN_FLIGHT..=Self::MAX_MAX_IN_FLIGHT).contains(&self.max_in_flight) {
+            return Err(format!(
+                "proxy_request.image_generation.max_in_flight must be in {}..={}",
+                Self::MIN_MAX_IN_FLIGHT,
+                Self::MAX_MAX_IN_FLIGHT
+            ));
+        }
+        for (field, value) in [
+            ("line_limit_bytes", self.sse_framing.line_limit_bytes),
+            ("event_limit_bytes", self.sse_framing.event_limit_bytes),
+            ("buffer_limit_bytes", self.sse_framing.buffer_limit_bytes),
+        ] {
+            if !(SseResponseConfig::MIN_BYTE_LIMIT..=SseResponseConfig::MAX_BYTE_LIMIT)
+                .contains(&value)
+            {
+                return Err(format!(
+                    "proxy_request.image_generation.sse_framing.{field} must be in {}..={}",
+                    SseResponseConfig::MIN_BYTE_LIMIT,
+                    SseResponseConfig::MAX_BYTE_LIMIT
+                ));
+            }
+        }
+        if self.sse_framing.line_limit_bytes > self.sse_framing.event_limit_bytes
+            || self.sse_framing.event_limit_bytes > self.sse_framing.buffer_limit_bytes
+            || self.sse_framing.event_limit_bytes > upstream_body_limit_bytes
+        {
+            return Err("proxy_request.image_generation.sse_framing must satisfy line_limit_bytes <= event_limit_bytes <= buffer_limit_bytes and event_limit_bytes <= proxy_request.sse_response.upstream_body_limit_bytes".to_string());
+        }
+        Ok(())
+    }
+
+    pub fn apply_framing(&self, base: &SseResponseConfig) -> SseResponseConfig {
+        SseResponseConfig {
+            line_limit_bytes: self.sse_framing.line_limit_bytes,
+            event_limit_bytes: self.sse_framing.event_limit_bytes,
+            buffer_limit_bytes: self.sse_framing.buffer_limit_bytes,
+            ..base.clone()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OutboundHttpConfig {
     #[serde(default = "default_outbound_connect_timeout_seconds")]
     pub connect_timeout_seconds: u64,
@@ -273,6 +356,8 @@ pub struct ProxyRequestConfig {
     pub non_stream_response: NonStreamResponseConfig,
     #[serde(default)]
     pub sse_response: SseResponseConfig,
+    #[serde(default)]
+    pub image_generation: ImageGenerationConfig,
 }
 
 impl Default for ProxyRequestConfig {
@@ -282,6 +367,7 @@ impl Default for ProxyRequestConfig {
             upstream_error_body_limit_bytes: default_upstream_error_body_limit_bytes(),
             non_stream_response: NonStreamResponseConfig::default(),
             sse_response: SseResponseConfig::default(),
+            image_generation: ImageGenerationConfig::default(),
         }
     }
 }
@@ -294,6 +380,8 @@ impl ProxyRequestConfig {
         self.timeouts.validate()?;
         self.non_stream_response.validate()?;
         self.sse_response.validate()?;
+        self.image_generation
+            .validate(self.sse_response.upstream_body_limit_bytes)?;
         if !(Self::MIN_UPSTREAM_ERROR_BODY_LIMIT_BYTES..=Self::MAX_UPSTREAM_ERROR_BODY_LIMIT_BYTES)
             .contains(&self.upstream_error_body_limit_bytes)
         {
@@ -338,6 +426,22 @@ fn default_proxy_total_timeout_seconds() -> u64 {
     7_200
 }
 
+fn default_image_max_in_flight() -> usize {
+    4
+}
+
+fn default_image_sse_line_limit_bytes() -> usize {
+    32 * 1024 * 1024
+}
+
+fn default_image_sse_event_limit_bytes() -> usize {
+    32 * 1024 * 1024
+}
+
+fn default_image_sse_buffer_limit_bytes() -> usize {
+    40 * 1024 * 1024
+}
+
 fn default_upstream_error_body_limit_bytes() -> usize {
     65_536
 }
@@ -372,6 +476,46 @@ fn default_sse_upstream_body_limit_bytes() -> usize {
 
 fn default_sse_downstream_body_limit_bytes() -> usize {
     67_108_864
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_limits_default_to_four_slots_and_large_bounded_sse_frames() {
+        let config = ProxyRequestConfig::default();
+        assert_eq!(config.image_generation.max_in_flight, 4);
+        assert_eq!(
+            config.image_generation.apply_framing(&config.sse_response),
+            SseResponseConfig {
+                line_limit_bytes: 32 * 1024 * 1024,
+                event_limit_bytes: 32 * 1024 * 1024,
+                buffer_limit_bytes: 40 * 1024 * 1024,
+                ..config.sse_response.clone()
+            }
+        );
+        assert_eq!(config.validate(), Ok(()));
+    }
+
+    #[test]
+    fn image_limits_reject_zero_bounds_and_invalid_framing_order() {
+        let mut config = ProxyRequestConfig::default();
+        config.image_generation.max_in_flight = 0;
+        assert!(config.validate().unwrap_err().contains("max_in_flight"));
+
+        config = ProxyRequestConfig::default();
+        config.image_generation.sse_framing.line_limit_bytes =
+            config.image_generation.sse_framing.event_limit_bytes + 1;
+        assert!(config.validate().unwrap_err().contains("must satisfy"));
+
+        config = ProxyRequestConfig::default();
+        config.image_generation.sse_framing.event_limit_bytes =
+            config.sse_response.upstream_body_limit_bytes + 1;
+        config.image_generation.sse_framing.buffer_limit_bytes =
+            config.image_generation.sse_framing.event_limit_bytes;
+        assert!(config.validate().unwrap_err().contains("must satisfy"));
+    }
 }
 // The fully resolved configuration used by the application.
 // This is also the format for the default configuration file.

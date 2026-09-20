@@ -498,8 +498,8 @@ impl MetricsService {
                     provider_key: provider_key.clone(),
                     provider_name: provider_name.clone(),
                     provider_is_enabled,
-                    api_is_enabled: api.operation
-                        != cyder_domain::enums::RequestOperation::Generation
+                    api_is_enabled: !api
+                        .implements_operation(cyder_domain::enums::RequestOperation::Conversation)
                         || provider
                             .channel_config
                             .generation_api_policy()

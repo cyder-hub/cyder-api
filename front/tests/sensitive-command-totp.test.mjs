@@ -21,6 +21,7 @@ test("API key and Provider business services carry no password or TOTP proof", a
   for (const name of [
     "createApiKey",
     "rotateApiKey",
+    "setApiKeySecret",
     "revealApiKey",
     "deleteApiKey",
   ]) {
@@ -46,6 +47,7 @@ test("exactly the low-risk Secret governance actions use the shared reauthentica
   for (const call of [
     "createApiKey",
     "rotateApiKey",
+    "setApiKeySecret",
     "deleteApiKey",
   ]) {
     assert.match(
@@ -150,6 +152,7 @@ test("API Key child modals use the nested layer above the detail Drawer", async 
     source("src/pages/api-key/components/ApiKeyDetailDrawer.vue"),
     source("src/pages/api-key/components/ApiKeyEditDialog.vue"),
     source("src/pages/api-key/components/ApiKeySensitiveActionDialog.vue"),
+    source("src/pages/api-key/components/ApiKeySetSecretDialog.vue"),
     source("src/pages/api-key/components/ApiKeySecretDialog.vue"),
     source("src/pages/api-key/components/CreditAdjustmentDialog.vue"),
     source("src/pages/api-key/components/CreditCurrencyDialog.vue"),

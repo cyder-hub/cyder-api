@@ -108,8 +108,9 @@ test("Create and Rotate opt out of authentication replay", async () => {
 });
 
 test("API key UI and service preserve the mode-aware secret contract", async () => {
-  const [dialog, drawer, page, service, state, en, zh] = await Promise.all([
+  const [dialog, setDialog, drawer, page, service, state, en, zh] = await Promise.all([
     readFile(new URL("src/pages/api-key/components/ApiKeySecretDialog.vue", ROOT), "utf8"),
+    readFile(new URL("src/pages/api-key/components/ApiKeySetSecretDialog.vue", ROOT), "utf8"),
     readFile(new URL("src/pages/api-key/components/ApiKeyDetailDrawer.vue", ROOT), "utf8"),
     readFile(new URL("src/pages/api-key/ApiKeyPage.vue", ROOT), "utf8"),
     readFile(new URL("src/services/apiKeys.ts", ROOT), "utf8"),
@@ -135,6 +136,13 @@ test("API key UI and service preserve the mode-aware secret contract", async () 
   assert.doesNotMatch(drawer, /:value="secretReveal\.api_key"/);
   assert.match(drawer, /apiKeyPage\.secret\.unavailable/);
   assert.match(service, /api_key\/\$\{id\}\/reveal/);
+  assert.match(service, /api_key\/\$\{id\}\/secret/);
+  assert.match(setDialog, /v-model="apiKey"/);
+  assert.match(setDialog, /emit\("confirm", apiKey\.value\)/);
+  assert.match(setDialog, /layer="nested"/);
+  assert.doesNotMatch(setDialog, /localStorage|sessionStorage/);
+  assert.match(page, /@set-secret="openSetSecret"/);
+  assert.match(page, /handleSetKeySecret/);
   assert.doesNotMatch(service, /request\.get\([^\n]*\/reveal/);
   assert.doesNotMatch(service, /sensitiveTotpRequestConfig|totpCode/);
 
@@ -150,5 +158,7 @@ test("API key UI and service preserve the mode-aware secret contract", async () 
     assert.ok(messages.apiKeyPage.issuedSecret.recoverableDescription);
     assert.ok(messages.apiKeyPage.issuedSecret.close);
     assert.ok(messages.apiKeyPage.secret.unavailable);
+    assert.ok(messages.apiKeyPage.actions.setSecret);
+    assert.ok(messages.apiKeyPage.setSecret.description);
   }
 });

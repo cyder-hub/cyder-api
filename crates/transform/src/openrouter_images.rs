@@ -259,6 +259,42 @@ fn reference_part(url: String) -> Value {
     serde_json::json!({ "type": "image_url", "image_url": { "url": url } })
 }
 
+fn validate_input_reference_url(url: &str) -> Result<(), OpenrouterImagesError> {
+    if url.is_empty() || url.len() > MAX_CHAT_IMAGE_URL_BYTES || url.chars().any(char::is_control) {
+        return Err(OpenrouterImagesError::UnusableReference);
+    }
+    if url.starts_with("http://") || url.starts_with("https://") {
+        let authority = url
+            .strip_prefix("https://")
+            .or_else(|| url.strip_prefix("http://"))
+            .expect("scheme checked above");
+        if authority.is_empty() || authority.starts_with('/') {
+            return Err(OpenrouterImagesError::UnusableReference);
+        }
+        let parsed =
+            reqwest::Url::parse(url).map_err(|_| OpenrouterImagesError::UnusableReference)?;
+        if parsed.host_str().is_none() {
+            return Err(OpenrouterImagesError::UnusableReference);
+        }
+        return Ok(());
+    }
+    let data_url = crate::transform::media::parse_base64_data_url(url)
+        .ok_or(OpenrouterImagesError::UnusableReference)?;
+    if data_url.has_parameters
+        || crate::transform::media::classify_inline_mime(data_url.mime_type)
+            != Some(crate::transform::media::InlineMediaKind::Image)
+    {
+        return Err(OpenrouterImagesError::UnusableReference);
+    }
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(data_url.data)
+        .map_err(|_| OpenrouterImagesError::UnusableReference)?;
+    if decoded.is_empty() || decoded.len() > MAX_OPENROUTER_IMAGE_BYTES {
+        return Err(OpenrouterImagesError::UnusableReference);
+    }
+    Ok(())
+}
+
 fn collect_references(
     request: &ImagesRequest,
     attachments: &[MultipartAttachment],
@@ -289,6 +325,7 @@ fn collect_references(
                 inline_reference_url(attachment)?
             }
         };
+        validate_input_reference_url(&url)?;
         references.push(reference_part(url));
     }
     // Every attached part must be referenced exactly once; an unreferenced
@@ -512,6 +549,7 @@ pub fn validate_materialized_openrouter_images_request(
                 if value.get("type").and_then(Value::as_str) != Some("image_url") || url.is_none() {
                     return Err(OpenrouterImagesError::InvalidShape);
                 }
+                validate_input_reference_url(url.expect("checked above"))?;
             }
         }
         (ImagesOperation::Edit, _) => return Err(OpenrouterImagesError::InvalidShape),

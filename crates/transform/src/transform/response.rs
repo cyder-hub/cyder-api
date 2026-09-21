@@ -373,6 +373,12 @@ fn transform_result_with_usage_profile(
 ) -> TransformResult<ResponseTransformValue> {
     let is_deepseek =
         channel_api.is_some_and(|identity| identity.channel_type == ChannelType::Deepseek);
+    let observes_platform_error = channel_api.is_some_and(|identity| {
+        matches!(
+            identity.channel_type,
+            ChannelType::Deepseek | ChannelType::Openrouter | ChannelType::OpencodeZen
+        )
+    });
     let has_platform_error = data.get("error").is_some_and(|error| !error.is_null())
         || data.get("type").and_then(Value::as_str) == Some("error")
         || data
@@ -383,7 +389,7 @@ fn transform_result_with_usage_profile(
                     .iter()
                     .any(|choice| choice["finish_reason"] == "error")
             });
-    let mut application_outcome = if is_deepseek && has_platform_error {
+    let mut application_outcome = if observes_platform_error && has_platform_error {
         if !super::protocols_share_wire_format(downstream_protocol, upstream_protocol) {
             return Err(transform_failure(
                 TransformFailureOrigin::UpstreamPayload,

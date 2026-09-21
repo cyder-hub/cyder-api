@@ -9,6 +9,7 @@ use axum::{body::Bytes, http::StatusCode};
 use cyder_domain::{
     channel::{ApiRequestContractId, ChannelApiId, ChannelType},
     enums::DownstreamProtocol,
+    model::{CapabilityModelDraft, ModelCapability, ModelCapabilitySet},
 };
 use serde_json::{Value, json};
 
@@ -20,6 +21,8 @@ const CHAT_JSON: &[u8] = br#"{
   "choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],
   "usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}
 }"#;
+
+const CHAT_ERROR_JSON: &[u8] = br#"{"error":{"code":429,"message":"rate limit exceeded"}}"#;
 
 const CHAT_SSE: &[u8] = br#"data: {"id":"chatcmpl-matrix","object":"chat.completion.chunk","created":1,"model":"upstream-image-model","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":null}]}
 
@@ -601,6 +604,42 @@ async fn r104_r107_zen_upstream_entry_error_is_reported_once_without_reselection
 }
 
 #[tokio::test]
+async fn r104_r107_http_200_error_envelopes_persist_as_application_failures() {
+    for (index, channel) in [ChannelType::Openrouter, ChannelType::OpencodeZen]
+        .into_iter()
+        .enumerate()
+    {
+        let upstream =
+            MockUpstream::spawn_raw("application/json", Bytes::from_static(CHAT_ERROR_JSON)).await;
+        let fixture = ImageRouterFixture::new_for_conversation_api(
+            &format!("r104-http-200-error-{index}.sqlite"),
+            channel,
+            ChannelApiId::ChatCompletions,
+            &upstream.base_url,
+        )
+        .await;
+        let (response, request_id) = fixture
+            .post_json(
+                "/openai/v1/chat/completions",
+                json!({
+                    "model": fixture.requested_model(),
+                    "messages": [{"role": "user", "content": "hello"}]
+                }),
+            )
+            .await;
+        let (status, body) = consume(response).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["error"]["code"], 429);
+        assert_eq!(upstream.requests().await.len(), 1);
+        fixture
+            .assert_v17(&request_id, "CONVERSATION", "ERROR", true)
+            .await;
+        upstream.stop().await;
+        fixture.close().await;
+    }
+}
+
+#[tokio::test]
 async fn r104_r107_zen_undeclared_operations_are_refused_with_zero_upstream_calls() {
     // Zen declares four conversation entries and nothing else: no Images,
     // Embedding, Rerank or CountTokens. Those operations must fail locally so
@@ -706,7 +745,7 @@ async fn r104_r107_openrouter_and_zen_persist_their_own_usage_ownership() {
             "application/json",
             br#"{"id":"o","object":"chat.completion","created":1,"model":"upstream-image-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":120,"completion_tokens":64,"total_tokens":184,"prompt_tokens_details":{"cached_tokens":32,"cache_write_tokens":16},"completion_tokens_details":{"reasoning_tokens":24},"cost":0.00042}}"#.as_slice(),
             vec![
-                ("TOKEN", "INPUT", "UNCACHED", "STANDARD", 88),
+                ("TOKEN", "INPUT", "UNCACHED", "STANDARD", 72),
                 ("TOKEN", "INPUT", "READ", "STANDARD", 32),
                 ("TOKEN", "INPUT", "WRITE", "STANDARD", 16),
                 ("TOKEN", "OUTPUT", "NOT_APPLICABLE", "STANDARD", 64),
@@ -1710,6 +1749,111 @@ async fn r104_r107_openrouter_images_stream_error_keeps_execution_facts() {
         "a failed stream must not persist an image result: {results:?}"
     );
 
+    upstream.stop().await;
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn r104_r107_openrouter_invalid_image_stream_payload_is_terminal_failure() {
+    use crate::proxy::direct_execution_regression::images::image_capabilities;
+
+    let upstream = MockUpstream::spawn_raw(
+        "text/event-stream",
+        Bytes::from_static(
+            b"data: {\"type\":\"image_generation.completed\",\"b64_json\":\"not-base64\",\"media_type\":\"image/png\"}\n\ndata: [DONE]\n\n",
+        ),
+    )
+    .await;
+    let fixture = ImageRouterFixture::new(
+        "r104-openrouter-invalid-image-stream.sqlite",
+        ChannelType::Openrouter,
+        &upstream.base_url,
+        image_capabilities(),
+    )
+    .await;
+    let model = fixture.requested_model().to_owned();
+    let (response, request_id) = fixture
+        .post_json(
+            "/openai/v1/images/generations",
+            json!({"model": model, "prompt": "invalid", "stream": true}),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let delivered = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap_or_default();
+    let delivered = String::from_utf8_lossy(&delivered);
+    assert!(!delivered.contains("not-base64"), "{delivered}");
+    assert!(!delivered.contains("data: [DONE]"), "{delivered}");
+    fixture
+        .assert_v17(&request_id, "IMAGE_GENERATION", "ERROR", true)
+        .await;
+    upstream.stop().await;
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn model_update_materializes_new_free_billing_scene_before_catalog_reload() {
+    let upstream = MockUpstream::spawn_raw(
+        "application/json",
+        Bytes::from_static(include_bytes!(
+            "../../../crates/transform/src/transform/testdata/r104_r107/openrouter-embeddings-response.json"
+        )),
+    )
+    .await;
+    let fixture = ImageRouterFixture::new_for_conversation_api(
+        "r104-model-update-billing-profile.sqlite",
+        ChannelType::Openrouter,
+        ChannelApiId::ChatCompletions,
+        &upstream.base_url,
+    )
+    .await;
+    let public_name = fixture
+        .requested_model()
+        .split_once('/')
+        .expect("direct model namespace")
+        .1
+        .to_owned();
+    let updated = fixture
+        .app_state()
+        .admin()
+        .model
+        .update_model(
+            fixture.physical_model_id(),
+            crate::service::admin::model::UpdateModelInput {
+                expected_revision: 0,
+                draft: CapabilityModelDraft {
+                    public_name,
+                    upstream_model_name: "upstream-image-model".to_owned(),
+                    is_enabled: true,
+                    direct_access_enabled: true,
+                    capabilities: ModelCapabilitySet::from_array([
+                        ModelCapability::Conversation,
+                        ModelCapability::Embedding,
+                    ]),
+                    default_image_tool_model_id: None,
+                },
+            },
+        )
+        .await
+        .expect("model update with a new billing scene");
+    assert_eq!(updated.billing_profiles.len(), 2);
+    assert!(updated.billing_profiles.iter().all(|profile| {
+        profile.mode == cyder_domain::enums::BillingMode::Free && profile.rate_card_id.is_none()
+    }));
+    fixture.app_state().catalog().clear_cache().await;
+    fixture.app_state().catalog().reload().await;
+    let (response, request_id) = fixture
+        .post_json(
+            "/openai/v1/embeddings",
+            json!({"model": fixture.requested_model(), "input": "hello"}),
+        )
+        .await;
+    let (status, body) = consume(response).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    fixture
+        .assert_v17(&request_id, "EMBEDDING", "SUCCESS", true)
+        .await;
     upstream.stop().await;
     fixture.close().await;
 }

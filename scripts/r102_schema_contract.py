@@ -26,6 +26,7 @@ MIGRATIONS = [
     ("20260920100000", "2026-09-20-100000_r106_r108_channels"),
     ("20260921090000", "2026-09-21-090000_r104_r107_channels"),
     ("20260921100000", "2026-09-21-100000_model_billing_profile_defaults"),
+    ("20260921110000", "2026-09-21-110000_request_channel_snapshot_invariants"),
 ]
 
 
@@ -119,7 +120,7 @@ def run_sqlite() -> int:
     with sqlite3.connect(":memory:") as connection:
         connection.execute("PRAGMA foreign_keys=OFF")
         connection.executescript(MARKER)
-        sqlite_apply(connection, 0, len(MIGRATIONS) - 1)
+        sqlite_apply(connection, 0, len(MIGRATIONS) - 2)
         connection.execute("PRAGMA foreign_keys=OFF")
         connection.executescript(
             """
@@ -135,7 +136,7 @@ def run_sqlite() -> int:
             VALUES(31,30,10,1,'FREE',NULL,1);
             """
         )
-        sqlite_apply(connection, len(MIGRATIONS) - 1)
+        sqlite_apply(connection, len(MIGRATIONS) - 2, len(MIGRATIONS) - 1)
         assert connection.execute(
             "SELECT p.billing_scene,v.billing_mode,v.rate_card_id "
             "FROM model_billing_profile p JOIN model_billing_profile_version v "
@@ -144,6 +145,50 @@ def run_sqlite() -> int:
         assert connection.execute(
             "SELECT COUNT(*) FROM model_billing_profile WHERE model_id=20"
         ).fetchone()[0] == 0
+        cases += 1
+    with sqlite3.connect(":memory:") as connection:
+        connection.execute("PRAGMA foreign_keys=OFF")
+        connection.executescript(MARKER)
+        sqlite_apply(connection, 0)
+        triggers = {
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='trigger' "
+                "AND tbl_name='request_channel_api_snapshot'"
+            )
+        }
+        assert triggers == {
+            "trg_request_channel_snapshot_matches_record",
+            "trg_immutable_channel_snapshot_update",
+            "trg_immutable_channel_snapshot_delete",
+        }
+        invalid_snapshot = (
+            "INSERT INTO request_channel_api_snapshot("
+            "request_record_id,provider_id,provider_version_id,channel_type,api_id,"
+            "request_contract,rules_version,selection_reason,provider_credential_id,"
+            "credential_form,credential_key_prefix,credential_key_last4,actual_upstream_method,"
+            "actual_upstream_url,actual_upstream_url_truncated,actual_upstream_url_original_bytes) "
+            "VALUES(900,1,2,'OPENROUTER','chat_completions','CHAT_COMPLETIONS',5,"
+            "'ONLY_LEGAL_API',3,'BEARER','sk','1234','POST','https://example.test/api/v1/chat/completions',0,48)"
+        )
+        try:
+            connection.execute(invalid_snapshot)
+            raise AssertionError("snapshot ownership trigger accepted an orphan")
+        except sqlite3.IntegrityError as error:
+            assert "does not match immutable request record" in str(error)
+        connection.rollback()
+        connection.execute("PRAGMA foreign_keys=OFF")
+        connection.execute("DROP TRIGGER trg_request_channel_snapshot_matches_record")
+        connection.execute(invalid_snapshot)
+        for statement in [
+            "UPDATE request_channel_api_snapshot SET api_id='responses' WHERE request_record_id=900",
+            "DELETE FROM request_channel_api_snapshot WHERE request_record_id=900",
+        ]:
+            try:
+                connection.execute(statement)
+                raise AssertionError("immutable snapshot trigger accepted a mutation")
+            except sqlite3.IntegrityError as error:
+                assert "request_channel_api_snapshot is immutable" in str(error)
         cases += 1
     for versions in [
         [MIGRATIONS[1][0]],
@@ -316,7 +361,7 @@ def main() -> int:
         else run_postgres(args.postgres_url, args.postgres_container)
     )
     print(
-        f"schema-contract backend={args.backend} chain=R10.1,R10.3,R10.2,rate-card-root-binding,R10.6-R10.8,R10.4-R10.7,billing-profile-defaults "
+        f"schema-contract backend={args.backend} chain=R10.1,R10.3,R10.2,rate-card-root-binding,R10.6-R10.8,R10.4-R10.7,billing-profile-defaults,request-channel-snapshot-invariants "
         f"tables=67 columns=673 max_columns=26 cases={count} status=passed"
     )
     return 0

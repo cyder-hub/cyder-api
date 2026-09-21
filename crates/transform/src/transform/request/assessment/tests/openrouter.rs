@@ -17,16 +17,12 @@ fn openrouter(api_id: ChannelApiId) -> ChannelApiIdentity {
 
 const ENFORCING: ChannelRequestPolicy = ChannelRequestPolicy {
     enforce_parameter_support: Some(true),
+    force_openai_stream_usage: false,
 };
 const RELAXED: ChannelRequestPolicy = ChannelRequestPolicy {
     enforce_parameter_support: Some(false),
+    force_openai_stream_usage: false,
 };
-
-fn policy(enforce: Option<bool>) -> ChannelRequestPolicy {
-    ChannelRequestPolicy {
-        enforce_parameter_support: enforce,
-    }
-}
 
 fn openai_request() -> Value {
     text_request(DownstreamProtocol::Openai)

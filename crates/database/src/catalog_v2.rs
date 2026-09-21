@@ -406,29 +406,23 @@ impl CatalogV2Repository {
             }
         }
         let capabilities = aggregate.current.capabilities.iter().collect::<Vec<_>>();
-        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
-            async_db_execute!(connection as conn, no_models, {
-                use diesel_async::AsyncConnection;
-                conn.transaction(async move |conn| {
-                    insert_model_root_and_version(conn, &aggregate, &capabilities).await?;
-                    for profile in &profiles {
-                        diesel_async::RunQueryDsl::execute(
-                            diesel::sql_query("INSERT INTO model_billing_profile(id,model_id,billing_scene,current_version_id,revision,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7)")
-                                .bind::<BigInt,_>(profile.root.id)
-                                .bind::<BigInt,_>(profile.root.model_id)
-                                .bind::<Text,_>(scene_str(profile.root.scene))
-                                .bind::<BigInt,_>(profile.root.current_version_id)
-                                .bind::<BigInt,_>(profile.root.revision)
-                                .bind::<BigInt,_>(profile.root.created_at)
-                                .bind::<BigInt,_>(profile.root.updated_at),
-                            &mut *conn,
-                        ).await.map_err(PersistenceError::from)?;
-                        insert_billing_version(conn, &profile.current).await?;
-                    }
-                    Ok(())
-                }).await
+        database
+            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, no_models, {
+                        use diesel_async::AsyncConnection;
+                        conn.transaction(async move |conn| {
+                            insert_model_root_and_version(conn, &aggregate, &capabilities).await?;
+                            for profile in &profiles {
+                                insert_billing_profile_graph(conn, profile).await?;
+                            }
+                            Ok(())
+                        })
+                        .await
+                    })
+                })
             })
-        })).await
+            .await
     }
 
     pub async fn get_model(
@@ -528,6 +522,76 @@ impl CatalogV2Repository {
                             insert_model_version(conn, &version, &capabilities).await?;
                             Ok(Some(version.id))
                         }).await
+                    })
+                })
+            })
+            .await
+    }
+
+    /// Commit a model revision and any billing scenes introduced by that
+    /// revision in one transaction. A no-op model update may still repair
+    /// missing scene profiles left by an older write path.
+    pub async fn commit_model_with_billing_profiles(
+        database: &DatabaseRuntime,
+        model_id: i64,
+        plan: CapabilityModelMutationPlan,
+        profiles: Vec<VersionedModelBillingProfile>,
+        now: i64,
+    ) -> Result<Option<i64>, CatalogV2PersistenceError> {
+        let mut scenes = std::collections::BTreeSet::new();
+        for profile in &profiles {
+            profile
+                .validate()
+                .map_err(|_| CatalogV2PersistenceError::Inconsistent)?;
+            if profile.root.model_id != model_id || !scenes.insert(profile.root.scene) {
+                return Err(CatalogV2PersistenceError::InvalidBinding);
+            }
+        }
+        if let CapabilityModelMutationPlan::AppendVersion { version, .. } = &plan
+            && version.model_id != model_id
+        {
+            return Err(CatalogV2PersistenceError::InvalidBinding);
+        }
+        database
+            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, no_models, {
+                        use diesel_async::AsyncConnection;
+                        conn.transaction(async move |conn| {
+                            let version_id = match plan {
+                                CapabilityModelMutationPlan::Noop => None,
+                                CapabilityModelMutationPlan::AppendVersion {
+                                    expected_revision,
+                                    new_revision,
+                                    version,
+                                } => {
+                                    let capabilities = version.capabilities.iter().collect::<Vec<_>>();
+                                    let affected = diesel_async::RunQueryDsl::execute(
+                                        diesel::sql_query("UPDATE model SET current_version_id=$1,current_public_name=$2,revision=$3,updated_at=$4 WHERE id=$5 AND provider_id=$6 AND revision=$7 AND deleted_at IS NULL")
+                                            .bind::<BigInt, _>(version.id)
+                                            .bind::<Text, _>(&version.public_name)
+                                            .bind::<BigInt, _>(new_revision)
+                                            .bind::<BigInt, _>(now)
+                                            .bind::<BigInt, _>(version.model_id)
+                                            .bind::<BigInt, _>(version.provider_id)
+                                            .bind::<BigInt, _>(expected_revision),
+                                        &mut *conn,
+                                    )
+                                    .await
+                                    .map_err(PersistenceError::from)?;
+                                    if affected != 1 {
+                                        return Err(CatalogV2PersistenceError::RevisionConflict);
+                                    }
+                                    insert_model_version(conn, &version, &capabilities).await?;
+                                    Some(version.id)
+                                }
+                            };
+                            for profile in &profiles {
+                                insert_billing_profile_graph(conn, profile).await?;
+                            }
+                            Ok(version_id)
+                        })
+                        .await
                     })
                 })
             })
@@ -698,17 +762,19 @@ impl CatalogV2Repository {
         aggregate
             .validate()
             .map_err(|_| CatalogV2PersistenceError::Inconsistent)?;
-        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
-            async_db_execute!(connection as conn, no_models, {
-                use diesel_async::AsyncConnection;
-                conn.transaction(async move |conn| {
-                    diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO model_billing_profile(id,model_id,billing_scene,current_version_id,revision,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7)")
-                        .bind::<BigInt,_>(aggregate.root.id).bind::<BigInt,_>(aggregate.root.model_id).bind::<Text,_>(scene_str(aggregate.root.scene))
-                        .bind::<BigInt,_>(aggregate.root.current_version_id).bind::<BigInt,_>(aggregate.root.revision).bind::<BigInt,_>(aggregate.root.created_at).bind::<BigInt,_>(aggregate.root.updated_at), &mut *conn).await.map_err(PersistenceError::from)?;
-                    insert_billing_version(conn, &aggregate.current).await
-                }).await
+        database
+            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, no_models, {
+                        use diesel_async::AsyncConnection;
+                        conn.transaction(async move |conn| {
+                            insert_billing_profile_graph(conn, &aggregate).await
+                        })
+                        .await
+                    })
+                })
             })
-        })).await
+            .await
     }
 
     pub async fn get_billing_profile(
@@ -1119,6 +1185,39 @@ where
         .bind::<Text,_>(match version.mode { BillingMode::Free => "FREE", BillingMode::Metered => "METERED" }).bind::<Nullable<BigInt>,_>(version.rate_card_id)
         .bind::<BigInt,_>(version.created_at), conn).await.map_err(PersistenceError::from)?;
     Ok(())
+}
+
+async fn insert_billing_profile_graph<C>(
+    conn: &mut C,
+    aggregate: &VersionedModelBillingProfile,
+) -> Result<(), CatalogV2PersistenceError>
+where
+    C: diesel_async::AsyncConnection + Send,
+    for<'a> &'a mut C: diesel_async::RunQueryDsl<C>,
+    C::Backend: DieselReserveSpecialization
+        + HasSqlType<BigInt>
+        + HasSqlType<Binary>
+        + HasSqlType<Bool>
+        + HasSqlType<Text>,
+    i64: ToSql<BigInt, C::Backend>,
+    bool: ToSql<Bool, C::Backend>,
+    str: ToSql<Text, C::Backend>,
+    Vec<u8>: ToSql<Binary, C::Backend>,
+{
+    diesel_async::RunQueryDsl::execute(
+        diesel::sql_query("INSERT INTO model_billing_profile(id,model_id,billing_scene,current_version_id,revision,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7)")
+            .bind::<BigInt, _>(aggregate.root.id)
+            .bind::<BigInt, _>(aggregate.root.model_id)
+            .bind::<Text, _>(scene_str(aggregate.root.scene))
+            .bind::<BigInt, _>(aggregate.root.current_version_id)
+            .bind::<BigInt, _>(aggregate.root.revision)
+            .bind::<BigInt, _>(aggregate.root.created_at)
+            .bind::<BigInt, _>(aggregate.root.updated_at),
+        &mut *conn,
+    )
+    .await
+    .map_err(PersistenceError::from)?;
+    insert_billing_version(conn, &aggregate.current).await
 }
 
 fn model_from_rows(

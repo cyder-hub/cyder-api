@@ -183,16 +183,7 @@ pub struct ChannelTypeSwitch {
 /// one plan and hands to Transform. Transform never reads the database or any
 /// global configuration; the assessment keeps this value for post-Patch checks.
 #[derive(
-    Clone,
-    Copy,
-    Debug,
-    Default,
-    PartialEq,
-    Eq,
-    Serialize,
-    Deserialize,
-    bincode::Encode,
-    bincode::Decode,
+    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, bincode::Encode, bincode::Decode,
 )]
 #[serde(deny_unknown_fields)]
 pub struct ChannelRequestPolicy {
@@ -200,6 +191,19 @@ pub struct ChannelRequestPolicy {
     /// `provider.require_parameters: true` on the final request; `Some(false)`
     /// injects nothing and preserves the caller's value.
     pub enforce_parameter_support: Option<bool>,
+    /// Whether the generic OpenAI-wire transform must force
+    /// `stream_options.include_usage=true`. Platforms that report streaming
+    /// usage without that request flag disable this explicitly.
+    pub force_openai_stream_usage: bool,
+}
+
+impl Default for ChannelRequestPolicy {
+    fn default() -> Self {
+        Self {
+            enforce_parameter_support: None,
+            force_openai_stream_usage: true,
+        }
+    }
 }
 
 impl ChannelRequestPolicy {
@@ -211,7 +215,7 @@ impl ChannelRequestPolicy {
     /// OpenRouter returns usage automatically, so that rule must not run for
     /// it; every other channel keeps the existing behaviour.
     pub const fn forces_openai_stream_usage(self) -> bool {
-        self.enforce_parameter_support.is_none()
+        self.force_openai_stream_usage
     }
 }
 
@@ -222,6 +226,7 @@ impl ChannelConfig {
         match self {
             Self::Openrouter(config) => ChannelRequestPolicy {
                 enforce_parameter_support: Some(config.options.enforce_parameter_support),
+                force_openai_stream_usage: false,
             },
             _ => ChannelRequestPolicy::default(),
         }

@@ -388,27 +388,12 @@ fn r104_r107_http_200_error_body_is_a_failure_for_both_channels() {
             downstream,
             None,
         );
-        match result {
-            Ok(success) => {
-                // A channel may legitimately pass an unknown error envelope
-                // through on the same wire; what must never happen is a
-                // projected assistant message with fabricated content, and the
-                // application outcome must not claim success.
-                let value = &success.value.value;
-                assert!(
-                    value.get("error").is_some() || value.get("choices").is_none(),
-                    "{channel:?}/{api_id:?} must not fabricate a completion from an error body: {value}"
-                );
-                assert!(
-                    value
-                        .pointer("/choices/0/message/content")
-                        .is_none_or(|content| content.is_null()),
-                    "{channel:?}/{api_id:?} must not fabricate assistant content"
-                );
-            }
-            Err(failure) => {
-                assert!(!format!("{failure:?}").is_empty());
-            }
-        }
+        let success = result.expect("a same-wire error envelope remains deliverable evidence");
+        assert_eq!(
+            success.value.application_outcome,
+            crate::ResponseApplicationOutcome::Failed,
+            "{channel:?}/{api_id:?} must be recorded as an application failure"
+        );
+        assert!(success.value.value.get("error").is_some());
     }
 }

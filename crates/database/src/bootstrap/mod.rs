@@ -22,6 +22,7 @@ pub(crate) const RATE_CARD_ROOT_BINDING_VERSION: &str = "20260920090000";
 pub(crate) const R106_R108_CHANNELS_VERSION: &str = "20260920100000";
 pub(crate) const R104_R107_CHANNELS_VERSION: &str = "20260921090000";
 pub(crate) const BILLING_PROFILE_DEFAULTS_VERSION: &str = "20260921100000";
+pub(crate) const REQUEST_CHANNEL_SNAPSHOT_INVARIANTS_VERSION: &str = "20260921110000";
 pub(crate) const SQLITE_R102_MIGRATIONS: EmbeddedMigrations =
     embed_migrations!("migrations/sqlite_r102");
 pub(crate) const POSTGRES_R102_MIGRATIONS: EmbeddedMigrations =
@@ -52,6 +53,7 @@ enum MigrationState {
     RateCardRootBinding,
     R106R108Channels,
     R104R107Channels,
+    BillingProfileDefaults,
     Current,
 }
 
@@ -65,7 +67,7 @@ impl fmt::Display for MigrationRegistrationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} database has an unknown or non-contiguous migration registration {:?}; expected an empty registration or a prefix of [{}, {}, {}, {}, {}, {}, {}]",
+            "{} database has an unknown or non-contiguous migration registration {:?}; expected an empty registration or a prefix of [{}, {}, {}, {}, {}, {}, {}, {}]",
             self.backend,
             self.versions,
             R101_BASELINE_VERSION,
@@ -74,7 +76,8 @@ impl fmt::Display for MigrationRegistrationError {
             RATE_CARD_ROOT_BINDING_VERSION,
             R106_R108_CHANNELS_VERSION,
             R104_R107_CHANNELS_VERSION,
-            BILLING_PROFILE_DEFAULTS_VERSION
+            BILLING_PROFILE_DEFAULTS_VERSION,
+            REQUEST_CHANNEL_SNAPSHOT_INVARIANTS_VERSION
         )
     }
 }
@@ -140,6 +143,26 @@ fn classify_versions(
             && channels == R106_R108_CHANNELS_VERSION
             && r10407 == R104_R107_CHANNELS_VERSION
             && billing_defaults == BILLING_PROFILE_DEFAULTS_VERSION =>
+        {
+            MigrationState::BillingProfileDefaults
+        }
+        [
+            r101,
+            r103,
+            r102,
+            binding,
+            channels,
+            r10407,
+            billing_defaults,
+            snapshot_invariants,
+        ] if r101 == R101_BASELINE_VERSION
+            && r103 == R103_POLICY_VERSION
+            && r102 == R102_INCREMENT_VERSION
+            && binding == RATE_CARD_ROOT_BINDING_VERSION
+            && channels == R106_R108_CHANNELS_VERSION
+            && r10407 == R104_R107_CHANNELS_VERSION
+            && billing_defaults == BILLING_PROFILE_DEFAULTS_VERSION
+            && snapshot_invariants == REQUEST_CHANNEL_SNAPSHOT_INVARIANTS_VERSION =>
         {
             MigrationState::Current
         }
@@ -340,6 +363,7 @@ mod tests {
                         R106_R108_CHANNELS_VERSION.into(),
                         R104_R107_CHANNELS_VERSION.into(),
                         BILLING_PROFILE_DEFAULTS_VERSION.into(),
+                        REQUEST_CHANNEL_SNAPSHOT_INVARIANTS_VERSION.into(),
                     ]
                 )
                 .unwrap(),

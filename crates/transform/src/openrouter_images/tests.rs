@@ -74,20 +74,6 @@ fn multipart(parts: &[(&str, Option<&str>, Option<&str>, &str)]) -> (String, Byt
     )
 }
 
-fn attachment(
-    field: &str,
-    filename: &str,
-    content_type: Option<&str>,
-    body: &str,
-) -> MultipartAttachment {
-    MultipartAttachment {
-        field_name: field.to_owned(),
-        filename: filename.to_owned(),
-        content_type: content_type.map(str::to_owned),
-        body: Bytes::from(body.to_owned()),
-    }
-}
-
 #[test]
 fn r104_r107_image_request_fixture_materializes_to_the_platform_json_contract() {
     let fixture: Value = serde_json::from_str(fixture!("openrouter-images-request.json")).unwrap();
@@ -447,6 +433,50 @@ fn r104_r107_patch_cannot_reintroduce_a_refused_image_spec() {
     legal["seed"] = json!(7);
     legal["provider"] = json!({"only": ["example-provider"], "allow_fallbacks": false});
     validate_materialized_openrouter_images_request(&legal, ImagesOperation::Generation).unwrap();
+
+    let edited = materialize(
+        ImagesOperation::Edit,
+        r#"{"model":"m","prompt":"p","images":["https://images.example.test/a.png"]}"#,
+        &[],
+    );
+    for invalid in [
+        "",
+        "file:///tmp/private.png",
+        "https:///missing-host.png",
+        "data:image/png;base64,not-base64",
+        "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+        "data:text/html;base64,PGgxPm5vPC9oMT4=",
+    ] {
+        let mut patched = edited.clone();
+        patched["input_references"][0]["image_url"]["url"] = json!(invalid);
+        assert!(
+            validate_materialized_openrouter_images_request(&patched, ImagesOperation::Edit)
+                .is_err(),
+            "invalid patched reference must be refused: {invalid}"
+        );
+    }
+}
+
+#[test]
+fn r104_r107_json_edit_references_use_the_same_inline_image_policy_as_multipart() {
+    for invalid in [
+        "data:image/png;base64,not-base64",
+        "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+        "data:text/html;base64,PGgxPm5vPC9oMT4=",
+    ] {
+        let body = serde_json::to_vec(&json!({
+            "model": "m",
+            "prompt": "p",
+            "images": [invalid]
+        }))
+        .unwrap();
+        let request = ImagesRequest::parse_json(ImagesOperation::Edit, &body).unwrap();
+        assert_eq!(
+            error_of(materialize_openrouter_images_request(&request, "m", &[])),
+            Some(OpenrouterImagesError::UnusableReference),
+            "{invalid}"
+        );
+    }
 }
 
 #[test]

@@ -46,9 +46,9 @@ impl StreamNativeUsageReducers {
         }
     }
 
-    fn observe_event(&mut self, event: &SseEvent) {
+    fn observe_event(&mut self, event: &SseEvent) -> Result<(), TransformFailure> {
         if event.data.trim() == "[DONE]" {
-            return;
+            return Ok(());
         }
         if let Some(reducer) = self.images.as_mut() {
             let _ = reducer.observe_json(event.data.as_bytes());
@@ -57,14 +57,33 @@ impl StreamNativeUsageReducers {
             let _ = reducer.observe_json(event.data.as_bytes());
         }
         if let Some(reducer) = self.openrouter_images.as_mut() {
-            match serde_json::from_str::<serde_json::Value>(&event.data) {
+            match serde_json::from_str::<serde_json::Value>(&event.data).map_err(|_| {
+                cyder_transform::transform_failure(
+                    cyder_domain::request_evidence::TransformFailureOrigin::UpstreamPayload,
+                    cyder_domain::request_evidence::TransformPhase::StreamDecode,
+                    TransformSemanticUnit::StreamError,
+                    cyder_domain::request_evidence::TransformReasonCode::InvalidProtocolShape,
+                    Some(cyder_transform::TransformSafeSummary::from_bytes(
+                        event.data.as_bytes(),
+                    )),
+                )
+            })? {
                 // The platform's stream-level `error` frame ends the operation
                 // without a result; it is not an image event.
-                Ok(value) if value.get("error").is_some() => reducer.observe_error_event(),
-                Ok(value) => {
-                    let _ = reducer.observe_event(&value);
+                value if value.get("error").is_some() => reducer.observe_error_event(),
+                value => {
+                    reducer.observe_event(&value).map_err(|_| {
+                        cyder_transform::transform_failure(
+                            cyder_domain::request_evidence::TransformFailureOrigin::UpstreamPayload,
+                            cyder_domain::request_evidence::TransformPhase::StreamDecode,
+                            TransformSemanticUnit::StreamError,
+                            cyder_domain::request_evidence::TransformReasonCode::InvalidProtocolShape,
+                            Some(cyder_transform::TransformSafeSummary::from_bytes(
+                                event.data.as_bytes(),
+                            )),
+                        )
+                    })?;
                 }
-                Err(_) => {}
             }
         }
         let parsed = serde_json::from_str::<serde_json::Value>(&event.data).ok();
@@ -91,6 +110,7 @@ impl StreamNativeUsageReducers {
                 let _ = reducer.observe_stream_event(value);
             }
         }
+        Ok(())
     }
 
     /// The platform reported an in-stream application failure for the image
@@ -537,8 +557,10 @@ async fn run_guarded_stream_worker_body(
             };
 
             if let SseFrame::Event(event) = frame {
-                native_usage.observe_event(&event);
-                let transform_output = match transformer.transform_event_with_observation(event) {
+                let transform_output = match native_usage
+                    .observe_event(&event)
+                    .and_then(|()| transformer.transform_event_with_observation(event))
+                {
                     Ok(output) => output,
                     Err(failure) => {
                         parser.finish_abnormally();

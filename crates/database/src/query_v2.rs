@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use diesel::{
-    OptionalExtension, QueryableByName,
+    QueryableByName,
     sql_types::{BigInt, Binary, Bool, Nullable, Text},
 };
 use serde::Serialize;

@@ -279,6 +279,7 @@ fn assess(
     let policy = if target.channel_type == ChannelType::Openrouter {
         ChannelRequestPolicy {
             enforce_parameter_support: Some(true),
+            force_openai_stream_usage: false,
         }
     } else {
         ChannelRequestPolicy::default()

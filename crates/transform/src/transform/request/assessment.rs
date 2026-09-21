@@ -224,7 +224,7 @@ pub fn assess_generation_request(
         openrouter::validate_source(&data, policy)?;
     }
     if opencode_zen::owns_rules(target_api.channel_type) {
-        opencode_zen::validate_source(&data, policy, definition.request_contract.wire_protocol())?;
+        opencode_zen::validate_source(&data, policy, downstream_protocol)?;
     }
     let wire = definition.request_contract.wire_protocol();
     let strict_schema_required = match downstream_protocol {

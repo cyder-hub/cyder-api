@@ -69,9 +69,17 @@ fn hosted_tool(data: &Value, protocol: UpstreamProtocol) -> bool {
         .into_iter()
         .flatten();
     match protocol {
-        UpstreamProtocol::Gemini => tools
-            .into_iter()
-            .any(|tool| tool.get("googleSearch").is_some() || tool.get("codeExecution").is_some()),
+        UpstreamProtocol::Gemini => tools.into_iter().any(|tool| {
+            // Gemini ordinary client functions have exactly one carrier. Any
+            // other key is hosted or future provider-owned behavior and must
+            // be opted into deliberately before Zen can forward it.
+            !tool.as_object().is_some_and(|object| {
+                !object.is_empty()
+                    && object
+                        .keys()
+                        .all(|name| name.as_str() == "functionDeclarations")
+            })
+        }),
         UpstreamProtocol::Openai | UpstreamProtocol::Responses | UpstreamProtocol::Anthropic => {
             tools
                 .into_iter()
@@ -85,8 +93,14 @@ fn hosted_tool(data: &Value, protocol: UpstreamProtocol) -> bool {
 pub(in crate::transform) fn validate_source(
     data: &Value,
     _policy: ChannelRequestPolicy,
-    protocol: UpstreamProtocol,
+    protocol: DownstreamProtocol,
 ) -> Result<(), TransformFailure> {
+    let protocol = match protocol {
+        DownstreamProtocol::Openai => UpstreamProtocol::Openai,
+        DownstreamProtocol::Responses => UpstreamProtocol::Responses,
+        DownstreamProtocol::Anthropic => UpstreamProtocol::Anthropic,
+        DownstreamProtocol::Gemini => UpstreamProtocol::Gemini,
+    };
     if excluded_control(data) || hosted_tool(data, protocol) {
         return Err(target_control_refusal());
     }

@@ -417,7 +417,7 @@ fn sqlite_startup_upgrades_r103_prefix_and_preserves_complete_authentication_sta
             .get_result::<IntegerValue>(&mut upgraded)
             .unwrap()
             .value,
-        7
+        8
     );
     assert_eq!(
         diesel::sql_query(
@@ -465,7 +465,7 @@ fn sqlite_startup_applies_r103_and_r102_increments_from_r101() {
             .get_result::<IntegerValue>(&mut upgraded)
             .unwrap()
             .value,
-        7
+        8
     );
     assert_eq!(
         diesel::sql_query("SELECT COUNT(*) AS value FROM api_key")
@@ -616,7 +616,7 @@ fn sqlite_r106_r108_increment_preserves_current_rows_and_accepts_new_identities(
             .get_result::<IntegerValue>(&mut upgraded)
             .unwrap()
             .value,
-        7
+        8
     );
     upgraded
         .batch_execute(
@@ -776,7 +776,7 @@ fn postgres_r106_r108_current_prefix_preserves_rows_and_rolls_back_failures() {
             .get_result::<IntegerValue>(&mut upgraded)
             .unwrap()
             .value,
-        7
+        8
     );
     drop(upgraded);
     drop(
@@ -1009,7 +1009,7 @@ fn sqlite_startup_runs_the_registered_chain_without_catalog_fingerprinting() {
             .get_result::<IntegerValue>(&mut fixture)
             .unwrap()
             .value,
-        7
+        8
     );
     assert_eq!(
         diesel::sql_query("SELECT value FROM unrelated_data WHERE id=1")
@@ -1129,7 +1129,7 @@ fn sqlite_r104_r107_increment_preserves_rules_v3_v4_and_accepts_v5_identities() 
             .get_result::<IntegerValue>(&mut upgraded)
             .unwrap()
             .value,
-        7
+        8
     );
     // Both new channel identities and a Rules V5 snapshot must be admitted.
     upgraded

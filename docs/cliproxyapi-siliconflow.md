@@ -109,7 +109,8 @@ CLIProxyAPI deployment or the SiliconFlow platform.
 
 The current paired SQLite/PostgreSQL migration chain is R10.1 base, R10.3,
 R10.2, `20260920100000` for R10.6/R10.8, `20260921090000` for
-R10.4/R10.7, then `20260921100000` for missing model FREE profiles. New databases run the full chain;
+R10.4/R10.7, `20260921100000` for missing model FREE profiles, then
+`20260921110000` for request-channel snapshot invariants. New databases run the full chain;
 existing databases must be stopped, backed up, and upgraded in place through
 all pending migrations inside the startup transaction. Do not replace an
 existing deployment with an empty database or manually edit registrations.

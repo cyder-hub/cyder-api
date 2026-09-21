@@ -62,8 +62,10 @@ async fn meter_scenes(
     fixture: &ImageRouterFixture,
     scenes: &[(BillingScene, Vec<(UsageQuantityKey, i64)>)],
 ) {
-    let effective_from = chrono::Utc::now().timestamp_millis().max(0) + 150;
+    let mut latest_effective_from = 0;
     for (scene, items) in scenes {
+        let effective_from = chrono::Utc::now().timestamp_millis().max(0) + 1_000;
+        latest_effective_from = latest_effective_from.max(effective_from);
         let card = fixture
             .app_state
             .admin()
@@ -116,7 +118,7 @@ async fn meter_scenes(
             .await
             .expect("metered billing profile update");
     }
-    let wait_ms = effective_from
+    let wait_ms = latest_effective_from
         .saturating_sub(chrono::Utc::now().timestamp_millis())
         .saturating_add(5);
     tokio::time::sleep(Duration::from_millis(
@@ -388,7 +390,7 @@ async fn r104_r107_openrouter_token_and_image_operations_settle_exact_amounts() 
             ),
         )
         .await,
-        Some(88)
+        Some(72)
     );
     assert_eq!(
         quantity_of(
@@ -404,9 +406,9 @@ async fn r104_r107_openrouter_token_and_image_operations_settle_exact_amounts() 
         .await,
         Some(16)
     );
-    // 88 uncached x 2 + 32 read x 1 + 16 write x 1 + 64 output x 3 + 2 images x 500
+    // 72 uncached x 2 + 32 read x 1 + 16 write x 1 + 64 output x 3 + 2 images x 500
     let chat_amount = settled_amount(&fixture, &chat_id, "CONVERSATION").await;
-    assert_eq!(chat_amount, 1_416);
+    assert_eq!(chat_amount, 1_384);
     // The contained reasoning detail is never charged a second time: the two
     // chargeable output facts are the 64 standard tokens and the image count.
     let chat_record = persisted_record(&fixture, &chat_id).await;
@@ -516,7 +518,7 @@ async fn r104_r107_openrouter_token_and_image_operations_settle_exact_amounts() 
     .await
     .unwrap()
     .unwrap();
-    let expected_total = 1_416 + 48 + 600 + 20 + 2_400;
+    let expected_total = 1_384 + 48 + 600 + 20 + 2_400;
     assert_eq!(
         after.projection.available_amount_picos,
         before.projection.available_amount_picos - expected_total
@@ -533,7 +535,7 @@ async fn r104_r107_openrouter_token_and_image_operations_settle_exact_amounts() 
 
 /// Meters an image scene with a price table keyed by the delivered pixel size.
 async fn meter_spec_table(fixture: &ImageRouterFixture, amount_picos: i64) {
-    let effective_from = chrono::Utc::now().timestamp_millis().max(0) + 150;
+    let effective_from = chrono::Utc::now().timestamp_millis().max(0) + 1_000;
     let card = fixture
         .app_state
         .admin()

@@ -327,15 +327,57 @@ impl ModelAdminService {
             },
         };
         self.validate_default_tool(&projected).await?;
-        let profiles =
+        let mut profiles =
             CatalogV2Repository::list_billing_profiles(&database, Some(model_id)).await?;
+        let configured_scenes = profiles
+            .iter()
+            .map(|profile| profile.root.scene)
+            .collect::<std::collections::BTreeSet<_>>();
+        let new_profiles = projected
+            .current
+            .capabilities
+            .billing_scenes()
+            .filter(|scene| !configured_scenes.contains(scene))
+            .map(|scene| {
+                let id = database.id_generator().generate_id();
+                let version_id = database.id_generator().generate_id();
+                VersionedModelBillingProfile {
+                    root: ModelBillingProfileRoot {
+                        id,
+                        model_id,
+                        scene,
+                        current_version_id: version_id,
+                        revision: 0,
+                        created_at: now,
+                        updated_at: now,
+                    },
+                    current: ModelBillingProfileVersion {
+                        id: version_id,
+                        profile_id: id,
+                        model_id,
+                        version_no: 1,
+                        mode: BillingMode::Free,
+                        rate_card_id: None,
+                        created_at: now,
+                    },
+                }
+            })
+            .collect::<Vec<_>>();
+        profiles.extend(new_profiles.iter().cloned());
         let returned = projected.clone();
         let revision = returned.root.revision;
         let (model, profiles) = self
             .run_write(
                 AdminModelsCatalogWriter::Model { model_id },
                 async move {
-                    CatalogV2Repository::commit_model(&database, plan, now).await?;
+                    CatalogV2Repository::commit_model_with_billing_profiles(
+                        &database,
+                        model_id,
+                        plan,
+                        new_profiles,
+                        now,
+                    )
+                    .await?;
                     Ok((returned, profiles))
                 },
                 model_id,

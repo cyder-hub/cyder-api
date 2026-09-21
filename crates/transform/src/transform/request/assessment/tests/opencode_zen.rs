@@ -86,7 +86,13 @@ fn zen_declared_controls_are_refused_before_normalization_and_after_patch() {
 
 #[test]
 fn zen_gemini_refuses_hosted_tool_keys_before_normalization_and_after_patch() {
-    for key in ["googleSearch", "codeExecution"] {
+    for key in [
+        "googleSearch",
+        "codeExecution",
+        "urlContext",
+        "googleSearchRetrieval",
+        "futureHostedTool",
+    ] {
         let mut payload = text_request(DownstreamProtocol::Gemini);
         payload["tools"] = json!([{(key): {}}]);
         let failure = assess(
@@ -132,6 +138,22 @@ fn zen_gemini_refuses_hosted_tool_keys_before_normalization_and_after_patch() {
         false,
     )
     .expect("ordinary Gemini function declarations remain supported");
+
+    let mut mixed = text_request(DownstreamProtocol::Gemini);
+    mixed["tools"] = json!([{
+        "functionDeclarations": [{"name": "lookup", "parameters": {"type": "OBJECT"}}],
+        "futureHostedTool": {}
+    }]);
+    assert!(
+        assess(
+            mixed,
+            DownstreamProtocol::Gemini,
+            zen(ChannelApiId::GenerateContent),
+            false,
+        )
+        .is_err(),
+        "a hosted carrier cannot hide beside ordinary functions"
+    );
 }
 
 #[test]

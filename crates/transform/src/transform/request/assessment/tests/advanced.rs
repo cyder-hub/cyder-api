@@ -8,7 +8,7 @@ const SOURCES: [DownstreamProtocol; 4] = [
 ];
 
 fn targets() -> Vec<ChannelApiIdentity> {
-    ChannelType::ALL
+    request_rule_channels()
         .into_iter()
         .flat_map(|channel_type| {
             channel_type
@@ -47,7 +47,7 @@ fn reasoning_request(source: DownstreamProtocol, effort: &str, stream: bool) -> 
 #[test]
 fn all_generation_apis_preserve_supported_reasoning_and_refuse_explicit_effort_clipping() {
     let all_targets = targets();
-    assert_eq!(all_targets.len(), 20);
+    assert_eq!(all_targets.len(), 27);
     let mut cells = 0;
     for target in all_targets {
         let wire = target
@@ -176,7 +176,7 @@ fn all_generation_apis_preserve_supported_reasoning_and_refuse_explicit_effort_c
             cells += 1;
         }
     }
-    assert_eq!(cells, 288);
+    assert_eq!(cells, 400);
 }
 
 #[test]
@@ -212,7 +212,7 @@ fn all_generation_apis_keep_gateway_usage_and_stateless_obligations_after_patch(
                 .value
                 .validate_after_patch(positive.value.payload())
                 .unwrap();
-            if wire == UpstreamProtocol::Openai {
+            if wire == UpstreamProtocol::Openai && target.channel_type != ChannelType::Openrouter {
                 assert_eq!(
                     positive.value.payload()["stream_options"]["include_usage"],
                     true
@@ -267,7 +267,21 @@ fn all_generation_apis_keep_gateway_usage_and_stateless_obligations_after_patch(
         payload["stream"] = json!(true);
         payload["stream_options"] = json!({"include_usage":false});
         let positive = assess(payload, DownstreamProtocol::Openai, target, true).unwrap();
-        if wire == UpstreamProtocol::Openai {
+        if wire == UpstreamProtocol::Openai && target.channel_type == ChannelType::Openrouter {
+            // OpenRouter returns usage automatically, so the old generic OpenAI
+            // wire rule must neither inject nor force `include_usage`. A legal
+            // caller value survives and Patch may change it.
+            assert_eq!(
+                positive.value.payload()["stream_options"]["include_usage"],
+                false,
+                "a legal caller value survives; the gateway never forces it to true"
+            );
+            let mut patched = positive.value.payload().clone();
+            patched["stream_options"] = json!({"include_usage":true});
+            positive.value.validate_after_patch(&patched).unwrap();
+            patched.as_object_mut().unwrap().remove("stream_options");
+            positive.value.validate_after_patch(&patched).unwrap();
+        } else if wire == UpstreamProtocol::Openai {
             assert_eq!(
                 positive.value.payload()["stream_options"]["include_usage"],
                 true
@@ -284,7 +298,7 @@ fn all_generation_apis_keep_gateway_usage_and_stateless_obligations_after_patch(
         }
         cells += 1;
     }
-    assert_eq!(cells, 120);
+    assert_eq!(cells, 162);
 }
 
 #[test]
@@ -620,5 +634,5 @@ fn all_generation_apis_preserve_media_bytes_and_refuse_unmapped_media_or_remote_
             }
         }
     }
-    assert_eq!(cells, 560);
+    assert_eq!(cells, 756);
 }

@@ -1388,6 +1388,13 @@ fn merge_usage_observation(
             | WireUsageProfile::CliproxyapiGeminiConversation
             | WireUsageProfile::SiliconflowChatConversation
             | WireUsageProfile::SiliconflowMessagesConversation
+            | WireUsageProfile::OpenrouterChatConversation
+            | WireUsageProfile::OpenrouterResponsesConversation
+            | WireUsageProfile::OpenrouterMessagesConversation
+            | WireUsageProfile::OpencodeZenChatConversation
+            | WireUsageProfile::OpencodeZenResponsesConversation
+            | WireUsageProfile::OpencodeZenMessagesConversation
+            | WireUsageProfile::OpencodeZenGeminiConversation
     );
     if current.profile() != observed.profile() {
         return Err(WireUsageError::ProducerProfileMismatch {

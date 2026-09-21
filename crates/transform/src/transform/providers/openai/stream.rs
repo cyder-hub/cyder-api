@@ -71,6 +71,7 @@ impl From<UnifiedChunkResponse> for OpenAiChunkResponse {
                 }
 
                 let delta = OpenAiChunkDelta {
+                    images: None,
                     role,
                     content: if content.is_empty() {
                         None
@@ -134,6 +135,20 @@ impl From<OpenAiChunkResponse> for UnifiedChunkResponse {
                     if !text.is_empty() {
                         // Index 0 for text content for now
                         content.push(UnifiedContentPartDelta::TextDelta { index: 0, text });
+                    }
+                }
+
+                // Platform-native streaming chat image output (`delta.images`).
+                // The delta keeps the platform's own ordinal so replayed frames
+                // stay one fragment; no payload is decoded or downloaded here.
+                if let Some(images) = choice.delta.images {
+                    for (index, part) in images.into_iter().enumerate() {
+                        if let OpenAiContentPart::ImageUrl { image_url } = part {
+                            content.push(unified_delta_from_image_url(
+                                u32::try_from(index).unwrap_or(u32::MAX),
+                                image_url,
+                            ));
+                        }
                     }
                 }
 
@@ -367,6 +382,7 @@ pub(crate) fn transform_unified_stream_event_to_openai_event(
                 choices: vec![OpenAiChunkChoice {
                     index: 0,
                     delta: OpenAiChunkDelta {
+                        images: None,
                         role: Some(
                             match role {
                                 UnifiedRole::System => "system",
@@ -404,6 +420,7 @@ pub(crate) fn transform_unified_stream_event_to_openai_event(
                 choices: vec![OpenAiChunkChoice {
                     index: 0,
                     delta: OpenAiChunkDelta {
+                        images: None,
                         role: None,
                         content: Some(text),
                         reasoning_content: None,
@@ -433,6 +450,7 @@ pub(crate) fn transform_unified_stream_event_to_openai_event(
                 choices: vec![OpenAiChunkChoice {
                     index: 0,
                     delta: OpenAiChunkDelta {
+                        images: None,
                         role: None,
                         content: None,
                         reasoning_content: None,
@@ -465,6 +483,7 @@ pub(crate) fn transform_unified_stream_event_to_openai_event(
             choices: vec![OpenAiChunkChoice {
                 index: 0,
                 delta: OpenAiChunkDelta {
+                    images: None,
                     role: None,
                     content: None,
                     reasoning_content: None,
@@ -507,6 +526,7 @@ pub(crate) fn transform_unified_stream_event_to_openai_event(
             choices: vec![OpenAiChunkChoice {
                 index: 0,
                 delta: OpenAiChunkDelta {
+                    images: None,
                     role: None,
                     content: None,
                     reasoning_content: None,
@@ -543,6 +563,7 @@ pub(crate) fn transform_unified_stream_event_to_openai_event(
                 choices: vec![OpenAiChunkChoice {
                     index: 0,
                     delta: OpenAiChunkDelta {
+                        images: None,
                         role: None,
                         content: None,
                         reasoning_content: None,
@@ -571,6 +592,7 @@ pub(crate) fn transform_unified_stream_event_to_openai_event(
             choices: vec![OpenAiChunkChoice {
                 index: 0,
                 delta: OpenAiChunkDelta {
+                    images: None,
                     role: None,
                     content: None,
                     reasoning_content: None,
@@ -599,6 +621,7 @@ pub(crate) fn transform_unified_stream_event_to_openai_event(
                 choices: vec![OpenAiChunkChoice {
                     index: 0,
                     delta: OpenAiChunkDelta {
+                        images: None,
                         role: None,
                         content: None,
                         reasoning_content: Some(text),

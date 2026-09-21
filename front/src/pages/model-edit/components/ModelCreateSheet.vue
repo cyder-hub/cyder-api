@@ -17,6 +17,7 @@ import { toastController } from "@/services/uiFeedback";
 import { useModelStore } from "@/store/modelStore";
 import ModelBaseInfoForm from "./ModelBaseInfoForm.vue";
 import type { EditingModelData } from "../types";
+import { billingScenesForCapabilities } from "../composables/modelRateCardState";
 
 const props = defineProps<{ open: boolean; providerId: number | null }>();
 const emit = defineEmits<{
@@ -82,7 +83,9 @@ async function handleSave(): Promise<void> {
       default_image_tool_model_id: draft.value.default_image_tool_model_id,
       is_enabled: draft.value.is_enabled,
       direct_access_enabled: draft.value.direct_access_enabled,
-      billing_profiles: [],
+      billing_profiles: billingScenesForCapabilities(draft.value.capabilities).map(
+        (scene) => ({ scene, mode: "FREE", rate_card_id: null }),
+      ),
     });
     const projected: EditingModelData = {
       id: saved.id,

@@ -106,6 +106,15 @@ export interface RequestRecordListItem {
   visibility: ResponseVisibility;
   error_code: string | null;
   requested_model_name: string;
+  /**
+   * Current public name of the Logical Model the caller addressed, when the
+   * request was resolved through one.
+   */
+  logical_model_name: string | null;
+  /** Public name of the physical model that actually served the request. */
+  physical_model_name: string | null;
+  /** Upstream model name sent to the Provider; null until execution. */
+  upstream_model_name: string | null;
   received_at: number;
   total_duration_ms: number;
   first_response_body_after_ms: number | null;
@@ -137,6 +146,7 @@ export interface RequestRecordDetail extends RequestRecordListItem {
   usage_quantities: RequestUsageQuantity[];
   image_results: RequestImageResult[];
   cost_components: RequestCostComponent[];
+  cost_lines: RequestCostLine[];
   credit_settlement: RequestCreditSettlement | null;
   diagnostics: RequestDiagnostic[];
 }
@@ -170,6 +180,28 @@ export interface RequestImageResult {
   resolution_value: string | null;
   quality_namespace: string | null;
   quality_value: string | null;
+}
+
+/**
+ * One priced selector line of a rated component: the observed quantity, the
+ * Rate Card unit price it was quoted against, and the resulting amount.
+ */
+export interface RequestCostLine {
+  component_ordinal: number;
+  line_ordinal: number;
+  selector_kind: "REQUEST_COUNT" | "USAGE";
+  measure: string | null;
+  direction: string | null;
+  modality: string | null;
+  cache_kind: string | null;
+  purpose: string | null;
+  observation_scope: string | null;
+  quantity: number;
+  pricing_quantity: number;
+  unit_amount_picos: number;
+  amount_picos: number;
+  unit_price_source: string;
+  image_result_id: string | null;
 }
 
 export interface RequestCostComponent {

@@ -161,6 +161,12 @@ pub struct SessionContext {
 }
 
 impl SessionContext {
+    pub(in crate::transform) fn source_channel_api(
+        &self,
+    ) -> Option<cyder_domain::channel::ChannelApiIdentity> {
+        self.source_channel_api
+    }
+
     pub(in crate::transform) fn set_source_channel_api(
         &mut self,
         identity: cyder_domain::channel::ChannelApiIdentity,

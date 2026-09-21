@@ -522,3 +522,44 @@ fn test_update_session_from_item_lifecycle_events_tracks_item_and_part_indices()
         Some(&"msg_1".to_string())
     );
 }
+
+#[test]
+fn r104_r107_chat_image_deltas_count_as_output_images() {
+    let mut openai = StreamTransformer::new(
+        &crate::test_transform_context(),
+        UpstreamProtocol::Openai,
+        DownstreamProtocol::Openai,
+    );
+    openai
+        .transform_event_with_observation(sse(json!({
+            "id": "chatcmpl-images",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": "example-vendor/example-chat-model",
+            "choices": [{
+                "index": 0,
+                "delta": {"images": [
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,YQ=="}}
+                ]}
+            }]
+        })
+        .to_string()))
+        .expect("a native chat image delta must not fail the stream");
+    assert_eq!(openai.materialized_output_image_count().unwrap(), Some(1));
+
+    // A text-only chunk still reports an exact zero rather than unknown.
+    let mut text_only = StreamTransformer::new(
+        &crate::test_transform_context(),
+        UpstreamProtocol::Openai,
+        DownstreamProtocol::Openai,
+    );
+    text_only
+        .transform_event_with_observation(sse(
+            r#"{"id":"chatcmpl-text","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"}}]}"#,
+        ))
+        .unwrap();
+    assert_eq!(
+        text_only.materialized_output_image_count().unwrap(),
+        Some(0)
+    );
+}

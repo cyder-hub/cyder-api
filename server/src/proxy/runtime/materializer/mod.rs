@@ -63,6 +63,58 @@ pub(in crate::proxy) struct MaterializedRequest {
     pub channel_target: ChannelRequestTarget,
 }
 
+/// OpenRouter's image schema accepts a normalized tier (`512`/`1K`/`2K`/`4K`)
+/// as well as explicit pixels, and carries the tier in its own `resolution`
+/// field. A tier is recorded as a request-declared tier, never converted into
+/// guessed pixel dimensions, so the generic `WIDTHxHEIGHT` parser cannot
+/// pre-empt a legal platform value.
+fn openrouter_size_tier(value: &str) -> bool {
+    matches!(value, "512" | "1K" | "2K" | "4K")
+}
+
+fn image_spec_from_request_for_channel(
+    target: &ExecutionTarget,
+    size: Option<&str>,
+    quality: Option<&str>,
+    resolution: Option<&str>,
+    namespace: &str,
+) -> Result<ImageSpec, ProxyError> {
+    if target.provider.channel_type != cyder_domain::channel::ChannelType::Openrouter {
+        return image_spec_from_request(size, quality, namespace);
+    }
+    let tier = match (size.filter(|value| *value != "auto"), resolution) {
+        (Some(size), _) if openrouter_size_tier(size) => Some(size),
+        (_, Some(resolution)) => Some(resolution),
+        _ => None,
+    };
+    if let Some(tier) = tier {
+        if !openrouter_size_tier(tier) {
+            return Err(patch_validation_error(
+                "/resolution",
+                "image resolution tier is invalid",
+            ));
+        }
+        let quality = quality
+            .map(|value| {
+                NamespacedImageSpecValue::new(namespace, value, ImageSpecSource::RequestDeclared)
+                    .map_err(|_| patch_validation_error("/quality", "image quality is invalid"))
+            })
+            .transpose()?;
+        return Ok(ImageSpec {
+            width: None,
+            height: None,
+            resolution_tier: Some(
+                NamespacedImageSpecValue::new(namespace, tier, ImageSpecSource::RequestDeclared)
+                    .map_err(|_| {
+                        patch_validation_error("/resolution", "image resolution tier is invalid")
+                    })?,
+            ),
+            quality,
+        });
+    }
+    image_spec_from_request(size, quality, namespace)
+}
+
 fn image_spec_from_request(
     size: Option<&str>,
     quality: Option<&str>,
@@ -425,7 +477,8 @@ pub(in crate::proxy) async fn materialize_images_request(
         target.provider.channel_type == cyder_domain::channel::ChannelType::Cliproxyapi;
     let siliconflow =
         target.provider.channel_type == cyder_domain::channel::ChannelType::Siliconflow;
-    if !cliproxyapi && !siliconflow && !request.extensions.is_empty() {
+    let openrouter = target.provider.channel_type == cyder_domain::channel::ChannelType::Openrouter;
+    if !cliproxyapi && !siliconflow && !openrouter && !request.extensions.is_empty() {
         return Err(images_request_materialization_error(
             "the selected channel does not accept image extension fields",
         ));
@@ -453,6 +506,13 @@ pub(in crate::proxy) async fn materialize_images_request(
     } else if siliconflow {
         materialize_siliconflow_images_request(request, upstream_model(target), attachments)
             .map_err(|error| images_request_materialization_error(&error.to_string()))?
+    } else if openrouter {
+        cyder_transform::openrouter_images::materialize_openrouter_images_request(
+            request,
+            upstream_model(target),
+            attachments,
+        )
+        .map_err(|error| images_request_materialization_error(&error.to_string()))?
     } else {
         materialize_openai_images_request(request, upstream_model(target), attachments)
             .map_err(|error| images_request_materialization_error(&error.to_string()))?
@@ -507,6 +567,12 @@ pub(in crate::proxy) async fn materialize_images_request(
         } else if siliconflow {
             validate_materialized_siliconflow_request(&patch_body, request.operation)
                 .map_err(|error| images_request_materialization_error(&error.to_string()))?;
+        } else if openrouter {
+            cyder_transform::openrouter_images::validate_materialized_openrouter_images_request(
+                &patch_body,
+                request.operation,
+            )
+            .map_err(|error| images_request_materialization_error(&error.to_string()))?;
         }
         materialized.body = serde_json::to_vec(&patch_body)
             .map(Bytes::from)
@@ -540,6 +606,8 @@ pub(in crate::proxy) async fn materialize_images_request(
         "gemini.images"
     } else if siliconflow {
         "siliconflow.images"
+    } else if openrouter {
+        "openrouter"
     } else {
         "openai.images"
     };
@@ -555,7 +623,14 @@ pub(in crate::proxy) async fn materialize_images_request(
     } else {
         (request.size.as_deref(), request.quality.as_deref())
     };
-    let image_spec = image_spec_from_request(patched_size, patched_quality, namespace)?;
+    let patched_resolution = patch_body.get("resolution").and_then(Value::as_str);
+    let image_spec = image_spec_from_request_for_channel(
+        target,
+        patched_size,
+        patched_quality,
+        patched_resolution,
+        namespace,
+    )?;
     Ok(MaterializedRequest {
         final_url: url.to_string(),
         final_headers: headers,
@@ -567,6 +642,7 @@ pub(in crate::proxy) async fn materialize_images_request(
             bridge_to_gemini,
             cliproxyapi,
             siliconflow,
+            openrouter,
         },
         usage_profile,
         input_image_count: i64::try_from(request.images.len()).unwrap_or(i64::MAX),

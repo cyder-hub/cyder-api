@@ -29,13 +29,8 @@
       </section>
 
       <section>
-        <h2 class="mb-3 text-sm font-semibold">{{ t("recordV2.usageAndImages") }}</h2>
-        <RecordUsagePanel :record="record" />
-      </section>
-
-      <section>
-        <h2 class="mb-3 text-sm font-semibold">{{ t("recordV2.costAndSettlement") }}</h2>
-        <RecordCostPanel :record="record" />
+        <h2 class="mb-3 text-sm font-semibold">{{ t("recordV2.usageAndCost") }}</h2>
+        <RecordUsageCostPanel :record="record" />
       </section>
 
       <section>
@@ -57,8 +52,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { RequestRecordDetail } from "@/services/types";
 import { formatDate, formatMilliseconds, getStatusBadgeVariant } from "../composables/recordFormat";
-import RecordUsagePanel from "./RecordUsagePanel.vue";
-import RecordCostPanel from "./RecordCostPanel.vue";
+import RecordUsageCostPanel from "./RecordUsageCostPanel.vue";
 
 defineProps<{ loading: boolean; error: string | null; record: RequestRecordDetail | null }>();
 defineEmits<{ retry: []; "open-diagnostics": [] }>();

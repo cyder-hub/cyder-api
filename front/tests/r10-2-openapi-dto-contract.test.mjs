@@ -56,9 +56,15 @@ test("R10.2 Manager OpenAPI and frontend DTOs expose the same current image mana
     "usage_quantities",
     "image_results",
     "cost_components",
+    "cost_lines",
+    "unit_amount_picos",
     "credit_settlement",
     "diagnostics_schema_version",
     "artifact_schema_version",
+    "requested_model_name",
+    "logical_model_name",
+    "physical_model_name",
+    "upstream_model_name",
   ]) {
     assert.match(recordDoc, new RegExp(`\\b${field}\\b`));
     assert.match(recordTypes, new RegExp(`\\b${field}\\b`));

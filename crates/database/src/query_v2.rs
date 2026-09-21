@@ -57,6 +57,13 @@ pub struct RequestSummaryV2 {
     pub visibility: String,
     pub error_code: Option<String>,
     pub requested_model_name: String,
+    /// Current public name of the Logical Model the caller addressed, when the
+    /// request was resolved through one.
+    pub logical_model_name: Option<String>,
+    /// Public name of the physical model that actually served the request.
+    pub physical_model_name: Option<String>,
+    /// Upstream model name sent to the Provider; absent until execution.
+    pub upstream_model_name: Option<String>,
     pub received_at: i64,
     pub total_duration_ms: i64,
     pub first_response_body_after_ms: Option<i64>,
@@ -187,6 +194,35 @@ pub struct RequestCreditSettlementComponentV2 {
     pub account_currency_code: Option<String>,
     pub converted_amount_picos: Option<i64>,
     pub issue_code: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RequestCostIssueV2 {
+    pub component_ordinal: i64,
+    pub issue_ordinal: i64,
+    pub code: String,
+    pub detail: Option<String>,
+}
+
+/// One priced selector line of a rated component: the observed quantity, the
+/// Rate Card unit price it was quoted against, and the resulting amount.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RequestCostLineV2 {
+    pub component_ordinal: i64,
+    pub line_ordinal: i64,
+    pub selector_kind: String,
+    pub measure: Option<String>,
+    pub direction: Option<String>,
+    pub modality: Option<String>,
+    pub cache_kind: Option<String>,
+    pub purpose: Option<String>,
+    pub observation_scope: Option<String>,
+    pub quantity: i64,
+    pub pricing_quantity: i64,
+    pub unit_amount_picos: i64,
+    pub amount_picos: i64,
+    pub unit_price_source: String,
+    pub image_result_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -396,6 +432,12 @@ struct RequestSummaryRow {
     error_code: Option<String>,
     #[diesel(sql_type = Text)]
     requested_model_name: String,
+    #[diesel(sql_type = Nullable<Text>)]
+    logical_model_name: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    physical_model_name: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    upstream_model_name: Option<String>,
     #[diesel(sql_type = BigInt)]
     received_at: i64,
     #[diesel(sql_type = BigInt)]
@@ -458,6 +500,52 @@ struct CostComponentRow {
     source_amount_picos: Option<i64>,
     #[diesel(sql_type = Nullable<BigInt>)]
     usd_amount_picos: Option<i64>,
+}
+
+#[derive(QueryableByName)]
+struct CostIssueRow {
+    #[diesel(sql_type = BigInt)]
+    component_ordinal: i64,
+    #[diesel(sql_type = BigInt)]
+    issue_ordinal: i64,
+    #[diesel(sql_type = Text)]
+    code: String,
+    #[diesel(sql_type = Nullable<Text>)]
+    detail: Option<String>,
+}
+
+#[derive(QueryableByName)]
+struct CostLineRow {
+    #[diesel(sql_type = BigInt)]
+    component_ordinal: i64,
+    #[diesel(sql_type = BigInt)]
+    line_ordinal: i64,
+    #[diesel(sql_type = Text)]
+    selector_kind: String,
+    #[diesel(sql_type = Nullable<Text>)]
+    measure: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    direction: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    modality: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    cache_kind: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    purpose: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    observation_scope: Option<String>,
+    #[diesel(sql_type = BigInt)]
+    quantity: i64,
+    #[diesel(sql_type = BigInt)]
+    pricing_quantity: i64,
+    #[diesel(sql_type = BigInt)]
+    unit_amount_picos: i64,
+    #[diesel(sql_type = BigInt)]
+    amount_picos: i64,
+    #[diesel(sql_type = Text)]
+    unit_price_source: String,
+    #[diesel(sql_type = Nullable<Text>)]
+    image_result_id: Option<String>,
 }
 
 #[derive(QueryableByName)]
@@ -922,6 +1010,7 @@ impl QueryV2Repository {
                           FROM request_usage_quantity GROUP BY request_record_id
                     )
                     SELECT CAST(1 AS BIGINT) AS total_count,r.record_id,r.request_id,r.api_key_id,kv.name AS api_key_name,r.operation,r.status,r.terminal_stage,r.visibility,r.error_code,r.requested_model_name,r.received_at,
+                           lm.current_public_name AS logical_model_name,ec.public_name AS physical_model_name,ec.upstream_model_name AS upstream_model_name,
                            r.total_duration_ms,r.first_response_body_after_ms,r.first_token_after_ms,CAST(1 AS BIGINT) AS request_count,
                            u.completeness AS usage_completeness,u.finality AS usage_finality,
                            us.known_input_tokens,us.known_cache_read_input_tokens,us.known_output_tokens,us.known_input_images,us.known_output_images,
@@ -934,6 +1023,8 @@ impl QueryV2Repository {
                            usd.usd_amount_picos
                       FROM request_record r
                       JOIN api_key_version kv ON kv.id=r.api_key_version_id AND kv.api_key_id=r.api_key_id
+                 LEFT JOIN logical_model lm ON lm.id=r.logical_model_id
+                 LEFT JOIN request_execution_component ec ON ec.request_record_id=r.record_id AND ec.component_role='PRIMARY'
                  LEFT JOIN request_usage_fact u ON u.request_record_id=r.record_id
                  LEFT JOIN usage_summary us ON us.request_record_id=r.record_id
                  LEFT JOIN cost_fact f ON f.request_record_id=r.record_id
@@ -1384,6 +1475,7 @@ impl QueryV2Repository {
                                 SELECT CAST(0 AS BIGINT) AS total_count, r.record_id, r.request_id, r.api_key_id, kv.name AS api_key_name, r.operation, r.status,
                                        r.terminal_stage, r.visibility, r.error_code,
                                        r.requested_model_name, r.received_at,
+                                       lm.current_public_name AS logical_model_name, ec.public_name AS physical_model_name, ec.upstream_model_name AS upstream_model_name,
                                        r.total_duration_ms, r.first_response_body_after_ms, r.first_token_after_ms,
                                        CAST(1 AS BIGINT) AS request_count,
                                        u.completeness AS usage_completeness, u.finality AS usage_finality,
@@ -1399,6 +1491,8 @@ impl QueryV2Repository {
                                        usd.usd_amount_picos
                                   FROM request_record r
                                   JOIN api_key_version kv ON kv.id=r.api_key_version_id AND kv.api_key_id=r.api_key_id
+                             LEFT JOIN logical_model lm ON lm.id=r.logical_model_id
+                             LEFT JOIN request_execution_component ec ON ec.request_record_id=r.record_id AND ec.component_role='PRIMARY'
                              LEFT JOIN request_usage_fact u ON u.request_record_id=r.record_id
                              LEFT JOIN usage_summary us ON us.request_record_id=r.record_id
                              LEFT JOIN cost_fact f ON f.request_record_id=r.record_id
@@ -1613,6 +1707,7 @@ impl QueryV2Repository {
                                 SELECT x.total_count,r.record_id,r.request_id,r.api_key_id,kv.name AS api_key_name,
                                        r.operation,r.status,r.terminal_stage,r.visibility,r.error_code,
                                        r.requested_model_name,r.received_at,r.total_duration_ms,
+                                       lm.current_public_name AS logical_model_name,ec.public_name AS physical_model_name,ec.upstream_model_name AS upstream_model_name,
                                        r.first_response_body_after_ms,r.first_token_after_ms,
                                        CAST(1 AS BIGINT) AS request_count,
                                        u.completeness AS usage_completeness,u.finality AS usage_finality,
@@ -1628,6 +1723,8 @@ impl QueryV2Repository {
                                        usd.usd_amount_picos
                                   FROM filtered x JOIN request_record r ON r.record_id=x.record_id
                                   JOIN api_key_version kv ON kv.id=r.api_key_version_id AND kv.api_key_id=r.api_key_id
+                             LEFT JOIN logical_model lm ON lm.id=r.logical_model_id
+                             LEFT JOIN request_execution_component ec ON ec.request_record_id=r.record_id AND ec.component_role='PRIMARY'
                              LEFT JOIN request_usage_fact u ON u.request_record_id=r.record_id
                              LEFT JOIN usage_summary us ON us.request_record_id=r.record_id
                              LEFT JOIN cost_fact cf ON cf.request_record_id=r.record_id
@@ -1694,6 +1791,34 @@ impl QueryV2Repository {
             async_db_execute!(connection as conn, no_models, {
                 let rows = diesel_async::RunQueryDsl::load::<CostComponentRow>(diesel::sql_query("SELECT c.component_ordinal,e.component_role,e.provider_id,e.model_id,c.status AS rating_status,c.currency_code AS source_currency_code,c.adjusted_subtotal_picos AS source_amount_picos,u.usd_amount_picos FROM cost_component c JOIN request_execution_component e ON e.request_record_id=c.request_record_id AND e.component_ordinal=c.component_ordinal LEFT JOIN cost_usd_component u ON u.request_record_id=c.request_record_id AND u.component_ordinal=c.component_ordinal WHERE c.request_record_id=$1 ORDER BY c.component_ordinal").bind::<BigInt,_>(request_record_id), &mut **conn).await.map_err(PersistenceError::from)?;
                 Ok(rows.into_iter().map(|row| RequestCostComponentV2 { component_ordinal: row.component_ordinal, component_role: row.component_role, provider_id: row.provider_id, model_id: row.model_id, rating_status: row.rating_status, source_currency_code: row.source_currency_code, source_amount_picos: row.source_amount_picos, usd_amount_picos: row.usd_amount_picos }).collect())
+            })
+        })).await
+    }
+
+    /// The priced selector lines of a request, in component and line order.
+    pub async fn load_cost_lines(
+        database: &DatabaseRuntime,
+        request_record_id: i64,
+    ) -> Result<Vec<RequestCostLineV2>, PersistenceError> {
+        database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, {
+                let rows = diesel_async::RunQueryDsl::load::<CostLineRow>(diesel::sql_query("SELECT component_ordinal,line_ordinal,selector_kind,measure,direction,modality,cache_kind,purpose,observation_scope,quantity,pricing_quantity,unit_amount_picos,amount_picos,unit_price_source,image_result_id FROM cost_line WHERE request_record_id=$1 ORDER BY component_ordinal,line_ordinal").bind::<BigInt,_>(request_record_id), &mut **conn).await.map_err(PersistenceError::from)?;
+                Ok(rows.into_iter().map(|row| RequestCostLineV2 { component_ordinal: row.component_ordinal, line_ordinal: row.line_ordinal, selector_kind: row.selector_kind, measure: row.measure, direction: row.direction, modality: row.modality, cache_kind: row.cache_kind, purpose: row.purpose, observation_scope: row.observation_scope, quantity: row.quantity, pricing_quantity: row.pricing_quantity, unit_amount_picos: row.unit_amount_picos, amount_picos: row.amount_picos, unit_price_source: row.unit_price_source, image_result_id: row.image_result_id }).collect())
+            })
+        })).await
+    }
+
+    /// The typed issues a terminal rating recorded for a request. They are the
+    /// operator-visible reason a component stayed unrated (for example an
+    /// image price table without a trusted specification).
+    pub async fn load_cost_issues(
+        database: &DatabaseRuntime,
+        request_record_id: i64,
+    ) -> Result<Vec<RequestCostIssueV2>, PersistenceError> {
+        database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, {
+                let rows = diesel_async::RunQueryDsl::load::<CostIssueRow>(diesel::sql_query("SELECT component_ordinal,issue_ordinal,code,detail FROM cost_issue WHERE request_record_id=$1 ORDER BY component_ordinal,issue_ordinal").bind::<BigInt,_>(request_record_id), &mut **conn).await.map_err(PersistenceError::from)?;
+                Ok(rows.into_iter().map(|row| RequestCostIssueV2 { component_ordinal: row.component_ordinal, issue_ordinal: row.issue_ordinal, code: row.code, detail: row.detail }).collect())
             })
         })).await
     }
@@ -2293,6 +2418,9 @@ fn map_request_summary(row: RequestSummaryRow) -> RequestSummaryV2 {
         visibility: row.visibility,
         error_code: row.error_code,
         requested_model_name: row.requested_model_name,
+        logical_model_name: row.logical_model_name,
+        physical_model_name: row.physical_model_name,
+        upstream_model_name: row.upstream_model_name,
         received_at: row.received_at,
         total_duration_ms: row.total_duration_ms,
         first_response_body_after_ms: row.first_response_body_after_ms,

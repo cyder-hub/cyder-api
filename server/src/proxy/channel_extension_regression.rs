@@ -120,6 +120,44 @@ fn expected_upstream_path(api_id: ChannelApiId, stream: bool) -> &'static str {
     }
 }
 
+/// OpenRouter keeps one `/api/v1` root and appends the platform path.
+fn expected_openrouter_path(api_id: ChannelApiId) -> &'static str {
+    match api_id {
+        ChannelApiId::ChatCompletions => "/api/v1/chat/completions",
+        ChannelApiId::Responses => "/api/v1/responses",
+        ChannelApiId::Messages => "/api/v1/messages",
+        _ => unreachable!("OpenRouter conversation matrix only contains three APIs"),
+    }
+}
+
+/// OpenCode Zen keeps one `/v1` root and reuses the shared protocol paths.
+fn expected_zen_path(api_id: ChannelApiId, stream: bool) -> &'static str {
+    match (api_id, stream) {
+        (ChannelApiId::ChatCompletions, _) => "/v1/chat/completions",
+        (ChannelApiId::Responses, _) => "/v1/responses",
+        (ChannelApiId::Messages, _) => "/v1/messages",
+        (ChannelApiId::GenerateContent, false) => "/v1/models/upstream-image-model:generateContent",
+        (ChannelApiId::GenerateContent, true) => {
+            "/v1/models/upstream-image-model:streamGenerateContent"
+        }
+        _ => unreachable!("Zen conversation matrix only contains four APIs"),
+    }
+}
+
+/// The credential carrier is per entry: Chat/Responses use Bearer, Messages
+/// uses `x-api-key` and GenerateContent uses `x-goog-api-key`.
+fn expected_auth(channel: ChannelType, api_id: ChannelApiId) -> (&'static str, &'static str) {
+    match (channel, api_id) {
+        (ChannelType::OpencodeZen, ChannelApiId::Messages) => {
+            ("x-api-key", "r102-image-provider-secret")
+        }
+        (ChannelType::OpencodeZen, ChannelApiId::GenerateContent) => {
+            ("x-goog-api-key", "r102-image-provider-secret")
+        }
+        _ => ("authorization", "Bearer r102-image-provider-secret"),
+    }
+}
+
 async fn dispatch_public_conversation(
     fixture: &ImageRouterFixture,
     protocol: DownstreamProtocol,
@@ -177,7 +215,7 @@ async fn dispatch_public_conversation(
 }
 
 #[tokio::test]
-async fn all_48_new_channel_conversation_cells_cross_the_real_router_once() {
+async fn r104_r107_all_104_declared_channel_conversation_cells_cross_the_real_router_once() {
     let targets = [
         (ChannelType::Cliproxyapi, ChannelApiId::ChatCompletions),
         (ChannelType::Cliproxyapi, ChannelApiId::Responses),
@@ -185,6 +223,13 @@ async fn all_48_new_channel_conversation_cells_cross_the_real_router_once() {
         (ChannelType::Cliproxyapi, ChannelApiId::GenerateContent),
         (ChannelType::Siliconflow, ChannelApiId::ChatCompletions),
         (ChannelType::Siliconflow, ChannelApiId::Messages),
+        (ChannelType::Openrouter, ChannelApiId::ChatCompletions),
+        (ChannelType::Openrouter, ChannelApiId::Responses),
+        (ChannelType::Openrouter, ChannelApiId::Messages),
+        (ChannelType::OpencodeZen, ChannelApiId::ChatCompletions),
+        (ChannelType::OpencodeZen, ChannelApiId::Responses),
+        (ChannelType::OpencodeZen, ChannelApiId::Messages),
+        (ChannelType::OpencodeZen, ChannelApiId::GenerateContent),
     ];
     let protocols = [
         DownstreamProtocol::Openai,
@@ -235,18 +280,58 @@ async fn all_48_new_channel_conversation_cells_cross_the_real_router_once() {
             assert_eq!(requests.len(), protocols.len());
             for request in requests {
                 assert_eq!(request.method, axum::http::Method::POST);
-                assert_eq!(request.path, expected_upstream_path(api_id, stream));
+                let wire: Value = serde_json::from_slice(&request.body).unwrap();
+                match channel {
+                    ChannelType::Openrouter => {
+                        assert_eq!(request.path, expected_openrouter_path(api_id));
+                        assert_eq!(request.query, None);
+                        // The administrator policy is materialized on the real
+                        // upstream body for all three conversation APIs.
+                        assert_eq!(wire["provider"]["require_parameters"], true);
+                    }
+                    ChannelType::OpencodeZen => {
+                        assert_eq!(request.path, expected_zen_path(api_id, stream));
+                        if api_id == ChannelApiId::GenerateContent {
+                            assert_eq!(request.query.as_deref(), stream.then_some("alt=sse"));
+                        } else {
+                            assert_eq!(request.query, None);
+                        }
+                    }
+                    _ => {
+                        assert_eq!(request.path, expected_upstream_path(api_id, stream));
+                        if api_id == ChannelApiId::GenerateContent {
+                            assert_eq!(request.query.as_deref(), stream.then_some("alt=sse"));
+                        } else {
+                            assert_eq!(request.query, None);
+                        }
+                    }
+                }
+                // Exactly the selected entry's credential carrier is installed.
+                let (auth_header, auth_value) = expected_auth(channel, api_id);
                 assert_eq!(
-                    request.headers.get("authorization").unwrap(),
-                    "Bearer r102-image-provider-secret"
+                    request
+                        .headers
+                        .get(auth_header)
+                        .and_then(|value| value.to_str().ok()),
+                    Some(auth_value),
+                    "{channel:?}/{api_id:?}"
                 );
-                assert!(!request.headers.contains_key("x-goog-api-key"));
-                assert!(!request.headers.contains_key("x-api-key"));
-                if api_id == ChannelApiId::GenerateContent {
-                    assert_eq!(request.query.as_deref(), stream.then_some("alt=sse"));
-                } else {
-                    assert_eq!(request.query, None);
-                    let wire: Value = serde_json::from_slice(&request.body).unwrap();
+                for absent in ["authorization", "x-goog-api-key", "x-api-key"] {
+                    assert_eq!(
+                        request.headers.contains_key(absent),
+                        absent == auth_header,
+                        "{channel:?}/{api_id:?}/{absent}"
+                    );
+                }
+                assert_eq!(
+                    request.headers.contains_key("anthropic-version"),
+                    matches!(
+                        (channel, api_id),
+                        (ChannelType::OpencodeZen, ChannelApiId::Messages)
+                    ),
+                    "{channel:?}/{api_id:?}"
+                );
+                if api_id != ChannelApiId::GenerateContent {
                     assert_eq!(wire["model"], "upstream-image-model");
                     assert_eq!(wire["stream"], stream);
                 }
@@ -255,7 +340,92 @@ async fn all_48_new_channel_conversation_cells_cross_the_real_router_once() {
             fixture.close().await;
         }
     }
-    assert_eq!(cells, 48);
+    assert_eq!(cells, 104);
+}
+
+#[tokio::test]
+async fn r104_r107_openrouter_policy_and_hosted_controls_are_refused_with_zero_upstream_calls() {
+    let upstream = MockUpstream::spawn_raw("application/json", Bytes::from_static(CHAT_JSON)).await;
+    let fixture = ImageRouterFixture::new_for_conversation_api(
+        "r104-openrouter-policy-refusal.sqlite",
+        ChannelType::Openrouter,
+        ChannelApiId::ChatCompletions,
+        &upstream.base_url,
+    )
+    .await;
+    let model = fixture.requested_model().to_owned();
+    for body in [
+        json!({
+            "model": model,
+            "messages": [{"role":"user","content":"hi"}],
+            "provider": {"require_parameters": false}
+        }),
+        json!({
+            "model": model,
+            "messages": [{"role":"user","content":"hi"}],
+            "models": ["example-vendor/other-model"]
+        }),
+        json!({
+            "model": model,
+            "messages": [{"role":"user","content":"hi"}],
+            "plugins": [{"id":"web"}]
+        }),
+        json!({
+            "model": model,
+            "messages": [{"role":"user","content":"hi"}],
+            "tools": [{"type":"openrouter:image_generation"}]
+        }),
+    ] {
+        let (response, request_id) = fixture
+            .post_json("/openai/v1/chat/completions", body.clone())
+            .await;
+        let (status, _) = consume(response).await;
+        assert_ne!(status, StatusCode::OK, "{body}");
+        // The refused request is recorded without any upstream call.
+        fixture
+            .assert_v17(&request_id, "CONVERSATION", "ERROR", false)
+            .await;
+    }
+    assert!(
+        upstream.requests().await.is_empty(),
+        "a refused control must never reach the upstream"
+    );
+    upstream.stop().await;
+    fixture.close().await;
+
+    // The same surface succeeds while the gateway applies the administrator
+    // policy on top of a legal caller routing preference.
+    let upstream = MockUpstream::spawn_raw("application/json", Bytes::from_static(CHAT_JSON)).await;
+    let fixture = ImageRouterFixture::new_for_conversation_api(
+        "r104-openrouter-policy-accept.sqlite",
+        ChannelType::Openrouter,
+        ChannelApiId::ChatCompletions,
+        &upstream.base_url,
+    )
+    .await;
+    let model = fixture.requested_model().to_owned();
+    let (response, request_id) = fixture
+        .post_json(
+            "/openai/v1/chat/completions",
+            json!({
+                "model": model,
+                "messages": [{"role":"user","content":"hi"}],
+                "provider": {"only": ["example-provider"]}
+            }),
+        )
+        .await;
+    let (status, body) = consume(response).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    fixture
+        .assert_v17(&request_id, "CONVERSATION", "SUCCESS", true)
+        .await;
+    let requests = upstream.requests().await;
+    assert_eq!(requests.len(), 1);
+    let wire: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(wire["provider"]["only"], json!(["example-provider"]));
+    assert_eq!(wire["provider"]["require_parameters"], true);
+    upstream.stop().await;
+    fixture.close().await;
 }
 
 #[tokio::test]
@@ -321,6 +491,1520 @@ async fn postgres_new_channel_router_persists_one_v17_graph() {
     fixture
         .assert_v17(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
+    upstream.stop().await;
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn r104_r107_zen_single_entry_instances_never_dispatch_a_disabled_entry() {
+    // An administrator splits a Zen instance per entry and enables only the API
+    // that entry serves. Every request that succeeds must cross the enabled
+    // entry's own path; a request that cannot be served must be refused with
+    // zero upstream calls. A disabled entry is never selected or dispatched.
+    let protocols = [
+        DownstreamProtocol::Openai,
+        DownstreamProtocol::Responses,
+        DownstreamProtocol::Anthropic,
+        DownstreamProtocol::Gemini,
+    ];
+    let mut served = 0usize;
+    let mut refused = 0usize;
+    for enabled in [
+        ChannelApiId::ChatCompletions,
+        ChannelApiId::Responses,
+        ChannelApiId::Messages,
+        ChannelApiId::GenerateContent,
+    ] {
+        for stream in [false, true] {
+            for protocol in protocols {
+                // One isolated instance per cell keeps every cell's evidence
+                // graph independent, matching the other Router regressions.
+                let (content_type, body) = upstream_response(enabled, stream);
+                let upstream =
+                    MockUpstream::spawn_raw(content_type, Bytes::from_static(body)).await;
+                let fixture = ImageRouterFixture::new_for_conversation_api(
+                    &format!("r104-zen-single-{enabled:?}-{protocol:?}-{stream}.sqlite"),
+                    ChannelType::OpencodeZen,
+                    enabled,
+                    &upstream.base_url,
+                )
+                .await;
+
+                let (response, request_id) =
+                    dispatch_public_conversation(&fixture, protocol, stream).await;
+                let (status, body) = consume(response).await;
+                let requests = upstream.requests().await;
+                if status == StatusCode::OK {
+                    assert_eq!(
+                        requests.len(),
+                        1,
+                        "{enabled:?}/{protocol:?}/{stream}: {body}"
+                    );
+                    assert_eq!(
+                        requests[0].path,
+                        expected_zen_path(enabled, stream),
+                        "{enabled:?}/{protocol:?}/stream={stream} must use the enabled entry"
+                    );
+                    fixture
+                        .assert_v17(&request_id, "CONVERSATION", "SUCCESS", true)
+                        .await;
+                    served += 1;
+                } else {
+                    assert!(
+                        requests.is_empty(),
+                        "{enabled:?}/{protocol:?}/stream={stream} was refused and must not dispatch"
+                    );
+                    refused += 1;
+                }
+                upstream.stop().await;
+                fixture.close().await;
+            }
+        }
+    }
+    // Zen serves every downstream protocol through its four entries, and all
+    // four entries are reachable from at least one downstream.
+    assert_eq!(served, 4 * 2 * 4);
+    assert_eq!(refused, 0);
+}
+
+#[tokio::test]
+async fn r104_r107_zen_upstream_entry_error_is_reported_once_without_reselection() {
+    // A model/entry mismatch is the upstream's answer. Cyder reports the single
+    // real failure, keeps the executed fact and never tries another entry.
+    let upstream = MockUpstream::spawn_raw_status(
+        StatusCode::BAD_REQUEST,
+        "application/json",
+        Bytes::from_static(br#"{"error":{"message":"model not available on this entry","type":"invalid_request_error"}}"#),
+    )
+    .await;
+    let fixture = ImageRouterFixture::new_for_conversation_api(
+        "r104-zen-entry-error.sqlite",
+        ChannelType::OpencodeZen,
+        ChannelApiId::ChatCompletions,
+        &upstream.base_url,
+    )
+    .await;
+    let (response, request_id) =
+        dispatch_public_conversation(&fixture, DownstreamProtocol::Openai, false).await;
+    let (status, body) = consume(response).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    fixture
+        .assert_v17(&request_id, "CONVERSATION", "ERROR", true)
+        .await;
+    assert_eq!(
+        upstream.requests().await.len(),
+        1,
+        "a Zen entry error is reported once and never re-dispatched"
+    );
+    upstream.stop().await;
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn r104_r107_zen_undeclared_operations_are_refused_with_zero_upstream_calls() {
+    // Zen declares four conversation entries and nothing else: no Images,
+    // Embedding, Rerank or CountTokens. Those operations must fail locally so
+    // the upstream call count stays exactly zero.
+    let upstream = MockUpstream::spawn_raw("application/json", Bytes::from_static(CHAT_JSON)).await;
+    let fixture = ImageRouterFixture::new_for_conversation_api(
+        "r104-zen-undeclared-operations.sqlite",
+        ChannelType::OpencodeZen,
+        ChannelApiId::ChatCompletions,
+        &upstream.base_url,
+    )
+    .await;
+    let model = fixture.requested_model().to_owned();
+    for (path, body) in [
+        (
+            "/openai/v1/embeddings",
+            json!({"model": model, "input": "hi"}),
+        ),
+        (
+            "/openai/v1/rerank",
+            json!({"model": model, "query": "q", "documents": ["a"]}),
+        ),
+        (
+            "/openai/v1/images/generations",
+            json!({"model": model, "prompt": "a synthetic pattern"}),
+        ),
+    ] {
+        let (response, _) = fixture.post_json(path, body).await;
+        let (status, _) = consume(response).await;
+        assert_ne!(status, StatusCode::OK, "{path} must not be served by Zen");
+    }
+    let (response, _) = fixture
+        .post_gemini_json(
+            &format!("/gemini/v1beta/models/{model}:countTokens"),
+            json!({"contents":[{"role":"user","parts":[{"text":"hi"}]}]}),
+        )
+        .await;
+    let (status, _) = consume(response).await;
+    assert_ne!(status, StatusCode::OK, "Zen declares no CountTokens entry");
+    assert!(
+        upstream.requests().await.is_empty(),
+        "an undeclared operation must never reach the upstream"
+    );
+    upstream.stop().await;
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn r104_r107_zen_cost_frames_never_become_output_usage_or_failure() {
+    // The oa-compat cost frame is platform metadata: the downstream response
+    // must contain exactly the model text, the persisted request must be a
+    // success with the real token usage, and the frame must not add a
+    // completion or an error.
+    let sse = concat!(
+        "data: {\"id\":\"zen-meta\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"upstream-image-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"zen-meta\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"upstream-image-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"zen-meta\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"upstream-image-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":1,\"total_tokens\":3}}\n\n",
+        "data: {\"choices\":[],\"cost\":\"0.000123\"}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let upstream =
+        MockUpstream::spawn_raw("text/event-stream", Bytes::from_static(sse.as_bytes())).await;
+    let fixture = ImageRouterFixture::new_for_conversation_api(
+        "r104-zen-cost-frame.sqlite",
+        ChannelType::OpencodeZen,
+        ChannelApiId::ChatCompletions,
+        &upstream.base_url,
+    )
+    .await;
+    let (response, request_id) =
+        dispatch_public_conversation(&fixture, DownstreamProtocol::Openai, true).await;
+    let (status, body) = consume(response).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let downstream = body.to_string();
+    assert!(downstream.contains("ok"), "{downstream}");
+    assert!(
+        !downstream.contains("0.000123") && !downstream.contains(r#"\"cost\""#),
+        "the platform amount must not appear in the downstream payload: {downstream}"
+    );
+    assert!(
+        downstream.contains("data: [DONE]")
+            && downstream.matches("chat.completion.chunk").count() == 3,
+        "exactly the three model frames survive: {downstream}"
+    );
+    assert_eq!(upstream.requests().await.len(), 1);
+    let summary = fixture.request_summary(&request_id).await;
+    assert_eq!(summary.status, "SUCCESS", "{summary:?}");
+    fixture
+        .assert_v17(&request_id, "CONVERSATION", "SUCCESS", true)
+        .await;
+    upstream.stop().await;
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn r104_r107_openrouter_and_zen_persist_their_own_usage_ownership() {
+    use cyder_database::query_v2::QueryV2Repository;
+
+    for (channel, api_id, content_type, body, expected) in [
+        (
+            ChannelType::Openrouter,
+            ChannelApiId::ChatCompletions,
+            "application/json",
+            br#"{"id":"o","object":"chat.completion","created":1,"model":"upstream-image-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":120,"completion_tokens":64,"total_tokens":184,"prompt_tokens_details":{"cached_tokens":32,"cache_write_tokens":16},"completion_tokens_details":{"reasoning_tokens":24},"cost":0.00042}}"#.as_slice(),
+            vec![
+                ("TOKEN", "INPUT", "UNCACHED", "STANDARD", 88),
+                ("TOKEN", "INPUT", "READ", "STANDARD", 32),
+                ("TOKEN", "INPUT", "WRITE", "STANDARD", 16),
+                ("TOKEN", "OUTPUT", "NOT_APPLICABLE", "STANDARD", 64),
+                ("TOKEN", "OUTPUT", "NOT_APPLICABLE", "REASONING", 24),
+            ],
+        ),
+        (
+            ChannelType::OpencodeZen,
+            ChannelApiId::ChatCompletions,
+            "application/json",
+            br#"{"id":"z","object":"chat.completion","created":1,"model":"upstream-image-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":40,"completion_tokens":12,"total_tokens":52,"prompt_tokens_details":{"cached_tokens":8}},"cost":"0.000123"}"#.as_slice(),
+            vec![
+                ("TOKEN", "INPUT", "UNCACHED", "STANDARD", 32),
+                ("TOKEN", "INPUT", "READ", "STANDARD", 8),
+                ("TOKEN", "OUTPUT", "NOT_APPLICABLE", "STANDARD", 12),
+            ],
+        ),
+        (
+            ChannelType::OpencodeZen,
+            ChannelApiId::GenerateContent,
+            "application/json",
+            br#"{"candidates":[{"index":0,"finishReason":"STOP","content":{"role":"model","parts":[{"text":"ok"}]}}],"usageMetadata":{"promptTokenCount":40,"candidatesTokenCount":12,"totalTokenCount":52,"cachedContentTokenCount":8},"cost":"0.000123"}"#.as_slice(),
+            vec![
+                ("TOKEN", "INPUT", "UNCACHED", "STANDARD", 32),
+                ("TOKEN", "INPUT", "READ", "STANDARD", 8),
+                ("TOKEN", "OUTPUT", "NOT_APPLICABLE", "STANDARD", 12),
+            ],
+        ),
+    ] {
+        let upstream = MockUpstream::spawn_raw(content_type, Bytes::from_static(body)).await;
+        let fixture = ImageRouterFixture::new_for_conversation_api(
+            &format!("r104-usage-{channel:?}-{api_id:?}.sqlite"),
+            channel,
+            api_id,
+            &upstream.base_url,
+        )
+        .await;
+        let protocol = match api_id {
+            ChannelApiId::GenerateContent => DownstreamProtocol::Gemini,
+            _ => DownstreamProtocol::Openai,
+        };
+        let (response, request_id) = dispatch_public_conversation(&fixture, protocol, false).await;
+        let (status, body) = consume(response).await;
+        assert_eq!(status, StatusCode::OK, "{channel:?}/{api_id:?}: {body}");
+        fixture
+            .assert_v17(&request_id, "CONVERSATION", "SUCCESS", true)
+            .await;
+        let record = QueryV2Repository::get_request(
+            fixture.database(),
+            request_id.clone(),
+        )
+        .await
+        .expect("the request is persisted");
+        let quantities = QueryV2Repository::load_usage_quantities(
+            fixture.database(),
+            record.record_id,
+        )
+        .await
+        .expect("usage quantities are readable");
+        for (measure, direction, cache_kind, purpose, quantity) in expected.iter().copied() {
+            assert!(
+                quantities.iter().any(|row| row.measure == measure
+                    && row.direction == direction
+                    && row.cache_kind == cache_kind
+                    && row.purpose == purpose
+                    && row.quantity == Some(quantity)),
+                "{channel:?}/{api_id:?} is missing {measure}/{direction}/{cache_kind}/{purpose}={quantity}: {quantities:?}"
+            );
+        }
+        // The contained components are never added to the total a second time.
+        let input_total: i64 = quantities
+            .iter()
+            .filter(|row| row.measure == "TOKEN" && row.direction == "INPUT" && row.purpose == "STANDARD")
+            .filter_map(|row| row.quantity)
+            .sum();
+        assert_eq!(
+            input_total,
+            expected
+                .iter()
+                .filter(|(measure, direction, _, purpose, _)| *measure == "TOKEN"
+                    && *direction == "INPUT"
+                    && *purpose == "STANDARD")
+                .map(|(_, _, _, _, quantity)| *quantity)
+                .sum::<i64>(),
+            "{channel:?}/{api_id:?} must bill each input component exactly once: {quantities:?}"
+        );
+        upstream.stop().await;
+        fixture.close().await;
+    }
+}
+
+/// One upstream `/images` JSON response with a single PNG result.
+const OPENROUTER_IMAGES_JSON: &[u8] = br#"{
+  "created": 1748372400,
+  "data": [
+    { "b64_json": "UE5HQllURVM=", "media_type": "image/png" }
+  ],
+  "usage": { "prompt_tokens": 0, "completion_tokens": 12, "total_tokens": 12, "cost": 0.01 }
+}"#;
+
+#[tokio::test]
+async fn r104_r107_openrouter_images_materialize_to_one_json_route() {
+    use crate::proxy::direct_execution_regression::images::image_capabilities;
+    let upstream = MockUpstream::spawn_raw(
+        "application/json",
+        Bytes::from_static(OPENROUTER_IMAGES_JSON),
+    )
+    .await;
+    let fixture = ImageRouterFixture::new(
+        "r104-openrouter-images.sqlite",
+        ChannelType::Openrouter,
+        &upstream.base_url,
+        image_capabilities(),
+    )
+    .await;
+    let model = fixture.requested_model().to_owned();
+
+    // Generation: a tier size, the full spec vocabulary and provider routing.
+    let (response, request_id) = fixture
+        .post_json(
+            "/openai/v1/images/generations",
+            json!({
+                "model": model,
+                "prompt": "a synthetic test pattern",
+                "n": 3,
+                "size": "2K",
+                "resolution": "2K",
+                "aspect_ratio": "16:9",
+                "quality": "max",
+                "background": "opaque",
+                "output_format": "svg",
+                "output_compression": 100,
+                "seed": 12345,
+                "provider": {"only": ["example-provider"], "allow_fallbacks": true, "sort": "price"}
+            }),
+        )
+        .await;
+    let (status, body) = consume(response).await;
+    let diagnostics = if status == StatusCode::OK {
+        Vec::new()
+    } else {
+        fixture.request_diagnostics(&request_id).await
+    };
+    // The upstream body is a synthetic PNG; the SVG request only proves the
+    // spec is forwarded, never that the platform returned SVG.
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{body}; diagnostics={diagnostics:?}"
+    );
+    let requests = upstream.requests().await;
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].method, axum::http::Method::POST);
+    assert_eq!(requests[0].path, "/api/v1/images");
+    assert_eq!(requests[0].query, None);
+    assert_eq!(
+        requests[0].headers.get("authorization").unwrap(),
+        "Bearer r102-image-provider-secret"
+    );
+    let wire: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(wire["model"], "upstream-image-model");
+    assert_eq!(wire["n"], 3);
+    assert_eq!(wire["size"], "2K");
+    assert_eq!(wire["resolution"], "2K");
+    assert_eq!(wire["aspect_ratio"], "16:9");
+    assert_eq!(wire["quality"], "max");
+    assert_eq!(wire["background"], "opaque");
+    assert_eq!(wire["output_format"], "svg");
+    assert_eq!(wire["output_compression"], 100);
+    assert_eq!(wire["seed"], 12345);
+    assert_eq!(wire["provider"]["sort"], "price");
+    assert!(wire.get("input_references").is_none());
+    assert!(wire.get("mask").is_none());
+    fixture
+        .assert_v17(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .await;
+
+    // A pixel size is authoritative and travels alone.
+    let (response, _) = fixture
+        .post_json(
+            "/openai/v1/images/generations",
+            json!({"model": model, "prompt": "pattern", "size": "2048x2048"}),
+        )
+        .await;
+    let (status, body) = consume(response).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let requests = upstream.requests().await;
+    let wire: Value = serde_json::from_slice(&requests[1].body).unwrap();
+    assert_eq!(wire["size"], "2048x2048");
+    assert!(wire.get("resolution").is_none() && wire.get("aspect_ratio").is_none());
+
+    // Edit: URL and data-URL references map to one `input_references` array.
+    let (response, request_id) = fixture
+        .post_json(
+            "/openai/v1/images/edits",
+            json!({
+                "model": model,
+                "prompt": "repaint this scene",
+                "images": [
+                    {"image_url": "data:image/png;base64,aW5saW5lLXBuZy1ieXRlcw=="},
+                    {"image_url": "https://images.example.invalid/source-photo.jpg"}
+                ],
+                "output_format": "png"
+            }),
+        )
+        .await;
+    let (status, body) = consume(response).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let requests = upstream.requests().await;
+    assert_eq!(requests.len(), 3);
+    let wire: Value = serde_json::from_slice(&requests[2].body).unwrap();
+    assert_eq!(wire["input_references"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        wire["input_references"][0]["image_url"]["url"],
+        "data:image/png;base64,aW5saW5lLXBuZy1ieXRlcw=="
+    );
+    assert_eq!(
+        wire["input_references"][1]["image_url"]["url"],
+        "https://images.example.invalid/source-photo.jpg"
+    );
+    fixture
+        .assert_v17(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .await;
+
+    // Multipart edit: inline bytes become one data URL without any extra call.
+    let boundary = "cyder-r10407-integration";
+    let mut multipart = Vec::new();
+    for (name, filename, content_type, value) in [
+        ("model", None, None, model.as_str()),
+        ("prompt", None, None, "repaint this scene"),
+        (
+            "image[]",
+            Some("first.png"),
+            Some("image/png"),
+            "first-bytes",
+        ),
+    ] {
+        let disposition = match filename {
+            Some(filename) => {
+                format!("Content-Disposition: form-data; name=\"{name}\"; filename=\"{filename}\"")
+            }
+            None => format!("Content-Disposition: form-data; name=\"{name}\""),
+        };
+        multipart.extend_from_slice(format!("--{boundary}\r\n{disposition}\r\n").as_bytes());
+        if let Some(content_type) = content_type {
+            multipart.extend_from_slice(format!("Content-Type: {content_type}\r\n").as_bytes());
+        }
+        multipart.extend_from_slice(b"\r\n");
+        multipart.extend_from_slice(value.as_bytes());
+        multipart.extend_from_slice(b"\r\n");
+    }
+    multipart.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    let (response, request_id) = fixture
+        .post_raw(
+            "/openai/v1/images/edits",
+            &format!("multipart/form-data; boundary={boundary}"),
+            Bytes::from(multipart),
+        )
+        .await;
+    let (status, body) = consume(response).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let requests = upstream.requests().await;
+    assert_eq!(requests.len(), 4);
+    let wire: Value = serde_json::from_slice(&requests[3].body).unwrap();
+    assert_eq!(
+        wire["input_references"][0]["image_url"]["url"],
+        "data:image/png;base64,Zmlyc3QtYnl0ZXM="
+    );
+    fixture
+        .assert_v17(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .await;
+
+    upstream.stop().await;
+    fixture.close().await;
+}
+
+/// A four-format buffered response: one result per declared media type,
+/// including SVG, plus the platform's own usage object.
+const OPENROUTER_IMAGES_FORMATS_JSON: &[u8] = br#"{
+  "created": 1748372400,
+  "data": [
+    { "b64_json": "UE5HQllURVM=", "media_type": "image/png" },
+    { "b64_json": "SlBFR0JZVEVT", "media_type": "image/jpeg" },
+    { "b64_json": "V0VCUEJZVEVT", "media_type": "image/webp" },
+    { "b64_json": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg==", "media_type": "image/svg+xml" },
+    { "b64_json": "VU5LTk9XTg==" }
+  ],
+  "usage": {
+    "prompt_tokens": 12,
+    "completion_tokens": 900,
+    "total_tokens": 912,
+    "prompt_tokens_details": { "cached_tokens": 4 },
+    "cost": 0.031
+  }
+}"#;
+
+#[tokio::test]
+async fn r104_r107_openrouter_images_deliver_every_real_format_with_their_own_usage() {
+    use crate::proxy::direct_execution_regression::images::image_capabilities;
+    use cyder_database::query_v2::QueryV2Repository;
+
+    let upstream = MockUpstream::spawn_raw(
+        "application/json",
+        Bytes::from_static(OPENROUTER_IMAGES_FORMATS_JSON),
+    )
+    .await;
+    let fixture = ImageRouterFixture::new(
+        "r104-openrouter-images-formats.sqlite",
+        ChannelType::Openrouter,
+        &upstream.base_url,
+        image_capabilities(),
+    )
+    .await;
+    // A metered image component freezes the request-declared spec before
+    // dispatch; a free component has no price-selection contract to freeze.
+    fixture.make_image_generation_metered(1_500_000).await;
+    let model = fixture.requested_model().to_owned();
+    let (response, request_id) = fixture
+        .post_json(
+            "/openai/v1/images/generations",
+            json!({"model": model, "prompt": "four formats", "n": 4, "resolution": "1K"}),
+        )
+        .await;
+    let (status, body) = consume(response).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(upstream.requests().await.len(), 1);
+
+    // Every payload keeps its own bytes and the platform's real media type; an
+    // undetermined format stays undetermined instead of becoming PNG.
+    let delivered = body;
+    assert_eq!(delivered["data"].as_array().unwrap().len(), 5);
+    assert_eq!(delivered["data"][0]["b64_json"], "UE5HQllURVM=");
+    assert_eq!(delivered["data"][0]["media_type"], "image/png");
+    assert_eq!(delivered["data"][1]["media_type"], "image/jpeg");
+    assert_eq!(delivered["data"][2]["media_type"], "image/webp");
+    assert_eq!(delivered["data"][3]["media_type"], "image/svg+xml");
+    assert!(
+        delivered["data"][4].get("media_type").is_none(),
+        "a missing platform media type must never be guessed"
+    );
+    // The platform usage object is carried verbatim downstream.
+    assert_eq!(delivered["usage"]["prompt_tokens"], 12);
+    assert_eq!(delivered["usage"]["cost"], 0.031);
+
+    fixture
+        .assert_v17(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .await;
+    let record = QueryV2Repository::get_request(fixture.database(), request_id.clone())
+        .await
+        .unwrap();
+    let results = QueryV2Repository::load_image_results(fixture.database(), record.record_id)
+        .await
+        .unwrap();
+    assert_eq!(results.len(), 5);
+    assert!(results.iter().all(|result| result.result_class == "FINAL"));
+    // The request declared `1K`; the delivered results keep that tier as the
+    // gateway-observed spec instead of inventing pixels from the SVG markup.
+    assert!(results.iter().all(|result| {
+        result.resolution_namespace.as_deref() == Some("openrouter")
+            && result.resolution_value.as_deref() == Some("1K")
+            && result.width.is_none()
+            && result.height.is_none()
+    }));
+    let quantities = QueryV2Repository::load_usage_quantities(fixture.database(), record.record_id)
+        .await
+        .unwrap();
+    let quantity = |direction: &str, cache: &str, purpose: &str| {
+        quantities
+            .iter()
+            .filter(|row| {
+                row.direction == direction && row.cache_kind == cache && row.purpose == purpose
+            })
+            .filter_map(|row| row.quantity)
+            .next()
+    };
+    // cached_tokens is a real partition of prompt_tokens, never an extra charge.
+    assert_eq!(quantity("INPUT", "READ", "STANDARD"), Some(4));
+    assert_eq!(quantity("INPUT", "UNCACHED", "STANDARD"), Some(8));
+    assert_eq!(quantity("OUTPUT", "NOT_APPLICABLE", "STANDARD"), Some(900));
+    // The platform `cost` never becomes a token quantity.
+    assert!(
+        quantities
+            .iter()
+            .all(|row| row.quantity != Some(31) && row.quantity != Some(310)),
+        "{quantities:?}"
+    );
+
+    upstream.stop().await;
+    fixture.close().await;
+}
+
+/// A buffered response whose declared format cannot be delivered.
+const OPENROUTER_IMAGES_UNDELIVERABLE_JSON: &[u8] = br#"{
+  "created": 1748372400,
+  "data": [
+    { "b64_json": "UE5HQllURVM=", "media_type": "image/png" },
+    { "b64_json": "bm90LWFuLWltYWdl", "media_type": "text/html" }
+  ],
+  "usage": { "prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3 }
+}"#;
+
+#[tokio::test]
+async fn r104_r107_openrouter_images_undeliverable_output_keeps_execution_facts() {
+    use crate::proxy::direct_execution_regression::images::image_capabilities;
+
+    let upstream = MockUpstream::spawn_raw(
+        "application/json",
+        Bytes::from_static(OPENROUTER_IMAGES_UNDELIVERABLE_JSON),
+    )
+    .await;
+    let fixture = ImageRouterFixture::new(
+        "r104-openrouter-images-undeliverable.sqlite",
+        ChannelType::Openrouter,
+        &upstream.base_url,
+        image_capabilities(),
+    )
+    .await;
+    let model = fixture.requested_model().to_owned();
+    let (response, request_id) = fixture
+        .post_json(
+            "/openai/v1/images/generations",
+            json!({"model": model, "prompt": "not an image", "n": 2}),
+        )
+        .await;
+    let (status, body) = consume(response).await;
+    assert!(
+        !status.is_success(),
+        "a payload the downstream contract cannot express must not be relayed: {body}"
+    );
+    // The one dispatch really happened and is fully recorded: no reselection,
+    // no retry, and the raw upstream body stays visible to the operator.
+    let requests = upstream.requests().await;
+    assert_eq!(requests.len(), 1);
+    fixture
+        .assert_v17(&request_id, "IMAGE_GENERATION", "ERROR", true)
+        .await;
+    // The failure is a downstream-delivery fact, not a pre-dispatch refusal.
+    let record = cyder_database::query_v2::QueryV2Repository::get_request(
+        fixture.database(),
+        request_id.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(record.status, "ERROR");
+    // A response-decode refusal after dispatch is an upstream-stage fact in the
+    // current V17 mapping: the gateway never delivered a body downstream.
+    assert_eq!(record.terminal_stage, "UPSTREAM");
+    // The raw upstream body stays captured for the operator even though the
+    // gateway refused to relay it.
+    let upstream_body = crate::proxy::direct_execution_regression::images::read_artifact_identity(
+        fixture.app_state(),
+        &request_id,
+        cyder_domain::request_evidence::ArtifactKindV4::UpstreamResponse,
+    )
+    .await;
+    assert_eq!(upstream_body.as_ref(), OPENROUTER_IMAGES_UNDELIVERABLE_JSON);
+
+    upstream.stop().await;
+    fixture.close().await;
+}
+
+/// The platform's stream: two previews, three `completed` events of which one
+/// is a verbatim replay, and a `[DONE]` terminator.
+const OPENROUTER_IMAGES_STREAM: &[u8] = include_bytes!(
+    "../../../crates/transform/src/transform/testdata/r104_r107/openrouter-images-stream.sse"
+);
+
+/// A provider that ignored `stream: true` and answered with one buffered body.
+const OPENROUTER_IMAGES_BUFFERED: &[u8] = include_bytes!(
+    "../../../crates/transform/src/transform/testdata/r104_r107/openrouter-images-buffered-json.json"
+);
+
+/// The recorded OpenRouter Chat answer with a text answer plus one inline and
+/// one remote generated image.
+const OPENROUTER_CHAT_IMAGES: &[u8] = include_bytes!(
+    "../../../crates/transform/src/transform/testdata/r104_r107/openrouter-chat-response.json"
+);
+
+fn chat_image_capabilities() -> cyder_domain::model::ModelCapabilitySet {
+    cyder_domain::model::ModelCapabilitySet::from_array([
+        cyder_domain::model::ModelCapability::Conversation,
+        cyder_domain::model::ModelCapability::ConversationImageOutput,
+    ])
+}
+
+async fn openrouter_chat_image_fixture(
+    name: &str,
+    base_url: &str,
+    capabilities: cyder_domain::model::ModelCapabilitySet,
+) -> ImageRouterFixture {
+    ImageRouterFixture::new_for_conversation_api_with_capabilities(
+        name,
+        ChannelType::Openrouter,
+        ChannelApiId::ChatCompletions,
+        base_url,
+        capabilities,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn r104_r107_openrouter_chat_native_image_output_crosses_the_real_router_once() {
+    let upstream = MockUpstream::spawn_raw(
+        "application/json",
+        Bytes::from_static(OPENROUTER_CHAT_IMAGES),
+    )
+    .await;
+    let fixture = openrouter_chat_image_fixture(
+        "r104-openrouter-chat-images.sqlite",
+        &upstream.base_url,
+        chat_image_capabilities(),
+    )
+    .await;
+    let model = fixture.requested_model().to_owned();
+    let (response, request_id) = fixture
+        .post_json(
+            "/openai/v1/chat/completions",
+            json!({
+                "model": model,
+                "messages": [{"role": "user", "content": "draw something"}],
+                "modalities": ["image", "text"]
+            }),
+        )
+        .await;
+    let (status, body) = consume(response).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let requests = upstream.requests().await;
+    assert_eq!(requests.len(), 1);
+    // The request keeps the platform's own modality carrier.
+    let wire: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(wire["modalities"], json!(["image", "text"]));
+    // The native carrier is delivered without being renamed or dropped.
+    let images = body
+        .pointer("/choices/0/message/images")
+        .and_then(Value::as_array)
+        .expect("the delivered answer keeps its native image carrier");
+    assert_eq!(images.len(), 2);
+    assert_eq!(
+        images[0]["image_url"]["url"],
+        "data:image/png;base64,aGVsbG8tc3ludGhldGljLXBuZw=="
+    );
+    assert_eq!(
+        images[1]["image_url"]["url"],
+        "https://images.example.invalid/generated-2.png"
+    );
+    fixture
+        .assert_v17(&request_id, "CONVERSATION", "SUCCESS", true)
+        .await;
+    // One main component carries the image output; no hosted-tool component is
+    // invented for a native chat image.
+    let record = cyder_database::query_v2::QueryV2Repository::get_request(
+        fixture.database(),
+        request_id.clone(),
+    )
+    .await
+    .unwrap();
+    let quantities = cyder_database::query_v2::QueryV2Repository::load_usage_quantities(
+        fixture.database(),
+        record.record_id,
+    )
+    .await
+    .unwrap();
+    assert!(
+        !quantities.is_empty() && quantities.iter().all(|row| row.component_ordinal == 1),
+        "native chat images stay on the main component: {quantities:?}"
+    );
+    // The per-image fact is real delivered output, so it is recorded exactly
+    // like a Gemini native image: on the primary component, decoded by the
+    // gateway, and never as an independent Images operation.
+    assert!(
+        quantities.iter().any(|row| {
+            row.component_ordinal == 1
+                && row.measure == "IMAGE"
+                && row.direction == "OUTPUT"
+                && row.purpose == "FINAL_IMAGE"
+                && row.quantity == Some(2)
+        }),
+        "the two native chat images must be counted per image: {quantities:?}"
+    );
+    let results = cyder_database::query_v2::QueryV2Repository::load_image_results(
+        fixture.database(),
+        record.record_id,
+    )
+    .await
+    .unwrap();
+    assert_eq!(results.len(), 2, "{results:?}");
+    assert!(
+        results.iter().all(|result| {
+            result.component_ordinal == 1
+                && result.result_class == "FINAL"
+                && result.source == "GATEWAY_DECODED"
+                && result.projected
+                && result.result_id.starts_with("gateway.output:")
+        }),
+        "{results:?}"
+    );
+
+    upstream.stop().await;
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn r104_r107_openrouter_chat_image_output_is_refused_before_dispatch_when_it_cannot_be_carried()
+ {
+    let upstream = MockUpstream::spawn_raw(
+        "application/json",
+        Bytes::from_static(OPENROUTER_CHAT_IMAGES),
+    )
+    .await;
+    let model_capable = chat_image_capabilities();
+    let conversation_only = cyder_domain::model::ModelCapabilitySet::from_array([
+        cyder_domain::model::ModelCapability::Conversation,
+    ]);
+
+    // Every case below enters through the only protocol that can express the
+    // intent; the planner's cross-protocol gate is covered by its own unit test.
+    let cases: Vec<(
+        &str,
+        cyder_domain::model::ModelCapabilitySet,
+        DownstreamProtocol,
+        bool,
+        Value,
+    )> = vec![
+        (
+            "r104-openrouter-chat-images-stream.sqlite",
+            model_capable.clone(),
+            DownstreamProtocol::Openai,
+            true,
+            json!({"modalities": ["image", "text"]}),
+        ),
+        (
+            "r104-openrouter-chat-images-capability.sqlite",
+            conversation_only,
+            DownstreamProtocol::Openai,
+            false,
+            json!({"modalities": ["image", "text"]}),
+        ),
+        (
+            "r104-openrouter-chat-images-modalities.sqlite",
+            model_capable.clone(),
+            DownstreamProtocol::Openai,
+            false,
+            json!({"modalities": ["image", "audio"]}),
+        ),
+    ];
+    for (name, capabilities, protocol, stream, extra) in cases {
+        let fixture = openrouter_chat_image_fixture(name, &upstream.base_url, capabilities).await;
+        let model = fixture.requested_model().to_owned();
+        let mut body = json!({
+            "model": model,
+            "messages": [{"role": "user", "content": "draw something"}],
+            "stream": stream
+        });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        assert_eq!(protocol, DownstreamProtocol::Openai);
+        let (response, request_id) = fixture.post_json("/openai/v1/chat/completions", body).await;
+        let (status, body) = consume(response).await;
+        assert!(
+            !status.is_success(),
+            "{name} must be refused before dispatch: {body}"
+        );
+        assert_eq!(
+            upstream.requests().await.len(),
+            0,
+            "{name} must not reach the platform"
+        );
+        let diagnostics = fixture.request_diagnostics(&request_id).await;
+        let _ = diagnostics;
+        fixture.close().await;
+    }
+
+    // The same model and contract still work for a text-only request.
+    let fixture = openrouter_chat_image_fixture(
+        "r104-openrouter-chat-text.sqlite",
+        &upstream.base_url,
+        chat_image_capabilities(),
+    )
+    .await;
+    let (response, request_id) = fixture
+        .post_json(
+            "/openai/v1/chat/completions",
+            json!({
+                "model": fixture.requested_model(),
+                "messages": [{"role": "user", "content": "hi"}],
+                "modalities": ["text"]
+            }),
+        )
+        .await;
+    let (status, body) = consume(response).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(upstream.requests().await.len(), 1);
+    fixture
+        .assert_v17(&request_id, "CONVERSATION", "SUCCESS", true)
+        .await;
+    fixture.close().await;
+    upstream.stop().await;
+}
+
+/// Publishing four Conversation entries never grants independent images. The
+/// Gemini-shaped Zen entry reuses a request contract that also describes image
+/// generation and editing, so this test pins both halves: the registry
+/// publishes Conversation only, and a Zen model that nevertheless declares
+/// image capability has no legal entry and is refused before any dispatch.
+#[tokio::test]
+async fn r104_r107_zen_publishes_conversation_only_and_refuses_independent_images_without_dispatch()
+{
+    use crate::proxy::direct_execution_regression::images::image_capabilities;
+    use cyder_domain::enums::RequestOperation;
+
+    for api in ChannelType::OpencodeZen.definition().apis {
+        assert_eq!(
+            api.implemented_operations().to_vec(),
+            vec![RequestOperation::Conversation],
+            "{:?} must publish the Conversation operation only",
+            api.id
+        );
+    }
+
+    let upstream = MockUpstream::spawn_raw(
+        "application/json",
+        Bytes::from_static(OPENROUTER_IMAGES_JSON),
+    )
+    .await;
+    let fixture = ImageRouterFixture::new(
+        "r104-zen-images.sqlite",
+        ChannelType::OpencodeZen,
+        &upstream.base_url,
+        image_capabilities(),
+    )
+    .await;
+    let (response, request_id) = fixture
+        .post_json(
+            "/openai/v1/images/generations",
+            json!({
+                "model": fixture.requested_model(),
+                "prompt": "OpenCode Zen has no independent image entry"
+            }),
+        )
+        .await;
+    let (status, body) = consume(response).await;
+    assert!(status.is_client_error(), "{body}");
+    assert!(
+        upstream.requests().await.is_empty(),
+        "OpenCode Zen must not receive an image dispatch"
+    );
+    fixture
+        .assert_v17(&request_id, "IMAGE_GENERATION", "ERROR", false)
+        .await;
+    upstream.stop().await;
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn r104_r107_openrouter_images_stream_delivers_formats_and_counts_each_fact_once() {
+    use crate::proxy::direct_execution_regression::images::image_capabilities;
+    use cyder_database::query_v2::QueryV2Repository;
+
+    let upstream = MockUpstream::spawn_raw(
+        "text/event-stream",
+        Bytes::from_static(OPENROUTER_IMAGES_STREAM),
+    )
+    .await;
+    let fixture = ImageRouterFixture::new(
+        "r104-openrouter-images-stream.sqlite",
+        ChannelType::Openrouter,
+        &upstream.base_url,
+        image_capabilities(),
+    )
+    .await;
+    let model = fixture.requested_model().to_owned();
+    let (response, request_id) = fixture
+        .post_json(
+            "/openai/v1/images/generations",
+            json!({"model": model, "prompt": "stream four formats", "n": 2, "stream": true}),
+        )
+        .await;
+    let (status, body) = consume(response).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(upstream.requests().await.len(), 1);
+    // The upstream stream is forwarded with its own format facts intact.
+    let events = body["raw"]
+        .as_str()
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter(|data| *data != "[DONE]")
+        .map(|data| serde_json::from_str::<Value>(data).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(events.len(), 5);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event["type"] == "image_generation.partial_image")
+            .count(),
+        2
+    );
+    let completed = events
+        .iter()
+        .filter(|event| event["type"] == "image_generation.completed")
+        .collect::<Vec<_>>();
+    assert_eq!(completed.len(), 3);
+    assert_eq!(completed[0]["media_type"], "image/png");
+    assert_eq!(completed[2]["media_type"], "image/svg+xml");
+
+    fixture
+        .assert_v17(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .await;
+    let record = QueryV2Repository::get_request(fixture.database(), request_id.clone())
+        .await
+        .unwrap();
+    let results = QueryV2Repository::load_image_results(fixture.database(), record.record_id)
+        .await
+        .unwrap();
+    // Two distinct payloads; the replayed terminal event is one fact.
+    assert_eq!(results.len(), 2);
+    assert!(results.iter().all(|result| result.result_class == "FINAL"
+        && result.source == "STREAM_EVENT"
+        && result.result_id.starts_with("openrouter.images.stream:")));
+    let quantities = QueryV2Repository::load_usage_quantities(fixture.database(), record.record_id)
+        .await
+        .unwrap();
+    let quantity = |direction: &str, cache: &str, purpose: &str| {
+        quantities
+            .iter()
+            .filter(|row| {
+                row.direction == direction && row.cache_kind == cache && row.purpose == purpose
+            })
+            .filter_map(|row| row.quantity)
+            .next()
+    };
+    // The platform's cumulative usage is applied exactly once, not summed over
+    // the three terminal events.
+    assert_eq!(quantity("INPUT", "AGGREGATE", "STANDARD"), Some(16));
+    assert_eq!(quantity("OUTPUT", "NOT_APPLICABLE", "STANDARD"), Some(300));
+
+    upstream.stop().await;
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn r104_r107_openrouter_buffered_json_for_stream_becomes_one_terminal_sse() {
+    use crate::proxy::direct_execution_regression::images::{
+        image_capabilities, read_artifact_identity,
+    };
+    use cyder_database::query_v2::QueryV2Repository;
+
+    let upstream = MockUpstream::spawn_raw(
+        "application/json",
+        Bytes::from_static(OPENROUTER_IMAGES_BUFFERED),
+    )
+    .await;
+    let fixture = ImageRouterFixture::new(
+        "r104-openrouter-images-buffered-stream.sqlite",
+        ChannelType::Openrouter,
+        &upstream.base_url,
+        image_capabilities(),
+    )
+    .await;
+    let model = fixture.requested_model().to_owned();
+    let (response, request_id) = fixture
+        .post_json(
+            "/openai/v1/images/generations",
+            json!({"model": model, "prompt": "buffered", "stream": true}),
+        )
+        .await;
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let (status, body) = consume(response).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Exactly one dispatch: the gateway reuses the already-read body.
+    assert_eq!(upstream.requests().await.len(), 1);
+    assert!(
+        content_type.starts_with("text/event-stream"),
+        "{content_type}"
+    );
+    let text = body["raw"].as_str().unwrap_or_default();
+    assert!(text.ends_with("data: [DONE]\n\n"), "{text}");
+    let events = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter(|data| *data != "[DONE]")
+        .map(|data| serde_json::from_str::<Value>(data).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(events.len(), 2);
+    assert!(events.iter().all(|event| {
+        event["type"] == "image_generation.completed" && event["created"] == 1748372430
+    }));
+    assert_eq!(events[0]["media_type"], "image/png");
+    assert_eq!(events[1]["media_type"], "image/svg+xml");
+    // No preview or progress frame is invented for a buffered answer.
+    assert!(!text.contains("partial_image"));
+    assert_eq!(events[1]["usage"]["completion_tokens"], 512);
+
+    fixture
+        .assert_v17(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .await;
+    let record = QueryV2Repository::get_request(fixture.database(), request_id.clone())
+        .await
+        .unwrap();
+    let results = QueryV2Repository::load_image_results(fixture.database(), record.record_id)
+        .await
+        .unwrap();
+    assert_eq!(results.len(), 2);
+    let quantities = QueryV2Repository::load_usage_quantities(fixture.database(), record.record_id)
+        .await
+        .unwrap();
+    let output = quantities
+        .iter()
+        .filter(|row| row.direction == "OUTPUT" && row.cache_kind == "NOT_APPLICABLE")
+        .filter_map(|row| row.quantity)
+        .next();
+    // The buffered usage is counted once even though the downstream is SSE.
+    assert_eq!(output, Some(512));
+
+    // The upstream stage keeps the platform's original JSON; the downstream
+    // stage stores the SSE the caller actually received.
+    let upstream_body = read_artifact_identity(
+        fixture.app_state(),
+        &request_id,
+        cyder_domain::request_evidence::ArtifactKindV4::UpstreamResponse,
+    )
+    .await;
+    assert_eq!(upstream_body.as_ref(), OPENROUTER_IMAGES_BUFFERED);
+    let downstream_body = read_artifact_identity(
+        fixture.app_state(),
+        &request_id,
+        cyder_domain::request_evidence::ArtifactKindV4::DownstreamResponse,
+    )
+    .await;
+    assert!(
+        downstream_body
+            .windows(b"image_generation.completed".len())
+            .any(|window| window == b"image_generation.completed"),
+        "the downstream artifact must hold the delivered SSE"
+    );
+    assert!(
+        !downstream_body
+            .windows(b"\"_fixture\"".len())
+            .any(|window| window == b"\"_fixture\""),
+        "the downstream artifact must not be the upstream JSON fixture"
+    );
+
+    upstream.stop().await;
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn r104_r107_openrouter_images_stream_error_keeps_execution_facts() {
+    use crate::proxy::direct_execution_regression::images::image_capabilities;
+    use cyder_database::query_v2::QueryV2Repository;
+
+    let upstream = MockUpstream::spawn_raw(
+        "text/event-stream",
+        Bytes::from_static(include_bytes!(
+            "../../../crates/transform/src/transform/testdata/r104_r107/openrouter-images-stream-error.sse"
+        )),
+    )
+    .await;
+    let fixture = ImageRouterFixture::new(
+        "r104-openrouter-images-stream-error.sqlite",
+        ChannelType::Openrouter,
+        &upstream.base_url,
+        image_capabilities(),
+    )
+    .await;
+    let model = fixture.requested_model().to_owned();
+    let (response, request_id) = fixture
+        .post_json(
+            "/openai/v1/images/generations",
+            json!({"model": model, "prompt": "will fail", "stream": true}),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    // The stream failed after the headers committed: the platform's error frame
+    // was delivered and the body terminates as an error instead of inventing an
+    // image or a success terminal.
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX).await;
+    assert!(
+        body.is_err(),
+        "a failed image stream must not end like a delivered one"
+    );
+    let requests = upstream.requests().await;
+    assert_eq!(requests.len(), 1);
+    fixture
+        .assert_v17(&request_id, "IMAGE_GENERATION", "ERROR", true)
+        .await;
+    let record = QueryV2Repository::get_request(fixture.database(), request_id.clone())
+        .await
+        .unwrap();
+    let results = QueryV2Repository::load_image_results(fixture.database(), record.record_id)
+        .await
+        .unwrap();
+    assert!(
+        results.is_empty(),
+        "a failed stream must not persist an image result: {results:?}"
+    );
+
+    upstream.stop().await;
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn r104_r107_openrouter_images_refuse_unsupported_specs_with_zero_upstream_calls() {
+    use crate::proxy::direct_execution_regression::images::image_capabilities;
+    let upstream = MockUpstream::spawn_raw(
+        "application/json",
+        Bytes::from_static(OPENROUTER_IMAGES_JSON),
+    )
+    .await;
+    let fixture = ImageRouterFixture::new(
+        "r104-openrouter-images-refusal.sqlite",
+        ChannelType::Openrouter,
+        &upstream.base_url,
+        image_capabilities(),
+    )
+    .await;
+    let model = fixture.requested_model().to_owned();
+    for (label, operation, body) in [
+        (
+            "mask",
+            "edits",
+            json!({
+                "model": model,
+                "prompt": "p",
+                "images": [{"image_url": "data:image/png;base64,eA=="}],
+                "mask": {"image_url": "data:image/png;base64,bQ=="}
+            }),
+        ),
+        (
+            "file_id",
+            "edits",
+            json!({"model": model, "prompt": "p", "images": [{"file_id": "file-synthetic-1"}]}),
+        ),
+        (
+            "hosted url request",
+            "generations",
+            json!({"model": model, "prompt": "p", "response_format": "url"}),
+        ),
+        (
+            "pixel size with a tier",
+            "generations",
+            json!({"model": model, "prompt": "p", "size": "2048x2048", "resolution": "1K"}),
+        ),
+        (
+            "unknown quality",
+            "generations",
+            json!({"model": model, "prompt": "p", "quality": "ultra"}),
+        ),
+        (
+            "transparent without an alpha format",
+            "generations",
+            json!({"model": model, "prompt": "p", "background": "transparent", "output_format": "jpeg"}),
+        ),
+        (
+            "n above the declared bound",
+            "generations",
+            json!({"model": model, "prompt": "p", "n": 11}),
+        ),
+        (
+            "unknown routing key",
+            "generations",
+            json!({"model": model, "prompt": "p", "provider": {"models": ["x"]}}),
+        ),
+        (
+            "unknown extension field",
+            "generations",
+            json!({"model": model, "prompt": "p", "preset": "example"}),
+        ),
+    ] {
+        let (response, _) = fixture
+            .post_json(&format!("/openai/v1/images/{operation}"), body)
+            .await;
+        let (status, body) = consume(response).await;
+        assert_ne!(status, StatusCode::OK, "{label}: {body}");
+    }
+    assert!(
+        upstream.requests().await.is_empty(),
+        "a refused image spec must never reach the upstream"
+    );
+    upstream.stop().await;
+    fixture.close().await;
+}
+
+const R104_R107_SQLITE_R101_BASELINE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../crates/database/migrations/sqlite_r102/2026-09-16-090000_r101_channel_baseline/up.sql"
+));
+const R104_R107_SQLITE_R103_POLICY: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../crates/database/migrations/sqlite_r102/2026-09-18-090000_r103_channel_policy/up.sql"
+));
+const R104_R107_SQLITE_R102_IMAGE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../crates/database/migrations/sqlite_r102/2026-09-19-090000_r102_image_capability/up.sql"
+));
+const R104_R107_SQLITE_RATE_CARD_ROOT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../crates/database/migrations/sqlite_r102/2026-09-20-090000_rate_card_root_binding/up.sql"
+));
+const R104_R107_SQLITE_R106_R108_CHANNELS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../crates/database/migrations/sqlite_r102/2026-09-20-100000_r106_r108_channels/up.sql"
+));
+const R104_R107_SQLITE_AUTH_DATA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../crates/database/tests/fixtures/r10_migration/sqlite_auth_data.sql"
+));
+const R104_R107_PRE_MARKER: &str = "CREATE TABLE __diesel_schema_migrations (version VARCHAR(50) PRIMARY KEY NOT NULL, run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP);INSERT INTO __diesel_schema_migrations(version) VALUES('20260916090000'),('20260918090000'),('20260919090000'),('20260920090000'),('20260920100000');";
+/// A representative pre-upgrade database already carries the migrated key's
+/// credit account and projection; the authentication fixture omits them because
+/// it only freezes the Manager/key tables.
+const R104_R107_RETAINED_CREDIT: &str = "INSERT INTO credit_account(
+    id,api_key_id,currency_code,status,revision,created_at,updated_at
+) VALUES(73001,10101,'USD','OPEN',2,1000,2000);
+INSERT INTO credit_balance_projection(
+    credit_account_id,revision,available_amount_picos,consumed_amount_picos,
+    unknown_exposure_count,updated_at
+) VALUES(73001,2,5000000,2000000,1,2000);";
+/// The frozen pre-upgrade API key from `sqlite_auth_data.sql`: active verifier,
+/// `default_action = DENY`, rate limits and quotas already configured.
+const MIGRATED_API_KEY_ID: i64 = 10101;
+const MIGRATED_API_KEY_SECRET: &str = "r102-verifier-only-key";
+
+/// R10.4/R10.7 cross-layer acceptance: a database that already carries the
+/// frozen Manager/API-key/provider graph upgrades in place, the *migrated*
+/// downstream key keeps its own governance (DENY default, no ACL rule), and
+/// once its ACL allows the model it reaches the new channel exactly once while
+/// the recorded evidence names the migrated key. Nothing is copied into an
+/// empty database to imitate an upgrade.
+#[tokio::test]
+async fn r104_r107_migrated_api_key_governance_reaches_the_new_channel_exactly_once() {
+    use crate::service::admin::api_key::ApiKeyAdminError;
+    use cyder_database::error::PersistenceError;
+    use cyder_database::{
+        DatabaseIoConfig, api_key::UpdateApiKeyMetadataPayload, query_v2::QueryV2Repository,
+    };
+    use cyder_domain::api_key::ApiKeyAclRuleInput;
+    use cyder_domain::enums::{Action, RuleScope};
+    use std::time::Duration;
+
+    let temp_dir = tempfile::tempdir().expect("migration regression temp dir should create");
+    let db_url = temp_dir
+        .path()
+        .join("r104-r107-router-retention.sqlite")
+        .to_string_lossy()
+        .into_owned();
+    cyder_database::TestDatabase::install_unmigrated_sqlite_fixture(
+        &db_url,
+        &[
+            R104_R107_SQLITE_R101_BASELINE,
+            R104_R107_SQLITE_R103_POLICY,
+            R104_R107_SQLITE_R102_IMAGE,
+            R104_R107_SQLITE_RATE_CARD_ROOT,
+            R104_R107_SQLITE_R106_R108_CHANNELS,
+            R104_R107_PRE_MARKER,
+            R104_R107_SQLITE_AUTH_DATA,
+            R104_R107_RETAINED_CREDIT,
+        ],
+    );
+    drop(
+        cyder_database::startup::StartupDatabaseConnection::establish(
+            &db_url,
+            Duration::from_secs(5),
+        )
+        .expect("the sixth migration must upgrade the retained database in place"),
+    );
+    let database = cyder_database::TestDatabase::from_existing_sqlite(
+        temp_dir,
+        db_url,
+        5,
+        DatabaseIoConfig::default(),
+    )
+    .await;
+
+    let upstream = MockUpstream::spawn_raw("application/json", Bytes::from_static(CHAT_JSON)).await;
+    let fixture = ImageRouterFixture::new_with_database_for_conversation_api(
+        database,
+        ChannelType::Openrouter,
+        ChannelApiId::ChatCompletions,
+        &upstream.base_url,
+    )
+    .await;
+    let model = fixture.requested_model().to_owned();
+
+    // The migrated key keeps its own DENY default: without an ACL rule the
+    // request is refused before dispatch, exactly like any other denied key.
+    let (denied, _) = fixture
+        .post_json_with_key(
+            MIGRATED_API_KEY_SECRET,
+            "/openai/v1/chat/completions",
+            json!({"model": model, "messages": [{"role": "user", "content": "hi"}]}),
+        )
+        .await;
+    let (denied_status, denied_body) = consume(denied).await;
+    assert_eq!(denied_status, StatusCode::FORBIDDEN, "{denied_body}");
+    assert!(
+        upstream.requests().await.is_empty(),
+        "a key denied by its own ACL must never reach the upstream"
+    );
+
+    // Granting the migrated key an explicit model rule keeps the rest of its
+    // migrated governance (rate limits, quotas) untouched. SQLite writer
+    // contention is retryable by contract, so the coordinated ACL mutation is
+    // retried instead of turning transient contention into a failure.
+    let mut acl_attempts = 0;
+    loop {
+        let outcome = fixture
+            .app_state()
+            .admin()
+            .api_key
+            .update_api_key(
+                MIGRATED_API_KEY_ID,
+                UpdateApiKeyMetadataPayload {
+                    expected_revision: 0,
+                    acl_rules: Some(vec![ApiKeyAclRuleInput {
+                        id: None,
+                        effect: Action::Allow,
+                        scope: RuleScope::Model,
+                        provider_id: None,
+                        model_id: Some(fixture.physical_model_id()),
+                        logical_model_id: None,
+                        priority: 1,
+                        is_enabled: Some(true),
+                        description: Some("R10.4/R10.7 migration retention".to_owned()),
+                    }]),
+                    ..Default::default()
+                },
+            )
+            .await;
+        match outcome {
+            Ok(_) => break,
+            Err(ApiKeyAdminError::Persistence(PersistenceError::SqliteBusy(_)))
+                if acl_attempts < 6 =>
+            {
+                acl_attempts += 1;
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            Err(error) => panic!("the migrated key must accept one more ACL rule: {error:?}"),
+        }
+    }
+
+    let (allowed, request_id) = fixture
+        .post_json_with_key(
+            MIGRATED_API_KEY_SECRET,
+            "/openai/v1/chat/completions",
+            json!({"model": model, "messages": [{"role": "user", "content": "hi"}]}),
+        )
+        .await;
+    let (allowed_status, allowed_body) = consume(allowed).await;
+    assert_eq!(allowed_status, StatusCode::OK, "{allowed_body}");
+    let requests = upstream.requests().await;
+    assert_eq!(
+        requests.len(),
+        1,
+        "the migrated key dispatches exactly once"
+    );
+    assert_eq!(requests[0].path, "/api/v1/chat/completions");
+    assert_eq!(
+        requests[0].headers.get("authorization").unwrap(),
+        "Bearer r102-image-provider-secret"
+    );
+
+    fixture
+        .assert_v17(&request_id, "CONVERSATION", "SUCCESS", true)
+        .await;
+    let request = QueryV2Repository::get_request(fixture.database(), request_id.clone())
+        .await
+        .expect("the migrated request must persist V17 evidence");
+    assert_eq!(request.api_key_id, MIGRATED_API_KEY_ID);
+    assert_eq!(request.request_count, 1);
+
+    // The new record is queryable under the new channel identity while the
+    // request itself stays a single dispatch.
+    let page = QueryV2Repository::list_requests(
+        fixture.database(),
+        cyder_database::query_v2::RequestReadBoundaryV2 {
+            cutoff: cyder_database::query_v2::RequestCursorV2 {
+                received_at: i64::MAX,
+                record_id: i64::MAX,
+            },
+            after: None,
+        },
+        10,
+    )
+    .await
+    .expect("retained evidence must list through the current query path");
+    assert!(
+        page.items
+            .iter()
+            .any(|item| item.request_id == request_id && item.api_key_id == MIGRATED_API_KEY_ID),
+        "the migrated key's request must be listed"
+    );
     upstream.stop().await;
     fixture.close().await;
 }

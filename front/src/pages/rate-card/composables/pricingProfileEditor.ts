@@ -186,7 +186,7 @@ export const PRICE_SELECTOR_OPTIONS: SelectorOption[] = [
       kind: "USAGE",
       key: key("IMAGE", "OUTPUT", "IMAGE", "NOT_APPLICABLE", "FINAL_IMAGE"),
     },
-    scenes: IMAGE_SCENES,
+    scenes: ["CONVERSATION", ...IMAGE_SCENES],
     specTableAllowed: true,
   },
 ];

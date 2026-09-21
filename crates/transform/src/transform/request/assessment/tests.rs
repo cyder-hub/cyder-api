@@ -1,9 +1,95 @@
 use super::*;
-use cyder_domain::channel::{CHANNEL_RULES_VERSION, ChannelApiId, ChannelType};
+use cyder_domain::channel::{
+    CHANNEL_RULES_VERSION, ChannelApiId, ChannelRequestPolicy, ChannelType,
+};
 use serde_json::json;
 
 mod advanced;
+/// Cross-channel request matrices cover only the channels whose request rules
+/// exist in the current transform. This is the single place that admits a
+/// declared R10.4/R10.7 channel, so a channel cannot silently join the matrices
+/// before its own rules land.
+pub(super) const fn pending_channel_request_rules(channel: ChannelType) -> bool {
+    match channel {
+        // R10.4 lands in task 5.
+        ChannelType::Openrouter => false,
+        ChannelType::OpencodeZen => false,
+        _ => false,
+    }
+}
+
+pub(super) fn request_rule_channels() -> Vec<ChannelType> {
+    ChannelType::ALL
+        .into_iter()
+        .filter(|channel| !pending_channel_request_rules(*channel))
+        .collect()
+}
+
+#[test]
+fn r104_r107_declared_channels_refuse_every_conversation_mode_until_implemented() {
+    // A declared channel without request rules must refuse every conversation
+    // mode on every downstream protocol and both stream modes, and the refusal
+    // must be a pre-dispatch target-capability rejection rather than a silent
+    // passthrough or a fallback to another brand's adapter.
+    let pending = ChannelType::ALL
+        .into_iter()
+        .filter(|channel| pending_channel_request_rules(*channel))
+        .collect::<Vec<_>>();
+    let mut refused = 0;
+    for channel_type in pending.iter().copied() {
+        for api in channel_type.definition().apis {
+            if !api.implements_operation(RequestOperation::Conversation) {
+                continue;
+            }
+            let target = ChannelApiIdentity {
+                channel_type,
+                api_id: api.id,
+            };
+            for source in [
+                DownstreamProtocol::Openai,
+                DownstreamProtocol::Responses,
+                DownstreamProtocol::Anthropic,
+                DownstreamProtocol::Gemini,
+            ] {
+                for stream in [false, true] {
+                    let payload = text_request(source);
+                    let failure = match assess(payload, source, target, stream) {
+                        Ok(_) => panic!(
+                            "an unimplemented channel must refuse every conversation mode: {target:?}/{source:?}/stream={stream}"
+                        ),
+                        Err(failure) => failure,
+                    };
+                    assert_eq!(
+                        failure.origin,
+                        cyder_domain::request_evidence::TransformFailureOrigin::TargetCapability,
+                        "{target:?}/{source:?}/{stream}"
+                    );
+                    refused += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(
+        refused,
+        pending
+            .iter()
+            .map(|channel| {
+                channel
+                    .definition()
+                    .apis
+                    .iter()
+                    .filter(|api| api.implements_operation(RequestOperation::Conversation))
+                    .count()
+            })
+            .sum::<usize>()
+            * 4
+            * 2
+    );
+}
+
 mod cliproxyapi;
+mod opencode_zen;
+mod openrouter;
 mod shapes;
 mod siliconflow;
 
@@ -188,6 +274,25 @@ fn assess(
     target: ChannelApiIdentity,
     stream: bool,
 ) -> TransformResult<GenerationRequestAssessment> {
+    // Manager enables the OpenRouter parameter-support policy by default, so
+    // the shared cross-channel matrices exercise that default.
+    let policy = if target.channel_type == ChannelType::Openrouter {
+        ChannelRequestPolicy {
+            enforce_parameter_support: Some(true),
+        }
+    } else {
+        ChannelRequestPolicy::default()
+    };
+    assess_with_policy(payload, source, target, stream, policy)
+}
+
+fn assess_with_policy(
+    payload: Value,
+    source: DownstreamProtocol,
+    target: ChannelApiIdentity,
+    stream: bool,
+    policy: ChannelRequestPolicy,
+) -> TransformResult<GenerationRequestAssessment> {
     assess_generation_request(
         &crate::test_transform_context(),
         payload,
@@ -199,13 +304,14 @@ fn assess(
             "upstream-model"
         },
         stream,
+        policy,
     )
 }
 
 #[test]
 fn all_generation_apis_assess_each_downstream_without_guessing_channel_identity() {
     let mut apis = 0;
-    for channel_type in ChannelType::ALL {
+    for channel_type in request_rule_channels() {
         for api in channel_type.definition().apis {
             if !api.implements_operation(RequestOperation::Conversation) {
                 continue;
@@ -277,13 +383,13 @@ fn all_generation_apis_assess_each_downstream_without_guessing_channel_identity(
             }
         }
     }
-    assert_eq!(apis, 20);
+    assert_eq!(apis, 27);
 }
 
 #[test]
 fn all_generation_apis_preserve_portable_tools_and_refuse_unmapped_critical_constraints() {
     let mut cells = 0;
-    for channel_type in ChannelType::ALL {
+    for channel_type in request_rule_channels() {
         for api in channel_type.definition().apis {
             if !api.implements_operation(RequestOperation::Conversation) {
                 continue;
@@ -434,7 +540,7 @@ fn all_generation_apis_preserve_portable_tools_and_refuse_unmapped_critical_cons
             }
         }
     }
-    assert_eq!(cells, 360);
+    assert_eq!(cells, 486);
 }
 
 #[test]
@@ -445,7 +551,7 @@ fn all_generation_apis_check_strict_schema_constraints_and_business_property_bou
     },"required":["propertyOrdering"],"additionalProperties":false,
         "vendor_schema_keyword":{"pattern":"business","propertyOrdering":"business"}});
     let mut cells = 0;
-    for channel_type in ChannelType::ALL {
+    for channel_type in request_rule_channels() {
         for api in channel_type.definition().apis {
             if !api.implements_operation(RequestOperation::Conversation) {
                 continue;
@@ -603,7 +709,7 @@ fn all_generation_apis_check_strict_schema_constraints_and_business_property_bou
             }
         }
     }
-    assert_eq!(cells, 320);
+    assert_eq!(cells, 432);
 }
 
 #[test]
@@ -630,7 +736,7 @@ fn all_generation_apis_preserve_bundled_schema_refs_or_refuse_unmapped_reference
         ),
     ];
     let mut cells = 0;
-    for channel_type in ChannelType::ALL {
+    for channel_type in request_rule_channels() {
         for api in channel_type.definition().apis {
             if !api.implements_operation(RequestOperation::Conversation) {
                 continue;
@@ -757,13 +863,13 @@ fn all_generation_apis_preserve_bundled_schema_refs_or_refuse_unmapped_reference
             }
         }
     }
-    assert_eq!(cells, 640);
+    assert_eq!(cells, 864);
 }
 
 #[test]
 fn all_generation_apis_preserve_real_tool_media_or_refuse_text_only_history() {
     let mut cells = 0;
-    for channel_type in ChannelType::ALL {
+    for channel_type in request_rule_channels() {
         for api in channel_type.definition().apis {
             if !api.implements_operation(RequestOperation::Conversation) {
                 continue;
@@ -905,7 +1011,7 @@ fn all_generation_apis_preserve_real_tool_media_or_refuse_text_only_history() {
             }
         }
     }
-    assert_eq!(cells, 240);
+    assert_eq!(cells, 324);
 }
 
 #[test]
@@ -947,7 +1053,7 @@ fn all_generation_apis_check_schema_dialects_without_reinterpreting_ordinary_voc
         fixtures.push((ordinary, false));
     }
     let mut cells = 0;
-    for channel_type in ChannelType::ALL {
+    for channel_type in request_rule_channels() {
         for api in channel_type.definition().apis {
             if !api.implements_operation(RequestOperation::Conversation) {
                 continue;
@@ -1073,7 +1179,7 @@ fn all_generation_apis_check_schema_dialects_without_reinterpreting_ordinary_voc
             }
         }
     }
-    assert_eq!(cells, 1760);
+    assert_eq!(cells, 2376);
 }
 
 #[test]
@@ -1114,7 +1220,8 @@ fn generation_assessment_refuses_utility_undefined_api_and_missing_reliable_mode
                 DownstreamProtocol::Openai,
                 target,
                 model,
-                false
+                false,
+                ChannelRequestPolicy::default(),
             )
             .is_err()
         );
@@ -2768,6 +2875,7 @@ fn clinepass_requires_complete_manual_model_identity_and_materializes_both_strea
                 target,
                 "cline-pass/unknown-provider/future-model",
                 stream,
+                ChannelRequestPolicy::default(),
             )
             .unwrap()
             .value;
@@ -2821,7 +2929,8 @@ fn clinepass_requires_complete_manual_model_identity_and_materializes_both_strea
                 DownstreamProtocol::Openai,
                 target,
                 bad,
-                false
+                false,
+                ChannelRequestPolicy::default(),
             )
             .is_err(),
             "{bad:?}"

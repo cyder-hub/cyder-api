@@ -1,0 +1,29 @@
+{
+  "_fixture": "synthetic OpenRouter Messages non-stream response; not a real account capture",
+  "_source": "https://openrouter.ai/docs/api/api-reference/anthropic-messages/create-a-message",
+  "id": "msg_synthetic_0001",
+  "type": "message",
+  "role": "assistant",
+  "model": "example-vendor/example-chat-model",
+  "stop_reason": "tool_use",
+  "stop_sequence": null,
+  "content": [
+    { "type": "text", "text": "Synthetic answer." },
+    {
+      "type": "tool_use",
+      "id": "toolu_synthetic_0001",
+      "name": "get_weather",
+      "input": { "city": "Synthetic City" }
+    }
+  ],
+  "usage": {
+    "input_tokens": 88,
+    "output_tokens": 40,
+    "cache_read_input_tokens": 32,
+    "cache_creation_input_tokens": 16,
+    "cache_creation": {
+      "ephemeral_5m_input_tokens": 16,
+      "ephemeral_1h_input_tokens": 0
+    }
+  }
+}

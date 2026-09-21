@@ -99,8 +99,13 @@ async fn redis_catalog_schema_prefix_isolated_restart_and_retired_namespace_cont
     };
     use bb8_redis::{RedisConnectionManager, bb8::Pool};
 
-    assert_eq!(CATALOG_CACHE_SCHEMA_PREFIX, "r10608:");
+    assert_eq!(CATALOG_CACHE_SCHEMA_PREFIX, "r10407:");
+    assert!(
+        RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&"r10608:"),
+        "the R10.6/R10.8 prefix must be retired so old bincode is never read as a new structure"
+    );
     assert!(RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&"r102:"));
+    assert!(!RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&CATALOG_CACHE_SCHEMA_PREFIX));
     let Ok(url) = std::env::var("CYDER_TEST_REDIS_URL") else {
         println!("skipping catalog Redis namespace test: CYDER_TEST_REDIS_URL is not set");
         return;
@@ -117,19 +122,32 @@ async fn redis_catalog_schema_prefix_isolated_restart_and_retired_namespace_cont
         crate::service::id_generator::generate_id()
     );
     let current_prefix = format!("{run}{CATALOG_CACHE_SCHEMA_PREFIX}");
-    let retired_prefix = format!("{run}r102:");
     let current = RedisCacheBackend::<Vec<String>>::new(pool.clone(), current_prefix.clone());
-    let retired = RedisCacheBackend::<Vec<String>>::new(pool.clone(), retired_prefix);
     let key = "models";
-    retired
-        .set(
-            key,
-            Arc::new(CacheEntry::Positive(Arc::new(vec!["stale".into()]))),
-            None,
-        )
-        .await
-        .unwrap();
-    assert!(current.get(key).await.unwrap().is_none());
+    // Every retired namespace must stay unreadable from the current one,
+    // including the R10.6/R10.8 prefix whose bincode shape this increment
+    // changed by adding channel types.
+    let mut retired_backends = Vec::new();
+    for prefix in ["r10608:", "r102:"] {
+        assert!(
+            RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&prefix),
+            "{prefix} must be retired"
+        );
+        let retired = RedisCacheBackend::<Vec<String>>::new(pool.clone(), format!("{run}{prefix}"));
+        retired
+            .set(
+                key,
+                Arc::new(CacheEntry::Positive(Arc::new(vec!["stale".into()]))),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(
+            current.get(key).await.unwrap().is_none(),
+            "the current namespace must never read {prefix}"
+        );
+        retired_backends.push(retired);
+    }
     current
         .set(
             key,
@@ -145,8 +163,11 @@ async fn redis_catalog_schema_prefix_isolated_restart_and_retired_namespace_cont
         restored.as_ref(),
         &CacheEntry::Positive(Arc::new(vec!["current".into()]))
     );
-    retired.clear().await.unwrap();
-    assert!(retired.get(key).await.unwrap().is_none());
+    for retired in retired_backends {
+        retired.clear().await.unwrap();
+        assert!(retired.get(key).await.unwrap().is_none());
+    }
+    // Clearing a retired namespace must not remove the current entry.
     assert!(restarted.get(key).await.unwrap().is_some());
     restarted.clear().await.unwrap();
 }

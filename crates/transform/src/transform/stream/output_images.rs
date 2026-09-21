@@ -74,6 +74,30 @@ impl OutputImageStreamReducer {
                 self.observable = false;
                 return;
             };
+            if let Some(images) = delta.get("images") {
+                let Some(images) = images.as_array() else {
+                    self.observable = false;
+                    return;
+                };
+                for image in images {
+                    let valid_url = image
+                        .get("image_url")
+                        .and_then(|image| image.get("url"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|url| !url.is_empty());
+                    if !valid_url {
+                        self.observable = false;
+                        return;
+                    }
+                    count = match count.checked_add(1) {
+                        Some(count) => count,
+                        None => {
+                            self.overflowed = true;
+                            return;
+                        }
+                    };
+                }
+            }
             let Some(content) = delta.get("content") else {
                 continue;
             };

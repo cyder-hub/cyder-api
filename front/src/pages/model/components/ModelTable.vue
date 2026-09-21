@@ -6,10 +6,12 @@ import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { ModelSummaryItem } from "@/services/types";
+import { buildModelBillingView } from "../composables/modelBillingPresentation";
 
-defineProps<{
+const props = defineProps<{
   models: ModelSummaryItem[];
   logicalNamesByModelId: Map<number, string[]>;
+  rateCardNameById: Map<number, string>;
 }>();
 
 defineEmits<{
@@ -17,6 +19,8 @@ defineEmits<{
 }>();
 
 const { t } = useI18n();
+const billing = (model: ModelSummaryItem) =>
+  buildModelBillingView(model, props.rateCardNameById);
 
 </script>
 
@@ -29,6 +33,7 @@ const { t } = useI18n();
           <TableHead>{{ t("modelPage.table.realModel") }}</TableHead>
           <TableHead>{{ t("modelPage.table.capabilities") }}</TableHead>
           <TableHead>{{ t("modelPage.table.operations") }}</TableHead>
+          <TableHead>{{ t("modelPage.table.billing") }}</TableHead>
           <TableHead>{{ t("modelPage.logicalNames") }}</TableHead>
           <TableHead class="text-right">{{ t("common.actions") }}</TableHead>
         </TableRow>
@@ -56,6 +61,59 @@ const { t } = useI18n();
               >
                 {{ t(`modelOperations.${operation.operation}`) }}
               </Badge>
+            </div>
+          </TableCell>
+          <TableCell>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <Badge
+                :variant="
+                  billing(model).mode === 'METERED' ? 'secondary' : 'outline'
+                "
+                class="text-[11px]"
+              >
+                {{
+                  t(
+                    billing(model).mode === "METERED"
+                      ? "modelPage.table.billingMetered"
+                      : "modelPage.table.billingFree",
+                  )
+                }}
+              </Badge>
+              <span
+                v-if="billing(model).rateCardNames.length"
+                class="max-w-40 truncate text-xs text-muted-foreground"
+              >
+                {{ billing(model).rateCardNames[0] }}
+              </span>
+              <Popover v-if="billing(model).rateCardNames.length > 1">
+                <PopoverTrigger as-child>
+                  <Button variant="outline" size="sm">
+                    +{{ billing(model).rateCardNames.length - 1 }}
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent class="w-64">
+                  <ul class="flex flex-col gap-2 text-xs">
+                    <li
+                      v-for="binding in billing(model).bindings"
+                      :key="`${binding.scene}-${binding.rateCardId}`"
+                      class="break-all"
+                    >
+                      <span class="text-muted-foreground">
+                        {{ t(`modelCapabilities.items.${binding.scene}.label`) }}
+                      </span>
+                      <span class="ml-1 font-mono">
+                        {{ binding.name ?? `#${binding.rateCardId}` }}
+                      </span>
+                    </li>
+                  </ul>
+                </PopoverContent>
+              </Popover>
+              <span
+                v-if="billing(model).unboundScenes.length"
+                class="text-[11px] text-destructive"
+              >
+                {{ t("modelPage.table.billingUnbound") }}
+              </span>
             </div>
           </TableCell>
           <TableCell>

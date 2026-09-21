@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use cyder_domain::channel::{ApiRequestContractId, ChannelRulesVersion};
+use cyder_domain::channel::{ApiRequestContractId, ChannelRequestPolicy, ChannelRulesVersion};
 use cyder_domain::enums::RequestOperation;
 
 use super::*;
@@ -21,10 +21,14 @@ pub struct GenerationRequestAssessment {
     target_api: ChannelApiIdentity,
     target_contract: ApiRequestContractId,
     rules_version: ChannelRulesVersion,
+    /// Frozen for this plan only. Read-only after Patch; never re-read from the
+    /// database or global configuration.
+    policy: ChannelRequestPolicy,
     loss_level: GenerationLossLevel,
     retained_actions: BTreeSet<GenerationParameterAction>,
     omitted_diagnostic_count: u64,
     strict_schema_required: bool,
+    openrouter_chat_image_output_planned: bool,
     payload: Value,
 }
 
@@ -43,6 +47,9 @@ impl GenerationRequestAssessment {
     }
     pub fn rules_version(&self) -> ChannelRulesVersion {
         self.rules_version
+    }
+    pub const fn policy(&self) -> ChannelRequestPolicy {
+        self.policy
     }
     pub fn loss_level(&self) -> GenerationLossLevel {
         self.loss_level
@@ -79,6 +86,7 @@ impl GenerationRequestAssessment {
             }
         }
         if self.target_contract.wire_protocol() == UpstreamProtocol::Openai
+            && self.policy.forces_openai_stream_usage()
             && self.payload.get("stream") == Some(&Value::Bool(true))
             && patched.pointer("/stream_options/include_usage") != Some(&Value::Bool(true))
         {
@@ -95,6 +103,25 @@ impl GenerationRequestAssessment {
                 reason: "gateway stateless response storage policy must remain explicit",
             });
         }
+        if self.target_api.channel_type == cyder_domain::channel::ChannelType::Openrouter
+            && self.target_api.api_id == cyder_domain::channel::ChannelApiId::ChatCompletions
+        {
+            let intent =
+                crate::openrouter_images::classify_chat_output_intent(patched).map_err(|_| {
+                    FinalRequestValidationError {
+                        path: "/modalities",
+                        reason: "OpenRouter chat output modalities must remain valid after Patch",
+                    }
+                })?;
+            if intent == crate::openrouter_images::ChatOutputIntent::IncludesImage
+                && !self.openrouter_chat_image_output_planned
+            {
+                return Err(FinalRequestValidationError {
+                    path: "/modalities",
+                    reason: "Patch cannot add image output beyond the frozen execution plan",
+                });
+            }
+        }
         if self.strict_schema_required
             && self.target_contract.wire_protocol() == UpstreamProtocol::Gemini
         {
@@ -106,6 +133,28 @@ impl GenerationRequestAssessment {
                     reason: "strict schema has no declared equivalent Gemini mapping",
                 });
             }
+        }
+        // Channel-owned rules run before the shared wire validation, so a Patch
+        // that deletes the policy carrier or introduces a retargeting control is
+        // refused even when the generic shape is still legal.
+        if openrouter::owns_rules(self.target_api.channel_type) {
+            openrouter::validate_target(patched, self.policy).map_err(|_| {
+                FinalRequestValidationError {
+                    path: "$",
+                    reason: "OpenRouter request policy must survive Patch",
+                }
+            })?;
+        }
+        if opencode_zen::owns_rules(self.target_api.channel_type) {
+            opencode_zen::validate_target(
+                patched,
+                self.policy,
+                self.target_contract.wire_protocol(),
+            )
+            .map_err(|_| FinalRequestValidationError {
+                path: "$",
+                reason: "OpenCode Zen declared controls must survive Patch",
+            })?;
         }
         validate_final_generation_request_for_downstream(
             patched,
@@ -126,6 +175,7 @@ pub fn assess_generation_request(
     target_api: ChannelApiIdentity,
     upstream_model: &str,
     is_stream: bool,
+    policy: ChannelRequestPolicy,
 ) -> TransformResult<GenerationRequestAssessment> {
     let definition = target_api.definition().map_err(|_| rejected_api())?;
     if !definition.implements_operation(RequestOperation::Conversation)
@@ -169,6 +219,12 @@ pub fn assess_generation_request(
     }
     if target_api.channel_type == cyder_domain::channel::ChannelType::Cliproxyapi {
         cliproxyapi::validate_source(&data, downstream_protocol, definition.request_contract)?;
+    }
+    if openrouter::owns_rules(target_api.channel_type) {
+        openrouter::validate_source(&data, policy)?;
+    }
+    if opencode_zen::owns_rules(target_api.channel_type) {
+        opencode_zen::validate_source(&data, policy, definition.request_contract.wire_protocol())?;
     }
     let wire = definition.request_contract.wire_protocol();
     let strict_schema_required = match downstream_protocol {
@@ -223,6 +279,17 @@ pub fn assess_generation_request(
             downstream_protocol,
             wire,
             is_stream,
+        )
+    } else if openrouter::owns_rules(target_api.channel_type)
+        || opencode_zen::owns_rules(target_api.channel_type)
+    {
+        super::transform::transform_request_data_with_policy(
+            context,
+            data,
+            downstream_protocol,
+            wire,
+            is_stream,
+            policy,
         )
     } else {
         transform_request_data(context, data, downstream_protocol, wire, is_stream)
@@ -288,6 +355,12 @@ pub fn assess_generation_request(
         }
     }
 
+    if openrouter::owns_rules(target_api.channel_type) {
+        openrouter::apply_target_policy(&mut transformed.value, policy)?;
+    }
+    if opencode_zen::owns_rules(target_api.channel_type) {
+        opencode_zen::apply_target_policy(&mut transformed.value, policy)?;
+    }
     if wire != UpstreamProtocol::Gemini {
         let object = transformed.value.as_object_mut().ok_or_else(rejected_api)?;
         if object.get("model").and_then(Value::as_str) != Some(upstream_model) {
@@ -419,11 +492,33 @@ pub fn assess_generation_request(
     } else {
         GenerationLossLevel::ControlledMinor
     };
+    let openrouter_chat_image_output_planned = if target_api.channel_type
+        == cyder_domain::channel::ChannelType::Openrouter
+        && target_api.api_id == cyder_domain::channel::ChannelApiId::ChatCompletions
+    {
+        match crate::openrouter_images::classify_chat_output_intent(&transformed.value) {
+            Ok(intent) => intent == crate::openrouter_images::ChatOutputIntent::IncludesImage,
+            Err(_) => {
+                let mut failure = transform_failure(
+                    TransformFailureOrigin::TargetCapability,
+                    TransformPhase::RequestEncode,
+                    TransformSemanticUnit::RequestEnvelope,
+                    TransformReasonCode::InvalidProtocolShape,
+                    None,
+                );
+                failure.summary = merge_transform_summaries([transformed.summary, failure.summary]);
+                return Err(failure);
+            }
+        }
+    } else {
+        false
+    };
     let assessment = GenerationRequestAssessment {
         downstream_protocol,
         target_api,
         target_contract: definition.request_contract,
         rules_version: target_api.channel_type.definition().rules_version,
+        policy,
         loss_level,
         retained_actions: transformed
             .summary
@@ -433,6 +528,7 @@ pub fn assess_generation_request(
             .collect(),
         omitted_diagnostic_count: transformed.summary.dropped_diagnostic_count,
         strict_schema_required,
+        openrouter_chat_image_output_planned,
         payload: transformed.value,
     };
     Ok(crate::transform::TransformSuccess {

@@ -672,6 +672,7 @@ fn clinepass_native_opaque_history_and_multiple_tool_results_round_trip_without_
         identity(),
         "cline-pass/unknown-provider/future-model",
         true,
+        cyder_domain::channel::ChannelRequestPolicy::default(),
     )
     .unwrap()
     .value;

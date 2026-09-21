@@ -1,6 +1,8 @@
 use super::*;
 use cyder_domain::channel::{CompatibleApiRootConfig, KnownApiRootConfig};
 
+mod r104_r107;
+
 #[tokio::test]
 async fn channel_definition_endpoint_is_code_owned_and_has_one_generation_default() {
     let response = list_channel_definitions().await.unwrap();
@@ -20,6 +22,37 @@ async fn channel_definition_endpoint_is_code_owned_and_has_one_generation_defaul
             .count();
         assert_eq!(defaults, 1);
     }
+    // Manager renders the typed option control from this code-owned marker,
+    // so only OpenRouter may advertise the parameter-support option set.
+    let option_shapes = definitions
+        .iter()
+        .map(|definition| {
+            (
+                definition["channel_type"].as_str().unwrap().to_owned(),
+                definition["options_shape"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        option_shapes
+            .iter()
+            .filter(|(_, shape)| shape == "OPENROUTER_PARAMETER_SUPPORT")
+            .map(|(channel, _)| channel.as_str())
+            .collect::<Vec<_>>(),
+        ["OPENROUTER"]
+    );
+    assert_eq!(
+        option_shapes
+            .iter()
+            .filter(|(_, shape)| shape != "OPENROUTER_PARAMETER_SUPPORT")
+            .count(),
+        ChannelType::ALL.len() - 1
+    );
+    assert_eq!(
+        definitions.len(),
+        14,
+        "R10.4/R10.7 add exactly two channel types"
+    );
 }
 
 #[test]
@@ -111,7 +144,10 @@ fn manager_provider_openapi_matches_channel_routes_and_strict_fields() {
     let document: serde_yaml::Value =
         serde_yaml::from_str(source).expect("manager Provider OpenAPI should parse");
     assert_eq!(document["openapi"].as_str(), Some("3.1.0"));
-    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-r10.8"));
+    assert_eq!(
+        document["info"]["version"].as_str(),
+        Some("1.0.0-r10.7-r10.8")
+    );
 
     for path in [
         "/ai/manager/api/provider/channel-definitions",
@@ -136,6 +172,39 @@ fn manager_provider_openapi_matches_channel_routes_and_strict_fields() {
         .as_sequence()
         .expect("ChannelType enum should be a sequence");
     assert_eq!(channel_types.len(), ChannelType::ALL.len());
+    // The channel-definitions response is the typed source the console renders
+    // from, so its option shape and published operations are documented here
+    // rather than inferred by a client.
+    let options_shape = document["components"]["schemas"]["ChannelOptionsShape"]["enum"]
+        .as_sequence()
+        .expect("ChannelOptionsShape enum should be a sequence");
+    assert_eq!(
+        options_shape
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["NONE", "OPENROUTER_PARAMETER_SUPPORT"]
+    );
+    assert_eq!(
+        document["components"]["schemas"]["ChannelDefinition"]["properties"]["options_shape"]["$ref"]
+            .as_str(),
+        Some("#/components/schemas/ChannelOptionsShape")
+    );
+    assert!(
+        document["components"]["schemas"]["ChannelDefinition"]["properties"]["apis"]["items"]["$ref"]
+            .as_str()
+            .is_some_and(|reference| reference.ends_with("/ChannelApiDefinition"))
+    );
+    assert!(
+        source.contains("never grants independent image or Utility capability"),
+        "the published operation set must state that a reused contract grants nothing"
+    );
+    assert!(
+        source.contains(
+            "data: { type: array, items: { $ref: \"#/components/schemas/ChannelDefinition\" } }"
+        ),
+        "channel-definitions must publish the typed ChannelDefinition schema"
+    );
     assert_eq!(
         document["components"]["schemas"]["ProviderCreate"]["properties"]
             ["credential_selection_mode"]["enum"][0]

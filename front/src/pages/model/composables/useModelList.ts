@@ -1,6 +1,7 @@
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
+import { getRateCardList } from "@/services/rateCards";
 import { useModelStore } from "@/store/modelStore";
 import { useLogicalModelStore } from "@/store/logicalModelStore";
 import type { ModelSummaryCard } from "../types";
@@ -45,6 +46,7 @@ export function useModelList() {
       ).values(),
     ).sort((left, right) => left.label.localeCompare(right.label)),
   );
+  const rateCardNameById = ref(new Map<number, string>());
   const logicalNamesByModelId = computed(() => {
     const map = new Map<number, string[]>();
     for (const logical of logicalModelStore.items) {
@@ -69,15 +71,31 @@ export function useModelList() {
     ];
   });
 
-  const loadData = async () => {
+  const loadRateCardNames = async () => {
     try {
-      await Promise.all([
-        modelStore.fetchModels(),
-        logicalModelStore.fetchList(),
-      ]);
+      const cards = await getRateCardList();
+      rateCardNameById.value = new Map(
+        cards.map((card) => [card.id, card.name]),
+      );
     } catch (err: unknown) {
-      console.error("Failed to load model summaries:", err);
+      console.error("Failed to load Rate Card names:", err);
     }
+  };
+
+  const loadData = async () => {
+    await Promise.all([
+      (async () => {
+        try {
+          await Promise.all([
+            modelStore.fetchModels(),
+            logicalModelStore.fetchList(),
+          ]);
+        } catch (err: unknown) {
+          console.error("Failed to load model summaries:", err);
+        }
+      })(),
+      loadRateCardNames(),
+    ]);
   };
 
   onMounted(() => {
@@ -91,6 +109,7 @@ export function useModelList() {
     enabledFilter,
     providerOptions,
     logicalNamesByModelId,
+    rateCardNameById,
     modelStore,
     modelPageState,
     summaryCards,

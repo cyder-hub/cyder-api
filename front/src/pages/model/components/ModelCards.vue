@@ -6,16 +6,20 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import type { ModelSummaryItem } from "@/services/types";
+import { buildModelBillingView } from "../composables/modelBillingPresentation";
 
-defineProps<{
+const props = defineProps<{
   models: ModelSummaryItem[];
   logicalNamesByModelId: Map<number, string[]>;
+  rateCardNameById: Map<number, string>;
 }>();
 defineEmits<{
   open: [id: number];
 }>();
 
 const { t } = useI18n();
+const billing = (model: ModelSummaryItem) =>
+  buildModelBillingView(model, props.rateCardNameById);
 </script>
 
 <template>
@@ -33,6 +37,36 @@ const { t } = useI18n();
             <Badge v-for="capability in model.capabilities" :key="capability" variant="outline" class="text-[11px]">
               {{ t(`modelCapabilities.items.${capability}.label`) }}
             </Badge>
+          </div>
+        </div>
+        <div class="flex items-start justify-between gap-3">
+          <span class="text-muted-foreground">{{ t("modelPage.table.billing") }}</span>
+          <div class="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+            <Badge
+              :variant="billing(model).mode === 'METERED' ? 'secondary' : 'outline'"
+              class="text-[11px]"
+            >
+              {{
+                t(
+                  billing(model).mode === "METERED"
+                    ? "modelPage.table.billingMetered"
+                    : "modelPage.table.billingFree",
+                )
+              }}
+            </Badge>
+            <span
+              v-for="name in billing(model).rateCardNames"
+              :key="name"
+              class="max-w-40 truncate font-mono text-xs text-muted-foreground"
+            >
+              {{ name }}
+            </span>
+            <span
+              v-if="billing(model).unboundScenes.length"
+              class="text-[11px] text-destructive"
+            >
+              {{ t("modelPage.table.billingUnbound") }}
+            </span>
           </div>
         </div>
         <div v-if="logicalNamesByModelId.get(model.id)?.length" class="flex items-center justify-between gap-3">

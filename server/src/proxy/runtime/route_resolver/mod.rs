@@ -561,6 +561,8 @@ fn resolve_image_execution_requirements(
     channel_api: cyder_domain::channel::ChannelApiIdentity,
     operation: RequestOperation,
     request_body: Option<&Value>,
+    downstream_protocol: DownstreamProtocol,
+    is_stream: bool,
 ) -> Result<(Option<HostedImageToolTarget>, bool), ExecutionPlanBuildError> {
     use cyder_transform::gemini_images::{GeminiOutputIntent, classify_gemini_output_intent};
 
@@ -569,6 +571,51 @@ fn resolve_image_execution_requirements(
         RequestOperation::ImageGeneration | RequestOperation::ImageEdit
     );
     if operation != RequestOperation::Conversation {
+        return Ok((None, requires_image_resources));
+    }
+
+    // OpenRouter Chat returns native image output only when the request asks for
+    // it. The gateway accepts that request only when the model exposes the
+    // capability and the selected downstream can carry the image without turning
+    // it into text or a fabricated tool call; the other entry points are refused
+    // before dispatch instead of acting as a lossy fallback.
+    if channel_api.channel_type == cyder_domain::channel::ChannelType::Openrouter
+        && channel_api.api_id == ChannelApiId::ChatCompletions
+    {
+        let body = request_body.ok_or_else(|| {
+            ExecutionPlanBuildError::InvalidRequest(
+                "Chat capability planning requires the request body.".into(),
+            )
+        })?;
+        let intent = cyder_transform::openrouter_images::classify_chat_output_intent(body)
+            .map_err(|_| {
+                ExecutionPlanBuildError::InvalidRequest(
+                    "Chat response modalities may only list text and image.".into(),
+                )
+            })?;
+        if intent == cyder_transform::openrouter_images::ChatOutputIntent::IncludesImage {
+            if !resolved
+                .model
+                .supports_capability("CONVERSATION_IMAGE_OUTPUT")
+            {
+                return Err(ExecutionPlanBuildError::UnsupportedCapability(
+                    "The selected model does not expose conversation image output.".into(),
+                ));
+            }
+            if is_stream {
+                return Err(ExecutionPlanBuildError::InvalidRequest(
+                    "Streaming conversation image output has no lossless downstream projection."
+                        .into(),
+                ));
+            }
+            if downstream_protocol != DownstreamProtocol::Openai {
+                return Err(ExecutionPlanBuildError::InvalidRequest(
+                    "The selected downstream protocol cannot carry native chat image output."
+                        .into(),
+                ));
+            }
+            requires_image_resources = true;
+        }
         return Ok((None, requires_image_resources));
     }
 
@@ -976,6 +1023,8 @@ pub(crate) async fn build_execution_plan(
         channel_api.identity(),
         request_operation,
         request_body,
+        downstream_protocol,
+        is_stream,
     )?;
     let frozen_channel_api = FrozenChannelApiIdentity::try_from(FrozenChannelApiIdentityInput {
         provider_id: resolved.provider.id,

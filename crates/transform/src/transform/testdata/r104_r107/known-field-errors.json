@@ -1,0 +1,17 @@
+{
+  "_fixture": "known structural/type errors that opaque extension preservation must not hide",
+  "_source": "OpenRouter OpenAPI error responses and pinned Zen source",
+  "cases": [
+    { "id": "http_200_error_body", "body": { "error": { "code": 429, "message": "Rate limit exceeded" } }, "expect": "failure, not a successful completion" },
+    { "id": "stream_error_event", "body": { "type": "error", "error": { "message": "Generation failed", "code": "server_error" } }, "expect": "failure; already delivered partial content stays delivered" },
+    { "id": "choices_wrong_type", "body": { "choices": {} }, "expect": "invalid protocol shape" },
+    { "id": "usage_wrong_type", "body": { "choices": [], "usage": [] }, "expect": "usage observation degraded, not a quota of zero" },
+    { "id": "images_not_array", "body": { "choices": [{ "message": { "role": "assistant", "content": "x", "images": {} } }] }, "expect": "native chat image output is not a valid image list" },
+    { "id": "image_part_missing_url", "body": { "choices": [{ "message": { "role": "assistant", "content": "x", "images": [{ "type": "image_url", "image_url": {} }] } }] }, "expect": "unusable image part is not counted as an output image" },
+    { "id": "images_data_missing_b64", "body": { "created": 1, "data": [{ "media_type": "image/png" }] }, "expect": "a result without payload bytes is not an image" },
+    { "id": "images_data_not_array", "body": { "created": 1, "data": {} }, "expect": "invalid images shape; not zero images" },
+    { "id": "embeddings_data_index_gap", "body": { "object": "list", "data": [{ "object": "embedding", "index": 0, "embedding": [0.1] }, { "object": "embedding", "index": 2, "embedding": [0.2] }] }, "expect": "index mismatch is a response validation failure" },
+    { "id": "rerank_missing_relevance", "body": { "results": [{ "index": 0, "document": { "text": "x" } }] }, "expect": "invalid rerank result shape" },
+    { "id": "truncated_sse_terminal", "body_raw": "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"},\"finish_reason\":null}]}\n\n", "expect": "abnormal termination is not a completed stream" }
+  ]
+}

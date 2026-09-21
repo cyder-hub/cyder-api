@@ -519,6 +519,9 @@ pub fn plan_channel_api(
         );
     }
 
+    // The channel request policy is frozen from the same Provider version that
+    // owns the selected API; Transform never re-reads configuration.
+    let frozen_request_policy = input.provider.channel_config.request_policy();
     let mut eligible = Vec::new();
     let mut transform_failures = Vec::new();
     let mut representative_transform_failure = None;
@@ -547,6 +550,7 @@ pub fn plan_channel_api(
                 candidate.identity,
                 input.upstream_model,
                 input.is_stream,
+                frozen_request_policy,
             ) {
                 Ok(success) => (Some(success.value), Some(success.summary)),
                 Err(error) => {

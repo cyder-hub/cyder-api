@@ -1186,6 +1186,24 @@ impl StreamTransformer {
         Ok(decoded)
     }
 
+    fn declares_platform_frames(&self) -> bool {
+        self.session.source_channel_api().is_some_and(|identity| {
+            crate::transform::channel_events::owns_platform_frames(identity.channel_type)
+        })
+    }
+
+    fn is_platform_metadata_frame(&self, event: &SseEvent) -> bool {
+        let Some(identity) = self.session.source_channel_api() else {
+            return false;
+        };
+        crate::transform::channel_events::is_platform_metadata_frame(
+            identity.channel_type,
+            self.upstream_protocol,
+            event.event.as_deref(),
+            &event.data,
+        )
+    }
+
     pub fn transform_event(&mut self, event: SseEvent) -> TransformResult<StreamTransformOutput> {
         if let Some(failure) = &self.terminal_failure {
             return Err(failure.clone());
@@ -1201,6 +1219,24 @@ impl StreamTransformer {
             );
             self.terminal_failure = Some(failure.clone());
             return Err(failure);
+        }
+        // Platform metadata frames are dropped before any observer sees them,
+        // so a cost frame can never add an output image, a token quantity, a
+        // unified event or a failure. The stream is never extended to wait for
+        // one either; a frame the platform already sent is simply classified.
+        if self.is_platform_metadata_frame(&event) {
+            return Ok(transform_success(
+                StreamTransformOutput {
+                    events: Vec::new(),
+                    meaningful_output_observed: false,
+                    disposition: StreamFrameDisposition::SemanticNoOutput,
+                },
+                TransformPhase::StreamDecode,
+                TransformSemanticUnit::StreamFrame,
+                TransformOutcomeKind::Lossless,
+                TransformAction::Drop,
+                TransformReasonCode::NoSemanticOutput,
+            ));
         }
         self.output_image_reducer.observe_event(&event);
         let usage_frame = self.usage_reducer.observe_event(&event);
@@ -1315,7 +1351,9 @@ impl StreamTransformer {
         // Handle OpenAI-compatible stream termination before same-wire observation,
         // because `[DONE]` is a valid marker rather than a JSON source frame.
         if self.upstream_protocol == UpstreamProtocol::Openai && event.data == "[DONE]" {
-            if self.usage_reducer.declared_channel_profile().is_some() {
+            if self.usage_reducer.declared_channel_profile().is_some()
+                || self.declares_platform_frames()
+            {
                 if self.session.finish_reason_cache().is_none() {
                     return Err(transform_failure(
                         TransformFailureOrigin::UpstreamPayload,
@@ -1439,7 +1477,7 @@ impl StreamTransformer {
                     success.summary
                 }
                 Err(failure) => {
-                    if self.usage_reducer.declared_channel_profile().is_some() {
+                    if self.usage_reducer.rejects_stream_decode_failure() {
                         return Err(failure);
                     }
                     let preserve_gemini_core = self.upstream_protocol == UpstreamProtocol::Gemini

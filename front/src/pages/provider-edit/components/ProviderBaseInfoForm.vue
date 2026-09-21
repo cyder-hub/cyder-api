@@ -34,21 +34,31 @@ import ProviderChannelConfigFields from "./ProviderChannelConfigFields.vue";
 import {
   buildChannelConfig,
   cloneGenerationApiPolicy,
-  switchChannelConfigDraft,
+  createChannelConfigDraft,
   validateChannelConfigDraft,
   validateGenerationApiPolicy,
+  type ChannelConfigDraft,
   type ChannelConfigValidationIssue,
 } from "../composables/channelContract";
 import {
+  activateProviderChannelDraft,
+  beginProviderChannelPreview,
   buildProviderBalanceQueryMutation,
   buildProviderBootstrapPayload,
   buildProviderBootstrapPreview,
   buildProviderUpdatePayload,
+  clearProviderChannelDraftSession,
+  commitProviderChannelPreview,
   createProviderBalanceQueryFormState,
   createProviderBootstrapFormState,
+  createProviderChannelDraftSession,
   hydrateEditingProviderDataFromBootstrap,
+  invalidateProviderChannelPreview,
   isProviderRevisionConflict,
+  providerChannelPreviewIsCurrent,
+  providerChannelPreviewTokenIsCurrent,
   providerUpdateErrorMessage,
+  rebaseEditingProviderDataFromProvider,
   rebaseProviderBalanceQueryFormState,
   resetProviderBalanceQueryFormState,
   syncProviderBootstrapFormState,
@@ -80,9 +90,10 @@ const quickStart = reactive(
 );
 const credentialSecret = ref("");
 const channelValidationIssue = ref<ChannelConfigValidationIssue | null>(null);
+const channelDraftSession = reactive(createProviderChannelDraftSession());
 const channelSwitchPreview = ref<ChannelSwitchPreview | null>(null);
 const channelSwitchPreviewError = ref<string | null>(null);
-const channelSwitchPreviewFingerprint = ref<string | null>(null);
+const channelConflictNotice = ref<string | null>(null);
 const channelSwitchPreviewLoading = ref(false);
 const balanceQueryState = reactive(
   createProviderBalanceQueryFormState(editingData.value.balance_query_config),
@@ -104,14 +115,13 @@ const isChannelTypeChange = computed(
 const channelConfigFingerprint = computed(() =>
   JSON.stringify(buildChannelConfig(quickStart, selectedDefinition.value)),
 );
-const channelConnectionFingerprint = computed(() => {
-  const config = buildChannelConfig(quickStart, selectedDefinition.value);
-  return JSON.stringify({ ...config, config: { ...config.config, generation_api_policy: undefined } });
-});
 const channelSwitchPreviewCurrent = computed(
   () =>
     channelSwitchPreview.value !== null &&
-    channelSwitchPreviewFingerprint.value === channelConnectionFingerprint.value,
+    providerChannelPreviewIsCurrent(
+      channelDraftSession,
+      channelConfigFingerprint.value,
+    ),
 );
 const preview = computed(() =>
   buildProviderBootstrapPreview(quickStart, editingData.value.id ? null : undefined),
@@ -141,12 +151,28 @@ function invalidateChannelPreview(): void {
   channelValidationIssue.value = null;
   channelSwitchPreview.value = null;
   channelSwitchPreviewError.value = null;
-  channelSwitchPreviewFingerprint.value = null;
+  invalidateProviderChannelPreview(channelDraftSession);
+}
+
+function savedBaselineDraft(
+  definition: ChannelDefinition,
+): ChannelConfigDraft | undefined {
+  const data = editingData.value;
+  if (!data.id || data.channel_type !== definition.channel_type) return undefined;
+  return createChannelConfigDraft(definition, data.channel_config);
 }
 
 function handleChannelChange(channelType: ChannelType): void {
   const nextDefinition = requireDefinition(channelType);
-  Object.assign(quickStart, switchChannelConfigDraft(quickStart, nextDefinition, selectedDefinition.value));
+  const restored = activateProviderChannelDraft(
+    channelDraftSession,
+    nextDefinition,
+    quickStart,
+    selectedDefinition.value,
+    savedBaselineDraft(nextDefinition),
+  );
+  Object.assign(quickStart, restored);
+  channelConflictNotice.value = null;
   invalidateChannelPreview();
 }
 
@@ -170,8 +196,12 @@ watch(
 );
 
 watch(
-  () => [editingData.value.id, editingData.value.revision],
-  () => {
+  () => editingData.value.id,
+  (providerId, previousId) => {
+    if (previousId !== undefined && previousId !== providerId) {
+      clearProviderChannelDraftSession(channelDraftSession);
+      channelConflictNotice.value = null;
+    }
     syncProviderBootstrapFormState(
       quickStart,
       requireDefinition(editingData.value.channel_type),
@@ -190,9 +220,9 @@ async function previewChannelSwitch(): Promise<void> {
     toastController.warn(t(`providerEditPage.channel.validation.${issue.code}`));
     return;
   }
-  const fingerprint = channelConnectionFingerprint.value;
   const requestDraftFingerprint = channelConfigFingerprint.value;
   const requestRevision = data.revision;
+  const requestToken = beginProviderChannelPreview(channelDraftSession);
   channelSwitchPreviewLoading.value = true;
   channelSwitchPreviewError.value = null;
   try {
@@ -200,21 +230,37 @@ async function previewChannelSwitch(): Promise<void> {
       data.id,
       buildChannelConfig(quickStart, selectedDefinition.value),
     );
-    if (fingerprint !== channelConnectionFingerprint.value || requestDraftFingerprint !== channelConfigFingerprint.value || requestRevision !== editingData.value.revision) return;
+    if (
+      requestDraftFingerprint !== channelConfigFingerprint.value ||
+      requestRevision !== editingData.value.revision ||
+      !providerChannelPreviewTokenIsCurrent(channelDraftSession, requestToken)
+    ) {
+      return;
+    }
     quickStart.generation_api_policy = cloneGenerationApiPolicy(result.generation_policy_switch.policy);
     channelSwitchPreview.value = result;
-    channelSwitchPreviewFingerprint.value = fingerprint;
-  } catch (caught) {
-    channelSwitchPreviewError.value = providerUpdateErrorMessage(
-      caught,
-      t("common.unknownError"),
+    channelConflictNotice.value = null;
+    commitProviderChannelPreview(
+      channelDraftSession,
+      requestToken,
+      channelConfigFingerprint.value,
     );
+  } catch (caught) {
+    if (providerChannelPreviewTokenIsCurrent(channelDraftSession, requestToken)) {
+      channelSwitchPreview.value = null;
+      channelSwitchPreviewError.value = providerUpdateErrorMessage(
+        caught,
+        t("common.unknownError"),
+      );
+    }
   } finally {
     channelSwitchPreviewLoading.value = false;
   }
 }
 
 function resetChannelDraft(): void {
+  clearProviderChannelDraftSession(channelDraftSession);
+  channelConflictNotice.value = null;
   syncProviderBootstrapFormState(quickStart, requireDefinition(editingData.value.channel_type), editingData.value);
   invalidateChannelPreview();
 }
@@ -305,11 +351,14 @@ async function handleBootstrap(): Promise<void> {
   try {
     const response = await providerService.bootstrapProvider(payload);
     hydrateEditingProviderDataFromBootstrap(editingData.value, response);
+    clearProviderChannelDraftSession(channelDraftSession);
+    channelConflictNotice.value = null;
     syncProviderBootstrapFormState(
       quickStart,
       requireDefinition(editingData.value.channel_type),
       editingData.value,
     );
+    invalidateChannelPreview();
     void providerStore.fetchProviders().catch(() => undefined);
     toastController.success(t("providerEditPage.alert.bootstrapSaveSuccess"));
   } catch (caught) {
@@ -330,25 +379,9 @@ async function refreshProviderAfterRevisionConflict(data: EditingProviderData): 
   if (!data.id) return false;
   try {
     const latest = await providerService.getProviderDetail(data.id);
-    Object.assign(data, {
-      revision: latest.provider.revision,
-      name: latest.provider.name,
-      provider_key: latest.provider.provider_key,
-      is_enabled: latest.provider.is_enabled,
-      credential_selection_mode: latest.provider.credential_selection_mode,
-      channel_type: latest.provider.channel_type,
-      config_structure_version: latest.provider.config_structure_version,
-      channel_config: latest.provider.channel_config,
-      balance_query_config: latest.provider.balance_query_config
-        ? { ...latest.provider.balance_query_config }
-        : null,
-    });
-    syncProviderBootstrapFormState(
-      quickStart,
-      requireDefinition(data.channel_type),
-      data,
-    );
+    rebaseEditingProviderDataFromProvider(data, latest.provider);
     rebaseProviderBalanceQueryFormState(balanceQueryState, data.balance_query_config);
+    invalidateChannelPreview();
     void providerStore.fetchProviders().catch(() => undefined);
     return true;
   } catch {
@@ -389,19 +422,9 @@ async function handleUpdateProvider(): Promise<void> {
         balanceQueryMutation,
       ),
     );
-    Object.assign(data, {
-      revision: updated.revision,
-      name: updated.name,
-      provider_key: updated.provider_key,
-      is_enabled: updated.is_enabled,
-      credential_selection_mode: updated.credential_selection_mode,
-      channel_type: updated.channel_type,
-      config_structure_version: updated.config_structure_version,
-      channel_config: updated.channel_config,
-      balance_query_config: updated.balance_query_config
-        ? { ...updated.balance_query_config }
-        : null,
-    });
+    rebaseEditingProviderDataFromProvider(data, updated);
+    clearProviderChannelDraftSession(channelDraftSession);
+    channelConflictNotice.value = null;
     syncProviderBootstrapFormState(
       quickStart,
       requireDefinition(data.channel_type),
@@ -416,6 +439,11 @@ async function handleUpdateProvider(): Promise<void> {
     const operatorError = providerUpdateErrorMessage(caught, t("common.unknownError"));
     if (isProviderRevisionConflict(caught)) {
       const refreshed = await refreshProviderAfterRevisionConflict(data);
+      channelConflictNotice.value = t(
+        refreshed
+          ? "providerEditPage.channel.revisionConflict"
+          : "providerEditPage.channel.conflictRefreshFailed",
+      );
       balanceQueryBackendError.value = t(
         refreshed
           ? "providerEditPage.balanceQuery.revisionConflict"
@@ -428,7 +456,7 @@ async function handleUpdateProvider(): Promise<void> {
     }
     toastController.error(
       t("providerEditPage.alert.baseInfoSaveFailed", {
-        error: balanceQueryBackendError.value || operatorError,
+        error: channelConflictNotice.value || balanceQueryBackendError.value || operatorError,
       }),
     );
   } finally {
@@ -445,6 +473,7 @@ watch(
 );
 onBeforeUnmount(() => {
   balanceOptionsRequestEpoch += 1;
+  clearProviderChannelDraftSession(channelDraftSession);
   credentialSecret.value = "";
 });
 </script>
@@ -501,6 +530,9 @@ onBeforeUnmount(() => {
         :validation-issue="channelValidationIssue"
         @channel-change="handleChannelChange"
       />
+      <p v-if="channelConflictNotice" role="alert" class="text-sm text-amber-700">
+        {{ channelConflictNotice }}
+      </p>
     </div>
 
     <div v-if="isChannelTypeChange" class="space-y-3 border-t border-gray-100 pt-5">

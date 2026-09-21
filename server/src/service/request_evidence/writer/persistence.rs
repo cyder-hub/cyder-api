@@ -74,6 +74,11 @@ impl V17PersistenceError {
                 category: EvidenceErrorCategory::Shutdown,
                 transient: false,
             },
+            // A concurrent SQLite writer is a bounded wait, not a lost fact.
+            PersistenceError::SqliteBusy(_) => Self {
+                category: EvidenceErrorCategory::SqliteBusy,
+                transient: true,
+            },
             PersistenceError::ParamInvalid(_)
             | PersistenceError::DatabaseFatal(_)
             | PersistenceError::DatabaseDup(_)

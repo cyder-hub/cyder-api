@@ -39,6 +39,8 @@ const channelTypes = [
   "RESPONSES_COMPATIBLE",
   "ANTHROPIC_COMPATIBLE",
   "GEMINI_COMPATIBLE",
+  "OPENROUTER",
+  "OPENCODE_ZEN",
 ];
 
 function definition(channelType) {
@@ -49,6 +51,10 @@ function definition(channelType) {
     ? ["chat_completions", "responses", "messages", "generate_content", "images_generations", "images_edits"]
     : channelType === "SILICONFLOW"
       ? ["chat_completions", "messages", "images_generations", "embeddings", "rerank"]
+      : channelType === "OPENROUTER"
+        ? ["chat_completions", "responses", "messages", "images_generations", "embeddings", "rerank"]
+        : channelType === "OPENCODE_ZEN"
+          ? ["chat_completions", "responses", "messages", "generate_content"]
       : channelType === "DEEPSEEK" ? ["chat_completions", "responses", "messages"]
         : channelType === "CLINEPASS" || channelType === "OPENAI_COMPATIBLE" ? ["chat_completions"]
           : channelType.startsWith("ANTHROPIC") ? ["messages"]
@@ -57,7 +63,9 @@ function definition(channelType) {
   const requestContract = (id) => ({
     responses: "RESPONSES",
     chat_completions: "CHAT_COMPLETIONS",
-    images_generations: channelType === "SILICONFLOW" ? "SILICONFLOW_IMAGES" : "IMAGES_GENERATIONS",
+    images_generations: channelType === "SILICONFLOW"
+      ? "SILICONFLOW_IMAGES"
+      : channelType === "OPENROUTER" ? "OPENROUTER_IMAGES" : "IMAGES_GENERATIONS",
     images_edits: "IMAGES_EDITS",
     embeddings: "OPENAI_EMBEDDINGS",
     messages: "ANTHROPIC_MESSAGES",
@@ -67,7 +75,8 @@ function definition(channelType) {
   return {
     config_structure_version: 2,
     channel_type: channelType,
-    rules_version: 4,
+    rules_version: 5,
+    options_shape: channelType === "OPENROUTER" ? "OPENROUTER_PARAMETER_SUPPORT" : "NONE",
     credential_form: vertex ? "VERTEX_SERVICE_ACCOUNT" : "API_KEY",
     config_shape: vertex
       ? "VERTEX_DEPLOYMENT"
@@ -80,13 +89,17 @@ function definition(channelType) {
       ? null
       : channelType === "SILICONFLOW"
         ? "https://api.siliconflow.cn/v1"
-        : `https://${channelType.toLowerCase()}.example/v1`,
+        : channelType === "OPENROUTER"
+          ? "https://openrouter.ai/api/v1"
+          : channelType === "OPENCODE_ZEN"
+            ? "https://opencode.ai/zen/v1"
+            : `https://${channelType.toLowerCase()}.example/v1`,
     allows_base_url_override: !vertex,
     apis: apiIds.map((id, index) => ({
         id,
         request_contract: requestContract(id),
         operations: id === "images_generations"
-          ? channelType === "SILICONFLOW" ? ["IMAGE_GENERATION", "IMAGE_EDIT"] : ["IMAGE_GENERATION"]
+          ? ["SILICONFLOW", "OPENROUTER"].includes(channelType) ? ["IMAGE_GENERATION", "IMAGE_EDIT"] : ["IMAGE_GENERATION"]
           : id === "images_edits" ? ["IMAGE_EDIT"]
             : id === "embeddings" ? ["EMBEDDING"]
               : id === "rerank" ? ["RERANK"]
@@ -397,10 +410,10 @@ test("channel labels, APIs, validation, and failure reasons exist in both locale
 });
 
 test("request-record filters accept new channel identities while retaining V3 labels", () => {
-  for (const channel_type of ["CLIPROXYAPI", "SILICONFLOW"]) {
+  for (const channel_type of ["CLIPROXYAPI", "SILICONFLOW", "OPENROUTER", "OPENCODE_ZEN"]) {
     assert.equal(parseRecordRouteState({ channel_type }).filters.channel_type, channel_type);
   }
-  for (const channel_type of channelTypes.filter((value) => !["CLIPROXYAPI", "SILICONFLOW"].includes(value))) {
+  for (const channel_type of channelTypes.filter((value) => !["CLIPROXYAPI", "SILICONFLOW", "OPENROUTER", "OPENCODE_ZEN"].includes(value))) {
     assert.equal(parseRecordRouteState({ channel_type }).filters.channel_type, channel_type);
   }
 });
@@ -431,8 +444,12 @@ test("Manager Provider OpenAPI and frontend DTOs publish the same current channe
     .match(/"[A-Z0-9_]+"/g)
     .map((value) => value.slice(1, -1));
   assert.deepEqual(openapiContracts, dtoContracts);
-  assert.match(openapi, /version: 1\.0\.0-r10\.8/);
+  assert.match(openapi, /version: 1\.0\.0-r10\.7-r10\.8/);
   assert.match(openapi, /const: CLIPROXYAPI[\s\S]*DeploymentRootConfig/);
+  // The console renders typed channel controls from this response, so the
+  // OpenAPI must publish the option shape contract it reads.
+  assert.match(openapi, /ChannelOptionsShape:[\s\S]*enum: \[NONE, OPENROUTER_PARAMETER_SUPPORT\]/);
+  assert.match(openapi, /ChannelDefinition:[\s\S]*options_shape: \{ \$ref: "#\/components\/schemas\/ChannelOptionsShape" \}/);
 });
 
 function multiApiDefinition() {

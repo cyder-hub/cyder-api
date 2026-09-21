@@ -22,7 +22,8 @@ use cyder_domain::{
     api_key::ApiKeyAclRuleInput,
     channel::{
         ChannelApiId, ChannelConfig, ChannelType, CompatibleApiRootConfig, DeploymentRootConfig,
-        GenerationApiPolicy, KnownApiRootConfig, VertexChannelConfig,
+        GenerationApiPolicy, KnownApiRootConfig, OpenRouterOptions, OpenrouterChannelConfig,
+        VertexChannelConfig,
     },
     cost::rate_card::v2::{
         PriceBandV2, PriceItemV2, PriceProfileV2, PriceSelectorV2, PricingPayloadV2, UnitPriceV2,
@@ -74,6 +75,8 @@ use crate::{
 
 mod r102_postgres;
 mod r102_resources;
+mod r104_r107_billing;
+mod r104_r107_openrouter_utility;
 mod r106_cliproxyapi_conversation_images;
 mod r106_r108_billing;
 mod r108_siliconflow_conversation;
@@ -253,11 +256,25 @@ pub(in crate::proxy) struct ImageRouterFixture {
 }
 
 impl ImageRouterFixture {
+    pub(in crate::proxy) fn app_state(&self) -> &Arc<AppState> {
+        &self.app_state
+    }
+
+    pub(in crate::proxy) fn database(
+        &self,
+    ) -> &std::sync::Arc<cyder_database::runtime::DatabaseRuntime> {
+        self.app_state.database()
+    }
+
     pub(in crate::proxy) fn requested_model(&self) -> &str {
         &self.requested_model
     }
 
-    async fn new(
+    pub(in crate::proxy) fn physical_model_id(&self) -> i64 {
+        self.physical_model_id
+    }
+
+    pub(in crate::proxy) async fn new(
         name: &str,
         channel: ChannelType,
         base_url: &str,
@@ -324,6 +341,24 @@ impl ImageRouterFixture {
         .await
     }
 
+    pub(in crate::proxy) async fn new_for_conversation_api_with_capabilities(
+        name: &str,
+        channel: ChannelType,
+        api_id: ChannelApiId,
+        base_url: &str,
+        capabilities: ModelCapabilitySet,
+    ) -> Self {
+        let database = TestDatabase::new_sqlite_default(name).await;
+        Self::new_with_database_and_default_api(
+            database,
+            channel,
+            base_url,
+            capabilities,
+            Some(api_id),
+        )
+        .await
+    }
+
     async fn new_with_database_and_default_api(
         database: TestDatabase,
         channel: ChannelType,
@@ -351,7 +386,9 @@ impl ImageRouterFixture {
             match &mut provider_channel_config {
                 ChannelConfig::Cliproxyapi(config) => config.generation_api_policy = policy,
                 ChannelConfig::Siliconflow(config) => config.generation_api_policy = policy,
-                _ => unreachable!("the extension matrix only configures the two new channels"),
+                ChannelConfig::Openrouter(config) => config.generation_api_policy = policy,
+                ChannelConfig::OpencodeZen(config) => config.generation_api_policy = policy,
+                _ => unreachable!("the extension matrix only configures declared channels"),
             }
         }
         let provider = app_state
@@ -378,29 +415,7 @@ impl ImageRouterFixture {
         }
 
         let public_model = format!("image-model-{provider_id}");
-        let mut billing_profiles = Vec::new();
-        for (capability, scene) in [
-            (ModelCapability::Conversation, BillingScene::Conversation),
-            (
-                ModelCapability::ImageGeneration,
-                BillingScene::ImageGeneration,
-            ),
-            (ModelCapability::ImageEdit, BillingScene::ImageEdit),
-            (
-                ModelCapability::HostedImageTool,
-                BillingScene::HostedImageTool,
-            ),
-            (ModelCapability::Embedding, BillingScene::Embedding),
-            (ModelCapability::Rerank, BillingScene::Rerank),
-        ] {
-            if capabilities.contains(capability) {
-                billing_profiles.push(CreateBillingProfileInput {
-                    scene,
-                    mode: BillingMode::Free,
-                    rate_card_id: None,
-                });
-            }
-        }
+        let expected_billing_scenes = capabilities.billing_scenes().collect::<Vec<_>>();
         let model = app_state
             .admin()
             .model
@@ -412,10 +427,22 @@ impl ImageRouterFixture {
                 direct_access_enabled: true,
                 capabilities,
                 default_image_tool_model_id: None,
-                billing_profiles,
+                billing_profiles: Vec::new(),
             })
             .await
             .expect("image model create");
+        assert_eq!(
+            model
+                .billing_profiles
+                .iter()
+                .map(|profile| profile.scene)
+                .collect::<Vec<_>>(),
+            expected_billing_scenes,
+            "model creation must materialize a FREE profile for every executable scene",
+        );
+        assert!(model.billing_profiles.iter().all(|profile| {
+            profile.mode == BillingMode::Free && profile.rate_card_id.is_none()
+        }));
 
         let mut credit_account =
             CreateApiKeyCreditAccountPayload::zero_balance_for_test(AccountCurrency::Usd);
@@ -712,7 +739,7 @@ impl ImageRouterFixture {
         self.app_state.catalog().reload().await;
     }
 
-    async fn make_image_generation_metered(&self, amount_picos: i64) {
+    pub(in crate::proxy) async fn make_image_generation_metered(&self, amount_picos: i64) {
         let effective_from = chrono::Utc::now().timestamp_millis().max(0) + 100;
         let card = self
             .app_state
@@ -912,6 +939,16 @@ impl ImageRouterFixture {
             .await
     }
 
+    /// Raw body with an explicit content type, for multipart Images edits.
+    pub(in crate::proxy) async fn post_raw(
+        &self,
+        path: &str,
+        content_type: &str,
+        body: Bytes,
+    ) -> (Response<Body>, String) {
+        self.post(path, content_type, body.to_vec()).await
+    }
+
     pub(in crate::proxy) async fn post_gemini_json(
         &self,
         path: &str,
@@ -951,11 +988,39 @@ impl ImageRouterFixture {
         content_type: &str,
         body: Vec<u8>,
     ) -> (Response<Body>, String) {
+        self.post_with_key(&self.downstream_key, path, content_type, body)
+            .await
+    }
+
+    /// Same public surface with an explicit downstream credential, so migration
+    /// acceptance can authenticate with a key that existed before the upgrade.
+    pub(in crate::proxy) async fn post_json_with_key(
+        &self,
+        api_key: &str,
+        path: &str,
+        body: Value,
+    ) -> (Response<Body>, String) {
+        self.post_with_key(
+            api_key,
+            path,
+            "application/json",
+            serde_json::to_vec(&body).unwrap(),
+        )
+        .await
+    }
+
+    async fn post_with_key(
+        &self,
+        api_key: &str,
+        path: &str,
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> (Response<Body>, String) {
         let mut request = Request::builder()
             .method(Method::POST)
             .uri(path)
             .header(CONTENT_TYPE, content_type)
-            .header("authorization", format!("Bearer {}", self.downstream_key))
+            .header("authorization", format!("Bearer {api_key}"))
             .body(Body::from(body))
             .unwrap();
         request.extensions_mut().insert(ConnectInfo(
@@ -1145,10 +1210,24 @@ fn channel_config(channel: ChannelType, base_url: &str) -> ChannelConfig {
             base_url_override: Some(format!("{base_url}/v1")),
             use_proxy: false,
         }),
+        // The R10.4/R10.7 fixtures. Each channel dispatches only the entries it
+        // publishes; images reach OpenRouter through its own single JSON route
+        // and are absent from OpenCode Zen entirely.
+        ChannelType::Openrouter => ChannelConfig::Openrouter(OpenrouterChannelConfig {
+            generation_api_policy: GenerationApiPolicy::initial(channel),
+            base_url_override: Some(format!("{base_url}/api/v1")),
+            use_proxy: false,
+            options: OpenRouterOptions::default(),
+        }),
+        ChannelType::OpencodeZen => ChannelConfig::OpencodeZen(KnownApiRootConfig {
+            generation_api_policy: GenerationApiPolicy::initial(channel),
+            base_url_override: Some(format!("{base_url}/v1")),
+            use_proxy: false,
+        }),
     }
 }
 
-fn image_capabilities() -> ModelCapabilitySet {
+pub(in crate::proxy) fn image_capabilities() -> ModelCapabilitySet {
     ModelCapabilitySet::from_array([ModelCapability::ImageGeneration, ModelCapability::ImageEdit])
 }
 
@@ -1162,7 +1241,7 @@ pub(in crate::proxy) async fn consume(response: Response<Body>) -> (StatusCode, 
     (status, value)
 }
 
-async fn read_artifact_identity(
+pub(in crate::proxy) async fn read_artifact_identity(
     app_state: &AppState,
     request_id: &str,
     kind: ArtifactKindV4,

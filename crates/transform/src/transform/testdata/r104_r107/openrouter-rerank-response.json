@@ -1,0 +1,24 @@
+{
+  "_fixture": "synthetic OpenRouter rerank response; search_units is platform billing metadata, not a token count",
+  "_source": "https://openrouter.ai/docs/api/api-reference/rerank/submit-a-rerank-request",
+  "id": "gen-rerank-synthetic-0001",
+  "model": "example-vendor/example-rerank-model",
+  "provider": "ExampleProvider",
+  "results": [
+    {
+      "index": 2,
+      "relevance_score": 0.98,
+      "document": { "text": "Synthetic document two." }
+    },
+    {
+      "index": 0,
+      "relevance_score": 0.41,
+      "document": { "text": "Synthetic document zero." }
+    }
+  ],
+  "usage": {
+    "search_units": 1,
+    "total_tokens": 150,
+    "cost": 0.001
+  }
+}

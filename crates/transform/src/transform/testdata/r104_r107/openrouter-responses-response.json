@@ -1,0 +1,40 @@
+{
+  "_fixture": "synthetic OpenRouter Responses non-stream response; not a real account capture",
+  "_source": "https://openrouter.ai/docs/api_reference/responses/overview",
+  "id": "resp_synthetic_0001",
+  "object": "response",
+  "created_at": 1748372400,
+  "status": "completed",
+  "model": "example-vendor/example-chat-model",
+  "store": false,
+  "previous_response_id": null,
+  "output": [
+    {
+      "type": "reasoning",
+      "id": "rs_synthetic_0001",
+      "summary": [{ "type": "summary_text", "text": "Synthetic reasoning summary." }]
+    },
+    {
+      "type": "function_call",
+      "id": "fc_synthetic_0001",
+      "call_id": "call_synthetic_1001",
+      "name": "get_weather",
+      "arguments": "{\"city\":\"Synthetic City\"}",
+      "status": "completed"
+    },
+    {
+      "type": "message",
+      "id": "msg_synthetic_0001",
+      "role": "assistant",
+      "status": "completed",
+      "content": [{ "type": "output_text", "text": "Synthetic answer.", "annotations": [] }]
+    }
+  ],
+  "usage": {
+    "input_tokens": 120,
+    "output_tokens": 64,
+    "total_tokens": 184,
+    "input_tokens_details": { "cached_tokens": 32 },
+    "output_tokens_details": { "reasoning_tokens": 24 }
+  }
+}

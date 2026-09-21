@@ -200,6 +200,12 @@ test("new tiers use all input tokens independently from chargeable price rows", 
     ),
     false,
   );
+  assert.equal(
+    selectorOptionsForScene("CONVERSATION").some(
+      (option) => option.id === "image_final",
+    ),
+    true,
+  );
   addTier(editor);
   priceAll(editor);
   editor.tiers[0].threshold = "100000";
@@ -256,6 +262,23 @@ test("hydration round-trips an immutable pricing payload without changing price 
   const rebuilt = buildPricingPayload(hydrated, "CONVERSATION", NOW);
   assert.equal(rebuilt.ok, true);
   assert.deepEqual(rebuilt.pricing, original.pricing);
+});
+
+test("conversation final-image pricing remains editable after API hydration", () => {
+  const editor = createEmptyPricingEditor("CONVERSATION");
+  editor.effectiveFromUtc = new Date(NOW + 60_000).toISOString();
+  editor.base.items.push(createPriceItem("image_final"));
+  priceAll(editor);
+  const built = buildPricingPayload(editor, "CONVERSATION", NOW);
+  assert.equal(built.ok, true);
+
+  const hydrated = hydratePricingEditor(
+    version({ effective_from: NOW + 60_000, pricing: built.pricing }),
+  );
+  hydrated.effectiveFromUtc = new Date(NOW + 120_000).toISOString();
+  const rebuilt = buildPricingPayload(hydrated, "CONVERSATION", NOW);
+  assert.equal(rebuilt.ok, true);
+  assert.deepEqual(rebuilt.pricing, built.pricing);
 });
 
 test("hydration preserves an existing custom token tier basis", () => {

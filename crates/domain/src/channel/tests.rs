@@ -150,7 +150,9 @@ fn stable_channels_have_unique_apis_and_one_generation_default() {
             "\"DEEPSEEK\"",
             "\"CLINEPASS\"",
             "\"CLIPROXYAPI\"",
-            "\"SILICONFLOW\""
+            "\"SILICONFLOW\"",
+            "\"OPENROUTER\"",
+            "\"OPENCODE_ZEN\""
         ]
     );
     let expected = [
@@ -166,7 +168,10 @@ fn stable_channels_have_unique_apis_and_one_generation_default() {
         ChannelApiId::ChatCompletions,
         ChannelApiId::ChatCompletions,
         ChannelApiId::ChatCompletions,
+        ChannelApiId::ChatCompletions,
+        ChannelApiId::ChatCompletions,
     ];
+    assert_eq!(ChannelType::ALL.len(), 14);
     assert_eq!(expected.len(), ChannelType::ALL.len());
     for (channel, default) in ChannelType::ALL.into_iter().zip(expected) {
         let definition = channel.definition();
@@ -284,6 +289,29 @@ fn api_names_and_full_initial_operation_matrix_are_frozen() {
                 ("images_generations", vec![O::ImageGeneration, O::ImageEdit]),
                 ("embeddings", vec![O::Embedding]),
                 ("rerank", vec![O::Rerank]),
+            ],
+        ),
+        (
+            ChannelType::Openrouter,
+            vec![
+                ("chat_completions", vec![O::Conversation]),
+                ("responses", vec![O::Conversation]),
+                ("messages", vec![O::Conversation]),
+                ("images_generations", vec![O::ImageGeneration, O::ImageEdit]),
+                ("embeddings", vec![O::Embedding]),
+                ("rerank", vec![O::Rerank]),
+            ],
+        ),
+        (
+            ChannelType::OpencodeZen,
+            vec![
+                ("chat_completions", vec![O::Conversation]),
+                ("responses", vec![O::Conversation]),
+                ("messages", vec![O::Conversation]),
+                // Reusing the Gemini request contract neither publishes its
+                // image operations nor grants independent image capability:
+                // OpenCode Zen is a Conversation-only channel like CLIProxyAPI.
+                ("generate_content", vec![O::Conversation]),
             ],
         ),
     ];
@@ -1390,5 +1418,506 @@ fn deployment_root_semantics_are_cleared_across_channel_type_switches() {
     assert_eq!(
         preview.config.explicit_base_url(),
         Some("https://gateway.example/cli")
+    );
+}
+
+#[test]
+fn r104_r107_new_channels_declare_exact_apis_auth_endpoints_and_priorities() {
+    use ChannelApiAuth as A;
+    use ChannelApiId as I;
+    use ChannelEndpoint as E;
+    use ChannelType as C;
+
+    assert_eq!(C::Openrouter.as_str(), "OPENROUTER");
+    assert_eq!(C::OpencodeZen.as_str(), "OPENCODE_ZEN");
+    assert_eq!(
+        C::Openrouter.definition().default_base_url,
+        Some("https://openrouter.ai/api/v1")
+    );
+    assert_eq!(
+        C::OpencodeZen.definition().default_base_url,
+        Some("https://opencode.ai/zen/v1")
+    );
+    for channel in [C::Openrouter, C::OpencodeZen] {
+        let definition = channel.definition();
+        assert_eq!(definition.rules_version, CHANNEL_RULES_VERSION);
+        assert_eq!(definition.credential_form, ChannelCredentialForm::ApiKey);
+        assert_eq!(definition.config_shape, ChannelConfigShape::KnownApiRoot);
+        assert!(definition.allows_base_url_override);
+        definition.validate().unwrap();
+    }
+    assert_eq!(
+        C::Openrouter.definition().options_shape,
+        ChannelOptionsShape::OpenrouterParameterSupport
+    );
+    assert_eq!(
+        C::OpencodeZen.definition().options_shape,
+        ChannelOptionsShape::None
+    );
+    for channel in C::ALL {
+        let expected = if channel == C::Openrouter {
+            ChannelOptionsShape::OpenrouterParameterSupport
+        } else {
+            ChannelOptionsShape::None
+        };
+        assert_eq!(channel.definition().options_shape, expected, "{channel:?}");
+    }
+
+    assert_eq!(
+        C::Openrouter.generation_api_priority(),
+        &[I::ChatCompletions, I::Responses, I::Messages]
+    );
+    assert_eq!(
+        C::OpencodeZen.generation_api_priority(),
+        &[
+            I::ChatCompletions,
+            I::Responses,
+            I::Messages,
+            I::GenerateContent
+        ]
+    );
+
+    let openrouter = C::Openrouter.definition();
+    assert_eq!(
+        openrouter.api(I::ChatCompletions).unwrap().request_contract,
+        ApiRequestContractId::ChatCompletions
+    );
+    assert_eq!(
+        openrouter
+            .api(I::ImagesGenerations)
+            .unwrap()
+            .request_contract,
+        ApiRequestContractId::OpenrouterImages
+    );
+    assert_eq!(
+        openrouter.api(I::ImagesGenerations).unwrap().endpoint,
+        E::OpenrouterImages
+    );
+    assert_eq!(
+        openrouter
+            .api(I::ImagesGenerations)
+            .unwrap()
+            .response_adapter,
+        ChannelResponseAdapter::OpenrouterImages
+    );
+    assert!(
+        openrouter
+            .api(I::ImagesGenerations)
+            .unwrap()
+            .supports_streaming
+    );
+    assert_eq!(
+        openrouter.api(I::Embeddings).unwrap().request_contract,
+        ApiRequestContractId::OpenaiEmbeddings
+    );
+    assert_eq!(
+        openrouter.api(I::Rerank).unwrap().request_contract,
+        ApiRequestContractId::CompatibleRerank
+    );
+    // Every OpenRouter entry, including Messages, uses the platform Bearer key.
+    for api in openrouter.apis {
+        assert_eq!(api.auth, A::BearerApiKey, "{:?}", api.id);
+    }
+    // One internal Images API serves both operations without an /images/edits route.
+    assert_eq!(
+        openrouter
+            .api(I::ImagesGenerations)
+            .unwrap()
+            .implemented_operations(),
+        &[
+            RequestOperation::ImageGeneration,
+            RequestOperation::ImageEdit
+        ]
+    );
+
+    let zen = C::OpencodeZen.definition();
+    assert_eq!(
+        zen.api(I::Messages).unwrap().endpoint,
+        E::Messages,
+        "the shared Messages path is used, not a Zen-specific prefix"
+    );
+    assert_eq!(zen.api(I::ChatCompletions).unwrap().auth, A::BearerApiKey);
+    assert_eq!(zen.api(I::Responses).unwrap().auth, A::BearerApiKey);
+    assert_eq!(zen.api(I::Messages).unwrap().auth, A::AnthropicApiKey);
+    assert_eq!(zen.api(I::GenerateContent).unwrap().auth, A::GeminiApiKey);
+    assert_eq!(
+        zen.api(I::GenerateContent).unwrap().endpoint,
+        E::GeminiGenerateContent
+    );
+    assert_eq!(
+        zen.api(I::GenerateContent).unwrap().request_contract,
+        ApiRequestContractId::GeminiGenerateContent
+    );
+    for api in zen.apis {
+        assert!(api.implements_operation(RequestOperation::Conversation));
+    }
+}
+
+#[test]
+fn r104_r107_openrouter_options_normalize_absent_preserve_false_and_reject_bad_shapes() {
+    use ChannelType as C;
+    type Error = ChannelConfigError;
+
+    // `options` and the flag inside it are normalized to true when absent.
+    let minimal = r#"{"base_url_override":null,"use_proxy":false,"generation_api_policy":{"default_api":"chat_completions","disabled_apis":[]}}"#;
+    let config =
+        ChannelConfig::from_json(C::Openrouter, CHANNEL_CONFIG_STRUCTURE_VERSION, minimal).unwrap();
+    let ChannelConfig::Openrouter(parsed) = &config else {
+        panic!("OpenRouter parses into its own variant");
+    };
+    assert!(parsed.options.enforce_parameter_support);
+    assert_eq!(
+        parsed.options,
+        OpenRouterOptions {
+            enforce_parameter_support: true
+        }
+    );
+    let normalized = config.to_json().unwrap();
+    assert!(
+        normalized.contains(r#""options":{"enforce_parameter_support":true}"#),
+        "the normalized JSON writes the full boolean: {normalized}"
+    );
+    assert!(
+        normalized.contains(r#""options":{"enforce_parameter_support":true}"#)
+            && !normalized.contains(r#""options":null"#)
+            && !normalized.contains(r#""enforce_parameter_support":null"#),
+        "a missing value is normalized, never persisted as null"
+    );
+
+    let empty_options = r#"{"base_url_override":null,"use_proxy":false,"generation_api_policy":{"default_api":"chat_completions","disabled_apis":[]},"options":{}}"#;
+    assert_eq!(
+        ChannelConfig::from_json(
+            C::Openrouter,
+            CHANNEL_CONFIG_STRUCTURE_VERSION,
+            empty_options
+        )
+        .unwrap(),
+        config
+    );
+
+    // An explicit false survives every round trip.
+    let disabled = r#"{"base_url_override":null,"use_proxy":false,"generation_api_policy":{"default_api":"chat_completions","disabled_apis":[]},"options":{"enforce_parameter_support":false}}"#;
+    let disabled_config =
+        ChannelConfig::from_json(C::Openrouter, CHANNEL_CONFIG_STRUCTURE_VERSION, disabled)
+            .unwrap();
+    assert!(
+        disabled_config
+            .to_json()
+            .unwrap()
+            .contains(r#""enforce_parameter_support":false"#)
+    );
+    assert_eq!(
+        ChannelConfig::from_json(
+            C::Openrouter,
+            CHANNEL_CONFIG_STRUCTURE_VERSION,
+            &disabled_config.to_json().unwrap()
+        )
+        .unwrap(),
+        disabled_config
+    );
+    assert_ne!(disabled_config, config);
+
+    for invalid in [
+        // null is not a missing value.
+        r#"{"base_url_override":null,"use_proxy":false,"generation_api_policy":{"default_api":"chat_completions","disabled_apis":[]},"options":{"enforce_parameter_support":null}}"#,
+        r#"{"base_url_override":null,"use_proxy":false,"generation_api_policy":{"default_api":"chat_completions","disabled_apis":[]},"options":null}"#,
+        // wrong types
+        r#"{"base_url_override":null,"use_proxy":false,"generation_api_policy":{"default_api":"chat_completions","disabled_apis":[]},"options":{"enforce_parameter_support":"true"}}"#,
+        r#"{"base_url_override":null,"use_proxy":false,"generation_api_policy":{"default_api":"chat_completions","disabled_apis":[]},"options":{"enforce_parameter_support":1}}"#,
+        // unknown option or unknown sibling field
+        r#"{"base_url_override":null,"use_proxy":false,"generation_api_policy":{"default_api":"chat_completions","disabled_apis":[]},"options":{"future_option":true}}"#,
+        r#"{"base_url_override":null,"use_proxy":false,"generation_api_policy":{"default_api":"chat_completions","disabled_apis":[]},"options":{"enforce_parameter_support":true,"extra":1}}"#,
+        // a retired/unknown top-level field is still refused
+        r#"{"base_url_override":null,"use_proxy":false,"generation_api_policy":{"default_api":"chat_completions","disabled_apis":[]},"extra_config":{}}"#,
+    ] {
+        assert_eq!(
+            ChannelConfig::from_json(C::Openrouter, CHANNEL_CONFIG_STRUCTURE_VERSION, invalid),
+            Err(Error::InvalidFields),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
+fn r104_r107_options_never_apply_to_another_channel_and_config_v1_is_refused() {
+    use ChannelType as C;
+    type Error = ChannelConfigError;
+
+    // Zen has no option package, so carrying the OpenRouter option is a
+    // rejected unknown field rather than a silently ignored one.
+    let zen_with_option = r#"{"base_url_override":null,"use_proxy":false,"generation_api_policy":{"default_api":"chat_completions","disabled_apis":[]},"options":{"enforce_parameter_support":true}}"#;
+    assert_eq!(
+        ChannelConfig::from_json(
+            C::OpencodeZen,
+            CHANNEL_CONFIG_STRUCTURE_VERSION,
+            zen_with_option
+        ),
+        Err(Error::InvalidFields)
+    );
+    let v1 = r#"{"base_url_override":null,"use_proxy":false}"#;
+    for channel in C::ALL {
+        let current = ChannelConfig::from_json(
+            channel,
+            CHANNEL_CONFIG_STRUCTURE_VERSION,
+            &default_config_json(channel),
+        );
+        assert!(current.is_ok(), "{channel:?} must accept Config V2");
+        let config = current.unwrap();
+        assert_eq!(config.channel_type(), channel);
+        assert_eq!(
+            ChannelConfig::from_json(
+                channel,
+                CHANNEL_CONFIG_STRUCTURE_VERSION,
+                &config.to_json().unwrap()
+            )
+            .unwrap(),
+            config,
+            "{channel:?} Config V2 must round trip"
+        );
+        if matches!(channel, C::Openrouter | C::OpencodeZen | C::Cliproxyapi) {
+            assert_eq!(
+                ChannelConfig::from_json(channel, 1, v1),
+                Err(Error::UnsupportedVersion),
+                "{channel:?} has no Config V1 shape"
+            );
+        }
+    }
+    // V1 remains readable for exactly the channels that had a V1 shape.
+    for channel in [C::Openai, C::Anthropic, C::Gemini] {
+        let legacy = ChannelConfig::from_json(channel, 1, v1).unwrap();
+        assert_eq!(
+            legacy.generation_api_policy(),
+            &GenerationApiPolicy::initial(channel)
+        );
+    }
+    for channel in [C::OpenaiCompatible, C::GeminiCompatible] {
+        let legacy = ChannelConfig::from_json(
+            channel,
+            1,
+            r#"{"base_url":"https://compatible.example/v1","use_proxy":false}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            legacy.explicit_base_url(),
+            Some("https://compatible.example/v1")
+        );
+        assert_eq!(
+            legacy.generation_api_policy(),
+            &GenerationApiPolicy::initial(channel)
+        );
+        // The V1 body has no policy field, so a V2 read of it is still refused.
+        assert_eq!(
+            ChannelConfig::from_json(
+                channel,
+                CHANNEL_CONFIG_STRUCTURE_VERSION,
+                r#"{"base_url":"https://compatible.example/v1","use_proxy":false}"#
+            ),
+            Err(Error::InvalidFields)
+        );
+    }
+    for channel in [C::Deepseek, C::Clinepass, C::Siliconflow] {
+        assert_eq!(
+            ChannelConfig::from_json(channel, 1, v1),
+            Err(Error::UnsupportedVersion),
+            "{channel:?} was introduced after Config V1"
+        );
+    }
+}
+
+/// The smallest legal Config V2 body for a channel, used to prove that every
+/// declared channel can round trip its own JSON without another channel's shape.
+fn default_config_json(channel: ChannelType) -> String {
+    let known = || KnownApiRootConfig::for_channel(channel);
+    let config = match channel {
+        ChannelType::Openai => ChannelConfig::Openai(known()),
+        ChannelType::Anthropic => ChannelConfig::Anthropic(known()),
+        ChannelType::Gemini => ChannelConfig::Gemini(known()),
+        ChannelType::Deepseek => ChannelConfig::Deepseek(known()),
+        ChannelType::Clinepass => ChannelConfig::Clinepass(known()),
+        ChannelType::Siliconflow => ChannelConfig::Siliconflow(known()),
+        ChannelType::OpencodeZen => ChannelConfig::OpencodeZen(known()),
+        ChannelType::Openrouter => {
+            ChannelConfig::Openrouter(OpenrouterChannelConfig::for_channel())
+        }
+        ChannelType::VertexAi => ChannelConfig::VertexAi(VertexChannelConfig {
+            project: "project-1".to_string(),
+            location: "us-central1".to_string(),
+            use_proxy: false,
+            generation_api_policy: GenerationApiPolicy::initial(channel),
+        }),
+        ChannelType::OpenaiCompatible => ChannelConfig::OpenaiCompatible(compatible(channel)),
+        ChannelType::ResponsesCompatible => ChannelConfig::ResponsesCompatible(compatible(channel)),
+        ChannelType::AnthropicCompatible => ChannelConfig::AnthropicCompatible(compatible(channel)),
+        ChannelType::GeminiCompatible => ChannelConfig::GeminiCompatible(compatible(channel)),
+        ChannelType::Cliproxyapi => ChannelConfig::Cliproxyapi(DeploymentRootConfig {
+            base_url: "https://gateway.example/cli".to_string(),
+            use_proxy: false,
+            generation_api_policy: GenerationApiPolicy::initial(channel),
+        }),
+    };
+    config.to_json().unwrap()
+}
+
+fn compatible(channel: ChannelType) -> CompatibleApiRootConfig {
+    CompatibleApiRootConfig {
+        base_url: "https://compatible.example/v1".to_string(),
+        use_proxy: false,
+        generation_api_policy: GenerationApiPolicy::initial(channel),
+    }
+}
+
+#[test]
+fn r104_r107_generation_policy_rejects_disabled_default_all_disabled_and_utility_mix() {
+    use ChannelApiId as I;
+    use ChannelType as C;
+    use GenerationApiPolicyError as E;
+
+    assert!(matches!(
+        GenerationApiPolicy::try_new(C::Openrouter, I::ChatCompletions, [I::ChatCompletions]),
+        Err(E::DefaultDisabled { .. })
+    ));
+    assert!(matches!(
+        GenerationApiPolicy::try_new(C::Openrouter, I::ChatCompletions, [I::Embeddings]),
+        Err(E::UtilityApi { .. })
+    ));
+    assert!(matches!(
+        GenerationApiPolicy::try_new(C::Openrouter, I::ImagesGenerations, []),
+        Err(E::UtilityApi { .. })
+    ));
+    assert!(matches!(
+        GenerationApiPolicy::try_new(C::OpencodeZen, I::Embeddings, []),
+        Err(E::UnknownApi { .. })
+    ));
+    let all_openrouter: GenerationApiPolicy = serde_json::from_str(
+        r#"{"default_api":"chat_completions","disabled_apis":["chat_completions","responses","messages"]}"#,
+    )
+    .unwrap();
+    assert!(
+        all_openrouter
+            .issues_for(C::Openrouter)
+            .contains(&E::AllDisabled)
+    );
+    assert!(all_openrouter.validate_for(C::Openrouter).is_err());
+    let all_zen: GenerationApiPolicy = serde_json::from_str(
+        r#"{"default_api":"chat_completions","disabled_apis":["chat_completions","responses","messages","generate_content"]}"#,
+    )
+    .unwrap();
+    assert!(all_zen.issues_for(C::OpencodeZen).contains(&E::AllDisabled));
+    // A Zen-only entry is not an OpenRouter entry.
+    assert!(matches!(
+        GenerationApiPolicy::try_new(C::Openrouter, I::GenerateContent, []),
+        Err(E::UnknownApi { .. })
+    ));
+    // Utility APIs never participate in the initial policy of either channel.
+    for channel in [C::Openrouter, C::OpencodeZen] {
+        let policy = GenerationApiPolicy::initial(channel);
+        assert_eq!(
+            policy.default_api(),
+            channel.generation_api_priority()[0],
+            "{channel:?}"
+        );
+        assert!(policy.disabled_apis().is_empty());
+        assert!(!policy.is_enabled(channel, I::ImagesGenerations));
+        assert!(!policy.is_enabled(channel, I::Embeddings));
+        assert!(!policy.is_enabled(channel, I::Rerank));
+        assert!(policy.is_enabled(channel, I::ChatCompletions));
+    }
+}
+
+#[test]
+fn r104_r107_type_switch_never_carries_another_channels_options_or_unknown_apis() {
+    use ChannelApiId as I;
+    use ChannelType as C;
+
+    let mut openrouter = OpenrouterChannelConfig::for_channel();
+    openrouter.options.enforce_parameter_support = false;
+    openrouter.base_url_override = Some("https://gateway.example/or".to_string());
+    openrouter.use_proxy = true;
+    openrouter.generation_api_policy =
+        GenerationApiPolicy::try_new(C::Openrouter, I::Responses, [I::Messages]).unwrap();
+    let source = ChannelConfig::Openrouter(openrouter);
+
+    let preview = source.plan_type_switch(C::OpencodeZen, None).unwrap();
+    let ChannelConfig::OpencodeZen(zen) = &preview.config else {
+        panic!("switch target keeps its own shape");
+    };
+    assert_eq!(
+        zen.base_url_override.as_deref(),
+        Some("https://gateway.example/or")
+    );
+    assert!(zen.use_proxy);
+    // Chat/Responses/Messages survive by request contract; the Zen-only Gemini
+    // entry is enabled by the destination default, never invented from source.
+    assert_eq!(
+        preview.generation_policy_switch.policy.default_api(),
+        I::Responses
+    );
+    assert!(
+        preview
+            .generation_policy_switch
+            .policy
+            .disabled_apis()
+            .contains(&I::Messages)
+    );
+    assert!(
+        preview
+            .generation_policy_switch
+            .policy
+            .is_enabled(C::OpencodeZen, I::GenerateContent)
+    );
+
+    // Switching back produces the channel's own default option again: the
+    // OpenRouter option set is never inherited from a different type.
+    let back = preview
+        .config
+        .plan_type_switch(C::Openrouter, None)
+        .unwrap();
+    let ChannelConfig::Openrouter(round_trip) = &back.config else {
+        panic!("switch target keeps its own shape");
+    };
+    assert!(
+        round_trip.options.enforce_parameter_support,
+        "a switch into OpenRouter starts from the code-owned default"
+    );
+
+    // A same-channel preview keeps the administrator's explicit option.
+    let same = source.plan_type_switch_to(source.clone()).unwrap();
+    let ChannelConfig::Openrouter(kept) = &same.config else {
+        panic!("same channel keeps its shape");
+    };
+    assert!(!kept.options.enforce_parameter_support);
+    assert!(same.cleared_fields.is_empty());
+}
+
+#[test]
+fn r104_r107_config_json_budget_is_unchanged_and_sized_bound() {
+    assert_eq!(MAX_CHANNEL_CONFIG_JSON_BYTES, 8_192);
+    assert_eq!(CHANNEL_CONFIG_STRUCTURE_VERSION, 2);
+    let mut config = OpenrouterChannelConfig::for_channel();
+    // A maximal legal root still fits the unchanged budget.
+    config.base_url_override = Some(format!("https://gateway.example/{}", "a".repeat(2_000)));
+    let json = ChannelConfig::Openrouter(config.clone()).to_json().unwrap();
+    assert!(json.len() <= MAX_CHANNEL_CONFIG_JSON_BYTES);
+    assert_eq!(
+        ChannelConfig::from_json(
+            ChannelType::Openrouter,
+            CHANNEL_CONFIG_STRUCTURE_VERSION,
+            &json
+        )
+        .unwrap(),
+        ChannelConfig::Openrouter(config)
+    );
+
+    let oversized = format!(
+        r#"{{"base_url_override":"https://gateway.example/{}","use_proxy":false,"generation_api_policy":{{"default_api":"chat_completions","disabled_apis":[]}}}}"#,
+        "a".repeat(MAX_CHANNEL_CONFIG_JSON_BYTES)
+    );
+    assert_eq!(
+        ChannelConfig::from_json(
+            ChannelType::Openrouter,
+            CHANNEL_CONFIG_STRUCTURE_VERSION,
+            &oversized
+        ),
+        Err(ChannelConfigError::TooLarge)
     );
 }

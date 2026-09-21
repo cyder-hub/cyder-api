@@ -499,7 +499,9 @@ fn api_matches_contract(api: ChannelApiId, contract: ApiRequestContractId) -> bo
             )
             | (
                 ChannelApiId::ImagesGenerations,
-                ApiRequestContractId::ImagesGenerations | ApiRequestContractId::SiliconflowImages
+                ApiRequestContractId::ImagesGenerations
+                    | ApiRequestContractId::SiliconflowImages
+                    | ApiRequestContractId::OpenrouterImages
             )
             | (ChannelApiId::ImagesEdits, ApiRequestContractId::ImagesEdits)
             | (
@@ -1252,6 +1254,22 @@ mod tests {
         assert!(!api_matches_contract(
             ChannelApiId::ImagesEdits,
             ApiRequestContractId::SiliconflowImages
+        ));
+    }
+
+    #[test]
+    fn openrouter_images_api_is_bound_to_its_distinct_evidence_contract() {
+        assert!(api_matches_contract(
+            ChannelApiId::ImagesGenerations,
+            ApiRequestContractId::OpenrouterImages
+        ));
+        assert!(!api_matches_contract(
+            ChannelApiId::ImagesEdits,
+            ApiRequestContractId::OpenrouterImages
+        ));
+        assert!(!api_matches_contract(
+            ChannelApiId::ImagesGenerations,
+            ApiRequestContractId::ImagesEdits
         ));
     }
 

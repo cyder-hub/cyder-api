@@ -927,7 +927,7 @@
       "summaryAll": "当前显示全部请求记录，未应用筛选。"
     },
     "table": {
-      "model": "请求身份",
+      "model": "模型",
       "target": "执行目标",
       "provider": "渠道",
       "operation": "操作类型",
@@ -948,7 +948,11 @@
       "details": "操作",
       "noRecordsMatch": "未找到符合条件的记录。",
       "view": "查看",
-      "viewDetails": "查看详情"
+      "viewDetails": "查看详情",
+      "logicalModel": "逻辑模型",
+      "physicalModel": "物理模型",
+      "upstreamModel": "上游模型",
+      "modelIdentityHelp": "模型身份"
     },
     "pagination": {
       "total": "共 {total} 条请求"
@@ -2427,6 +2431,9 @@
       "kind": "类型",
       "realModel": "真实模型",
       "billing": "计费",
+      "billingFree": "免费",
+      "billingMetered": "付费",
+      "billingUnbound": "未绑定费率卡",
       "channel": "渠道类型",
       "capabilities": "能力",
       "operations": "可执行操作",
@@ -2950,7 +2957,8 @@
       "GEMINI_COUNT_TOKENS": "Gemini CountTokens",
       "OPENAI_EMBEDDINGS": "OpenAI Embeddings",
       "COMPATIBLE_RERANK": "兼容 Rerank",
-      "SILICONFLOW_IMAGES": "硅基流动图片"
+      "SILICONFLOW_IMAGES": "硅基流动图片",
+      "OPENROUTER_IMAGES": "OpenRouter 图片"
     },
     "applicability": {
       "APPLICABLE": "适用",
@@ -3497,6 +3505,8 @@
       "switchPreserves": "模型、凭证和 Patch 版本都会保留；预览会列出在目标渠道不可执行的项目。",
       "previewSwitch": "预览切换",
       "previewRequired": "保存前必须预览当前渠道类型切换。",
+      "revisionConflict": "渠道已被其他操作修改，已载入最新 revision；你的各类型渠道草稿均已保留，切换预览已失效，请重新预览后再保存。",
+      "conflictRefreshFailed": "渠道版本冲突，且无法重新载入最新渠道状态。请刷新页面后重试。",
       "previewFailed": "渠道切换预览失败：{error}",
       "modelsPreserved": "保留 {count} 个模型",
       "credentialsPreserved": "保留 {count} 个凭证",
@@ -3527,7 +3537,9 @@
         "DEEPSEEK": "DeepSeek",
         "CLINEPASS": "Cline Pass",
         "CLIPROXYAPI": "CLIProxyAPI",
-        "SILICONFLOW": "硅基流动"
+        "SILICONFLOW": "硅基流动",
+        "OPENROUTER": "OpenRouter",
+        "OPENCODE_ZEN": "OpenCode Zen"
       },
       "apis": {
         "responses": "Responses",
@@ -3554,14 +3566,19 @@
         "DEFAULT_API_INVALID": "请选择本渠道声明的对话 API。",
         "DEFAULT_API_DISABLED": "默认 API 必须启用。",
         "DISABLED_API_INVALID": "禁用项必须是本渠道声明的对话 API，且不能重复。",
-        "ALL_APIS_DISABLED": "至少启用一个对话 API。"
+        "ALL_APIS_DISABLED": "至少启用一个对话 API。",
+        "OPTIONS_INVALID": "强制参数策略必须是明确的布尔值。"
       },
       "generationPolicy": "对话 API 策略",
       "defaultApi": "默认对话 API",
       "policyConflict": "映射后的策略与目标渠道冲突，请明确修正默认入口和 API 开关后保存。",
       "defaultReset": "原默认入口没有匹配合同，已选择目标渠道的初始默认入口。",
       "clearedApis": "已清除无对应合同的禁用项：{apis}",
-      "enableApi": "启用 API"
+      "enableApi": "启用 API",
+      "options": {
+        "enforceParameterSupport": "强制参数支持",
+        "enforceParameterSupportHelp": "只把请求路由到支持其中全部参数的 OpenRouter 提供方。"
+      }
     },
     "quickStart": {
       "labelApiKey": "API Key",
@@ -3729,7 +3746,8 @@
       "status": "状态",
       "current": "当前版本",
       "next": "下一未来版本",
-      "bindings": "绑定数"
+      "bindings": "绑定数",
+      "effectiveFrom": "生效时间"
     },
     "pagination": {
       "summary": "共 {total} 条 · 第 {page}/{pages} 页",
@@ -3805,7 +3823,6 @@
       "meter": "Meter",
       "primaryAmount": "标准 / 默认金额",
       "alternateAmount": "替代金额",
-      "quantity": "报价数量",
       "trigger": "计费 trigger",
       "triggerSuccess": "仅上游成功",
       "triggerDispatched": "已发送到上游",
@@ -4033,8 +4050,6 @@
     "specAmountLabel": "规格 {number} 的 {band} 金额（{currency}）",
     "specAlternateAmountLabel": "规格 {number} 的 {band} 替代金额（{currency}）",
     "editSpecifications": "编辑规格价格",
-    "expandAlternate": "展开替代时段金额",
-    "collapseAlternate": "收起替代时段金额",
     "width": "宽度",
     "height": "高度",
     "resolutionNamespace": "分辨率命名空间",
@@ -4046,7 +4061,9 @@
     "unmatchedDefaultHint": "仅当已完整观测规格但没有匹配行时使用；缺失或未知规格不会因此被覆盖。",
     "previewExact": "只读负载预览；已保存版本保持不可变。",
     "bandFrom": "从 {value} 起的阶梯",
-    "perQuantity": "每 {quantity} 个观测单位",
+    "perRequest": "每 {quantity} 次请求",
+    "perTokens": "每 {quantity} Tokens",
+    "perImages": "每 {quantity} 张图片",
     "dimensionSummary": "维度 — 像素：{pixel}；分辨率：{resolution}；质量：{quality}",
     "noUnmatchedDefault": "没有未匹配规格默认价；未知或未匹配规格保持未定价。",
     "explicitUnmatchedDefault": "明确的未匹配规格默认价：{amount} {currency}",
@@ -4095,6 +4112,28 @@
   "recordV2": {
     "apiKey": "API Key",
     "usage": "用量证据",
+    "usageAndCost": "用量与费用",
+    "costTotal": "总费用",
+    "freeRequest": "免费",
+    "usageItem": "用量项",
+    "rateCardPrice": "费率卡价格",
+    "lineAmount": "单项费用",
+    "tokensUnit": "Tokens",
+    "imagesUnit": "张图片",
+    "unknownQuantity": "用量未知",
+    "usageName": {
+      "requestCount": "请求次数",
+      "uncachedInput": "未缓存输入",
+      "cacheRead": "缓存读取",
+      "cacheWrite": "缓存写入",
+      "input": "输入",
+      "output": "输出",
+      "reasoningOutput": "推理输出",
+      "referenceImages": "参考图片",
+      "maskImages": "遮罩图片",
+      "outputImages": "输出图片",
+      "other": "其他用量"
+    },
     "firstResponseBody": "首个响应 Body",
     "unknownUsage": "{count} 项未知用量",
     "usageMetric": {

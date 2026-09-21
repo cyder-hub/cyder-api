@@ -1,0 +1,76 @@
+{
+  "_fixture": "usage observation cases for OpenRouter/Zen; each case states whether the quantity is trusted or unknown",
+  "_source": "https://openrouter.ai/docs/cookbook/administration/usage-accounting",
+  "cases": [
+    {
+      "id": "missing_usage_object",
+      "body": { "choices": [{ "index": 0, "message": { "role": "assistant", "content": "x" }, "finish_reason": "stop" }] },
+      "expect": "all quantities unknown, never zero"
+    },
+    {
+      "id": "null_total",
+      "body": { "usage": { "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": null } },
+      "expect": "input and output trusted, total unknown"
+    },
+    {
+      "id": "negative_prompt_tokens",
+      "body": { "usage": { "prompt_tokens": -1, "completion_tokens": 5, "total_tokens": 4 } },
+      "expect": "input unknown; output and total retained only if the containment check still holds"
+    },
+    {
+      "id": "fractional_completion_tokens",
+      "body": { "usage": { "prompt_tokens": 10, "completion_tokens": 5.5, "total_tokens": 15.5 } },
+      "expect": "non-integer quantities unknown"
+    },
+    {
+      "id": "overflow_total",
+      "body": { "usage": { "prompt_tokens": 18446744073709551615, "completion_tokens": 1, "total_tokens": 18446744073709551616 } },
+      "expect": "overflowing quantity unknown; no wraparound, no saturation"
+    },
+    {
+      "id": "cached_greater_than_prompt",
+      "body": { "usage": { "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15, "prompt_tokens_details": { "cached_tokens": 11 } } },
+      "expect": "cache detail violates declared containment and stays unknown; prompt/completion totals stay trusted"
+    },
+    {
+      "id": "reasoning_greater_than_completion",
+      "body": { "usage": { "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15, "completion_tokens_details": { "reasoning_tokens": 6 } } },
+      "expect": "reasoning detail unknown; no extra billable component is invented"
+    },
+    {
+      "id": "prompt_plus_completion_exceeds_total",
+      "body": { "usage": { "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 12 } },
+      "expect": "conflict recorded; input and output remain the trusted directions, total is not billed separately"
+    },
+    {
+      "id": "duplicate_owned_usage_key",
+      "body_raw": "{\"usage\":{\"prompt_tokens\":10,\"prompt_tokens\":11,\"completion_tokens\":5,\"total_tokens\":15}}",
+      "expect": "the duplicated owned field invalidates that observation"
+    },
+    {
+      "id": "duplicate_business_key_is_not_a_usage_conflict",
+      "body_raw": "{\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15},\"messages\":[{\"role\":\"tool\",\"content\":\"{\\\"a\\\":1,\\\"a\\\":2}\"}]}",
+      "expect": "usage stays trusted; business JSON is never recursively treated as usage"
+    },
+    {
+      "id": "cost_only_frame",
+      "body": { "choices": [], "cost": "0.000123" },
+      "expect": "no completion, no token change, no error; metadata only"
+    },
+    {
+      "id": "ping_frame",
+      "body": { "type": "ping", "cost": "0.000123" },
+      "expect": "no completion, no token change, no error; metadata only"
+    },
+    {
+      "id": "usage_only_frame",
+      "body": { "choices": [], "usage": { "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15 } },
+      "expect": "terminal usage applied exactly once; no output content event"
+    },
+    {
+      "id": "accumulated_then_incremental",
+      "body": { "note": "one stream emits a cumulative usage object on every chunk and a final incremental object" },
+      "expect": "the two merge modes are never summed together"
+    }
+  ]
+}

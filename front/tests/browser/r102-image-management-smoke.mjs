@@ -180,6 +180,11 @@ const recordItem = (index) => ({
   visibility: "body_started",
   error_code: null,
   requested_model_name: "public-image",
+  logical_model_name: index % 2 === 0 ? "public-image-alias" : null,
+  physical_model_name: "image-primary",
+  upstream_model_name: index % 2 === 0 ? "vendor/image-primary-2024" : "image-primary",
+  known_input_tokens: index % 2 === 0 ? 0 : 120,
+  known_output_tokens: index % 2 === 0 ? 12 : 0,
   received_at: now - index * 1000,
   request_count: 1,
   usage_completeness: "PARTIAL",
@@ -190,6 +195,33 @@ const recordItem = (index) => ({
 const recordItems = Array.from({ length: 24 }, (_, index) => recordItem(index));
 const recordDetail = {
   ...recordItems[0],
+  cost: {
+    rating_status: "RATED",
+    component_count: 1,
+    unknown_component_count: 0,
+    single_source_currency: "EUR",
+    known_source_amount_picos: 4000000000000,
+    usd_amount_picos: 4000000000000,
+  },
+  cost_lines: [
+    {
+      component_ordinal: 0,
+      line_ordinal: 0,
+      selector_kind: "USAGE",
+      measure: "IMAGE",
+      direction: "OUTPUT",
+      modality: "IMAGE",
+      cache_kind: "NOT_APPLICABLE",
+      purpose: "FINAL_IMAGE",
+      observation_scope: "COMPONENT",
+      quantity: 1,
+      pricing_quantity: 1,
+      unit_amount_picos: 4000000000000,
+      amount_picos: 0,
+      unit_price_source: "RATE_CARD",
+      image_result_id: null,
+    },
+  ],
   usage_quantities: [
     {
       component_ordinal: 0,
@@ -667,7 +699,10 @@ try {
     assert.ok(desktop.documentWidth <= desktop.viewportWidth + 1, `${label} desktop should fit`);
 
     await navigate(path, 390, 844, true);
-    await waitFor("document.body?.innerText.length > 40", `${label} mobile content`);
+    await waitFor(
+      `document.body?.innerText.includes(${JSON.stringify(expectedText)})`,
+      `${label} mobile content`,
+    );
     const mobile = await assertFits(`${label} mobile`);
     assert.ok(mobile.bodyText.includes(expectedText), `${label} mobile keeps primary content reachable`);
     return { desktop, mobile: { documentWidth: mobile.documentWidth, viewportWidth: mobile.viewportWidth } };
@@ -680,8 +715,70 @@ try {
       rateCard: await assertTable("rate-card", "Rate Card", "Image generation USD"),
       record: await assertTable("record", "Request Record", "public-image"),
     };
+    await navigate("record", 1440, 900, false);
+    await waitFor(
+      "document.querySelectorAll(\"[data-scroll-owner='table'] tbody tr\").length >= 2",
+      "record identity rows",
+    );
+    const identityIcons = await evaluate(`(() => {
+      const rows = [...document.querySelectorAll("[data-scroll-owner='table'] tbody tr")];
+      const iconOf = (row) => row?.querySelector("button:has(svg.lucide-info)") ?? null;
+      const identities = { aliased: Boolean(iconOf(rows[0])), direct: Boolean(iconOf(rows[1])) };
+      iconOf(rows[0])?.click();
+      return identities;
+    })()`);
+    assert.equal(identityIcons.aliased, true, "an aliased request must expose the model identity icon");
+    assert.equal(identityIcons.direct, false, "a direct request without upstream rename must not show the icon");
+    await waitFor(
+      "Boolean(document.querySelector('[data-slot=popover-content]'))",
+      "record model identity popover",
+    );
+    const identityText = await evaluate(
+      "document.querySelector('[data-slot=popover-content]')?.innerText ?? ''",
+    );
+    for (const expected of ["Logical model", "public-image-alias", "Physical model", "image-primary", "Upstream model", "vendor/image-primary-2024"]) {
+      assert.ok(identityText.includes(expected), `identity popover should render ${expected}: ${identityText}`);
+    }
+    assert.equal(
+      await evaluate("document.querySelector('[data-slot=drawer-content]') !== null"),
+      false,
+      "opening the identity popover must not open the record drawer",
+    );
+    const recordTableText = await evaluate(
+      "document.querySelector(\"[data-scroll-owner='table'] tbody\")?.innerText ?? ''",
+    );
+    assert.equal(
+      recordTableText.includes("r102-browser-request"),
+      false,
+      "the model column must not render the request id",
+    );
+    const usageCell = await evaluate(
+      "document.querySelector(\"[data-scroll-owner='table'] tbody tr td:nth-child(5)\")?.innerText?.trim() ?? ''",
+    );
+    assert.equal(usageCell.includes("Input 0"), false, `zero usage must stay hidden: ${usageCell}`);
+    assert.ok(usageCell.includes("Output 12"), `non-zero usage must stay visible: ${usageCell}`);
+    assert.equal(
+      usageCell.includes("PARTIAL") || usageCell.includes("FINAL"),
+      false,
+      `usage completeness must stay out of the list: ${usageCell}`,
+    );
+
+    await navigate("rate-card", 1440, 900, false);
+    await waitFor(
+      "document.querySelectorAll(\"[data-scroll-owner='table'] tbody tr\").length >= 1",
+      "rate card rows",
+    );
+    const rateCardEffectiveFrom = await evaluate(
+      "document.querySelector(\"[data-scroll-owner='table'] tbody tr td:nth-child(5)\")?.innerText?.trim() ?? ''",
+    );
+    assert.match(
+      rateCardEffectiveFrom,
+      /(?:\d{4}\/\d{2}\/\d{2}|\d{2}\/\d{2}\/\d{4})/,
+      `Rate Card list must render the effective time: ${rateCardEffectiveFrom}`,
+    );
+
     assert.deepEqual(state.browserErrors, [], `table browser run emitted errors: ${JSON.stringify(state.browserErrors)}`);
-    console.log(JSON.stringify({ passed: true, mode: "tables", evidence }, null, 2));
+    console.log(JSON.stringify({ passed: true, mode: "tables", evidence, identityIcons }, null, 2));
   } else {
     await navigate("model?edit=11");
     await waitFor("document.body?.innerText.includes('Edit Model') && Boolean(document.querySelector('#default-image-tool'))", "model capability editor");
@@ -747,6 +844,10 @@ try {
         rate_card_id: 302,
       },
     ]);
+    await waitFor(
+      `Boolean(${textNode("button", "Basic Information")})`,
+      "model edit basic information tab",
+    );
     assert.equal(await clickText("button", "Basic Information"), true);
     const capabilityLabels = await evaluate(`([...document.querySelectorAll('label')].map((node) => node.textContent?.trim()).filter((text) => [
       'Conversation','Image generation','Image edit','Embedding','Rerank','Count tokens','Conversation image output','Hosted image tool'
@@ -865,11 +966,17 @@ try {
     }
 
     await navigate("record?request_id=r102-browser-request&record_tab=overview");
-    await waitFor("Boolean(document.querySelector('[data-record-cost-v2]'))", "record cost detail");
+    await waitFor("Boolean(document.querySelector('[data-record-usage-cost]'))", "record usage and cost detail");
     const recordText = await evaluate("document.body?.innerText ?? ''");
-    for (const expected of ["Partial", "EUR", "CNY", "0", "Missing FX rate", "1024×1024", "openai / high"]) {
+    for (const expected of ["Total cost", "EUR 4.00", "EUR 0.00", "Partially settled", "Unknown quantity", "Terminal usage not observed", "1024×1024", "openai / high"]) {
       assert.ok(recordText.includes(expected), `record detail should preserve ${expected}: ${recordText}`);
     }
+    const recordRows = await evaluate(`([...document.querySelectorAll('[data-record-usage-cost] tbody tr')].map((row) => [...row.querySelectorAll('td')].map((cell) => cell.innerText.trim())))`);
+    assert.equal(recordRows.length, 2, `record detail should list one row per observed usage selector: ${JSON.stringify(recordRows)}`);
+    assert.equal(recordRows[0][1].startsWith("EUR 4.00 /"), true, `usage rows must show the Rate Card price: ${JSON.stringify(recordRows)}`);
+    assert.equal(recordRows[0][2], "EUR 0.00", `usage rows must show the line amount: ${JSON.stringify(recordRows)}`);
+    assert.equal(recordRows[1][1], "/", `unpriced usage rows must stay unpriced: ${JSON.stringify(recordRows)}`);
+    assert.equal(recordRows[1][2], "/", `unpriced usage rows must stay unpriced: ${JSON.stringify(recordRows)}`);
 
     await navigate("record?request_id=r102-browser-request&record_tab=overview", 390, 844, true);
     await waitFor("document.body?.innerText.includes('Payload') && Boolean(document.querySelector('[role=dialog]'))", "mobile record drawer");

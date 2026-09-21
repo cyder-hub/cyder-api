@@ -196,7 +196,7 @@ impl ResponsesImageToolReducer {
                 self.calls.insert(call_id.clone());
                 self.preview_ids.insert(FinalImageIdentity {
                     call_id,
-                    output_index: stream_result_index(event)?,
+                    output_index: stream_preview_index(event)?,
                 });
                 self.preview_events = self
                     .preview_events
@@ -291,7 +291,7 @@ impl ResponsesImageToolReducer {
             usage
                 .observe_image_result(
                     ImageResultIdentity::new(
-                        "responses.image_generation",
+                        "responses.image_generation.preview",
                         format!("{}:{}", result.call_id, result.output_index),
                     )
                     .map_err(|_| ResponsesImageToolError::InvalidResult)?,
@@ -386,6 +386,26 @@ fn result_is_preview(value: &Value) -> bool {
         value.get("type").and_then(Value::as_str),
         Some("partial_image" | "preview")
     )
+}
+
+/// A preview's own call-local index.
+///
+/// The wire names the preview ordinal `partial_image_index`; when a provider
+/// omits it, the item's `output_index` is the only stable value left. A preview
+/// index is deliberately not collapsed onto the call's scalar final index:
+/// previews and the terminal result are different facts, and only a preview
+/// whose index *is* the final index of the same call is superseded.
+fn stream_preview_index(value: &Value) -> Result<u32, ResponsesImageToolError> {
+    for key in ["partial_image_index", "output_index"] {
+        let Some(index) = value.get(key) else {
+            continue;
+        };
+        return index
+            .as_u64()
+            .and_then(|index| u32::try_from(index).ok())
+            .ok_or(ResponsesImageToolError::InvalidResult);
+    }
+    Ok(0)
 }
 
 fn stream_result_index(value: &Value) -> Result<u32, ResponsesImageToolError> {
@@ -629,6 +649,83 @@ mod tests {
         let fact = freeze_tool_usage(reducer.usage_observation(usage_identity(), None).unwrap());
         assert_eq!(fact.components()[1].final_image_count(), 1);
         assert_eq!(fact.components()[1].image_results().len(), 1);
+    }
+
+    #[test]
+    fn streamed_preview_and_final_are_distinct_results_of_one_call() {
+        let mut reducer = ResponsesImageToolReducer::default();
+        for event in [
+            json!({"type":"response.image_generation_call.partial_image","item_id":"call-a",
+                "output_index":1,"partial_image_b64":"preview"}),
+            // A replayed preview event is one fact, not two.
+            json!({"type":"response.image_generation_call.partial_image","item_id":"call-a",
+                "output_index":1,"partial_image_b64":"preview"}),
+            json!({"type":"response.image_generation_call.final_image","item_id":"call-a",
+                "output_index":0,"b64_json":"final"}),
+            json!({"type":"response.image_generation_call.completed","item_id":"call-a",
+                "output_index":0,"b64_json":"final"}),
+            json!({"type":"response.completed"}),
+        ] {
+            reducer.observe_stream_event(&event).unwrap();
+        }
+        let fact = freeze_tool_usage(reducer.usage_observation(usage_identity(), None).unwrap());
+        let component = &fact.components()[1];
+        assert_eq!(component.final_image_count(), 1);
+        assert_eq!(component.image_results().len(), 2);
+        assert_eq!(
+            component
+                .image_results()
+                .iter()
+                .filter(|result| result.class == cyder_domain::usage::v2::ImageResultClass::Preview)
+                .count(),
+            1
+        );
+        assert_eq!(
+            component
+                .image_results()
+                .iter()
+                .filter(|result| result.class == cyder_domain::usage::v2::ImageResultClass::Final)
+                .count(),
+            1
+        );
+        // Only the final image is priced; the preview is never a final count.
+        assert_eq!(
+            component
+                .quantities()
+                .iter()
+                .find(|quantity| quantity.key == cyder_domain::usage::v2::IMAGE_OUTPUT_FINAL)
+                .and_then(|quantity| quantity.value.quantity()),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn preview_superseded_by_a_final_at_the_same_index_is_not_a_second_result() {
+        let mut reducer = ResponsesImageToolReducer::default();
+        reducer
+            .observe_stream_event(&json!({
+                "type":"response.image_generation_call.partial_image",
+                "item_id":"call-a","partial_image_index":0,"output_index":0,
+                "partial_image_b64":"preview"
+            }))
+            .unwrap();
+        reducer
+            .observe_stream_event(&json!({
+                "type":"response.image_generation_call.final_image",
+                "item_id":"call-a","partial_image_index":0,"output_index":0,
+                "b64_json":"final"
+            }))
+            .unwrap();
+        reducer
+            .observe_stream_event(&json!({"type":"response.completed"}))
+            .unwrap();
+        let fact = freeze_tool_usage(reducer.usage_observation(usage_identity(), None).unwrap());
+        let component = &fact.components()[1];
+        assert_eq!(component.image_results().len(), 1);
+        assert_eq!(
+            component.image_results()[0].class,
+            cyder_domain::usage::v2::ImageResultClass::Final
+        );
     }
 
     #[test]

@@ -4,6 +4,7 @@ use super::*;
 struct StreamNativeUsageReducers {
     images: Option<cyder_transform::images::NativeImagesStreamReducer>,
     cliproxyapi_images: Option<cyder_transform::cliproxyapi_images::CliproxyapiImagesStreamReducer>,
+    openrouter_images: Option<cyder_transform::openrouter_images::OpenrouterImagesStreamReducer>,
     gemini: Option<cyder_transform::gemini_images::GeminiNativeImageReducer>,
     hosted_tool: Option<cyder_transform::responses_image_tool::ResponsesImageToolReducer>,
     applied: bool,
@@ -16,6 +17,12 @@ impl StreamNativeUsageReducers {
                 cliproxyapi: true, ..
             } => Self {
                 cliproxyapi_images: Some(Default::default()),
+                ..Default::default()
+            },
+            ProxyResponseMode::Images {
+                openrouter: true, ..
+            } => Self {
+                openrouter_images: Some(Default::default()),
                 ..Default::default()
             },
             ProxyResponseMode::Images {
@@ -49,6 +56,17 @@ impl StreamNativeUsageReducers {
         if let Some(reducer) = self.cliproxyapi_images.as_mut() {
             let _ = reducer.observe_json(event.data.as_bytes());
         }
+        if let Some(reducer) = self.openrouter_images.as_mut() {
+            match serde_json::from_str::<serde_json::Value>(&event.data) {
+                // The platform's stream-level `error` frame ends the operation
+                // without a result; it is not an image event.
+                Ok(value) if value.get("error").is_some() => reducer.observe_error_event(),
+                Ok(value) => {
+                    let _ = reducer.observe_event(&value);
+                }
+                Err(_) => {}
+            }
+        }
         let parsed = serde_json::from_str::<serde_json::Value>(&event.data).ok();
         if let (Some(reducer), Some(value)) = (self.gemini.as_mut(), parsed.as_ref())
             && value.get("candidates").is_some()
@@ -75,6 +93,14 @@ impl StreamNativeUsageReducers {
         }
     }
 
+    /// The platform reported an in-stream application failure for the image
+    /// operation: the delivered frames are real, the operation is not.
+    fn openrouter_images_failed(&self) -> bool {
+        self.openrouter_images
+            .as_ref()
+            .is_some_and(|reducer| reducer.failed())
+    }
+
     async fn apply_once(&mut self, evidence_context: &Arc<TokioMutex<RequestEvidenceContext>>) {
         if self.applied {
             return;
@@ -86,16 +112,20 @@ impl StreamNativeUsageReducers {
         let primary_observation = match (
             self.images.as_ref(),
             self.cliproxyapi_images.as_ref(),
+            self.openrouter_images.as_ref(),
             self.gemini.as_ref(),
             primary,
         ) {
-            (Some(reducer), _, _, Some(identity)) => reducer
+            (Some(reducer), _, _, _, Some(identity)) => reducer
                 .usage_observation(identity, primary_spec.as_ref())
                 .ok(),
-            (_, Some(reducer), _, Some(identity)) => reducer
+            (_, Some(reducer), _, _, Some(identity)) => reducer
                 .usage_observation(identity, primary_spec.as_ref())
                 .ok(),
-            (_, _, Some(reducer), Some(identity)) => reducer.usage_observation(identity).ok(),
+            (_, _, Some(reducer), _, Some(identity)) => reducer
+                .usage_observation(identity, primary_spec.as_ref())
+                .ok(),
+            (_, _, _, Some(reducer), Some(identity)) => reducer.usage_observation(identity).ok(),
             _ => None,
         };
         if let Some(observation) = primary_observation
@@ -721,6 +751,16 @@ async fn run_guarded_stream_worker_body(
                         }
                     }
                     if downstream_openai_done && !upstream_limit_exceeded {
+                        // The `[DONE]` sentinel ends an images stream before the
+                        // transformer reports a source termination; the native
+                        // reducers still own the delivered facts.
+                        native_usage.apply_once(&evidence_context).await;
+                        sync_stream_usage_to_evidence_context(
+                            &evidence_context,
+                            &mut transformer,
+                            true,
+                        )
+                        .await;
                         upstream_capture.finish_complete();
                         downstream_capture.finish_complete();
                         finalize_guarded_stream_success(
@@ -806,6 +846,50 @@ async fn run_guarded_stream_worker_body(
                         None => {}
                     }
                 }
+            }
+
+            if native_usage.openrouter_images_failed() {
+                // The platform reported an application failure inside the
+                // stream. Its terminal error frame has already been forwarded,
+                // so the attempt is recorded as failed rather than succeeding on
+                // a stream that never delivered an image.
+                native_usage.apply_once(&evidence_context).await;
+                sync_stream_usage_to_evidence_context(&evidence_context, &mut transformer, true)
+                    .await;
+                evidence_context
+                    .lock()
+                    .await
+                    .evidence
+                    .record_upstream_outcome(cyder_domain::enums::UpstreamOutcome::Failed);
+                if !upstream_limit_exceeded {
+                    upstream_capture.finish_complete();
+                }
+                if downstream_terminal_observed {
+                    downstream_capture.finish_complete();
+                } else {
+                    downstream_capture
+                        .finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
+                }
+                snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer)
+                    .await;
+                let proxy_error = upstream_stream_error(
+                    ProxyErrorCode::UpstreamResponseError,
+                    &response_visibility,
+                    "Upstream stream reported an application failure",
+                );
+                coordinator.try_terminate_error(&proxy_error);
+                finalize_streaming_error_and_release(
+                    &app_state,
+                    &cancellation,
+                    &coordinator,
+                    &evidence_context,
+                    &url,
+                    status_code,
+                    api_key_request_lease,
+                    &proxy_error,
+                )
+                .await;
+                return;
             }
 
             next_item = if at_eof {
@@ -1082,6 +1166,11 @@ async fn run_guarded_stream_worker_body(
     } else {
         downstream_capture.finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
     }
+    // A stream may legally end at EOF without an explicit terminator frame. A
+    // native reducer only applies once its own terminal stage was observed, and
+    // applying twice is a no-op, so the delivered facts are still recorded.
+    native_usage.apply_once(&evidence_context).await;
+    sync_stream_usage_to_evidence_context(&evidence_context, &mut transformer, true).await;
     finalize_guarded_stream_success(
         &app_state,
         &cancellation,

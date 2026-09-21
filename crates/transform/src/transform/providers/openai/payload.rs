@@ -89,6 +89,50 @@ pub(crate) struct OpenAiMessage {
     pub(crate) tool_call_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) refusal: Option<String>,
+    /// Platform-native chat image output. OpenRouter returns generated images in
+    /// this carrier instead of a `content` part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) images: Option<Vec<OpenAiContentPart>>,
+}
+
+/// Map one image carrier into the unified content model. An inline base64
+/// payload becomes decoded image bytes so a cross-wire downstream can carry it
+/// without downloading anything; a remote URL stays a reference.
+pub(crate) fn unified_content_part_from_image_url(image_url: OpenAiImageUrl) -> UnifiedContentPart {
+    if let Some(data_url) = crate::transform::media::parse_base64_data_url(&image_url.url)
+        && !data_url.has_parameters
+    {
+        return UnifiedContentPart::ImageData {
+            mime_type: data_url.mime_type.to_owned(),
+            data: data_url.data.to_owned(),
+        };
+    }
+    UnifiedContentPart::ImageUrl {
+        url: image_url.url,
+        detail: image_url.detail,
+    }
+}
+
+/// The streaming form of the same carrier. A delta never re-downloads a URL and
+/// never rewrites a payload.
+pub(crate) fn unified_delta_from_image_url(
+    index: u32,
+    image_url: OpenAiImageUrl,
+) -> UnifiedContentPartDelta {
+    if let Some(data_url) = crate::transform::media::parse_base64_data_url(&image_url.url)
+        && !data_url.has_parameters
+    {
+        return UnifiedContentPartDelta::ImageDelta {
+            index,
+            url: None,
+            data: Some(data_url.data.to_owned()),
+        };
+    }
+    UnifiedContentPartDelta::ImageDelta {
+        index,
+        url: Some(image_url.url),
+        data: None,
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -301,6 +345,9 @@ pub(crate) struct OpenAiChunkDelta {
     pub(crate) refusal: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) name: Option<String>, // For tool messages
+    /// Platform-native streaming chat image output (`delta.images`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) images: Option<Vec<OpenAiContentPart>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

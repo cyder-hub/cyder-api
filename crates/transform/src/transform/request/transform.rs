@@ -25,6 +25,26 @@ pub(in crate::transform) fn transform_request_data(
     upstream_protocol: UpstreamProtocol,
     is_stream: bool,
 ) -> TransformResult<Value> {
+    transform_request_data_with_policy(
+        context,
+        data,
+        downstream_protocol,
+        upstream_protocol,
+        is_stream,
+        cyder_domain::channel::ChannelRequestPolicy::default(),
+    )
+}
+
+/// Channel-aware entry point. The extra policy is a frozen, strongly typed
+/// value; it never carries a body, a credential or an arbitrary rule script.
+pub(in crate::transform) fn transform_request_data_with_policy(
+    context: &crate::TransformContext,
+    data: Value,
+    downstream_protocol: DownstreamProtocol,
+    upstream_protocol: UpstreamProtocol,
+    is_stream: bool,
+    policy: cyder_domain::channel::ChannelRequestPolicy,
+) -> TransformResult<Value> {
     transform_request_data_profile(
         context,
         data,
@@ -32,6 +52,7 @@ pub(in crate::transform) fn transform_request_data(
         upstream_protocol,
         is_stream,
         RequestProfile::Standard,
+        policy,
     )
 }
 
@@ -49,6 +70,7 @@ pub(super) fn transform_deepseek_request_data(
         upstream_protocol,
         is_stream,
         RequestProfile::Deepseek,
+        cyder_domain::channel::ChannelRequestPolicy::default(),
     )
 }
 
@@ -66,6 +88,7 @@ pub(super) fn transform_clinepass_request_data(
         upstream_protocol,
         is_stream,
         RequestProfile::Clinepass,
+        cyder_domain::channel::ChannelRequestPolicy::default(),
     )
 }
 
@@ -76,6 +99,7 @@ fn transform_request_data_profile(
     upstream_protocol: UpstreamProtocol,
     is_stream: bool,
     profile: RequestProfile,
+    policy: cyder_domain::channel::ChannelRequestPolicy,
 ) -> TransformResult<Value> {
     let deepseek = matches!(profile, RequestProfile::Deepseek);
     let (result, policy_summary) = capture_transform_diagnostics(|| {
@@ -118,7 +142,10 @@ fn transform_request_data_profile(
             )
         };
 
-        if upstream_protocol == UpstreamProtocol::Openai {
+        // OpenRouter returns usage automatically, so the old generic OpenAI
+        // wire rule neither injects nor forces `include_usage` for it. Every
+        // other channel keeps the existing collection guarantee.
+        if upstream_protocol == UpstreamProtocol::Openai && policy.forces_openai_stream_usage() {
             if let Ok(success) = &mut result {
                 if let Err(failure) = enforce_openai_stream_usage(&mut success.value, is_stream) {
                     return Err(failure);

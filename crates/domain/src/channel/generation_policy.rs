@@ -262,6 +262,13 @@ impl ChannelType {
                 I::GenerateContent,
             ],
             Self::Siliconflow => &[I::ChatCompletions, I::Messages],
+            Self::Openrouter => &[I::ChatCompletions, I::Responses, I::Messages],
+            Self::OpencodeZen => &[
+                I::ChatCompletions,
+                I::Responses,
+                I::Messages,
+                I::GenerateContent,
+            ],
         }
     }
 }

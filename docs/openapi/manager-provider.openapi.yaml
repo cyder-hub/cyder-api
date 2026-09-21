@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Cyder Manager Provider, Model, and Request Patch API
-  version: 1.0.0-r10.8
+  version: 1.0.0-r10.7-r10.8
   description: >
     Living contract for the single-administrator Channel-based Provider and
     Model control plane. Channel APIs are code-owned and read-only. There is no
@@ -18,7 +18,7 @@ paths:
   /ai/manager/api/provider/channel-definitions:
     get:
       operationId: listChannelDefinitions
-      summary: List the ten code-owned Channel definitions and their APIs
+      summary: List the fourteen code-owned Channel definitions and their APIs
       responses:
         "200": { $ref: "#/components/responses/ChannelDefinitions" }
   /ai/manager/api/provider/:
@@ -299,10 +299,10 @@ components:
   schemas:
     ChannelType:
       type: string
-      enum: [OPENAI, ANTHROPIC, GEMINI, VERTEX_AI, OPENAI_COMPATIBLE, RESPONSES_COMPATIBLE, ANTHROPIC_COMPATIBLE, GEMINI_COMPATIBLE, DEEPSEEK, CLINEPASS, CLIPROXYAPI, SILICONFLOW]
+      enum: [OPENAI, ANTHROPIC, GEMINI, VERTEX_AI, OPENAI_COMPATIBLE, RESPONSES_COMPATIBLE, ANTHROPIC_COMPATIBLE, GEMINI_COMPATIBLE, DEEPSEEK, CLINEPASS, CLIPROXYAPI, SILICONFLOW, OPENROUTER, OPENCODE_ZEN]
     ApiRequestContractId:
       type: string
-      enum: [CHAT_COMPLETIONS, RESPONSES, IMAGES_GENERATIONS, IMAGES_EDITS, ANTHROPIC_MESSAGES, GEMINI_GENERATE_CONTENT, GEMINI_COUNT_TOKENS, OPENAI_EMBEDDINGS, COMPATIBLE_RERANK, SILICONFLOW_IMAGES]
+      enum: [CHAT_COMPLETIONS, RESPONSES, IMAGES_GENERATIONS, IMAGES_EDITS, ANTHROPIC_MESSAGES, GEMINI_GENERATE_CONTENT, GEMINI_COUNT_TOKENS, OPENAI_EMBEDDINGS, COMPATIBLE_RERANK, SILICONFLOW_IMAGES, OPENROUTER_IMAGES]
     GenerationApiPolicy:
       type: object
       additionalProperties: false
@@ -317,6 +317,48 @@ components:
     ChannelApiId:
       type: string
       enum: [chat_completions, responses, images_generations, images_edits, messages, generate_content, openai_chat, embeddings, openai_embeddings, rerank, count_tokens]
+    ChannelOptionsShape:
+      type: string
+      description: Code-owned typed option set for the channel. `NONE` means the channel has no typed options and must not carry an `options` object; `OPENROUTER_PARAMETER_SUPPORT` is the OpenRouter-only `enforce_parameter_support` control.
+      enum: [NONE, OPENROUTER_PARAMETER_SUPPORT]
+    ChannelApiDefinition:
+      type: object
+      additionalProperties: false
+      required: [id, request_contract, operations, supports_streaming, is_default_generation, auth, endpoint, constraint_policy, response_adapter]
+      properties:
+        id: { $ref: "#/components/schemas/ChannelApiId" }
+        request_contract: { $ref: "#/components/schemas/ApiRequestContractId" }
+        operations:
+          type: array
+          uniqueItems: true
+          description: Exactly the operations this channel API publishes. A request contract may describe more operations than a channel publishes, so a reused contract never grants independent image or Utility capability to a channel that does not declare it.
+          items: { type: string, enum: [CONVERSATION, IMAGE_GENERATION, IMAGE_EDIT, EMBEDDING, RERANK, COUNT_TOKENS] }
+        supports_streaming: { type: boolean }
+        is_default_generation: { type: boolean }
+        auth: { type: string, enum: [BEARER_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, VERTEX_OAUTH_BEARER] }
+        endpoint: { type: string }
+        constraint_policy: { type: string }
+        response_adapter: { type: string }
+    ChannelDefinition:
+      type: object
+      additionalProperties: false
+      required: [config_structure_version, channel_type, rules_version, credential_form, config_shape, options_shape, default_base_url, allows_base_url_override, apis, generation_api_priority]
+      properties:
+        config_structure_version: { type: integer, const: 2 }
+        channel_type: { $ref: "#/components/schemas/ChannelType" }
+        rules_version: { type: integer, description: Frozen Channel Rules version this definition belongs to. }
+        credential_form: { type: string, enum: [API_KEY, VERTEX_SERVICE_ACCOUNT] }
+        config_shape: { type: string, enum: [KNOWN_API_ROOT, COMPATIBLE_API_ROOT, DEPLOYMENT_ROOT, VERTEX_DEPLOYMENT] }
+        options_shape: { $ref: "#/components/schemas/ChannelOptionsShape" }
+        default_base_url: { type: [string, "null"], format: uri }
+        allows_base_url_override: { type: boolean }
+        apis:
+          type: array
+          items: { $ref: "#/components/schemas/ChannelApiDefinition" }
+        generation_api_priority:
+          type: array
+          description: Fixed tie-break order used only after same-wire and default-api selection.
+          items: { $ref: "#/components/schemas/ChannelApiId" }
     KnownApiRootConfig:
       type: object
       additionalProperties: false
@@ -342,6 +384,25 @@ components:
         generation_api_policy: { $ref: "#/components/schemas/GenerationApiPolicy" }
         base_url: { type: string, format: uri }
         use_proxy: { type: boolean }
+    OpenRouterOptions:
+      type: object
+      additionalProperties: false
+      description: >-
+        OpenRouter-only typed option set. A missing `options` object or a
+        missing `enforce_parameter_support` normalizes to true; an explicit
+        false is preserved; null, a wrong type, an unknown sibling option and
+        this option carried by any other channel are rejected.
+      properties:
+        enforce_parameter_support: { type: boolean, default: true }
+    OpenRouterChannelConfig:
+      type: object
+      additionalProperties: false
+      required: [use_proxy, generation_api_policy]
+      properties:
+        generation_api_policy: { $ref: "#/components/schemas/GenerationApiPolicy" }
+        base_url_override: { type: [string, "null"], format: uri }
+        use_proxy: { type: boolean }
+        options: { $ref: "#/components/schemas/OpenRouterOptions" }
     VertexDeploymentConfig:
       type: object
       additionalProperties: false
@@ -385,7 +446,7 @@ components:
           additionalProperties: false
           required: [channel_type, config]
           properties:
-            channel_type: { type: string, enum: [OPENAI, ANTHROPIC, GEMINI, DEEPSEEK, CLINEPASS, SILICONFLOW] }
+            channel_type: { type: string, enum: [OPENAI, ANTHROPIC, GEMINI, DEEPSEEK, CLINEPASS, SILICONFLOW, OPENCODE_ZEN] }
             config: { $ref: "#/components/schemas/KnownApiRootConfig" }
         - type: object
           additionalProperties: false
@@ -405,6 +466,18 @@ components:
           properties:
             channel_type: { type: string, const: VERTEX_AI }
             config: { $ref: "#/components/schemas/VertexDeploymentConfig" }
+        - type: object
+          additionalProperties: false
+          required: [channel_type, config]
+          properties:
+            channel_type: { type: string, const: OPENROUTER }
+            config: { $ref: "#/components/schemas/OpenRouterChannelConfig" }
+        - type: object
+          additionalProperties: false
+          required: [channel_type, config]
+          properties:
+            channel_type: { type: string, const: OPENCODE_ZEN }
+            config: { $ref: "#/components/schemas/KnownApiRootConfig" }
       discriminator:
         propertyName: channel_type
     ProviderCreate:
@@ -594,10 +667,10 @@ components:
       put: { operationId: replaceRequestPatch, responses: { "200": { $ref: "#/components/responses/DataObject" } } }
   responses:
     ChannelDefinitions:
-      description: Code-owned Channel definitions
+      description: Code-owned Channel definitions in ChannelType order; the client renders typed controls from this response and never invents defaults.
       content:
         application/json:
-          schema: { type: object, required: [data], properties: { data: { type: array, items: { type: object } } } }
+          schema: { type: object, required: [data], properties: { data: { type: array, items: { $ref: "#/components/schemas/ChannelDefinition" } } } }
     Provider:
       description: Current Provider aggregate
       content:

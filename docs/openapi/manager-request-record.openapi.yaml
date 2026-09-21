@@ -182,7 +182,7 @@ components:
     RequestSummary:
       type: object
       additionalProperties: false
-      required: [record_id, request_id, api_key_id, api_key_name, operation, status, terminal_stage, visibility, error_code, requested_model_name, received_at, total_duration_ms, first_response_body_after_ms, first_token_after_ms, request_count, usage_completeness, usage_finality, known_input_tokens, known_cache_read_input_tokens, known_output_tokens, known_input_images, known_output_images, known_token_lower_bound, unknown_usage_count, settlement_status, cost]
+      required: [record_id, request_id, api_key_id, api_key_name, operation, status, terminal_stage, visibility, error_code, requested_model_name, logical_model_name, physical_model_name, upstream_model_name, received_at, total_duration_ms, first_response_body_after_ms, first_token_after_ms, request_count, usage_completeness, usage_finality, known_input_tokens, known_cache_read_input_tokens, known_output_tokens, known_input_images, known_output_images, known_token_lower_bound, unknown_usage_count, settlement_status, cost]
       properties:
         record_id: { type: integer, format: int64, minimum: 1 }
         request_id: { type: string, format: uuid }
@@ -194,6 +194,9 @@ components:
         visibility: { type: string, enum: [not_visible, headers_committed, body_started, unknown] }
         error_code: { type: [string, "null"] }
         requested_model_name: { type: string }
+        logical_model_name: { type: [string, "null"] }
+        physical_model_name: { type: [string, "null"] }
+        upstream_model_name: { type: [string, "null"] }
         received_at: { type: integer, format: int64, minimum: 0 }
         total_duration_ms: { type: integer, format: int64, minimum: 0 }
         first_response_body_after_ms: { type: [integer, "null"], format: int64, minimum: 0 }
@@ -258,6 +261,26 @@ components:
         source_currency_code: { type: [string, "null"] }
         source_amount_picos: { type: [integer, "null"], format: int64 }
         usd_amount_picos: { type: [integer, "null"], format: int64 }
+    CostLine:
+      type: object
+      additionalProperties: false
+      required: [component_ordinal, line_ordinal, selector_kind, measure, direction, modality, cache_kind, purpose, observation_scope, quantity, pricing_quantity, unit_amount_picos, amount_picos, unit_price_source, image_result_id]
+      properties:
+        component_ordinal: { type: integer, format: int64, minimum: 0 }
+        line_ordinal: { type: integer, format: int64, minimum: 0 }
+        selector_kind: { type: string, enum: [REQUEST_COUNT, USAGE] }
+        measure: { type: [string, "null"] }
+        direction: { type: [string, "null"] }
+        modality: { type: [string, "null"] }
+        cache_kind: { type: [string, "null"] }
+        purpose: { type: [string, "null"] }
+        observation_scope: { type: [string, "null"] }
+        quantity: { type: integer, format: int64, minimum: 0 }
+        pricing_quantity: { type: integer, format: int64, minimum: 1 }
+        unit_amount_picos: { type: integer, format: int64, minimum: 0 }
+        amount_picos: { type: integer, format: int64, minimum: 0 }
+        unit_price_source: { type: string }
+        image_result_id: { type: [string, "null"] }
     SettlementComponent:
       type: object
       additionalProperties: false
@@ -294,11 +317,12 @@ components:
       allOf:
         - { $ref: "#/components/schemas/RequestSummary" }
         - type: object
-          required: [usage_quantities, image_results, cost_components, credit_settlement, diagnostics]
+          required: [usage_quantities, image_results, cost_components, cost_lines, credit_settlement, diagnostics]
           properties:
             usage_quantities: { type: array, items: { $ref: "#/components/schemas/UsageQuantity" } }
             image_results: { type: array, items: { $ref: "#/components/schemas/ImageResult" } }
             cost_components: { type: array, items: { $ref: "#/components/schemas/CostComponent" } }
+            cost_lines: { type: array, items: { $ref: "#/components/schemas/CostLine" } }
             credit_settlement:
               oneOf: [{ $ref: "#/components/schemas/CreditSettlement" }, { type: "null" }]
             diagnostics: { type: array, items: { $ref: "#/components/schemas/Diagnostic" } }

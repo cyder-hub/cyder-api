@@ -93,6 +93,12 @@ impl ModelCapabilitySet {
         self.0.len()
     }
 
+    pub fn billing_scenes(&self) -> impl Iterator<Item = BillingScene> + '_ {
+        BillingScene::ALL
+            .into_iter()
+            .filter(|scene| self.contains(scene.required_capability()))
+    }
+
     pub fn intersection(&self, declared: &Self) -> Self {
         Self(self.0.intersection(&declared.0).copied().collect())
     }
@@ -167,6 +173,18 @@ impl BillingScene {
             RequestOperation::Embedding => Some(Self::Embedding),
             RequestOperation::Rerank => Some(Self::Rerank),
             RequestOperation::CountTokens => Some(Self::CountTokens),
+        }
+    }
+
+    pub const fn required_capability(self) -> ModelCapability {
+        match self {
+            Self::Conversation => ModelCapability::Conversation,
+            Self::ImageGeneration => ModelCapability::ImageGeneration,
+            Self::ImageEdit => ModelCapability::ImageEdit,
+            Self::Embedding => ModelCapability::Embedding,
+            Self::Rerank => ModelCapability::Rerank,
+            Self::CountTokens => ModelCapability::CountTokens,
+            Self::HostedImageTool => ModelCapability::HostedImageTool,
         }
     }
 }
@@ -798,6 +816,22 @@ mod tests {
         assert_eq!(
             BillingScene::for_operation(RequestOperation::Conversation),
             Some(BillingScene::Conversation)
+        );
+        assert_eq!(
+            ModelCapabilitySet::from_array([
+                ModelCapability::Conversation,
+                ModelCapability::ConversationImageOutput,
+                ModelCapability::Embedding,
+                ModelCapability::HostedImageTool,
+            ])
+            .billing_scenes()
+            .collect::<Vec<_>>(),
+            vec![
+                BillingScene::Conversation,
+                BillingScene::Embedding,
+                BillingScene::HostedImageTool,
+            ],
+            "every executable scene has one profile and the image-output detail reuses Conversation",
         );
         let profile = VersionedModelBillingProfile {
             root: ModelBillingProfileRoot {

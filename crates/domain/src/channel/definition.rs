@@ -32,6 +32,8 @@ pub enum ChannelType {
     Clinepass,
     Cliproxyapi,
     Siliconflow,
+    Openrouter,
+    OpencodeZen,
 }
 
 impl ChannelType {
@@ -49,6 +51,8 @@ impl ChannelType {
             Self::Clinepass => "CLINEPASS",
             Self::Cliproxyapi => "CLIPROXYAPI",
             Self::Siliconflow => "SILICONFLOW",
+            Self::Openrouter => "OPENROUTER",
+            Self::OpencodeZen => "OPENCODE_ZEN",
         }
     }
 }
@@ -127,6 +131,7 @@ pub enum ApiRequestContractId {
     OpenaiEmbeddings,
     CompatibleRerank,
     SiliconflowImages,
+    OpenrouterImages,
 }
 
 #[derive(
@@ -155,9 +160,9 @@ pub struct ChannelApiIdentity {
 #[serde(transparent)]
 pub struct ChannelRulesVersion(pub u32);
 
-/// R10.6/R10.8 add two direct channels and explicit API operation subsets.
-/// Historical V3 evidence is interpreted by its independent frozen registry.
-pub const CHANNEL_RULES_VERSION: ChannelRulesVersion = ChannelRulesVersion(4);
+/// R10.4/R10.7 add two direct channels. Historical V1--V4 evidence is
+/// interpreted by its own frozen registry and never by these live defaults.
+pub const CHANNEL_RULES_VERSION: ChannelRulesVersion = ChannelRulesVersion(5);
 
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, bincode::Encode, bincode::Decode,
@@ -215,6 +220,15 @@ pub enum ChannelConstraintPolicy {
     SiliconflowMessages,
     SiliconflowImages,
     SiliconflowUtility,
+    OpenrouterChat,
+    OpenrouterResponses,
+    OpenrouterMessages,
+    OpenrouterImages,
+    OpenrouterUtility,
+    OpencodeZenChat,
+    OpencodeZenResponses,
+    OpencodeZenMessages,
+    OpencodeZenGemini,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -240,6 +254,7 @@ pub enum ChannelEndpoint {
     CliproxyapiImagesEdits,
     CliproxyapiMessages,
     CliproxyapiGeminiGenerateContent,
+    OpenrouterImages,
 }
 
 /// Response, streaming and usage projection recipes reuse the existing codecs;
@@ -256,6 +271,17 @@ pub enum ChannelResponseAdapter {
     OpenaiEmbeddings,
     CompatibleRerank,
     SiliconflowImages,
+    OpenrouterImages,
+}
+
+/// Selects a closed, code-owned channel option set. Concrete default values
+/// live in the matching `ChannelConfig` variant, so Manager renders a typed
+/// control instead of inventing a default or exposing a JSON editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ChannelOptionsShape {
+    None,
+    OpenrouterParameterSupport,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -277,6 +303,7 @@ pub struct ChannelDefinition {
     pub rules_version: ChannelRulesVersion,
     pub credential_form: ChannelCredentialForm,
     pub config_shape: ChannelConfigShape,
+    pub options_shape: ChannelOptionsShape,
     pub default_base_url: Option<&'static str>,
     pub allows_base_url_override: bool,
     pub apis: &'static [ChannelApiDefinition],
@@ -312,6 +339,10 @@ impl ApiRequestContractId {
             RequestOperation::ImageGeneration,
             RequestOperation::ImageEdit,
         ];
+        const OPENROUTER_IMAGES: [RequestOperation; 2] = [
+            RequestOperation::ImageGeneration,
+            RequestOperation::ImageEdit,
+        ];
         match self {
             Self::ChatCompletions | Self::Responses | Self::AnthropicMessages => &CONVERSATION,
             Self::ImagesGenerations => &IMAGE_GENERATION,
@@ -321,6 +352,7 @@ impl ApiRequestContractId {
             Self::OpenaiEmbeddings => &EMBEDDING,
             Self::CompatibleRerank => &RERANK,
             Self::SiliconflowImages => &SILICONFLOW_IMAGES,
+            Self::OpenrouterImages => &OPENROUTER_IMAGES,
         }
     }
 
@@ -335,6 +367,7 @@ impl ApiRequestContractId {
             Self::OpenaiEmbeddings => ChannelResponseAdapter::OpenaiEmbeddings,
             Self::CompatibleRerank => ChannelResponseAdapter::CompatibleRerank,
             Self::SiliconflowImages => ChannelResponseAdapter::SiliconflowImages,
+            Self::OpenrouterImages => ChannelResponseAdapter::OpenrouterImages,
         }
     }
 
@@ -346,7 +379,8 @@ impl ApiRequestContractId {
             | Self::ImagesEdits
             | Self::OpenaiEmbeddings
             | Self::CompatibleRerank
-            | Self::SiliconflowImages => UpstreamProtocol::Openai,
+            | Self::SiliconflowImages
+            | Self::OpenrouterImages => UpstreamProtocol::Openai,
             Self::Responses => UpstreamProtocol::Responses,
             Self::AnthropicMessages => UpstreamProtocol::Anthropic,
             Self::GeminiGenerateContent | Self::GeminiCountTokens => UpstreamProtocol::Gemini,
@@ -363,6 +397,7 @@ impl ApiRequestContractId {
                 | Self::AnthropicMessages
                 | Self::GeminiGenerateContent
                 | Self::SiliconflowImages
+                | Self::OpenrouterImages
         )
     }
 }
@@ -510,6 +545,7 @@ const fn api(
                 | ApiRequestContractId::ImagesEdits
                 | ApiRequestContractId::AnthropicMessages
                 | ApiRequestContractId::GeminiGenerateContent
+                | ApiRequestContractId::OpenrouterImages
         ),
         is_default_generation,
         auth,
@@ -542,7 +578,15 @@ const fn api_with_options(
 }
 
 impl ChannelType {
-    pub const ALL: [Self; 12] = [
+    /// The typed option set is owned here, never inferred by a client.
+    pub const fn options_shape(self) -> ChannelOptionsShape {
+        match self {
+            Self::Openrouter => ChannelOptionsShape::OpenrouterParameterSupport,
+            _ => ChannelOptionsShape::None,
+        }
+    }
+
+    pub const ALL: [Self; 14] = [
         Self::Openai,
         Self::Anthropic,
         Self::Gemini,
@@ -555,6 +599,8 @@ impl ChannelType {
         Self::Clinepass,
         Self::Cliproxyapi,
         Self::Siliconflow,
+        Self::Openrouter,
+        Self::OpencodeZen,
     ];
 
     pub const fn definition(self) -> ChannelDefinition {
@@ -783,6 +829,115 @@ impl ChannelType {
                     ]
                 },
             ),
+            Self::Openrouter => (
+                Some("https://openrouter.ai/api/v1"),
+                true,
+                ChannelCredentialForm::ApiKey,
+                ChannelConfigShape::KnownApiRoot,
+                const {
+                    &[
+                        api(
+                            I::ChatCompletions,
+                            C::ChatCompletions,
+                            true,
+                            A::BearerApiKey,
+                            E::ChatCompletions,
+                            P::OpenrouterChat,
+                        ),
+                        api(
+                            I::Responses,
+                            C::Responses,
+                            false,
+                            A::BearerApiKey,
+                            E::Responses,
+                            P::OpenrouterResponses,
+                        ),
+                        api(
+                            I::Messages,
+                            C::AnthropicMessages,
+                            false,
+                            A::BearerApiKey,
+                            E::Messages,
+                            P::OpenrouterMessages,
+                        ),
+                        api_with_options(
+                            I::ImagesGenerations,
+                            C::OpenrouterImages,
+                            C::OpenrouterImages.implemented_operations(),
+                            true,
+                            false,
+                            A::BearerApiKey,
+                            E::OpenrouterImages,
+                            P::OpenrouterImages,
+                        ),
+                        api(
+                            I::Embeddings,
+                            C::OpenaiEmbeddings,
+                            false,
+                            A::BearerApiKey,
+                            E::Embeddings,
+                            P::OpenrouterUtility,
+                        ),
+                        api(
+                            I::Rerank,
+                            C::CompatibleRerank,
+                            false,
+                            A::BearerApiKey,
+                            E::Rerank,
+                            P::OpenrouterUtility,
+                        ),
+                    ]
+                },
+            ),
+            Self::OpencodeZen => (
+                Some("https://opencode.ai/zen/v1"),
+                true,
+                ChannelCredentialForm::ApiKey,
+                ChannelConfigShape::KnownApiRoot,
+                const {
+                    &[
+                        api(
+                            I::ChatCompletions,
+                            C::ChatCompletions,
+                            true,
+                            A::BearerApiKey,
+                            E::ChatCompletions,
+                            P::OpencodeZenChat,
+                        ),
+                        api(
+                            I::Responses,
+                            C::Responses,
+                            false,
+                            A::BearerApiKey,
+                            E::Responses,
+                            P::OpencodeZenResponses,
+                        ),
+                        api(
+                            I::Messages,
+                            C::AnthropicMessages,
+                            false,
+                            A::AnthropicApiKey,
+                            E::Messages,
+                            P::OpencodeZenMessages,
+                        ),
+                        // The Gemini request contract also describes image
+                        // generation and editing. OpenCode Zen publishes this
+                        // entry for Conversation only, exactly like
+                        // CLIProxyAPI's Gemini entry, so no independent image
+                        // operation can ever select it.
+                        api_with_options(
+                            I::GenerateContent,
+                            C::GeminiGenerateContent,
+                            &[RequestOperation::Conversation],
+                            true,
+                            false,
+                            A::GeminiApiKey,
+                            E::GeminiGenerateContent,
+                            P::OpencodeZenGemini,
+                        ),
+                    ]
+                },
+            ),
             Self::Anthropic => (
                 Some("https://api.anthropic.com/v1"),
                 true,
@@ -981,6 +1136,7 @@ impl ChannelType {
             rules_version: CHANNEL_RULES_VERSION,
             credential_form,
             config_shape,
+            options_shape: self.options_shape(),
             default_base_url,
             allows_base_url_override,
             apis,

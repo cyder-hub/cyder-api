@@ -24,6 +24,8 @@ pub enum PersistenceError {
     ApiKeySecretUnavailable,
     #[error("persistence invariant failed")]
     InternalServerError(Option<String>),
+    #[error("the database is temporarily locked by a concurrent writer")]
+    SqliteBusy(Option<String>),
     #[error("database runtime is shutting down")]
     ShuttingDown,
     #[error("nested database runtime acquisition is forbidden")]
@@ -50,9 +52,23 @@ pub enum PersistenceError {
     ResultChannelClosed,
 }
 
+/// SQLite reports a conflicting writer as `SQLITE_BUSY`/`SQLITE_LOCKED` with a
+/// stable message instead of a typed code. The condition is transient: the
+/// conflicting transaction finishes and the same statement succeeds on retry.
+fn sqlite_busy_message(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    message.contains("database is locked")
+        || message.contains("database table is locked")
+        || message.contains("database is busy")
+}
+
 impl From<diesel::result::Error> for PersistenceError {
     fn from(error: diesel::result::Error) -> Self {
-        Self::DatabaseFatal(Some(error.to_string()))
+        let message = error.to_string();
+        if sqlite_busy_message(&message) {
+            return Self::SqliteBusy(Some(message));
+        }
+        Self::DatabaseFatal(Some(message))
     }
 }
 
@@ -77,6 +93,30 @@ mod tests {
             error,
             PersistenceError::DatabaseFatal(Some(message)) if message == "Record not found"
         ));
+    }
+
+    #[test]
+    fn sqlite_writer_contention_is_classified_as_a_transient_busy_error() {
+        for message in [
+            "database is locked",
+            "database table is locked: request_record",
+            "Database is busy",
+        ] {
+            let error = PersistenceError::from(diesel::result::Error::DatabaseError(
+                diesel::result::DatabaseErrorKind::Unknown,
+                Box::new(message.to_string()),
+            ));
+            assert!(
+                matches!(error, PersistenceError::SqliteBusy(Some(ref actual)) if actual == message),
+                "{message} must be retryable instead of a permanent failure"
+            );
+        }
+        // A genuine invariant error keeps its permanent classification.
+        let fatal = PersistenceError::from(diesel::result::Error::DatabaseError(
+            diesel::result::DatabaseErrorKind::Unknown,
+            Box::new("no such table: request_record".to_string()),
+        ));
+        assert!(matches!(fatal, PersistenceError::DatabaseFatal(Some(_))));
     }
 
     #[test]

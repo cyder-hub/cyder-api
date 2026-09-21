@@ -1,0 +1,33 @@
+POST /ai/openai/images/edits HTTP/1.1
+Host: gateway.example
+Authorization: Bearer downstream-api-key
+Content-Type: multipart/form-data; boundary=----synthetic-boundary
+
+------synthetic-boundary
+Content-Disposition: form-data; name="model"
+
+example-vendor/example-image-model
+------synthetic-boundary
+Content-Disposition: form-data; name="prompt"
+
+repaint this scene
+------synthetic-boundary
+Content-Disposition: form-data; name="output_format"
+
+png
+------synthetic-boundary
+Content-Disposition: form-data; name="image[]"; filename="first.png"
+Content-Type: image/png
+
+<inline PNG bytes 1>
+------synthetic-boundary
+Content-Disposition: form-data; name="image[]"; filename="second.png"
+Content-Type: image/png
+
+<inline PNG bytes 2>
+------synthetic-boundary
+Content-Disposition: form-data; name="mask"; filename="mask.png"
+Content-Type: image/png
+
+<inline PNG mask bytes>
+------synthetic-boundary--

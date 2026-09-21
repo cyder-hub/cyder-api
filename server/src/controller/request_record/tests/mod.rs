@@ -66,10 +66,35 @@ fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
         "usage_quantities",
         "image_results",
         "cost_components",
+        "cost_lines",
         "credit_settlement",
         "diagnostics",
     ] {
         assert!(schemas["RequestRecordDetail"]["allOf"][1]["properties"][field].is_mapping());
+    }
+    for field in [
+        "selector_kind",
+        "quantity",
+        "pricing_quantity",
+        "unit_amount_picos",
+        "amount_picos",
+        "unit_price_source",
+    ] {
+        assert!(
+            schemas["CostLine"]["properties"][field].is_mapping(),
+            "missing CostLine property {field}"
+        );
+    }
+    for field in [
+        "requested_model_name",
+        "logical_model_name",
+        "physical_model_name",
+        "upstream_model_name",
+    ] {
+        assert!(
+            schemas["RequestSummary"]["properties"][field].is_mapping(),
+            "missing RequestSummary model identity property {field}"
+        );
     }
     let serialized = serde_yaml::to_string(&document).unwrap();
     for retired in [

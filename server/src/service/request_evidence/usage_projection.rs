@@ -41,25 +41,38 @@ pub(crate) fn project_request_usage_v2(
         }
     };
     let profile_for_wire = |profile| match profile {
+        // Only the OpenRouter chat contract declares the platform's native
+        // image carrier; the other OpenAI-wire chat channels keep the text-only
+        // producer profile they have always persisted.
+        WireUsageProfile::OpenrouterChatConversation => {
+            UsageProducerProfileV2::OpenAiConversationImages
+        }
         WireUsageProfile::OpenAiConversation
         | WireUsageProfile::DeepseekChatConversation
         | WireUsageProfile::ClinepassChatConversation
         | WireUsageProfile::CliproxyapiChatConversation
-        | WireUsageProfile::SiliconflowChatConversation => {
+        | WireUsageProfile::SiliconflowChatConversation
+        | WireUsageProfile::OpencodeZenChatConversation => {
             UsageProducerProfileV2::OpenAiConversation
         }
         WireUsageProfile::ResponsesConversation
         | WireUsageProfile::DeepseekResponsesConversation
-        | WireUsageProfile::CliproxyapiResponsesConversation => {
+        | WireUsageProfile::CliproxyapiResponsesConversation
+        | WireUsageProfile::OpenrouterResponsesConversation
+        | WireUsageProfile::OpencodeZenResponsesConversation => {
             UsageProducerProfileV2::ResponsesConversation
         }
         WireUsageProfile::AnthropicConversation
         | WireUsageProfile::DeepseekMessagesConversation
         | WireUsageProfile::CliproxyapiMessagesConversation
-        | WireUsageProfile::SiliconflowMessagesConversation => {
+        | WireUsageProfile::SiliconflowMessagesConversation
+        | WireUsageProfile::OpenrouterMessagesConversation
+        | WireUsageProfile::OpencodeZenMessagesConversation => {
             UsageProducerProfileV2::AnthropicConversation
         }
-        WireUsageProfile::GeminiConversation | WireUsageProfile::CliproxyapiGeminiConversation => {
+        WireUsageProfile::GeminiConversation
+        | WireUsageProfile::CliproxyapiGeminiConversation
+        | WireUsageProfile::OpencodeZenGeminiConversation => {
             UsageProducerProfileV2::GeminiConversation
         }
         WireUsageProfile::OpenAiImages | WireUsageProfile::SiliconflowImages => {
@@ -320,8 +333,8 @@ mod tests {
         },
         model::BillingScene,
         usage::v2::{
-            TOKEN_INPUT_STANDARD, TOKEN_INPUT_TOTAL, UsageComponentIdentity, UsageComponentRole,
-            UsageProducerProfileV2,
+            IMAGE_OUTPUT_FINAL, TOKEN_INPUT_STANDARD, TOKEN_INPUT_TOTAL, UsageComponentIdentity,
+            UsageComponentRole, UsageProducerProfileV2,
         },
     };
     use cyder_transform::{
@@ -396,6 +409,65 @@ mod tests {
                     .all(|quantity| quantity.key != TOKEN_INPUT_TOTAL),
                 "the total-input tier basis is derived during rating, not persisted as duplicate usage evidence",
             );
+        }
+    }
+
+    #[test]
+    fn only_the_openrouter_chat_profile_records_a_native_image_output() {
+        for (wire_profile, expected_profile, records_images) in [
+            (
+                WireUsageProfile::OpenrouterChatConversation,
+                UsageProducerProfileV2::OpenAiConversationImages,
+                true,
+            ),
+            (
+                WireUsageProfile::OpencodeZenChatConversation,
+                UsageProducerProfileV2::OpenAiConversation,
+                false,
+            ),
+            (
+                WireUsageProfile::CliproxyapiChatConversation,
+                UsageProducerProfileV2::OpenAiConversation,
+                false,
+            ),
+        ] {
+            let mut wire = WireUsageObservation::dispatched(wire_profile);
+            wire.observe_meter(
+                WireMeter::ImageOutputCount,
+                2,
+                WireEvidenceSource::DerivedExact,
+            )
+            .unwrap();
+            let fact = project_request_usage_v2(
+                Some(&wire),
+                WireFinality::Final,
+                &rating(BillingScene::Conversation),
+                Vec::new(),
+                true,
+                true,
+            )
+            .unwrap();
+            let component = &fact.components()[0];
+            assert_eq!(component.producer_profile(), expected_profile);
+            let image_quantities = component
+                .quantities()
+                .iter()
+                .filter(|quantity| quantity.key == IMAGE_OUTPUT_FINAL)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                image_quantities.is_empty(),
+                !records_images,
+                "{wire_profile:?}"
+            );
+            if records_images {
+                assert_eq!(image_quantities[0].value.quantity(), Some(2));
+                assert_eq!(component.image_results().len(), 2);
+            } else {
+                assert!(
+                    component.image_results().is_empty(),
+                    "{wire_profile:?} must not invent a chat image fact"
+                );
+            }
         }
     }
 

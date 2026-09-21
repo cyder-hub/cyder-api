@@ -387,6 +387,57 @@ pub(super) fn validate_embeddings_request(
                 return Err(invalid_embedding_request("/user", "user must be a string"));
             }
         }
+        (ChannelType::Openrouter, ChannelApiId::Embeddings) => {
+            // The platform's declared text/token contract. Multimodal objects,
+            // heterogeneous arrays, non-integer tokens and `stream` are refused
+            // before dispatch instead of being forwarded or coerced.
+            if !validate_openai_embedding_input(input) {
+                return Err(invalid_embedding_request(
+                    "/input",
+                    "input must be a non-empty string, string array, token array, or token-array array",
+                ));
+            }
+            if let Some(encoding_format) = object.get("encoding_format")
+                && !matches!(encoding_format.as_str(), Some("float" | "base64"))
+            {
+                return Err(invalid_embedding_request(
+                    "/encoding_format",
+                    "encoding_format must be 'float' or 'base64'",
+                ));
+            }
+            if let Some(dimensions) = object.get("dimensions")
+                && !dimensions.as_u64().is_some_and(|dimensions| dimensions > 0)
+            {
+                return Err(invalid_embedding_request(
+                    "/dimensions",
+                    "dimensions must be a positive integer",
+                ));
+            }
+            if object.get("input_type").is_some_and(|input_type| {
+                !input_type
+                    .as_str()
+                    .is_some_and(|value| !value.trim().is_empty())
+            }) {
+                return Err(invalid_embedding_request(
+                    "/input_type",
+                    "input_type must be a non-empty string",
+                ));
+            }
+            if object.get("user").is_some_and(|user| !user.is_string()) {
+                return Err(invalid_embedding_request("/user", "user must be a string"));
+            }
+            if object.keys().any(|field| {
+                !matches!(
+                    field.as_str(),
+                    "model" | "input" | "encoding_format" | "dimensions" | "input_type" | "user"
+                )
+            }) {
+                return Err(invalid_embedding_request(
+                    "/<unknown>",
+                    "the field is not part of the OpenRouter text embeddings contract",
+                ));
+            }
+        }
         (ChannelType::OpenaiCompatible, ChannelApiId::Embeddings) => {
             if !validate_openai_embedding_input(input) {
                 return Err(invalid_embedding_request(
@@ -485,7 +536,9 @@ pub(super) fn validate_rerank_request(
         (api.channel_type, api.api_id) == (ChannelType::OpenaiCompatible, ChannelApiId::Rerank);
     let siliconflow =
         (api.channel_type, api.api_id) == (ChannelType::Siliconflow, ChannelApiId::Rerank);
-    if !compatible && !siliconflow {
+    let openrouter =
+        (api.channel_type, api.api_id) == (ChannelType::Openrouter, ChannelApiId::Rerank);
+    if !compatible && !siliconflow && !openrouter {
         let message = "The selected Channel API does not support rerank.";
         return Err(ProxyError::gateway(
             ProxyErrorCode::UnsupportedCapabilityError,
@@ -518,6 +571,62 @@ pub(super) fn validate_rerank_request(
             Some(message.to_string()),
             message,
         ));
+    }
+    if openrouter {
+        // Text-only documents: the gateway does not resolve document images or
+        // remote references for rerank.
+        if object.keys().any(|field| {
+            !matches!(
+                field.as_str(),
+                "model" | "query" | "documents" | "top_n" | "return_documents"
+            )
+        }) {
+            return Err(invalid_rerank_request(
+                "/<unknown>",
+                "the field is not part of the OpenRouter text rerank contract",
+            ));
+        }
+        if !object
+            .get("query")
+            .is_some_and(validate_non_empty_embedding_text)
+        {
+            return Err(invalid_rerank_request(
+                "/query",
+                "query must be a non-empty string",
+            ));
+        }
+        let documents = object
+            .get("documents")
+            .ok_or_else(|| invalid_rerank_request("/documents", "documents is required"))?;
+        let valid_documents = documents.as_array().is_some_and(|documents| {
+            !documents.is_empty()
+                && documents.len() <= MAX_SILICONFLOW_RERANK_DOCUMENTS
+                && documents.iter().all(validate_non_empty_embedding_text)
+        });
+        if !valid_documents {
+            return Err(invalid_rerank_request(
+                "/documents",
+                "documents must be a non-empty array of non-empty strings",
+            ));
+        }
+        if object
+            .get("top_n")
+            .is_some_and(|value| !value.is_null() && !value.as_u64().is_some_and(|n| n > 0))
+        {
+            return Err(invalid_rerank_request(
+                "/top_n",
+                "must be a positive integer when present",
+            ));
+        }
+        if object
+            .get("return_documents")
+            .is_some_and(|value| !value.is_null() && !value.is_boolean())
+        {
+            return Err(invalid_rerank_request(
+                "/return_documents",
+                "must be a boolean when present",
+            ));
+        }
     }
     if siliconflow {
         if object.keys().any(|field| {
@@ -665,6 +774,64 @@ pub(in crate::proxy) fn validate_siliconflow_utility_response(
     }
 }
 
+/// The OpenRouter utility response contract: every delivered embedding and
+/// rerank result must be individually readable. The body is relayed unchanged,
+/// so index correspondence and the original vector encoding survive.
+pub(in crate::proxy) fn validate_openrouter_utility_response(
+    data: &Value,
+    kind: UtilityResponseKind,
+) -> bool {
+    match kind {
+        UtilityResponseKind::Embeddings => {
+            data.get("data")
+                .and_then(Value::as_array)
+                .is_some_and(|items| {
+                    !items.is_empty()
+                        && items.iter().enumerate().all(|(position, item)| {
+                            let index = item.get("index").and_then(Value::as_u64);
+                            index.is_some_and(|index| index == position as u64)
+                                && item.get("embedding").is_some_and(|embedding| {
+                                    embedding.as_str().is_some_and(|value| !value.is_empty())
+                                        || embedding.as_array().is_some_and(|values| {
+                                            !values.is_empty()
+                                                && values.iter().all(|value| {
+                                                    value.as_f64().is_some_and(f64::is_finite)
+                                                })
+                                        })
+                                })
+                        })
+                })
+        }
+        UtilityResponseKind::Rerank => {
+            data.get("results")
+                .and_then(Value::as_array)
+                .is_some_and(|items| {
+                    let mut seen = std::collections::BTreeSet::new();
+                    items.iter().all(|item| {
+                        let index = item.get("index").and_then(Value::as_u64);
+                        let score = item
+                            .get("relevance_score")
+                            .and_then(Value::as_f64)
+                            .is_some_and(f64::is_finite);
+                        // `document` is only present when the request asked for it.
+                        let document = item.get("document").is_none_or(|document| {
+                            document.is_null()
+                                || document.as_str().is_some_and(|text| !text.is_empty())
+                                || document.as_object().is_some_and(|document| {
+                                    document
+                                        .get("text")
+                                        .and_then(Value::as_str)
+                                        .is_some_and(|text| !text.is_empty())
+                                })
+                        });
+                        index.is_some_and(|index| seen.insert(index)) && score && document
+                    })
+                })
+        }
+        UtilityResponseKind::GeminiCountTokens => false,
+    }
+}
+
 pub(super) async fn execute_utility_proxy(
     app_state: Arc<AppState>,
     input: UtilityExecutionInput,
@@ -702,8 +869,8 @@ mod tests {
     use super::{
         GeminiCountTokensObservationError, GeminiTokenModality, MAX_EMBEDDING_INPUT_ARRAY_LENGTH,
         observe_gemini_count_tokens_response, validate_embeddings_request,
-        validate_gemini_count_tokens_request, validate_rerank_request,
-        validate_siliconflow_utility_response,
+        validate_gemini_count_tokens_request, validate_openrouter_utility_response,
+        validate_rerank_request, validate_siliconflow_utility_response,
     };
     use {
         crate::proxy::ProxyErrorCode,
@@ -1051,6 +1218,201 @@ mod tests {
             let error = validate_rerank_request(&request, identity).unwrap_err();
             assert_eq!(error.code(), ProxyErrorCode::InvalidRequestError);
         }
+    }
+
+    #[test]
+    fn r104_r107_openrouter_embeddings_accept_the_four_declared_input_forms() {
+        let api = api(ChannelType::Openrouter, ChannelApiId::Embeddings);
+        for input in [
+            json!("a text"),
+            json!(["first", "second"]),
+            json!([1, 2, 3]),
+            json!([[1, 2], [3, 4]]),
+        ] {
+            assert!(
+                validate_embeddings_request(
+                    &json!({
+                        "model": "m",
+                        "input": input,
+                        "encoding_format": "base64",
+                        "dimensions": 256,
+                        "input_type": "search_query"
+                    }),
+                    api
+                )
+                .is_ok(),
+                "{input} must be accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn r104_r107_openrouter_embeddings_refuse_unverified_inputs_and_controls() {
+        let api = api(ChannelType::Openrouter, ChannelApiId::Embeddings);
+        for (label, body) in [
+            (
+                "multimodal_object",
+                json!({"model":"m","input":[{"content":[{"type":"text","text":"x"}]}]}),
+            ),
+            (
+                "heterogeneous_array",
+                json!({"model":"m","input":["text", 7]}),
+            ),
+            ("non_integer_token", json!({"model":"m","input":[1.5, 2]})),
+            ("empty_string", json!({"model":"m","input":""})),
+            ("stream", json!({"model":"m","input":"x","stream":true})),
+            (
+                "unknown_field",
+                json!({"model":"m","input":"x","provider":{"only":["p"]}}),
+            ),
+            (
+                "bad_encoding",
+                json!({"model":"m","input":"x","encoding_format":"int8"}),
+            ),
+            (
+                "bad_dimensions",
+                json!({"model":"m","input":"x","dimensions":0}),
+            ),
+            (
+                "bad_input_type",
+                json!({"model":"m","input":"x","input_type":""}),
+            ),
+        ] {
+            assert!(
+                validate_embeddings_request(&body, api).is_err(),
+                "{label} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn r104_r107_openrouter_rerank_is_text_only_and_bounded() {
+        let api = api(ChannelType::Openrouter, ChannelApiId::Rerank);
+        assert!(
+            validate_rerank_request(
+                &json!({
+                    "model": "m",
+                    "query": "what is the capital",
+                    "documents": ["Paris", "Berlin"],
+                    "top_n": 2,
+                    "return_documents": true
+                }),
+                api
+            )
+            .is_ok()
+        );
+        for (label, body) in [
+            (
+                "object_documents",
+                json!({"model":"m","query":"q","documents":[{"text":"x"}]}),
+            ),
+            (
+                "single_string_documents",
+                json!({"model":"m","query":"q","documents":"text"}),
+            ),
+            (
+                "empty_documents",
+                json!({"model":"m","query":"q","documents":[]}),
+            ),
+            (
+                "unknown_field",
+                json!({"model":"m","query":"q","documents":["t"],"instruction":"x"}),
+            ),
+            (
+                "zero_top_n",
+                json!({"model":"m","query":"q","documents":["t"],"top_n":0}),
+            ),
+            (
+                "non_boolean_return_documents",
+                json!({"model":"m","query":"q","documents":["t"],"return_documents":"yes"}),
+            ),
+        ] {
+            assert!(
+                validate_rerank_request(&body, api).is_err(),
+                "{label} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn r104_r107_openrouter_utility_responses_require_ordered_results_and_encoding() {
+        let fixture = |name: &str| -> serde_json::Value {
+            serde_json::from_str(match name {
+                "float" => include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../crates/transform/src/transform/testdata/r104_r107/openrouter-embeddings-response.json"
+                )),
+                "base64" => include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../crates/transform/src/transform/testdata/r104_r107/openrouter-embeddings-base64-response.json"
+                )),
+                _ => include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../crates/transform/src/transform/testdata/r104_r107/openrouter-rerank-response.json"
+                )),
+            })
+            .unwrap()
+        };
+        for response in [fixture("float"), fixture("base64")] {
+            assert!(validate_openrouter_utility_response(
+                &response,
+                super::UtilityResponseKind::Embeddings
+            ));
+        }
+        let rerank = fixture("rerank");
+        assert!(validate_openrouter_utility_response(
+            &rerank,
+            super::UtilityResponseKind::Rerank
+        ));
+        // `search_units` is platform billing metadata and never changes the
+        // shape check.
+        assert_eq!(rerank["usage"]["search_units"], 1);
+        for (label, kind, response) in [
+            (
+                "misordered_index",
+                super::UtilityResponseKind::Embeddings,
+                json!({"data":[{"index":1,"embedding":[0.1]},{"index":0,"embedding":[0.2]}]}),
+            ),
+            (
+                "empty_vectors",
+                super::UtilityResponseKind::Embeddings,
+                json!({"data":[{"index":0,"embedding":[]}]}),
+            ),
+            (
+                "non_numeric_vector",
+                super::UtilityResponseKind::Embeddings,
+                json!({"data":[{"index":0,"embedding":["NaN"]}]}),
+            ),
+            (
+                "duplicate_rerank_index",
+                super::UtilityResponseKind::Rerank,
+                json!({"results":[
+                    {"index":0,"relevance_score":0.9},
+                    {"index":0,"relevance_score":0.5}
+                ]}),
+            ),
+            (
+                "missing_score",
+                super::UtilityResponseKind::Rerank,
+                json!({"results":[{"index":0}]}),
+            ),
+            (
+                "document_without_text",
+                super::UtilityResponseKind::Rerank,
+                json!({"results":[{"index":0,"relevance_score":0.9,"document":{"image":"https://x.invalid/a.png"}}]}),
+            ),
+        ] {
+            assert!(
+                !validate_openrouter_utility_response(&response, kind),
+                "{label} must be refused"
+            );
+        }
+        // A rerank response without documents is valid when the caller did not
+        // ask for them.
+        assert!(validate_openrouter_utility_response(
+            &json!({"results":[{"index":2,"relevance_score":0.5}]}),
+            super::UtilityResponseKind::Rerank
+        ));
     }
 
     #[test]

@@ -24,13 +24,15 @@
           @click="$emit('open', record.request_id)"
         >
           <div class="flex items-start justify-between gap-3">
-            <div class="min-w-0">
-              <p class="truncate text-sm font-semibold">{{ record.requested_model_name }}</p>
-              <p class="mt-1 truncate font-mono text-xs text-muted-foreground">{{ record.request_id }}</p>
-            </div>
+            <p class="min-w-0 truncate text-sm font-semibold">{{ record.requested_model_name }}</p>
             <Badge :variant="getStatusBadgeVariant(record.status)">{{ enumLabel(record.status) }}</Badge>
           </div>
           <dl class="grid grid-cols-2 gap-3 text-xs">
+            <template v-if="modelIdentity(record).hasDetails">
+              <CompactValue v-if="identityText(record, 'logicalModelName')" :label="t('recordPage.table.logicalModel')" :value="identityText(record, 'logicalModelName')" mono />
+              <CompactValue v-if="identityText(record, 'physicalModelName')" :label="t('recordPage.table.physicalModel')" :value="identityText(record, 'physicalModelName')" mono />
+              <CompactValue v-if="identityText(record, 'upstreamModelName')" :label="t('recordPage.table.upstreamModel')" :value="identityText(record, 'upstreamModelName')" mono />
+            </template>
             <CompactValue :label="t('recordPage.table.operation')" :value="enumLabel(record.operation)" />
             <CompactValue :label="t('recordPage.table.apiKey')" :value="record.api_key_name" />
             <CompactValue v-if="usageSummary(record)" :label="t('recordPage.table.usage')" :value="usageSummary(record)" mono />
@@ -67,8 +69,10 @@
               @keydown.space.prevent="$emit('open', record.request_id)"
             >
               <TableCell>
-                <p class="max-w-64 truncate text-sm font-medium">{{ record.requested_model_name }}</p>
-                <p class="max-w-64 truncate font-mono text-xs text-muted-foreground">{{ record.request_id }}</p>
+                <div class="flex items-center gap-1">
+                  <p class="min-w-0 max-w-64 truncate text-sm font-medium">{{ record.requested_model_name }}</p>
+                  <RecordModelIdentityHint :record="record" />
+                </div>
               </TableCell>
               <TableCell class="text-xs">{{ enumLabel(record.operation) }}</TableCell>
               <TableCell class="max-w-40 truncate text-sm">{{ record.api_key_name }}</TableCell>
@@ -78,7 +82,6 @@
               </TableCell>
               <TableCell class="text-xs">
                 <p v-if="usageSummary(record)" class="whitespace-nowrap font-mono text-foreground">{{ usageSummary(record) }}</p>
-                <p class="mt-1 text-muted-foreground">{{ usageState(record) }}</p>
               </TableCell>
               <TableCell class="whitespace-nowrap font-mono text-xs">{{ timingSummary(record) }}</TableCell>
               <TableCell class="whitespace-nowrap font-mono text-xs">{{ cost(record) }}</TableCell>
@@ -146,11 +149,13 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import type { RequestRecordListItem } from "@/services/types";
 import { formatDate, formatMilliseconds, getStatusBadgeVariant } from "../composables/recordFormat";
 import { formatPicoAmount } from "../composables/costPresentation";
+import { buildRecordModelIdentity } from "../composables/recordModelIdentity";
 import {
   calculateRecordCacheRate,
   buildRecordTimingMetrics,
   buildRecordUsageMetrics,
 } from "../composables/recordListPresentation";
+import RecordModelIdentityHint from "./RecordModelIdentityHint.vue";
 
 defineProps<{
   records: RequestRecordListItem[];
@@ -169,18 +174,17 @@ const enumLabel = (value: string | null) => {
   const key = `recordPage.diagnostics.enum.${value}`;
   return te(key) ? t(key) : value;
 };
-const usageState = (record: RequestRecordListItem) =>
-  [
-    enumLabel(record.usage_completeness),
-    enumLabel(record.usage_finality),
-    record.unknown_usage_count > 0
-      ? t("recordV2.unknownUsage", { count: record.unknown_usage_count })
-      : null,
-  ].filter((value, index, values) => value && value !== t("common.notAvailable") && values.indexOf(value) === index).join(" · ") || t("common.notAvailable");
 const integer = (value: number) => new Intl.NumberFormat().format(value);
+const modelIdentity = (record: RequestRecordListItem) =>
+  buildRecordModelIdentity(record);
+const identityText = (
+  record: RequestRecordListItem,
+  key: "logicalModelName" | "physicalModelName" | "upstreamModelName",
+) => modelIdentity(record)[key] ?? "";
 const usageSummary = (record: RequestRecordListItem) =>
   [
     ...buildRecordUsageMetrics(record)
+      .filter((item) => item.value > 0)
       .map((item) => t(`recordV2.usageMetric.${item.key}`, { value: integer(item.value) })),
     (() => {
       const rate = calculateRecordCacheRate(

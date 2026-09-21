@@ -25,7 +25,6 @@ const props = defineProps<{
   state: PricingProfileEditorState;
   selectorId: string;
   currency: string;
-  alternateExpanded: boolean;
   disabled?: boolean;
 }>();
 
@@ -36,6 +35,7 @@ type SpecField = Exclude<
 type SpecDimension = keyof EditablePriceItem["specDimensions"];
 
 const bands = computed(() => [props.state.base, ...props.state.tiers]);
+const alternateVisible = computed(() => props.state.mode === "SCHEDULED");
 const baseItem = computed(() => itemFor(props.state.base));
 
 function itemFor(band: EditablePriceBand): EditablePriceItem | undefined {
@@ -252,7 +252,7 @@ function setDefaultAmount(
               </TableCell>
             </TableRow>
             <TableRow
-              v-if="state.mode === 'SCHEDULED' && alternateExpanded"
+              v-if="alternateVisible"
               class="bg-gray-50/60 hover:bg-gray-50/60"
             >
               <TableCell class="pl-6 text-gray-500">
@@ -304,7 +304,7 @@ function setDefaultAmount(
               <TableCell />
             </TableRow>
             <TableRow
-              v-if="state.mode === 'SCHEDULED' && alternateExpanded"
+              v-if="alternateVisible"
               class="bg-gray-50/60 hover:bg-gray-50/60"
             >
               <TableCell class="pl-6 text-gray-500">
@@ -429,15 +429,19 @@ function setDefaultAmount(
               :disabled="disabled"
               @update:model-value="setSpecAmount(band, rowIndex, 'primaryAmount', $event)"
             />
-            <Input
-              v-if="state.mode === 'SCHEDULED' && alternateExpanded"
-              :model-value="itemFor(band)?.specRows[rowIndex]?.alternateAmount"
-              inputmode="decimal"
-              class="mt-2"
-              :placeholder="$t('rateCardEditPage.editor.alternateAmount')"
-              :disabled="disabled"
-              @update:model-value="setSpecAmount(band, rowIndex, 'alternateAmount', $event)"
-            />
+            <template v-if="alternateVisible">
+              <Label class="mt-2">
+                {{ $t("rateCardEditPage.editor.alternateAmount") }}
+              </Label>
+              <Input
+                :model-value="itemFor(band)?.specRows[rowIndex]?.alternateAmount"
+                inputmode="decimal"
+                class="mt-1.5"
+                :placeholder="itemFor(band)?.specRows[rowIndex]?.primaryAmount"
+                :disabled="disabled"
+                @update:model-value="setSpecAmount(band, rowIndex, 'alternateAmount', $event)"
+              />
+            </template>
           </div>
         </div>
       </section>
@@ -488,15 +492,19 @@ function setDefaultAmount(
           :disabled="disabled"
           @update:model-value="setDefaultAmount(band, 'specPrimaryDefaultAmount', $event)"
         />
-        <Input
-          v-if="state.mode === 'SCHEDULED' && alternateExpanded"
-          :model-value="itemFor(band)?.specAlternateDefaultAmount"
-          inputmode="decimal"
-          class="mt-2"
-          :placeholder="$t('rateCardEditPage.editor.alternateAmount')"
-          :disabled="disabled"
-          @update:model-value="setDefaultAmount(band, 'specAlternateDefaultAmount', $event)"
-        />
+        <template v-if="alternateVisible">
+          <Label class="mt-2">
+            {{ $t("rateCardEditPage.editor.alternateAmount") }}
+          </Label>
+          <Input
+            :model-value="itemFor(band)?.specAlternateDefaultAmount"
+            inputmode="decimal"
+            class="mt-1.5"
+            :placeholder="itemFor(band)?.specPrimaryDefaultAmount"
+            :disabled="disabled"
+            @update:model-value="setDefaultAmount(band, 'specAlternateDefaultAmount', $event)"
+          />
+        </template>
       </div>
     </div>
   </div>

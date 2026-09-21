@@ -927,7 +927,7 @@
       "summaryAll": "All request records, no filters applied."
     },
     "table": {
-      "model": "Requested identity",
+      "model": "Model",
       "target": "Target",
       "provider": "Provider",
       "operation": "Operation",
@@ -948,7 +948,11 @@
       "details": "Details",
       "noRecordsMatch": "No records found matching your criteria.",
       "view": "View",
-      "viewDetails": "View Details"
+      "viewDetails": "View Details",
+      "logicalModel": "Logical model",
+      "physicalModel": "Physical model",
+      "upstreamModel": "Upstream model",
+      "modelIdentityHelp": "Model identity"
     },
     "pagination": {
       "total": "{total} requests"
@@ -2427,6 +2431,9 @@
       "kind": "Kind",
       "realModel": "Real Model",
       "billing": "Billing",
+      "billingFree": "Free",
+      "billingMetered": "Paid",
+      "billingUnbound": "No Rate Card",
       "channel": "Channel",
       "capabilities": "Capabilities",
       "operations": "Executable operations",
@@ -2950,7 +2957,8 @@
       "GEMINI_COUNT_TOKENS": "Gemini CountTokens",
       "OPENAI_EMBEDDINGS": "OpenAI Embeddings",
       "COMPATIBLE_RERANK": "Compatible Rerank",
-      "SILICONFLOW_IMAGES": "SiliconFlow Images"
+      "SILICONFLOW_IMAGES": "SiliconFlow Images",
+      "OPENROUTER_IMAGES": "OpenRouter Images"
     },
     "applicability": {
       "APPLICABLE": "Applicable",
@@ -3497,6 +3505,8 @@
       "switchPreserves": "Models, credentials, and Patch versions are preserved. Preview shows items that will not execute on the target channel.",
       "previewSwitch": "Preview switch",
       "previewRequired": "Preview the current channel type switch before saving.",
+      "revisionConflict": "This Provider changed in another operation, so the latest revision was loaded. Your channel drafts were kept and the switch preview was invalidated; preview again before saving.",
+      "conflictRefreshFailed": "The Provider revision conflicts with the server and the latest channel state could not be reloaded. Refresh the page and try again.",
       "previewFailed": "Channel switch preview failed: {error}",
       "modelsPreserved": "{count} models preserved",
       "credentialsPreserved": "{count} credentials preserved",
@@ -3527,7 +3537,9 @@
         "DEEPSEEK": "DeepSeek",
         "CLINEPASS": "Cline Pass",
         "CLIPROXYAPI": "CLIProxyAPI",
-        "SILICONFLOW": "SiliconFlow"
+        "SILICONFLOW": "SiliconFlow",
+        "OPENROUTER": "OpenRouter",
+        "OPENCODE_ZEN": "OpenCode Zen"
       },
       "apis": {
         "responses": "Responses",
@@ -3554,14 +3566,19 @@
         "DEFAULT_API_INVALID": "Select a generation API declared by this channel.",
         "DEFAULT_API_DISABLED": "The default API must be enabled.",
         "DISABLED_API_INVALID": "Disabled APIs must be unique generation APIs declared by this channel.",
-        "ALL_APIS_DISABLED": "Enable at least one generation API."
+        "ALL_APIS_DISABLED": "Enable at least one generation API.",
+        "OPTIONS_INVALID": "The parameter support policy must be an explicit boolean."
       },
       "generationPolicy": "Generation APIs",
       "defaultApi": "Default generation API",
       "policyConflict": "The mapped policy conflicts with this channel. Correct the default and enabled APIs before saving.",
       "defaultReset": "The previous default has no matching contract; the target channel initial default is selected.",
       "clearedApis": "Unmapped disabled APIs cleared: {apis}",
-      "enableApi": "Enable API"
+      "enableApi": "Enable API",
+      "options": {
+        "enforceParameterSupport": "Enforce parameter support",
+        "enforceParameterSupportHelp": "Route only to OpenRouter providers that support every parameter in the request."
+      }
     },
     "quickStart": {
       "labelApiKey": "API Key",
@@ -3729,7 +3746,8 @@
       "status": "State",
       "current": "Current Version",
       "next": "Next future Version",
-      "bindings": "Bindings"
+      "bindings": "Bindings",
+      "effectiveFrom": "Effective from"
     },
     "pagination": {
       "summary": "{total} total · page {page} of {pages}",
@@ -3805,7 +3823,6 @@
       "meter": "Meter",
       "primaryAmount": "Standard / default amount",
       "alternateAmount": "Alternate amount",
-      "quantity": "Pricing quantity",
       "trigger": "Charge trigger",
       "triggerSuccess": "Upstream success",
       "triggerDispatched": "Sent upstream",
@@ -4033,8 +4050,6 @@
     "specAmountLabel": "Specification {number}, {band} amount ({currency})",
     "specAlternateAmountLabel": "Specification {number}, {band} alternate amount ({currency})",
     "editSpecifications": "Edit specification prices",
-    "expandAlternate": "Expand alternate-period amounts",
-    "collapseAlternate": "Collapse alternate-period amounts",
     "width": "Width",
     "height": "Height",
     "resolutionNamespace": "Resolution namespace",
@@ -4046,7 +4061,9 @@
     "unmatchedDefaultHint": "This price applies only when the complete observed specification has no row. It does not make incomplete or unknown specifications covered.",
     "previewExact": "Read-only payload preview; saved Versions remain immutable.",
     "bandFrom": "Tier from {value}",
-    "perQuantity": "Per {quantity} observed units",
+    "perRequest": "Per {quantity} requests",
+    "perTokens": "Per {quantity} Tokens",
+    "perImages": "Per {quantity} images",
     "dimensionSummary": "Dimensions — pixels: {pixel}; resolution: {resolution}; quality: {quality}",
     "noUnmatchedDefault": "No unmatched-spec default. Unknown or unmatched specifications remain unpriced.",
     "explicitUnmatchedDefault": "Explicit unmatched-spec default: {amount} {currency}",
@@ -4095,6 +4112,28 @@
   "recordV2": {
     "apiKey": "API Key",
     "usage": "Usage evidence",
+    "usageAndCost": "Usage and cost",
+    "costTotal": "Total cost",
+    "freeRequest": "Free",
+    "usageItem": "Usage item",
+    "rateCardPrice": "Rate Card price",
+    "lineAmount": "Line amount",
+    "tokensUnit": "Tokens",
+    "imagesUnit": "images",
+    "unknownQuantity": "Unknown quantity",
+    "usageName": {
+      "requestCount": "Request count",
+      "uncachedInput": "Uncached input",
+      "cacheRead": "Cache read",
+      "cacheWrite": "Cache write",
+      "input": "Input",
+      "output": "Output",
+      "reasoningOutput": "Reasoning output",
+      "referenceImages": "Reference images",
+      "maskImages": "Mask images",
+      "outputImages": "Output images",
+      "other": "Other usage"
+    },
     "firstResponseBody": "First response body",
     "unknownUsage": "{count} unknown usage items",
     "usageMetric": {

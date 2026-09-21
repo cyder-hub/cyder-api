@@ -53,7 +53,8 @@ fn r106_r108_postgres() {
             && stdout.contains("backend=postgres")
             && stdout.contains("tables=67")
             && stdout.contains("columns=673")
-            && stdout.contains("cases=12 status=passed"),
+            && stdout.contains("R10.4-R10.7")
+            && stdout.contains("cases=13 status=passed"),
         "current native PostgreSQL gate failed\n{stdout}\n{}",
         String::from_utf8_lossy(&gate.stderr)
     );
@@ -62,5 +63,5 @@ fn r106_r108_postgres() {
         &database_url,
         "startup::tests::postgres_r106_r108_current_prefix_preserves_rows_and_rolls_back_failures",
     );
-    println!("R106_R108_POSTGRES cases=13 status=passed");
+    println!("R106_R108_POSTGRES cases=14 status=passed");
 }

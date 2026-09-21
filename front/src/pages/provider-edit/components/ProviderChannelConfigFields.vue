@@ -42,6 +42,9 @@ const generationApis = computed(() => definition.value?.apis.filter((api) => api
 const usesDeploymentRoot = computed(
   () => definition.value?.config_shape === "DEPLOYMENT_ROOT",
 );
+const declaresParameterSupportOption = computed(
+  () => definition.value?.options_shape === "OPENROUTER_PARAMETER_SUPPORT",
+);
 const requiresBaseUrl = computed(
   () =>
     definition.value?.config_shape === "COMPATIBLE_API_ROOT" ||
@@ -194,6 +197,25 @@ function updateChannelType(value: unknown): void {
         </p>
       </div>
       <Switch id="channel-use-proxy" v-model="draft.use_proxy" />
+    </div>
+
+    <div
+      v-if="declaresParameterSupportOption"
+      class="flex min-h-11 items-start justify-between gap-3 rounded-lg border border-gray-200 p-3.5"
+    >
+      <div>
+        <Label for="channel-enforce-parameter-support" class="cursor-pointer text-gray-700">
+          {{ t("providerEditPage.channel.options.enforceParameterSupport") }}
+        </Label>
+        <p id="channel-enforce-parameter-support-help" class="mt-1 text-xs leading-5 text-gray-500">
+          {{ t("providerEditPage.channel.options.enforceParameterSupportHelp") }}
+        </p>
+      </div>
+      <Switch
+        id="channel-enforce-parameter-support"
+        v-model="draft.options.enforce_parameter_support"
+        aria-describedby="channel-enforce-parameter-support-help"
+      />
     </div>
 
     <dl v-if="definition" class="grid grid-cols-1 gap-3 border-t border-gray-100 pt-4 sm:grid-cols-2">

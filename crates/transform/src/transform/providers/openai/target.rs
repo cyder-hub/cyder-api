@@ -1144,6 +1144,36 @@ pub(crate) fn validate_openai_target_request(
                 channel_api.channel_type == ChannelType::Deepseek,
             )
         }
+        // OpenRouter's own Chat surface keeps the native OpenAI structure and
+        // its opaque extensions, exactly like the other compatibility channels,
+        // while the channel-local controls are checked by `openrouter`.
+        ChannelApiIdentity {
+            channel_type: ChannelType::Openrouter,
+            api_id: ChannelApiId::ChatCompletions,
+        } => {
+            let object = validate_openai_core(data)?;
+            validate_compatible_message_shapes(
+                object
+                    .get("messages")
+                    .expect("core validation requires messages"),
+                false,
+            )
+        }
+        // OpenCode Zen's Chat entry keeps the native OpenAI structure and its
+        // opaque extensions; the channel-local controls are checked by
+        // `opencode_zen`.
+        ChannelApiIdentity {
+            channel_type: ChannelType::OpencodeZen,
+            api_id: ChannelApiId::ChatCompletions,
+        } => {
+            let object = validate_openai_core(data)?;
+            validate_compatible_message_shapes(
+                object
+                    .get("messages")
+                    .expect("core validation requires messages"),
+                false,
+            )
+        }
         ChannelApiIdentity {
             channel_type: ChannelType::Gemini,
             api_id: ChannelApiId::OpenaiChat,

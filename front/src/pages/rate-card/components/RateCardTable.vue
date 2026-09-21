@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useI18n } from "vue-i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -10,22 +11,33 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import type { RateCardDetail } from "@/services/types";
+import { formatTimestamp } from "@/utils/datetime";
 import { buildRateCardLifecycleCapabilities } from "../composables/rateCardEditState";
 defineProps<{ cards: RateCardDetail[] }>();
 const emit = defineEmits<{ open: [id: number] }>();
+const { t } = useI18n();
+
+function effectiveFrom(card: RateCardDetail): string {
+  const capabilities = buildRateCardLifecycleCapabilities(card);
+  const version =
+    capabilities.currentVersion ?? capabilities.futureVersions.at(0) ?? null;
+  return version
+    ? formatTimestamp(version.effective_from)
+    : t("rateCardEditPage.timeline.notScheduled");
+}
 </script>
 <template>
   <div
     class="app-table-region overflow-hidden rounded-xl border border-gray-200 bg-white"
   >
-    <Table scroll class="min-w-[760px]"
+    <Table scroll
       ><TableHeader sticky
         ><TableRow
           ><TableHead>{{ $t("rateCardPage.table.identity") }}</TableHead
           ><TableHead>{{ $t("rateCardV2.scene") }}</TableHead
           ><TableHead>{{ $t("rateCardNewPage.currency") }}</TableHead
           ><TableHead>{{ $t("rateCardPage.table.current") }}</TableHead
-          ><TableHead>{{ $t("rateCardV2.versions") }}</TableHead
+          ><TableHead>{{ $t("rateCardPage.table.effectiveFrom") }}</TableHead
           ><TableHead /></TableRow></TableHeader
       ><TableBody
         ><TableRow v-for="card in cards" :key="card.id"
@@ -44,7 +56,9 @@ const emit = defineEmits<{ open: [id: number] }>();
               ? `v${buildRateCardLifecycleCapabilities(card).currentVersion?.version_no}`
               : $t("rateCardEditPage.timeline.noCurrent")
           }}</TableCell
-          ><TableCell>{{ card.versions.length }}</TableCell
+          ><TableCell
+            class="whitespace-nowrap font-mono text-xs text-gray-600"
+            >{{ effectiveFrom(card) }}</TableCell
           ><TableCell class="text-right"
             ><Button
               size="sm"

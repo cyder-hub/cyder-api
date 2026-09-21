@@ -94,6 +94,7 @@ pub(in crate::proxy) enum ProxyResponseMode {
         bridge_to_gemini: bool,
         cliproxyapi: bool,
         siliconflow: bool,
+        openrouter: bool,
     },
 }
 

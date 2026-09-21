@@ -178,8 +178,24 @@ impl ModelAdminService {
         };
         aggregate.validate()?;
         self.validate_default_tool(&aggregate).await?;
-        let profiles = input
-            .billing_profiles
+        let mut billing_profiles = input.billing_profiles;
+        let configured_scenes = billing_profiles
+            .iter()
+            .map(|profile| profile.scene)
+            .collect::<std::collections::BTreeSet<_>>();
+        billing_profiles.extend(
+            aggregate
+                .current
+                .capabilities
+                .billing_scenes()
+                .filter(|scene| !configured_scenes.contains(scene))
+                .map(|scene| CreateBillingProfileInput {
+                    scene,
+                    mode: BillingMode::Free,
+                    rate_card_id: None,
+                }),
+        );
+        let profiles = billing_profiles
             .into_iter()
             .map(|input| {
                 let id = database.id_generator().generate_id();

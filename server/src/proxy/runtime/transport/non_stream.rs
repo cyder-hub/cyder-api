@@ -37,7 +37,7 @@ use {
         util::json_top_level_field_count_from_bytes,
         utility::{
             UtilityResponseKind, observe_gemini_count_tokens_response,
-            validate_siliconflow_utility_response,
+            validate_openrouter_utility_response, validate_siliconflow_utility_response,
         },
     },
     crate::service::{
@@ -158,7 +158,12 @@ fn observe_wire_usage(
         ProxyResponseMode::Utility {
             kind: UtilityResponseKind::Embeddings,
             ..
-        } if channel_api.channel_type == cyder_domain::channel::ChannelType::Siliconflow => {
+        } if matches!(
+            channel_api.channel_type,
+            cyder_domain::channel::ChannelType::Siliconflow
+                | cyder_domain::channel::ChannelType::Openrouter
+        ) =>
+        {
             observe_channel_utility_usage_bytes(body, channel_api).map(Some)
         }
         ProxyResponseMode::Utility {
@@ -170,7 +175,12 @@ fn observe_wire_usage(
         ProxyResponseMode::Utility {
             kind: UtilityResponseKind::Rerank,
             ..
-        } if channel_api.channel_type == cyder_domain::channel::ChannelType::Siliconflow => {
+        } if matches!(
+            channel_api.channel_type,
+            cyder_domain::channel::ChannelType::Siliconflow
+                | cyder_domain::channel::ChannelType::Openrouter
+        ) =>
+        {
             observe_channel_utility_usage_bytes(body, channel_api).map(Some)
         }
         ProxyResponseMode::Utility {
@@ -240,6 +250,17 @@ fn observe_native_v2_usage(
             cliproxyapi: true, ..
         } => evidence.usage_component_identity(1).and_then(|identity| {
             cyder_transform::cliproxyapi_images::CliproxyapiImagesResponse::parse(body)
+                .ok()
+                .and_then(|response| {
+                    response
+                        .usage_observation(identity, evidence.component_image_spec(1).as_ref())
+                        .ok()
+                })
+        }),
+        ProxyResponseMode::Images {
+            openrouter: true, ..
+        } => evidence.usage_component_identity(1).and_then(|identity| {
+            cyder_transform::openrouter_images::OpenrouterImagesResponse::parse(body)
                 .ok()
                 .and_then(|response| {
                     response
@@ -460,7 +481,7 @@ pub(super) async fn handle_non_streaming_response(
         content_type = response_content_type(&response_headers),
         content_encoding = content_encoding,
     );
-    let downstream_response_headers = build_response_headers(&response_headers);
+    let mut downstream_response_headers = build_response_headers(&response_headers);
 
     let body = if status_code.is_success() {
         read_complete_response_with_cancellation(
@@ -554,6 +575,7 @@ pub(super) async fn handle_non_streaming_response(
                 bridge_to_gemini,
                 cliproxyapi,
                 siliconflow,
+                openrouter,
                 ..
             } => {
                 if bridge_to_gemini {
@@ -574,6 +596,12 @@ pub(super) async fn handle_non_streaming_response(
                     .and_then(|response| i64::try_from(response.output_count()).ok())
                 } else if siliconflow {
                     cyder_transform::siliconflow_images::SiliconflowImagesResponse::parse(
+                        &decompressed_body,
+                    )
+                    .ok()
+                    .and_then(|response| i64::try_from(response.output_count()).ok())
+                } else if openrouter {
+                    cyder_transform::openrouter_images::OpenrouterImagesResponse::parse(
                         &decompressed_body,
                     )
                     .ok()
@@ -621,6 +649,7 @@ pub(super) async fn handle_non_streaming_response(
             ProxyResponseMode::Conversation { .. } | ProxyResponseMode::Images { .. }
         );
         let mut utility_observation_degraded = false;
+        let mut buffered_images_json_to_sse = false;
         let transformed = match response_mode {
             ProxyResponseMode::Conversation {
                 downstream_protocol,
@@ -634,14 +663,19 @@ pub(super) async fn handle_non_streaming_response(
             ),
             ProxyResponseMode::Utility { kind, .. } => {
                 let parsed = serde_json::from_slice::<serde_json::Value>(&decompressed_body).ok();
-                if channel_api.channel_type == cyder_domain::channel::ChannelType::Siliconflow
-                    && matches!(
-                        kind,
-                        UtilityResponseKind::Embeddings | UtilityResponseKind::Rerank
-                    )
-                    && !parsed
+                let utility_response_valid = match channel_api.channel_type {
+                    cyder_domain::channel::ChannelType::Siliconflow => parsed
                         .as_ref()
-                        .is_some_and(|value| validate_siliconflow_utility_response(value, kind))
+                        .is_some_and(|value| validate_siliconflow_utility_response(value, kind)),
+                    cyder_domain::channel::ChannelType::Openrouter => parsed
+                        .as_ref()
+                        .is_some_and(|value| validate_openrouter_utility_response(value, kind)),
+                    _ => true,
+                };
+                if matches!(
+                    kind,
+                    UtilityResponseKind::Embeddings | UtilityResponseKind::Rerank
+                ) && !utility_response_valid
                 {
                     Err(cyder_transform::transform_failure(
                         cyder_domain::request_evidence::TransformFailureOrigin::UpstreamPayload,
@@ -698,6 +732,8 @@ pub(super) async fn handle_non_streaming_response(
                 bridge_to_gemini,
                 cliproxyapi,
                 siliconflow,
+                openrouter,
+                is_stream,
                 ..
             } => {
                 let projected = if bridge_to_gemini {
@@ -720,6 +756,27 @@ pub(super) async fn handle_non_streaming_response(
                         &decompressed_body,
                     )
                     .and_then(|response| response.project_openai(completed_at / 1_000))
+                    .map_err(|_| ())
+                } else if openrouter {
+                    // The generic image DTO has no media type, so this contract
+                    // projects its own body: every payload keeps its encoded
+                    // bytes and the platform's real (or absent) media type.
+                    cyder_transform::openrouter_images::OpenrouterImagesResponse::parse(
+                        &decompressed_body,
+                    )
+                    .and_then(|response| {
+                        if is_stream {
+                            // Some providers ignore `stream:true` and answer with
+                            // one buffered JSON body. The gateway already read it
+                            // once inside the non-stream limits, so it converts
+                            // the same response into the Images terminal SSE the
+                            // caller asked for instead of dispatching again.
+                            buffered_images_json_to_sse = true;
+                            response.project_terminal_sse()
+                        } else {
+                            response.project_openai(completed_at / 1_000)
+                        }
+                    })
                     .map_err(|_| ())
                 } else {
                     cyder_transform::images::NativeImagesResponse::parse(&decompressed_body)
@@ -775,6 +832,13 @@ pub(super) async fn handle_non_streaming_response(
                 });
             }
         };
+
+        if buffered_images_json_to_sse {
+            downstream_response_headers.insert(
+                CONTENT_TYPE,
+                axum::http::HeaderValue::from_static("text/event-stream"),
+            );
+        }
 
         if utility_observation_degraded {
             let mut collector = TransformDiagnosticCollector::default();

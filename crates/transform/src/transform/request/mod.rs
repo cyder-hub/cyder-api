@@ -59,6 +59,8 @@ mod cliproxyapi;
 mod controls;
 mod deepseek;
 mod openai;
+mod opencode_zen;
+mod openrouter;
 mod responses;
 mod siliconflow;
 mod transform;

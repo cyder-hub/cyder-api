@@ -1,9 +1,10 @@
 //! Ordered R10 database migrations.
 //!
-//! R10.1 is the base schema. R10.3, R10.2, the Rate Card root-binding fix, and
-//! the R10.6/R10.8 channel increment are ordinary increments over that base.
-//! Startup accepts only an empty registration or a contiguous prefix of this
-//! migration chain, then applies every pending migration in one outer transaction.
+//! R10.1 is the base schema. R10.3, R10.2, the Rate Card root-binding fix, the
+//! R10.6/R10.8 and R10.4/R10.7 channel increments, and the billing-profile
+//! default repair are ordinary increments over that base. Startup accepts only
+//! an empty registration or a contiguous prefix of this migration chain, then
+//! applies every pending migration in one outer transaction.
 
 use std::{error::Error, fmt};
 
@@ -19,6 +20,8 @@ const R103_POLICY_VERSION: &str = "20260918090000";
 pub(crate) const R102_INCREMENT_VERSION: &str = "20260919090000";
 pub(crate) const RATE_CARD_ROOT_BINDING_VERSION: &str = "20260920090000";
 pub(crate) const R106_R108_CHANNELS_VERSION: &str = "20260920100000";
+pub(crate) const R104_R107_CHANNELS_VERSION: &str = "20260921090000";
+pub(crate) const BILLING_PROFILE_DEFAULTS_VERSION: &str = "20260921100000";
 pub(crate) const SQLITE_R102_MIGRATIONS: EmbeddedMigrations =
     embed_migrations!("migrations/sqlite_r102");
 pub(crate) const POSTGRES_R102_MIGRATIONS: EmbeddedMigrations =
@@ -47,6 +50,8 @@ enum MigrationState {
     R103,
     R102,
     RateCardRootBinding,
+    R106R108Channels,
+    R104R107Channels,
     Current,
 }
 
@@ -60,14 +65,16 @@ impl fmt::Display for MigrationRegistrationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} database has an unknown or non-contiguous migration registration {:?}; expected an empty registration or a prefix of [{}, {}, {}, {}, {}]",
+            "{} database has an unknown or non-contiguous migration registration {:?}; expected an empty registration or a prefix of [{}, {}, {}, {}, {}, {}, {}]",
             self.backend,
             self.versions,
             R101_BASELINE_VERSION,
             R103_POLICY_VERSION,
             R102_INCREMENT_VERSION,
             RATE_CARD_ROOT_BINDING_VERSION,
-            R106_R108_CHANNELS_VERSION
+            R106_R108_CHANNELS_VERSION,
+            R104_R107_CHANNELS_VERSION,
+            BILLING_PROFILE_DEFAULTS_VERSION
         )
     }
 }
@@ -105,6 +112,34 @@ fn classify_versions(
                 && r102 == R102_INCREMENT_VERSION
                 && binding == RATE_CARD_ROOT_BINDING_VERSION
                 && channels == R106_R108_CHANNELS_VERSION =>
+        {
+            MigrationState::R106R108Channels
+        }
+        [r101, r103, r102, binding, channels, r10407]
+            if r101 == R101_BASELINE_VERSION
+                && r103 == R103_POLICY_VERSION
+                && r102 == R102_INCREMENT_VERSION
+                && binding == RATE_CARD_ROOT_BINDING_VERSION
+                && channels == R106_R108_CHANNELS_VERSION
+                && r10407 == R104_R107_CHANNELS_VERSION =>
+        {
+            MigrationState::R104R107Channels
+        }
+        [
+            r101,
+            r103,
+            r102,
+            binding,
+            channels,
+            r10407,
+            billing_defaults,
+        ] if r101 == R101_BASELINE_VERSION
+            && r103 == R103_POLICY_VERSION
+            && r102 == R102_INCREMENT_VERSION
+            && binding == RATE_CARD_ROOT_BINDING_VERSION
+            && channels == R106_R108_CHANNELS_VERSION
+            && r10407 == R104_R107_CHANNELS_VERSION
+            && billing_defaults == BILLING_PROFILE_DEFAULTS_VERSION =>
         {
             MigrationState::Current
         }
@@ -277,12 +312,58 @@ mod tests {
                     ]
                 )
                 .unwrap(),
+                MigrationState::R106R108Channels
+            );
+            assert_eq!(
+                classify_versions(
+                    backend,
+                    vec![
+                        R101_BASELINE_VERSION.into(),
+                        R103_POLICY_VERSION.into(),
+                        R102_INCREMENT_VERSION.into(),
+                        RATE_CARD_ROOT_BINDING_VERSION.into(),
+                        R106_R108_CHANNELS_VERSION.into(),
+                        R104_R107_CHANNELS_VERSION.into(),
+                    ]
+                )
+                .unwrap(),
+                MigrationState::R104R107Channels
+            );
+            assert_eq!(
+                classify_versions(
+                    backend,
+                    vec![
+                        R101_BASELINE_VERSION.into(),
+                        R103_POLICY_VERSION.into(),
+                        R102_INCREMENT_VERSION.into(),
+                        RATE_CARD_ROOT_BINDING_VERSION.into(),
+                        R106_R108_CHANNELS_VERSION.into(),
+                        R104_R107_CHANNELS_VERSION.into(),
+                        BILLING_PROFILE_DEFAULTS_VERSION.into(),
+                    ]
+                )
+                .unwrap(),
                 MigrationState::Current
             );
             for invalid in [
                 vec![R103_POLICY_VERSION.into()],
                 vec![R101_BASELINE_VERSION.into(), R102_INCREMENT_VERSION.into()],
                 vec![R101_BASELINE_VERSION.into(), "99999999999999".into()],
+                vec![
+                    R101_BASELINE_VERSION.into(),
+                    R103_POLICY_VERSION.into(),
+                    R102_INCREMENT_VERSION.into(),
+                    RATE_CARD_ROOT_BINDING_VERSION.into(),
+                    R104_R107_CHANNELS_VERSION.into(),
+                ],
+                vec![
+                    R101_BASELINE_VERSION.into(),
+                    R103_POLICY_VERSION.into(),
+                    R102_INCREMENT_VERSION.into(),
+                    RATE_CARD_ROOT_BINDING_VERSION.into(),
+                    R106_R108_CHANNELS_VERSION.into(),
+                    "99999999999999".into(),
+                ],
             ] {
                 assert!(classify_versions(backend, invalid).is_err());
             }

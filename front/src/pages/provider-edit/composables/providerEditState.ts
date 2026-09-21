@@ -5,6 +5,8 @@ import type {
   ProviderCheckResponse,
   ProviderUpdatePayload,
   ChannelDefinition,
+  ChannelType,
+  ProviderBase,
   ProviderBalanceAuthType,
   ProviderBalanceQueryConfig,
   ProviderBalanceQueryOptions,
@@ -15,7 +17,9 @@ import type {
 } from "../types";
 import {
   buildChannelConfig,
+  cloneChannelConfigDraft,
   createChannelConfigDraft,
+  switchChannelConfigDraft,
   type ChannelConfigDraft,
 } from "./channelContract.ts";
 
@@ -286,6 +290,107 @@ export function syncProviderBootstrapFormState(
 
 function trimText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
+}
+
+export interface ProviderChannelPreviewState {
+  token: number;
+  fingerprint: string | null;
+}
+
+export interface ProviderChannelDraftSession {
+  drafts: Map<ChannelType, ChannelConfigDraft>;
+  preview: ProviderChannelPreviewState;
+}
+
+export function createProviderChannelDraftSession(): ProviderChannelDraftSession {
+  return { drafts: new Map(), preview: { token: 0, fingerprint: null } };
+}
+
+export function activateProviderChannelDraft(
+  session: ProviderChannelDraftSession,
+  definition: ChannelDefinition,
+  current: ChannelConfigDraft,
+  sourceDefinition?: ChannelDefinition,
+  baselineDraft?: ChannelConfigDraft,
+): ChannelConfigDraft {
+  if (current.channel_type !== definition.channel_type) {
+    session.drafts.set(current.channel_type, cloneChannelConfigDraft(current));
+  }
+  const remembered = session.drafts.get(definition.channel_type);
+  if (remembered) return cloneChannelConfigDraft(remembered);
+  if (baselineDraft?.channel_type === definition.channel_type) {
+    return cloneChannelConfigDraft(baselineDraft);
+  }
+  return switchChannelConfigDraft(current, definition, sourceDefinition);
+}
+
+export function invalidateProviderChannelPreview(
+  session: ProviderChannelDraftSession,
+): void {
+  session.preview.token += 1;
+  session.preview.fingerprint = null;
+}
+
+export function clearProviderChannelDraftSession(
+  session: ProviderChannelDraftSession,
+): void {
+  session.drafts.clear();
+  invalidateProviderChannelPreview(session);
+}
+
+export function beginProviderChannelPreview(
+  session: ProviderChannelDraftSession,
+): number {
+  session.preview.token += 1;
+  session.preview.fingerprint = null;
+  return session.preview.token;
+}
+
+export function providerChannelPreviewTokenIsCurrent(
+  session: ProviderChannelDraftSession,
+  token: number,
+): boolean {
+  return session.preview.token === token;
+}
+
+export function commitProviderChannelPreview(
+  session: ProviderChannelDraftSession,
+  token: number,
+  fingerprint: string,
+): boolean {
+  if (!providerChannelPreviewTokenIsCurrent(session, token)) return false;
+  session.preview.fingerprint = fingerprint;
+  return true;
+}
+
+export function providerChannelPreviewIsCurrent(
+  session: ProviderChannelDraftSession,
+  fingerprint: string,
+): boolean {
+  return (
+    session.preview.fingerprint !== null &&
+    session.preview.fingerprint === fingerprint
+  );
+}
+
+export function rebaseEditingProviderDataFromProvider(
+  editingData: EditingProviderData,
+  provider: ProviderBase,
+): EditingProviderData {
+  editingData.id = provider.id;
+  editingData.revision = provider.revision;
+  editingData.name = trimText(provider.name) || editingData.name;
+  editingData.provider_key =
+    trimText(provider.provider_key) || editingData.provider_key;
+  editingData.is_enabled = provider.is_enabled;
+  editingData.credential_selection_mode = provider.credential_selection_mode;
+  editingData.channel_type = provider.channel_type;
+  editingData.config_structure_version = provider.config_structure_version;
+  editingData.channel_config = provider.channel_config;
+  editingData.balance_query_config = cloneProviderBalanceQueryConfig(
+    provider.balance_query_config,
+  );
+  return editingData;
 }
 
 export function mapProviderCredentialSummary(

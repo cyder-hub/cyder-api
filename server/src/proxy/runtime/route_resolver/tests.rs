@@ -152,6 +152,8 @@ fn omitted_gemini_modalities_reserve_image_resources_for_image_capable_models() 
         channel_api,
         RequestOperation::Conversation,
         Some(&serde_json::json!({})),
+        DownstreamProtocol::Openai,
+        false,
     )
     .unwrap();
     assert!(omitted_requires_images);
@@ -165,7 +167,98 @@ fn omitted_gemini_modalities_reserve_image_resources_for_image_capable_models() 
         Some(&serde_json::json!({
             "generationConfig": {"responseModalities": ["TEXT"]}
         })),
+        DownstreamProtocol::Openai,
+        false,
     )
     .unwrap();
     assert!(!explicit_text_requires_images);
+}
+
+#[test]
+fn r104_r107_chat_image_intent_needs_the_capability_and_a_lossless_downstream() {
+    let mut snapshot = catalog();
+    snapshot.models[0]
+        .capabilities
+        .push("CONVERSATION_IMAGE_OUTPUT".into());
+    let resolved = resolve_catalog_model(&snapshot, "openai/gpt-image", false).unwrap();
+    let chat_api = ChannelApiIdentity {
+        channel_type: ChannelType::Openrouter,
+        api_id: ChannelApiId::ChatCompletions,
+    };
+    let image_request = serde_json::json!({"modalities": ["image", "text"]});
+    let text_request = serde_json::json!({"modalities": ["text"]});
+    let resolve = |request: &serde_json::Value,
+                   model: &ResolvedCatalogModel,
+                   protocol: DownstreamProtocol,
+                   stream: bool| {
+        resolve_image_execution_requirements(
+            &snapshot,
+            &api_key(),
+            model,
+            chat_api,
+            RequestOperation::Conversation,
+            Some(request),
+            protocol,
+            stream,
+        )
+    };
+
+    // The only lossless carrier for a native chat image is the non-stream
+    // OpenAI downstream, and it reserves the image resources.
+    let (_, requires_images) =
+        resolve(&image_request, &resolved, DownstreamProtocol::Openai, false).unwrap();
+    assert!(requires_images);
+    // Every other entry point is refused before dispatch instead of degrading
+    // the image into text, a fabricated tool call or a dropped frame.
+    assert!(resolve(&image_request, &resolved, DownstreamProtocol::Openai, true).is_err());
+    for protocol in [
+        DownstreamProtocol::Responses,
+        DownstreamProtocol::Anthropic,
+        DownstreamProtocol::Gemini,
+    ] {
+        assert!(
+            resolve(&image_request, &resolved, protocol, false).is_err(),
+            "{protocol:?} must be refused"
+        );
+    }
+    // Without the model capability the request is refused as unsupported.
+    let mut without_capability_snapshot = catalog();
+    without_capability_snapshot.models[0].capabilities.clear();
+    without_capability_snapshot.models[0]
+        .capabilities
+        .push("CONVERSATION".into());
+    let without_capability =
+        resolve_catalog_model(&without_capability_snapshot, "openai/gpt-image", false).unwrap();
+    assert!(matches!(
+        resolve_image_execution_requirements(
+            &without_capability_snapshot,
+            &api_key(),
+            &without_capability,
+            chat_api,
+            RequestOperation::Conversation,
+            Some(&image_request),
+            DownstreamProtocol::Openai,
+            false,
+        ),
+        Err(ExecutionPlanBuildError::UnsupportedCapability(_))
+    ));
+    // A malformed carrier is refused rather than guessed.
+    assert!(
+        resolve(
+            &serde_json::json!({"modalities": ["image", "audio"]}),
+            &resolved,
+            DownstreamProtocol::Openai,
+            false,
+        )
+        .is_err()
+    );
+    // A text-only or absent carrier keeps the ordinary path, streaming
+    // included.
+    for request in [&text_request, &serde_json::json!({})] {
+        for stream in [false, true] {
+            let (_, requires_images) =
+                resolve(request, &resolved, DownstreamProtocol::Openai, stream).unwrap();
+            assert!(!requires_images);
+        }
+    }
 }

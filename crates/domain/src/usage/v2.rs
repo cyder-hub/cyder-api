@@ -229,6 +229,11 @@ pub enum UsageObservationSemantics {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum UsageProducerProfileV2 {
     OpenAiConversation,
+    /// An OpenAI-wire chat contract that also declares the platform's native
+    /// image output (`message.images`/`delta.images`). The text-only OpenAI
+    /// conversation profile stays unchanged so no other channel starts
+    /// recording an image fact it never declared.
+    OpenAiConversationImages,
     ResponsesConversation,
     AnthropicConversation,
     GeminiConversation,
@@ -245,6 +250,7 @@ impl UsageProducerProfileV2 {
     fn supports_scene(self, scene: BillingScene) -> bool {
         match self {
             Self::OpenAiConversation
+            | Self::OpenAiConversationImages
             | Self::ResponsesConversation
             | Self::AnthropicConversation
             | Self::GeminiConversation => scene == BillingScene::Conversation,
@@ -285,6 +291,16 @@ impl UsageProducerProfileV2 {
                     || (key.measure == UsageMeasure::Image
                         && key.direction == UsageDirection::Input)
             }
+            // The native-image chat profile records the delivered images as
+            // real per-image output of the primary component, exactly like the
+            // Gemini conversation producer, and never moves them onto a second
+            // billing component.
+            Self::OpenAiConversationImages => {
+                key.measure == UsageMeasure::Token
+                    || (key.measure == UsageMeasure::Image
+                        && (key.direction == UsageDirection::Input
+                            || key.purpose == UsagePurpose::FinalImage))
+            }
             Self::GeminiConversation => {
                 key.measure == UsageMeasure::Token
                     || (key.measure == UsageMeasure::Image
@@ -304,6 +320,7 @@ impl UsageProducerProfileV2 {
                 &[(TOKEN_INPUT_STANDARD, UsageAccountingRole::Chargeable)]
             }
             Self::OpenAiConversation
+            | Self::OpenAiConversationImages
             | Self::ResponsesConversation
             | Self::AnthropicConversation
             | Self::GeminiConversation => &[
@@ -2075,6 +2092,115 @@ mod tests {
             total_key().validate_accounting_role(UsageAccountingRole::Chargeable),
             Err(UsageV2Error::InvalidAccountingRole)
         );
+    }
+
+    #[test]
+    fn openai_conversation_records_native_final_images_without_requiring_them() {
+        let final_image = key(
+            UsageMeasure::Image,
+            UsageDirection::Output,
+            UsageModality::Image,
+            UsageCache::NotApplicable,
+            UsagePurpose::FinalImage,
+        );
+        // The text-only OpenAI conversation profile never records an image
+        // output: every other channel keeps its existing behavior.
+        assert!(!UsageProducerProfileV2::OpenAiConversation.supports_quantity(final_image));
+        assert!(UsageProducerProfileV2::OpenAiConversationImages.supports_quantity(final_image));
+        assert!(
+            !UsageProducerProfileV2::OpenAiConversationImages
+                .required_quantities()
+                .iter()
+                .any(|(required, _)| *required == final_image),
+            "a text-only answer must not be forced to declare an image output"
+        );
+        // A conversation still records its input references, and a non-final
+        // image output is not a conversation fact.
+        for profile in [
+            UsageProducerProfileV2::OpenAiConversation,
+            UsageProducerProfileV2::OpenAiConversationImages,
+        ] {
+            assert!(profile.supports_quantity(key(
+                UsageMeasure::Image,
+                UsageDirection::Input,
+                UsageModality::Image,
+                UsageCache::NotApplicable,
+                UsagePurpose::ReferenceImage,
+            )));
+            assert!(!profile.supports_quantity(key(
+                UsageMeasure::Image,
+                UsageDirection::Output,
+                UsageModality::Image,
+                UsageCache::NotApplicable,
+                UsagePurpose::Standard,
+            )));
+        }
+        // The text-only utility producers never accept an image output.
+        for profile in [
+            UsageProducerProfileV2::Embedding,
+            UsageProducerProfileV2::Rerank,
+            UsageProducerProfileV2::CountTokens,
+        ] {
+            assert!(!profile.supports_quantity(final_image), "{profile:?}");
+        }
+
+        // A conversation component that delivers two native images freezes with
+        // the per-image quantity next to its token pair.
+        let identity = UsageComponentIdentity::new(
+            1,
+            UsageComponentRole::Primary,
+            BillingScene::Conversation,
+            3,
+            7,
+            11,
+            "model",
+            "upstream-model",
+        )
+        .unwrap();
+        let mut component = UsageComponentObservation::new(
+            identity,
+            UsageProducerProfileV2::OpenAiConversationImages,
+        )
+        .unwrap();
+        component
+            .observe_quantity(
+                TOKEN_INPUT_STANDARD,
+                12,
+                UsageQuantitySource::ProviderReported,
+                UsageAccountingRole::Chargeable,
+                UsageObservationSemantics::Absolute,
+            )
+            .unwrap();
+        component
+            .observe_quantity(
+                TOKEN_OUTPUT_STANDARD,
+                4,
+                UsageQuantitySource::ProviderReported,
+                UsageAccountingRole::Chargeable,
+                UsageObservationSemantics::Absolute,
+            )
+            .unwrap();
+        component
+            .observe_quantity(
+                final_image,
+                2,
+                UsageQuantitySource::GatewayObserved,
+                UsageAccountingRole::Chargeable,
+                UsageObservationSemantics::TerminalAbsolute,
+            )
+            .unwrap();
+        component.observe_terminal();
+        let mut request = RequestUsageObservation::default();
+        request.add_component(component).unwrap();
+        let fact = request.freeze(UsageFactFinality::Final).unwrap();
+        let recorded = fact
+            .components()
+            .iter()
+            .flat_map(|component| component.quantities())
+            .find(|quantity| quantity.key == final_image)
+            .expect("the native final image quantity is recorded");
+        assert_eq!(recorded.value.quantity(), Some(2));
+        assert_eq!(recorded.accounting_role, UsageAccountingRole::Chargeable);
     }
 
     #[test]

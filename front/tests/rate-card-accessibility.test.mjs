@@ -91,7 +91,7 @@ test("Rate Card and per-scene Model billing remain reachable on narrow screens",
   ]);
   for (const source of sources) {
     assert.match(source, /flex-col|grid-cols-1/);
-    assert.match(source, /sm:/);
+    assert.match(source, /sm:|md:/);
   }
   const editor = sources[1];
   const specEditor = sources[2];
@@ -102,6 +102,13 @@ test("Rate Card and per-scene Model billing remain reachable on narrow screens",
   assert.match(specEditor, /data-rate-card-spec-matrix/);
   assert.match(specEditor, /hidden[^\"]*md:block/);
   assert.match(specEditor, /md:hidden/);
+
+  const matrix = await read(
+    "../src/pages/rate-card/components/RateCardPriceMatrix.vue",
+  );
+  assert.match(matrix, /data-rate-card-price-matrix/);
+  assert.match(matrix, /hidden[^\"]*md:block/);
+  assert.match(matrix, /md:hidden/);
 });
 
 test("preview is read-only and persistence always rebuilds and validates the draft", async () => {
@@ -119,4 +126,32 @@ test("preview is read-only and persistence always rebuilds and validates the dra
     preview,
     /request\.|createRateCard|createRateCardVersion/,
   );
+});
+
+test("Rate Card pricing quantity is fixed text and previews render the read-only matrix", async () => {
+  const [editor, specEditor, preview, matrix] = await Promise.all([
+    read("../src/pages/rate-card/components/RateCardVersionEditor.vue"),
+    read("../src/pages/rate-card/components/RateCardSpecPriceEditor.vue"),
+    read("../src/pages/rate-card/components/RateCardVersionPreview.vue"),
+    read("../src/pages/rate-card/components/RateCardPriceMatrix.vue"),
+  ]);
+  assert.match(editor, /quantityLabel\(baseItem\)/);
+  assert.doesNotMatch(editor, /setSharedQuantity|editor\.quantity/);
+  assert.match(
+    editor,
+    /v-if="selectorOption\(baseItem\.selectorId\)\?\.specTableAllowed"/,
+  );
+  assert.doesNotMatch(
+    editor,
+    /expandedAlternate|toggleAlternate|collapseAlternate|expandAlternate/,
+  );
+  assert.match(
+    editor,
+    /editor\.mode === 'SCHEDULED' && baseItem\.mode === 'FLAT'/,
+  );
+  assert.doesNotMatch(specEditor, /alternateExpanded/);
+  assert.match(specEditor, /alternateVisible/);
+  assert.match(preview, /RateCardPriceMatrix/);
+  assert.match(matrix, /quantityText\(row\.id, row\.item\.unit_price\.pricing_quantity\)/);
+  assert.match(matrix, /rateCardEditPage\.editor\.alternateAmount/);
 });

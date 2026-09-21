@@ -715,6 +715,161 @@ async fn numbered_request_list_applies_current_filters_and_stable_snapshot_pagin
 }
 
 #[tokio::test]
+async fn request_cost_lines_expose_the_rate_card_unit_price_and_amount() {
+    let database = TestDatabase::new_sqlite_default("r102-request-cost-lines.sqlite").await;
+    database.execute_batch(FIXTURE_SQL).await.unwrap();
+    database
+        .execute_batch(
+            "BEGIN;
+             INSERT INTO cost_line(request_record_id,component_ordinal,line_ordinal,selector_kind,measure,direction,modality,cache_kind,purpose,observation_scope,quantity,pricing_quantity,unit_amount_picos,amount_picos,unit_price_source,image_result_id)
+             VALUES
+             (1001,0,0,'REQUEST_COUNT',NULL,NULL,NULL,NULL,NULL,NULL,1,1,2000000000,2000000000,'RATE_CARD',NULL),
+             (1001,0,1,'USAGE','TOKEN','INPUT','TEXT','UNCACHED','STANDARD','COMPONENT',10,1000000,3000000000000,30000000,'RATE_CARD',NULL),
+             (1002,0,0,'USAGE','IMAGE','OUTPUT','IMAGE','NOT_APPLICABLE','FINAL_IMAGE','COMPONENT',1,1,40000000000,40000000000,'RATE_CARD','openai:img-1');
+             COMMIT;",
+        )
+        .await
+        .unwrap();
+
+    let lines = QueryV2Repository::load_cost_lines(&database, 1001)
+        .await
+        .unwrap();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].selector_kind, "REQUEST_COUNT");
+    assert_eq!(lines[0].measure, None);
+    assert_eq!(lines[0].quantity, 1);
+    assert_eq!(lines[0].pricing_quantity, 1);
+    assert_eq!(lines[0].unit_amount_picos, 2_000_000_000);
+    assert_eq!(lines[0].amount_picos, 2_000_000_000);
+    assert_eq!(lines[1].selector_kind, "USAGE");
+    assert_eq!(lines[1].measure.as_deref(), Some("TOKEN"));
+    assert_eq!(lines[1].cache_kind.as_deref(), Some("UNCACHED"));
+    assert_eq!(lines[1].observation_scope.as_deref(), Some("COMPONENT"));
+    assert_eq!(lines[1].pricing_quantity, 1_000_000);
+    assert_eq!(lines[1].unit_amount_picos, 3_000_000_000_000);
+    assert_eq!(lines[1].amount_picos, 30_000_000);
+    assert_eq!(lines[1].unit_price_source, "RATE_CARD");
+
+    let image_lines = QueryV2Repository::load_cost_lines(&database, 1002)
+        .await
+        .unwrap();
+    assert_eq!(image_lines.len(), 1);
+    assert_eq!(
+        image_lines[0].image_result_id.as_deref(),
+        Some("openai:img-1")
+    );
+
+    assert!(
+        QueryV2Repository::load_cost_lines(&database, 1003)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    database.runtime().close_and_drain().await;
+}
+
+#[tokio::test]
+async fn request_summary_reports_logical_physical_and_upstream_model_identity() {
+    let database = TestDatabase::new_sqlite_default("r102-request-model-identity.sqlite").await;
+    database.execute_batch(FIXTURE_SQL).await.unwrap();
+    database
+        .execute_batch(
+            "BEGIN;
+             INSERT INTO logical_model (
+                id, current_version_id, current_public_name, description,
+                revision, deleted_at, created_at, updated_at
+             ) VALUES (70, 71, 'primary-alias', NULL, 0, NULL, 1, 1);
+             INSERT INTO logical_model_version (
+                id, logical_model_id, version_no, public_name, target_model_id,
+                is_enabled, capability_policy, created_at
+             ) VALUES (71, 70, 1, 'primary-alias', 10, TRUE, 'FOLLOW_TARGET', 1);
+             UPDATE request_record
+                SET logical_model_id=70, logical_model_version_id=71,
+                    requested_model_name='primary-alias',
+                    requested_model_namespace='LOGICAL'
+              WHERE record_id=1003;
+             COMMIT;",
+        )
+        .await
+        .unwrap();
+
+    let logical =
+        QueryV2Repository::get_request(&database, "00000000-0000-0000-0000-000000001003".into())
+            .await
+            .unwrap();
+    assert_eq!(logical.logical_model_name.as_deref(), Some("primary-alias"));
+    assert_eq!(logical.physical_model_name, None);
+    assert_eq!(logical.upstream_model_name, None);
+
+    let physical =
+        QueryV2Repository::get_request(&database, "00000000-0000-0000-0000-000000001001".into())
+            .await
+            .unwrap();
+    assert_eq!(physical.logical_model_name, None);
+    assert_eq!(physical.physical_model_name.as_deref(), Some("primary"));
+    assert_eq!(
+        physical.upstream_model_name.as_deref(),
+        Some("primary-upstream")
+    );
+
+    let cursor_page = QueryV2Repository::list_requests(
+        &database,
+        RequestReadBoundaryV2 {
+            cutoff: RequestCursorV2 {
+                received_at: 200_000,
+                record_id: i64::MAX,
+            },
+            after: None,
+        },
+        50,
+    )
+    .await
+    .unwrap();
+    let cursor_row = cursor_page
+        .items
+        .iter()
+        .find(|item| item.record_id == 1003)
+        .expect("the logical request should stay in the cursor page");
+    assert_eq!(
+        cursor_row.logical_model_name.as_deref(),
+        Some("primary-alias")
+    );
+
+    let numbered = QueryV2Repository::list_requests_numbered(
+        &database,
+        RequestListFiltersV2::default(),
+        200_000,
+        1,
+        50,
+    )
+    .await
+    .unwrap();
+    let numbered_row = numbered
+        .items
+        .iter()
+        .find(|item| item.record_id == 1001)
+        .expect("the physical request should stay in the numbered page");
+    assert_eq!(numbered_row.logical_model_name, None);
+    assert_eq!(numbered_row.physical_model_name.as_deref(), Some("primary"));
+    assert_eq!(
+        numbered_row.upstream_model_name.as_deref(),
+        Some("primary-upstream")
+    );
+    let primary_component_only = numbered
+        .items
+        .iter()
+        .find(|item| item.record_id == 1002)
+        .expect("the image request should stay in the numbered page");
+    assert_eq!(
+        primary_component_only.physical_model_name.as_deref(),
+        Some("image-tool"),
+        "the request identity must use the PRIMARY execution component only"
+    );
+
+    database.runtime().close_and_drain().await;
+}
+
+#[tokio::test]
 #[ignore = "requires dedicated loopback PostgreSQL 17 CYDER_TEST_POSTGRES_URL database"]
 async fn postgres17_query_v2_aggregates_decode_as_i64_across_operator_projections() {
     const POSTGRES_DATABASE: &str = "cyder_r102_schema";

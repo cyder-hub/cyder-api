@@ -199,3 +199,6 @@ mod deepseek_cases;
 
 #[path = "clinepass.rs"]
 mod clinepass_cases;
+
+#[path = "r104_r107.rs"]
+mod r104_r107_cases;

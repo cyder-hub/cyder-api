@@ -1,0 +1,74 @@
+{
+  "_fixture": "synthetic OpenRouter Chat Completions non-stream response; not a real account capture",
+  "_source": "https://openrouter.ai/docs/api/api-reference/chat/create-a-chat-completion + https://github.com/OpenRouterTeam/ai-sdk-provider/blob/main/src/chat/schemas.ts",
+  "id": "gen-chat-synthetic-0001",
+  "object": "chat.completion",
+  "created": 1748372400,
+  "model": "example-vendor/example-chat-model",
+  "provider": "ExampleProvider",
+  "system_fingerprint": null,
+  "choices": [
+    {
+      "index": 0,
+      "finish_reason": "tool_calls",
+      "logprobs": null,
+      "message": {
+        "role": "assistant",
+        "content": "Calling the weather tool.",
+        "reasoning": "The user asked for weather, so a tool is required.",
+        "reasoning_details": [
+          {
+            "type": "reasoning.text",
+            "format": "unknown",
+            "text": "The user asked for weather, so a tool is required.",
+            "index": 0
+          },
+          {
+            "type": "reasoning.encrypted",
+            "format": "example-vendor-v1",
+            "data": "b3BhcXVlLXNpZ25lZC1yZWFzb25pbmctYnl0ZXM=",
+            "index": 1
+          }
+        ],
+        "images": [
+          {
+            "type": "image_url",
+            "image_url": { "url": "data:image/png;base64,aGVsbG8tc3ludGhldGljLXBuZw==" }
+          },
+          {
+            "type": "image_url",
+            "image_url": { "url": "https://images.example.invalid/generated-2.png" }
+          }
+        ],
+        "tool_calls": [
+          {
+            "id": "call_synthetic_0001",
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\":\"Synthetic City\"}"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 120,
+    "completion_tokens": 64,
+    "total_tokens": 184,
+    "prompt_tokens_details": {
+      "cached_tokens": 32,
+      "cache_write_tokens": 16
+    },
+    "completion_tokens_details": {
+      "reasoning_tokens": 24
+    },
+    "cost": 0.00042,
+    "cost_details": {
+      "upstream_inference_prompt_cost": 0.00012,
+      "upstream_inference_completions_cost": 0.0003,
+      "upstream_inference_cost": 0.00042
+    }
+  }
+}

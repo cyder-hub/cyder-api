@@ -83,12 +83,19 @@ async fn invalid_request_identity_is_rejected_before_a_terminal_owner_is_created
 }
 
 #[test]
-fn cliproxyapi_cumulative_usage_snapshots_replace_increasing_values() {
+fn channel_cumulative_usage_snapshots_replace_increasing_values() {
     for profile in [
         WireUsageProfile::CliproxyapiChatConversation,
         WireUsageProfile::CliproxyapiResponsesConversation,
         WireUsageProfile::CliproxyapiMessagesConversation,
         WireUsageProfile::CliproxyapiGeminiConversation,
+        WireUsageProfile::OpenrouterChatConversation,
+        WireUsageProfile::OpenrouterResponsesConversation,
+        WireUsageProfile::OpenrouterMessagesConversation,
+        WireUsageProfile::OpencodeZenChatConversation,
+        WireUsageProfile::OpencodeZenResponsesConversation,
+        WireUsageProfile::OpencodeZenMessagesConversation,
+        WireUsageProfile::OpencodeZenGeminiConversation,
     ] {
         let mut current = WireUsageObservation::dispatched(profile);
         current

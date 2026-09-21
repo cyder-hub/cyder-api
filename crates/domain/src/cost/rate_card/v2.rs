@@ -57,10 +57,15 @@ impl PriceSelectorV2 {
                 key.validate()
                     .map_err(|_| RateCardV2Error::InvalidSelector)?;
                 let allowed = match scene {
+                    // A conversation may price its token usage, its input
+                    // references and the platform's native final image output
+                    // (per image). A non-final image output stays unpriced
+                    // here because no conversation producer records one.
                     BillingScene::Conversation => {
                         key.measure == UsageMeasure::Token
                             || (key.measure == UsageMeasure::Image
-                                && key.direction == UsageDirection::Input)
+                                && (key.direction == UsageDirection::Input
+                                    || key.purpose == UsagePurpose::FinalImage))
                     }
                     BillingScene::ImageGeneration | BillingScene::ImageEdit => true,
                     BillingScene::HostedImageTool => true,
@@ -1385,6 +1390,47 @@ mod tests {
                 left.digest()
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn a_conversation_prices_native_final_images_but_not_other_image_output() {
+        let image_input = UsageQuantityKey {
+            measure: UsageMeasure::Image,
+            direction: UsageDirection::Input,
+            modality: UsageModality::Image,
+            cache: UsageCache::NotApplicable,
+            purpose: UsagePurpose::ReferenceImage,
+            scope: UsageObservationScope::Component,
+        };
+        let card = |key| {
+            ValidatedPricingPayloadV2::try_new(
+                BillingScene::Conversation,
+                PricingPayloadV2 {
+                    standard: Some(profile(vec![item(usage(key), 7)])),
+                    scheduled: None,
+                },
+            )
+        };
+        // The primary conversation component may price its tokens, its input
+        // references and its native final image output per image.
+        assert!(card(TOKEN_INPUT_STANDARD).is_ok());
+        assert!(card(image_input).is_ok());
+        assert!(card(IMAGE_OUTPUT_FINAL).is_ok());
+        // Any other image output is not a conversation fact and stays refused.
+        assert_eq!(
+            card(UsageQuantityKey {
+                purpose: UsagePurpose::Standard,
+                ..IMAGE_OUTPUT_FINAL
+            }),
+            Err(RateCardV2Error::InvalidSelector)
+        );
+        assert_eq!(
+            card(UsageQuantityKey {
+                purpose: UsagePurpose::MaskImage,
+                ..IMAGE_OUTPUT_FINAL
+            }),
+            Err(RateCardV2Error::InvalidSelector)
         );
     }
 

@@ -3,6 +3,7 @@ mod context;
 pub mod gemini_images;
 pub mod images;
 pub mod images_bridge;
+pub mod openrouter_images;
 pub mod responses_image_tool;
 pub mod siliconflow_images;
 mod sse;

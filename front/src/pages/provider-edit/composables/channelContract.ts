@@ -6,6 +6,10 @@ import type {
   GenerationApiPolicy,
 } from "@/services/types";
 
+export interface ChannelOptionsDraft {
+  enforce_parameter_support: boolean;
+}
+
 export interface ChannelConfigDraft {
   channel_type: ChannelType;
   base_url: string;
@@ -13,6 +17,7 @@ export interface ChannelConfigDraft {
   location: string;
   use_proxy: boolean;
   generation_api_policy: GenerationApiPolicy;
+  options: ChannelOptionsDraft;
 }
 
 export type ChannelConfigValidationCode =
@@ -24,13 +29,20 @@ export type ChannelConfigValidationCode =
   | "PROJECT_INVALID"
   | "LOCATION_REQUIRED"
   | "LOCATION_INVALID"
+  | "OPTIONS_INVALID"
   | "DEFAULT_API_INVALID"
   | "DEFAULT_API_DISABLED"
   | "DISABLED_API_INVALID"
   | "ALL_APIS_DISABLED";
 
 export interface ChannelConfigValidationIssue {
-  field: "base_url" | "project" | "location" | "default_api" | "disabled_apis";
+  field:
+    | "base_url"
+    | "project"
+    | "location"
+    | "options"
+    | "default_api"
+    | "disabled_apis";
   code: ChannelConfigValidationCode;
 }
 
@@ -41,6 +53,43 @@ function explicitBaseUrl(config: ChannelConfig | null | undefined): string {
     return config.config.base_url_override ?? "";
   }
   return "";
+}
+
+export function initialChannelOptions(): ChannelOptionsDraft {
+  return { enforce_parameter_support: true };
+}
+
+export function cloneChannelOptions(options: ChannelOptionsDraft): ChannelOptionsDraft {
+  return { enforce_parameter_support: options.enforce_parameter_support };
+}
+
+function savedChannelOptions(
+  definition: ChannelDefinition,
+  config: ChannelConfig | null,
+): ChannelOptionsDraft {
+  const normalized =
+    config?.channel_type === definition.channel_type ? config : null;
+  const options =
+    normalized && "options" in normalized.config
+      ? normalized.config.options
+      : null;
+  return options
+    ? { enforce_parameter_support: options.enforce_parameter_support }
+    : initialChannelOptions();
+}
+
+export function cloneChannelConfigDraft(
+  draft: ChannelConfigDraft,
+): ChannelConfigDraft {
+  return {
+    channel_type: draft.channel_type,
+    base_url: draft.base_url,
+    project: draft.project,
+    location: draft.location,
+    use_proxy: draft.use_proxy,
+    generation_api_policy: cloneGenerationApiPolicy(draft.generation_api_policy),
+    options: cloneChannelOptions(draft.options),
+  };
 }
 
 export function createChannelConfigDraft(
@@ -59,6 +108,7 @@ export function createChannelConfigDraft(
     generation_api_policy: matching?.config.generation_api_policy
       ? cloneGenerationApiPolicy(matching.config.generation_api_policy)
       : initialGenerationApiPolicy(definition),
+    options: savedChannelOptions(definition, matching),
   };
 }
 
@@ -84,6 +134,7 @@ export function switchChannelConfigDraft(
       definition.config_shape === "VERTEX_DEPLOYMENT" ? current.location : "",
     use_proxy: current.use_proxy,
     generation_api_policy: mapGenerationApiPolicy(current.generation_api_policy, sourceDefinition, definition),
+    options: initialChannelOptions(),
   };
 }
 
@@ -129,6 +180,20 @@ export function buildChannelConfig(
       },
     };
   }
+  const knownRootConfig = {
+    base_url_override: draft.base_url.trim() || null,
+    use_proxy: draft.use_proxy,
+    generation_api_policy: cloneGenerationApiPolicy(draft.generation_api_policy),
+  };
+  if (definition.options_shape === "OPENROUTER_PARAMETER_SUPPORT") {
+    return {
+      channel_type: draft.channel_type as "OPENROUTER",
+      config: {
+        ...knownRootConfig,
+        options: cloneChannelOptions(draft.options),
+      },
+    };
+  }
   return {
     channel_type: draft.channel_type as
       | "OPENAI"
@@ -136,12 +201,9 @@ export function buildChannelConfig(
       | "GEMINI"
       | "DEEPSEEK"
       | "CLINEPASS"
-      | "SILICONFLOW",
-    config: {
-      base_url_override: draft.base_url.trim() || null,
-      use_proxy: draft.use_proxy,
-      generation_api_policy: cloneGenerationApiPolicy(draft.generation_api_policy),
-    },
+      | "SILICONFLOW"
+      | "OPENCODE_ZEN",
+    config: knownRootConfig,
   };
 }
 
@@ -193,6 +255,12 @@ export function validateChannelConfigDraft(
   if (includePolicy) {
     const issue = validateGenerationApiPolicy(draft.generation_api_policy, definition);
     if (issue) return issue;
+  }
+  if (
+    definition.options_shape === "OPENROUTER_PARAMETER_SUPPORT" &&
+    typeof draft.options?.enforce_parameter_support !== "boolean"
+  ) {
+    return { field: "options", code: "OPTIONS_INVALID" };
   }
   if (definition.config_shape === "VERTEX_DEPLOYMENT") {
     if (!draft.project.trim()) return { field: "project", code: "PROJECT_REQUIRED" };

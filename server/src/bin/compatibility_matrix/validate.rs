@@ -6,9 +6,9 @@ fn parse_and_validate(source: &str) -> Result<CompatibilityMatrix, String> {
 }
 
 fn validate_matrix(matrix: &CompatibilityMatrix, root: &Path) -> Result<(), String> {
-    if matrix.schema_version != SCHEMA_VERSION || matrix.release != "R10.6/R10.8" {
+    if matrix.schema_version != SCHEMA_VERSION || matrix.release != CURRENT_RELEASE {
         return Err(format!(
-            "matrix must use schema {SCHEMA_VERSION} and release R10.6/R10.8"
+            "matrix must use schema {SCHEMA_VERSION} and release {CURRENT_RELEASE}"
         ));
     }
     if matrix.downstream_protocols != DownstreamProtocol::ALL
@@ -50,16 +50,26 @@ fn validate_product_boundary(boundary: &ProductBoundary) -> Result<(), String> {
             "r10608-postgres-router".into(),
             "r10608-redis-catalog".into(),
             "r10608-migration-auth".into(),
+            "r104r107-provider-lifecycle".into(),
+            "r104r107-openrouter-policy".into(),
+            "r104r107-zen-entry".into(),
+            "r104r107-migration-auth".into(),
+            "r104r107-migration-router".into(),
+            "r104r107-portable-boundary".into(),
+            "r104r107-browser-channel".into(),
         ],
     };
     (boundary == &expected)
         .then_some(())
-        .ok_or_else(|| "product boundary must pin the current R10.6/R10.8 graph".into())
+        .ok_or_else(|| format!("product boundary must pin the current {CURRENT_RELEASE} graph"))
 }
 
 fn validate_channels(channels: &[ChannelContract]) -> Result<(), String> {
     if channels.len() != ChannelType::ALL.len() {
-        return Err("channels must contain exactly the twelve current channel types".into());
+        return Err(format!(
+            "channels must contain exactly the {} current channel types",
+            ChannelType::ALL.len()
+        ));
     }
     let mut seen = HashSet::new();
     for channel in channels {
@@ -80,8 +90,8 @@ fn validate_channels(channels: &[ChannelContract]) -> Result<(), String> {
             .collect::<Vec<_>>();
         if channel.apis != expected {
             return Err(format!(
-                "channel {:?} API list differs from the runtime registry",
-                channel.channel_type
+                "channel {:?} API list differs from the runtime registry; published={:?} runtime={:?}",
+                channel.channel_type, channel.apis, expected
             ));
         }
     }
@@ -207,11 +217,16 @@ fn validate_images(images: &ImageGenerationContract) -> Result<(), String> {
         || images.remote_image_fetch
         || images.channels.len() != ChannelType::ALL.len()
     {
-        return Err("image contract must pin four routes, one dispatch, no fetch, and twelve channels".into());
+        return Err(format!(
+            "image contract must pin four routes, one dispatch, no fetch, and {} channels",
+            ChannelType::ALL.len()
+        ));
     }
     let expected = expected_image_channels();
     if images.channels != expected {
-        return Err("image channel support/refusal matrix differs from R10.6/R10.8".into());
+        return Err(format!(
+            "image channel support/refusal matrix differs from {CURRENT_RELEASE}"
+        ));
     }
     let mut aggregate = images
         .channels
@@ -253,6 +268,8 @@ fn expected_image_channels() -> Vec<ImageChannelContract> {
         cell(C::Clinepass, "rejected", "rejected", "not_applicable", &["r102-independent-image-reject"]),
         cell(C::Cliproxyapi, "native_generation_and_edit", "gemini_native_and_responses_image_tool", "native_and_conversation_events", &["r10608-cli-images", "r10608-cli-conversation-images"]),
         cell(C::Siliconflow, "siliconflow_url_generation_and_edit", "rejected", "synchronous_only", &["r10608-siliconflow-images"]),
+        cell(C::Openrouter, "openrouter_json_generation_and_edit", "native_chat_image_output", "native_and_conversation_events", &["r104r107-openrouter-images", "r104r107-openrouter-image-formats", "r104r107-image-stream", "r104r107-buffered-json-stream", "r104r107-conversation-images"]),
+        cell(C::OpencodeZen, "rejected", "not_inferred", "not_applicable", &["r104r107-zen-image-refusal", "r104r107-usage-ownership"]),
     ]
 }
 
@@ -261,8 +278,8 @@ fn validate_utilities(utilities: &[UtilityContract]) -> Result<(), String> {
     use UpstreamProtocol as U;
     let expected = vec![
         UtilityContract { name: "models".into(), route: "/models".into(), method: "GET".into(), exposed_on: D::ALL.into(), allowed_upstreams: vec![], evidence: vec!["r102-utility-contracts".into()] },
-        UtilityContract { name: "embeddings".into(), route: "/ai/openai/{version}/embeddings".into(), method: "POST".into(), exposed_on: vec![D::Openai], allowed_upstreams: vec![U::Openai], evidence: vec!["r102-utility-contracts".into(), "r10608-siliconflow-embedding".into()] },
-        UtilityContract { name: "rerank".into(), route: "/ai/openai/{version}/rerank".into(), method: "POST".into(), exposed_on: vec![D::Openai], allowed_upstreams: vec![U::Openai], evidence: vec!["r102-utility-contracts".into(), "r10608-siliconflow-rerank".into()] },
+        UtilityContract { name: "embeddings".into(), route: "/ai/openai/{version}/embeddings".into(), method: "POST".into(), exposed_on: vec![D::Openai], allowed_upstreams: vec![U::Openai], evidence: vec!["r102-utility-contracts".into(), "r10608-siliconflow-embedding".into(), "r104r107-utility".into()] },
+        UtilityContract { name: "rerank".into(), route: "/ai/openai/{version}/rerank".into(), method: "POST".into(), exposed_on: vec![D::Openai], allowed_upstreams: vec![U::Openai], evidence: vec!["r102-utility-contracts".into(), "r10608-siliconflow-rerank".into(), "r104r107-utility".into(), "r104r107-rerank-unknown".into()] },
         UtilityContract { name: "countTokens".into(), route: "/ai/gemini/{version}/models/{model}:countTokens".into(), method: "POST".into(), exposed_on: vec![D::Gemini], allowed_upstreams: vec![U::Gemini], evidence: vec!["r102-utility-contracts".into()] },
     ];
     (utilities == expected)
@@ -297,6 +314,10 @@ fn validate_usage(usage: &UsageContract) -> Result<(), String> {
                 "r102-postgres-metered-image".to_string(),
                 "r102-postgres-migration".to_string(),
                 "r10608-billing".to_string(),
+                "r104r107-billing".to_string(),
+                "r104r107-usage-ownership".to_string(),
+                "r104r107-platform-cost".to_string(),
+                "r104r107-svg-flat".to_string(),
             ]
     {
         return Err("usage contract must pin Usage V2, Evidence V17, and explicit unknowns".into());

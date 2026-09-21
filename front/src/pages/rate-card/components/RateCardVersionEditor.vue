@@ -39,6 +39,7 @@ import {
   type EditablePriceItem,
   type PricingProfileEditorState,
 } from "../composables/pricingProfileEditor";
+import { usePricingQuantityText } from "../composables/pricingQuantity";
 import RateCardSpecPriceEditor from "./RateCardSpecPriceEditor.vue";
 
 const props = defineProps<{
@@ -48,8 +49,16 @@ const props = defineProps<{
 }>();
 const editor = defineModel<PricingProfileEditorState>({ required: true });
 const selectorToAdd = ref("");
-const expandedAlternate = ref<string[]>([]);
 const expandedSpec = ref<string[]>([]);
+const quantityText = usePricingQuantityText();
+
+function quantityLabel(item: EditablePriceItem): string {
+  const quantity = Number(item.pricingQuantity);
+  return quantityText(
+    item.selectorId,
+    Number.isSafeInteger(quantity) && quantity > 0 ? quantity : 1,
+  );
+}
 const bands = computed(() => [editor.value.base, ...editor.value.tiers]);
 const availableSelectors = computed(() =>
   selectorOptionsForScene(props.scene).filter(
@@ -106,9 +115,6 @@ function addSelectedSelector(): void {
 
 function removeSharedSelector(selectorId: string): void {
   removeSelector(editor.value, selectorId);
-  expandedAlternate.value = expandedAlternate.value.filter(
-    (value) => value !== selectorId,
-  );
   expandedSpec.value = expandedSpec.value.filter(
     (value) => value !== selectorId,
   );
@@ -139,13 +145,6 @@ function setSharedMode(selectorId: string, value: unknown): void {
     expandedSpec.value.push(selectorId);
 }
 
-function setSharedQuantity(selectorId: string, value: unknown): void {
-  for (const band of bands.value) {
-    const item = itemFor(band, selectorId);
-    if (item) item.pricingQuantity = String(value);
-  }
-}
-
 function setSharedTrigger(selectorId: string, value: unknown): void {
   for (const band of bands.value) {
     const item = itemFor(band, selectorId);
@@ -160,10 +159,6 @@ function toggled(list: string[], selectorId: string): string[] {
   return list.includes(selectorId)
     ? list.filter((value) => value !== selectorId)
     : [...list, selectorId];
-}
-
-function toggleAlternate(selectorId: string): void {
-  expandedAlternate.value = toggled(expandedAlternate.value, selectorId);
 }
 
 function toggleSpec(selectorId: string): void {
@@ -397,36 +392,13 @@ function setExplicitDays(index: number, value: unknown): void {
           >
             <TableRow>
               <TableCell class="whitespace-normal align-top">
-                <div class="flex items-start gap-1">
-                  <Button
-                    v-if="editor.mode === 'SCHEDULED'"
-                    type="button"
-                    size="icon-sm"
-                    variant="ghost"
-                    :aria-label="
-                      expandedAlternate.includes(baseItem.selectorId)
-                        ? $t('rateCardV2.collapseAlternate')
-                        : $t('rateCardV2.expandAlternate')
-                    "
-                    @click="toggleAlternate(baseItem.selectorId)"
-                  >
-                    <ChevronDown
-                      v-if="expandedAlternate.includes(baseItem.selectorId)"
-                    />
-                    <ChevronRight v-else />
-                  </Button>
-                  <div class="pt-1.5">
-                    <p class="font-medium text-gray-900">
-                      {{ $t(`rateCardV2.selectors.${baseItem.selectorId}`) }}
-                    </p>
-                    <p class="mt-1 text-[11px] text-gray-500">
-                      {{
-                        $t("rateCardV2.perQuantity", {
-                          quantity: baseItem.pricingQuantity,
-                        })
-                      }}
-                    </p>
-                  </div>
+                <div class="pt-1.5">
+                  <p class="font-medium text-gray-900">
+                    {{ $t(`rateCardV2.selectors.${baseItem.selectorId}`) }}
+                  </p>
+                  <p class="mt-1 text-[11px] text-gray-500">
+                    {{ quantityLabel(baseItem) }}
+                  </p>
                 </div>
               </TableCell>
               <TableCell
@@ -476,17 +448,16 @@ function setExplicitDays(index: number, value: unknown): void {
                 </Button>
               </TableCell>
               <TableCell class="whitespace-normal align-top">
-                <div class="grid grid-cols-2 gap-2">
-                  <div>
+                <div class="space-y-2">
+                  <div
+                    v-if="selectorOption(baseItem.selectorId)?.specTableAllowed"
+                  >
                     <span class="mb-1 block text-[11px] text-gray-500">
                       {{ $t("rateCardV2.unitMode") }}
                     </span>
                     <Select
                       :model-value="baseItem.mode"
-                      :disabled="
-                        disabled ||
-                        !selectorOption(baseItem.selectorId)?.specTableAllowed
-                      "
+                      :disabled="disabled"
                       @update:model-value="
                         setSharedMode(baseItem.selectorId, $event)
                       "
@@ -496,92 +467,74 @@ function setExplicitDays(index: number, value: unknown): void {
                         <SelectItem value="FLAT">
                           {{ $t("rateCardV2.flat") }}
                         </SelectItem>
-                        <SelectItem
-                          v-if="
-                            selectorOption(baseItem.selectorId)?.specTableAllowed
-                          "
-                          value="SPEC_TABLE"
-                        >
+                        <SelectItem value="SPEC_TABLE">
                           {{ $t("rateCardV2.specTable") }}
                         </SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
-                  <div>
+                  <div v-if="baseItem.selectorId === 'request'">
                     <span class="mb-1 block text-[11px] text-gray-500">
-                      {{ $t("rateCardEditPage.editor.quantity") }}
+                      {{ $t("rateCardEditPage.editor.trigger") }}
                     </span>
-                    <Input
-                      :model-value="baseItem.pricingQuantity"
-                      inputmode="numeric"
+                    <Select
+                      :model-value="baseItem.chargeTrigger ?? 'UPSTREAM_SUCCESS'"
                       :disabled="disabled"
                       @update:model-value="
-                        setSharedQuantity(baseItem.selectorId, $event)
+                        setSharedTrigger(baseItem.selectorId, $event)
                       "
-                    />
+                    >
+                      <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="UPSTREAM_SUCCESS">
+                          {{ $t("rateCardEditPage.editor.triggerSuccess") }}
+                        </SelectItem>
+                        <SelectItem value="UPSTREAM_DISPATCHED">
+                          {{ $t("rateCardEditPage.editor.triggerDispatched") }}
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
                   </div>
-                </div>
-                <Select
-                  v-if="baseItem.selectorId === 'request'"
-                  :model-value="baseItem.chargeTrigger ?? 'UPSTREAM_SUCCESS'"
-                  :disabled="disabled"
-                  @update:model-value="
-                    setSharedTrigger(baseItem.selectorId, $event)
-                  "
-                >
-                  <SelectTrigger class="mt-2 w-full"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="UPSTREAM_SUCCESS">
-                      {{ $t("rateCardEditPage.editor.triggerSuccess") }}
-                    </SelectItem>
-                    <SelectItem value="UPSTREAM_DISPATCHED">
-                      {{ $t("rateCardEditPage.editor.triggerDispatched") }}
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
-                <div class="mt-2 flex items-center justify-between gap-2">
-                  <Button
-                    v-if="baseItem.mode === 'SPEC_TABLE'"
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    @click="toggleSpec(baseItem.selectorId)"
-                  >
-                    <ChevronDown
-                      v-if="expandedSpec.includes(baseItem.selectorId)"
-                      class="h-4 w-4"
-                    />
-                    <ChevronRight v-else class="h-4 w-4" />
-                    {{ $t("rateCardV2.editSpecifications") }}
-                  </Button>
-                  <span v-else />
-                  <Button
-                    type="button"
-                    size="icon-sm"
-                    variant="ghost"
-                    class="text-gray-400 hover:text-red-600"
-                    :aria-label="
-                      $t('rateCardEditPage.editor.removeMeter', {
-                        meter: $t(
-                          `rateCardV2.selectors.${baseItem.selectorId}`,
-                        ),
-                      })
-                    "
-                    :disabled="disabled || editor.base.items.length <= 1"
-                    @click="removeSharedSelector(baseItem.selectorId)"
-                  >
-                    <Trash2 />
-                  </Button>
+                  <div class="flex items-center justify-between gap-2">
+                    <Button
+                      v-if="baseItem.mode === 'SPEC_TABLE'"
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      @click="toggleSpec(baseItem.selectorId)"
+                    >
+                      <ChevronDown
+                        v-if="expandedSpec.includes(baseItem.selectorId)"
+                        class="h-4 w-4"
+                      />
+                      <ChevronRight v-else class="h-4 w-4" />
+                      {{ $t("rateCardV2.editSpecifications") }}
+                    </Button>
+                    <span v-else />
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      variant="ghost"
+                      class="text-gray-400 hover:text-red-600"
+                      :aria-label="
+                        $t('rateCardEditPage.editor.removeMeter', {
+                          meter: $t(
+                            `rateCardV2.selectors.${baseItem.selectorId}`,
+                          ),
+                        })
+                      "
+                      :disabled="disabled || editor.base.items.length <= 1"
+                      @click="removeSharedSelector(baseItem.selectorId)"
+                    >
+                      <Trash2 />
+                    </Button>
+                  </div>
                 </div>
               </TableCell>
             </TableRow>
 
             <TableRow
-              v-if="
-                editor.mode === 'SCHEDULED' &&
-                baseItem.mode === 'FLAT' &&
-                expandedAlternate.includes(baseItem.selectorId)
-              "
+              v-if="editor.mode === 'SCHEDULED' && baseItem.mode === 'FLAT'"
               class="bg-gray-50/60 hover:bg-gray-50/60"
             >
               <TableCell class="pl-10 text-gray-500">
@@ -626,9 +579,6 @@ function setExplicitDays(index: number, value: unknown): void {
                   :state="editor"
                   :selector-id="baseItem.selectorId"
                   :currency="currency"
-                  :alternate-expanded="
-                    expandedAlternate.includes(baseItem.selectorId)
-                  "
                   :disabled="disabled"
                 />
               </TableCell>
@@ -653,31 +603,10 @@ function setExplicitDays(index: number, value: unknown): void {
               {{ $t(`rateCardV2.selectors.${baseItem.selectorId}`) }}
             </p>
             <p class="mt-1 text-xs text-gray-500">
-              {{
-                $t("rateCardV2.perQuantity", {
-                  quantity: baseItem.pricingQuantity,
-                })
-              }}
+              {{ quantityLabel(baseItem) }}
             </p>
           </div>
           <div class="flex gap-1">
-            <Button
-              v-if="editor.mode === 'SCHEDULED'"
-              type="button"
-              size="icon-sm"
-              variant="outline"
-              :aria-label="
-                expandedAlternate.includes(baseItem.selectorId)
-                  ? $t('rateCardV2.collapseAlternate')
-                  : $t('rateCardV2.expandAlternate')
-              "
-              @click="toggleAlternate(baseItem.selectorId)"
-            >
-              <ChevronDown
-                v-if="expandedAlternate.includes(baseItem.selectorId)"
-              />
-              <ChevronRight v-else />
-            </Button>
             <Button
               type="button"
               size="icon-sm"
@@ -693,37 +622,21 @@ function setExplicitDays(index: number, value: unknown): void {
         </div>
 
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
+          <div v-if="selectorOption(baseItem.selectorId)?.specTableAllowed">
             <Label>{{ $t("rateCardV2.unitMode") }}</Label>
             <Select
               :model-value="baseItem.mode"
-              :disabled="
-                disabled ||
-                !selectorOption(baseItem.selectorId)?.specTableAllowed
-              "
+              :disabled="disabled"
               @update:model-value="setSharedMode(baseItem.selectorId, $event)"
             >
               <SelectTrigger class="mt-1.5 w-full"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="FLAT">{{ $t("rateCardV2.flat") }}</SelectItem>
-                <SelectItem
-                  v-if="selectorOption(baseItem.selectorId)?.specTableAllowed"
-                  value="SPEC_TABLE"
-                >
+                <SelectItem value="SPEC_TABLE">
                   {{ $t("rateCardV2.specTable") }}
                 </SelectItem>
               </SelectContent>
             </Select>
-          </div>
-          <div>
-            <Label>{{ $t("rateCardEditPage.editor.quantity") }}</Label>
-            <Input
-              :model-value="baseItem.pricingQuantity"
-              inputmode="numeric"
-              class="mt-1.5"
-              :disabled="disabled"
-              @update:model-value="setSharedQuantity(baseItem.selectorId, $event)"
-            />
           </div>
           <div v-if="baseItem.selectorId === 'request'" class="sm:col-span-2">
             <Label>{{ $t("rateCardEditPage.editor.trigger") }}</Label>
@@ -773,27 +686,30 @@ function setExplicitDays(index: number, value: unknown): void {
                 )
               "
             />
-            <Input
-              v-if="
-                editor.mode === 'SCHEDULED' &&
-                expandedAlternate.includes(baseItem.selectorId)
-              "
-              :model-value="
-                itemFor(band, baseItem.selectorId)?.flatAlternateAmount
-              "
-              :placeholder="$t('rateCardEditPage.editor.alternateAmount')"
-              inputmode="decimal"
-              class="mt-2"
-              :disabled="disabled"
-              @update:model-value="
-                setFlatAmount(
-                  band,
-                  baseItem.selectorId,
-                  'flatAlternateAmount',
-                  $event,
-                )
-              "
-            />
+            <template v-if="editor.mode === 'SCHEDULED'">
+              <Label class="mt-2">
+                {{ $t("rateCardEditPage.editor.alternateAmount") }}
+              </Label>
+              <Input
+                :model-value="
+                  itemFor(band, baseItem.selectorId)?.flatAlternateAmount
+                "
+                :placeholder="
+                  itemFor(band, baseItem.selectorId)?.flatPrimaryAmount
+                "
+                inputmode="decimal"
+                class="mt-1.5"
+                :disabled="disabled"
+                @update:model-value="
+                  setFlatAmount(
+                    band,
+                    baseItem.selectorId,
+                    'flatAlternateAmount',
+                    $event,
+                  )
+                "
+              />
+            </template>
           </div>
         </div>
 
@@ -816,9 +732,6 @@ function setExplicitDays(index: number, value: unknown): void {
             :state="editor"
             :selector-id="baseItem.selectorId"
             :currency="currency"
-            :alternate-expanded="
-              expandedAlternate.includes(baseItem.selectorId)
-            "
             :disabled="disabled"
           />
         </template>

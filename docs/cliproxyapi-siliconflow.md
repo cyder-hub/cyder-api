@@ -10,6 +10,8 @@ is the machine-validated support inventory.
 Repository tests exercise both channels through the real Cyder Router and
 isolated mock upstreams. They do **not** call a paid or production upstream;
 real-upstream verification is an operator activity and is not a release gate.
+The R10.4/R10.7 OpenRouter and OpenCode Zen channels are documented separately in
+[OpenRouter and OpenCode Zen](openrouter-opencode-zen.md).
 
 ## Connection configuration
 
@@ -106,7 +108,8 @@ CLIProxyAPI deployment or the SiliconFlow platform.
 ## Upgrade and operational boundary
 
 The current paired SQLite/PostgreSQL migration chain is R10.1 base, R10.3,
-R10.2, then `20260920100000` for R10.6/R10.8. New databases run the full chain;
+R10.2, `20260920100000` for R10.6/R10.8, `20260921090000` for
+R10.4/R10.7, then `20260921100000` for missing model FREE profiles. New databases run the full chain;
 existing databases must be stopped, backed up, and upgraded in place through
 all pending migrations inside the startup transaction. Do not replace an
 existing deployment with an empty database or manually edit registrations.
@@ -114,11 +117,11 @@ Manager authentication, API keys and governance, Provider credentials,
 Models/Logical/Patches, pricing, FX, Credit, and current R10.2 business facts
 are preserved by the new increment. Validate configuration before restart and
 exercise an existing Manager login and API key after migration. The current
-Catalog cache prefix is `r10608:`; `r102:` is retired and never read as a
-fallback.
+Catalog cache prefix is `r10407:`; `r10608:` and `r102:` are retired and never
+read as a fallback.
 
-Provider Config remains V2. New execution freezes Rules V4; historical V1–V3
-identities retain their own definitions and are read using the recorded
+Provider Config remains V2. New execution freezes Rules V5; Rules V1—V4
+identities retain their own frozen definitions and are read using the recorded
 version. Portable import/export remains closed until R10.10, so database backup
 and the normal retained-data migration chain are the only current upgrade path.
 

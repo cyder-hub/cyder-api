@@ -2,7 +2,7 @@ use super::*;
 
 fn check_message_shapes(source: DownstreamProtocol, field: &str, invalid: &[Value], future: Value) {
     let mut cells = 0;
-    for channel_type in ChannelType::ALL {
+    for channel_type in request_rule_channels() {
         for api in channel_type.definition().apis {
             if !api.implements_operation(RequestOperation::Conversation) {
                 continue;
@@ -64,7 +64,7 @@ fn check_message_shapes(source: DownstreamProtocol, field: &str, invalid: &[Valu
             }
         }
     }
-    assert_eq!(cells, 40 * invalid.len());
+    assert_eq!(cells, 54 * invalid.len());
 }
 
 #[test]
@@ -147,7 +147,7 @@ fn native_gemini_file_reference_allows_omitted_mime_type() {
     }]);
     let mut cells = 0;
 
-    for channel_type in ChannelType::ALL {
+    for channel_type in request_rule_channels() {
         for api in channel_type.definition().apis {
             if !api.implements_operation(RequestOperation::Conversation)
                 || api.request_contract.wire_protocol() != UpstreamProtocol::Gemini
@@ -173,5 +173,5 @@ fn native_gemini_file_reference_allows_omitted_mime_type() {
         }
     }
 
-    assert_eq!(cells, 8);
+    assert_eq!(cells, 10);
 }

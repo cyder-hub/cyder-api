@@ -24,6 +24,8 @@ MIGRATIONS = [
     ("20260919090000", "2026-09-19-090000_r102_image_capability"),
     ("20260920090000", "2026-09-20-090000_rate_card_root_binding"),
     ("20260920100000", "2026-09-20-100000_r106_r108_channels"),
+    ("20260921090000", "2026-09-21-090000_r104_r107_channels"),
+    ("20260921100000", "2026-09-21-100000_model_billing_profile_defaults"),
 ]
 
 
@@ -114,6 +116,35 @@ def run_sqlite() -> int:
             check_layout(rows, "sqlite")
             assert not list(connection.execute("PRAGMA foreign_key_check"))
             cases += 1
+    with sqlite3.connect(":memory:") as connection:
+        connection.execute("PRAGMA foreign_keys=OFF")
+        connection.executescript(MARKER)
+        sqlite_apply(connection, 0, len(MIGRATIONS) - 1)
+        connection.execute("PRAGMA foreign_keys=OFF")
+        connection.executescript(
+            """
+            INSERT INTO model(id,provider_id,current_version_id,current_public_name,revision,deleted_at,created_at,updated_at)
+            VALUES(10,1,11,'active',0,NULL,1,1),(20,1,21,'deleted',0,2,1,2);
+            INSERT INTO model_version(id,model_id,provider_id,version_no,public_name,upstream_model_name,is_enabled,direct_access_enabled,default_image_tool_model_id,created_at)
+            VALUES(11,10,1,1,'active','active',TRUE,TRUE,NULL,1),(21,20,1,1,'deleted','deleted',TRUE,TRUE,NULL,1);
+            INSERT INTO model_version_capability(model_version_id,capability)
+            VALUES(11,'CONVERSATION'),(11,'CONVERSATION_IMAGE_OUTPUT'),(11,'EMBEDDING'),(21,'RERANK');
+            INSERT INTO model_billing_profile(id,model_id,billing_scene,current_version_id,revision,created_at,updated_at)
+            VALUES(30,10,'CONVERSATION',31,0,1,1);
+            INSERT INTO model_billing_profile_version(id,profile_id,model_id,version_no,billing_mode,rate_card_id,created_at)
+            VALUES(31,30,10,1,'FREE',NULL,1);
+            """
+        )
+        sqlite_apply(connection, len(MIGRATIONS) - 1)
+        assert connection.execute(
+            "SELECT p.billing_scene,v.billing_mode,v.rate_card_id "
+            "FROM model_billing_profile p JOIN model_billing_profile_version v "
+            "ON v.id=p.current_version_id WHERE p.model_id=10 ORDER BY p.billing_scene"
+        ).fetchall() == [("CONVERSATION", "FREE", None), ("EMBEDDING", "FREE", None)]
+        assert connection.execute(
+            "SELECT COUNT(*) FROM model_billing_profile WHERE model_id=20"
+        ).fetchone()[0] == 0
+        cases += 1
     for versions in [
         [MIGRATIONS[1][0]],
         [MIGRATIONS[0][0], MIGRATIONS[2][0]],
@@ -135,6 +166,10 @@ def run_sqlite() -> int:
         / MIGRATIONS[-1][1]
         / "down.sql"
     ).exists(), "the destructive R10.2 data transition must be irreversible"
+    for _, folder in MIGRATIONS[2:]:
+        assert not (
+            ROOT / "crates/database/migrations/sqlite_r102" / folder / "down.sql"
+        ).exists(), f"{folder} must follow the irreversible increment contract"
     cases += 1
     return cases
 
@@ -259,6 +294,10 @@ def run_postgres(url: str | None, container: str) -> int:
         / MIGRATIONS[-1][1]
         / "down.sql"
     ).exists(), "the destructive R10.2 data transition must be irreversible"
+    for _, folder in MIGRATIONS[2:]:
+        assert not (
+            ROOT / "crates/database/migrations/postgres_r102" / folder / "down.sql"
+        ).exists(), f"{folder} must follow the irreversible increment contract"
     cases += 1
     return cases
 
@@ -277,7 +316,7 @@ def main() -> int:
         else run_postgres(args.postgres_url, args.postgres_container)
     )
     print(
-        f"schema-contract backend={args.backend} chain=R10.1,R10.3,R10.2,rate-card-root-binding,R10.6-R10.8 "
+        f"schema-contract backend={args.backend} chain=R10.1,R10.3,R10.2,rate-card-root-binding,R10.6-R10.8,R10.4-R10.7,billing-profile-defaults "
         f"tables=67 columns=673 max_columns=26 cases={count} status=passed"
     )
     return 0

@@ -53,6 +53,20 @@ fn count_openai_response_images(data: &Value) -> Option<usize> {
     let mut count = 0_usize;
     for choice in data.get("choices")?.as_array()? {
         let message = choice.get("message")?.as_object()?;
+        // The platform's own chat image carrier is a peer of `content`.
+        if let Some(images) = message.get("images") {
+            for part in images.as_array()? {
+                let valid_url = part
+                    .get("image_url")
+                    .and_then(|image| image.get("url"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|url| !url.is_empty());
+                if !valid_url {
+                    return None;
+                }
+                count = count.checked_add(1)?;
+            }
+        }
         let Some(content) = message.get("content") else {
             continue;
         };

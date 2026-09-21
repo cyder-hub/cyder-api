@@ -138,6 +138,18 @@ impl From<OpenAiResponse> for UnifiedResponse {
                     }
                 }
 
+                // Platform-native chat image output shares the response with a
+                // text answer. Inline payloads become decoded image bytes; a
+                // remote reference stays a URL, and nothing is fabricated when
+                // the platform returned no image.
+                if let Some(images) = choice.message.images {
+                    for part in images {
+                        if let OpenAiContentPart::ImageUrl { image_url } = part {
+                            content.push(unified_content_part_from_image_url(image_url));
+                        }
+                    }
+                }
+
                 if let Some(refusal) = choice.message.refusal {
                     content.insert(0, UnifiedContentPart::Refusal { text: refusal });
                 }
@@ -330,6 +342,7 @@ impl From<UnifiedResponse> for OpenAiResponse {
                 };
 
                 let message = OpenAiMessage {
+                    images: None,
                     role,
                     content,
                     reasoning_content: (!reasoning_content.is_empty()).then_some(reasoning_content),

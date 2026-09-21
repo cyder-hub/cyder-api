@@ -1,0 +1,118 @@
+{
+  "_fixture": "declared token field ownership and containment per OpenRouter/Zen API; the gateway never adds a component to its total a second time",
+  "_source": "https://openrouter.ai/docs/cookbook/administration/usage-accounting ; pinned Zen source 8bf288ecb15263f6a6bf4a82fa806975c6261046",
+  "vocabulary": {
+    "prompt_tokens": "input tokens for the whole invocation",
+    "prompt_tokens_details.cached_tokens": "subset of prompt_tokens served from cache read",
+    "prompt_tokens_details.cache_write_tokens": "subset of prompt_tokens written to cache",
+    "completion_tokens": "output tokens for the whole invocation",
+    "completion_tokens_details.reasoning_tokens": "subset of completion_tokens spent on reasoning",
+    "input_tokens/output_tokens": "Responses and Messages naming of the same prompt/completion pair",
+    "cache_read_input_tokens": "Messages naming of the cache-read subset",
+    "cache_creation_input_tokens": "Messages naming of the cache-write aggregate",
+    "cache_creation.ephemeral_5m_input_tokens": "5 minute TTL subset of cache_creation_input_tokens",
+    "cache_creation.ephemeral_1h_input_tokens": "1 hour TTL subset of cache_creation_input_tokens"
+  },
+  "ownership": {
+    "OPENROUTER_CHAT": {
+      "total": "usage.total_tokens",
+      "input": "usage.prompt_tokens",
+      "output": "usage.completion_tokens",
+      "contained_components": [
+        "usage.prompt_tokens_details.cached_tokens<=usage.prompt_tokens",
+        "usage.prompt_tokens_details.cache_write_tokens<=usage.prompt_tokens",
+        "usage.completion_tokens_details.reasoning_tokens<=usage.completion_tokens"
+      ],
+      "platform_metadata_only": ["usage.cost", "usage.cost_details", "provider", "model"],
+      "image_tokens": "reported inside prompt/completion token details when present; never a separate billable component"
+    },
+    "OPENROUTER_RESPONSES": {
+      "total": "usage.total_tokens",
+      "input": "usage.input_tokens",
+      "output": "usage.output_tokens",
+      "contained_components": [
+        "usage.input_tokens_details.cached_tokens<=usage.input_tokens",
+        "usage.output_tokens_details.reasoning_tokens<=usage.output_tokens"
+      ],
+      "platform_metadata_only": ["usage.cost", "usage.cost_details"]
+    },
+    "OPENROUTER_MESSAGES": {
+      "total": "usage.input_tokens + usage.output_tokens (no platform total field)",
+      "input": "usage.input_tokens",
+      "output": "usage.output_tokens",
+      "contained_components": [
+        "usage.cache_read_input_tokens<=usage.input_tokens",
+        "usage.cache_creation_input_tokens<=usage.input_tokens",
+        "usage.cache_creation.ephemeral_5m_input_tokens<=usage.cache_creation_input_tokens",
+        "usage.cache_creation.ephemeral_1h_input_tokens<=usage.cache_creation_input_tokens"
+      ],
+      "platform_metadata_only": ["usage.cost", "usage.cost_details"]
+    },
+    "OPENROUTER_IMAGES": {
+      "total": "usage.total_tokens when present",
+      "input": "usage.prompt_tokens",
+      "output": "usage.completion_tokens",
+      "contained_components": [],
+      "actual_image_count": "count of final distinct data[] results, never usage",
+      "platform_metadata_only": ["usage.cost"]
+    },
+    "OPENROUTER_EMBEDDINGS": {
+      "total": "usage.total_tokens",
+      "input": "usage.prompt_tokens",
+      "output": "none",
+      "contained_components": [],
+      "platform_metadata_only": ["usage.cost", "usage.cost_details", "usage.prompt_tokens_details (per-modality split, text only in scope)"]
+    },
+    "OPENROUTER_RERANK": {
+      "total": "usage.total_tokens when present",
+      "input": "usage.total_tokens",
+      "output": "none",
+      "contained_components": [],
+      "platform_metadata_only": ["usage.search_units", "usage.cost"]
+    },
+    "OPENCODE_ZEN_CHAT": {
+      "total": "usage.total_tokens when present",
+      "input": "usage.prompt_tokens",
+      "output": "usage.completion_tokens",
+      "contained_components": ["usage.prompt_tokens_details.cached_tokens<=usage.prompt_tokens"],
+      "platform_metadata_only": ["cost string frame", "cost field"]
+    },
+    "OPENCODE_ZEN_RESPONSES": {
+      "total": "usage.total_tokens when present",
+      "input": "usage.input_tokens",
+      "output": "usage.output_tokens",
+      "contained_components": [
+        "usage.input_tokens_details.cached_tokens<=usage.input_tokens",
+        "usage.output_tokens_details.reasoning_tokens<=usage.output_tokens"
+      ],
+      "platform_metadata_only": ["ping cost frame"]
+    },
+    "OPENCODE_ZEN_MESSAGES": {
+      "total": "usage.input_tokens + usage.output_tokens",
+      "input": "usage.input_tokens",
+      "output": "usage.output_tokens",
+      "contained_components": [
+        "usage.cache_read_input_tokens<=usage.input_tokens",
+        "usage.cache_creation_input_tokens<=usage.input_tokens",
+        "usage.cache_creation.ephemeral_5m_input_tokens<=usage.cache_creation_input_tokens",
+        "usage.cache_creation.ephemeral_1h_input_tokens<=usage.cache_creation_input_tokens"
+      ],
+      "platform_metadata_only": ["ping cost frame"]
+    },
+    "OPENCODE_ZEN_GENERATE_CONTENT": {
+      "total": "usageMetadata.totalTokenCount when present",
+      "input": "usageMetadata.promptTokenCount",
+      "output": "usageMetadata.candidatesTokenCount",
+      "contained_components": ["usageMetadata.cachedContentTokenCount<=usageMetadata.promptTokenCount"],
+      "platform_metadata_only": ["usageMetadata.thoughtsTokenCount is a detail of candidatesTokenCount when the platform declares it, otherwise unknown", "ping cost frame"]
+    }
+  },
+  "rules": [
+    "A contained component is a detail: it is recorded once and never added to the total a second time.",
+    "A missing, null, negative, fractional or overflowing count leaves that quantity unknown; it is never normalized to zero.",
+    "A duplicate owned field (the same JSON key twice) invalidates that observation; duplicate keys inside business JSON do not.",
+    "An observed value that contradicts a declared containment rule is a conflict, and the affected quantities stay unknown.",
+    "Only a trusted terminal observation may be marked complete. Accumulated and incremental streams are merged separately.",
+    "Platform cost strings and numbers never change an internal amount, a token count or a quantity."
+  ]
+}

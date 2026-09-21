@@ -1,0 +1,22 @@
+data: {"id":"gen-chat-synthetic-0002","object":"chat.completion.chunk","created":1748372401,"model":"example-vendor/example-chat-model","provider":"ExampleProvider","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}
+
+data: {"id":"gen-chat-synthetic-0002","object":"chat.completion.chunk","created":1748372401,"model":"example-vendor/example-chat-model","choices":[{"index":0,"delta":{"content":"Here is "},"finish_reason":null}]}
+
+data: {"id":"gen-chat-synthetic-0002","object":"chat.completion.chunk","created":1748372401,"model":"example-vendor/example-chat-model","choices":[{"index":0,"delta":{"reasoning":"Considering the request.","reasoning_details":[{"type":"reasoning.text","format":"unknown","text":"Considering the request.","index":0}]},"finish_reason":null}]}
+
+data: {"id":"gen-chat-synthetic-0002","object":"chat.completion.chunk","created":1748372401,"model":"example-vendor/example-chat-model","choices":[{"index":0,"delta":{"content":"the picture."},"finish_reason":null}]}
+
+data: {"id":"gen-chat-synthetic-0002","object":"chat.completion.chunk","created":1748372401,"model":"example-vendor/example-chat-model","choices":[{"index":0,"delta":{"images":[{"type":"image_url","image_url":{"url":"data:image/png;base64,cGFydGlhbC1wbmctYnl0ZXM="}}]},"finish_reason":null}]}
+
+data: {"id":"gen-chat-synthetic-0002","object":"chat.completion.chunk","created":1748372401,"model":"example-vendor/example-chat-model","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_synthetic_0002","type":"function","function":{"name":"get_weather","arguments":""}}]},"finish_reason":null}]}
+
+data: {"id":"gen-chat-synthetic-0002","object":"chat.completion.chunk","created":1748372401,"model":"example-vendor/example-chat-model","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"city\":"}}]},"finish_reason":null}]}
+
+data: {"id":"gen-chat-synthetic-0002","object":"chat.completion.chunk","created":1748372401,"model":"example-vendor/example-chat-model","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"Synthetic City\"}"}}]},"finish_reason":null}]}
+
+data: {"id":"gen-chat-synthetic-0002","object":"chat.completion.chunk","created":1748372401,"model":"example-vendor/example-chat-model","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+
+data: {"id":"gen-chat-synthetic-0002","object":"chat.completion.chunk","created":1748372401,"model":"example-vendor/example-chat-model","choices":[],"usage":{"prompt_tokens":120,"completion_tokens":64,"total_tokens":184,"prompt_tokens_details":{"cached_tokens":32,"cache_write_tokens":16},"completion_tokens_details":{"reasoning_tokens":24},"cost":0.00042}}
+
+data: [DONE]
+

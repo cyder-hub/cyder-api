@@ -168,7 +168,7 @@ const advancedActiveFilterCount = computed(() =>
 const statusOptions = computed(() => rawOptions(["SUCCESS", "ERROR", "CANCELLED"]));
 const operationOptions = computed(() => rawOptions(["CONVERSATION", "IMAGE_GENERATION", "IMAGE_EDIT", "EMBEDDING", "RERANK", "COUNT_TOKENS"]));
 const protocolOptions = computed(() => rawOptions(["OPENAI", "RESPONSES", "ANTHROPIC", "GEMINI"]));
-const channelTypeOptions = computed(() => rawOptions(["OPENAI", "ANTHROPIC", "GEMINI", "DEEPSEEK", "CLINEPASS", "CLIPROXYAPI", "SILICONFLOW", "VERTEX_AI", "OPENAI_COMPATIBLE", "RESPONSES_COMPATIBLE", "ANTHROPIC_COMPATIBLE", "GEMINI_COMPATIBLE"]));
+const channelTypeOptions = computed(() => rawOptions(["OPENAI", "ANTHROPIC", "GEMINI", "DEEPSEEK", "CLINEPASS", "CLIPROXYAPI", "SILICONFLOW", "OPENROUTER", "OPENCODE_ZEN", "VERTEX_AI", "OPENAI_COMPATIBLE", "RESPONSES_COMPATIBLE", "ANTHROPIC_COMPATIBLE", "GEMINI_COMPATIBLE"]));
 const channelApiOptions = computed(() => rawOptions(["responses", "chat_completions", "images_generations", "images_edits", "embeddings", "messages", "generate_content", "count_tokens", "openai_chat", "openai_embeddings", "rerank"]));
 const requestedNamespaceOptions = computed(() => rawOptions(["DIRECT", "LOGICAL"]));
 const requestedVariantOptions = computed(() => rawOptions(["BASE", "SUFFIX"]));

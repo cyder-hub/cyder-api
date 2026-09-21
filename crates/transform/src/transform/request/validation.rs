@@ -34,6 +34,9 @@ pub(in crate::transform) fn validate_final_generation_request_for_downstream(
             reason: "API does not match the target generation contract",
         });
     }
+    // Every declared channel now has its own request rule set. The
+    // channel-local rules run in `assessment` before this shared wire
+    // validation, so this function stays a wire-shape check only.
     if !data.is_object() {
         return Err(FinalRequestValidationError {
             path: "$",

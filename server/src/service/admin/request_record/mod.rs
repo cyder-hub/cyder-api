@@ -4,9 +4,10 @@ use chrono::Utc;
 use cyder_database::{
     error::PersistenceError,
     query_v2::{
-        QueryV2Repository, RequestCostComponentV2, RequestCreditSettlementV2, RequestCursorV2,
-        RequestDiagnosticV2, RequestImageResultV2, RequestListFiltersV2, RequestNumberedPageV2,
-        RequestPageV2, RequestReadBoundaryV2, RequestSummaryV2, RequestUsageQuantityV2,
+        QueryV2Repository, RequestCostComponentV2, RequestCostLineV2, RequestCreditSettlementV2,
+        RequestCursorV2, RequestDiagnosticV2, RequestImageResultV2, RequestListFiltersV2,
+        RequestNumberedPageV2, RequestPageV2, RequestReadBoundaryV2, RequestSummaryV2,
+        RequestUsageQuantityV2,
     },
     request_artifact::{PersistedRequestArtifactV4, RequestArtifactV4Repository},
     runtime::DatabaseRuntime,
@@ -195,6 +196,7 @@ pub(crate) struct RequestRecordDetailView {
     usage_quantities: Vec<RequestUsageQuantityV2>,
     image_results: Vec<RequestImageResultV2>,
     cost_components: Vec<RequestCostComponentV2>,
+    cost_lines: Vec<RequestCostLineV2>,
     credit_settlement: Option<RequestCreditSettlementV2>,
     diagnostics: Vec<RequestDiagnosticV2>,
 }
@@ -310,10 +312,18 @@ impl RequestRecordReadService {
         request_id: &str,
     ) -> Result<RequestRecordDetailView, RequestRecordReadError> {
         let request = QueryV2Repository::get_request(&self.database, request_id.to_owned()).await?;
-        let (usage_quantities, image_results, cost_components, credit_settlement, diagnostics) = tokio::try_join!(
+        let (
+            usage_quantities,
+            image_results,
+            cost_components,
+            cost_lines,
+            credit_settlement,
+            diagnostics,
+        ) = tokio::try_join!(
             QueryV2Repository::load_usage_quantities(&self.database, request.record_id),
             QueryV2Repository::load_image_results(&self.database, request.record_id),
             QueryV2Repository::load_cost_components(&self.database, request.record_id),
+            QueryV2Repository::load_cost_lines(&self.database, request.record_id),
             QueryV2Repository::load_credit_settlement(&self.database, request.record_id),
             QueryV2Repository::load_diagnostics(&self.database, request.record_id),
         )?;
@@ -322,6 +332,7 @@ impl RequestRecordReadService {
             usage_quantities,
             image_results,
             cost_components,
+            cost_lines,
             credit_settlement,
             diagnostics,
         })

@@ -15,12 +15,61 @@ mod tests {
         let rendered = render_markdown(&matrix);
         assert_eq!(rendered, render_markdown(&matrix));
         assert!(rendered.contains("Historical schemas and removed tests are not evidence"));
-        assert_eq!(matrix.channels.len(), 12);
+        assert_eq!(matrix.channels.len(), ChannelType::ALL.len());
+        assert_eq!(matrix.channels.len(), 14);
         assert!(rendered.contains("| CLIPROXYAPI | `chat_completions`"));
         assert!(rendered.contains("| SILICONFLOW | `images_generations`"));
-        assert!(rendered.contains("current R10.6/R10.8 executable contract"));
+        assert!(rendered.contains("| OPENROUTER | `images_generations`"));
+        assert!(rendered.contains("| OPENCODE_ZEN | `generate_content`"));
+        assert!(rendered.contains("| OPENROUTER | `openrouter_json_generation_and_edit` | `native_chat_image_output`"));
+        assert!(rendered.contains("| OPENCODE_ZEN | `rejected` | `not_inferred`"));
+        assert!(rendered.contains("r104r107-rerank-unknown"));
+        assert!(rendered.contains("current R10.6/R10.8 and R10.4/R10.7 executable contract"));
         assert!(!rendered.contains("Evidence V16"));
         assert!(!rendered.contains("ModelKind"));
+    }
+
+    #[test]
+    fn shrinking_the_published_inventory_is_rejected() {
+        // The newest channel rows are validated against the runtime registry,
+        // so dropping one cannot silently shrink the published inventory.
+        let mut matrix = canonical_matrix();
+        matrix.channels.pop();
+        assert!(
+            validate_matrix(&matrix, &workspace_root().unwrap())
+                .unwrap_err()
+                .contains("14 current channel types")
+        );
+
+        let mut matrix = canonical_matrix();
+        matrix.image_generation.channels.pop();
+        assert!(
+            validate_matrix(&matrix, &workspace_root().unwrap())
+                .unwrap_err()
+                .contains("image contract")
+        );
+
+        let mut matrix = canonical_matrix();
+        matrix
+            .utilities
+            .iter_mut()
+            .find(|utility| utility.name == "rerank")
+            .unwrap()
+            .evidence
+            .pop();
+        assert!(
+            validate_matrix(&matrix, &workspace_root().unwrap())
+                .unwrap_err()
+                .contains("utility contracts")
+        );
+
+        let mut matrix = canonical_matrix();
+        matrix.usage.evidence.pop();
+        assert!(
+            validate_matrix(&matrix, &workspace_root().unwrap())
+                .unwrap_err()
+                .contains("usage contract")
+        );
     }
 
     #[test]

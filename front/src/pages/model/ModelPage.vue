@@ -34,6 +34,7 @@ const {
   enabledFilter,
   providerOptions,
   logicalNamesByModelId,
+  rateCardNameById,
   modelStore,
   modelPageState,
 } = useModelList();
@@ -159,12 +160,14 @@ watch(editorOpen, (open) => {
           class="md:hidden"
           :models="modelPageState.filteredItems"
           :logical-names-by-model-id="logicalNamesByModelId"
+          :rate-card-name-by-id="rateCardNameById"
           @open="openModel"
         />
         <ModelTable
           class="hidden md:block"
           :models="modelPageState.filteredItems"
           :logical-names-by-model-id="logicalNamesByModelId"
+          :rate-card-name-by-id="rateCardNameById"
           @open="openModel"
         />
       </template>

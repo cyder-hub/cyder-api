@@ -74,6 +74,10 @@ impl WireUsageStreamReducer {
             reducer.anthropic = AnthropicUsageReducer::cliproxyapi_messages();
         } else if profile == WireUsageProfile::SiliconflowMessagesConversation {
             reducer.anthropic = AnthropicUsageReducer::siliconflow_messages();
+        } else if profile == WireUsageProfile::OpenrouterMessagesConversation {
+            reducer.anthropic = AnthropicUsageReducer::openrouter_messages();
+        } else if profile == WireUsageProfile::OpencodeZenMessagesConversation {
+            reducer.anthropic = AnthropicUsageReducer::opencode_zen_messages();
         }
         Ok(reducer)
     }
@@ -106,6 +110,21 @@ impl WireUsageStreamReducer {
                 required,
                 &[],
             ),
+            Some(
+                profile @ (WireUsageProfile::OpenrouterChatConversation
+                | WireUsageProfile::OpenrouterResponsesConversation
+                | WireUsageProfile::OpenrouterMessagesConversation),
+            ) => {
+                crate::transform::channel_usage::openrouter::observe_value(profile, value, required)
+            }
+            Some(
+                profile @ (WireUsageProfile::OpencodeZenChatConversation
+                | WireUsageProfile::OpencodeZenResponsesConversation
+                | WireUsageProfile::OpencodeZenMessagesConversation
+                | WireUsageProfile::OpencodeZenGeminiConversation),
+            ) => crate::transform::channel_usage::opencode_zen::observe_value(
+                profile, value, required,
+            ),
             _ => observe_protocol_usage(self.protocol, value, required),
         }
     }
@@ -128,8 +147,32 @@ impl WireUsageStreamReducer {
                     | WireUsageProfile::CliproxyapiGeminiConversation
                     | WireUsageProfile::SiliconflowChatConversation
                     | WireUsageProfile::SiliconflowMessagesConversation
+                    | WireUsageProfile::OpenrouterChatConversation
+                    | WireUsageProfile::OpenrouterResponsesConversation
+                    | WireUsageProfile::OpenrouterMessagesConversation
+                    | WireUsageProfile::OpencodeZenChatConversation
+                    | WireUsageProfile::OpencodeZenResponsesConversation
+                    | WireUsageProfile::OpencodeZenMessagesConversation
+                    | WireUsageProfile::OpencodeZenGeminiConversation
             )
         })
+    }
+
+    pub(crate) fn rejects_stream_decode_failure(&self) -> bool {
+        matches!(
+            self.profile,
+            Some(
+                WireUsageProfile::DeepseekChatConversation
+                    | WireUsageProfile::DeepseekResponsesConversation
+                    | WireUsageProfile::DeepseekMessagesConversation
+                    | WireUsageProfile::ClinepassChatConversation
+                    | WireUsageProfile::CliproxyapiChatConversation
+                    | WireUsageProfile::CliproxyapiResponsesConversation
+                    | WireUsageProfile::CliproxyapiGeminiConversation
+                    | WireUsageProfile::SiliconflowChatConversation
+                    | WireUsageProfile::SiliconflowMessagesConversation
+            )
+        )
     }
 
     pub(crate) fn channel_projection(&self) -> Option<crate::transform::unified::UnifiedUsage> {
@@ -189,6 +232,29 @@ impl WireUsageStreamReducer {
             self.declared_channel_profile()
         {
             crate::transform::channel_usage::siliconflow::observe_generation_bytes(
+                profile,
+                event.data.as_bytes(),
+                false,
+            )
+        } else if let Some(
+            profile @ (WireUsageProfile::OpenrouterChatConversation
+            | WireUsageProfile::OpenrouterResponsesConversation
+            | WireUsageProfile::OpenrouterMessagesConversation),
+        ) = self.declared_channel_profile()
+        {
+            crate::transform::channel_usage::openrouter::observe_bytes(
+                profile,
+                event.data.as_bytes(),
+                false,
+            )
+        } else if let Some(
+            profile @ (WireUsageProfile::OpencodeZenChatConversation
+            | WireUsageProfile::OpencodeZenResponsesConversation
+            | WireUsageProfile::OpencodeZenMessagesConversation
+            | WireUsageProfile::OpencodeZenGeminiConversation),
+        ) = self.declared_channel_profile()
+        {
+            crate::transform::channel_usage::opencode_zen::observe_bytes(
                 profile,
                 event.data.as_bytes(),
                 false,

@@ -93,7 +93,13 @@ export type ChannelType =
   | "OPENAI_COMPATIBLE"
   | "RESPONSES_COMPATIBLE"
   | "ANTHROPIC_COMPATIBLE"
-  | "GEMINI_COMPATIBLE";
+  | "GEMINI_COMPATIBLE"
+  | "OPENROUTER"
+  | "OPENCODE_ZEN";
+
+export type ChannelOptionsShape =
+  | "NONE"
+  | "OPENROUTER_PARAMETER_SUPPORT";
 
 export type ChannelConfigShape =
   | "KNOWN_API_ROOT"
@@ -139,6 +145,7 @@ export interface ChannelDefinition {
   rules_version: number;
   credential_form: ChannelCredentialForm;
   config_shape: ChannelConfigShape;
+  options_shape: ChannelOptionsShape;
   default_base_url: string | null;
   allows_base_url_override: boolean;
   apis: ChannelApiDefinition[];
@@ -167,6 +174,17 @@ export interface DeploymentRootConfig {
   use_proxy: boolean;
 }
 
+export interface OpenRouterOptions {
+  enforce_parameter_support: boolean;
+}
+
+export interface OpenRouterChannelConfig {
+  generation_api_policy: GenerationApiPolicy;
+  base_url_override: string | null;
+  use_proxy: boolean;
+  options?: OpenRouterOptions;
+}
+
 export interface VertexChannelConfig {
   generation_api_policy: GenerationApiPolicy;
   project: string;
@@ -178,6 +196,8 @@ export type ChannelConfig =
   | { channel_type: "DEEPSEEK"; config: KnownApiRootConfig }
   | { channel_type: "CLINEPASS"; config: KnownApiRootConfig }
   | { channel_type: "SILICONFLOW"; config: KnownApiRootConfig }
+  | { channel_type: "OPENCODE_ZEN"; config: KnownApiRootConfig }
+  | { channel_type: "OPENROUTER"; config: OpenRouterChannelConfig }
   | { channel_type: "CLIPROXYAPI"; config: DeploymentRootConfig }
   | { channel_type: "OPENAI"; config: KnownApiRootConfig }
   | { channel_type: "ANTHROPIC"; config: KnownApiRootConfig }

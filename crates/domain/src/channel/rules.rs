@@ -10,6 +10,7 @@ use thiserror::Error;
 pub const HISTORICAL_CHANNEL_RULES_V1: ChannelRulesVersion = ChannelRulesVersion(1);
 pub const HISTORICAL_CHANNEL_RULES_V2: ChannelRulesVersion = ChannelRulesVersion(2);
 pub const HISTORICAL_CHANNEL_RULES_V3: ChannelRulesVersion = ChannelRulesVersion(3);
+pub const HISTORICAL_CHANNEL_RULES_V4: ChannelRulesVersion = ChannelRulesVersion(4);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChannelRulesApi {
@@ -142,7 +143,9 @@ pub fn channel_rules_definition(
             ChannelType::Deepseek
             | ChannelType::Clinepass
             | ChannelType::Cliproxyapi
-            | ChannelType::Siliconflow => {
+            | ChannelType::Siliconflow
+            | ChannelType::Openrouter
+            | ChannelType::OpencodeZen => {
                 return Err(ChannelRulesRegistryError::UnsupportedRulesVersion);
             }
         };
@@ -245,7 +248,10 @@ pub fn channel_rules_definition(
                 I::ChatCompletions,
                 &[(I::ChatCompletions, C::ChatCompletions)],
             ),
-            ChannelType::Cliproxyapi | ChannelType::Siliconflow => {
+            ChannelType::Cliproxyapi
+            | ChannelType::Siliconflow
+            | ChannelType::Openrouter
+            | ChannelType::OpencodeZen => {
                 return Err(ChannelRulesRegistryError::UnsupportedRulesVersion);
             }
         };
@@ -352,7 +358,10 @@ pub fn channel_rules_definition(
                 I::ChatCompletions,
                 &[(I::ChatCompletions, C::ChatCompletions, true)],
             ),
-            ChannelType::Cliproxyapi | ChannelType::Siliconflow => {
+            ChannelType::Cliproxyapi
+            | ChannelType::Siliconflow
+            | ChannelType::Openrouter
+            | ChannelType::OpencodeZen => {
                 return Err(ChannelRulesRegistryError::UnsupportedRulesVersion);
             }
         };
@@ -369,6 +378,154 @@ pub fn channel_rules_definition(
                         request_contract,
                         supports_streaming,
                         operations: request_contract.implemented_operations().to_vec(),
+                    },
+                )
+                .collect(),
+        });
+    }
+    if rules == HISTORICAL_CHANNEL_RULES_V4 {
+        use crate::enums::RequestOperation;
+        use crate::enums::RequestOperation as O;
+        use ApiRequestContractId as C;
+        use ChannelApiId as I;
+        // The last tuple member is an explicit operation subset; `None` means
+        // the request contract's own declared operations. V4 declared
+        // CLIProxyAPI's Gemini entry as conversation-only, so deriving every
+        // row from its contract would misreport retained V4 evidence.
+        type FrozenApi = (
+            ChannelApiId,
+            ApiRequestContractId,
+            bool,
+            Option<&'static [RequestOperation]>,
+        );
+        const CONVERSATION_ONLY: &[RequestOperation] = &[O::Conversation];
+        let (credential_form, initial_default_api, apis): (_, _, &'static [FrozenApi]) =
+            match channel {
+                ChannelType::Openai => (
+                    ChannelCredentialForm::ApiKey,
+                    I::Responses,
+                    &[
+                        (I::Responses, C::Responses, true, None),
+                        (I::ChatCompletions, C::ChatCompletions, true, None),
+                        (I::ImagesGenerations, C::ImagesGenerations, true, None),
+                        (I::ImagesEdits, C::ImagesEdits, true, None),
+                        (I::Embeddings, C::OpenaiEmbeddings, false, None),
+                    ],
+                ),
+                ChannelType::Anthropic => (
+                    ChannelCredentialForm::ApiKey,
+                    I::Messages,
+                    &[(I::Messages, C::AnthropicMessages, true, None)],
+                ),
+                ChannelType::Gemini => (
+                    ChannelCredentialForm::ApiKey,
+                    I::GenerateContent,
+                    &[
+                        (I::GenerateContent, C::GeminiGenerateContent, true, None),
+                        (I::CountTokens, C::GeminiCountTokens, false, None),
+                        (I::OpenaiChat, C::ChatCompletions, true, None),
+                        (I::OpenaiEmbeddings, C::OpenaiEmbeddings, false, None),
+                    ],
+                ),
+                ChannelType::VertexAi => (
+                    ChannelCredentialForm::VertexServiceAccount,
+                    I::GenerateContent,
+                    &[
+                        (I::GenerateContent, C::GeminiGenerateContent, true, None),
+                        (I::CountTokens, C::GeminiCountTokens, false, None),
+                    ],
+                ),
+                ChannelType::OpenaiCompatible => (
+                    ChannelCredentialForm::ApiKey,
+                    I::ChatCompletions,
+                    &[
+                        (I::ChatCompletions, C::ChatCompletions, true, None),
+                        (I::ImagesGenerations, C::ImagesGenerations, true, None),
+                        (I::ImagesEdits, C::ImagesEdits, true, None),
+                        (I::Embeddings, C::OpenaiEmbeddings, false, None),
+                        (I::Rerank, C::CompatibleRerank, false, None),
+                    ],
+                ),
+                ChannelType::ResponsesCompatible => (
+                    ChannelCredentialForm::ApiKey,
+                    I::Responses,
+                    &[(I::Responses, C::Responses, true, None)],
+                ),
+                ChannelType::AnthropicCompatible => (
+                    ChannelCredentialForm::ApiKey,
+                    I::Messages,
+                    &[(I::Messages, C::AnthropicMessages, true, None)],
+                ),
+                ChannelType::GeminiCompatible => (
+                    ChannelCredentialForm::ApiKey,
+                    I::GenerateContent,
+                    &[
+                        (I::GenerateContent, C::GeminiGenerateContent, true, None),
+                        (I::CountTokens, C::GeminiCountTokens, false, None),
+                    ],
+                ),
+                ChannelType::Deepseek => (
+                    ChannelCredentialForm::ApiKey,
+                    I::ChatCompletions,
+                    &[
+                        (I::ChatCompletions, C::ChatCompletions, true, None),
+                        (I::Responses, C::Responses, true, None),
+                        (I::Messages, C::AnthropicMessages, true, None),
+                    ],
+                ),
+                ChannelType::Clinepass => (
+                    ChannelCredentialForm::ApiKey,
+                    I::ChatCompletions,
+                    &[(I::ChatCompletions, C::ChatCompletions, true, None)],
+                ),
+                ChannelType::Cliproxyapi => (
+                    ChannelCredentialForm::ApiKey,
+                    I::ChatCompletions,
+                    &[
+                        (I::ChatCompletions, C::ChatCompletions, true, None),
+                        (I::Responses, C::Responses, true, None),
+                        (I::Messages, C::AnthropicMessages, true, None),
+                        (
+                            I::GenerateContent,
+                            C::GeminiGenerateContent,
+                            true,
+                            Some(CONVERSATION_ONLY),
+                        ),
+                        (I::ImagesGenerations, C::ImagesGenerations, true, None),
+                        (I::ImagesEdits, C::ImagesEdits, true, None),
+                    ],
+                ),
+                ChannelType::Siliconflow => (
+                    ChannelCredentialForm::ApiKey,
+                    I::ChatCompletions,
+                    &[
+                        (I::ChatCompletions, C::ChatCompletions, true, None),
+                        (I::Messages, C::AnthropicMessages, true, None),
+                        (I::ImagesGenerations, C::SiliconflowImages, false, None),
+                        (I::Embeddings, C::OpenaiEmbeddings, false, None),
+                        (I::Rerank, C::CompatibleRerank, false, None),
+                    ],
+                ),
+                ChannelType::Openrouter | ChannelType::OpencodeZen => {
+                    return Err(ChannelRulesRegistryError::UnsupportedRulesVersion);
+                }
+            };
+        return Ok(ChannelRulesDefinition {
+            channel_type: channel,
+            rules_version: rules,
+            credential_form,
+            initial_default_api,
+            apis: apis
+                .iter()
+                .map(
+                    |&(api_id, request_contract, supports_streaming, operations)| ChannelRulesApi {
+                        api_id,
+                        request_contract,
+                        supports_streaming,
+                        operations: operations.map_or_else(
+                            || request_contract.implemented_operations().to_vec(),
+                            <[RequestOperation]>::to_vec,
+                        ),
                     },
                 )
                 .collect(),
@@ -478,6 +635,82 @@ mod tests {
             channel_rules_definition(ChannelType::Openai, ChannelRulesVersion(99)),
             Err(ChannelRulesRegistryError::UnsupportedRulesVersion)
         );
+    }
+
+    #[test]
+    fn frozen_v4_registry_keeps_twelve_channels_and_excludes_the_two_new_ones() {
+        use crate::enums::RequestOperation as O;
+        use ChannelApiId as I;
+
+        let mut api_count = 0;
+        for channel in ChannelType::ALL.into_iter().take(12) {
+            let frozen = channel_rules_definition(channel, HISTORICAL_CHANNEL_RULES_V4).unwrap();
+            assert_eq!(frozen.rules_version(), HISTORICAL_CHANNEL_RULES_V4);
+            assert_eq!(
+                frozen.initial_default_api(),
+                channel.definition().default_generation_api().unwrap().id,
+                "{channel:?} V4 default must match the frozen definition"
+            );
+            for api in frozen.apis() {
+                let live = channel.definition().api(api.api_id).unwrap();
+                assert_eq!(api.request_contract, live.request_contract, "{channel:?}");
+                assert_eq!(
+                    api.supports_streaming, live.supports_streaming,
+                    "{channel:?}"
+                );
+                assert_eq!(
+                    api.operations,
+                    live.operations.to_vec(),
+                    "{channel:?} V4 operations must match the frozen declaration"
+                );
+            }
+            api_count += frozen.apis().len();
+        }
+        assert_eq!(api_count, 36);
+        for channel in [ChannelType::Openrouter, ChannelType::OpencodeZen] {
+            assert_eq!(
+                channel_rules_definition(channel, HISTORICAL_CHANNEL_RULES_V4),
+                Err(ChannelRulesRegistryError::UnsupportedRulesVersion)
+            );
+        }
+
+        // CLIProxyAPI declares its Gemini entry conversation-only even though
+        // the shared Gemini contract also implements image operations, so the
+        // frozen registry must record the explicit subset rather than derive
+        // every row from its request contract.
+        for version in [HISTORICAL_CHANNEL_RULES_V4, CHANNEL_RULES_VERSION] {
+            let cli = channel_rules_definition(ChannelType::Cliproxyapi, version).unwrap();
+            let gemini = cli.api(I::GenerateContent).unwrap();
+            assert_eq!(
+                gemini.operations,
+                vec![O::Conversation],
+                "rules {version:?}"
+            );
+            assert!(!frozen_operations_include_image(I::GenerateContent, &cli));
+        }
+
+        let siliconflow =
+            channel_rules_definition(ChannelType::Siliconflow, HISTORICAL_CHANNEL_RULES_V4)
+                .unwrap();
+        assert!(
+            !siliconflow
+                .api(I::ImagesGenerations)
+                .unwrap()
+                .supports_streaming
+        );
+        assert!(siliconflow.supports_operation(O::ImageEdit));
+        let openai =
+            channel_rules_definition(ChannelType::Openai, HISTORICAL_CHANNEL_RULES_V4).unwrap();
+        assert!(openai.supports_operation(O::ImageGeneration));
+        assert!(!openai.supports_operation(O::Rerank));
+    }
+
+    fn frozen_operations_include_image(api: ChannelApiId, rules: &ChannelRulesDefinition) -> bool {
+        rules
+            .api(api)
+            .unwrap()
+            .operations
+            .contains(&crate::enums::RequestOperation::ImageGeneration)
     }
 
     #[test]

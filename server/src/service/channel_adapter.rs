@@ -167,6 +167,9 @@ pub(crate) fn resolve_channel_request_target(
         E::ChatCompletions => append_segments(&mut url, &["chat", "completions"]),
         E::ImagesGenerations => append_segments(&mut url, &["images", "generations"]),
         E::ImagesEdits => append_segments(&mut url, &["images", "edits"]),
+        // OpenRouter serves generation and reference-image editing from one
+        // `/images` route; Cyder never fabricates an upstream `/images/edits`.
+        E::OpenrouterImages => append_segments(&mut url, &["images"]),
         E::Embeddings => append_segments(&mut url, &["embeddings"]),
         E::Messages => append_segments(&mut url, &["messages"]),
         E::DeepseekMessages => append_segments(&mut url, &["anthropic", "v1", "messages"]),
@@ -239,7 +242,7 @@ mod tests {
     use axum::http::HeaderValue;
     use cyder_domain::channel::{
         ChannelApiId, ChannelType, CompatibleApiRootConfig, DeploymentRootConfig,
-        KnownApiRootConfig, VertexChannelConfig,
+        KnownApiRootConfig, OpenrouterChannelConfig, VertexChannelConfig,
     };
 
     use super::*;
@@ -285,6 +288,15 @@ mod tests {
             ChannelType::ResponsesCompatible => ChannelConfig::ResponsesCompatible(compatible()),
             ChannelType::AnthropicCompatible => ChannelConfig::AnthropicCompatible(compatible()),
             ChannelType::GeminiCompatible => ChannelConfig::GeminiCompatible(compatible()),
+            ChannelType::Openrouter => ChannelConfig::Openrouter(OpenrouterChannelConfig {
+                generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+                    channel_type,
+                ),
+                base_url_override: Some("https://gateway.example/openrouter".to_string()),
+                use_proxy: true,
+                options: cyder_domain::channel::OpenRouterOptions::default(),
+            }),
+            ChannelType::OpencodeZen => ChannelConfig::OpencodeZen(known()),
         }
     }
 
@@ -758,6 +770,269 @@ mod tests {
                     (api.auth == ChannelApiAuth::AnthropicApiKey).then_some(ANTHROPIC_VERSION),
                 );
             }
+        }
+    }
+
+    #[test]
+    fn r104_r107_targets_auth_and_stream_actions_are_exact_and_secret_free() {
+        use ChannelApiId as I;
+        use ChannelType as C;
+        let credential = ProviderCredential::for_test(9, "r10407-provider-secret");
+
+        for (channel, api, mode, expected) in [
+            (
+                C::Openrouter,
+                I::ChatCompletions,
+                ChannelRequestMode::NonStream,
+                "https://gateway.example/openrouter/chat/completions",
+            ),
+            (
+                C::Openrouter,
+                I::Responses,
+                ChannelRequestMode::NonStream,
+                "https://gateway.example/openrouter/responses",
+            ),
+            (
+                C::Openrouter,
+                I::Messages,
+                ChannelRequestMode::NonStream,
+                "https://gateway.example/openrouter/messages",
+            ),
+            (
+                C::Openrouter,
+                I::ImagesGenerations,
+                ChannelRequestMode::NonStream,
+                "https://gateway.example/openrouter/images",
+            ),
+            (
+                C::Openrouter,
+                I::ImagesGenerations,
+                ChannelRequestMode::Stream,
+                "https://gateway.example/openrouter/images",
+            ),
+            (
+                C::Openrouter,
+                I::Embeddings,
+                ChannelRequestMode::NonStream,
+                "https://gateway.example/openrouter/embeddings",
+            ),
+            (
+                C::Openrouter,
+                I::Rerank,
+                ChannelRequestMode::NonStream,
+                "https://gateway.example/openrouter/rerank",
+            ),
+            (
+                C::OpencodeZen,
+                I::ChatCompletions,
+                ChannelRequestMode::NonStream,
+                "https://gateway.example/root/chat/completions",
+            ),
+            (
+                C::OpencodeZen,
+                I::Responses,
+                ChannelRequestMode::Stream,
+                "https://gateway.example/root/responses",
+            ),
+            (
+                C::OpencodeZen,
+                I::Messages,
+                ChannelRequestMode::NonStream,
+                "https://gateway.example/root/messages",
+            ),
+            (
+                C::OpencodeZen,
+                I::GenerateContent,
+                ChannelRequestMode::NonStream,
+                "https://gateway.example/root/models/model-1:generateContent",
+            ),
+            (
+                C::OpencodeZen,
+                I::GenerateContent,
+                ChannelRequestMode::Stream,
+                "https://gateway.example/root/models/model-1:streamGenerateContent?alt=sse",
+            ),
+        ] {
+            let target =
+                resolve_channel_request_target(&config(channel), id(channel, api), "model-1", mode)
+                    .unwrap();
+            assert_eq!(
+                target.url().as_str(),
+                expected,
+                "{channel:?}/{api:?}/{mode:?}"
+            );
+            assert_eq!(target.method(), Method::POST);
+            assert_eq!(
+                target.request_contract().accepts_patch(),
+                api != I::Embeddings && api != I::Rerank,
+                "{channel:?}/{api:?} Patch acceptance"
+            );
+            assert!(
+                !target.url().as_str().contains("r10407-provider-secret")
+                    && !target.url().as_str().contains("sk-")
+                    && target.url().username().is_empty()
+                    && target.url().password().is_none(),
+                "no credential may be placed in the target URL"
+            );
+        }
+
+        // OpenRouter authenticates every entry, including Messages, with the
+        // platform Bearer key. Zen splits its carriers per entry.
+        for (channel, api, expected_header) in [
+            (C::OpencodeZen, I::ChatCompletions, "authorization"),
+            (C::OpencodeZen, I::Responses, "authorization"),
+            (C::OpencodeZen, I::Messages, "x-api-key"),
+            (C::OpencodeZen, I::GenerateContent, "x-goog-api-key"),
+        ] {
+            let target = resolve_channel_request_target(
+                &config(channel),
+                id(channel, api),
+                "model-1",
+                ChannelRequestMode::NonStream,
+            )
+            .unwrap();
+            let mut headers = HeaderMap::new();
+            headers.insert("authorization", HeaderValue::from_static("Bearer stale"));
+            headers.insert("x-api-key", HeaderValue::from_static("stale"));
+            headers.insert("x-goog-api-key", HeaderValue::from_static("stale"));
+            apply_channel_request_authentication(&mut headers, &target, &credential).unwrap();
+            let present = ["authorization", "x-api-key", "x-goog-api-key"]
+                .into_iter()
+                .filter(|name| headers.contains_key(*name))
+                .collect::<Vec<_>>();
+            assert_eq!(present, [expected_header], "{channel:?}/{api:?}");
+            assert_eq!(
+                headers[expected_header],
+                if api == I::Messages {
+                    "r10407-provider-secret"
+                } else if api == I::GenerateContent {
+                    "r10407-provider-secret"
+                } else {
+                    "Bearer r10407-provider-secret"
+                }
+            );
+            assert_eq!(
+                headers.contains_key(ANTHROPIC_VERSION_HEADER),
+                api == I::Messages,
+                "{channel:?}/{api:?}"
+            );
+        }
+        for api in [
+            I::ChatCompletions,
+            I::Responses,
+            I::Messages,
+            I::ImagesGenerations,
+            I::Embeddings,
+            I::Rerank,
+        ] {
+            let target = resolve_channel_request_target(
+                &config(C::Openrouter),
+                id(C::Openrouter, api),
+                "model-1",
+                ChannelRequestMode::NonStream,
+            )
+            .unwrap();
+            assert_eq!(target.auth(), ChannelApiAuth::BearerApiKey, "{api:?}");
+            let mut headers = HeaderMap::new();
+            headers.insert("x-api-key", HeaderValue::from_static("stale"));
+            headers.insert("x-goog-api-key", HeaderValue::from_static("stale"));
+            apply_channel_request_authentication(&mut headers, &target, &credential).unwrap();
+            assert_eq!(
+                headers.get("authorization").unwrap(),
+                "Bearer r10407-provider-secret"
+            );
+            assert!(!headers.contains_key("x-api-key"));
+            assert!(!headers.contains_key("x-goog-api-key"));
+            assert!(!headers.contains_key(ANTHROPIC_VERSION_HEADER));
+        }
+
+        // Utility entries never stream.
+        for (channel, api) in [(C::Openrouter, I::Embeddings), (C::Openrouter, I::Rerank)] {
+            assert_eq!(
+                resolve_channel_request_target(
+                    &config(channel),
+                    id(channel, api),
+                    "model-1",
+                    ChannelRequestMode::Stream
+                ),
+                Err(ChannelAdapterError::StreamingUnsupported),
+            );
+        }
+    }
+
+    #[test]
+    fn r104_r107_default_roots_do_not_duplicate_a_version_segment_or_keep_a_trailing_slash() {
+        use ChannelApiId as I;
+        use ChannelType as C;
+        for (channel, api, expected) in [
+            (
+                C::Openrouter,
+                I::ChatCompletions,
+                "https://openrouter.ai/api/v1/chat/completions",
+            ),
+            (
+                C::Openrouter,
+                I::ImagesGenerations,
+                "https://openrouter.ai/api/v1/images",
+            ),
+            (
+                C::Openrouter,
+                I::Rerank,
+                "https://openrouter.ai/api/v1/rerank",
+            ),
+            (
+                C::OpencodeZen,
+                I::ChatCompletions,
+                "https://opencode.ai/zen/v1/chat/completions",
+            ),
+            (
+                C::OpencodeZen,
+                I::Messages,
+                "https://opencode.ai/zen/v1/messages",
+            ),
+            (
+                C::OpencodeZen,
+                I::GenerateContent,
+                "https://opencode.ai/zen/v1/models/model-1:generateContent",
+            ),
+        ] {
+            let default_config = if channel == C::Openrouter {
+                ChannelConfig::Openrouter(OpenrouterChannelConfig::for_channel())
+            } else {
+                ChannelConfig::OpencodeZen(KnownApiRootConfig::for_channel(C::OpencodeZen))
+            };
+            let target = resolve_channel_request_target(
+                &default_config,
+                id(channel, api),
+                "model-1",
+                ChannelRequestMode::NonStream,
+            )
+            .unwrap();
+            assert_eq!(target.url().as_str(), expected);
+            assert_eq!(
+                target.url().as_str().matches("/v1/").count(),
+                1,
+                "the platform root keeps exactly one /v1 and the path adds none"
+            );
+        }
+        // A trailing slash and an already versioned override both stay single.
+        for root in [
+            "https://mock.example/service/nested/",
+            "https://mock.example/service/nested",
+        ] {
+            let mut openrouter = OpenrouterChannelConfig::for_channel();
+            openrouter.base_url_override = Some(root.to_string());
+            let target = resolve_channel_request_target(
+                &ChannelConfig::Openrouter(openrouter),
+                id(C::Openrouter, I::ChatCompletions),
+                "model-1",
+                ChannelRequestMode::NonStream,
+            )
+            .unwrap();
+            assert_eq!(
+                target.url().as_str(),
+                format!("{}/chat/completions", root.trim_end_matches('/'))
+            );
         }
     }
 

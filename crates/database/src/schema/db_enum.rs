@@ -354,6 +354,8 @@ db_enum_mapping!(
         Clinepass => "CLINEPASS",
         Cliproxyapi => "CLIPROXYAPI",
         Siliconflow => "SILICONFLOW",
+        Openrouter => "OPENROUTER",
+        OpencodeZen => "OPENCODE_ZEN",
     ]
 );
 db_enum_mapping!(

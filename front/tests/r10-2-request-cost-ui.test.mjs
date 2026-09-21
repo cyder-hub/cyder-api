@@ -8,29 +8,40 @@ const read = (path) => readFile(new URL(path, ROOT), "utf8");
 test("V17 request projection expands typed component evidence without legacy DTOs", async () => {
   const [types, usage, cost, table, diagnostics] = await Promise.all([
     read("src/services/types/records.ts"),
-    read("src/pages/record/components/RecordUsagePanel.vue"),
-    read("src/pages/record/components/RecordCostPanel.vue"),
+    read("src/pages/record/components/RecordUsageCostPanel.vue"),
+    read("src/pages/record/composables/recordUsageCost.ts"),
     read("src/pages/record/components/RecordTable.vue"),
     read("src/pages/record/components/RecordDiagnosticsPanel.vue"),
   ]);
   for (const retired of ["ModelKind", "model_kind", "UsageMeter", "UsageAggregate", "usage_fact"]) {
     assert.doesNotMatch(types, new RegExp(retired));
   }
-  for (const field of ["usage_quantities", "image_results", "cost_components", "credit_settlement", "diagnostics"]) {
+  for (const field of [
+    "usage_quantities",
+    "image_results",
+    "cost_components",
+    "cost_lines",
+    "unit_amount_picos",
+    "credit_settlement",
+    "diagnostics",
+  ]) {
     assert.match(types, new RegExp(field));
   }
-  assert.match(usage, /record\.usage_quantities/);
+  assert.match(cost, /record\.usage_quantities/);
+  assert.match(cost, /record\.cost_lines/);
+  assert.match(cost, /line\.unit_amount_picos/);
+  assert.match(cost, /line\.amount_picos/);
+  assert.match(cost, /summary\.known_source_amount_picos/);
+  assert.match(cost, /summary\.usd_amount_picos/);
+  assert.match(cost, /rating_status === "FREE"/);
+  assert.doesNotMatch(cost, /reduce\(|amount_picos\s*\+/);
   assert.match(usage, /record\.image_results/);
   assert.match(usage, /recordV2\.produced/);
   assert.match(usage, /recordV2\.materialized/);
   assert.match(usage, /recordV2\.delivery/);
+  assert.match(usage, /recordV2\.unknownComponents/);
+  assert.match(usage, /record\.credit_settlement/);
   assert.doesNotMatch(usage, /<img\b|https?:\/\//i);
-  assert.match(cost, /component\.source_amount_picos/);
-  assert.match(cost, /component\.usd_amount_picos/);
-  assert.match(cost, /settlementFor\(component\.component_ordinal\)/);
-  assert.match(cost, /issue_code/);
-  assert.match(cost, /missingSourceAmount/);
-  assert.doesNotMatch(cost, /cost_components\.reduce|source_amount_picos\s*\+/);
   assert.match(table, /single_source_currency/);
   assert.match(table, /mixedCurrencies/);
   assert.match(table, /unknown_component_count === 0/);
@@ -117,7 +128,7 @@ test("raw payload bytes remain transient and remote images are never loaded", as
     read("src/pages/record/composables/useRecordPayload.ts"),
     read("src/pages/record/payload-analysis/workerClient.ts"),
     read("src/store/requestRecordStore.ts"),
-    read("src/pages/record/components/RecordUsagePanel.vue"),
+    read("src/pages/record/components/RecordUsageCostPanel.vue"),
   ]);
   for (const source of [page, payload, worker, store, usage]) {
     assert.doesNotMatch(source, /localStorage|sessionStorage|indexedDB/);

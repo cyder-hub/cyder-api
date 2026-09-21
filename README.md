@@ -36,7 +36,7 @@ Current code already provides:
 
 - four public downstream protocol families: OpenAI, Responses, Anthropic, and Gemini
 - four upstream wire families: OpenAI, Responses, Anthropic, and Gemini
-- twelve Provider Channel types, including dedicated CLIProxyAPI deployment-root and SiliconFlow API-root contracts
+- fourteen Provider Channel types, including dedicated CLIProxyAPI deployment-root and SiliconFlow API-root contracts, plus OpenRouter and per-instance OpenCode Zen
 - Ollama deployments connect through an ordinary `OPENAI_COMPATIBLE` Provider Channel whose API root points at Ollama's OpenAI-compatible `/v1`; native Ollama endpoints are not a Cyder gateway contract
 - deep request/response transformation, including streaming, tool calls, reasoning, and multimodal content
 - provider, model, and downstream API key management
@@ -330,17 +330,20 @@ semantics, and troubleshooting workflow are documented in the
 ### RequestRecord evidence and operations
 
 The current terminal schema uses the R10.1 base followed by the R10.3, R10.2,
-and R10.6/R10.8 increments. A new database runs the full four-step chain; an
-existing database at any contiguous prefix runs its pending increments in one
-outer transaction. The R10.2 increment retains Manager authentication,
+R10.6/R10.8, and R10.4/R10.7 increments. A new database runs the full five-step
+chain; an existing database at any contiguous prefix runs its pending
+increments in one outer transaction. The R10.2 increment retains Manager authentication,
 all downstream API Keys and governance state, Provider/Model/Logical/Patch
 configuration, non-request Credit state, FX, and Provider credentials while
 rebuilding incompatible request, pricing, Usage, Cost, settlement,
 Artifact-metadata, metric, and analysis structures; see
 [`docs/r10.2-operator-cutover.md`](docs/r10.2-operator-cutover.md).
-The R10.6/R10.8 increment then adds CLIProxyAPI, SiliconFlow, and Rules V4 while
-preserving the complete current database graph; it never requires an empty
-replacement database. See [CLIProxyAPI and SiliconFlow](docs/cliproxyapi-siliconflow.md).
+The R10.6/R10.8 increment adds CLIProxyAPI, SiliconFlow, and Rules V4, and the
+R10.4/R10.7 increment adds OpenRouter and OpenCode Zen under Rules V5 while
+preserving the complete current database graph; neither increment requires an
+empty replacement database. See [CLIProxyAPI and
+SiliconFlow](docs/cliproxyapi-siliconflow.md) and [OpenRouter and OpenCode
+Zen](docs/openrouter-opencode-zen.md).
 
 The six registered business operations are `CONVERSATION`,
 `IMAGE_GENERATION`, `IMAGE_EDIT`, `EMBEDDING`, `RERANK`, and `COUNT_TOKENS`.
@@ -640,8 +643,9 @@ OpenAI-Compatible](docs/ollama-openai-compatible.md) for the supported
 Matrix](docs/protocol-compatibility.md) for exact routes, profiles, current
 generation cells, utility boundaries, and evidence. Configuration, API
 selection, image/Utility behavior, usage/cost boundaries, and retained upgrade
-steps for the two newest channels are in [CLIProxyAPI and
-SiliconFlow](docs/cliproxyapi-siliconflow.md).
+steps for the newest channels are in [CLIProxyAPI and
+SiliconFlow](docs/cliproxyapi-siliconflow.md) and [OpenRouter and OpenCode
+Zen](docs/openrouter-opencode-zen.md).
 
 ### System Endpoints
 

@@ -35,6 +35,61 @@ pub struct DeploymentRootConfig {
     pub generation_api_policy: GenerationApiPolicy,
 }
 
+/// The only channel that currently owns a typed option set. `options` and the
+/// flag inside it are normalized to `true` when absent; an explicit `false` is
+/// preserved; null, a wrong type, an unknown sibling option and this option
+/// carried by a different channel are all refused.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, bincode::Encode, bincode::Decode,
+)]
+#[serde(deny_unknown_fields)]
+pub struct OpenRouterOptions {
+    #[serde(default = "default_true")]
+    pub enforce_parameter_support: bool,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+impl Default for OpenRouterOptions {
+    fn default() -> Self {
+        Self {
+            enforce_parameter_support: true,
+        }
+    }
+}
+
+impl OpenRouterOptions {
+    pub fn validate(&self, channel_type: ChannelType) -> Result<(), ChannelConfigError> {
+        if channel_type != ChannelType::Openrouter {
+            return Err(ChannelConfigError::InvalidFields);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, bincode::Encode, bincode::Decode)]
+#[serde(deny_unknown_fields)]
+pub struct OpenrouterChannelConfig {
+    pub base_url_override: Option<String>,
+    pub use_proxy: bool,
+    pub generation_api_policy: GenerationApiPolicy,
+    #[serde(default)]
+    pub options: OpenRouterOptions,
+}
+
+impl OpenrouterChannelConfig {
+    pub fn for_channel() -> Self {
+        Self {
+            base_url_override: None,
+            use_proxy: false,
+            generation_api_policy: GenerationApiPolicy::initial(ChannelType::Openrouter),
+            options: OpenRouterOptions::default(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, bincode::Encode, bincode::Decode)]
 #[serde(deny_unknown_fields)]
 pub struct VertexChannelConfig {
@@ -83,6 +138,8 @@ pub enum ChannelConfig {
     Clinepass(KnownApiRootConfig),
     Cliproxyapi(DeploymentRootConfig),
     Siliconflow(KnownApiRootConfig),
+    Openrouter(OpenrouterChannelConfig),
+    OpencodeZen(KnownApiRootConfig),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
@@ -122,7 +179,54 @@ pub struct ChannelTypeSwitch {
     pub generation_policy_switch: GenerationApiPolicySwitch,
 }
 
+/// The minimal, strongly typed channel request policy that Service freezes into
+/// one plan and hands to Transform. Transform never reads the database or any
+/// global configuration; the assessment keeps this value for post-Patch checks.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    bincode::Encode,
+    bincode::Decode,
+)]
+#[serde(deny_unknown_fields)]
+pub struct ChannelRequestPolicy {
+    /// `Some` only for the OpenRouter conversation APIs. `Some(true)` requires
+    /// `provider.require_parameters: true` on the final request; `Some(false)`
+    /// injects nothing and preserves the caller's value.
+    pub enforce_parameter_support: Option<bool>,
+}
+
+impl ChannelRequestPolicy {
+    pub const fn requires_parameter_support(self) -> bool {
+        matches!(self.enforce_parameter_support, Some(true))
+    }
+
+    /// The old generic OpenAI-wire usage rule forces `include_usage: true`.
+    /// OpenRouter returns usage automatically, so that rule must not run for
+    /// it; every other channel keeps the existing behaviour.
+    pub const fn forces_openai_stream_usage(self) -> bool {
+        self.enforce_parameter_support.is_none()
+    }
+}
+
 impl ChannelConfig {
+    /// Only an OpenRouter instance owns the parameter-support policy. Every
+    /// other channel freezes the empty policy.
+    pub fn request_policy(&self) -> ChannelRequestPolicy {
+        match self {
+            Self::Openrouter(config) => ChannelRequestPolicy {
+                enforce_parameter_support: Some(config.options.enforce_parameter_support),
+            },
+            _ => ChannelRequestPolicy::default(),
+        }
+    }
+
     pub fn generation_api_policy(&self) -> &GenerationApiPolicy {
         match self {
             Self::Openai(c)
@@ -130,7 +234,9 @@ impl ChannelConfig {
             | Self::Gemini(c)
             | Self::Deepseek(c)
             | Self::Clinepass(c)
-            | Self::Siliconflow(c) => &c.generation_api_policy,
+            | Self::Siliconflow(c)
+            | Self::OpencodeZen(c) => &c.generation_api_policy,
+            Self::Openrouter(c) => &c.generation_api_policy,
             Self::OpenaiCompatible(c)
             | Self::ResponsesCompatible(c)
             | Self::AnthropicCompatible(c)
@@ -147,7 +253,9 @@ impl ChannelConfig {
             | Self::Gemini(c)
             | Self::Deepseek(c)
             | Self::Clinepass(c)
-            | Self::Siliconflow(c) => c.generation_api_policy = policy,
+            | Self::Siliconflow(c)
+            | Self::OpencodeZen(c) => c.generation_api_policy = policy,
+            Self::Openrouter(c) => c.generation_api_policy = policy,
             Self::OpenaiCompatible(c)
             | Self::ResponsesCompatible(c)
             | Self::AnthropicCompatible(c)
@@ -174,6 +282,8 @@ impl ChannelConfig {
             Self::Clinepass(_) => ChannelType::Clinepass,
             Self::Cliproxyapi(_) => ChannelType::Cliproxyapi,
             Self::Siliconflow(_) => ChannelType::Siliconflow,
+            Self::Openrouter(_) => ChannelType::Openrouter,
+            Self::OpencodeZen(_) => ChannelType::OpencodeZen,
             Self::VertexAi(_) => ChannelType::VertexAi,
             Self::OpenaiCompatible(_) => ChannelType::OpenaiCompatible,
             Self::ResponsesCompatible(_) => ChannelType::ResponsesCompatible,
@@ -189,7 +299,9 @@ impl ChannelConfig {
             | Self::Gemini(c)
             | Self::Deepseek(c)
             | Self::Clinepass(c)
-            | Self::Siliconflow(c) => c.use_proxy,
+            | Self::Siliconflow(c)
+            | Self::OpencodeZen(c) => c.use_proxy,
+            Self::Openrouter(c) => c.use_proxy,
             Self::OpenaiCompatible(c)
             | Self::ResponsesCompatible(c)
             | Self::AnthropicCompatible(c)
@@ -206,7 +318,9 @@ impl ChannelConfig {
             | Self::Gemini(c)
             | Self::Deepseek(c)
             | Self::Clinepass(c)
-            | Self::Siliconflow(c) => c.base_url_override.as_deref(),
+            | Self::Siliconflow(c)
+            | Self::OpencodeZen(c) => c.base_url_override.as_deref(),
+            Self::Openrouter(c) => c.base_url_override.as_deref(),
             Self::OpenaiCompatible(c)
             | Self::ResponsesCompatible(c)
             | Self::AnthropicCompatible(c)
@@ -219,6 +333,9 @@ impl ChannelConfig {
     pub fn validate(&self) -> Result<(), ChannelConfigError> {
         self.generation_api_policy()
             .validate_for(self.channel_type())?;
+        if let Self::Openrouter(config) = self {
+            config.options.validate(self.channel_type())?;
+        }
         self.validate_connection()
     }
 
@@ -329,6 +446,20 @@ impl ChannelConfig {
                 }
                 Self::Cliproxyapi(parse(json)?)
             }
+            ChannelType::Openrouter => {
+                // The shape exists only for a new ChannelType, so Config V1
+                // has no meaning for it and is refused instead of defaulted.
+                if structure_version == 1 {
+                    return Err(ChannelConfigError::UnsupportedVersion);
+                }
+                Self::Openrouter(parse(json)?)
+            }
+            ChannelType::OpencodeZen => {
+                if structure_version == 1 {
+                    return Err(ChannelConfigError::UnsupportedVersion);
+                }
+                Self::OpencodeZen(parse(json)?)
+            }
             ChannelType::VertexAi => Self::VertexAi(if structure_version == 1 {
                 let c: VertexV1 = parse(json)?;
                 VertexChannelConfig {
@@ -357,7 +488,9 @@ impl ChannelConfig {
             | Self::Gemini(c)
             | Self::Deepseek(c)
             | Self::Clinepass(c)
-            | Self::Siliconflow(c) => serde_json::to_string(c),
+            | Self::Siliconflow(c)
+            | Self::OpencodeZen(c) => serde_json::to_string(c),
+            Self::Openrouter(c) => serde_json::to_string(c),
             Self::OpenaiCompatible(c)
             | Self::ResponsesCompatible(c)
             | Self::AnthropicCompatible(c)
@@ -441,6 +574,15 @@ impl ChannelConfig {
                 use_proxy,
                 generation_api_policy: generation_policy_switch.policy.clone(),
             };
+            // The typed option set is channel-owned, so a switch into
+            // OpenRouter starts from the code default rather than carrying
+            // another channel's options.
+            let openrouter = || OpenrouterChannelConfig {
+                base_url_override: root.clone(),
+                use_proxy,
+                generation_api_policy: generation_policy_switch.policy.clone(),
+                options: OpenRouterOptions::default(),
+            };
             let compatible = || {
                 root.clone()
                     .map(|base_url| CompatibleApiRootConfig {
@@ -457,6 +599,8 @@ impl ChannelConfig {
                 ChannelType::Deepseek => Self::Deepseek(known()),
                 ChannelType::Clinepass => Self::Clinepass(known()),
                 ChannelType::Siliconflow => Self::Siliconflow(known()),
+                ChannelType::Openrouter => Self::Openrouter(openrouter()),
+                ChannelType::OpencodeZen => Self::OpencodeZen(known()),
                 ChannelType::Cliproxyapi => Self::Cliproxyapi(
                     root.clone()
                         .map(|base_url| DeploymentRootConfig {

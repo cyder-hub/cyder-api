@@ -9,6 +9,7 @@ fn test_openai_request_to_unified() {
         model: "gpt-4".to_string(),
         messages: vec![
             OpenAiMessage {
+                images: None,
                 role: "system".to_string(),
                 content: Some(OpenAiContent::Text(
                     "You are a helpful assistant.".to_string(),
@@ -20,6 +21,7 @@ fn test_openai_request_to_unified() {
                 refusal: None,
             },
             OpenAiMessage {
+                images: None,
                 role: "user".to_string(),
                 content: Some(OpenAiContent::Text("Hello".to_string())),
                 reasoning_content: None,
@@ -230,6 +232,7 @@ fn test_openai_response_to_unified() {
         choices: vec![OpenAiChoice {
             index: 0,
             message: OpenAiMessage {
+                images: None,
                 role: "assistant".to_string(),
                 content: Some(OpenAiContent::Text("Hi there!".to_string())),
                 reasoning_content: None,
@@ -328,6 +331,7 @@ fn test_openai_response_to_unified_promotes_refusal() {
         choices: vec![OpenAiChoice {
             index: 0,
             message: OpenAiMessage {
+                images: None,
                 role: "assistant".to_string(),
                 content: Some(OpenAiContent::Text("safe answer".to_string())),
                 reasoning_content: None,
@@ -405,6 +409,7 @@ fn test_openai_chunk_to_unified() {
         choices: vec![OpenAiChunkChoice {
             index: 0,
             delta: OpenAiChunkDelta {
+                images: None,
                 role: Some("assistant".to_string()),
                 content: Some("Hello".to_string()),
                 reasoning_content: None,
@@ -451,6 +456,7 @@ fn test_openai_chunk_to_unified_stream_events_with_reasoning_and_text() {
             choices: vec![OpenAiChunkChoice {
                 index: 0,
                 delta: OpenAiChunkDelta {
+                    images: None,
                     role: Some("assistant".to_string()),
                     content: Some(String::new()),
                     reasoning_content: Some("step one".to_string()),
@@ -496,6 +502,7 @@ fn test_openai_chunk_to_unified_stream_events_with_reasoning_and_text() {
             choices: vec![OpenAiChunkChoice {
                 index: 0,
                 delta: OpenAiChunkDelta {
+                    images: None,
                     role: None,
                     content: Some("Hello".to_string()),
                     reasoning_content: None,
@@ -540,6 +547,7 @@ fn test_openai_chunk_to_unified_stream_events_with_reasoning_and_text() {
             choices: vec![OpenAiChunkChoice {
                 index: 0,
                 delta: OpenAiChunkDelta {
+                    images: None,
                     role: None,
                     content: Some(String::new()),
                     reasoning_content: None,
@@ -585,6 +593,7 @@ fn test_openai_chunk_to_unified_stream_events_drops_late_reasoning_after_text_st
             choices: vec![OpenAiChunkChoice {
                 index: 0,
                 delta: OpenAiChunkDelta {
+                    images: None,
                     role: None,
                     content: None,
                     reasoning_content: Some("too late".to_string()),
@@ -621,6 +630,7 @@ fn test_openai_chunk_to_unified_stream_events_emits_tool_call_stop_on_tool_calls
             choices: vec![OpenAiChunkChoice {
                 index: 0,
                 delta: OpenAiChunkDelta {
+                    images: None,
                     role: Some("assistant".to_string()),
                     content: None,
                     reasoning_content: None,
@@ -679,6 +689,7 @@ fn test_openai_chunk_to_unified_stream_events_emits_tool_call_stop_on_tool_calls
             choices: vec![OpenAiChunkChoice {
                 index: 0,
                 delta: OpenAiChunkDelta {
+                    images: None,
                     role: None,
                     content: None,
                     reasoning_content: None,
@@ -830,4 +841,123 @@ fn test_unified_request_to_openai_ignores_unregistered_passthrough_keys() {
     assert_eq!(openai_request.logprobs, None);
     assert_eq!(openai_request.top_logprobs, None);
     assert!(openai_request.reasoning_effort.is_none());
+}
+
+#[test]
+fn r104_r107_openrouter_chat_images_survive_the_projection_they_are_allowed_on() {
+    let inline = "data:image/png;base64,aGVsbG8tc3ludGhldGljLXBuZw==";
+    let remote = "https://images.example.invalid/generated-2.png";
+    let response = |images: Value| {
+        json!({
+            "id": "gen-chat-images",
+            "object": "chat.completion",
+            "created": 1748372400,
+            "model": "example-vendor/example-chat-model",
+            "choices": [{
+                "index": 0,
+                "finish_reason": "stop",
+                "message": {
+                    "role": "assistant",
+                    "content": "here is the image",
+                    "images": images
+                }
+            }]
+        })
+    };
+    let both = response(json!([
+        {"type": "image_url", "image_url": {"url": inline}},
+        {"type": "image_url", "image_url": {"url": remote, "detail": "auto"}}
+    ]));
+    // The platform's own carrier counts as delivered output.
+    assert_eq!(
+        crate::transform::response::materialized_response_output_image_count(
+            &both,
+            UpstreamProtocol::Openai
+        ),
+        Some(2)
+    );
+
+    // The same wire is delivered verbatim: the platform's native carrier keeps
+    // both payloads, including the media type inside the data URL.
+    let same_wire = crate::transform::response::transform_result(
+        &crate::test_transform_context(),
+        both,
+        UpstreamProtocol::Openai,
+        DownstreamProtocol::Openai,
+    )
+    .expect("same-wire chat images must pass through");
+    let images = same_wire
+        .value
+        .0
+        .pointer("/choices/0/message/images")
+        .and_then(Value::as_array)
+        .expect("the native carrier is preserved");
+    assert_eq!(images.len(), 2);
+    assert_eq!(images[0]["image_url"]["url"], inline);
+    assert_eq!(images[1]["image_url"]["url"], remote);
+
+    // A cross-wire projection decodes the inline payload into image bytes, so
+    // the other wire carries the same picture rather than a link.
+    let cross_wire = crate::transform::response::transform_result(
+        &crate::test_transform_context(),
+        response(json!([{"type": "image_url", "image_url": {"url": inline}}])),
+        UpstreamProtocol::Openai,
+        DownstreamProtocol::Gemini,
+    )
+    .expect("the recorded inline payload must decode");
+    let parts = cross_wire
+        .value
+        .0
+        .pointer("/candidates/0/content/parts")
+        .and_then(Value::as_array)
+        .expect("Gemini parts");
+    assert!(parts.iter().any(|part| {
+        part["inlineData"]["mimeType"] == "image/png"
+            && part["inlineData"]["data"] == "aGVsbG8tc3ludGhldGljLXBuZw=="
+    }));
+
+    // A remote reference has no lossless representation on that wire, so the
+    // delivery is refused instead of being rewritten as text.
+    let rejected = crate::transform::response::transform_result(
+        &crate::test_transform_context(),
+        response(json!([{"type": "image_url", "image_url": {"url": remote}}])),
+        UpstreamProtocol::Openai,
+        DownstreamProtocol::Gemini,
+    )
+    .expect_err("a remote chat image must not degrade into text");
+    assert!(
+        rejected.summary.facts.iter().any(|fact| {
+            fact.semantic_unit == cyder_domain::request_evidence::TransformSemanticUnit::ImageUrl
+                && fact.outcome
+                    == cyder_domain::request_evidence::TransformOutcomeKind::ExplicitReject
+        }),
+        "{:?}",
+        rejected.summary.facts
+    );
+
+    // A text-only answer keeps exactly one text part and invents no image.
+    let text_only = response(Value::Null);
+    let mut text_only = text_only;
+    text_only["choices"][0]["message"]
+        .as_object_mut()
+        .unwrap()
+        .remove("images");
+    assert_eq!(
+        crate::transform::response::materialized_response_output_image_count(
+            &text_only,
+            UpstreamProtocol::Openai
+        ),
+        Some(0)
+    );
+    let transformed = crate::transform::response::transform_result(
+        &crate::test_transform_context(),
+        text_only,
+        UpstreamProtocol::Openai,
+        DownstreamProtocol::Openai,
+    )
+    .unwrap();
+    assert_eq!(
+        transformed.value.0.pointer("/choices/0/message/content"),
+        Some(&json!("here is the image"))
+    );
 }

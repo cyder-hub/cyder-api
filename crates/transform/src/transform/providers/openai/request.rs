@@ -570,6 +570,7 @@ impl OpenAiRequestPayload {
                     || refusal.is_some()
                 {
                     generated_messages.push(OpenAiMessage {
+                        images: None,
                         role: if role == "tool" {
                             "user".to_owned()
                         } else {
@@ -598,6 +599,7 @@ impl OpenAiRequestPayload {
                 // 2. Add tool results as separate messages with 'tool' role
                 for result in tool_results {
                     generated_messages.push(OpenAiMessage {
+                        images: None,
                         role: "tool".to_string(),
                         content: Some(if deepseek {
                             deepseek_tool_result_content(&result.output)

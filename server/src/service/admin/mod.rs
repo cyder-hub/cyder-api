@@ -13,6 +13,7 @@ use self::credit_account::CreditAccountAdminService;
 use self::fx_rate::FxRateAdminService;
 use self::logical_model::LogicalModelAdminService;
 use self::model::ModelAdminService;
+use self::model_diagnostics::ModelDiagnosticsAdminService;
 use self::mutation::AdminMutationRunner;
 use self::provider::ProviderAdminService;
 use self::rate_card::RateCardAdminService;
@@ -28,6 +29,7 @@ pub mod event;
 pub mod fx_rate;
 pub mod logical_model;
 pub mod model;
+pub mod model_diagnostics;
 pub mod mutation;
 pub mod provider;
 pub mod rate_card;
@@ -55,6 +57,7 @@ pub struct AdminServices {
     pub api_key: Arc<ApiKeyAdminService>,
     pub logical_model: Arc<LogicalModelAdminService>,
     pub model: Arc<ModelAdminService>,
+    pub model_diagnostics: Arc<ModelDiagnosticsAdminService>,
     pub rate_card: Arc<RateCardAdminService>,
     pub request_patch: Arc<RequestPatchAdminService>,
     pub request_record: Arc<RequestRecordReadService>,
@@ -121,6 +124,9 @@ impl AdminServices {
             )),
             logical_model: Arc::new(LogicalModelAdminService::new(Arc::clone(&mutation_runner))),
             model: Arc::new(ModelAdminService::new(Arc::clone(&mutation_runner))),
+            model_diagnostics: Arc::new(ModelDiagnosticsAdminService::new(Arc::clone(
+                &mutation_runner,
+            ))),
             rate_card: Arc::new(RateCardAdminService::new(Arc::clone(&mutation_runner))),
             request_patch: Arc::new(RequestPatchAdminService::new(Arc::clone(&mutation_runner))),
             request_record: Arc::new(RequestRecordReadService::new(Arc::clone(&database))),
@@ -186,6 +192,10 @@ mod tests {
         assert!(Arc::ptr_eq(
             services.provider.mutation_runner(),
             services.model.mutation_runner(),
+        ));
+        assert!(Arc::ptr_eq(
+            services.provider.mutation_runner(),
+            services.model_diagnostics.mutation_runner(),
         ));
         assert!(Arc::ptr_eq(
             services.provider.mutation_runner(),

@@ -64,6 +64,7 @@ pub enum RequestArtifactContentReadError {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RequestRecordListFiltersInput {
+    pub request_source: Option<RequestRecordSourceFilter>,
     pub request_id: Option<String>,
     pub client_request_id: Option<String>,
     pub api_key_id: Option<i64>,
@@ -99,6 +100,12 @@ pub struct RequestRecordListFiltersInput {
     pub transform_failure_origin_is_null: Option<bool>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestRecordSourceFilter {
+    Standard,
+    AdminDiagnostic,
+}
+
 impl RequestRecordListFiltersInput {
     fn has_unsupported_filter(&self) -> bool {
         self.stream_mode.is_some()
@@ -109,6 +116,10 @@ impl RequestRecordListFiltersInput {
 
     fn into_v2(self) -> RequestListFiltersV2 {
         RequestListFiltersV2 {
+            request_source: self.request_source.map(|value| match value {
+                RequestRecordSourceFilter::Standard => "STANDARD".to_string(),
+                RequestRecordSourceFilter::AdminDiagnostic => "ADMIN_DIAGNOSTIC".to_string(),
+            }),
             request_id: self.request_id,
             client_request_id: self.client_request_id,
             api_key_id: self.api_key_id,

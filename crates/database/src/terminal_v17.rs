@@ -26,6 +26,7 @@ use thiserror::Error;
 
 use crate::{
     error::PersistenceError,
+    model_diagnostics::PreparedRequestDiagnosticContextV1,
     request_artifact::NewRequestArtifactRow,
     runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute},
 };
@@ -90,6 +91,7 @@ pub struct TerminalRequestInputV17 {
     pub error_summary_truncated: Option<bool>,
     pub error_summary_original_bytes: Option<i64>,
     pub channel: Option<ChannelSnapshotInputV17>,
+    pub diagnostic_context: Option<PreparedRequestDiagnosticContextV1>,
     pub billing_profiles: Vec<BillingProfileSnapshotV17>,
     pub envelope: EvidenceEnvelopeV17,
 }
@@ -138,6 +140,8 @@ impl From<diesel::result::Error> for TerminalStoreV17Error {
 struct DigestRow {
     #[diesel(sql_type = Binary)]
     evidence_content_sha256: Vec<u8>,
+    #[diesel(sql_type = Nullable<Binary>)]
+    diagnostic_context_sha256: Option<Vec<u8>>,
 }
 
 #[derive(QueryableByName)]
@@ -186,7 +190,14 @@ impl TerminalStoreV17 {
                         use diesel_async::AsyncConnection;
                         conn.transaction(async move |conn| {
                             if let Some(existing) = load_existing_digest(conn, &request_id).await? {
-                                return if existing.evidence_content_sha256 == digest {
+                                let diagnostic_digest = input
+                                    .diagnostic_context
+                                    .as_ref()
+                                    .map(|context| context.digest.as_slice());
+                                return if existing.evidence_content_sha256 == digest
+                                    && existing.diagnostic_context_sha256.as_deref()
+                                        == diagnostic_digest
+                                {
                                     Ok(TerminalPersistOutcomeV17::Existing)
                                 } else {
                                     Err(TerminalStoreV17Error::IdempotencyConflict)
@@ -247,7 +258,52 @@ fn validate_input(input: &TerminalRequestInputV17) -> Result<(), TerminalStoreV1
     if input.envelope.request_record().dispatched() != input.channel.is_some() {
         return Err(TerminalStoreV17Error::InvalidInput);
     }
+    let has_admin_channel = input
+        .channel
+        .as_ref()
+        .is_some_and(|channel| channel.selection_reason == "ADMIN_DIAGNOSTIC");
+    if has_admin_channel != (input.channel.is_some() && input.diagnostic_context.is_some()) {
+        return Err(TerminalStoreV17Error::InvalidInput);
+    }
+    if let Some(context) = &input.diagnostic_context {
+        let record = input.envelope.request_record();
+        let execution_mismatch = record.execution.as_ref().is_some_and(|execution| {
+            execution.actual_api.channel_type.as_str() != context.channel_type
+                || execution.actual_api.api_id.as_str() != context.api_id
+                || enum_text(&execution.request_contract)
+                    .map_or(true, |contract| contract != context.request_contract)
+                || execution.components.first().is_none_or(|component| {
+                    component.provider_id != context.provider_id
+                        || component.model_id != context.model_id
+                        || component.model_version_id != context.model_version_id
+                })
+        });
+        if context.payload.len()
+            > cyder_domain::model_diagnostics::MAX_DIAGNOSTIC_REQUEST_CONTEXT_BYTES
+            || context.operation != enum_text(&record.operation)?
+            || context.digest.len() != 32
+            || execution_mismatch
+            || input.channel.as_ref().is_some_and(|channel| {
+                channel.selection_reason != "ADMIN_DIAGNOSTIC"
+                    || channel.provider_version_id != context.provider_version_id
+                    || channel.provider_credential_id != context.provider_credential_id
+                    || channel.credential_form != context.credential_form
+            })
+        {
+            return Err(TerminalStoreV17Error::InvalidInput);
+        }
+    }
     Ok(())
+}
+
+impl TerminalRequestInputV17 {
+    pub fn canonical_size_bytes(&self) -> usize {
+        self.envelope.canonical_size_bytes()
+            + self
+                .diagnostic_context
+                .as_ref()
+                .map_or(0, PreparedRequestDiagnosticContextV1::canonical_size_bytes)
+    }
 }
 
 async fn load_existing_digest<C>(
@@ -271,7 +327,7 @@ where
     DigestRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
 {
     diesel_async::RunQueryDsl::get_result::<DigestRow>(
-        diesel::sql_query("SELECT evidence_content_sha256 FROM request_record WHERE request_id=$1")
+        diesel::sql_query("SELECT r.evidence_content_sha256,d.context_sha256 AS diagnostic_context_sha256 FROM request_record r LEFT JOIN request_diagnostic_context d ON d.request_record_id=r.record_id WHERE r.request_id=$1")
             .bind::<Text, _>(request_id),
         conn,
     )
@@ -322,12 +378,62 @@ where
         .bind::<Text,_>(&input.requested_model_name).bind::<Text,_>(&input.requested_model_namespace).bind::<Text,_>(&input.requested_model_variant).bind::<Text,_>(status).bind::<Text,_>(terminal_stage).bind::<Text,_>(&input.visibility)
         .bind::<Nullable<Text>,_>(input.error_code.as_deref()).bind::<BigInt,_>(input.received_at).bind::<BigInt,_>(input.persisted_at).bind::<BigInt,_>(input.total_duration_ms)
         .bind::<Nullable<BigInt>,_>(input.upstream_request_sent_after_ms).bind::<Nullable<BigInt>,_>(input.first_response_body_after_ms).bind::<Nullable<BigInt>,_>(input.first_token_after_ms).bind::<Binary,_>(digest.to_vec()), &mut *conn).await.map_err(PersistenceError::from)?;
+    insert_diagnostic_context(conn, input).await?;
     insert_detail_and_channel(conn, input).await?;
     insert_execution_and_usage(conn, input).await?;
     insert_cost(conn, input, digest).await?;
     insert_settlement(conn, input, transaction_id).await?;
     insert_diagnostics(conn, input).await?;
     insert_artifacts(conn, input).await?;
+    Ok(())
+}
+
+async fn insert_diagnostic_context<C>(
+    conn: &mut C,
+    input: &TerminalRequestInputV17,
+) -> Result<(), TerminalStoreV17Error>
+where
+    C: diesel_async::AsyncConnection + Send,
+    for<'a> &'a mut C: diesel_async::RunQueryDsl<C>,
+    C::Backend: DieselReserveSpecialization
+        + HasSqlType<BigInt>
+        + HasSqlType<Binary>
+        + HasSqlType<Bool>
+        + HasSqlType<Text>,
+    i64: ToSql<BigInt, C::Backend>,
+    bool: ToSql<Bool, C::Backend>,
+    str: ToSql<Text, C::Backend>,
+    Vec<u8>: ToSql<Binary, C::Backend>,
+{
+    let Some(context) = &input.diagnostic_context else {
+        return Ok(());
+    };
+    diesel_async::RunQueryDsl::execute(
+        diesel::sql_query("INSERT INTO request_diagnostic_context(request_record_id,schema_version,source,entry_kind,case_id,template_version,step_ordinal,provider_id,provider_version_id,model_id,model_version_id,channel_type,api_id,request_contract,operation,is_stream,provider_credential_id,credential_form,context_payload,context_sha256,created_at) VALUES($1,$2,'ADMIN_DIAGNOSTIC',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)")
+            .bind::<BigInt, _>(input.record_id)
+            .bind::<BigInt, _>(context.schema_version)
+            .bind::<Text, _>(&context.entry_kind)
+            .bind::<Text, _>(&context.case_id)
+            .bind::<BigInt, _>(context.template_version)
+            .bind::<BigInt, _>(context.step_ordinal)
+            .bind::<BigInt, _>(context.provider_id)
+            .bind::<BigInt, _>(context.provider_version_id)
+            .bind::<BigInt, _>(context.model_id)
+            .bind::<BigInt, _>(context.model_version_id)
+            .bind::<Text, _>(&context.channel_type)
+            .bind::<Text, _>(&context.api_id)
+            .bind::<Text, _>(&context.request_contract)
+            .bind::<Text, _>(&context.operation)
+            .bind::<Bool, _>(context.is_stream)
+            .bind::<BigInt, _>(context.provider_credential_id)
+            .bind::<Text, _>(&context.credential_form)
+            .bind::<Text, _>(&context.payload)
+            .bind::<Binary, _>(context.digest.clone())
+            .bind::<BigInt, _>(context.created_at),
+        &mut *conn,
+    )
+    .await
+    .map_err(PersistenceError::from)?;
     Ok(())
 }
 

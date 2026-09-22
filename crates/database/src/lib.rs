@@ -29,6 +29,7 @@ pub mod fx;
 pub mod fx_rate;
 pub mod logical_public_name;
 pub mod manager_auth;
+pub mod model_diagnostics;
 pub mod provider;
 pub mod query_v2;
 pub mod request_artifact;

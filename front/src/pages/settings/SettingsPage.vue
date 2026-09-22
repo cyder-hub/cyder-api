@@ -9,6 +9,7 @@ import SecurityPage from "@/pages/security/SecurityPage.vue";
 import PortableConfigSettingsSection from "./components/PortableConfigSettingsSection.vue";
 import SettingsCostAnalysisSection from "./components/SettingsCostAnalysisSection.vue";
 import SettingsFxSection from "./components/SettingsFxSection.vue";
+import SettingsModelDiagnosticsSection from "./components/SettingsModelDiagnosticsSection.vue";
 
 const { t } = useI18n();
 const route = useRoute();
@@ -16,7 +17,7 @@ const router = useRouter();
 
 async function revealSection() {
   await nextTick();
-  if (!["#security", "#cost-analysis", "#fx-rate", "#portable-config"].includes(route.hash)) return;
+  if (!["#security", "#model-diagnostics", "#cost-analysis", "#fx-rate", "#portable-config"].includes(route.hash)) return;
   document.querySelector(route.hash)?.scrollIntoView({ block: "start" });
 }
 
@@ -36,6 +37,7 @@ onMounted(revealSection);
     <main class="min-h-0 flex-1 overflow-y-auto">
       <div class="mx-auto flex w-full max-w-4xl flex-col gap-10 px-4 py-6 sm:px-6 sm:py-10">
         <SecurityPage />
+        <SettingsModelDiagnosticsSection />
         <SettingsCostAnalysisSection />
         <SettingsFxSection />
         <PortableConfigSettingsSection />

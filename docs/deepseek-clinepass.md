@@ -83,6 +83,13 @@ ClinePass 流式使用独立的平铺 SSE 合同，不套用此包装。正常 D
 
 DeepSeek Beta/FIM、Files、跨请求思考补全或缓存、图片生成、套餐查询与计价、模型远端发现、价格导入和其他 Cline 付费产品不在本次合同中。
 
+DeepSeek 原生 Responses 多轮历史允许原样回传合法的 `reasoning` 输出项，
+包括明文 `content`、`summary`、`encrypted_content` 和消息元数据。
+[官方兼容说明](https://api-docs.deepseek.com/guides/responses_api/)明确其使用明文
+`content`，不支持 `summary`/`encrypted_content` 的语义；不能仅因返回项携带这些字段
+就在网关拒绝，也不能宣称其支持 OpenAI 加密推理状态。跨协议转换仍拒绝无法表达的
+opaque history。对应回归使用完整原生历史和 mock 上游，不代表真实账号复测。
+
 ## 用量、费用与历史
 
 四个新增 API 使用各自的 Usage producer。没有 total 不自动否定独立可信计量；缓存拆分缺证据时保留未知。样本的输出是 42，其中思考 32 已包含在输出内，不能再加成 74 或加到 total 80。DeepSeek 的缓存字段不会被直接套用到 ClinePass 的 producer。

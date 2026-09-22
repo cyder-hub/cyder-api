@@ -79,7 +79,19 @@ pub struct RequestSummaryV2 {
     pub known_token_lower_bound: Option<i64>,
     pub unknown_usage_count: i64,
     pub settlement_status: Option<String>,
+    pub diagnostic: Option<RequestDiagnosticOriginV2>,
     pub cost: RequestCostSummaryV2,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RequestDiagnosticOriginV2 {
+    pub source: String,
+    pub entry_kind: String,
+    pub case_id: String,
+    pub template_version: i64,
+    pub step_ordinal: i64,
+    pub channel_type: String,
+    pub api_id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -90,6 +102,7 @@ pub struct RequestPageV2 {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RequestListFiltersV2 {
+    pub request_source: Option<String>,
     pub request_id: Option<String>,
     pub client_request_id: Option<String>,
     pub api_key_id: Option<i64>,
@@ -480,6 +493,20 @@ struct RequestSummaryRow {
     known_source_amount_picos: Option<i64>,
     #[diesel(sql_type = Nullable<BigInt>)]
     usd_amount_picos: Option<i64>,
+    #[diesel(sql_type = Nullable<Text>)]
+    diagnostic_source: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    diagnostic_entry_kind: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    diagnostic_case_id: Option<String>,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    diagnostic_template_version: Option<i64>,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    diagnostic_step_ordinal: Option<i64>,
+    #[diesel(sql_type = Nullable<Text>)]
+    diagnostic_channel_type: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    diagnostic_api_id: Option<String>,
 }
 
 #[derive(QueryableByName)]
@@ -1020,7 +1047,10 @@ impl QueryV2Repository {
                            COALESCE(cc.component_count,0) AS component_count,COALESCE(cc.unknown_component_count,0) AS unknown_component_count,
                            CASE WHEN cc.currency_count=1 THEN cc.single_currency END AS single_source_currency,
                            CASE WHEN cc.currency_count=1 AND cc.unknown_component_count=0 THEN cc.known_amount END AS known_source_amount_picos,
-                           usd.usd_amount_picos
+                           usd.usd_amount_picos,
+                           dc.source AS diagnostic_source,dc.entry_kind AS diagnostic_entry_kind,dc.case_id AS diagnostic_case_id,
+                           dc.template_version AS diagnostic_template_version,dc.step_ordinal AS diagnostic_step_ordinal,
+                           dc.channel_type AS diagnostic_channel_type,dc.api_id AS diagnostic_api_id
                       FROM request_record r
                       JOIN api_key_version kv ON kv.id=r.api_key_version_id AND kv.api_key_id=r.api_key_id
                  LEFT JOIN logical_model lm ON lm.id=r.logical_model_id
@@ -1031,6 +1061,7 @@ impl QueryV2Repository {
                  LEFT JOIN component_cost cc ON cc.request_record_id=r.record_id
                  LEFT JOIN credit_settlement s ON s.request_record_id=r.record_id
                  LEFT JOIN cost_usd_fact usd ON usd.request_record_id=r.record_id
+                 LEFT JOIN request_diagnostic_context dc ON dc.request_record_id=r.record_id
                      WHERE r.request_id=$1
                 "#).bind::<Text,_>(&request_id), &mut **conn).await.map_err(PersistenceError::from)?;
                 Ok(map_request_summary(row))
@@ -1488,7 +1519,10 @@ impl QueryV2Repository {
                                        COALESCE(cc.unknown_component_count, 0) AS unknown_component_count,
                                        CASE WHEN cc.currency_count=1 THEN cc.single_currency END AS single_source_currency,
                                        CASE WHEN cc.currency_count=1 AND cc.unknown_component_count=0 THEN cc.known_amount END AS known_source_amount_picos,
-                                       usd.usd_amount_picos
+                                       usd.usd_amount_picos,
+                                       dc.source AS diagnostic_source,dc.entry_kind AS diagnostic_entry_kind,dc.case_id AS diagnostic_case_id,
+                                       dc.template_version AS diagnostic_template_version,dc.step_ordinal AS diagnostic_step_ordinal,
+                                       dc.channel_type AS diagnostic_channel_type,dc.api_id AS diagnostic_api_id
                                   FROM request_record r
                                   JOIN api_key_version kv ON kv.id=r.api_key_version_id AND kv.api_key_id=r.api_key_id
                              LEFT JOIN logical_model lm ON lm.id=r.logical_model_id
@@ -1499,6 +1533,7 @@ impl QueryV2Repository {
                              LEFT JOIN component_cost cc ON cc.request_record_id=r.record_id
                              LEFT JOIN credit_settlement s ON s.request_record_id=r.record_id
                              LEFT JOIN cost_usd_fact usd ON usd.request_record_id=r.record_id
+                             LEFT JOIN request_diagnostic_context dc ON dc.request_record_id=r.record_id
                                  WHERE (r.received_at<$1 OR (r.received_at=$1 AND r.record_id<=$2))
                                    AND ($3 IS NULL OR r.received_at<$3 OR (r.received_at=$3 AND r.record_id<$4))
                               ORDER BY r.received_at DESC, r.record_id DESC
@@ -1598,6 +1633,15 @@ impl QueryV2Repository {
                 "transform failure origin filters conflict".into(),
             )));
         }
+        if filters
+            .request_source
+            .as_deref()
+            .is_some_and(|source| !matches!(source, "STANDARD" | "ADMIN_DIAGNOSTIC"))
+        {
+            return Err(PersistenceError::ParamInvalid(Some(
+                "request_source must be STANDARD or ADMIN_DIAGNOSTIC".into(),
+            )));
+        }
         let offset = page
             .checked_sub(1)
             .and_then(|value| value.checked_mul(page_size))
@@ -1682,9 +1726,12 @@ impl QueryV2Repository {
                                                    OR ($29=TRUE AND i.failure_origin IS NULL)
                                                    OR ($29=FALSE AND i.failure_origin IS NOT NULL))
                                        ))
-                                       AND r.persisted_at <= $30
+                                       AND ($30 IS NULL
+                                            OR ($30='ADMIN_DIAGNOSTIC' AND EXISTS (SELECT 1 FROM request_diagnostic_context d WHERE d.request_record_id=r.record_id))
+                                            OR ($30='STANDARD' AND NOT EXISTS (SELECT 1 FROM request_diagnostic_context d WHERE d.request_record_id=r.record_id)))
+                                       AND r.persisted_at <= $31
                                   ORDER BY r.received_at DESC,r.record_id DESC
-                                     LIMIT $31 OFFSET $32
+                                     LIMIT $32 OFFSET $33
                                 ), component_cost AS (
                                     SELECT c.request_record_id,COUNT(*) AS component_count,
                                            SUM(CASE WHEN c.adjusted_subtotal_picos IS NULL THEN 1 ELSE 0 END) AS unknown_component_count,
@@ -1720,7 +1767,10 @@ impl QueryV2Repository {
                                        COALESCE(cc.unknown_component_count,0) AS unknown_component_count,
                                        CASE WHEN cc.currency_count=1 THEN cc.single_currency END AS single_source_currency,
                                        CASE WHEN cc.currency_count=1 AND cc.unknown_component_count=0 THEN cc.known_amount END AS known_source_amount_picos,
-                                       usd.usd_amount_picos
+                                       usd.usd_amount_picos,
+                                       dc.source AS diagnostic_source,dc.entry_kind AS diagnostic_entry_kind,dc.case_id AS diagnostic_case_id,
+                                       dc.template_version AS diagnostic_template_version,dc.step_ordinal AS diagnostic_step_ordinal,
+                                       dc.channel_type AS diagnostic_channel_type,dc.api_id AS diagnostic_api_id
                                   FROM filtered x JOIN request_record r ON r.record_id=x.record_id
                                   JOIN api_key_version kv ON kv.id=r.api_key_version_id AND kv.api_key_id=r.api_key_id
                              LEFT JOIN logical_model lm ON lm.id=r.logical_model_id
@@ -1731,6 +1781,7 @@ impl QueryV2Repository {
                              LEFT JOIN component_cost cc ON cc.request_record_id=r.record_id
                              LEFT JOIN credit_settlement s ON s.request_record_id=r.record_id
                              LEFT JOIN cost_usd_fact usd ON usd.request_record_id=r.record_id
+                             LEFT JOIN request_diagnostic_context dc ON dc.request_record_id=r.record_id
                               ORDER BY r.received_at DESC,r.record_id DESC
                             "#)
                             .bind::<Nullable<Text>, _>(filters.request_id)
@@ -1762,6 +1813,7 @@ impl QueryV2Repository {
                             .bind::<Nullable<Text>, _>(filters.transform_reason_code)
                             .bind::<Nullable<Text>, _>(filters.transform_failure_origin)
                             .bind::<Nullable<Bool>, _>(filters.transform_failure_origin_is_null)
+                            .bind::<Nullable<Text>, _>(filters.request_source)
                             .bind::<BigInt, _>(snapshot_at)
                             .bind::<BigInt, _>(page_size)
                             .bind::<BigInt, _>(offset),
@@ -2436,6 +2488,29 @@ fn map_request_summary(row: RequestSummaryRow) -> RequestSummaryV2 {
         known_token_lower_bound: row.known_token_lower_bound,
         unknown_usage_count: row.unknown_usage_count,
         settlement_status: row.settlement_status,
+        diagnostic: row
+            .diagnostic_source
+            .map(|source| RequestDiagnosticOriginV2 {
+                source,
+                entry_kind: row
+                    .diagnostic_entry_kind
+                    .expect("diagnostic context entry kind is required"),
+                case_id: row
+                    .diagnostic_case_id
+                    .expect("diagnostic context case id is required"),
+                template_version: row
+                    .diagnostic_template_version
+                    .expect("diagnostic context template version is required"),
+                step_ordinal: row
+                    .diagnostic_step_ordinal
+                    .expect("diagnostic context step ordinal is required"),
+                channel_type: row
+                    .diagnostic_channel_type
+                    .expect("diagnostic context channel type is required"),
+                api_id: row
+                    .diagnostic_api_id
+                    .expect("diagnostic context API id is required"),
+            }),
         cost: RequestCostSummaryV2 {
             rating_status: row.rating_status,
             component_count: row.component_count,

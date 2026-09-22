@@ -9,13 +9,15 @@ use crate::{
 
 use super::shared::{invalid, validate_non_empty, validate_positive};
 use super::{
-    FrozenGenerationApiPolicy, FrozenGenerationSelection, FrozenRequestPatchSnapshot,
-    GenerationSelectionReason, RequestRecordValidationError,
+    DiagnosticApiSelectionProof, DiagnosticSelectionException, FrozenGenerationApiPolicy,
+    FrozenGenerationSelection, FrozenRequestPatchSnapshot, GenerationSelectionReason,
+    RequestRecordValidationError,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ChannelApiSelectionReason {
+    AdminDiagnostic,
     OnlyLegalApi,
     LowestLoss,
     ProtocolMatch,
@@ -28,6 +30,7 @@ pub enum ChannelApiSelectionReason {
 impl ChannelApiSelectionReason {
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::AdminDiagnostic => "ADMIN_DIAGNOSTIC",
             Self::OnlyLegalApi => "ONLY_LEGAL_API",
             Self::LowestLoss => "LOWEST_LOSS",
             Self::ProtocolMatch => "PROTOCOL_MATCH",
@@ -82,6 +85,8 @@ pub struct SelectedChannelApiSnapshot {
     request_patch: Option<FrozenRequestPatchSnapshot>,
     generation_api_policy: Option<FrozenGenerationApiPolicy>,
     generation_selection: Option<FrozenGenerationSelection>,
+    #[serde(skip)]
+    diagnostic_selection: Option<DiagnosticApiSelectionProof>,
 }
 
 impl SelectedChannelApiSnapshot {
@@ -92,6 +97,12 @@ impl SelectedChannelApiSnapshot {
         credential: Option<&ProviderCredentialSummary>,
         request_patch: Option<FrozenRequestPatchSnapshot>,
     ) -> Result<Self, RequestRecordValidationError> {
+        if selection_reason == ChannelApiSelectionReason::AdminDiagnostic {
+            return Err(invalid(
+                "target.selection_reason",
+                "ADMIN_DIAGNOSTIC requires the dedicated diagnostic constructor",
+            ));
+        }
         let rules = identity
             .rules_definition()
             .map_err(|_| invalid("target.channel_api", "requires supported frozen rules"))?;
@@ -117,47 +128,7 @@ impl SelectedChannelApiSnapshot {
                 "CHANNEL_DEFAULT must identify the code-owned default generation API",
             ));
         }
-        let provider_credential = credential
-            .map(|credential| {
-                validate_positive("target.provider_credential.id", credential.id)?;
-                if credential.provider_id != identity.provider_id()
-                    || !credential.is_enabled
-                    || rules.credential_form() != credential.credential_form
-                {
-                    return Err(invalid(
-                        "target.provider_credential",
-                        "must be enabled and applicable to the frozen instance",
-                    ));
-                }
-                validate_non_empty(
-                    "target.provider_credential.key_prefix",
-                    &credential.key_prefix,
-                )?;
-                validate_non_empty(
-                    "target.provider_credential.key_last4",
-                    &credential.key_last4,
-                )?;
-                if credential.key_prefix.chars().count() > 16
-                    || credential.key_last4.chars().count() > 4
-                    || credential
-                        .key_prefix
-                        .chars()
-                        .chain(credential.key_last4.chars())
-                        .any(char::is_control)
-                {
-                    return Err(invalid(
-                        "target.provider_credential",
-                        "must contain bounded redacted credential metadata",
-                    ));
-                }
-                Ok(ProviderCredentialSnapshot {
-                    id: credential.id,
-                    credential_form: credential.credential_form,
-                    key_prefix: credential.key_prefix.clone(),
-                    key_last4: credential.key_last4.clone(),
-                })
-            })
-            .transpose()?;
+        let provider_credential = freeze_credential(identity, credential, false, None)?;
         if let Some(patch) = &request_patch {
             if !identity.request_contract().accepts_patch()
                 || patch.provider_id() != identity.provider_id()
@@ -177,6 +148,72 @@ impl SelectedChannelApiSnapshot {
             request_patch,
             generation_api_policy: None,
             generation_selection: None,
+            diagnostic_selection: None,
+        })
+    }
+
+    /// Freeze one explicitly selected diagnostic API. Only a validated proof
+    /// can admit the documented disabled-state exceptions; normal selection
+    /// construction above remains strict.
+    pub fn try_new_diagnostic(
+        identity: FrozenChannelApiIdentity,
+        credential: &ProviderCredentialSummary,
+        request_patch: Option<FrozenRequestPatchSnapshot>,
+        proof: DiagnosticApiSelectionProof,
+    ) -> Result<Self, RequestRecordValidationError> {
+        let rules = identity
+            .rules_definition()
+            .map_err(|_| invalid("target.channel_api", "requires supported frozen rules"))?;
+        proof
+            .validate_request(
+                identity,
+                proof.operation(),
+                proof.is_stream(),
+                credential.id,
+            )
+            .map_err(|_| {
+                invalid(
+                    "target.diagnostic_selection",
+                    "must bind the selected target, API, credential, and request",
+                )
+            })?;
+        if proof.original_policy().validate_target(identity).is_err()
+            || rules.api(identity.api().api_id).is_err()
+            || credential.is_enabled != proof.credential_enabled()
+        {
+            return Err(invalid(
+                "target.diagnostic_selection",
+                "must bind the original saved Provider policy and credential state",
+            ));
+        }
+        let allow_disabled = proof.allows(DiagnosticSelectionException::DisabledCredential);
+        let provider_credential = freeze_credential(
+            identity,
+            Some(credential),
+            allow_disabled,
+            Some(proof.credential_id()),
+        )?;
+        if let Some(patch) = &request_patch {
+            if !identity.request_contract().accepts_patch()
+                || patch.provider_id() != identity.provider_id()
+                || patch.model_id() != identity.model_id()
+                || patch.request_contract() != identity.request_contract()
+                || !patch.executable()
+            {
+                return Err(invalid(
+                    "target.request_patch",
+                    "diagnostic Patch must be executable and belong to the frozen target",
+                ));
+            }
+        }
+        Ok(Self {
+            identity,
+            selection_reason: ChannelApiSelectionReason::AdminDiagnostic,
+            provider_credential,
+            request_patch,
+            generation_api_policy: Some(proof.original_policy().clone()),
+            generation_selection: None,
+            diagnostic_selection: Some(proof),
         })
     }
 
@@ -261,6 +298,9 @@ impl SelectedChannelApiSnapshot {
     }
     pub fn generation_selection(&self) -> Option<&FrozenGenerationSelection> {
         self.generation_selection.as_ref()
+    }
+    pub fn diagnostic_selection(&self) -> Option<&DiagnosticApiSelectionProof> {
+        self.diagnostic_selection.as_ref()
     }
 
     pub const fn identity(&self) -> FrozenChannelApiIdentity {
@@ -371,6 +411,59 @@ impl SelectedChannelApiSnapshot {
     }
 }
 
+fn freeze_credential(
+    identity: FrozenChannelApiIdentity,
+    credential: Option<&ProviderCredentialSummary>,
+    allow_disabled: bool,
+    expected_id: Option<i64>,
+) -> Result<Option<ProviderCredentialSnapshot>, RequestRecordValidationError> {
+    let rules = identity
+        .rules_definition()
+        .map_err(|_| invalid("target.channel_api", "requires supported frozen rules"))?;
+    credential
+        .map(|credential| {
+            validate_positive("target.provider_credential.id", credential.id)?;
+            if credential.provider_id != identity.provider_id()
+                || (!credential.is_enabled && !allow_disabled)
+                || rules.credential_form() != credential.credential_form
+                || expected_id.is_some_and(|id| id != credential.id)
+            {
+                return Err(invalid(
+                    "target.provider_credential",
+                    "must be applicable to the frozen instance and allowed by its selection proof",
+                ));
+            }
+            validate_non_empty(
+                "target.provider_credential.key_prefix",
+                &credential.key_prefix,
+            )?;
+            validate_non_empty(
+                "target.provider_credential.key_last4",
+                &credential.key_last4,
+            )?;
+            if credential.key_prefix.chars().count() > 16
+                || credential.key_last4.chars().count() > 4
+                || credential
+                    .key_prefix
+                    .chars()
+                    .chain(credential.key_last4.chars())
+                    .any(char::is_control)
+            {
+                return Err(invalid(
+                    "target.provider_credential",
+                    "must contain bounded redacted credential metadata",
+                ));
+            }
+            Ok(ProviderCredentialSnapshot {
+                id: credential.id,
+                credential_form: credential.credential_form,
+                key_prefix: credential.key_prefix.clone(),
+                key_last4: credential.key_last4.clone(),
+            })
+        })
+        .transpose()
+}
+
 impl ProviderCredentialSnapshot {
     pub const fn id(&self) -> i64 {
         self.id
@@ -389,7 +482,12 @@ impl ProviderCredentialSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{channel::*, enums::DownstreamProtocol, request_evidence::*};
+    use crate::{
+        channel::*,
+        enums::{DownstreamProtocol, RequestOperation},
+        model_diagnostics::{DiagnosticCaseId, DiagnosticEntryKind},
+        request_evidence::*,
+    };
 
     #[test]
     fn current_snapshot_rejects_a_different_policy_even_when_it_would_select_the_same_api() {
@@ -477,5 +575,126 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn diagnostic_snapshot_is_explicit_version_bound_and_does_not_relax_normal_selection() {
+        let identity = FrozenChannelApiIdentity::try_new_current(FrozenChannelApiIdentityInput {
+            provider_id: 1,
+            provider_version_id: 11,
+            model_id: 2,
+            model_version_id: 22,
+            api: ChannelApiIdentity {
+                channel_type: ChannelType::Openai,
+                api_id: ChannelApiId::ChatCompletions,
+            },
+            request_contract: ApiRequestContractId::ChatCompletions,
+            rules_version: CHANNEL_RULES_VERSION,
+        })
+        .unwrap();
+        let policy = FrozenGenerationApiPolicy::capture(
+            1,
+            11,
+            ChannelType::Openai,
+            GenerationApiPolicy::try_new(
+                ChannelType::Openai,
+                ChannelApiId::Responses,
+                [ChannelApiId::ChatCompletions],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let disabled_credential = ProviderCredentialSummary {
+            id: 30,
+            provider_id: 1,
+            credential_form: ChannelCredentialForm::ApiKey,
+            description: None,
+            key_prefix: "sk-test".into(),
+            key_last4: "test".into(),
+            is_enabled: false,
+            created_at: 1,
+            updated_at: 1,
+        };
+
+        assert!(
+            SelectedChannelApiSnapshot::try_new_current(
+                identity,
+                ChannelApiSelectionReason::AdminDiagnostic,
+                Some(&disabled_credential),
+                None,
+                policy.clone(),
+                None,
+            )
+            .is_err()
+        );
+        let proof = DiagnosticApiSelectionProof::capture(
+            DiagnosticEntryKind::CredentialQuick,
+            DiagnosticCaseId::ConversationTextNonStreaming,
+            identity,
+            RequestOperation::Conversation,
+            false,
+            30,
+            false,
+            true,
+            false,
+            false,
+            policy,
+        )
+        .unwrap();
+        assert!(proof.allows(DiagnosticSelectionException::DisabledProvider));
+        assert!(proof.allows(DiagnosticSelectionException::DisabledApi));
+        assert!(proof.allows(DiagnosticSelectionException::DisabledCredential));
+        assert!(proof.allows(DiagnosticSelectionException::DirectAccessDisabled));
+        let snapshot = SelectedChannelApiSnapshot::try_new_diagnostic(
+            identity,
+            &disabled_credential,
+            None,
+            proof.clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            snapshot.selection_reason(),
+            ChannelApiSelectionReason::AdminDiagnostic
+        );
+        assert_eq!(snapshot.diagnostic_selection(), Some(&proof));
+        let mut fake_enabled = disabled_credential.clone();
+        fake_enabled.is_enabled = true;
+        assert!(
+            SelectedChannelApiSnapshot::try_new_diagnostic(
+                identity,
+                &fake_enabled,
+                None,
+                proof.clone(),
+            )
+            .is_err()
+        );
+        let detail = ChannelApiSelectedDetailV3::capture(&snapshot, DownstreamProtocol::Openai)
+            .expect("diagnostic explicit selection remains valid V17 diagnostic evidence");
+        assert_eq!(detail.reason, ChannelApiSelectionReason::AdminDiagnostic);
+        assert!(detail.generation_selection.is_none());
+
+        let json = serde_json::to_value(&proof).unwrap();
+        let mut forged = json.clone();
+        forged["credential_id"] = serde_json::json!(31);
+        let forged = serde_json::from_value::<DiagnosticApiSelectionProof>(forged).unwrap();
+        assert!(
+            forged
+                .validate_request(identity, RequestOperation::Conversation, false, 30)
+                .is_err()
+        );
+        let mut forged = json.clone();
+        forged["identity"]["model_version_id"] = serde_json::json!(99);
+        let forged = serde_json::from_value::<DiagnosticApiSelectionProof>(forged).unwrap();
+        assert!(
+            forged
+                .validate_request(identity, RequestOperation::Conversation, false, 30)
+                .is_err()
+        );
+        let mut forged = json.clone();
+        forged["identity"]["provider_id"] = serde_json::json!(9);
+        assert!(serde_json::from_value::<DiagnosticApiSelectionProof>(forged).is_err());
+        let mut forged = json;
+        forged["exceptions"] = serde_json::json!(["DISABLED_PROVIDER"]);
+        assert!(serde_json::from_value::<DiagnosticApiSelectionProof>(forged).is_err());
     }
 }

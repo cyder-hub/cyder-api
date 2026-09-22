@@ -263,6 +263,7 @@ fn validate_target_request_before_encode_profile(
     });
     if let Some(fact) = summary.control_fact() {
         return Err(super::TransformFailure {
+            request_validation: None,
             origin: TransformFailureOrigin::TargetCapability,
             phase: fact.phase,
             semantic_unit: fact.semantic_unit,

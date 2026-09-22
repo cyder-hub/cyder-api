@@ -325,6 +325,7 @@ mod tests {
             2,
         );
         let failure = TransformFailure {
+            request_validation: None,
             origin: TransformFailureOrigin::DownstreamInput,
             phase: TransformPhase::RequestEncode,
             semantic_unit: TransformSemanticUnit::RequestEnvelope,
@@ -351,6 +352,7 @@ mod tests {
             1,
         );
         let failure = TransformFailure {
+            request_validation: None,
             origin: TransformFailureOrigin::TargetEncoding,
             phase: TransformPhase::RequestEncode,
             semantic_unit: TransformSemanticUnit::RequestEnvelope,

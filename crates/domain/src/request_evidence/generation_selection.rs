@@ -13,9 +13,11 @@ use crate::{
         FrozenChannelApiIdentity, GenerationApiPolicy, channel_rules_definition,
     },
     enums::{DownstreamProtocol, RequestOperation, UpstreamProtocol},
+    model_diagnostics::{DiagnosticCaseId, DiagnosticEntryKind, diagnostic_case},
 };
 
 pub const GENERATION_API_POLICY_SNAPSHOT_VERSION: u32 = 1;
+pub const DIAGNOSTIC_API_SELECTION_PROOF_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -115,6 +117,260 @@ impl FrozenGenerationApiPolicy {
             || self.rules_version != identity.rules_version()
         {
             return Err(GenerationSelectionEvidenceError::InconsistentSelection);
+        }
+        Ok(())
+    }
+}
+
+/// The narrowly-scoped policy exceptions that a trusted Manager diagnostic
+/// may exercise. They are frozen as facts, never accepted as caller-selected
+/// flags: decoding recomputes the exact set from the original object state and
+/// generation policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum DiagnosticSelectionException {
+    DisabledProvider,
+    DisabledModel,
+    DisabledApi,
+    DisabledCredential,
+    DirectAccessDisabled,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiagnosticApiSelectionProofInput {
+    pub schema_version: u32,
+    pub entry_kind: DiagnosticEntryKind,
+    pub case_id: DiagnosticCaseId,
+    pub identity: FrozenChannelApiIdentity,
+    pub operation: RequestOperation,
+    pub is_stream: bool,
+    pub credential_id: i64,
+    pub provider_enabled: bool,
+    pub model_enabled: bool,
+    pub credential_enabled: bool,
+    pub direct_access_enabled: bool,
+    pub original_policy: FrozenGenerationApiPolicy,
+    pub exceptions: BTreeSet<DiagnosticSelectionException>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "DiagnosticApiSelectionProofInput")]
+pub struct DiagnosticApiSelectionProof {
+    schema_version: u32,
+    entry_kind: DiagnosticEntryKind,
+    case_id: DiagnosticCaseId,
+    identity: FrozenChannelApiIdentity,
+    operation: RequestOperation,
+    is_stream: bool,
+    credential_id: i64,
+    provider_enabled: bool,
+    model_enabled: bool,
+    credential_enabled: bool,
+    direct_access_enabled: bool,
+    original_policy: FrozenGenerationApiPolicy,
+    exceptions: BTreeSet<DiagnosticSelectionException>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+pub enum DiagnosticSelectionEvidenceError {
+    #[error("diagnostic selection proof has an invalid version or identity")]
+    InvalidIdentity,
+    #[error("diagnostic case is incompatible with the selected operation or stream mode")]
+    IncompatibleCase,
+    #[error("diagnostic selection contains an exception not allowed for its entry kind")]
+    ExceptionNotAllowed,
+    #[error("diagnostic selection exceptions do not describe the original saved state")]
+    InconsistentExceptions,
+    #[error("diagnostic API is unknown or cannot execute the selected operation")]
+    UnsupportedApi,
+}
+
+impl TryFrom<DiagnosticApiSelectionProofInput> for DiagnosticApiSelectionProof {
+    type Error = DiagnosticSelectionEvidenceError;
+
+    fn try_from(input: DiagnosticApiSelectionProofInput) -> Result<Self, Self::Error> {
+        if input.schema_version != DIAGNOSTIC_API_SELECTION_PROOF_VERSION
+            || input.credential_id <= 0
+            || input
+                .original_policy
+                .validate_target(input.identity)
+                .is_err()
+        {
+            return Err(Self::Error::InvalidIdentity);
+        }
+        let case = diagnostic_case(input.case_id);
+        if case.operation != input.operation || case.requires_streaming != input.is_stream {
+            return Err(Self::Error::IncompatibleCase);
+        }
+        let api = input
+            .identity
+            .rules_definition()
+            .and_then(|rules| rules.api(input.identity.api().api_id))
+            .map_err(|_| Self::Error::UnsupportedApi)?;
+        if !api.operations.contains(&input.operation)
+            || (input.is_stream && !api.supports_streaming)
+        {
+            return Err(Self::Error::UnsupportedApi);
+        }
+
+        let mut expected = BTreeSet::new();
+        if !input.provider_enabled {
+            expected.insert(DiagnosticSelectionException::DisabledProvider);
+        }
+        if !input.model_enabled {
+            if !matches!(
+                input.entry_kind,
+                DiagnosticEntryKind::ModelQuick | DiagnosticEntryKind::ModelAdvanced
+            ) {
+                return Err(Self::Error::ExceptionNotAllowed);
+            }
+            expected.insert(DiagnosticSelectionException::DisabledModel);
+        }
+        if !input.credential_enabled {
+            if input.entry_kind != DiagnosticEntryKind::CredentialQuick {
+                return Err(Self::Error::ExceptionNotAllowed);
+            }
+            expected.insert(DiagnosticSelectionException::DisabledCredential);
+        }
+        if !input.direct_access_enabled {
+            expected.insert(DiagnosticSelectionException::DirectAccessDisabled);
+        }
+        if input
+            .original_policy
+            .policy()
+            .disabled_apis()
+            .contains(&input.identity.api().api_id)
+        {
+            expected.insert(DiagnosticSelectionException::DisabledApi);
+        }
+        if input.exceptions != expected {
+            return Err(Self::Error::InconsistentExceptions);
+        }
+
+        Ok(Self {
+            schema_version: input.schema_version,
+            entry_kind: input.entry_kind,
+            case_id: input.case_id,
+            identity: input.identity,
+            operation: input.operation,
+            is_stream: input.is_stream,
+            credential_id: input.credential_id,
+            provider_enabled: input.provider_enabled,
+            model_enabled: input.model_enabled,
+            credential_enabled: input.credential_enabled,
+            direct_access_enabled: input.direct_access_enabled,
+            original_policy: input.original_policy,
+            exceptions: input.exceptions,
+        })
+    }
+}
+
+impl DiagnosticApiSelectionProof {
+    #[allow(clippy::too_many_arguments)]
+    pub fn capture(
+        entry_kind: DiagnosticEntryKind,
+        case_id: DiagnosticCaseId,
+        identity: FrozenChannelApiIdentity,
+        operation: RequestOperation,
+        is_stream: bool,
+        credential_id: i64,
+        provider_enabled: bool,
+        model_enabled: bool,
+        credential_enabled: bool,
+        direct_access_enabled: bool,
+        original_policy: FrozenGenerationApiPolicy,
+    ) -> Result<Self, DiagnosticSelectionEvidenceError> {
+        let mut exceptions = BTreeSet::new();
+        if !provider_enabled {
+            exceptions.insert(DiagnosticSelectionException::DisabledProvider);
+        }
+        if !model_enabled {
+            exceptions.insert(DiagnosticSelectionException::DisabledModel);
+        }
+        if !credential_enabled {
+            exceptions.insert(DiagnosticSelectionException::DisabledCredential);
+        }
+        if !direct_access_enabled {
+            exceptions.insert(DiagnosticSelectionException::DirectAccessDisabled);
+        }
+        if original_policy
+            .policy()
+            .disabled_apis()
+            .contains(&identity.api().api_id)
+        {
+            exceptions.insert(DiagnosticSelectionException::DisabledApi);
+        }
+        Self::try_from(DiagnosticApiSelectionProofInput {
+            schema_version: DIAGNOSTIC_API_SELECTION_PROOF_VERSION,
+            entry_kind,
+            case_id,
+            identity,
+            operation,
+            is_stream,
+            credential_id,
+            provider_enabled,
+            model_enabled,
+            credential_enabled,
+            direct_access_enabled,
+            original_policy,
+            exceptions,
+        })
+    }
+
+    pub const fn entry_kind(&self) -> DiagnosticEntryKind {
+        self.entry_kind
+    }
+    pub const fn case_id(&self) -> DiagnosticCaseId {
+        self.case_id
+    }
+    pub const fn identity(&self) -> FrozenChannelApiIdentity {
+        self.identity
+    }
+    pub const fn operation(&self) -> RequestOperation {
+        self.operation
+    }
+    pub const fn is_stream(&self) -> bool {
+        self.is_stream
+    }
+    pub const fn credential_id(&self) -> i64 {
+        self.credential_id
+    }
+    pub const fn credential_enabled(&self) -> bool {
+        self.credential_enabled
+    }
+    pub const fn provider_enabled(&self) -> bool {
+        self.provider_enabled
+    }
+    pub const fn model_enabled(&self) -> bool {
+        self.model_enabled
+    }
+    pub const fn direct_access_enabled(&self) -> bool {
+        self.direct_access_enabled
+    }
+    pub fn original_policy(&self) -> &FrozenGenerationApiPolicy {
+        &self.original_policy
+    }
+    pub fn exceptions(&self) -> &BTreeSet<DiagnosticSelectionException> {
+        &self.exceptions
+    }
+    pub fn allows(&self, exception: DiagnosticSelectionException) -> bool {
+        self.exceptions.contains(&exception)
+    }
+
+    pub fn validate_request(
+        &self,
+        identity: FrozenChannelApiIdentity,
+        operation: RequestOperation,
+        is_stream: bool,
+        credential_id: i64,
+    ) -> Result<(), DiagnosticSelectionEvidenceError> {
+        if self.identity != identity
+            || self.operation != operation
+            || self.is_stream != is_stream
+            || self.credential_id != credential_id
+        {
+            return Err(DiagnosticSelectionEvidenceError::InvalidIdentity);
         }
         Ok(())
     }

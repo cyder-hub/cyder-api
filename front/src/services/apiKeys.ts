@@ -11,8 +11,8 @@ import type {
   ApiKeyUpdatePayload,
 } from "./types";
 
-export function getApiKeyList(): Promise<ApiKeyItem[]> {
-  return request.get("/ai/manager/api/api_key/list");
+export function getApiKeyList(signal?: AbortSignal): Promise<ApiKeyItem[]> {
+  return request.get("/ai/manager/api/api_key/list", { signal });
 }
 
 export function getApiKeyDetail(id: number): Promise<ApiKeyDetail> {

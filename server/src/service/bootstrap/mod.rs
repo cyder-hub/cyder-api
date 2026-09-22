@@ -403,6 +403,11 @@ impl AppStateBuilder {
             secret_encryption,
             provider_balance,
             account_balance,
+            model_diagnostics: Arc::new(
+                crate::service::model_diagnostics::ModelDiagnosticsRuntime::new(Arc::clone(
+                    &persistence.database,
+                )),
+            ),
         };
         let runtime = RuntimeContext {
             credit_runtime: Arc::clone(&runtime_backend.credit_runtime),

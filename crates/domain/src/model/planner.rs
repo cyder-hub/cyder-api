@@ -4,8 +4,11 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
-    channel::ChannelApiIdentity, enums::RequestOperation,
+    channel::ChannelApiIdentity,
+    enums::RequestOperation,
     logical_model::capability::VersionedCapabilityLogicalModel,
+    model_diagnostics::{DiagnosticCaseId, diagnostic_case},
+    request_evidence::{DiagnosticApiSelectionProof, DiagnosticSelectionException},
 };
 
 use super::{
@@ -57,6 +60,17 @@ pub struct CapabilityExecutionRequest {
     pub image_output_intent: bool,
     pub allowed_physical_model_ids: BTreeSet<i64>,
     pub allowed_logical_model_ids: BTreeSet<i64>,
+}
+
+/// Trusted Manager diagnostics target a saved physical model by immutable ID
+/// and version. Logical ACLs are intentionally absent: both the primary model
+/// and an optional hosted tool must pass the consuming API key's physical ACL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiagnosticCapabilityExecutionRequest {
+    pub proof: DiagnosticApiSelectionProof,
+    pub hosted_image_tool: HostedImageToolRequest,
+    pub image_output_intent: bool,
+    pub allowed_physical_model_ids: BTreeSet<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -186,6 +200,132 @@ impl CapabilityCatalogSnapshot {
             hosted_image_tool: hosted_image_tool.map(freeze),
             requires_image_resources: matches!(
                 request.operation,
+                RequestOperation::ImageGeneration | RequestOperation::ImageEdit
+            ) || request.image_output_intent
+                || !matches!(request.hosted_image_tool, HostedImageToolRequest::None),
+        })
+    }
+
+    pub fn plan_diagnostic_physical(
+        &self,
+        request: &DiagnosticCapabilityExecutionRequest,
+    ) -> Result<CapabilityExecutionPlan, CapabilityPlanningError> {
+        let identity = request.proof.identity();
+        let provider = self
+            .providers
+            .iter()
+            .find(|value| {
+                value.id == identity.provider_id()
+                    && value.version_id == identity.provider_version_id()
+            })
+            .ok_or(CapabilityPlanningError::ModelUnavailable)?;
+        let primary = self
+            .models
+            .iter()
+            .find(|value| {
+                value.root.id == identity.model_id()
+                    && value.current.id == identity.model_version_id()
+                    && value.root.provider_id == provider.id
+                    && value.root.deleted_at.is_none()
+            })
+            .ok_or(CapabilityPlanningError::ModelUnavailable)?;
+        primary
+            .validate()
+            .map_err(|_| CapabilityPlanningError::CatalogInvariant)?;
+        if provider.is_enabled != request.proof.provider_enabled()
+            || primary.current.is_enabled != request.proof.model_enabled()
+            || primary.current.direct_access_enabled != request.proof.direct_access_enabled()
+        {
+            return Err(CapabilityPlanningError::CatalogInvariant);
+        }
+        if !provider.is_enabled
+            && !request
+                .proof
+                .allows(DiagnosticSelectionException::DisabledProvider)
+        {
+            return Err(CapabilityPlanningError::ApiOperationUnavailable);
+        }
+        if !primary.current.is_enabled
+            && !request
+                .proof
+                .allows(DiagnosticSelectionException::DisabledModel)
+        {
+            return Err(CapabilityPlanningError::ModelUnavailable);
+        }
+        if !primary.current.direct_access_enabled
+            && !request
+                .proof
+                .allows(DiagnosticSelectionException::DirectAccessDisabled)
+        {
+            return Err(CapabilityPlanningError::ModelUnavailable);
+        }
+        if !provider.enabled_apis.contains(&identity.api())
+            && !request
+                .proof
+                .allows(DiagnosticSelectionException::DisabledApi)
+        {
+            return Err(CapabilityPlanningError::ApiOperationUnavailable);
+        }
+        let api = identity
+            .api()
+            .definition()
+            .map_err(|_| CapabilityPlanningError::ApiOperationUnavailable)?;
+        if !api.implements_operation(request.proof.operation())
+            || (request.proof.is_stream() && !api.supports_streaming)
+        {
+            return Err(CapabilityPlanningError::ApiOperationUnavailable);
+        }
+        let case = diagnostic_case(request.proof.case_id());
+        let capability_available = if case.id == DiagnosticCaseId::HostedImageTool {
+            primary
+                .current
+                .capabilities
+                .contains(ModelCapability::Conversation)
+                && primary
+                    .current
+                    .capabilities
+                    .contains(ModelCapability::ConversationImageOutput)
+        } else {
+            primary
+                .current
+                .capabilities
+                .contains(case.required_capability)
+        };
+        if !capability_available {
+            return Err(CapabilityPlanningError::CapabilityUnavailable);
+        }
+        if !request
+            .allowed_physical_model_ids
+            .contains(&primary.root.id)
+        {
+            return Err(CapabilityPlanningError::AccessDenied);
+        }
+        if (request.image_output_intent
+            || !matches!(request.hosted_image_tool, HostedImageToolRequest::None))
+            && !primary
+                .current
+                .capabilities
+                .contains(ModelCapability::ConversationImageOutput)
+        {
+            return Err(CapabilityPlanningError::CapabilityUnavailable);
+        }
+        let hosted_image_tool =
+            self.resolve_tool(provider.id, primary, &request.hosted_image_tool)?;
+        if hosted_image_tool
+            .is_some_and(|tool| !request.allowed_physical_model_ids.contains(&tool.root.id))
+        {
+            return Err(CapabilityPlanningError::AccessDenied);
+        }
+        Ok(CapabilityExecutionPlan {
+            provider_id: provider.id,
+            provider_version_id: provider.version_id,
+            api: identity.api(),
+            operation: request.proof.operation(),
+            logical: None,
+            primary: freeze(primary),
+            hosted_image_tool: hosted_image_tool.map(freeze),
+            requires_image_resources: matches!(
+                request.proof.operation(),
                 RequestOperation::ImageGeneration | RequestOperation::ImageEdit
             ) || request.image_output_intent
                 || !matches!(request.hosted_image_tool, HostedImageToolRequest::None),
@@ -440,9 +580,14 @@ fn freeze(model: &VersionedCapabilityModel) -> FrozenCapabilityModel {
 mod tests {
     use super::*;
     use crate::{
-        channel::{ChannelApiId, ChannelType},
+        channel::{
+            CHANNEL_RULES_VERSION, ChannelApiId, ChannelType, FrozenChannelApiIdentity,
+            FrozenChannelApiIdentityInput, GenerationApiPolicy,
+        },
         logical_model::capability::{CapabilityLogicalModelRoot, CapabilityLogicalModelVersion},
         model::{CapabilityModelRoot, CapabilityModelVersion},
+        model_diagnostics::{DiagnosticCaseId, DiagnosticEntryKind},
+        request_evidence::{DiagnosticApiSelectionProof, FrozenGenerationApiPolicy},
     };
 
     fn model(
@@ -747,6 +892,68 @@ mod tests {
             catalog
                 .directory(api, &[10, 20].into(), &[40].into())
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn diagnostic_physical_plan_bypasses_direct_visibility_but_checks_both_physical_acls() {
+        let mut catalog = catalog();
+        catalog.models[0].current.direct_access_enabled = false;
+        let api = ChannelApiIdentity {
+            channel_type: ChannelType::Gemini,
+            api_id: ChannelApiId::GenerateContent,
+        };
+        let identity = FrozenChannelApiIdentity::try_new_current(FrozenChannelApiIdentityInput {
+            provider_id: 1,
+            provider_version_id: 101,
+            model_id: 10,
+            model_version_id: 110,
+            api,
+            request_contract: api.definition().unwrap().request_contract,
+            rules_version: CHANNEL_RULES_VERSION,
+        })
+        .unwrap();
+        let proof = DiagnosticApiSelectionProof::capture(
+            DiagnosticEntryKind::ModelAdvanced,
+            DiagnosticCaseId::HostedImageTool,
+            identity,
+            RequestOperation::Conversation,
+            false,
+            30,
+            true,
+            true,
+            true,
+            false,
+            FrozenGenerationApiPolicy::capture(
+                1,
+                101,
+                ChannelType::Gemini,
+                GenerationApiPolicy::initial(ChannelType::Gemini),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let request = DiagnosticCapabilityExecutionRequest {
+            proof,
+            hosted_image_tool: HostedImageToolRequest::Default,
+            image_output_intent: true,
+            allowed_physical_model_ids: [10, 20].into(),
+        };
+        let plan = catalog.plan_diagnostic_physical(&request).unwrap();
+        assert_eq!(plan.primary.model_id, 10);
+        assert_eq!(plan.hosted_image_tool.unwrap().model_id, 20);
+
+        let mut primary_denied = request.clone();
+        primary_denied.allowed_physical_model_ids.remove(&10);
+        assert_eq!(
+            catalog.plan_diagnostic_physical(&primary_denied),
+            Err(CapabilityPlanningError::AccessDenied)
+        );
+        let mut tool_denied = request;
+        tool_denied.allowed_physical_model_ids.remove(&20);
+        assert_eq!(
+            catalog.plan_diagnostic_physical(&tool_denied),
+            Err(CapabilityPlanningError::AccessDenied)
         );
     }
 }

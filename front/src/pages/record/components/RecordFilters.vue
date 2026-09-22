@@ -21,6 +21,12 @@
         @update:model-value="select('status', $event)"
       />
       <FilterSelect
+        :label="t('recordPage.filter.requestSourceLabel')"
+        :model-value="filters.request_source"
+        :options="requestSourceOptions"
+        @update:model-value="select('request_source', $event)"
+      />
+      <FilterSelect
         :label="t('recordPage.filter.logicalModelIdLabel')"
         :model-value="filters.logical_model_id || 'ALL'"
         :options="withAll(logicalModelOptions)"
@@ -166,6 +172,11 @@ const advancedActiveFilterCount = computed(() =>
   RECORD_ADVANCED_FILTER_KEYS.filter((key) => props.filters[key] !== DEFAULT_RECORD_FILTERS[key]).length,
 );
 const statusOptions = computed(() => rawOptions(["SUCCESS", "ERROR", "CANCELLED"]));
+const requestSourceOptions = computed<FilterOption[]>(() => [
+  all(),
+  { value: "STANDARD", label: t("recordPage.filter.standardRequests") },
+  { value: "ADMIN_DIAGNOSTIC", label: t("recordPage.filter.diagnosticRequests") },
+]);
 const operationOptions = computed(() => rawOptions(["CONVERSATION", "IMAGE_GENERATION", "IMAGE_EDIT", "EMBEDDING", "RERANK", "COUNT_TOKENS"]));
 const protocolOptions = computed(() => rawOptions(["OPENAI", "RESPONSES", "ANTHROPIC", "GEMINI"]));
 const channelTypeOptions = computed(() => rawOptions(["OPENAI", "ANTHROPIC", "GEMINI", "DEEPSEEK", "CLINEPASS", "CLIPROXYAPI", "SILICONFLOW", "OPENROUTER", "OPENCODE_ZEN", "VERTEX_AI", "OPENAI_COMPATIBLE", "RESPONSES_COMPATIBLE", "ANTHROPIC_COMPATIBLE", "GEMINI_COMPATIBLE"]));
@@ -186,6 +197,7 @@ const transformFailureOriginOptions = computed(() => [
 ]);
 
 const optionSets = computed<Record<string, FilterOption[]>>(() => ({
+  request_source: requestSourceOptions.value,
   provider_id: withAll(props.providerOptions),
   model_id: withAll(props.modelOptions),
   logical_model_id: withAll(props.logicalModelOptions),
@@ -202,6 +214,7 @@ const optionSets = computed<Record<string, FilterOption[]>>(() => ({
   error_code: errorCodeOptions.value,
 }));
 const FILTER_LABEL_KEYS: Record<keyof RecordFilters, string> = {
+  request_source: "requestSourceLabel",
   request_id: "requestIdLabel", client_request_id: "clientRequestIdLabel", api_key_id: "apiKeyIdLabel",
   provider_id: "providerIdLabel", model_id: "modelIdLabel", channel_type: "channelTypeLabel",
   api_id: "apiIdLabel", provider_credential_id: "providerCredentialIdLabel", logical_model_id: "logicalModelIdLabel",

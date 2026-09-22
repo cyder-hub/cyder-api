@@ -12,6 +12,10 @@
       </template>
       <template #actions>
         <div class="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
+          <Button variant="outline" size="sm" :disabled="diagnosticsBusy || !editingData.id" @click="emit('checkAll')">
+            <Activity class="mr-1.5 h-4 w-4" />
+            {{ $t("providerEditPage.diagnostics.checkAllCredentials") }}
+          </Button>
           <Button size="sm" :disabled="!editingData.id" @click="openCreateDialog">
             <Plus class="mr-1.5 h-4 w-4" />
             {{ $t("providerEditPage.buttonAddApiKey") }}
@@ -51,7 +55,7 @@
           </TableHeader>
           <TableBody>
             <TableRow
-              v-for="(keyItem, index) in editingData.provider_credentials"
+              v-for="keyItem in editingData.provider_credentials"
               :key="keyItem.id"
               :data-provider-credential-id="keyItem.id"
             >
@@ -86,16 +90,13 @@
               </TableCell>
               <TableCell class="text-right">
                 <div class="flex items-center justify-end gap-1">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    :disabled="busyKeyId === keyItem.id || keyItem.checkStatus === 'checking'"
-                    @click="emit('checkSingle', index)"
-                  >
-                    <Loader2 v-if="keyItem.checkStatus === 'checking'" class="mr-1.5 h-4 w-4 animate-spin" />
-                    <Check v-else class="mr-1.5 h-4 w-4" />
-                    {{ $t("common.check") }}
-                  </Button>
+                  <DiagnosticStatusButton
+                    :state="diagnosticStates[keyItem.id]?.status ?? 'unchecked'"
+                    :details="diagnosticStates[keyItem.id]"
+                    :disabled="busyKeyId === keyItem.id"
+                    :label="$t('providerEditPage.diagnostics.credentialQuickLabel', { name: keyMask(keyItem) })"
+                    @run="emit('checkSingle', keyItem.id)"
+                  />
                   <Button
                     variant="ghost"
                     size="sm"
@@ -146,7 +147,7 @@
 
       <div class="grid grid-cols-1 gap-3 md:hidden">
         <MobileCrudCard
-          v-for="(keyItem, index) in editingData.provider_credentials"
+          v-for="keyItem in editingData.provider_credentials"
           :key="keyItem.id"
           :data-provider-credential-id="keyItem.id"
           :title="keyMask(keyItem)"
@@ -174,16 +175,13 @@
           </div>
           <template #actions>
             <div class="grid grid-cols-2 gap-2">
-              <Button
-                variant="ghost"
-                size="sm"
-                :disabled="busyKeyId === keyItem.id || keyItem.checkStatus === 'checking'"
-                @click="emit('checkSingle', index)"
-              >
-                <Loader2 v-if="keyItem.checkStatus === 'checking'" class="mr-1.5 h-4 w-4 animate-spin" />
-                <Check v-else class="mr-1.5 h-4 w-4" />
-                {{ $t("common.check") }}
-              </Button>
+              <DiagnosticStatusButton
+                :state="diagnosticStates[keyItem.id]?.status ?? 'unchecked'"
+                :details="diagnosticStates[keyItem.id]"
+                :disabled="busyKeyId === keyItem.id"
+                :label="$t('providerEditPage.diagnostics.credentialQuickLabel', { name: keyMask(keyItem) })"
+                @run="emit('checkSingle', keyItem.id)"
+              />
               <Button
                 variant="ghost"
                 size="sm"
@@ -375,7 +373,7 @@ import { toastController } from "@/services/uiFeedback";
 import { useAuthStore } from "@/store/authStore";
 import { useProviderBalanceStore } from "@/store/providerBalanceStore";
 import {
-  Check,
+  Activity,
   Eye,
   KeyRound,
   Loader2,
@@ -388,14 +386,20 @@ import {
 
 import { mapProviderCredentialSummary } from "../composables/providerEditState";
 import { useProviderCredentialSecretState } from "../composables/useProviderCredentialSecretState";
-import type { EditingProviderData, LocalProviderCredentialItem } from "../types";
+import type { EditingProviderData, LocalProviderCredentialItem, QuickDiagnosticDisplay } from "../types";
+import DiagnosticStatusButton from "./DiagnosticStatusButton.vue";
 
 const { t: $t } = useI18n();
 const authStore = useAuthStore();
 const providerBalanceStore = useProviderBalanceStore();
 const editingData = defineModel<EditingProviderData>("editingData", { required: true });
+defineProps<{
+  diagnosticStates: Record<number, QuickDiagnosticDisplay | undefined>;
+  diagnosticsBusy?: boolean;
+}>();
 const emit = defineEmits<{
-  (event: "checkSingle", index: number): void;
+  (event: "checkSingle", credentialId: number): void;
+  (event: "checkAll"): void;
 }>();
 
 const secretDialogOpen = ref(false);

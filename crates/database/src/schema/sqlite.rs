@@ -371,6 +371,15 @@ diesel::table! {
 }
 
 diesel::table! {
+    diagnostic_settings (id) {
+        id -> SmallInt,
+        default_api_key_id -> Nullable<BigInt>,
+        revision -> BigInt,
+        updated_at -> BigInt,
+    }
+}
+
+diesel::table! {
     fx_rate_fact (id) {
         id -> BigInt,
         observation_id -> BigInt,
@@ -808,6 +817,32 @@ diesel::table! {
 }
 
 diesel::table! {
+    request_diagnostic_context (request_record_id) {
+        request_record_id -> BigInt,
+        schema_version -> BigInt,
+        source -> Text,
+        entry_kind -> Text,
+        case_id -> Text,
+        template_version -> BigInt,
+        step_ordinal -> BigInt,
+        provider_id -> BigInt,
+        provider_version_id -> BigInt,
+        model_id -> BigInt,
+        model_version_id -> BigInt,
+        channel_type -> Text,
+        api_id -> Text,
+        request_contract -> Text,
+        operation -> Text,
+        is_stream -> Bool,
+        provider_credential_id -> BigInt,
+        credential_form -> Text,
+        context_payload -> Text,
+        context_sha256 -> Binary,
+        created_at -> BigInt,
+    }
+}
+
+diesel::table! {
     request_diagnostic (request_record_id, ordinal) {
         request_record_id -> BigInt,
         ordinal -> BigInt,
@@ -1031,6 +1066,7 @@ diesel::joinable!(credit_settlement -> request_record (request_record_id));
 diesel::joinable!(credit_settlement_component -> credit_settlement (request_record_id));
 diesel::joinable!(credit_transaction -> credit_account (credit_account_id));
 diesel::joinable!(credit_transaction -> request_record (request_record_id));
+diesel::joinable!(diagnostic_settings -> api_key (default_api_key_id));
 diesel::joinable!(fx_rate_fact -> fx_rate_observation (observation_id));
 diesel::joinable!(logical_model_version -> model (target_model_id));
 diesel::joinable!(logical_model_version_capability -> logical_model_version (logical_model_version_id));
@@ -1048,6 +1084,7 @@ diesel::joinable!(rate_price_profile -> rate_card_version (rate_card_version_id)
 diesel::joinable!(rate_schedule_window -> rate_price_profile (price_profile_id));
 diesel::joinable!(request_artifact -> request_record (request_record_id));
 diesel::joinable!(request_channel_api_snapshot -> request_record (request_record_id));
+diesel::joinable!(request_diagnostic_context -> request_record (request_record_id));
 diesel::joinable!(request_diagnostic -> request_record (request_record_id));
 diesel::joinable!(request_execution_component -> request_record (request_record_id));
 diesel::joinable!(request_patch_variant -> provider (provider_id));
@@ -1081,6 +1118,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     credit_settlement,
     credit_settlement_component,
     credit_transaction,
+    diagnostic_settings,
     fx_rate_fact,
     fx_rate_observation,
     fx_rate_source_state,
@@ -1112,6 +1150,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     rate_schedule_window,
     request_artifact,
     request_channel_api_snapshot,
+    request_diagnostic_context,
     request_diagnostic,
     request_execution_component,
     request_image_result,

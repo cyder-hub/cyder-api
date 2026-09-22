@@ -8,6 +8,40 @@ use cyder_domain::{
     logical_model::LogicalPublicNameEntry,
 };
 
+#[test]
+fn planning_error_retains_static_validation_path_without_request_values() {
+    let mut failure = cyder_transform::transform_failure(
+        cyder_domain::request_evidence::TransformFailureOrigin::TargetCapability,
+        cyder_domain::request_evidence::TransformPhase::RequestEncode,
+        cyder_domain::request_evidence::TransformSemanticUnit::ReasoningContent,
+        cyder_domain::request_evidence::TransformReasonCode::InvalidProtocolShape,
+        None,
+    );
+    failure.request_validation = Some(cyder_transform::FinalRequestValidationError {
+        path: "/input/*/encrypted_content",
+        reason: "reasoning encrypted_content must be a string when present",
+    });
+    let error = planning_error(ChannelPlanningError {
+        failure:
+            crate::service::channel_planner::ChannelPlanningFailure::UnsupportedRequestContract,
+        counts: Default::default(),
+        trace: Vec::new(),
+        request_patch_failure: None,
+        generation_planning_failure: None,
+        transform_failure: Some((
+            ChannelApiIdentity {
+                channel_type: ChannelType::Deepseek,
+                api_id: ChannelApiId::Responses,
+            },
+            failure,
+        )),
+    });
+    let message = error.to_string();
+    assert!(message.contains("/input/*/encrypted_content"));
+    assert!(message.contains("must be a string"));
+    assert!(message.contains("request_encode"));
+}
+
 fn catalog() -> CacheModelsCatalog {
     CacheModelsCatalog {
         providers: vec![CacheProvider {

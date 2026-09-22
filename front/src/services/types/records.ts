@@ -95,6 +95,16 @@ export interface RequestCostSummary {
   usd_amount_picos: number | null;
 }
 
+export interface RequestDiagnosticOrigin {
+  source: "ADMIN_DIAGNOSTIC";
+  entry_kind: string;
+  case_id: string;
+  template_version: number;
+  step_ordinal: number;
+  channel_type: ChannelType;
+  api_id: ChannelApiId;
+}
+
 export interface RequestRecordListItem {
   record_id: number;
   request_id: string;
@@ -130,6 +140,7 @@ export interface RequestRecordListItem {
   known_token_lower_bound: number | null;
   unknown_usage_count: number;
   settlement_status: string | null;
+  diagnostic: RequestDiagnosticOrigin | null;
   cost: RequestCostSummary;
 }
 
@@ -950,6 +961,7 @@ export interface RequestDiagnosticTimeline {
 }
 
 export interface RequestRecordListParams {
+  request_source?: "STANDARD" | "ADMIN_DIAGNOSTIC";
   request_id?: string;
   client_request_id?: string;
   api_key_id?: number;

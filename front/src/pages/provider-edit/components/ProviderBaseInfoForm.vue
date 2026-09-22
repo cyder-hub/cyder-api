@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { useRouter } from "vue-router";
 import { Loader2 } from "lucide-vue-next";
 
 import { Badge } from "@/components/ui/badge";
@@ -68,6 +69,7 @@ import {
 
 const providerApiKeyModes = ["QUEUE", "RANDOM"] as const;
 const { t } = useI18n();
+const router = useRouter();
 const authStore = useAuthStore();
 const providerStore = useProviderStore();
 const definitionStore = useChannelDefinitionStore();
@@ -361,6 +363,7 @@ async function handleBootstrap(): Promise<void> {
     invalidateChannelPreview();
     void providerStore.fetchProviders().catch(() => undefined);
     toastController.success(t("providerEditPage.alert.bootstrapSaveSuccess"));
+    void router.replace(`/provider/edit/${response.provider.id}`);
   } catch (caught) {
     toastController.error(
       t("providerEditPage.alert.bootstrapFailed", {

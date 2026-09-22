@@ -548,6 +548,8 @@ pub struct TransformFailure {
     pub semantic_unit: TransformSemanticUnit,
     pub reason_code: TransformReasonCode,
     pub summary: TransformOutcomeSummary,
+    /// Static validator diagnostics only; never contains request values.
+    pub request_validation: Option<super::request::FinalRequestValidationError>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -616,6 +618,7 @@ pub fn transform_failure(
         semantic_unit,
         reason_code,
         summary: collector.into_summary(),
+        request_validation: None,
     }
 }
 

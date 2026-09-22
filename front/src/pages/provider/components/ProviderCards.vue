@@ -35,12 +35,14 @@ defineProps<{
   runtimeBadgeClass: RuntimeBadgeClassResolver;
   balances: Record<number, ProviderBalanceItemResult>;
   balanceLoading: boolean;
+  deletingProviderId: number | null;
 }>();
 
 defineEmits<{
   edit: [provider: ProviderSummaryItem];
   records: [provider: ProviderSummaryItem];
   balanceDetails: [provider: ProviderSummaryItem];
+  delete: [provider: ProviderSummaryItem];
 }>();
 
 const { t } = useI18n();
@@ -91,6 +93,9 @@ const { t } = useI18n();
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
             <DropdownMenuGroup>
+              <DropdownMenuItem variant="destructive" :disabled="deletingProviderId !== null" @select="$emit('delete', provider)">
+                {{ t("common.delete") }}
+              </DropdownMenuItem>
             </DropdownMenuGroup>
           </DropdownMenuContent>
         </DropdownMenu>

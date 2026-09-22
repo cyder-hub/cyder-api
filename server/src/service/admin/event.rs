@@ -38,6 +38,7 @@ const FX_MANUAL_FIELDS: &[&str] = &["base_currency", "quote_currency", "fact_id"
 const FX_AUTOMATIC_FIELDS: &[&str] = &["fx_rate_provider", "revision"];
 const MODEL_FIELDS: &[&str] = &["action", "model_id", "provider_id", "is_enabled"];
 const MODEL_RATE_CARD_FIELDS: &[&str] = &["action", "model_id", "revision", "billing_mode"];
+const MODEL_DIAGNOSTIC_SETTINGS_FIELDS: &[&str] = &["revision"];
 const PRICING_ADJUSTMENT_FIELDS: &[&str] = &["action", "pricing_adjustment_id", "model_id"];
 const PROVIDER_FIELDS: &[&str] = &["action", "provider_id", "is_enabled", "channel_type"];
 const PROVIDER_BOOTSTRAP_FIELDS: &[&str] = &[
@@ -126,6 +127,11 @@ fn mutation_event_schema(event_name: &str) -> Option<AdminMutationEventSchema> {
         "manager.model_rate_card_updated" => AdminMutationEventSchema {
             required_fields: MODEL_RATE_CARD_FIELDS,
             optional_fields: &["previous_rate_card_id", "current_rate_card_id"],
+            require_target_identity: false,
+        },
+        "manager.model_diagnostic_settings_updated" => AdminMutationEventSchema {
+            required_fields: MODEL_DIAGNOSTIC_SETTINGS_FIELDS,
+            optional_fields: &["default_api_key_id"],
             require_target_identity: false,
         },
         "manager.pricing_adjustment_created"

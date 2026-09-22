@@ -956,7 +956,7 @@ fn resolve_model_source(
     }
 }
 
-fn execution_plan_build_error(error: ExecutionPlanBuildError) -> ProxyError {
+pub(in crate::proxy) fn execution_plan_build_error(error: ExecutionPlanBuildError) -> ProxyError {
     let message = error.to_string();
     let (code, stage, client_diagnostic) = match error {
         ExecutionPlanBuildError::InvalidModelFormat(_) => (

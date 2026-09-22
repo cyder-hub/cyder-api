@@ -19,6 +19,7 @@ pub mod infra;
 pub(crate) mod lifecycle;
 pub mod metrics;
 pub mod model_availability;
+pub mod model_diagnostics;
 pub(crate) mod provider_balance;
 pub mod provider_credential;
 pub(crate) mod provider_http;

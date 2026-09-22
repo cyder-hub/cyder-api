@@ -6,6 +6,7 @@ import type {
   ModelCapability,
   ModelChannelOperation,
   ProviderBalanceQueryConfig,
+  ModelDiagnosticCaseResult,
 } from "@/services/types";
 
 export interface LocalProviderCredentialItem {
@@ -51,4 +52,14 @@ export interface EditingProviderData {
   balance_query_config: ProviderBalanceQueryConfig | null;
   models: LocalEditableModelItem[];
   provider_credentials: LocalProviderCredentialItem[];
+}
+
+export interface QuickDiagnosticDisplay {
+  status: "unchecked" | "queued" | "checking" | "success" | "error" | "skipped";
+  api?: string;
+  credential?: string;
+  caseId?: string;
+  elapsedMs?: number;
+  message?: string;
+  result?: ModelDiagnosticCaseResult;
 }

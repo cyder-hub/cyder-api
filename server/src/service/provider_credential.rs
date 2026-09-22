@@ -21,6 +21,7 @@ use {
     cyder_domain::channel::{ChannelApiAuth, ChannelCredentialForm},
     cyder_domain::enums::ProviderApiKeyMode,
     cyder_domain::provider::balance::ProviderBalanceAuthType,
+    cyder_domain::request_evidence::{DiagnosticApiSelectionProof, DiagnosticSelectionException},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,10 +69,21 @@ pub struct ProviderCredential {
 /// The masked identity is available before encrypted material is decoded,
 /// decrypted, converted to a Vertex token, or placed into an auth header.
 pub(crate) struct SelectedProviderCredential {
-    selected_key: Arc<CacheProviderKey>,
-    client: Arc<reqwest::Client>,
+    source: SelectedProviderCredentialSource,
     selection_strategy: GroupItemSelectionStrategy,
     eligible_count: u32,
+}
+
+enum SelectedProviderCredentialSource {
+    Runtime {
+        selected_key: Arc<CacheProviderKey>,
+        client: Arc<reqwest::Client>,
+    },
+    Diagnostic {
+        proof: DiagnosticApiSelectionProof,
+        summary: cyder_domain::provider::ProviderCredentialSummary,
+        use_proxy: bool,
+    },
 }
 
 pub(crate) enum ProviderCredentialSelectionOutcome {
@@ -87,33 +99,77 @@ impl SelectedProviderCredential {
     #[cfg(test)]
     pub(crate) fn for_test(provider_id: i64, credential_form: ChannelCredentialForm) -> Self {
         Self {
-            selected_key: Arc::new(CacheProviderKey {
-                id: 30,
-                provider_id,
-                credential_form,
-                key_prefix: "test".to_string(),
-                key_last4: "test".to_string(),
-                secret_ciphertext: vec![1],
-                secret_nonce: vec![2],
-                secret_format_version: 1,
-                secret_key_fingerprint: "f".repeat(64),
-            }),
-            client: Arc::new(reqwest::Client::new()),
+            source: SelectedProviderCredentialSource::Runtime {
+                selected_key: Arc::new(CacheProviderKey {
+                    id: 30,
+                    provider_id,
+                    credential_form,
+                    key_prefix: "test".to_string(),
+                    key_last4: "test".to_string(),
+                    secret_ciphertext: vec![1],
+                    secret_nonce: vec![2],
+                    secret_format_version: 1,
+                    secret_key_fingerprint: "f".repeat(64),
+                }),
+                client: Arc::new(reqwest::Client::new()),
+            },
             selection_strategy: GroupItemSelectionStrategy::Queue,
             eligible_count: 1,
         }
     }
 
+    pub(crate) fn for_diagnostic(
+        proof: DiagnosticApiSelectionProof,
+        summary: cyder_domain::provider::ProviderCredentialSummary,
+        use_proxy: bool,
+    ) -> Result<Self, ProviderCredentialError> {
+        if summary.id != proof.credential_id()
+            || summary.provider_id != proof.identity().provider_id()
+            || summary.credential_form
+                != proof
+                    .identity()
+                    .api()
+                    .channel_type
+                    .definition()
+                    .credential_form
+            || summary.is_enabled != proof.credential_enabled()
+        {
+            return Err(ProviderCredentialError::CredentialUnavailable);
+        }
+        Ok(Self {
+            source: SelectedProviderCredentialSource::Diagnostic {
+                proof,
+                summary,
+                use_proxy,
+            },
+            selection_strategy: GroupItemSelectionStrategy::Queue,
+            eligible_count: 1,
+        })
+    }
+
     pub(crate) fn key_id(&self) -> i64 {
-        self.selected_key.id
+        match &self.source {
+            SelectedProviderCredentialSource::Runtime { selected_key, .. } => selected_key.id,
+            SelectedProviderCredentialSource::Diagnostic { summary, .. } => summary.id,
+        }
     }
 
     pub(crate) fn key_prefix(&self) -> &str {
-        &self.selected_key.key_prefix
+        match &self.source {
+            SelectedProviderCredentialSource::Runtime { selected_key, .. } => {
+                &selected_key.key_prefix
+            }
+            SelectedProviderCredentialSource::Diagnostic { summary, .. } => &summary.key_prefix,
+        }
     }
 
     pub(crate) fn key_last4(&self) -> &str {
-        &self.selected_key.key_last4
+        match &self.source {
+            SelectedProviderCredentialSource::Runtime { selected_key, .. } => {
+                &selected_key.key_last4
+            }
+            SelectedProviderCredentialSource::Diagnostic { summary, .. } => &summary.key_last4,
+        }
     }
 
     pub(crate) fn selection_strategy(&self) -> GroupItemSelectionStrategy {
@@ -125,20 +181,30 @@ impl SelectedProviderCredential {
     }
 
     pub(crate) fn credential_form(&self) -> ChannelCredentialForm {
-        self.selected_key.credential_form
+        match &self.source {
+            SelectedProviderCredentialSource::Runtime { selected_key, .. } => {
+                selected_key.credential_form
+            }
+            SelectedProviderCredentialSource::Diagnostic { summary, .. } => summary.credential_form,
+        }
     }
 
     pub(crate) fn evidence_summary(&self) -> cyder_domain::provider::ProviderCredentialSummary {
-        cyder_domain::provider::ProviderCredentialSummary {
-            id: self.selected_key.id,
-            provider_id: self.selected_key.provider_id,
-            credential_form: self.selected_key.credential_form,
-            description: None,
-            key_prefix: self.selected_key.key_prefix.clone(),
-            key_last4: self.selected_key.key_last4.clone(),
-            is_enabled: true,
-            created_at: 0,
-            updated_at: 0,
+        match &self.source {
+            SelectedProviderCredentialSource::Runtime { selected_key, .. } => {
+                cyder_domain::provider::ProviderCredentialSummary {
+                    id: selected_key.id,
+                    provider_id: selected_key.provider_id,
+                    credential_form: selected_key.credential_form,
+                    description: None,
+                    key_prefix: selected_key.key_prefix.clone(),
+                    key_last4: selected_key.key_last4.clone(),
+                    is_enabled: true,
+                    created_at: 0,
+                    updated_at: 0,
+                }
+            }
+            SelectedProviderCredentialSource::Diagnostic { summary, .. } => summary.clone(),
         }
     }
 }
@@ -148,7 +214,9 @@ impl fmt::Debug for SelectedProviderCredential {
         write!(
             formatter,
             "SelectedProviderCredential {{ key_id: {}, selection_strategy: {:?}, eligible_count: {}, secret_material: <redacted> }}",
-            self.selected_key.id, self.selection_strategy, self.eligible_count
+            self.key_id(),
+            self.selection_strategy,
+            self.eligible_count
         )
     }
 }
@@ -291,8 +359,10 @@ pub(crate) async fn select_provider_credential(
             eligible_count,
             selected_key,
         } => ProviderCredentialSelectionOutcome::Selected(SelectedProviderCredential {
-            selected_key,
-            client,
+            source: SelectedProviderCredentialSource::Runtime {
+                selected_key,
+                client,
+            },
             selection_strategy: strategy,
             eligible_count,
         }),
@@ -314,29 +384,35 @@ pub(crate) async fn materialize_selected_provider_credential(
     auth: ChannelApiAuth,
     app_state: &Arc<AppState>,
 ) -> Result<ProviderCredential, ProviderCredentialError> {
-    if selected.selected_key.credential_form != credential_form_for_channel_auth(auth) {
-        return Err(ProviderCredentialError::CredentialUnavailable);
+    match selected.source {
+        SelectedProviderCredentialSource::Runtime {
+            selected_key,
+            client,
+        } => {
+            if selected_key.credential_form != credential_form_for_channel_auth(auth) {
+                return Err(ProviderCredentialError::CredentialUnavailable);
+            }
+            let encrypted = selected_key
+                .encrypted_secret()
+                .map_err(|_| ProviderCredentialError::CredentialUnavailable)?;
+            let secret = app_state
+                .secret_encryption()
+                .decrypt_current(SecretDomain::ProviderApiKey(selected_key.id), &encrypted)
+                .map_err(|_| ProviderCredentialError::CredentialUnavailable)?;
+            materialize_provider_credential_for_channel_auth(
+                client.as_ref(),
+                auth,
+                selected_key.id,
+                secret,
+                &app_state.infra().proxy_request_config().non_stream_response,
+                Instant::now() + app_state.infra().auxiliary_total_timeout(),
+            )
+            .await
+        }
+        SelectedProviderCredentialSource::Diagnostic {
+            proof, use_proxy, ..
+        } => resolve_diagnostic_provider_credential(&proof, use_proxy, auth, app_state).await,
     }
-    let encrypted = selected
-        .selected_key
-        .encrypted_secret()
-        .map_err(|_| ProviderCredentialError::CredentialUnavailable)?;
-    let secret = app_state
-        .secret_encryption()
-        .decrypt_current(
-            SecretDomain::ProviderApiKey(selected.selected_key.id),
-            &encrypted,
-        )
-        .map_err(|_| ProviderCredentialError::CredentialUnavailable)?;
-    materialize_provider_credential_for_channel_auth(
-        selected.client.as_ref(),
-        auth,
-        selected.selected_key.id,
-        secret,
-        &app_state.infra().proxy_request_config().non_stream_response,
-        Instant::now() + app_state.infra().auxiliary_total_timeout(),
-    )
-    .await
 }
 
 /// Resolves a saved key by identity. This is used by explicit manager checks;
@@ -362,6 +438,52 @@ pub async fn resolve_saved_provider_credential(
         Instant::now() + app_state.infra().auxiliary_total_timeout(),
     )
     .await
+}
+
+/// Resolves the exact saved credential frozen by a trusted diagnostic proof.
+/// A disabled credential is admitted only for an individual credential quick
+/// check; ordinary runtime selection remains enabled-only.
+pub(crate) async fn resolve_diagnostic_provider_credential(
+    proof: &DiagnosticApiSelectionProof,
+    use_proxy: bool,
+    auth: ChannelApiAuth,
+    app_state: &Arc<AppState>,
+) -> Result<ProviderCredential, ProviderCredentialError> {
+    let client = auxiliary_client(app_state, use_proxy).await?;
+    let stored = ProviderApiKeyRepository::get_stored_by_id(
+        &app_state.database(),
+        proof.identity().provider_id(),
+        proof.credential_id(),
+    )
+    .await
+    .map_err(|_| ProviderCredentialError::CredentialUnavailable)?;
+    validate_diagnostic_stored_credential(&stored, proof, auth)?;
+    resolve_stored_provider_credential_for_channel_auth(
+        &stored,
+        auth,
+        client.as_ref(),
+        app_state.secret_encryption(),
+        &app_state.infra().proxy_request_config().non_stream_response,
+        Instant::now() + app_state.infra().auxiliary_total_timeout(),
+    )
+    .await
+}
+
+fn validate_diagnostic_stored_credential(
+    stored: &StoredProviderApiKey,
+    proof: &DiagnosticApiSelectionProof,
+    auth: ChannelApiAuth,
+) -> Result<(), ProviderCredentialError> {
+    if stored.id != proof.credential_id()
+        || stored.provider_id != proof.identity().provider_id()
+        || stored.credential_form != credential_form_for_channel_auth(auth)
+        || stored.deleted_at.is_some()
+        || stored.is_enabled != proof.credential_enabled()
+        || (!stored.is_enabled && !proof.allows(DiagnosticSelectionException::DisabledCredential))
+    {
+        return Err(ProviderCredentialError::CredentialUnavailable);
+    }
+    Ok(())
 }
 
 /// Wraps a request-local draft secret without persisting or cloning it.
@@ -510,6 +632,16 @@ mod tests {
     use axum::http::HeaderValue;
 
     use super::*;
+    use cyder_domain::{
+        channel::{
+            ApiRequestContractId, CHANNEL_RULES_VERSION, ChannelApiId, ChannelApiIdentity,
+            ChannelType, FrozenChannelApiIdentity, FrozenChannelApiIdentityInput,
+            GenerationApiPolicy,
+        },
+        enums::RequestOperation,
+        model_diagnostics::{DiagnosticCaseId, DiagnosticEntryKind},
+        request_evidence::{DiagnosticApiSelectionProof, FrozenGenerationApiPolicy},
+    };
 
     fn credential() -> ProviderCredential {
         ProviderCredential::for_test(7, "provider-secret")
@@ -686,18 +818,20 @@ mod tests {
     #[test]
     fn selected_credential_debug_keeps_only_non_secret_selection_facts() {
         let selected = SelectedProviderCredential {
-            selected_key: Arc::new(CacheProviderKey {
-                id: 7,
-                provider_id: 1,
-                credential_form: ChannelCredentialForm::ApiKey,
-                key_prefix: "sensitive-prefix".to_string(),
-                key_last4: "last".to_string(),
-                secret_ciphertext: vec![1, 2, 3, 4],
-                secret_nonce: vec![0; 24],
-                secret_format_version: 1,
-                secret_key_fingerprint: "fingerprint".to_string(),
-            }),
-            client: Arc::new(reqwest::Client::new()),
+            source: SelectedProviderCredentialSource::Runtime {
+                selected_key: Arc::new(CacheProviderKey {
+                    id: 7,
+                    provider_id: 1,
+                    credential_form: ChannelCredentialForm::ApiKey,
+                    key_prefix: "sensitive-prefix".to_string(),
+                    key_last4: "last".to_string(),
+                    secret_ciphertext: vec![1, 2, 3, 4],
+                    secret_nonce: vec![0; 24],
+                    secret_format_version: 1,
+                    secret_key_fingerprint: "fingerprint".to_string(),
+                }),
+                client: Arc::new(reqwest::Client::new()),
+            },
             selection_strategy: GroupItemSelectionStrategy::Queue,
             eligible_count: 1,
         };
@@ -709,5 +843,74 @@ mod tests {
         assert!(rendered.contains("key_id: 7"));
         assert!(rendered.contains("eligible_count: 1"));
         assert!(rendered.contains("<redacted>"));
+    }
+
+    #[test]
+    fn model_diagnostics_disabled_credential_requires_exact_quick_check_proof() {
+        let identity = FrozenChannelApiIdentity::try_new_current(FrozenChannelApiIdentityInput {
+            provider_id: 9,
+            provider_version_id: 10,
+            model_id: 11,
+            model_version_id: 12,
+            api: ChannelApiIdentity {
+                channel_type: ChannelType::Openai,
+                api_id: ChannelApiId::Responses,
+            },
+            request_contract: ApiRequestContractId::Responses,
+            rules_version: CHANNEL_RULES_VERSION,
+        })
+        .unwrap();
+        let proof = DiagnosticApiSelectionProof::capture(
+            DiagnosticEntryKind::CredentialQuick,
+            DiagnosticCaseId::ConversationTextNonStreaming,
+            identity,
+            RequestOperation::Conversation,
+            false,
+            91,
+            true,
+            true,
+            false,
+            true,
+            FrozenGenerationApiPolicy::capture(
+                9,
+                10,
+                ChannelType::Openai,
+                GenerationApiPolicy::initial(ChannelType::Openai),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let mut stored = StoredProviderApiKey {
+            id: 91,
+            provider_id: 9,
+            credential_form: ChannelCredentialForm::ApiKey,
+            description: None,
+            key_prefix: "sk-test".into(),
+            key_last4: "test".into(),
+            secret_ciphertext: Some(vec![1]),
+            secret_nonce: Some(vec![2]),
+            secret_format_version: Some(1),
+            secret_key_fingerprint: Some("f".repeat(64)),
+            secret_hmac: Some("h".repeat(64)),
+            deleted_at: None,
+            is_enabled: false,
+            created_at: 1,
+            updated_at: 1,
+        };
+        assert!(
+            validate_diagnostic_stored_credential(&stored, &proof, ChannelApiAuth::BearerApiKey)
+                .is_ok()
+        );
+        stored.is_enabled = true;
+        assert_eq!(
+            validate_diagnostic_stored_credential(&stored, &proof, ChannelApiAuth::BearerApiKey),
+            Err(ProviderCredentialError::CredentialUnavailable)
+        );
+        stored.is_enabled = false;
+        stored.provider_id = 99;
+        assert_eq!(
+            validate_diagnostic_stored_credential(&stored, &proof, ChannelApiAuth::BearerApiKey),
+            Err(ProviderCredentialError::CredentialUnavailable)
+        );
     }
 }

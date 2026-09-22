@@ -13,6 +13,8 @@ This document defines the browser boundary and client-IP trust contract for the 
 
 Manager remains same-origin and now enforces the R2.11 browser Auth boundary described below. This does not make Manager cross-origin.
 
+Manager business APIs authenticate through the shared Access Bearer middleware; the Mediator Cookie alone cannot authorize a business request. Model diagnostic settings, plan, and execute use this common contract and do not require the Auth-specific `X-Cyder-Manager-Auth`, `Origin`, or `Sec-Fetch-Site` headers. Browser callers still use the same-origin UI/API: Manager does not grant cross-origin CORS access, including preflight requests for `Authorization` and JSON. The Auth browser boundary below remains specific to authentication commands.
+
 ## Manager Auth browser boundary
 
 Every state-changing or Cookie-consuming Manager Auth command is covered:

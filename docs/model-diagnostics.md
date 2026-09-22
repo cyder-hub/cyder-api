@@ -1,0 +1,69 @@
+# Model diagnostics
+
+Model diagnostics are administrator-initiated, formally billed gateway calls against saved Provider, Model, upstream credential, and Channel API objects. They are intended for bounded compatibility checks, not load testing or model evaluation.
+
+The settings, plan, and execute endpoints use the shared Manager Access Bearer authentication middleware. Clients send `Authorization: Bearer <access-token>` and JSON for mutations; a session Cookie alone cannot authorize diagnostics. These business endpoints do not require `X-Cyder-Manager-Auth`, `Origin`, or `Sec-Fetch-Site`. The browser UI uses the same-origin Manager API, which does not allow cross-origin CORS access. The separate [Manager Auth browser boundary](web-security-client-identity.md#manager-auth-browser-boundary) continues to protect authentication and Cookie-consuming commands.
+
+## Configure the consumer identity
+
+Open **Settings → Model diagnostics** and select one real API Key by its name and masked prefix/last four characters. The plaintext key never reaches the browser. Saving uses optimistic revision control; a conflict reloads the current revision and requires an explicit second save.
+
+The selected API Key is the downstream consumer identity. It is distinct from the Provider credential used to authenticate to the upstream. Every dispatched step rechecks the consumer Key against the identity/version frozen by PREPARE and applies its current enabled/expiry state, physical Provider/Model ACL, RPM, concurrency, request and Token quotas, billing mode, credit account, and balance admission. Cyder does not create credit, switch to another Key mid-case, or bypass governance. An unavailable setting prevents new formal diagnostics but does not prevent gateway startup.
+
+## Quick and bulk checks
+
+The Provider editor and Model library expose a quick-check icon on every saved model row. The Provider editor also exposes one on each credential row and a bulk action above each list. Clicking a quick-check icon runs the check immediately when all inputs are determined. Hovering shows the current state and result; an input dialog appears only when a reference or host model must be chosen. Bulk checks retain confirmation.
+
+- Model quick checks select the first applicable operation in this order: Conversation, Embedding, Rerank, CountTokens, ImageGeneration, ImageEdit, HostedImageTool.
+- Credential quick checks require one enabled reference model; a sole candidate is selected automatically, while multiple candidates require an explicit choice.
+- Bulk model checks skip disabled or inapplicable models. Bulk credential checks skip disabled or incompatible credentials.
+- A HostedImageTool case requires an enabled same-Provider host with Conversation and ConversationImageOutput.
+
+PREVIEW is read-only and shows the maximum request count, involved image count, consumer identity, and exclusions. PREPARE freezes one upstream credential choice for the batch and returns a new opaque credential for every executable case. A changed saved version makes the plan stale; Cyder never silently substitutes a target.
+
+## Advanced checks
+
+Choose **More → Advanced diagnostic** on a saved model in the Provider editor or Model library. The configuration page selects one upstream credential and cases under each compatible ChannelDefinition API (including APIs disabled by normal generation policy). APIs and cases are shown only when the model declares the matching capability and the API implements the matching operation; streaming cases also require API streaming support. The request uses `api_case_selections` to preserve those exact API/case pairs instead of expanding the selected APIs and cases into a cross product. The compact PREVIEW groups every planned case by API and shows its request/image budget and any exclusion. Conversation defaults to four cases and at most six requests per API; selecting every conversation case is at most ten requests per API. Image, multi-turn, vision, reasoning, conversation-image, and hosted-tool cases are opt-in. A pure image model therefore starts with no selected cases.
+
+The result page groups cases by API. Each row reports the diagnostic assertion separately from the underlying request transport status, input/output Token observations, case elapsed time, exact currency+pico costs, Evidence persistence status, billing confirmation, incomplete/unknown cost counts, and links to the ordinary Request Record. `billing_confirmed=true` means every request receipt was inserted or already persisted; a failed or unavailable receipt makes the case fail and keeps billing unconfirmed. Hosted image execution may contain both host and tool billing components but is still one upstream request. Different currencies remain separate.
+
+Conversation template V2 allows up to 2,048 output tokens per request, including
+reasoning tokens. Text, vision, multi-turn, and tool probes retain the model's
+default thinking behavior; the explicit reasoning probe uses channel-specific
+controls. Tool probes use the prompt to ask for exactly one `diagnostic_add`
+call with `left=2` and `right=3`, without forced `tool_choice` or Gemini `ANY`.
+They assert the returned call count, name, and arguments before returning the
+tool result. Both steps retain tool definitions, and the second step carries
+the complete native assistant history. Output-limit truncation is reported
+separately from a missing call or answer. Older immutable V1 contexts remain
+readable with their original template version.
+
+DeepSeek Responses history preserves native output items, including plain
+`reasoning_text`, `summary`, `encrypted_content`, and message metadata. DeepSeek
+documents that it consumes plain reasoning content and does not support the
+summary/encrypted-content semantics; those fields alone do not make a native
+round trip invalid. This does not establish opaque-history portability to
+another API. See the [official compatibility table](https://api-docs.deepseek.com/guides/responses_api/).
+
+Returning to configuration keeps the current choices. **Run again** always creates a new PREVIEW/PREPARE plan, new Request IDs, and new charges. No prompt editor, arbitrary request body, file upload, structured-output probe, retry, or automatic credential/API fallback exists.
+
+## Concurrency, cancellation, and persistence
+
+All diagnostics in one Provider page share three frontend execution slots. AppState also has a fixed three-permit diagnostic semaphore; a fourth simultaneous case fails immediately as `MODEL_DIAGNOSTIC_BUSY`. Cases are not stored in localStorage, queued on the server, polled, or recovered after navigation/restart.
+
+Interrupting a group stops future dispatch and aborts its active HTTP requests. Closing a running advanced Dialog, pressing Escape, clicking its overlay, or leaving the route asks for confirmation; refresh/browser close uses the native unload boundary. A cancellation cannot undo upstream work already accepted. Existing Evidence finalization continues independently, so any usage and charges that occurred remain visible in Request Records. Network uncertainty, busy responses, upstream errors, and governance failures are never automatically retried.
+
+The displayed total is the exact sum of completion receipts grouped by currency. If usage, rating, settlement, cancellation, or receipt persistence is incomplete, the UI displays the known amount plus the number of unknown/incomplete requests and marks billing Evidence unconfirmed; it never turns unknown cost into zero or reports a Writer failure as a successful case.
+An omitted per-request price is optional. A usage selector observed with a known quantity of zero also needs no price; for example, a text-only probe with zero reference images does not become incomplete because the Rate Card has no reference-image price. A positive unpriced quantity still makes the cost incomplete.
+
+## Evidence and troubleshooting
+
+Every dispatched formal step has one normal V17 RequestRecord plus immutable `request_diagnostic_context`, UsageFact, applicable CostFact, and settlement result. Request Records can be filtered by source `ADMIN_DIAGNOSTIC`; list/detail views show entry kind, case, selected API, and step ordinal. Diagnostics continue to participate in the normal usage, cost, credit, runtime, and retention projections without adding high-cardinality Prometheus labels.
+
+Use the failure code and linked Request Record to distinguish target/plan staleness, consumer governance rejection, upstream transport/application failure, semantic assertion failure, cancellation, and Evidence persistence uncertainty. A successful upstream request whose diagnostic assertion fails remains a successful RequestRecord and is still charged according to its facts.
+
+Request failures in diagnostics also identify the step and execution stage.
+Upstream failures include the HTTP status and a bounded provider error message;
+local final-request validation retains its static field path and reason.
+
+The legacy `POST /ai/manager/api/provider/{id}/check` route has two intentionally different modes: saved-object input delegates to this formal path; `draft_channel` input remains a temporary, non-wallet connection probe for unsaved configuration.

@@ -95,7 +95,11 @@ pub(in crate::transform) fn validate_final_generation_request_for_downstream(
         clinepass::validate_target(data)?;
     }
     if channel_api.channel_type == cyder_domain::channel::ChannelType::Deepseek {
-        deepseek::validate_target(data, api.request_contract)?;
+        deepseek::validate_target(
+            data,
+            api.request_contract,
+            downstream_protocol == Some(DownstreamProtocol::Responses),
+        )?;
         if api.request_contract == cyder_domain::channel::ApiRequestContractId::AnthropicMessages {
             return Ok(());
         }

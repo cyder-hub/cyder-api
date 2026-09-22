@@ -21,6 +21,7 @@ use fx_rate::create_fx_rate_router;
 use logical_model::create_logical_model_router;
 use metrics::create_metrics_router;
 use model::create_model_controller_router;
+use model_diagnostics::create_model_diagnostics_router;
 use portable_config::create_portable_config_router;
 use pricing_adjustment::create_pricing_adjustment_router;
 use provider::create_provider_router;
@@ -46,6 +47,7 @@ mod credit_account;
 mod fx_rate;
 mod logical_model;
 mod model;
+mod model_diagnostics;
 mod portable_config;
 mod pricing_adjustment;
 mod prometheus;
@@ -127,6 +129,7 @@ fn create_manager_router_with_public_dir(
             .merge(create_api_key_management_router())
             .merge(create_logical_model_router())
             .merge(create_model_controller_router())
+            .merge(create_model_diagnostics_router())
             .merge(create_request_patch_router())
             .merge(create_metrics_router())
             .merge(create_stat_router())

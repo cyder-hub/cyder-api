@@ -6,6 +6,7 @@ mod gemini;
 mod handlers;
 mod images;
 pub(crate) mod logging;
+pub(crate) mod model_diagnostics;
 mod models;
 mod pipeline;
 mod request;

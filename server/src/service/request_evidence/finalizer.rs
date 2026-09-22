@@ -14,7 +14,8 @@ use crate::service::{
 
 use super::{
     DiagnosticEventV5, EvidenceAdmissionResult, EvidenceErrorCategory, EvidenceGapReason,
-    EvidenceSubmission, EvidenceWriter, RequestEvidenceFinish, RequestRecord, RequestRecordId,
+    EvidenceSubmission, EvidenceWriter, RequestCompletionNotifier, RequestCompletionPersistence,
+    RequestEvidenceFinish, RequestRecord, RequestRecordId,
 };
 
 pub(crate) struct FrozenRequestEvidence {
@@ -26,6 +27,9 @@ pub(crate) struct FrozenRequestEvidence {
     pub(crate) credit_lease: Option<CreditRuntimeLease>,
     pub(crate) dispatch_pricing: Option<cyder_domain::cost::preflight::FrozenDispatchPricingV3>,
     pub(crate) billing_profiles: Vec<cyder_database::terminal_v17::BillingProfileSnapshotV17>,
+    pub(crate) diagnostic_context:
+        Option<cyder_domain::model_diagnostics::DiagnosticRequestContext>,
+    pub(crate) completion: Option<RequestCompletionNotifier>,
 }
 
 impl FrozenRequestEvidence {
@@ -44,6 +48,8 @@ impl FrozenRequestEvidence {
             credit_lease,
             dispatch_pricing,
             billing_profiles,
+            diagnostic_context,
+            mut completion,
         } = self;
         let mut artifact_initial_manifests = Vec::with_capacity(artifact_captures.len());
         let mut artifact_ownership = Vec::with_capacity(artifact_captures.len());
@@ -62,6 +68,7 @@ impl FrozenRequestEvidence {
             dispatch_pricing,
             billing_profiles,
             artifact_initial_manifests,
+            diagnostic_context,
         ) {
             Ok(input) => input,
             Err(reason) => {
@@ -79,9 +86,17 @@ impl FrozenRequestEvidence {
                 return RequestEvidenceFinish::InvalidSnapshot;
             }
         };
+        if let Some(completion) = completion.as_mut() {
+            completion.set_envelope(&input.envelope);
+        }
         process_metrics.record_terminal_graph(&input.envelope, &diagnostic_events);
-        let submission =
-            EvidenceSubmission::with_resources(sequence, input, artifact_ownership, credit_lease);
+        let submission = EvidenceSubmission::with_resources(
+            sequence,
+            input,
+            artifact_ownership,
+            credit_lease,
+            completion,
+        );
 
         match writer.admit_submission(submission).await {
             EvidenceAdmissionResult::Accepted(_) => RequestEvidenceFinish::Submitted,
@@ -97,6 +112,7 @@ fn build_terminal_input_v17(
     dispatch_pricing: Option<cyder_domain::cost::preflight::FrozenDispatchPricingV3>,
     billing_profiles: Vec<cyder_database::terminal_v17::BillingProfileSnapshotV17>,
     artifact_initial_manifests: Vec<cyder_domain::request_evidence::ArtifactInitialManifestV4>,
+    diagnostic_context: Option<cyder_domain::model_diagnostics::DiagnosticRequestContext>,
 ) -> Result<cyder_database::terminal_v17::TerminalRequestInputV17, &'static str> {
     use cyder_database::terminal_v17::{ChannelSnapshotInputV17, TerminalRequestInputV17};
     use cyder_domain::{
@@ -112,6 +128,34 @@ fn build_terminal_input_v17(
     };
 
     let facts = record.facts();
+    if let Some(context) = &diagnostic_context {
+        if context.request_id() != &facts.request_id
+            || context.selection().operation() != facts.operation
+            || context.selection().is_stream()
+                != (facts.stream_mode == cyder_domain::enums::RequestStreamMode::Streaming)
+        {
+            return Err("diagnostic context does not match request facts");
+        }
+        if let Some(selected) = facts
+            .target
+            .as_ref()
+            .and_then(|target| target.channel_api.as_ref())
+        {
+            if selected.diagnostic_selection() != Some(context.selection()) {
+                return Err("diagnostic context does not match selected channel proof");
+            }
+        }
+    } else if facts
+        .target
+        .as_ref()
+        .and_then(|target| target.channel_api.as_ref())
+        .is_some_and(|selected| {
+            selected.selection_reason()
+                == cyder_domain::request_evidence::ChannelApiSelectionReason::AdminDiagnostic
+        })
+    {
+        return Err("ADMIN_DIAGNOSTIC selection is missing request context");
+    }
     let dispatched = facts.timing.upstream_request_sent_after_ms.is_some();
     let downstream_formed = facts.actual_response_mode != ActualResponseMode::NotFormed;
     let terminal_status = match facts.outcome.status {
@@ -317,6 +361,19 @@ fn build_terminal_input_v17(
                 .map(|target| target.model.name.clone())
         })
         .unwrap_or_else(|| "unresolved".to_string());
+    let persisted_at = chrono::Utc::now()
+        .timestamp_millis()
+        .max(facts.timing.completed_at);
+    let diagnostic_context = diagnostic_context
+        .as_ref()
+        .map(|context| {
+            cyder_database::model_diagnostics::PreparedRequestDiagnosticContextV1::try_new(
+                context,
+                persisted_at,
+            )
+            .map_err(|_| "invalid diagnostic request context")
+        })
+        .transpose()?;
     Ok(TerminalRequestInputV17 {
         record_id,
         api_key_version_id: facts.api_key.version_id,
@@ -343,9 +400,7 @@ fn build_terminal_input_v17(
         actual_response_mode: facts.actual_response_mode.as_str().to_owned(),
         error_code: error.map(|value| value.code.as_str().to_owned()),
         received_at: facts.timing.received_at,
-        persisted_at: chrono::Utc::now()
-            .timestamp_millis()
-            .max(facts.timing.completed_at),
+        persisted_at,
         total_duration_ms: facts.timing.total_duration_ms,
         upstream_request_sent_after_ms: facts.timing.upstream_request_sent_after_ms,
         first_response_body_after_ms: facts.timing.first_response_body_after_ms,
@@ -377,6 +432,7 @@ fn build_terminal_input_v17(
         error_summary_original_bytes: error
             .map(|value| i64::try_from(value.summary_original_bytes()).unwrap_or(i64::MAX)),
         channel,
+        diagnostic_context,
         billing_profiles,
         envelope,
     })
@@ -467,11 +523,11 @@ impl EvidenceFinalizer {
         let request_id = frozen.request_id.clone();
         let runtime = match tokio::runtime::Handle::try_current() {
             Ok(runtime) => runtime,
-            Err(_) => return self.reject(request_id),
+            Err(_) => return self.reject(frozen, request_id),
         };
         let permit = match Arc::clone(&self.slots).try_acquire_owned() {
             Ok(permit) => permit,
-            Err(_) => return self.reject(request_id),
+            Err(_) => return self.reject(frozen, request_id),
         };
         let mut tasks = self
             .tasks
@@ -485,7 +541,7 @@ impl EvidenceFinalizer {
                 .expect("Evidence finalization state lock poisoned");
             if !state.accepting {
                 drop(state);
-                return self.reject(request_id);
+                return self.reject(frozen, request_id);
             }
             state.active = state.active.saturating_add(1);
             state.active_high_water = state.active_high_water.max(state.active);
@@ -515,7 +571,17 @@ impl EvidenceFinalizer {
         RequestEvidenceFinish::Submitted
     }
 
-    fn reject(&self, request_id: RequestRecordId) -> RequestEvidenceFinish {
+    fn reject(
+        &self,
+        mut frozen: FrozenRequestEvidence,
+        request_id: RequestRecordId,
+    ) -> RequestEvidenceFinish {
+        if let Some(completion) = frozen.completion.take() {
+            completion.complete(RequestCompletionPersistence::Failed {
+                reason: EvidenceGapReason::AdmissionTaskUnavailable,
+                error_category: Some(EvidenceErrorCategory::RuntimeQueueFull),
+            });
+        }
         let sequence = self.writer.allocate_submission_sequence();
         self.writer.complete_freeze_gap(
             sequence,

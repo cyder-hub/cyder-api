@@ -11,6 +11,7 @@
           <Badge :variant="getStatusBadgeVariant(record.status)">{{ label(record.status) }}</Badge>
           <Badge variant="outline">{{ label(record.operation) }}</Badge>
           <Badge variant="outline">{{ label(record.terminal_stage) }}</Badge>
+          <Badge v-if="record.diagnostic" variant="secondary">{{ t("recordV2.adminDiagnostic") }}</Badge>
         </div>
         <dl class="mt-4 grid gap-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
           <Field :label="t('recordV2.requestId')" :value="record.request_id" mono />
@@ -22,6 +23,12 @@
           <Field v-if="record.first_token_after_ms != null" label="TTFT" :value="formatMilliseconds(record.first_token_after_ms)" mono />
           <Field :label="t('recordV2.visibility')" :value="label(record.visibility)" />
           <Field :label="t('recordV2.requestCount')" :value="String(record.request_count)" mono />
+          <template v-if="record.diagnostic">
+            <Field :label="t('recordV2.diagnosticCase')" :value="label(record.diagnostic.case_id)" />
+            <Field :label="t('recordV2.diagnosticEntry')" :value="label(record.diagnostic.entry_kind)" />
+            <Field :label="t('recordV2.selectedChannelApi')" :value="`${label(record.diagnostic.channel_type)} · ${label(record.diagnostic.api_id)}`" mono />
+            <Field :label="t('recordV2.diagnosticStep')" :value="String(record.diagnostic.step_ordinal)" mono />
+          </template>
           <Field :label="t('recordV2.usageCompleteness')" :value="label(record.usage_completeness)" />
           <Field :label="t('recordV2.usageFinality')" :value="label(record.usage_finality)" />
         </dl>

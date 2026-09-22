@@ -30,6 +30,7 @@ impl EvidenceSubmission {
         input: TerminalRequestInputV17,
         artifact_ownership: Vec<ArtifactOwnershipGuard>,
         credit_lease: Option<CreditRuntimeLease>,
+        completion: Option<RequestCompletionNotifier>,
     ) -> Self {
         Self {
             sequence,
@@ -37,6 +38,7 @@ impl EvidenceSubmission {
             resources: SubmissionResources {
                 _artifact_ownership: artifact_ownership,
                 credit_lease,
+                completion,
             },
         }
     }
@@ -46,6 +48,19 @@ impl EvidenceSubmission {
 pub(super) struct SubmissionResources {
     pub(super) _artifact_ownership: Vec<ArtifactOwnershipGuard>,
     pub(super) credit_lease: Option<CreditRuntimeLease>,
+    pub(super) completion: Option<RequestCompletionNotifier>,
+}
+
+impl SubmissionResources {
+    pub(super) fn take_completion(&mut self) -> Option<RequestCompletionNotifier> {
+        self.completion.take()
+    }
+
+    pub(super) fn complete_receipt(&mut self, persistence: RequestCompletionPersistence) {
+        if let Some(completion) = self.completion.take() {
+            completion.complete(persistence);
+        }
+    }
 }
 
 impl EvidenceAdmissionResult {
@@ -144,6 +159,12 @@ impl PendingAdmission {
     }
 
     pub(super) fn fail(mut self, reason: EvidenceGapReason) {
+        if let Some(resources) = self.resources.as_mut() {
+            resources.complete_receipt(RequestCompletionPersistence::Failed {
+                reason,
+                error_category: None,
+            });
+        }
         self.shared
             .record_gap(self.sequence, &self.request_id, reason, 0, None);
         self.completed = true;

@@ -63,6 +63,10 @@ export function updateProvider(
   return request.put(`/ai/manager/api/provider/${id}`, payload);
 }
 
+export function deleteProvider(id: number | string): Promise<void> {
+  return request.delete(`/ai/manager/api/provider/${id}`);
+}
+
 export function getProviderDetail(
   id: number | string,
 ): Promise<ProviderListItem> {

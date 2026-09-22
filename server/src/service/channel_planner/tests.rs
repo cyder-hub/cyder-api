@@ -765,6 +765,92 @@ fn every_utility_selects_only_its_declared_channel_api_and_rejects_suffixes() {
 }
 
 #[test]
+fn explicit_diagnostic_api_validation_bypasses_only_enabled_selection_policy() {
+    let mut provider = provider(ChannelType::Openai);
+    if let ChannelConfig::Openai(config) = &mut provider.channel_config {
+        config.generation_api_policy = cyder_domain::channel::GenerationApiPolicy::try_new(
+            ChannelType::Openai,
+            ChannelApiId::Responses,
+            [ChannelApiId::ChatCompletions],
+        )
+        .unwrap();
+    }
+    provider.is_enabled = false;
+    let mut model = model();
+    model.is_enabled = false;
+    let chat = ChannelApiIdentity {
+        channel_type: ChannelType::Openai,
+        api_id: ChannelApiId::ChatCompletions,
+    };
+    let explicit = evaluate_explicit_diagnostic_channel_api(
+        &provider,
+        &model,
+        chat,
+        RequestOperation::Conversation,
+        false,
+    )
+    .unwrap();
+    assert_eq!(explicit.identity, chat);
+    assert_eq!(
+        explicit.request_contract,
+        ApiRequestContractId::ChatCompletions
+    );
+
+    assert_eq!(
+        evaluate_static_channel_apis(StaticChannelApiInput {
+            provider: &provider,
+            model: &model,
+            request_patch_variants: &[],
+            requested_patch_suffix: None,
+            operation: RequestOperation::Conversation,
+            is_stream: false,
+        })
+        .unwrap_err()
+        .failure,
+        ChannelPlanningFailure::InstanceUnavailable
+    );
+    assert_eq!(
+        evaluate_explicit_diagnostic_channel_api(
+            &provider,
+            &model,
+            ChannelApiIdentity {
+                channel_type: ChannelType::Openai,
+                api_id: ChannelApiId::Embeddings,
+            },
+            RequestOperation::Conversation,
+            false,
+        ),
+        Err(ChannelPlanningFailure::UnsupportedOperation)
+    );
+    assert_eq!(
+        evaluate_explicit_diagnostic_channel_api(
+            &provider,
+            &model,
+            ChannelApiIdentity {
+                channel_type: ChannelType::Openai,
+                api_id: ChannelApiId::Embeddings,
+            },
+            RequestOperation::Embedding,
+            true,
+        ),
+        Err(ChannelPlanningFailure::UnsupportedRequestContract)
+    );
+    assert_eq!(
+        evaluate_explicit_diagnostic_channel_api(
+            &provider,
+            &model,
+            ChannelApiIdentity {
+                channel_type: ChannelType::Openai,
+                api_id: ChannelApiId::Rerank,
+            },
+            RequestOperation::Rerank,
+            false,
+        ),
+        Err(ChannelPlanningFailure::NoLegalApi)
+    );
+}
+
+#[test]
 fn ranker_is_independent_of_candidate_iteration_order() {
     let policy = FrozenGenerationApiPolicy::capture(
         10,

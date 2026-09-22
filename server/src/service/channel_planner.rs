@@ -148,6 +148,57 @@ pub struct StaticChannelApiInput<'a> {
     pub is_stream: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExplicitDiagnosticChannelApi {
+    pub identity: ChannelApiIdentity,
+    pub request_contract: ApiRequestContractId,
+    pub rules_version: ChannelRulesVersion,
+}
+
+/// Validates an administrator-selected API against the saved target without
+/// applying ordinary enabled/default selection policy. Capability, ACL,
+/// credential, Patch, and evidence checks remain owned by the diagnostic
+/// target resolver.
+pub fn evaluate_explicit_diagnostic_channel_api(
+    provider: &CacheProvider,
+    model: &CacheModel,
+    api: ChannelApiIdentity,
+    operation: RequestOperation,
+    is_stream: bool,
+) -> Result<ExplicitDiagnosticChannelApi, ChannelPlanningFailure> {
+    let definition = provider.channel_type.definition();
+    if provider.id <= 0
+        || provider.version_id <= 0
+        || model.id <= 0
+        || model.version_id <= 0
+        || model.provider_id != provider.id
+        || api.channel_type != provider.channel_type
+        || provider.channel_type != provider.channel_config.channel_type()
+        || definition.validate().is_err()
+        || provider
+            .channel_config
+            .validate_version(provider.channel_type, provider.config_structure_version)
+            .is_err()
+        || provider.channel_config.resolved_api_root().is_err()
+    {
+        return Err(ChannelPlanningFailure::InstanceUnavailable);
+    }
+    let selected = definition
+        .api(api.api_id)
+        .map_err(|_| ChannelPlanningFailure::NoLegalApi)?;
+    if !selected.implements_operation(operation) {
+        return Err(ChannelPlanningFailure::UnsupportedOperation);
+    }
+    if is_stream && !selected.supports_streaming {
+        return Err(ChannelPlanningFailure::UnsupportedRequestContract);
+    }
+    Ok(ExplicitDiagnosticChannelApi {
+        identity: api,
+        request_contract: selected.request_contract,
+        rules_version: definition.rules_version,
+    })
+}
+
 pub fn evaluate_static_channel_apis(
     input: StaticChannelApiInput<'_>,
 ) -> Result<StaticChannelApiSet, StaticChannelApiError> {
@@ -376,6 +427,108 @@ impl ChannelApiPlan {
     pub fn trace(&self) -> &[ChannelCandidateTrace] {
         &self.trace
     }
+}
+
+pub struct DiagnosticChannelPlanningInput<'a> {
+    pub provider: &'a CacheProvider,
+    pub model: &'a CacheModel,
+    pub identity: ChannelApiIdentity,
+    pub request_contract: ApiRequestContractId,
+    pub rules_version: ChannelRulesVersion,
+    pub request_patch: Option<&'a RequestPatchEvaluation>,
+    pub original_policy: &'a FrozenGenerationApiPolicy,
+    pub downstream_protocol: DownstreamProtocol,
+    pub operation: RequestOperation,
+    pub request_body: Option<&'a Value>,
+    pub upstream_model: &'a str,
+    pub is_stream: bool,
+    pub transform_context: &'a TransformContext,
+}
+
+/// Builds the request-aware transform plan for one already-validated explicit
+/// diagnostic API. It does not run normal API selection or credential choice.
+pub fn plan_diagnostic_channel_api(
+    input: DiagnosticChannelPlanningInput<'_>,
+) -> Result<ChannelApiPlan, ChannelPlanningError> {
+    let mut trace = vec![ChannelCandidateTrace {
+        api: input.identity,
+        request_contract: input.request_contract,
+        disposition: ChannelCandidateDisposition::Eligible,
+        loss_level: None,
+        transform_origin: None,
+        transform_unit: None,
+        transform_reason: None,
+    }];
+    let (generation_assessment, generation_summary) =
+        if input.operation == RequestOperation::Conversation {
+            let Some(body) = input.request_body else {
+                return Err(ChannelPlanningError {
+                    generation_planning_failure: None,
+                    failure: ChannelPlanningFailure::UnsupportedRequestContract,
+                    counts: ChannelPlanningCounts::default(),
+                    trace,
+                    transform_failure: None,
+                    request_patch_failure: None,
+                });
+            };
+            match assess_generation_request(
+                input.transform_context,
+                body.clone(),
+                input.downstream_protocol,
+                input.identity,
+                input.upstream_model,
+                input.is_stream,
+                input.provider.channel_config.request_policy(),
+            ) {
+                Ok(success) => {
+                    trace[0].loss_level = Some(success.value.loss_level());
+                    (Some(success.value), Some(success.summary))
+                }
+                Err(error) => {
+                    trace[0].disposition = ChannelCandidateDisposition::SemanticRejected;
+                    trace[0].transform_origin = Some(error.origin);
+                    trace[0].transform_unit = Some(error.semantic_unit);
+                    trace[0].transform_reason = Some(error.reason_code);
+                    let failure = classify_transform_failures(std::slice::from_ref(&error));
+                    return Err(ChannelPlanningError {
+                        generation_planning_failure: None,
+                        failure,
+                        counts: ChannelPlanningCounts {
+                            total_count: 1,
+                            eligible_count: 0,
+                            protocol_match_count: 0,
+                            compatible_credential_count: 1,
+                        },
+                        trace,
+                        transform_failure: Some((input.identity, error)),
+                        request_patch_failure: None,
+                    });
+                }
+            }
+        } else {
+            (None, None)
+        };
+    Ok(ChannelApiPlan {
+        generation_api_policy: input.original_policy.clone(),
+        generation_selection: None,
+        identity: input.identity,
+        request_contract: input.request_contract,
+        rules_version: input.rules_version,
+        selection_reason: ChannelApiSelectionReason::AdminDiagnostic,
+        counts: ChannelPlanningCounts {
+            total_count: 1,
+            eligible_count: 1,
+            protocol_match_count: u32::from(
+                input.request_contract.wire_protocol()
+                    == downstream_wire(input.downstream_protocol),
+            ),
+            compatible_credential_count: 1,
+        },
+        request_patch: input.request_patch.cloned(),
+        generation_assessment,
+        generation_summary,
+        trace,
+    })
 }
 
 pub struct ChannelPlanningInput<'a> {

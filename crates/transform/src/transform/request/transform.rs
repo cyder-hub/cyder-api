@@ -167,6 +167,7 @@ fn transform_request_data_profile(
             Err(failure) => failure.summary.clone(),
         };
         return Err(TransformFailure {
+            request_validation: None,
             origin: TransformFailureOrigin::TargetCapability,
             phase: rejection.phase,
             semantic_unit: rejection.semantic_unit,

@@ -123,6 +123,7 @@ pub(super) struct PostCommitNotification {
     pub(super) sequence: SubmissionSequence,
     pub(super) context: Option<RequestRecordPersistedContext>,
     pub(super) credit_lease: Option<CreditRuntimeLease>,
+    pub(super) completion: Option<RequestCompletionNotifier>,
     pub(super) shared: Arc<WriterShared>,
     pub(super) completed: bool,
 }
@@ -132,12 +133,14 @@ impl PostCommitNotification {
         sequence: SubmissionSequence,
         context: RequestRecordPersistedContext,
         credit_lease: Option<CreditRuntimeLease>,
+        completion: Option<RequestCompletionNotifier>,
         shared: Arc<WriterShared>,
     ) -> Self {
         Self {
             sequence,
             context: Some(context),
             credit_lease,
+            completion,
             shared,
             completed: false,
         }
@@ -156,6 +159,9 @@ impl PostCommitNotification {
     pub(super) fn complete(mut self, outcome: NotificationOutcome) {
         self.shared
             .complete_notification(self.sequence, outcome, true);
+        if let Some(completion) = self.completion.take() {
+            completion.complete(RequestCompletionPersistence::Inserted);
+        }
         self.completed = true;
     }
 }
@@ -165,6 +171,9 @@ impl Drop for PostCommitNotification {
         if !self.completed {
             self.shared
                 .complete_notification(self.sequence, NotificationOutcome::Failed, true);
+            if let Some(completion) = self.completion.take() {
+                completion.complete(RequestCompletionPersistence::Inserted);
+            }
         }
     }
 }
@@ -178,17 +187,18 @@ pub(super) async fn dispatch_post_commit_notification(
 ) {
     match sender.clone().try_reserve_owned() {
         Ok(permit) => {
-            let (sequence, shared) = submission.complete_inserted(attempt_count);
+            let (sequence, shared, completion) = submission.complete_inserted(attempt_count);
             shared.mark_notification_pending();
             permit.send(PostCommitNotification::new(
                 sequence,
                 context,
                 credit_lease,
+                completion,
                 shared,
             ));
         }
         Err(mpsc::error::TrySendError::Full(_)) => {
-            let (sequence, shared) = submission.complete_inserted(attempt_count);
+            let (sequence, shared, completion) = submission.complete_inserted(attempt_count);
             shared.complete_notification(sequence, NotificationOutcome::Deferred, false);
             crate::warn_event!(
                 "request_evidence.persisted_sink_deferred",
@@ -197,9 +207,12 @@ pub(super) async fn dispatch_post_commit_notification(
             if let Some(lease) = credit_lease {
                 lease.release().await;
             }
+            if let Some(completion) = completion {
+                completion.complete(RequestCompletionPersistence::Inserted);
+            }
         }
         Err(mpsc::error::TrySendError::Closed(_)) => {
-            let (sequence, shared) = submission.complete_inserted(attempt_count);
+            let (sequence, shared, completion) = submission.complete_inserted(attempt_count);
             shared.complete_notification(sequence, NotificationOutcome::Deferred, false);
             crate::warn_event!(
                 "request_evidence.persisted_sink_deferred",
@@ -207,6 +220,9 @@ pub(super) async fn dispatch_post_commit_notification(
             );
             if let Some(lease) = credit_lease {
                 lease.release().await;
+            }
+            if let Some(completion) = completion {
+                completion.complete(RequestCompletionPersistence::Inserted);
             }
         }
     }

@@ -1,8 +1,16 @@
 use super::*;
 
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum RequestSourceQuery {
+    Standard,
+    AdminDiagnostic,
+}
+
 #[derive(Deserialize, Debug, Default)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RequestRecordQueryParams {
+    request_source: Option<RequestSourceQuery>,
     request_id: Option<String>,
     client_request_id: Option<String>,
     api_key_id: Option<i64>,
@@ -57,6 +65,12 @@ impl TryFrom<RequestRecordQueryParams> for RequestRecordListInput {
             .transpose()?;
         Ok(Self {
             filters: RequestRecordListFiltersInput {
+                request_source: value.request_source.map(|source| match source {
+                    RequestSourceQuery::Standard => RequestRecordSourceFilter::Standard,
+                    RequestSourceQuery::AdminDiagnostic => {
+                        RequestRecordSourceFilter::AdminDiagnostic
+                    }
+                }),
                 request_id,
                 client_request_id: value.client_request_id,
                 api_key_id: value.api_key_id,

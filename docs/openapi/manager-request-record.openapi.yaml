@@ -31,12 +31,13 @@ paths:
         remain available only for the unfiltered compatibility query and cannot be combined with
         numbered pagination.
       parameters:
+        - { name: request_source, in: query, schema: { type: string, enum: [STANDARD, ADMIN_DIAGNOSTIC] } }
         - { name: request_id, in: query, schema: { type: string, format: uuid } }
         - { name: client_request_id, in: query, schema: { type: string } }
         - { name: api_key_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
         - { name: provider_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
         - { name: model_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
-        - { name: channel_type, in: query, schema: { type: string, enum: [OPENAI, ANTHROPIC, GEMINI, DEEPSEEK, CLINEPASS, CLIPROXYAPI, SILICONFLOW, VERTEX_AI, OPENAI_COMPATIBLE, RESPONSES_COMPATIBLE, ANTHROPIC_COMPATIBLE, GEMINI_COMPATIBLE] } }
+        - { name: channel_type, in: query, schema: { type: string, enum: [OPENAI, ANTHROPIC, GEMINI, DEEPSEEK, CLINEPASS, CLIPROXYAPI, SILICONFLOW, VERTEX_AI, OPENAI_COMPATIBLE, RESPONSES_COMPATIBLE, ANTHROPIC_COMPATIBLE, GEMINI_COMPATIBLE, OPENROUTER, OPENCODE_ZEN] } }
         - { name: api_id, in: query, schema: { type: string, enum: [responses, chat_completions, images_generations, images_edits, embeddings, messages, generate_content, count_tokens, openai_chat, openai_embeddings, rerank] } }
         - { name: provider_credential_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
         - { name: logical_model_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
@@ -182,7 +183,7 @@ components:
     RequestSummary:
       type: object
       additionalProperties: false
-      required: [record_id, request_id, api_key_id, api_key_name, operation, status, terminal_stage, visibility, error_code, requested_model_name, logical_model_name, physical_model_name, upstream_model_name, received_at, total_duration_ms, first_response_body_after_ms, first_token_after_ms, request_count, usage_completeness, usage_finality, known_input_tokens, known_cache_read_input_tokens, known_output_tokens, known_input_images, known_output_images, known_token_lower_bound, unknown_usage_count, settlement_status, cost]
+      required: [record_id, request_id, api_key_id, api_key_name, operation, status, terminal_stage, visibility, error_code, requested_model_name, logical_model_name, physical_model_name, upstream_model_name, received_at, total_duration_ms, first_response_body_after_ms, first_token_after_ms, request_count, usage_completeness, usage_finality, known_input_tokens, known_cache_read_input_tokens, known_output_tokens, known_input_images, known_output_images, known_token_lower_bound, unknown_usage_count, settlement_status, diagnostic, cost]
       properties:
         record_id: { type: integer, format: int64, minimum: 1 }
         request_id: { type: string, format: uuid }
@@ -212,7 +213,21 @@ components:
         known_token_lower_bound: { type: [integer, "null"], format: int64, minimum: 0 }
         unknown_usage_count: { type: integer, format: int64, minimum: 0 }
         settlement_status: { type: [string, "null"] }
+        diagnostic:
+          anyOf: [{ $ref: "#/components/schemas/RequestDiagnosticOrigin" }, { type: "null" }]
         cost: { $ref: "#/components/schemas/RequestCostSummary" }
+    RequestDiagnosticOrigin:
+      type: object
+      additionalProperties: false
+      required: [source, entry_kind, case_id, template_version, step_ordinal, channel_type, api_id]
+      properties:
+        source: { type: string, const: ADMIN_DIAGNOSTIC }
+        entry_kind: { type: string, enum: [MODEL_QUICK, ALL_MODELS, CREDENTIAL_QUICK, ALL_CREDENTIALS, MODEL_ADVANCED] }
+        case_id: { type: string }
+        template_version: { type: integer, format: int64, minimum: 1 }
+        step_ordinal: { type: integer, format: int64, minimum: 1 }
+        channel_type: { type: string }
+        api_id: { type: string }
     UsageQuantity:
       type: object
       additionalProperties: false

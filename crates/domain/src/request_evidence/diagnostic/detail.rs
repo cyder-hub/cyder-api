@@ -792,7 +792,17 @@ impl DiagnosticDetailV5 {
                 let frozen_api = rules
                     .api(detail.identity.api().api_id)
                     .map_err(|_| invalid("channel.identity", "must identify a declared API"))?;
-                if frozen_api
+                if detail.reason == ChannelApiSelectionReason::AdminDiagnostic {
+                    if detail.generation_selection.is_some()
+                        || detail.total_count != 1
+                        || detail.eligible_count != 1
+                    {
+                        return Err(invalid(
+                            "channel.selection",
+                            "ADMIN_DIAGNOSTIC requires one explicit API without a normal selection proof",
+                        ));
+                    }
+                } else if frozen_api
                     .operations
                     .contains(&crate::enums::RequestOperation::Conversation)
                 {

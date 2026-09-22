@@ -768,6 +768,7 @@ fn validate_chat_history(data: &Value) -> Result<(), FinalRequestValidationError
 pub(super) fn validate_target(
     data: &Value,
     contract: C,
+    native_responses_history: bool,
 ) -> Result<(), FinalRequestValidationError> {
     if data.as_object().is_some_and(|object| {
         object
@@ -1101,6 +1102,7 @@ pub(super) fn validate_target(
                     ));
                 }
                 if item.get("type").and_then(Value::as_str) == Some("reasoning")
+                    && !native_responses_history
                     && (item.get("encrypted_content").is_some_and(|v| !v.is_null())
                         || item
                             .get("summary")
@@ -1110,6 +1112,20 @@ pub(super) fn validate_target(
                     return Err(invalid(
                         "/input/*",
                         "DeepSeek reasoning history requires plain content",
+                    ));
+                }
+                // DeepSeek consumes plain content and ignores unsupported
+                // summary/encrypted_content semantics. Native Responses output
+                // can be sent back intact; these fields are not proof of an
+                // invalid request, nor evidence of cross-contract portability.
+                if item.get("type").and_then(Value::as_str) == Some("reasoning")
+                    && item
+                        .get("encrypted_content")
+                        .is_some_and(|value| !value.is_null() && !value.is_string())
+                {
+                    return Err(invalid(
+                        "/input/*/encrypted_content",
+                        "reasoning encrypted_content must be a string when present",
                     ));
                 }
                 if item.get("type").and_then(Value::as_str) == Some("reasoning")

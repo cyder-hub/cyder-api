@@ -23,6 +23,9 @@ pub(crate) const R106_R108_CHANNELS_VERSION: &str = "20260920100000";
 pub(crate) const R104_R107_CHANNELS_VERSION: &str = "20260921090000";
 pub(crate) const BILLING_PROFILE_DEFAULTS_VERSION: &str = "20260921100000";
 pub(crate) const REQUEST_CHANNEL_SNAPSHOT_INVARIANTS_VERSION: &str = "20260921110000";
+pub(crate) const DIAGNOSTIC_SETTINGS_VERSION: &str = "20260922090000";
+pub(crate) const REQUEST_DIAGNOSTIC_CONTEXT_VERSION: &str = "20260922100000";
+pub(crate) const DIAGNOSTIC_TEMPLATE_V2_VERSION: &str = "20260923100000";
 pub(crate) const SQLITE_R102_MIGRATIONS: EmbeddedMigrations =
     embed_migrations!("migrations/sqlite_r102");
 pub(crate) const POSTGRES_R102_MIGRATIONS: EmbeddedMigrations =
@@ -54,6 +57,9 @@ enum MigrationState {
     R106R108Channels,
     R104R107Channels,
     BillingProfileDefaults,
+    RequestChannelSnapshotInvariants,
+    DiagnosticSettings,
+    RequestDiagnosticContext,
     Current,
 }
 
@@ -67,7 +73,7 @@ impl fmt::Display for MigrationRegistrationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} database has an unknown or non-contiguous migration registration {:?}; expected an empty registration or a prefix of [{}, {}, {}, {}, {}, {}, {}, {}]",
+            "{} database has an unknown or non-contiguous migration registration {:?}; expected an empty registration or a prefix of [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}]",
             self.backend,
             self.versions,
             R101_BASELINE_VERSION,
@@ -77,7 +83,10 @@ impl fmt::Display for MigrationRegistrationError {
             R106_R108_CHANNELS_VERSION,
             R104_R107_CHANNELS_VERSION,
             BILLING_PROFILE_DEFAULTS_VERSION,
-            REQUEST_CHANNEL_SNAPSHOT_INVARIANTS_VERSION
+            REQUEST_CHANNEL_SNAPSHOT_INVARIANTS_VERSION,
+            DIAGNOSTIC_SETTINGS_VERSION,
+            REQUEST_DIAGNOSTIC_CONTEXT_VERSION,
+            DIAGNOSTIC_TEMPLATE_V2_VERSION
         )
     }
 }
@@ -163,6 +172,60 @@ fn classify_versions(
             && r10407 == R104_R107_CHANNELS_VERSION
             && billing_defaults == BILLING_PROFILE_DEFAULTS_VERSION
             && snapshot_invariants == REQUEST_CHANNEL_SNAPSHOT_INVARIANTS_VERSION =>
+        {
+            MigrationState::RequestChannelSnapshotInvariants
+        }
+        [
+            r101,
+            r103,
+            r102,
+            binding,
+            channels,
+            r10407,
+            billing_defaults,
+            snapshot_invariants,
+            diagnostic_settings,
+        ] if r101 == R101_BASELINE_VERSION
+            && r103 == R103_POLICY_VERSION
+            && r102 == R102_INCREMENT_VERSION
+            && binding == RATE_CARD_ROOT_BINDING_VERSION
+            && channels == R106_R108_CHANNELS_VERSION
+            && r10407 == R104_R107_CHANNELS_VERSION
+            && billing_defaults == BILLING_PROFILE_DEFAULTS_VERSION
+            && snapshot_invariants == REQUEST_CHANNEL_SNAPSHOT_INVARIANTS_VERSION
+            && diagnostic_settings == DIAGNOSTIC_SETTINGS_VERSION =>
+        {
+            MigrationState::DiagnosticSettings
+        }
+        [
+            r101,
+            r103,
+            r102,
+            binding,
+            channels,
+            r10407,
+            billing_defaults,
+            snapshot_invariants,
+            diagnostic_settings,
+            diagnostic_context,
+        ] if r101 == R101_BASELINE_VERSION
+            && r103 == R103_POLICY_VERSION
+            && r102 == R102_INCREMENT_VERSION
+            && binding == RATE_CARD_ROOT_BINDING_VERSION
+            && channels == R106_R108_CHANNELS_VERSION
+            && r10407 == R104_R107_CHANNELS_VERSION
+            && billing_defaults == BILLING_PROFILE_DEFAULTS_VERSION
+            && snapshot_invariants == REQUEST_CHANNEL_SNAPSHOT_INVARIANTS_VERSION
+            && diagnostic_settings == DIAGNOSTIC_SETTINGS_VERSION
+            && diagnostic_context == REQUEST_DIAGNOSTIC_CONTEXT_VERSION =>
+        {
+            MigrationState::RequestDiagnosticContext
+        }
+        [prefix @ .., version]
+            if prefix.len() == 10
+                && version == DIAGNOSTIC_TEMPLATE_V2_VERSION
+                && classify_versions(backend, prefix.to_vec())?
+                    == MigrationState::RequestDiagnosticContext =>
         {
             MigrationState::Current
         }
@@ -364,7 +427,50 @@ mod tests {
                         R104_R107_CHANNELS_VERSION.into(),
                         BILLING_PROFILE_DEFAULTS_VERSION.into(),
                         REQUEST_CHANNEL_SNAPSHOT_INVARIANTS_VERSION.into(),
+                        DIAGNOSTIC_SETTINGS_VERSION.into(),
                     ]
+                )
+                .unwrap(),
+                MigrationState::DiagnosticSettings
+            );
+            assert_eq!(
+                classify_versions(
+                    backend,
+                    vec![
+                        R101_BASELINE_VERSION.into(),
+                        R103_POLICY_VERSION.into(),
+                        R102_INCREMENT_VERSION.into(),
+                        RATE_CARD_ROOT_BINDING_VERSION.into(),
+                        R106_R108_CHANNELS_VERSION.into(),
+                        R104_R107_CHANNELS_VERSION.into(),
+                        BILLING_PROFILE_DEFAULTS_VERSION.into(),
+                        REQUEST_CHANNEL_SNAPSHOT_INVARIANTS_VERSION.into(),
+                        DIAGNOSTIC_SETTINGS_VERSION.into(),
+                        REQUEST_DIAGNOSTIC_CONTEXT_VERSION.into(),
+                    ]
+                )
+                .unwrap(),
+                MigrationState::RequestDiagnosticContext
+            );
+            assert_eq!(
+                classify_versions(
+                    backend,
+                    [
+                        R101_BASELINE_VERSION,
+                        R103_POLICY_VERSION,
+                        R102_INCREMENT_VERSION,
+                        RATE_CARD_ROOT_BINDING_VERSION,
+                        R106_R108_CHANNELS_VERSION,
+                        R104_R107_CHANNELS_VERSION,
+                        BILLING_PROFILE_DEFAULTS_VERSION,
+                        REQUEST_CHANNEL_SNAPSHOT_INVARIANTS_VERSION,
+                        DIAGNOSTIC_SETTINGS_VERSION,
+                        REQUEST_DIAGNOSTIC_CONTEXT_VERSION,
+                        DIAGNOSTIC_TEMPLATE_V2_VERSION,
+                    ]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect()
                 )
                 .unwrap(),
                 MigrationState::Current

@@ -13,11 +13,15 @@ use crate::{
         },
         channel_planner::{
             ChannelApiPlan, ChannelPlanningError, ChannelPlanningFailure, ChannelPlanningInput,
-            plan_channel_api,
+            DiagnosticChannelPlanningInput, plan_channel_api, plan_diagnostic_channel_api,
         },
         model_availability::{
             ModelAvailabilityEvaluation, ModelAvailabilityInput, ModelAvailabilityInvariantError,
             evaluate_model_availability,
+        },
+        model_diagnostics::target::{
+            DiagnosticChannelTarget, DiagnosticChannelTargetInput, DiagnosticTargetError,
+            resolve_diagnostic_channel_target,
         },
         provider_credential::{
             ProviderCredentialSelectionOutcome, SelectedProviderCredential,
@@ -33,6 +37,7 @@ use cyder_domain::{
         AvailabilityCellConclusion, AvailabilityCellKey, AvailabilityReasonCode, AvailabilityStage,
         LogicalPublicNameEntry,
     },
+    model_diagnostics::{DiagnosticCaseId, DiagnosticEntryKind},
     request_evidence::{
         ChannelApiPlanningFailedDetailV3, ChannelApiSelectedDetailV3, DiagnosticDetailV5,
         FrozenRequestPatchSnapshot, LogicalModelSnapshot, ModelSnapshot,
@@ -154,6 +159,34 @@ pub(crate) struct ExecutionPlan {
     pub logical_model: Option<LogicalExecutionIdentity>,
     pub public_model_identity: Option<String>,
     pub target: ExecutionTarget,
+}
+
+pub(crate) struct DiagnosticExecutionTargetInput {
+    pub(crate) entry_kind: DiagnosticEntryKind,
+    pub(crate) case_id: DiagnosticCaseId,
+    pub(crate) provider_id: i64,
+    pub(crate) provider_version_id: i64,
+    pub(crate) model_id: i64,
+    pub(crate) model_version_id: i64,
+    pub(crate) credential_id: i64,
+    pub(crate) api: cyder_domain::channel::ChannelApiIdentity,
+    pub(crate) is_stream: bool,
+    pub(crate) requested_patch_suffix: Option<String>,
+}
+
+pub(crate) struct ResolvedDiagnosticExecutionTarget {
+    catalog: Arc<CacheModelsCatalog>,
+    provider: Arc<CacheProvider>,
+    model: Arc<CacheModel>,
+    diagnostic: DiagnosticChannelTarget,
+    selected_credential: SelectedProviderCredential,
+    requested_patch_suffix: Option<String>,
+}
+
+impl ResolvedDiagnosticExecutionTarget {
+    pub(crate) fn proof(&self) -> &cyder_domain::request_evidence::DiagnosticApiSelectionProof {
+        self.diagnostic.proof()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -501,7 +534,18 @@ fn record_request_patch_failure(
 }
 
 fn planning_error(error: ChannelPlanningError) -> ExecutionPlanBuildError {
-    let message = format!("Channel API planning failed: {}.", error.failure.as_key());
+    let mut message = format!("Channel API planning failed: {}.", error.failure.as_key());
+    if let Some((_, failure)) = &error.transform_failure {
+        message.push_str(&format!(
+            " {} / {}: {}.",
+            failure.phase.as_str(),
+            failure.semantic_unit.as_str(),
+            failure.reason_code.as_str(),
+        ));
+        if let Some(validation) = &failure.request_validation {
+            message.push_str(&format!(" {validation}"));
+        }
+    }
     let invalid_patch_has_conflicts = error
         .request_patch_failure
         .as_ref()
@@ -738,6 +782,261 @@ fn resolve_image_execution_requirements(
         }),
         requires_image_resources,
     ))
+}
+
+fn diagnostic_target_error(error: DiagnosticTargetError) -> ExecutionPlanBuildError {
+    match error {
+        DiagnosticTargetError::CapabilityUnavailable
+        | DiagnosticTargetError::OperationUnsupported
+        | DiagnosticTargetError::StreamingUnsupported => {
+            ExecutionPlanBuildError::CapabilityMismatch(error.to_string())
+        }
+        DiagnosticTargetError::InvalidPatch => {
+            ExecutionPlanBuildError::InvalidPatch(error.to_string())
+        }
+        DiagnosticTargetError::CredentialMismatch => {
+            ExecutionPlanBuildError::ProviderConfiguration(error.to_string())
+        }
+        DiagnosticTargetError::StaleOrForeignTarget
+        | DiagnosticTargetError::DisabledStateNotAllowed
+        | DiagnosticTargetError::UnknownApi
+        | DiagnosticTargetError::InvalidProof => {
+            ExecutionPlanBuildError::TargetInvariant(error.to_string())
+        }
+    }
+}
+
+pub(crate) async fn resolve_diagnostic_execution_target(
+    app_state: &Arc<AppState>,
+    input: DiagnosticExecutionTargetInput,
+) -> Result<ResolvedDiagnosticExecutionTarget, ExecutionPlanBuildError> {
+    let catalog = app_state
+        .catalog()
+        .get_models_catalog()
+        .await
+        .map_err(|_| {
+            ExecutionPlanBuildError::CatalogUnavailable(
+                "Diagnostic target catalog is unavailable.".to_string(),
+            )
+        })?;
+    let provider = catalog
+        .providers
+        .iter()
+        .find(|provider| provider.id == input.provider_id)
+        .cloned()
+        .ok_or_else(|| {
+            ExecutionPlanBuildError::TargetNotFound(
+                "Diagnostic Provider no longer exists.".to_string(),
+            )
+        })?;
+    let model = catalog
+        .models
+        .iter()
+        .find(|model| model.id == input.model_id)
+        .cloned()
+        .ok_or_else(|| {
+            ExecutionPlanBuildError::TargetNotFound(
+                "Diagnostic Model no longer exists.".to_string(),
+            )
+        })?;
+    let credential = cyder_database::provider::ProviderApiKeyRepository::get_summary_by_id(
+        &app_state.database(),
+        provider.id,
+        input.credential_id,
+    )
+    .await
+    .map_err(|_| {
+        ExecutionPlanBuildError::ProviderConfiguration(
+            "The diagnostic Provider credential is unavailable.".to_string(),
+        )
+    })?;
+    let diagnostic = resolve_diagnostic_channel_target(DiagnosticChannelTargetInput {
+        entry_kind: input.entry_kind,
+        case_id: input.case_id,
+        provider: &provider,
+        expected_provider_id: input.provider_id,
+        expected_provider_version_id: input.provider_version_id,
+        model: &model,
+        expected_model_id: input.model_id,
+        expected_model_version_id: input.model_version_id,
+        credential: &credential,
+        api: input.api,
+        is_stream: input.is_stream,
+        request_patch_variants: &catalog.request_patch_variants,
+        requested_patch_suffix: input.requested_patch_suffix.as_deref(),
+    })
+    .map_err(diagnostic_target_error)?;
+    let selected_credential = SelectedProviderCredential::for_diagnostic(
+        diagnostic.proof().clone(),
+        credential,
+        provider.channel_config.use_proxy(),
+    )
+    .map_err(|error| ExecutionPlanBuildError::ProviderConfiguration(error.to_string()))?;
+    Ok(ResolvedDiagnosticExecutionTarget {
+        catalog,
+        provider: Arc::new(provider),
+        model: Arc::new(model),
+        diagnostic,
+        selected_credential,
+        requested_patch_suffix: input.requested_patch_suffix,
+    })
+}
+
+pub(crate) fn build_diagnostic_execution_plan(
+    app_state: &Arc<AppState>,
+    api_key: &CacheApiKey,
+    evidence: &RequestEvidenceHandle,
+    resolved: ResolvedDiagnosticExecutionTarget,
+    downstream_protocol: DownstreamProtocol,
+    request_body: Option<&Value>,
+) -> Result<ExecutionPlan, ExecutionPlanBuildError> {
+    if !evaluate_access_control(api_key, &resolved.provider, &resolved.model).is_allowed() {
+        return Err(ExecutionPlanBuildError::AccessDenied(
+            "The diagnostic consumer API key does not permit the physical Provider/Model."
+                .to_string(),
+        ));
+    }
+    let requested_name = format!(
+        "{}/{}{}",
+        resolved.provider.provider_key,
+        resolved.model.model_name,
+        resolved
+            .requested_patch_suffix
+            .as_deref()
+            .map(|suffix| format!("-{suffix}"))
+            .unwrap_or_default()
+    );
+    if !evidence.record_requested_model(
+        &requested_name,
+        &format!(
+            "{}/{}",
+            resolved.provider.provider_key, resolved.model.model_name
+        ),
+        resolved.requested_patch_suffix.as_deref(),
+    ) || !evidence.record_target_identity(
+        ProviderSnapshot {
+            id: resolved.provider.id,
+            version_id: resolved.provider.version_id,
+            provider_key: resolved.provider.provider_key.clone(),
+            name: resolved.provider.name.clone(),
+        },
+        ModelSnapshot {
+            id: resolved.model.id,
+            version_id: resolved.model.version_id,
+            name: resolved.model.model_name.clone(),
+            real_model_name: resolved
+                .model
+                .real_model_name
+                .clone()
+                .unwrap_or_else(|| resolved.model.model_name.clone()),
+        },
+    ) {
+        return Err(ExecutionPlanBuildError::TargetInvariant(
+            "Diagnostic target evidence could not be frozen.".to_string(),
+        ));
+    }
+    let upstream_model = resolved
+        .model
+        .real_model_name
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            ExecutionPlanBuildError::TargetInvariant(
+                "Diagnostic upstream model identity is unavailable.".to_string(),
+            )
+        })?;
+    let transform_context = TransformContext::new(Arc::clone(app_state.id_generator()));
+    let channel_api = plan_diagnostic_channel_api(DiagnosticChannelPlanningInput {
+        provider: &resolved.provider,
+        model: &resolved.model,
+        identity: resolved.diagnostic.identity().api(),
+        request_contract: resolved.diagnostic.request_contract(),
+        rules_version: resolved.diagnostic.identity().rules_version(),
+        request_patch: resolved.diagnostic.request_patch(),
+        original_policy: resolved.diagnostic.proof().original_policy(),
+        downstream_protocol,
+        operation: resolved.diagnostic.proof().operation(),
+        request_body,
+        upstream_model,
+        is_stream: resolved.diagnostic.proof().is_stream(),
+        transform_context: &transform_context,
+    })
+    .map_err(planning_error)?;
+    if let Some(summary) = channel_api.generation_summary() {
+        match evidence.record_transform_diagnostics(
+            TransformSegmentV3::Request,
+            protocols_share_wire_format(
+                downstream_protocol,
+                channel_api.request_contract().wire_protocol(),
+            ),
+            summary,
+            None,
+        ) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(ExecutionPlanBuildError::TargetInvariant(
+                    "Diagnostic request transform evidence was already frozen.".to_string(),
+                ));
+            }
+            Err(_) => {
+                return Err(ExecutionPlanBuildError::TargetInvariant(
+                    "Diagnostic request transform evidence is invalid.".to_string(),
+                ));
+            }
+        }
+    }
+    let selected_snapshot = resolved
+        .diagnostic
+        .freeze_selected_api()
+        .map_err(diagnostic_target_error)?;
+    if !evidence.record_channel_api(selected_snapshot) {
+        return Err(ExecutionPlanBuildError::TargetInvariant(
+            "Diagnostic Channel API evidence could not be frozen.".to_string(),
+        ));
+    }
+    let (hosted_image_tool, requires_image_resources) = resolve_image_execution_requirements(
+        &resolved.catalog,
+        api_key,
+        &ResolvedCatalogModel {
+            provider: (*resolved.provider).clone(),
+            model: (*resolved.model).clone(),
+            requested_name: requested_name.clone(),
+            base_requested_name: format!(
+                "{}/{}",
+                resolved.provider.provider_key, resolved.model.model_name
+            ),
+            requested_patch_suffix: resolved.requested_patch_suffix.clone(),
+            logical_model: None,
+        },
+        channel_api.identity(),
+        resolved.diagnostic.proof().operation(),
+        request_body,
+        downstream_protocol,
+        resolved.diagnostic.proof().is_stream(),
+    )?;
+    Ok(ExecutionPlan {
+        operation: resolved.diagnostic.proof().operation(),
+        requested_name,
+        base_requested_name: format!(
+            "{}/{}",
+            resolved.provider.provider_key, resolved.model.model_name
+        ),
+        resolved_patch_suffix: resolved.requested_patch_suffix.clone(),
+        resolution_namespace: RequestedModelNamespace::Direct,
+        logical_model: None,
+        public_model_identity: None,
+        target: ExecutionTarget {
+            provider: resolved.provider,
+            model: resolved.model,
+            downstream_protocol,
+            channel_api,
+            frozen_channel_api: resolved.diagnostic.identity(),
+            selected_credential: resolved.selected_credential,
+            requested_patch_suffix: resolved.requested_patch_suffix,
+            hosted_image_tool,
+            requires_image_resources,
+        },
+    })
 }
 
 pub(crate) async fn build_execution_plan(

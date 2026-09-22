@@ -100,6 +100,7 @@ const MANAGER_MUTATION_EVENT_KEYS: &[&str] = &[
     "manager.model_updated",
     "manager.model_deleted",
     "manager.model_rate_card_updated",
+    "manager.model_diagnostic_settings_updated",
     "manager.provider_created",
     "manager.provider_updated",
     "manager.provider_deleted",

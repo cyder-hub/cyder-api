@@ -26,7 +26,8 @@ use cyder_database::{
 use super::{
     EvidenceDrainReport, EvidenceErrorCategory, EvidenceFlushReport, EvidenceGapReason,
     EvidenceGapSample, EvidenceSubmissionOutcome, EvidenceWriterLifecycle, EvidenceWriterSnapshot,
-    RECENT_EVIDENCE_GAP_LIMIT, RequestRecordId, SubmissionSequence,
+    RECENT_EVIDENCE_GAP_LIMIT, RequestCompletionNotifier, RequestCompletionPersistence,
+    RequestRecordId, SubmissionSequence,
 };
 
 mod admission;
@@ -320,15 +321,18 @@ impl EvidenceWriter {
         &self,
         sequence: SubmissionSequence,
         input: TerminalRequestInputV17,
-        resources: SubmissionResources,
+        mut resources: SubmissionResources,
     ) -> EvidenceAdmissionResult {
         let request_id = input.envelope.request_id().clone();
-        let reservation = match self
-            .shared
-            .reserve_bytes(input.envelope.canonical_size_bytes())
-        {
+        let reservation = match self.shared.reserve_bytes(input.canonical_size_bytes()) {
             Ok(reservation) => reservation,
-            Err(reason) => return self.admission_gap(sequence, &request_id, reason),
+            Err(reason) => {
+                resources.complete_receipt(RequestCompletionPersistence::Failed {
+                    reason,
+                    error_category: None,
+                });
+                return self.admission_gap(sequence, &request_id, reason);
+            }
         };
         let pending = PendingAdmission::new(
             sequence,
@@ -406,10 +410,7 @@ impl EvidenceWriter {
         input: TerminalRequestInputV17,
     ) -> EvidenceAdmissionResult {
         let request_id = input.envelope.request_id().clone();
-        let reservation = match self
-            .shared
-            .reserve_bytes(input.envelope.canonical_size_bytes())
-        {
+        let reservation = match self.shared.reserve_bytes(input.canonical_size_bytes()) {
             Ok(reservation) => reservation,
             Err(reason) => return self.admission_gap(sequence, &request_id, reason),
         };

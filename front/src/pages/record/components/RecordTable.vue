@@ -16,15 +16,23 @@
 
     <template v-else>
       <div class="divide-y divide-border md:hidden">
-        <button
+        <div
           v-for="record in records"
           :key="record.request_id"
-          type="button"
+          role="button"
+          tabindex="0"
           class="w-full space-y-3 p-4 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
           @click="$emit('open', record.request_id)"
+          @keydown.enter="$emit('open', record.request_id)"
+          @keydown.space.prevent="$emit('open', record.request_id)"
         >
           <div class="flex items-start justify-between gap-3">
-            <p class="min-w-0 truncate text-sm font-semibold">{{ record.requested_model_name }}</p>
+            <div class="min-w-0">
+              <div class="flex items-center gap-1">
+                <p class="min-w-0 truncate text-sm font-semibold">{{ record.requested_model_name }}</p>
+                <RecordDiagnosticHint v-if="record.diagnostic" :diagnostic="record.diagnostic" />
+              </div>
+            </div>
             <Badge :variant="getStatusBadgeVariant(record.status)">{{ enumLabel(record.status) }}</Badge>
           </div>
           <dl class="grid grid-cols-2 gap-3 text-xs">
@@ -40,7 +48,7 @@
             <CompactValue :label="t('recordPage.table.cost')" :value="cost(record)" mono />
             <CompactValue :label="t('recordPage.table.time')" :value="formatDate(record.received_at)" />
           </dl>
-        </button>
+        </div>
       </div>
 
       <div class="app-table-region hidden md:block">
@@ -71,6 +79,7 @@
               <TableCell>
                 <div class="flex items-center gap-1">
                   <p class="min-w-0 max-w-64 truncate text-sm font-medium">{{ record.requested_model_name }}</p>
+                  <RecordDiagnosticHint v-if="record.diagnostic" :diagnostic="record.diagnostic" />
                   <RecordModelIdentityHint :record="record" />
                 </div>
               </TableCell>
@@ -156,6 +165,7 @@ import {
   buildRecordUsageMetrics,
 } from "../composables/recordListPresentation";
 import RecordModelIdentityHint from "./RecordModelIdentityHint.vue";
+import RecordDiagnosticHint from "./RecordDiagnosticHint.vue";
 
 defineProps<{
   records: RequestRecordListItem[];

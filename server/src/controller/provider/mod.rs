@@ -155,6 +155,14 @@ async fn get_provider(
     ))
 }
 
+async fn delete_provider(
+    State(app_state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<HttpResult<()>, ManagerApiError> {
+    app_state.admin().provider.delete_provider(id).await?;
+    Ok(HttpResult::new(()))
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UpdateProviderPayload {
@@ -386,10 +394,15 @@ pub(super) fn create_provider_router() -> StateRouter {
             .route("/balances/query", post(balance::query))
             .route("/list", get(list))
             .route("/detail/list", get(list_provider_details))
-            .route("/{id}", get(get_provider).put(update_provider))
+            .route(
+                "/{id}",
+                get(get_provider)
+                    .put(update_provider)
+                    .delete(delete_provider),
+            )
             .route("/{id}/detail", get(get_provider_detail))
             .route("/{id}/channel-switch/preview", post(preview_channel_switch))
-            .route("/{id}/check", post(check::check_provider))
+            .route("/{id}/check", post(check::check_provider_route))
             .route(
                 "/{id}/credentials",
                 get(list_provider_credentials).post(add_provider_credential),

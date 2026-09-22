@@ -43,6 +43,18 @@ pub enum ManagerApiError {
     },
     ModelsCatalogUnavailable,
     ModelAvailabilityInvariant,
+    DiagnosticSettingsRevisionConflict {
+        expected_revision: i64,
+        actual_revision: i64,
+    },
+    DiagnosticApiKeyUnavailable {
+        availability: crate::service::admin::model_diagnostics::DiagnosticApiKeyAvailability,
+    },
+    DiagnosticPlanStale,
+    DiagnosticCredentialInvalid {
+        reason: String,
+    },
+    DiagnosticBusy,
     RuntimeSyncFailed(ManagerRuntimeSyncResource),
     Unauthorized(Option<String>),
     Forbidden(Option<String>),
@@ -126,6 +138,28 @@ impl From<crate::service::admin::api_key::ApiKeyAdminError> for ManagerApiError 
             ApiKeyAdminError::RuntimeSync { id, updated_at, .. } => {
                 Self::RuntimeSyncFailed(ManagerRuntimeSyncResource::ApiKeyAcl { id, updated_at })
             }
+        }
+    }
+}
+
+impl From<crate::service::admin::model_diagnostics::ModelDiagnosticsAdminError>
+    for ManagerApiError
+{
+    fn from(error: crate::service::admin::model_diagnostics::ModelDiagnosticsAdminError) -> Self {
+        use crate::service::admin::model_diagnostics::ModelDiagnosticsAdminError;
+        match error {
+            ModelDiagnosticsAdminError::ApiKeyUnavailable(availability) => {
+                Self::DiagnosticApiKeyUnavailable { availability }
+            }
+            ModelDiagnosticsAdminError::RevisionConflict {
+                expected_revision,
+                actual_revision,
+            } => Self::DiagnosticSettingsRevisionConflict {
+                expected_revision,
+                actual_revision,
+            },
+            ModelDiagnosticsAdminError::Persistence(error) => error.into(),
+            ModelDiagnosticsAdminError::Internal => Self::InternalServerError(None),
         }
     }
 }
@@ -551,6 +585,67 @@ impl IntoResponse for ManagerApiError {
                 )
                     .into_response();
             }
+            ManagerApiError::DiagnosticSettingsRevisionConflict {
+                expected_revision,
+                actual_revision,
+            } => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "code": 1223,
+                        "symbol": "MODEL_DIAGNOSTIC_SETTINGS_REVISION_CONFLICT",
+                        "msg": "model diagnostic settings revision is stale",
+                        "expected_revision": expected_revision,
+                        "actual_revision": actual_revision,
+                    })),
+                )
+                    .into_response();
+            }
+            ManagerApiError::DiagnosticApiKeyUnavailable { availability } => {
+                return (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(json!({
+                        "code": 1224,
+                        "symbol": "MODEL_DIAGNOSTIC_API_KEY_UNAVAILABLE",
+                        "msg": "the selected model diagnostic consumer API key is unavailable",
+                        "availability": availability,
+                    })),
+                )
+                    .into_response();
+            }
+            ManagerApiError::DiagnosticPlanStale => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "code": 1225,
+                        "symbol": "MODEL_DIAGNOSTIC_PLAN_STALE",
+                        "msg": "the diagnostic plan changed after preview",
+                    })),
+                )
+                    .into_response();
+            }
+            ManagerApiError::DiagnosticCredentialInvalid { reason } => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "code": 1226,
+                        "symbol": "MODEL_DIAGNOSTIC_CREDENTIAL_INVALID",
+                        "msg": reason,
+                    })),
+                )
+                    .into_response();
+            }
+            ManagerApiError::DiagnosticBusy => {
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Json(json!({
+                        "code": 1227,
+                        "symbol": "MODEL_DIAGNOSTIC_BUSY",
+                        "msg": "three diagnostic cases are already running",
+                    })),
+                )
+                    .into_response();
+            }
             ManagerApiError::RuntimeSyncFailed(resource) => {
                 let resource = match resource {
                     ManagerRuntimeSyncResource::LogicalModel { id, revision } => json!({
@@ -668,6 +763,11 @@ fn simple_manager_error_response(error: ManagerApiError) -> Response {
             | ManagerApiError::PublicNamePreviewRequired { .. }
             | ManagerApiError::ModelsCatalogUnavailable
             | ManagerApiError::ModelAvailabilityInvariant
+            | ManagerApiError::DiagnosticSettingsRevisionConflict { .. }
+            | ManagerApiError::DiagnosticApiKeyUnavailable { .. }
+            | ManagerApiError::DiagnosticPlanStale
+            | ManagerApiError::DiagnosticCredentialInvalid { .. }
+            | ManagerApiError::DiagnosticBusy
             | ManagerApiError::RuntimeSyncFailed(_) => {
                 unreachable!("structured Manager errors are handled before simple errors")
             }

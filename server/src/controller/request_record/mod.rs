@@ -23,6 +23,7 @@ use {
                 RequestArtifactContentReadError, RequestArtifactListReadError,
                 RequestArtifactListView, RequestDiagnosticTimelineView, RequestRecordDetailView,
                 RequestRecordListFiltersInput, RequestRecordListInput, RequestRecordListView,
+                RequestRecordSourceFilter,
             },
         },
         app_state::{AppState, StateRouter},

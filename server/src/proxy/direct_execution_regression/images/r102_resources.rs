@@ -233,7 +233,7 @@ async fn four_image_streams_hold_process_slots_slow_consumers_keep_them_and_fift
     }
     assert_eq!(fixture.app_state.image_generation_admission().active(), 0);
 
-    let (recovered, _) = fixture
+    let (recovered, recovered_request_id) = fixture
         .post_json(
             "/openai/v1/images/generations",
             json!({"model":fixture.requested_model,"prompt":"capacity recovered","stream":true}),
@@ -243,6 +243,14 @@ async fn four_image_streams_hold_process_slots_slow_consumers_keep_them_and_fift
     assert_eq!(upstream.request_count().await, 5);
     drop(recovered);
     assert_eq!(fixture.app_state.image_generation_admission().active(), 0);
+    fixture
+        .assert_v17(&recovered_request_id, "IMAGE_GENERATION", "CANCELLED", true)
+        .await;
+    assert_eq!(
+        upstream.request_count().await,
+        5,
+        "dropping the streaming body must cancel the dispatched request without retrying"
+    );
 
     upstream.stop().await;
     fixture.close().await;

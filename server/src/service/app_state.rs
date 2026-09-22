@@ -29,6 +29,7 @@ use crate::service::lifecycle::{
 use crate::service::lifecycle::{ProxyRequestGuard, ProxyRequestRegistrationError};
 use crate::service::metrics::MetricsService;
 use crate::service::metrics::process::{ProcessMetrics, PrometheusExporter};
+use crate::service::model_diagnostics::ModelDiagnosticsRuntime;
 use crate::service::provider_balance::ProviderBalanceService;
 use crate::service::request_evidence::{EvidenceFinalizer, EvidenceWriter};
 use crate::service::runtime::{
@@ -72,6 +73,7 @@ pub(super) struct ServiceContext {
     pub(super) secret_encryption: Arc<SecretEncryptionService>,
     pub(super) provider_balance: Arc<ProviderBalanceService>,
     pub(super) account_balance: Arc<AccountBalanceService>,
+    pub(super) model_diagnostics: Arc<ModelDiagnosticsRuntime>,
 }
 
 #[derive(Clone)]
@@ -344,6 +346,10 @@ impl AppState {
 
     pub(crate) fn account_balance(&self) -> &Arc<AccountBalanceService> {
         &self.services.account_balance
+    }
+
+    pub(crate) fn model_diagnostics(&self) -> &Arc<ModelDiagnosticsRuntime> {
+        &self.services.model_diagnostics
     }
 
     pub(crate) fn runtime_backend_status(&self) -> &Arc<RuntimeStateBackendStatus> {

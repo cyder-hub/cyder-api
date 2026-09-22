@@ -87,6 +87,11 @@ paths:
         "200": { $ref: "#/components/responses/Provider" }
         "409": { $ref: "#/components/responses/ManagerError" }
         "422": { $ref: "#/components/responses/ManagerError" }
+    delete:
+      operationId: deleteProvider
+      responses:
+        "200": { $ref: "#/components/responses/DataObject" }
+        "409": { $ref: "#/components/responses/ManagerError" }
   /ai/manager/api/provider/{id}/detail:
     parameters:
       - $ref: "#/components/parameters/ProviderId"
@@ -134,7 +139,13 @@ paths:
       - $ref: "#/components/parameters/ProviderId"
     post:
       operationId: checkProvider
-      summary: Execute the Provider instance's enabled default generation API exactly once
+      summary: Check the Provider default generation contract exactly once
+      description: >-
+        Saved Provider/Model/Credential input is a compatibility adapter over formal model
+        diagnostics and therefore creates normal RequestRecord, usage, cost, settlement, and
+        diagnostic-context evidence under the configured consumer API Key. A request carrying
+        unsaved draft_channel input remains a temporary connection probe and does not create
+        formal evidence or wallet charges.
       responses:
         "200": { $ref: "#/components/responses/DataObject" }
         "422": { $ref: "#/components/responses/ManagerError" }

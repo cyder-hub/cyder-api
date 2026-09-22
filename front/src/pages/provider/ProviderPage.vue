@@ -15,6 +15,8 @@ import { useProviderList } from "./composables/useProviderList";
 import type { ProviderSummaryItem } from "@/services/types";
 import { useProviderBalanceStore } from "@/store/providerBalanceStore";
 import { formatTimestamp } from "@/utils/datetime";
+import { deleteProvider } from "@/services/providers";
+import { confirm, toastController } from "@/services/uiFeedback";
 
 const router = useRouter();
 const { t, locale } = useI18n();
@@ -27,6 +29,7 @@ const {
 } = storeToRefs(balanceStore);
 const balanceDetailsOpen = ref(false);
 const balanceDetailsProviderId = ref<number | null>(null);
+const deletingProviderId = ref<number | null>(null);
 
 const {
   providers,
@@ -37,6 +40,7 @@ const {
   runtimeBadgeClass,
   providerStateLabel,
   providerStateClass,
+  loadData,
 } = useProviderList();
 
 const openProviderEdit = (provider: ProviderSummaryItem) => {
@@ -67,6 +71,28 @@ const openBalanceDetails = (provider: ProviderSummaryItem) => {
 
 const queryBalances = () => {
   void balanceStore.queryBalances();
+};
+
+const removeProvider = async (provider: ProviderSummaryItem) => {
+  if (deletingProviderId.value !== null) return;
+  const approved = await confirm({
+    title: t("lifecycle.deleteProvider.title", { name: provider.name }),
+    description: t("lifecycle.deleteProvider.description"),
+    confirmText: t("common.delete"),
+  });
+  if (!approved) return;
+  deletingProviderId.value = provider.id;
+  try {
+    await deleteProvider(provider.id);
+    await loadData();
+    toastController.success(t("providerPage.deleteSuccess", { name: provider.name }));
+  } catch (error) {
+    toastController.error(t("providerPage.deleteFailed", {
+      error: error instanceof Error ? error.message : t("common.unknownError"),
+    }));
+  } finally {
+    deletingProviderId.value = null;
+  }
 };
 
 </script>
@@ -148,9 +174,11 @@ const queryBalances = () => {
         :runtime-badge-class="runtimeBadgeClass"
         :balances="balances"
         :balance-loading="balanceLoading"
+        :deleting-provider-id="deletingProviderId"
         @edit="openProviderEdit"
         @records="openProviderRecords"
         @balance-details="openBalanceDetails"
+        @delete="removeProvider"
       />
 
       <ProviderTable
@@ -163,9 +191,11 @@ const queryBalances = () => {
         :runtime-badge-class="runtimeBadgeClass"
         :balances="balances"
         :balance-loading="balanceLoading"
+        :deleting-provider-id="deletingProviderId"
         @edit="openProviderEdit"
         @records="openProviderRecords"
         @balance-details="openBalanceDetails"
+        @delete="removeProvider"
       />
     </template>
 

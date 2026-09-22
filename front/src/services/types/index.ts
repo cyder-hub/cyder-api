@@ -14,3 +14,4 @@ export * from "./records";
 export * from "./rateCards";
 export * from "./pricingAdjustments";
 export * from "./costAnalysis";
+export * from "./modelDiagnostics";

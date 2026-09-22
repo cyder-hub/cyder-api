@@ -381,6 +381,38 @@ fn validate_target(input: &RequestRecordInput) -> Result<(), RequestRecordValida
     )?;
     if let Some(api) = target.channel_api.as_ref() {
         let identity = api.identity();
+        match (
+            api.selection_reason(),
+            api.diagnostic_selection(),
+            api.provider_credential(),
+        ) {
+            (ChannelApiSelectionReason::AdminDiagnostic, Some(proof), Some(credential)) => proof
+                .validate_request(
+                    identity,
+                    input.operation,
+                    input.stream_mode == RequestStreamMode::Streaming,
+                    credential.id(),
+                )
+                .map_err(|_| {
+                    invalid(
+                        "target.diagnostic_selection",
+                        "must match the immutable request and selected target",
+                    )
+                })?,
+            (ChannelApiSelectionReason::AdminDiagnostic, _, _) => {
+                return Err(invalid(
+                    "target.diagnostic_selection",
+                    "ADMIN_DIAGNOSTIC requires its proof and credential identity",
+                ));
+            }
+            (_, None, _) => {}
+            (_, Some(_), _) => {
+                return Err(invalid(
+                    "target.diagnostic_selection",
+                    "is only valid for ADMIN_DIAGNOSTIC selection",
+                ));
+            }
+        }
         if api.selection_reason() == ChannelApiSelectionReason::ProtocolMatch {
             let matching_protocol = match input.downstream_protocol {
                 DownstreamProtocol::Openai => crate::enums::UpstreamProtocol::Openai,

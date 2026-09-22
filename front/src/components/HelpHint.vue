@@ -75,7 +75,7 @@ function handleKeydown(event: KeyboardEvent) {
         @mouseleave="hideOnHover"
         @keydown="handleKeydown"
       >
-        <Info class="h-4 w-4" aria-hidden="true" />
+        <slot name="icon"><Info class="h-4 w-4" aria-hidden="true" /></slot>
       </Button>
     </PopoverTrigger>
     <PopoverContent

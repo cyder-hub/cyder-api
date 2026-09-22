@@ -32,6 +32,12 @@ test("Record query restores current evidence filters and stable numbered paginat
   assert.equal(secondPage.page_size, 50);
   assert.equal(secondPage.snapshot_at, 1234);
 });
+test("Record query round-trips the closed request source filter", () => {
+  const parsed = parseRecordRouteState({ request_source: "ADMIN_DIAGNOSTIC" });
+  assert.equal(parsed.filters.request_source, "ADMIN_DIAGNOSTIC");
+  assert.equal(buildRecordListParams(parsed.filters).request_source, "ADMIN_DIAGNOSTIC");
+  assert.equal(parseRecordRouteState({ request_source: "forged" }).filters.request_source, "ALL");
+});
 test("runtime and request projections have no Source authority or retired identity DTO", async () => {
   const sources = await Promise.all([
     readSource("src/services/types/providerRuntime.ts"),

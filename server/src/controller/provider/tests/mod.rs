@@ -4,6 +4,51 @@ use cyder_domain::channel::{CompatibleApiRootConfig, KnownApiRootConfig};
 mod r104_r107;
 
 #[tokio::test]
+async fn delete_provider_handler_removes_provider_from_manager_list() {
+    use crate::service::admin::provider::ProviderUpsertInput;
+    use crate::service::app_state::create_test_app_state;
+    use cyder_database::TestDatabase;
+    use cyder_domain::enums::ProviderApiKeyMode;
+
+    let state = create_test_app_state(
+        TestDatabase::new_sqlite_default("provider-delete-handler.sqlite").await,
+    )
+    .await;
+    let provider = state
+        .admin()
+        .provider
+        .create_provider(ProviderUpsertInput {
+            name: "Delete test".into(),
+            key: "provider-delete-handler".into(),
+            is_enabled: true,
+            credential_selection_mode: ProviderApiKeyMode::Queue,
+            channel_type: ChannelType::Openai,
+            channel_config: ChannelConfig::Openai(KnownApiRootConfig {
+                generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+                    ChannelType::Openai,
+                ),
+                base_url_override: None,
+                use_proxy: false,
+            }),
+        })
+        .await
+        .unwrap();
+
+    delete_provider(State(state.clone()), Path(provider.id))
+        .await
+        .unwrap();
+    assert!(
+        state
+            .admin()
+            .provider
+            .list_provider_summaries()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn channel_definition_endpoint_is_code_owned_and_has_one_generation_default() {
     let response = list_channel_definitions().await.unwrap();
     let value = serde_json::to_value(response.data).unwrap();
@@ -167,6 +212,10 @@ fn manager_provider_openapi_matches_channel_routes_and_strict_fields() {
             "missing current Manager path {path}"
         );
     }
+    assert_eq!(
+        document["paths"]["/ai/manager/api/provider/{id}"]["delete"]["operationId"].as_str(),
+        Some("deleteProvider")
+    );
 
     let channel_types = document["components"]["schemas"]["ChannelType"]["enum"]
         .as_sequence()

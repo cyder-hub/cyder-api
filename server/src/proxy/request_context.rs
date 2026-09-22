@@ -39,14 +39,21 @@ impl ProxyRequestControl {
         Self { cancellation }
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_test_cancellation(
+    pub(crate) fn with_request_cancellation(
         guard: ProxyRequestGuard,
         cancellation: ProxyCancellationContext,
     ) -> Self {
         Self {
             cancellation: cancellation.with_request_guard(guard),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_cancellation(
+        guard: ProxyRequestGuard,
+        cancellation: ProxyCancellationContext,
+    ) -> Self {
+        Self::with_request_cancellation(guard, cancellation)
     }
 
     pub(crate) fn cancellation(&self) -> ProxyCancellationContext {

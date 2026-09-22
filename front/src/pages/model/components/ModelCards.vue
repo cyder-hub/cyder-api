@@ -1,20 +1,27 @@
 <script setup lang="ts">
 import { useI18n } from "vue-i18n";
+import { MoreHorizontal } from "lucide-vue-next";
 
 import MobileCrudCard from "@/components/MobileCrudCard.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import type { ModelSummaryItem } from "@/services/types";
 import { buildModelBillingView } from "../composables/modelBillingPresentation";
+import DiagnosticStatusButton from "@/pages/provider-edit/components/DiagnosticStatusButton.vue";
+import type { QuickDiagnosticDisplay } from "@/pages/provider-edit/types";
 
 const props = defineProps<{
   models: ModelSummaryItem[];
   logicalNamesByModelId: Map<number, string[]>;
   rateCardNameById: Map<number, string>;
+  diagnosticStates: Record<number, QuickDiagnosticDisplay | undefined>;
 }>();
 defineEmits<{
   open: [id: number];
+  quick: [model: ModelSummaryItem];
+  advanced: [model: ModelSummaryItem];
 }>();
 
 const { t } = useI18n();
@@ -82,7 +89,20 @@ const billing = (model: ModelSummaryItem) =>
       </div>
 
       <template #actions>
-        <Button variant="ghost" size="sm" @click="$emit('open', model.id)">{{ t("common.edit") }}</Button>
+        <DiagnosticStatusButton
+          :state="diagnosticStates[model.id]?.status ?? 'unchecked'"
+          :details="diagnosticStates[model.id]"
+          :disabled="!model.is_enabled || !model.provider_enabled"
+          :label="t('providerEditPage.diagnostics.modelQuickLabel', { name: model.public_name })"
+          @run="$emit('quick', model)"
+        />
+        <DropdownMenu>
+          <DropdownMenuTrigger as-child><Button variant="ghost" size="icon-sm" :aria-label="t('common.more')"><MoreHorizontal class="h-4 w-4" /></Button></DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem @select="$emit('open', model.id)">{{ t("common.edit") }}</DropdownMenuItem>
+            <DropdownMenuItem @select="$emit('advanced', model)">{{ t("providerEditPage.diagnostics.advancedAction") }}</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </template>
     </MobileCrudCard>
   </div>

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path, State, rejection::JsonRejection},
     http::{HeaderMap, HeaderValue, header::CONTENT_TYPE},
 };
@@ -39,6 +39,9 @@ use crate::{
     utils::HttpResult,
 };
 use cyder_domain::channel::{ApiRequestContractId, ChannelApiIdentity};
+use cyder_domain::model_diagnostics::{
+    DiagnosticEntryKind, DiagnosticExecutionStatus, DiagnosticIntent,
+};
 use cyder_transform::validate_final_generation_request;
 
 use super::{
@@ -410,6 +413,14 @@ pub(super) async fn check_provider(
     payload: Result<Json<CheckProviderPayload>, JsonRejection>,
 ) -> Result<HttpResult<ProviderCheckResult>, ManagerApiError> {
     let Json(payload) = provider_json_payload(payload)?;
+    execute_check_payload(app_state, provider_id, payload).await
+}
+
+async fn execute_check_payload(
+    app_state: Arc<AppState>,
+    provider_id: i64,
+    payload: CheckProviderPayload,
+) -> Result<HttpResult<ProviderCheckResult>, ManagerApiError> {
     let context = app_state
         .admin()
         .provider
@@ -434,6 +445,104 @@ pub(super) async fn check_provider(
     Ok(HttpResult::new(
         execute_provider_check(&app_state, &context).await?,
     ))
+}
+
+pub(super) async fn check_provider_route(
+    State(app_state): State<Arc<AppState>>,
+    Path(provider_id): Path<i64>,
+    Extension(manager): Extension<crate::utils::auth::ManagerAuthContext>,
+    payload: Result<Json<CheckProviderPayload>, JsonRejection>,
+) -> Result<HttpResult<ProviderCheckResult>, ManagerApiError> {
+    let Json(payload) = provider_json_payload(payload)?;
+    let is_saved_only = payload.draft_channel.is_none()
+        && payload.draft_model.is_none()
+        && payload.provider_credential.is_none()
+        && payload.model_id.is_some()
+        && payload.provider_credential_id.is_some();
+    if !is_saved_only {
+        return execute_check_payload(app_state, provider_id, payload).await;
+    }
+    let model_id = payload.model_id.expect("saved-only check has a model");
+    let provider_credential_id = payload
+        .provider_credential_id
+        .expect("saved-only check has a credential");
+    let preview_input = crate::service::model_diagnostics::planner::DiagnosticPlanInput {
+        manager_id: manager.manager_id,
+        provider_id,
+        intent: DiagnosticIntent::Preview,
+        entry_kind: DiagnosticEntryKind::ModelQuick,
+        model_id: Some(model_id),
+        provider_credential_id: Some(provider_credential_id),
+        reference_model_id: None,
+        host_model_id: None,
+        api_ids: Vec::new(),
+        case_ids: Vec::new(),
+        api_case_selections: Vec::new(),
+        preview_fingerprint: None,
+    };
+    let preview = crate::service::model_diagnostics::planner::build_plan(&app_state, preview_input)
+        .await
+        .map_err(super::super::model_diagnostics::plan_error)?;
+    let prepared = crate::service::model_diagnostics::planner::build_plan(
+        &app_state,
+        crate::service::model_diagnostics::planner::DiagnosticPlanInput {
+            manager_id: manager.manager_id,
+            provider_id,
+            intent: DiagnosticIntent::Prepare,
+            entry_kind: DiagnosticEntryKind::ModelQuick,
+            model_id: Some(model_id),
+            provider_credential_id: Some(provider_credential_id),
+            reference_model_id: None,
+            host_model_id: None,
+            api_ids: Vec::new(),
+            case_ids: Vec::new(),
+            api_case_selections: Vec::new(),
+            preview_fingerprint: Some(preview.fingerprint),
+        },
+    )
+    .await
+    .map_err(super::super::model_diagnostics::plan_error)?;
+    let item = prepared
+        .items
+        .into_iter()
+        .find(|item| item.executable)
+        .ok_or_else(|| ManagerApiError::ParamInvalid(Some("no executable quick check".into())))?;
+    let token = item
+        .execution_credential
+        .ok_or_else(|| ManagerApiError::InternalServerError(None))?;
+    let credential = app_state
+        .model_diagnostics()
+        .authority()
+        .verify(&token, manager.manager_id, chrono::Utc::now().timestamp())
+        .map_err(|error| ManagerApiError::DiagnosticCredentialInvalid {
+            reason: error.to_string(),
+        })?;
+    let _permit = app_state
+        .model_diagnostics()
+        .authority()
+        .try_acquire()
+        .ok_or(ManagerApiError::DiagnosticBusy)?;
+    let result = crate::proxy::model_diagnostics::runner::execute_prepared_case(
+        Arc::clone(&app_state),
+        credential,
+        crate::proxy::model_diagnostics::execution::DiagnosticRequestCancellation::new(),
+    )
+    .await;
+    let success = result.status == DiagnosticExecutionStatus::Succeeded;
+    Ok(HttpResult::new(ProviderCheckResult {
+        success,
+        message: result
+            .error
+            .unwrap_or_else(|| "Provider check succeeded".to_string()),
+        provider_id,
+        channel_api: item.api,
+        request_contract: item
+            .api
+            .definition()
+            .map_err(|error| ManagerApiError::ParamInvalid(Some(error.to_string())))?
+            .request_contract,
+        provider_credential_id: Some(provider_credential_id),
+    }))
 }
 
 fn base_error_message(error: &ManagerApiError) -> String {

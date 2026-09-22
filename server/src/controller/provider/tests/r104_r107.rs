@@ -15,7 +15,10 @@ use axum::{
     response::{IntoResponse, Response as AxumResponse},
     routing::any,
 };
-use cyder_database::TestDatabase;
+use cyder_database::{
+    TestDatabase,
+    query_v2::{QueryV2Repository, RequestCursorV2, RequestReadBoundaryV2},
+};
 use cyder_domain::{
     channel::{
         ApiRequestContractId, ChannelApiId, ChannelConfig, ChannelType, GenerationApiPolicy,
@@ -126,6 +129,25 @@ fn zen_config(base_url_override: Option<String>) -> ChannelConfig {
 async fn openrouter_state(name: &str) -> Arc<crate::service::app_state::AppState> {
     let database = TestDatabase::new_sqlite_default(name).await;
     create_test_app_state(database).await
+}
+
+async fn persisted_request_count(app_state: &crate::service::app_state::AppState) -> usize {
+    app_state.flush_request_records().await;
+    QueryV2Repository::list_requests(
+        app_state.database(),
+        RequestReadBoundaryV2 {
+            cutoff: RequestCursorV2 {
+                received_at: i64::MAX,
+                record_id: i64::MAX,
+            },
+            after: None,
+        },
+        100,
+    )
+    .await
+    .expect("request evidence list")
+    .items
+    .len()
 }
 
 #[tokio::test]
@@ -614,6 +636,82 @@ async fn r104_r107_openrouter_check_uses_the_effective_default_api_exactly_once(
     // APIs of the same channel are never probed.
     assert_eq!(upstream.paths().await, vec!["/api/v1/chat/completions"]);
     assert_eq!(provider.provider.revision, 0);
+    assert_eq!(
+        persisted_request_count(&app_state).await,
+        0,
+        "a draft connection check remains outside formal request evidence and billing"
+    );
+
+    upstream.stop().await;
+}
+
+#[tokio::test]
+async fn r104_r107_saved_provider_check_uses_saved_model_and_credential_exactly_once() {
+    let response: Value = serde_json::from_slice(CHAT_RESPONSE).unwrap();
+    let upstream = CheckUpstream::spawn(AxumStatus::OK, response).await;
+    let app_state = openrouter_state("r104-provider-saved-check.sqlite").await;
+    let provider_id = app_state.database().id_generator().generate_id();
+    let provider = app_state
+        .admin()
+        .provider
+        .bootstrap_provider_persist(BootstrapProviderCommand {
+            provider_id,
+            provider_key: format!("r104-saved-check-{provider_id}"),
+            name: "R10.4 saved check".to_owned(),
+            channel_type: ChannelType::Openrouter,
+            channel_config: openrouter_config(Some(format!("{}/api/v1", upstream.base_url))),
+            credential_selection_mode: ProviderApiKeyMode::Queue,
+            credential: "r104-provider-secret".to_owned(),
+            credential_description: None,
+        })
+        .await
+        .expect("provider bootstrap");
+    let model = app_state
+        .admin()
+        .model
+        .create_model(CreateModelInput {
+            provider_id,
+            public_name: format!("r104-saved-check-model-{provider_id}"),
+            upstream_model_name: "example-vendor/example-chat-model".to_owned(),
+            is_enabled: true,
+            direct_access_enabled: true,
+            capabilities: ModelCapabilitySet::from_array([ModelCapability::Conversation]),
+            default_image_tool_model_id: None,
+            billing_profiles: vec![CreateBillingProfileInput {
+                scene: BillingScene::Conversation,
+                mode: BillingMode::Free,
+                rate_card_id: None,
+            }],
+        })
+        .await
+        .expect("model create");
+
+    let payload: super::check::CheckProviderPayload = serde_json::from_value(json!({
+        "model_id": model.id,
+        "provider_credential_id": provider.created_credential.id
+    }))
+    .expect("saved check payload");
+    let result = super::check::check_provider(
+        State(Arc::clone(&app_state)),
+        Path(provider_id),
+        Ok(Json(payload)),
+    )
+    .await
+    .expect("saved provider check");
+    assert!(result.data.success, "{:?}", result.data);
+    assert_eq!(
+        result.data.provider_credential_id,
+        Some(provider.created_credential.id)
+    );
+    assert_eq!(
+        result.data.channel_api.api_id,
+        ChannelApiId::ChatCompletions
+    );
+    assert_eq!(
+        result.data.request_contract,
+        ApiRequestContractId::ChatCompletions
+    );
+    assert_eq!(upstream.paths().await, vec!["/api/v1/chat/completions"]);
 
     upstream.stop().await;
 }

@@ -455,6 +455,7 @@ pub fn assess_generation_request(
             None,
         );
         failure.summary = merge_transform_summaries([transformed.summary, failure.summary]);
+        failure.request_validation = Some(error);
         return Err(failure);
     }
     let forbidden_outcomes = [

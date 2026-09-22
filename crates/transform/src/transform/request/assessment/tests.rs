@@ -1843,7 +1843,60 @@ fn deepseek_plain_thought_history_uses_responses_content_without_fabricating_sum
             .find(|item| item["type"] == "reasoning")
             .unwrap();
         thought["encrypted_content"] = json!("opaque ciphertext");
-        assert!(result.value.validate_after_patch(&patched).is_err());
+        assert_eq!(
+            result.value.validate_after_patch(&patched).is_ok(),
+            source == DownstreamProtocol::Responses
+        );
+    }
+}
+
+#[test]
+fn deepseek_native_responses_round_trips_full_reasoning_history_but_does_not_relabel_it() {
+    let input = json!([
+        {"role":"user","content":[{"type":"input_text","text":"Remember CYDER-314. Reply ACK."}]},
+        {"type":"reasoning","id":"rs-history","status":"completed","summary":[],
+         "content":[{"type":"reasoning_text","text":"Remember the code."}],"encrypted_content":"native-history-0"},
+        {"type":"message","id":"msg-history","status":"completed","phase":"final_answer","role":"assistant",
+         "content":[{"type":"output_text","text":"ACK","annotations":[],"logprobs":[]}]},
+        {"role":"user","content":[{"type":"input_text","text":"What was the code?"}]}
+    ]);
+    let target = ChannelApiIdentity {
+        channel_type: ChannelType::Deepseek,
+        api_id: ChannelApiId::Responses,
+    };
+    for stream in [false, true] {
+        let request =
+            json!({"model":"public","input":input,"stream":stream,"max_output_tokens":2048});
+        let assessed = assess(
+            request.clone(),
+            DownstreamProtocol::Responses,
+            target,
+            stream,
+        )
+        .unwrap();
+        assert_eq!(assessed.value.payload()["input"], input);
+        assessed
+            .value
+            .validate_after_patch(assessed.value.payload())
+            .unwrap();
+        for api_id in [ChannelApiId::ChatCompletions, ChannelApiId::Messages] {
+            assert!(
+                assess(
+                    request.clone(),
+                    DownstreamProtocol::Responses,
+                    ChannelApiIdentity { api_id, ..target },
+                    stream
+                )
+                .is_err()
+            );
+        }
+        let mut malformed = request;
+        malformed["input"][1]["encrypted_content"] = json!(42);
+        let failure = assess(malformed, DownstreamProtocol::Responses, target, stream).unwrap_err();
+        assert_eq!(
+            failure.request_validation.unwrap().path,
+            "/input/*/encrypted_content"
+        );
     }
 }
 

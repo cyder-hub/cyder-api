@@ -58,6 +58,18 @@ impl BufferedSubmission {
         attempt_count: u32,
         error_category: Option<EvidenceErrorCategory>,
     ) {
+        let persistence = match outcome {
+            EvidenceSubmissionOutcome::Inserted => RequestCompletionPersistence::Inserted,
+            EvidenceSubmissionOutcome::AlreadyPersisted => {
+                RequestCompletionPersistence::AlreadyPersisted
+            }
+            EvidenceSubmissionOutcome::Conflict(reason)
+            | EvidenceSubmissionOutcome::Gap(reason) => RequestCompletionPersistence::Failed {
+                reason,
+                error_category,
+            },
+        };
+        self.resources.complete_receipt(persistence);
         self.shared.complete(
             self.phase,
             self.sequence,
@@ -72,9 +84,14 @@ impl BufferedSubmission {
     pub(super) fn complete_inserted(
         mut self,
         attempt_count: u32,
-    ) -> (SubmissionSequence, Arc<WriterShared>) {
+    ) -> (
+        SubmissionSequence,
+        Arc<WriterShared>,
+        Option<RequestCompletionNotifier>,
+    ) {
         let sequence = self.sequence;
         let shared = Arc::clone(&self.shared);
+        let completion = self.resources.take_completion();
         self.shared.complete(
             self.phase,
             self.sequence,
@@ -84,13 +101,18 @@ impl BufferedSubmission {
             None,
         );
         self.completed = true;
-        (sequence, shared)
+        (sequence, shared, completion)
     }
 }
 
 impl Drop for BufferedSubmission {
     fn drop(&mut self) {
         if !self.completed {
+            self.resources
+                .complete_receipt(RequestCompletionPersistence::Failed {
+                    reason: EvidenceGapReason::WorkerPanicked,
+                    error_category: Some(EvidenceErrorCategory::Invariant),
+                });
             self.shared.complete(
                 self.phase,
                 self.sequence,

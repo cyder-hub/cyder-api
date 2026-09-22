@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
-import { useRoute, useRouter } from "vue-router";
+import { onBeforeUnmount, ref, watch } from "vue";
+import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
 import { ArrowLeftRight, Loader2, Plus, Search } from "lucide-vue-next";
 
 import CatalogViewTabs from "@/components/catalog/CatalogViewTabs.vue";
@@ -17,6 +17,11 @@ import ModelEditSheet from "@/pages/model-edit/components/ModelEditSheet.vue";
 import ModelCreateSheet from "@/pages/model-edit/components/ModelCreateSheet.vue";
 import { useProviderStore } from "@/store/providerStore";
 import { MODEL_CAPABILITIES } from "@/pages/model-edit/composables/modelCapabilities";
+import type { ModelSummaryItem } from "@/services/types";
+import { confirm } from "@/services/uiFeedback";
+import ProviderQuickDiagnosticDialog from "@/pages/provider-edit/components/ProviderQuickDiagnosticDialog.vue";
+import ProviderDiagnosticDialog from "@/pages/provider-edit/components/ProviderDiagnosticDialog.vue";
+import { useLibraryModelDiagnostics } from "./composables/useLibraryModelDiagnostics";
 
 const { t } = useI18n();
 const route = useRoute();
@@ -26,6 +31,22 @@ const editingModelId = ref<number | null>(null);
 const creatorOpen = ref(false);
 const providerStore = useProviderStore();
 const createProviderId = ref("NONE");
+const {
+  controller: diagnostics,
+  states: diagnosticStates,
+  startQuick,
+  quickDialogOpen,
+  quickTarget,
+  hostOptions,
+  hostModelId,
+  quickPreview,
+  quickPreviewLoading,
+  quickPreviewError,
+  confirmQuick,
+  advancedOpen,
+  advancedSelection,
+  openAdvanced,
+} = useLibraryModelDiagnostics();
 
 const {
   query,
@@ -44,6 +65,21 @@ void providerStore.fetchProviders().catch(() => undefined);
 const openModel = (id: number) => {
   void router.push({ name: "Model", query: { ...route.query, edit: String(id) } });
 };
+
+const beforeUnload = (event: BeforeUnloadEvent) => {
+  if (!diagnostics.isRunning.value) return;
+  event.preventDefault();
+  event.returnValue = "";
+};
+window.addEventListener("beforeunload", beforeUnload);
+onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
+onBeforeRouteLeave(async () => {
+  if (!diagnostics.isRunning.value) return true;
+  return confirm({
+    title: t("providerEditPage.diagnostics.closeConfirmTitle"),
+    description: t("providerEditPage.diagnostics.closeConfirmDescription"),
+  });
+});
 
 watch(
   () => route.query.edit,
@@ -161,14 +197,20 @@ watch(editorOpen, (open) => {
           :models="modelPageState.filteredItems"
           :logical-names-by-model-id="logicalNamesByModelId"
           :rate-card-name-by-id="rateCardNameById"
+          :diagnostic-states="diagnosticStates"
           @open="openModel"
+          @quick="startQuick"
+          @advanced="openAdvanced"
         />
         <ModelTable
           class="hidden md:block"
           :models="modelPageState.filteredItems"
           :logical-names-by-model-id="logicalNamesByModelId"
           :rate-card-name-by-id="rateCardNameById"
+          :diagnostic-states="diagnosticStates"
           @open="openModel"
+          @quick="startQuick"
+          @advanced="openAdvanced"
         />
       </template>
     </template>
@@ -178,5 +220,33 @@ watch(editorOpen, (open) => {
   <ModelCreateSheet
     v-model:open="creatorOpen"
     :provider-id="createProviderId === 'NONE' ? null : Number(createProviderId)"
+  />
+  <ProviderQuickDiagnosticDialog
+    v-if="quickTarget"
+    v-model:open="quickDialogOpen"
+    :label="quickTarget.public_name"
+    :needs-reference-model="false"
+    :needs-host-model="true"
+    :reference-models="[]"
+    :host-models="hostOptions"
+    :reference-model-id="null"
+    :host-model-id="hostModelId"
+    :preview="quickPreview"
+    :loading="quickPreviewLoading"
+    :error="quickPreviewError"
+    @update:host-model-id="hostModelId = $event"
+    @confirm="confirmQuick"
+  />
+  <ProviderDiagnosticDialog
+    v-if="advancedSelection"
+    v-model:open="advancedOpen"
+    :provider-id="advancedSelection.providerId"
+    :model="advancedSelection.model"
+    :models="advancedSelection.models"
+    :credentials="advancedSelection.credentials"
+    :apis="advancedSelection.apis"
+    :disabled-apis="advancedSelection.disabledApis"
+    :credential-form="advancedSelection.credentialForm"
+    :controller="diagnostics"
   />
 </template>

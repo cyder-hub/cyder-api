@@ -19,6 +19,7 @@ export type RequestedModelNamespaceFilter = "DIRECT" | "LOGICAL";
 export type RequestedModelVariantFilter = "BASE" | "SUFFIX";
 
 export interface RecordFilters {
+  request_source: AllValue | "STANDARD" | "ADMIN_DIAGNOSTIC";
   request_id: string;
   client_request_id: string;
   api_key_id: string;

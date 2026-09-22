@@ -27,6 +27,9 @@ MIGRATIONS = [
     ("20260921090000", "2026-09-21-090000_r104_r107_channels"),
     ("20260921100000", "2026-09-21-100000_model_billing_profile_defaults"),
     ("20260921110000", "2026-09-21-110000_request_channel_snapshot_invariants"),
+    ("20260922090000", "2026-09-22-090000_diagnostic_settings"),
+    ("20260922100000", "2026-09-22-100000_request_diagnostic_context"),
+    ("20260923100000", "2026-09-23-100000_diagnostic_template_v2"),
 ]
 
 
@@ -59,9 +62,9 @@ def expected_layout() -> dict:
     value = json.loads(FIXTURE.read_text())
     assert value["schema_contract_version"] == 1
     assert value["baseline"] == MIGRATIONS[-1][1]
-    assert value["table_count"] == len(value["tables"]) == 67
+    assert value["table_count"] == len(value["tables"]) == 69
     widths = [table["column_count"] for table in value["tables"].values()]
-    assert value["column_count"] == sum(widths) == 673
+    assert value["column_count"] == sum(widths) == 698
     assert value["max_columns"] == max(widths) == 26
     assert max(widths) <= 32
     return value
@@ -120,7 +123,12 @@ def run_sqlite() -> int:
     with sqlite3.connect(":memory:") as connection:
         connection.execute("PRAGMA foreign_keys=OFF")
         connection.executescript(MARKER)
-        sqlite_apply(connection, 0, len(MIGRATIONS) - 2)
+        billing_defaults_index = next(
+            index
+            for index, (_, folder) in enumerate(MIGRATIONS)
+            if folder == "2026-09-21-100000_model_billing_profile_defaults"
+        )
+        sqlite_apply(connection, 0, billing_defaults_index)
         connection.execute("PRAGMA foreign_keys=OFF")
         connection.executescript(
             """
@@ -136,7 +144,7 @@ def run_sqlite() -> int:
             VALUES(31,30,10,1,'FREE',NULL,1);
             """
         )
-        sqlite_apply(connection, len(MIGRATIONS) - 2, len(MIGRATIONS) - 1)
+        sqlite_apply(connection, billing_defaults_index, billing_defaults_index + 1)
         assert connection.execute(
             "SELECT p.billing_scene,v.billing_mode,v.rate_card_id "
             "FROM model_billing_profile p JOIN model_billing_profile_version v "
@@ -361,8 +369,8 @@ def main() -> int:
         else run_postgres(args.postgres_url, args.postgres_container)
     )
     print(
-        f"schema-contract backend={args.backend} chain=R10.1,R10.3,R10.2,rate-card-root-binding,R10.6-R10.8,R10.4-R10.7,billing-profile-defaults,request-channel-snapshot-invariants "
-        f"tables=67 columns=673 max_columns=26 cases={count} status=passed"
+        f"schema-contract backend={args.backend} chain=R10.1,R10.3,R10.2,rate-card-root-binding,R10.6-R10.8,R10.4-R10.7,billing-profile-defaults,request-channel-snapshot-invariants,diagnostic-settings,request-diagnostic-context,diagnostic-template-v2 "
+        f"tables=69 columns=698 max_columns=26 cases={count} status=passed"
     )
     return 0
 

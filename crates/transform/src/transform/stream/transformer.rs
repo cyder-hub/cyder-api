@@ -1256,6 +1256,7 @@ impl StreamTransformer {
                 success.summary = merge_transform_summaries([success.summary, captured_summary]);
                 if let Some(fact) = success.summary.control_fact() {
                     let failure = crate::transform::TransformFailure {
+                        request_validation: None,
                         origin: if fact.action == TransformAction::Reject {
                             TransformFailureOrigin::TargetCapability
                         } else {

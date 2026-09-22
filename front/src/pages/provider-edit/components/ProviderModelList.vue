@@ -6,10 +6,16 @@
         :help="$t('providerEditPage.sections.modelsDescription')"
         :help-label="$t('providerEditPage.sectionModels')"
       />
-      <Button variant="outline" size="sm" @click="addModel">
-        <Plus class="mr-1.5 h-4 w-4" />
-        {{ $t("providerEditPage.buttonAddModel") }}
-      </Button>
+      <div class="flex items-center gap-2">
+        <Button variant="outline" size="sm" :disabled="diagnosticsBusy || !editingData.id" @click="emit('checkAll')">
+          <Activity class="mr-1.5 h-4 w-4" />
+          {{ $t("providerEditPage.diagnostics.checkAllModels") }}
+        </Button>
+        <Button variant="outline" size="sm" @click="addModel">
+          <Plus class="mr-1.5 h-4 w-4" />
+          {{ $t("providerEditPage.buttonAddModel") }}
+        </Button>
+      </div>
     </div>
 
     <div
@@ -52,16 +58,13 @@
 
         <template #actions>
           <div class="flex flex-wrap items-center gap-1">
-            <Button
-              variant="ghost"
-              size="sm"
-              :disabled="model.checkStatus === 'checking'"
-              :title="model.checkMessage"
-              @click="emit('checkSingle', index)"
-            >
-              <Loader2 v-if="model.checkStatus === 'checking'" class="mr-1.5 h-4 w-4 animate-spin" />
-              {{ $t("modelPage.actions.test") }}
-            </Button>
+            <DiagnosticStatusButton
+              :state="diagnosticStates[model.id ?? -1]?.status ?? 'unchecked'"
+              :details="diagnosticStates[model.id ?? -1]"
+              :disabled="!model.id"
+              :label="$t('providerEditPage.diagnostics.modelQuickLabel', { name: model.public_name })"
+              @run="model.id && emit('checkSingle', model.id)"
+            />
             <DropdownMenu v-if="model.id">
               <DropdownMenuTrigger as-child>
                 <Button variant="ghost" size="sm">{{ $t("common.more") }}</Button>
@@ -69,6 +72,9 @@
               <DropdownMenuContent align="end">
                 <DropdownMenuItem @select="handleOpenModelEditSheet(model.id)">
                   {{ $t("common.edit") }}
+                </DropdownMenuItem>
+                <DropdownMenuItem @select="emit('advanced', model.id)">
+                  {{ $t("providerEditPage.diagnostics.advancedAction") }}
                 </DropdownMenuItem>
                 <DropdownMenuItem variant="destructive" @select="handleDeleteModel(index)">
                   {{ $t("common.delete") }}
@@ -136,16 +142,13 @@
             </TableCell>
             <TableCell>
               <div class="flex items-center justify-end gap-1">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  :disabled="model.checkStatus === 'checking'"
-                  :title="model.checkMessage"
-                  @click="emit('checkSingle', index)"
-                >
-                  <Loader2 v-if="model.checkStatus === 'checking'" class="mr-1.5 h-4 w-4 animate-spin" />
-                  {{ $t("modelPage.actions.test") }}
-                </Button>
+                <DiagnosticStatusButton
+                  :state="diagnosticStates[model.id ?? -1]?.status ?? 'unchecked'"
+                  :details="diagnosticStates[model.id ?? -1]"
+                  :disabled="!model.id"
+                  :label="$t('providerEditPage.diagnostics.modelQuickLabel', { name: model.public_name })"
+                  @run="model.id && emit('checkSingle', model.id)"
+                />
                 <DropdownMenu v-if="model.id">
                   <DropdownMenuTrigger as-child>
                     <Button variant="ghost" size="sm">{{ $t("common.more") }}</Button>
@@ -153,6 +156,9 @@
                   <DropdownMenuContent align="end">
                     <DropdownMenuItem @select="handleOpenModelEditSheet(model.id)">
                       {{ $t("common.edit") }}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem @select="emit('advanced', model.id)">
+                      {{ $t("providerEditPage.diagnostics.advancedAction") }}
                     </DropdownMenuItem>
                     <DropdownMenuItem variant="destructive" @select="handleDeleteModel(index)">
                       {{ $t("common.delete") }}
@@ -200,10 +206,16 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Loader2, Plus } from "lucide-vue-next";
+import { Activity, Plus } from "lucide-vue-next";
+import DiagnosticStatusButton from "./DiagnosticStatusButton.vue";
+import type { QuickDiagnosticDisplay } from "../types";
 
 const { t: $t } = useI18n();
 const editingData = defineModel<EditingProviderData>("editingData", { required: true });
+defineProps<{
+  diagnosticStates: Record<number, QuickDiagnosticDisplay | undefined>;
+  diagnosticsBusy?: boolean;
+}>();
 const isSheetOpen = ref(false);
 const sheetModelId = ref<number | null>(null);
 const isCreateSheetOpen = ref(false);
@@ -254,7 +266,9 @@ const handleCreateModelSaved = (savedModel: EditingModelData) => {
 };
 
 const emit = defineEmits<{
-  (e: "checkSingle", index: number): void;
+  (e: "checkSingle", modelId: number): void;
+  (e: "checkAll"): void;
+  (e: "advanced", modelId: number): void;
 }>();
 
 const addModel = () => {

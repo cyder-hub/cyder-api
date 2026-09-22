@@ -7,6 +7,7 @@ use std::{
     },
     time::Instant,
 };
+use tokio::sync::oneshot;
 
 use crate::service::artifact::ArtifactCaptureHandle;
 use crate::service::runtime::credit::CreditRuntimeLease;
@@ -25,10 +26,12 @@ use super::{
     ErrorFacts, EvidenceErrorCategory, EvidenceFinalizer, EvidenceGapReason, EvidenceWriter,
     FrozenRequestEvidence, LogicalModelSnapshot, ModelSnapshot, PatchConflictDetailV2,
     PatchEvaluatedDetailV2, PatchLayerDetailV2, PatchRuleAppliedDetailV2,
-    PatchRuleOverriddenDetailV2, ProviderSnapshot, RequestRecord, RequestRecordId,
-    RequestRecordInput, RequestRecordValidationError, RequestTiming, RequestTimingInput,
-    SelectedChannelApiSnapshot, TargetSnapshot, TerminalOutcome, TransformSegmentV3,
-    UpstreamSnapshot, UrlSnapshot, project_transform_segment,
+    PatchRuleOverriddenDetailV2, ProviderSnapshot, RequestCompletionNotifier,
+    RequestCompletionPersistence, RequestCompletionReceipt, RequestCompletionReceiver,
+    RequestCompletionSubscriptionError, RequestRecord, RequestRecordId, RequestRecordInput,
+    RequestRecordValidationError, RequestTiming, RequestTimingInput, SelectedChannelApiSnapshot,
+    TargetSnapshot, TerminalOutcome, TransformSegmentV3, UpstreamSnapshot, UrlSnapshot,
+    project_transform_segment,
 };
 use crate::logging::{RequestCompletionError, RequestCompletionFacts};
 
@@ -102,6 +105,7 @@ struct RequestEvidenceDraft {
     usage_finality: WireFinality,
     dispatch_pricing: Option<cyder_domain::cost::preflight::FrozenDispatchPricingV3>,
     billing_profiles: Vec<cyder_database::terminal_v17::BillingProfileSnapshotV17>,
+    diagnostic_context: Option<cyder_domain::model_diagnostics::DiagnosticRequestContext>,
     diagnostics: DiagnosticCollectorV5,
 }
 
@@ -113,6 +117,13 @@ struct RequestEvidenceInner {
     credit_lease: Mutex<Option<CreditRuntimeLease>>,
     writer: Arc<EvidenceWriter>,
     finalizer: Arc<EvidenceFinalizer>,
+    completion: Mutex<RequestCompletionSlot>,
+}
+
+#[derive(Default)]
+struct RequestCompletionSlot {
+    subscribed: bool,
+    sender: Option<oneshot::Sender<RequestCompletionReceipt>>,
 }
 
 #[derive(Default)]
@@ -255,12 +266,14 @@ impl RequestEvidenceHandle {
                     usage_finality: WireFinality::NonFinal,
                     dispatch_pricing: None,
                     billing_profiles: Vec::new(),
+                    diagnostic_context: None,
                     diagnostics,
                 }),
                 artifact_captures: Mutex::new(ArtifactCaptureSlots::default()),
                 credit_lease: Mutex::new(None),
                 writer,
                 finalizer,
+                completion: Mutex::new(RequestCompletionSlot::default()),
             }),
         })
     }
@@ -279,6 +292,47 @@ impl RequestEvidenceHandle {
 
     pub(crate) fn request_record_id(&self) -> RequestRecordId {
         self.lock_draft().request_id.clone()
+    }
+
+    pub(crate) fn bind_diagnostic_context(
+        &self,
+        context: cyder_domain::model_diagnostics::DiagnosticRequestContext,
+    ) -> bool {
+        self.mutate(move |draft| {
+            if draft.diagnostic_context.is_some()
+                || context.request_id() != &draft.request_id
+                || context.selection().operation() != draft.operation
+                || context.selection().is_stream()
+                    != (draft.stream_mode == RequestStreamMode::Streaming)
+            {
+                return false;
+            }
+            draft.diagnostic_context = Some(context);
+            true
+        })
+    }
+
+    pub(crate) fn subscribe_completion_receipt(
+        &self,
+    ) -> Result<RequestCompletionReceiver, RequestCompletionSubscriptionError> {
+        if self.lock_draft().diagnostic_context.is_none() {
+            return Err(RequestCompletionSubscriptionError::NotDiagnostic);
+        }
+        let mut slot = self
+            .inner
+            .completion
+            .lock()
+            .expect("request completion slot lock poisoned");
+        if self.is_terminal() {
+            return Err(RequestCompletionSubscriptionError::AlreadyTerminal);
+        }
+        if slot.subscribed {
+            return Err(RequestCompletionSubscriptionError::AlreadySubscribed);
+        }
+        let (sender, receiver) = oneshot::channel();
+        slot.subscribed = true;
+        slot.sender = Some(sender);
+        Ok(RequestCompletionReceiver::new(receiver))
     }
 
     pub(crate) fn record_artifact_capture(
@@ -1061,6 +1115,12 @@ impl RequestEvidenceHandle {
 
         let terminal_stage = outcome.stage;
         let draft = self.lock_draft().clone();
+        let completion = self.take_completion_notifier(
+            &draft.request_id,
+            outcome.status,
+            outcome.stage,
+            draft.timing.upstream_request_sent_after_ms.is_some(),
+        );
         let mut diagnostics = draft.diagnostics.clone();
         let request_id = draft.request_id.clone();
         let total_duration_ms = draft
@@ -1201,6 +1261,8 @@ impl RequestEvidenceHandle {
             credit_lease,
             dispatch_pricing: draft.dispatch_pricing,
             billing_profiles: draft.billing_profiles,
+            diagnostic_context: draft.diagnostic_context,
+            completion,
         })
     }
 
@@ -1217,6 +1279,12 @@ impl RequestEvidenceHandle {
             return RequestEvidenceFinish::AlreadyTerminal;
         }
         let request_id = self.lock_draft().request_id.clone();
+        let completion = self.take_completion_notifier(
+            &request_id,
+            RequestRecordStatus::Error,
+            ExecutionStage::DownstreamSend,
+            false,
+        );
         self.complete_invalid_terminal_snapshot();
         drop(
             self.inner
@@ -1225,7 +1293,14 @@ impl RequestEvidenceHandle {
                 .expect("request credit lease lock poisoned")
                 .take(),
         );
-        self.invalid_snapshot(&request_id, error)
+        let finish = self.invalid_snapshot(&request_id, error);
+        if let Some(completion) = completion {
+            completion.complete(RequestCompletionPersistence::Failed {
+                reason: EvidenceGapReason::FreezeInvalid,
+                error_category: Some(EvidenceErrorCategory::Validation),
+            });
+        }
+        finish
     }
 
     fn complete_invalid_terminal_snapshot(&self) {
@@ -1333,6 +1408,30 @@ impl RequestEvidenceHandle {
             .draft
             .lock()
             .expect("request evidence draft lock poisoned")
+    }
+
+    fn take_completion_notifier(
+        &self,
+        request_id: &RequestRecordId,
+        request_status: RequestRecordStatus,
+        terminal_stage: ExecutionStage,
+        dispatched: bool,
+    ) -> Option<RequestCompletionNotifier> {
+        self.inner
+            .completion
+            .lock()
+            .expect("request completion slot lock poisoned")
+            .sender
+            .take()
+            .map(|sender| {
+                RequestCompletionNotifier::new(
+                    sender,
+                    request_id.clone(),
+                    request_status,
+                    terminal_stage,
+                    dispatched,
+                )
+            })
     }
 }
 

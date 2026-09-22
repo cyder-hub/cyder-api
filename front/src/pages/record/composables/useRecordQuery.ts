@@ -25,6 +25,7 @@ import type {
 
 export const DEFAULT_RECORD_LIMIT = 50;
 export const DEFAULT_RECORD_FILTERS: RecordFilters = {
+  request_source: "ALL",
   request_id: "",
   client_request_id: "",
   api_key_id: "",
@@ -98,6 +99,7 @@ const OPERATIONS = new Set<RequestOperation>([
   "CONVERSATION", "IMAGE_GENERATION", "IMAGE_EDIT", "EMBEDDING", "RERANK", "COUNT_TOKENS",
 ]);
 const STATUSES = new Set<RequestRecordStatus>(["SUCCESS", "ERROR", "CANCELLED"]);
+const REQUEST_SOURCES = new Set<"STANDARD" | "ADMIN_DIAGNOSTIC">(["STANDARD", "ADMIN_DIAGNOSTIC"]);
 const PROTOCOLS = new Set<DownstreamProtocol>(["OPENAI", "RESPONSES", "ANTHROPIC", "GEMINI"]);
 const CHANNEL_TYPES = new Set<ChannelType>([
   "OPENAI", "ANTHROPIC", "GEMINI", "DEEPSEEK", "CLINEPASS", "CLIPROXYAPI", "SILICONFLOW", "VERTEX_AI",
@@ -133,6 +135,7 @@ const TRANSFORM_FAILURE_ORIGIN_SET = new Set(TRANSFORM_FAILURE_ORIGINS);
 const TRANSFORM_FAILURE_ORIGIN_IS_NULL_ROUTE_KEY = "transform_failure_origin_is_null";
 
 const ROUTE_FILTER_KEYS: Record<keyof RecordFilters, string> = {
+  request_source: "request_source",
   request_id: "filter_request_id",
   client_request_id: "client_request_id",
   api_key_id: "api_key_id",
@@ -229,6 +232,7 @@ export function parseRecordRouteState(query: LocationQuery): ParsedRecordRouteSt
       : enumValue(text("transform_failure_origin"), TRANSFORM_FAILURE_ORIGIN_SET);
   return {
     filters: {
+      request_source: enumValue(text("request_source"), REQUEST_SOURCES),
       request_id: text("request_id").trim(),
       client_request_id: text("client_request_id").trim(),
       api_key_id: positiveIntegerString(text("api_key_id")),
@@ -305,6 +309,7 @@ export function buildRecordListParams(
 ): RequestRecordListParams {
   const failureOrigin = filters.transform_failure_origin;
   return {
+    request_source: selected(filters.request_source),
     request_id: filters.request_id || undefined,
     client_request_id: filters.client_request_id || undefined,
     api_key_id: numericParam(filters.api_key_id),

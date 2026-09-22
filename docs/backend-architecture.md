@@ -53,9 +53,11 @@ main composes DatabaseRuntime, AppState, routers, the owned HTTP runtime, and bo
   code.
 - `controller` adapts Manager/System HTTP contracts. Manager business workflows
   belong in `service/admin`; controllers may map persistence errors/read models.
-  Provider Check also reuses the selected Channel API adapter, proxy transport,
-  and transform primitives because it validates the real default generation
-  contract without creating a RequestRecord.
+  Saved-object Provider checks and the model-diagnostics plan/execute API enter
+  the formal proxy execution path and create ordinary RequestRecord, UsageFact,
+  CostFact, settlement, and immutable diagnostic-context evidence. Only a
+  Provider Check carrying unsaved draft channel input remains a temporary
+  connection probe without RequestRecord or wallet charging.
 - `proxy` adapts the four public downstream protocols to direct execution and
   may use domain, service, transform, ingress, and persistence-facing evidence
   APIs. Lower layers must not depend back on it.
@@ -64,6 +66,34 @@ main composes DatabaseRuntime, AppState, routers, the owned HTTP runtime, and bo
   runtime configuration initialization. New service construction and shutdown
   ordering belong in `service/bootstrap` and `service/lifecycle`, not in leaf
   handlers.
+
+### Formal model diagnostics
+
+`cyder-domain::model_diagnostics` owns the closed entry/case registry,
+applicability and bounded request/image counts. `service/model_diagnostics`
+resolves the configured real consumer API Key, builds stateless PREVIEW and
+PREPARE plans, and signs short-lived, process-local single-case credentials.
+It does not call proxy code. `proxy/model_diagnostics` is the trusted execution
+facade: it materializes bounded native protocol templates, selects an explicit
+saved Provider/Model/API/credential target, then reuses the normal proxy,
+governance, patch, transport, Evidence Finalizer/Writer, rating, and settlement
+owners. The controller only performs Manager/same-origin checks and DTO mapping.
+
+The frontend owns the ephemeral queue and has exactly three shared slots per
+Provider page. AppState independently enforces three immediate-acquire permits;
+the fourth case receives `MODEL_DIAGNOSTIC_BUSY`. There is no server job,
+polling, recovery queue, retry, YAML setting, or thirteenth supervisor task.
+Every execute call runs one whole case; two-step tools and multi-turn history
+remain server-side. Cancellation drops the request owner into the existing
+Proxy cancellation path while already-created Evidence continues bounded
+persistence. The diagnostic owner snapshots live transport timing before its
+drop finalizer emits `CANCELLED`, so non-streaming, streaming, image, and
+multi-step disconnects retain a valid terminal record. Case projection reports
+request transport status, diagnostic assertion, and Writer persistence as
+separate facts; billing is confirmed only for inserted/already-persisted
+receipts. The one-to-one `request_diagnostic_context` row is committed with
+the V17 request graph, and normal request queries expose it as source
+`ADMIN_DIAGNOSTIC`. See [`model-diagnostics.md`](model-diagnostics.md).
 
 Business enums live only in `cyder-domain`; private local adapters in
 `cyder-database` implement Diesel mappings without adding Diesel derives to the

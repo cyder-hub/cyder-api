@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     net::SocketAddr,
     sync::Arc,
     time::{Duration, Instant},
@@ -45,6 +45,7 @@ use cyder_domain::{
         UsageQuantityKey,
     },
 };
+use futures::StreamExt;
 use serde_json::{Value, json};
 use tokio::{
     net::TcpListener,
@@ -102,7 +103,7 @@ pub(in crate::proxy) struct MockUpstream {
 }
 
 impl MockUpstream {
-    async fn spawn(body: Value) -> Self {
+    pub(in crate::proxy) async fn spawn(body: Value) -> Self {
         Self::spawn_raw(
             "application/json",
             Bytes::from(serde_json::to_vec(&body).unwrap()),
@@ -139,6 +140,116 @@ impl MockUpstream {
                     });
                     Response::builder()
                         .status(status)
+                        .header(CONTENT_TYPE, content_type)
+                        .body(Body::from(body))
+                        .unwrap()
+                }
+            }
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    let _ = shutdown_rx.await;
+                })
+                .await
+                .unwrap();
+        });
+        Self {
+            base_url: format!("http://{address}"),
+            captured,
+            shutdown: Some(shutdown_tx),
+            task,
+        }
+    }
+
+    pub(in crate::proxy) async fn spawn_pending_stream(
+        content_type: &'static str,
+        first_chunk: Bytes,
+        started: Arc<tokio::sync::Notify>,
+    ) -> Self {
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let app = axum::Router::new().fallback(any({
+            let captured = Arc::clone(&captured);
+            move |request: Request<Body>| {
+                let captured = Arc::clone(&captured);
+                let first_chunk = first_chunk.clone();
+                let started = Arc::clone(&started);
+                async move {
+                    let (parts, request_body) = request.into_parts();
+                    let request_body = axum::body::to_bytes(request_body, usize::MAX)
+                        .await
+                        .expect("mock request body");
+                    captured.lock().await.push(CapturedRequest {
+                        method: parts.method,
+                        path: parts.uri.path().to_owned(),
+                        query: parts.uri.query().map(ToOwned::to_owned),
+                        headers: parts.headers,
+                        body: request_body,
+                    });
+                    let body = futures::stream::once(async move {
+                        started.notify_one();
+                        Ok::<Bytes, std::convert::Infallible>(first_chunk)
+                    })
+                    .chain(futures::stream::pending());
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(CONTENT_TYPE, content_type)
+                        .body(Body::from_stream(body))
+                        .unwrap()
+                }
+            }
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    let _ = shutdown_rx.await;
+                })
+                .await
+                .unwrap();
+        });
+        Self {
+            base_url: format!("http://{address}"),
+            captured,
+            shutdown: Some(shutdown_tx),
+            task,
+        }
+    }
+
+    pub(in crate::proxy) async fn spawn_sequence(responses: Vec<(&'static str, Bytes)>) -> Self {
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let responses = Arc::new(Mutex::new(VecDeque::from(responses)));
+        let app = axum::Router::new().fallback(any({
+            let captured = Arc::clone(&captured);
+            let responses = Arc::clone(&responses);
+            move |request: Request<Body>| {
+                let captured = Arc::clone(&captured);
+                let responses = Arc::clone(&responses);
+                async move {
+                    let (parts, request_body) = request.into_parts();
+                    let request_body = axum::body::to_bytes(request_body, usize::MAX)
+                        .await
+                        .expect("mock request body");
+                    captured.lock().await.push(CapturedRequest {
+                        method: parts.method,
+                        path: parts.uri.path().to_owned(),
+                        query: parts.uri.query().map(ToOwned::to_owned),
+                        headers: parts.headers,
+                        body: request_body,
+                    });
+                    let Some((content_type, body)) = responses.lock().await.pop_front() else {
+                        return Response::builder()
+                            .status(StatusCode::INTERNAL_SERVER_ERROR)
+                            .body(Body::from("unexpected extra request"))
+                            .unwrap();
+                    };
+                    Response::builder()
+                        .status(StatusCode::OK)
                         .header(CONTENT_TYPE, content_type)
                         .body(Body::from(body))
                         .unwrap()
@@ -272,6 +383,14 @@ impl ImageRouterFixture {
 
     pub(in crate::proxy) fn physical_model_id(&self) -> i64 {
         self.physical_model_id
+    }
+
+    pub(in crate::proxy) fn provider_id(&self) -> i64 {
+        self.provider_id
+    }
+
+    pub(in crate::proxy) fn downstream_key_id(&self) -> i64 {
+        self.downstream_key_id
     }
 
     pub(in crate::proxy) async fn new(
@@ -509,7 +628,10 @@ impl ImageRouterFixture {
         logical.id
     }
 
-    async fn create_and_select_hosted_image_tool(&self, public_name: &str) -> i64 {
+    pub(in crate::proxy) async fn create_and_select_hosted_image_tool(
+        &self,
+        public_name: &str,
+    ) -> i64 {
         use cyder_domain::model::CapabilityModelDraft;
 
         let tool = self

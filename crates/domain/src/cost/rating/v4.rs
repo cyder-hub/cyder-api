@@ -809,13 +809,9 @@ fn rate_quantity(
         return Ok(());
     };
     if quantity == 0 {
-        match pricing.select_price(pricing_at, selector, basis_quantity, None) {
-            Ok(_) | Err(PriceSelectionError::UnknownSpec) => return Ok(()),
-            Err(error) => {
-                push_selection_issue(issues, component_id, Some(selector), error);
-                return Ok(());
-            }
-        }
+        // A known zero quantity cannot add a charge, even when its selector
+        // has no price in the current Rate Card.
+        return Ok(());
     }
     if selector
         == (PriceSelectorV2::Usage {
@@ -1210,10 +1206,19 @@ mod tests {
         enums::{AccountCurrency, CreditSettlementStatus, CreditTransactionKind},
         usage::v2::{
             RequestUsageObservation, TOKEN_INPUT_STANDARD, TOKEN_INPUT_TOTAL,
-            TOKEN_OUTPUT_STANDARD, UsageComponentObservation, UsageFactFinality,
-            UsageObservationSemantics, UsageProducerProfileV2, UsageQuantitySource,
-            UsageUnknownReason,
+            TOKEN_OUTPUT_STANDARD, UsageComponentObservation, UsageDirection, UsageFactFinality,
+            UsageMeasure, UsageModality, UsageObservationScope, UsageObservationSemantics,
+            UsageProducerProfileV2, UsagePurpose, UsageQuantitySource, UsageUnknownReason,
         },
+    };
+
+    const REFERENCE_IMAGE_INPUT: UsageQuantityKey = UsageQuantityKey {
+        measure: UsageMeasure::Image,
+        direction: UsageDirection::Input,
+        modality: UsageModality::Image,
+        cache: UsageCache::NotApplicable,
+        purpose: UsagePurpose::ReferenceImage,
+        scope: UsageObservationScope::Component,
     };
 
     fn currency(value: &str) -> CurrencyCode {
@@ -1249,6 +1254,14 @@ mod tests {
     }
 
     fn usage_fact(tool_quantity: Option<u64>, reverse: bool) -> RequestUsageFact {
+        usage_fact_with_reference_image(tool_quantity, reverse, None)
+    }
+
+    fn usage_fact_with_reference_image(
+        tool_quantity: Option<u64>,
+        reverse: bool,
+        reference_image_quantity: Option<u64>,
+    ) -> RequestUsageFact {
         let mut primary = UsageComponentObservation::new(
             primary_identity(),
             UsageProducerProfileV2::OpenAiConversation,
@@ -1272,6 +1285,17 @@ mod tests {
                 UsageObservationSemantics::TerminalAbsolute,
             )
             .unwrap();
+        if let Some(quantity) = reference_image_quantity {
+            primary
+                .observe_quantity(
+                    REFERENCE_IMAGE_INPUT,
+                    quantity,
+                    UsageQuantitySource::ProviderReported,
+                    UsageAccountingRole::Chargeable,
+                    UsageObservationSemantics::Absolute,
+                )
+                .unwrap();
+        }
         let mut tool = UsageComponentObservation::new(
             tool_identity(),
             UsageProducerProfileV2::HostedImageTool,
@@ -1711,6 +1735,48 @@ mod tests {
         assert_eq!(settlement.settlement.converted_amount_picos, Some(0));
         assert_eq!(settlement.projection.unknown_exposure_delta, 0);
         assert!(settlement.transaction.is_none());
+    }
+
+    #[test]
+    fn unpriced_zero_reference_images_and_absent_request_price_do_not_make_cost_incomplete() {
+        let context = context(true, false, false, false);
+        let zero_usage = usage_fact_with_reference_image(Some(0), false, Some(0));
+        let zero_cost = rate_cost_fact_v4(&zero_usage, &context).unwrap();
+        assert_eq!(zero_cost.status(), CostFactStatusV4::Rated);
+        assert!(zero_cost.issues().is_empty());
+        assert_eq!(zero_cost.components()[0].adjusted_amount_picos, Some(4));
+        assert!(zero_cost.components()[0].lines.iter().all(|line| {
+            line.selector != PriceSelectorV2::RequestCount
+                && line.selector
+                    != PriceSelectorV2::Usage {
+                        key: REFERENCE_IMAGE_INPUT,
+                    }
+        }));
+        let settlement = TerminalCreditSettlementDraftV2::from_cost_fact(
+            7,
+            8,
+            AccountCurrency::Cny,
+            &zero_cost,
+            &context,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            settlement.settlement.status,
+            CreditSettlementStatus::Settled
+        );
+        assert_eq!(settlement.projection.unknown_exposure_delta, 0);
+
+        let one_image_usage = usage_fact_with_reference_image(Some(0), false, Some(1));
+        let one_image_cost = rate_cost_fact_v4(&one_image_usage, &context).unwrap();
+        assert_eq!(one_image_cost.status(), CostFactStatusV4::PartiallyRated);
+        assert!(one_image_cost.issues().iter().any(|issue| {
+            issue.code == CostIssueCodeV4::MissingPrice
+                && issue.selector
+                    == Some(PriceSelectorV2::Usage {
+                        key: REFERENCE_IMAGE_INPUT,
+                    })
+        }));
     }
 
     #[test]

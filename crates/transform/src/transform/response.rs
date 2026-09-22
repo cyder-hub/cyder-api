@@ -552,6 +552,19 @@ fn transform_result_with_usage_inner(
     if channel_api.is_some_and(|identity| identity.channel_type == ChannelType::Deepseek)
         && upstream_protocol == UpstreamProtocol::Anthropic
         && downstream_protocol != DownstreamProtocol::Anthropic
+        && has_deepseek_anthropic_server_tool_content(&data)
+    {
+        return Err(transform_failure(
+            TransformFailureOrigin::TargetCapability,
+            TransformPhase::ResponseEncode,
+            TransformSemanticUnit::ToolResult,
+            TransformReasonCode::UnsupportedContent,
+            None,
+        ));
+    }
+    if channel_api.is_some_and(|identity| identity.channel_type == ChannelType::Deepseek)
+        && upstream_protocol == UpstreamProtocol::Anthropic
+        && downstream_protocol != DownstreamProtocol::Anthropic
         && data
             .get("content")
             .and_then(Value::as_array)
@@ -765,6 +778,31 @@ fn decode_channel_response(
     if channel_api.channel_type == ChannelType::Clinepass {
         super::clinepass_response::prepare_content(&mut data, false)?;
     }
+    if channel_api.channel_type == ChannelType::Deepseek
+        && protocol == UpstreamProtocol::Anthropic
+        && let Some(content) = data.get_mut("content").and_then(Value::as_array_mut)
+    {
+        let original_len = content.len();
+        content.retain(|block| {
+            !matches!(
+                block.get("type").and_then(Value::as_str),
+                Some("server_tool_use" | "web_search_tool_result")
+            )
+        });
+        if content.len() != original_len {
+            // The native same-wire body remains byte-transparent. Only the
+            // shared observation IR omits server-tool blocks it cannot model.
+            record_captured_transform_fact(TransformDiagnosticFact {
+                sequence: 0,
+                phase: TransformPhase::ResponseObserve,
+                semantic_unit: TransformSemanticUnit::ToolResult,
+                outcome: TransformOutcomeKind::ObservationDegraded,
+                action: TransformAction::PassThrough,
+                reason_code: TransformReasonCode::UnknownSemanticUnit,
+                safe_summary: None,
+            });
+        }
+    }
     let profile = WireUsageProfile::for_channel_api(channel_api)
         .map_err(|_| invalid_channel_response_identity())?;
     let observed = if let Some(observation) = source_usage {
@@ -808,6 +846,19 @@ fn decode_channel_response(
     let mut decoded = (adapter.response.decode)(data, context)?;
     decoded.value.usage = projected;
     Ok(decoded)
+}
+
+fn has_deepseek_anthropic_server_tool_content(data: &Value) -> bool {
+    data.get("content")
+        .and_then(Value::as_array)
+        .is_some_and(|content| {
+            content.iter().any(|block| {
+                matches!(
+                    block.get("type").and_then(Value::as_str),
+                    Some("server_tool_use" | "web_search_tool_result")
+                )
+            })
+        })
 }
 
 fn strict_usage_issue(data: &Value, protocol: UpstreamProtocol) -> Option<WireIssueReason> {

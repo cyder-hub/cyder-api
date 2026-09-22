@@ -224,6 +224,43 @@ fn openai_and_gemini_multi_entry_selection_uses_protocol_match_before_instance_d
 }
 
 #[test]
+fn deepseek_anthropic_web_search_uses_native_messages_api_without_conversion() {
+    let body = serde_json::json!({
+        "model":"deepseek/deepseek-flash",
+        "max_tokens":4096,
+        "messages":[{
+            "role":"user",
+            "content":[{"type":"text","text":"Perform a web search for the query: DeepSeek Harness DSH agent"}]
+        }],
+        "tools":[{
+            "type":"web_search_20250305",
+            "name":"web_search",
+            "max_uses":5
+        }]
+    });
+
+    let plan = plan(
+        ChannelType::Deepseek,
+        DownstreamProtocol::Anthropic,
+        &body,
+        &[],
+        None,
+    )
+    .expect("DeepSeek supports Anthropic-native web search");
+
+    assert_eq!(plan.identity().api_id, ChannelApiId::Messages);
+    assert_eq!(
+        plan.selection_reason(),
+        ChannelApiSelectionReason::ProtocolMatch
+    );
+    let upstream = plan.generation_assessment().unwrap().payload();
+    assert_eq!(upstream["model"], "upstream-model");
+    assert_eq!(upstream["stream"], false);
+    assert_eq!(upstream["messages"], body["messages"]);
+    assert_eq!(upstream["tools"], body["tools"]);
+}
+
+#[test]
 fn cliproxyapi_selection_is_frozen_for_all_protocols_and_stream_modes() {
     let provider = provider(ChannelType::Cliproxyapi);
     let model = model();

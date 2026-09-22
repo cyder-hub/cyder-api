@@ -72,6 +72,7 @@ ClinePass 流式使用独立的平铺 SSE 合同，不套用此包装。正常 D
 | --- | --- |
 | 基础文本、非流式与 SSE | 四个新增 API 到四下游均通过；正常终态只出现一次 |
 | 明文思考与两个函数工具 | 两种响应模式均通过；保留工具 ID、序号、arguments 和独立思考，不伪造签名 |
+| Anthropic 原生网页搜索 | `web_search_20250305` 请求选择 DeepSeek Messages 同协议入口并原样保留；非流式 `server_tool_use` / `web_search_tool_result` 响应同协议透传，不转换为其他协议的工具语义 |
 | 多轮工具历史 | 保留调用与结果引用；Gemini 对象型结果到 DeepSeek Chat/Responses 或 ClinePass Chat 在派发前拒绝，DeepSeek Messages 支持该夹具；此限制不等同于拒绝所有文本工具结果 |
 | JSON Schema | 非流式严格 Schema 夹具：DeepSeek Responses/ClinePass Chat 支持，DeepSeek Chat/Messages 派发前拒绝；不静默删掉 strict 或 Schema |
 | 图像理解输入 | URL 与 inline/base64 两种形式、两种响应模式均通过；保留图像数。Cyder 不抓取图片，远端模型权限仍需实测 |

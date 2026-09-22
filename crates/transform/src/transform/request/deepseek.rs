@@ -793,7 +793,19 @@ pub(super) fn validate_target(
                     || tool.get("type").and_then(Value::as_str) == Some("custom")
                         && tool.get("name").and_then(Value::as_str) == Some("apply_patch")
             }
-            C::AnthropicMessages => tool.get("type").is_none_or(Value::is_null),
+            C::AnthropicMessages => {
+                tool.get("type").is_none_or(Value::is_null)
+                    || tool.get("type").and_then(Value::as_str) == Some("web_search_20250305")
+                        && tool.get("name").and_then(Value::as_str) == Some("web_search")
+                        && tool
+                            .get("max_uses")
+                            .is_none_or(|limit| limit.as_u64().is_some_and(|limit| limit > 0))
+                        && tool.as_object().is_some_and(|object| {
+                            object
+                                .keys()
+                                .all(|key| matches!(key.as_str(), "type" | "name" | "max_uses"))
+                        })
+            }
             _ => false,
         };
         if !supported {
@@ -1157,7 +1169,11 @@ pub(super) fn validate_target(
             }
             validate_anthropic_system(data)?;
             validate_final_anthropic_messages(data, false)?;
-            let (names, has_tools) = validate_final_anthropic_tools(data, false)?;
+            // DeepSeek's Anthropic endpoint owns the registered web-search
+            // server tool. The channel-specific validation above keeps the
+            // accepted tagged shape closed; this shared pass may therefore
+            // treat that one tool as native instead of rejecting all tags.
+            let (names, has_tools) = validate_final_anthropic_tools(data, true)?;
             validate_final_anthropic_tool_choice(data, &names, has_tools)?;
             for message in data
                 .get("messages")

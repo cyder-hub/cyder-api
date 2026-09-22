@@ -1,6 +1,6 @@
 # DeepSeek request parameter actions
 
-Checked against public official documentation on 2026-09-18. This is a code-owned
+Checked against public official documentation on 2026-09-22. This is a code-owned
 request contract, not an administrator-configurable parameter language. Implementation:
 `request/deepseek.rs`, `request/deepseek/source_controls.rs`, and Domain channel constraints.
 
@@ -23,7 +23,7 @@ request contract, not an administrator-configurable parameter language. Implemen
 | Strict functions / Beta prefix | Reject | Reject strict functions | Reject strict functions |
 | Disallow parallel tools | Reject | Reject | Reject disable_parallel_tool_use=true |
 | Structured output | Text / JSON object; reject JSON Schema | Preserve supported text.format Schema | Reject output_config.format |
-| Remote state / builtin orchestration | Reject incompatible known requests | Stateless store=false; reject state references / builtin tools | Reject container/MCP/builtin tools |
+| Remote state / builtin orchestration | Reject incompatible known requests | Stateless store=false; reject state references / builtin tools | Preserve the registered `web_search_20250305` server tool; reject container/MCP/unknown builtin tools |
 | Missing Chat thinking-tool history | Reject every assistant turn lacking supplied reasoning_content | Separate native item contract | Separate native block contract |
 | Tool references | Unique calls and later results | Function/custom calls uniquely match later outputs of the same type | Shared call/result validation |
 | Native custom tools | No custom function equivalence | apply_patch only; string input; reject arbitrary grammar | No custom function equivalence |

@@ -2028,6 +2028,46 @@ fn deepseek_anthropic_ignored_hints_have_diagnostics_without_cleaning_business_j
 }
 
 #[test]
+fn deepseek_messages_accepts_only_the_registered_anthropic_web_search_tool_shape() {
+    let request = json!({
+        "model":"public-model",
+        "max_tokens":4096,
+        "messages":[{"role":"user","content":[{"type":"text","text":"search"}]}],
+        "tools":[{"type":"web_search_20250305","name":"web_search","max_uses":5}]
+    });
+    let target = ChannelApiIdentity {
+        channel_type: ChannelType::Deepseek,
+        api_id: ChannelApiId::Messages,
+    };
+
+    let accepted = assess(
+        request.clone(),
+        DownstreamProtocol::Anthropic,
+        target,
+        false,
+    )
+    .expect("DeepSeek Messages supports its native Anthropic web-search tool");
+    assert_eq!(accepted.value.loss_level(), GenerationLossLevel::Lossless);
+    assert_eq!(accepted.value.payload()["tools"], request["tools"]);
+
+    for tool in [
+        json!({"type":"future_server_tool","name":"web_search","max_uses":5}),
+        json!({"type":"web_search_20250305","name":"web_search","max_uses":0}),
+        json!({"type":"web_search_20250305","name":"web_search","max_uses":5,"future":true}),
+    ] {
+        let mut invalid = request.clone();
+        invalid["tools"] = json!([tool]);
+        let failure = assess(invalid, DownstreamProtocol::Anthropic, target, false)
+            .expect_err("unknown or malformed server tools must stay fail-closed");
+        assert_eq!(failure.origin, TransformFailureOrigin::TargetCapability);
+        assert_eq!(
+            failure.reason_code,
+            TransformReasonCode::InvalidProtocolShape
+        );
+    }
+}
+
+#[test]
 fn deepseek_responses_verbosity_drop_survives_later_refusal_and_cannot_be_patched_back() {
     let mut request = text_request(DownstreamProtocol::Responses);
     request["text"] = json!({"format":{"type":"text"},"verbosity":"low"});

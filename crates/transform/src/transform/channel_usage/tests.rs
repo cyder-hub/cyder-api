@@ -455,6 +455,56 @@ fn deepseek_plain_thinking_crosses_protocols_without_inventing_signed_or_encrypt
 }
 
 #[test]
+fn deepseek_anthropic_server_web_search_response_passes_through_same_wire() {
+    use cyder_domain::enums::DownstreamProtocol;
+
+    let body = json!({
+        "id":"msg-search-1",
+        "type":"message",
+        "role":"assistant",
+        "model":"deepseek-flash",
+        "content":[
+            {
+                "type":"server_tool_use",
+                "id":"srvtoolu-search-1",
+                "name":"web_search",
+                "input":{"query":"DeepSeek Harness DSH agent"}
+            },
+            {
+                "type":"web_search_tool_result",
+                "tool_use_id":"srvtoolu-search-1",
+                "content":[{
+                    "type":"web_search_result",
+                    "url":"https://example.com/result",
+                    "title":"DeepSeek Harness",
+                    "encrypted_content":"opaque-search-result"
+                }]
+            },
+            {"type":"text","text":"Search completed."}
+        ],
+        "stop_reason":"end_turn",
+        "stop_sequence":null,
+        "usage":{"input_tokens":20,"cache_read_input_tokens":0,"output_tokens":40}
+    });
+    let identity = ChannelApiIdentity {
+        channel_type: ChannelType::Deepseek,
+        api_id: ChannelApiId::Messages,
+    };
+
+    let result = crate::transform_result_for_channel_api(
+        &crate::test_transform_context(),
+        body.clone(),
+        &identity,
+        DownstreamProtocol::Anthropic,
+        None,
+    )
+    .expect("DeepSeek server-side web search response must remain native");
+
+    assert_eq!(result.value.value, body);
+    assert_eq!(result.value.projection_usage.unwrap().output_tokens, 40);
+}
+
+#[test]
 fn duplicate_wire_usage_keys_are_conflicts_and_do_not_choose_the_last_quantity() {
     for (api_id, body, affected) in [
         (

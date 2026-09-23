@@ -18,11 +18,11 @@ import {
   type EditablePriceBand,
   type EditablePriceItem,
   type EditableSpecRow,
-  type PricingProfileEditorState,
+  type EditableProfileFields,
 } from "../composables/pricingProfileEditor";
 
 const props = defineProps<{
-  state: PricingProfileEditorState;
+  state: EditableProfileFields;
   selectorId: string;
   currency: string;
   disabled?: boolean;

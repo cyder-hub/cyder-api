@@ -1,16 +1,16 @@
 schema_version: 13
-release: R10.6/R10.8, R10.4/R10.7, and R10.5/R10.9
+release: R10.6/R10.8, R10.4/R10.7, R10.5/R10.9, and periodic pricing
 
 product_boundary:
   administrator_model: single_administrator_gateway
   max_business_dispatches: 1
-  evidence_schema: V17
+  evidence_schema: V18
   usage_schema: V2
-  cost_schema: V4
+  cost_schema: V5
   settlement_schema: V2
   artifact_schema: V4
   old_business_schema: rejected
-  evidence: [r102-workspace-gate, r102-postgres-schema, r102-postgres-metered-image, r102-postgres-migration, r102-minio-object-store, r102-minio-artifact, r102-browser-tables, r102-browser-management, r10608-router-matrix, r10608-postgres-router, r10608-redis-catalog, r10608-migration-auth, r104r107-provider-lifecycle, r104r107-openrouter-policy, r104r107-zen-entry, r104r107-migration-auth, r104r107-migration-router, r104r107-portable-boundary, r104r107-browser-channel, r105r109-xai-conversation, r105r109-newapi-conversation, r105r109-provider-switch, r105r109-upgrade-auth, r105r109-diagnostics, r105r109-browser-channel]
+  evidence: [r102-workspace-gate, r102-postgres-schema, r102-postgres-metered-image, r102-postgres-migration, r102-minio-object-store, r102-minio-artifact, r102-browser-tables, r102-browser-management, r10608-router-matrix, r10608-postgres-router, r10608-redis-catalog, r10608-migration-auth, r104r107-provider-lifecycle, r104r107-openrouter-policy, r104r107-zen-entry, r104r107-migration-auth, r104r107-migration-router, r104r107-portable-boundary, r104r107-browser-channel, r105r109-xai-conversation, r105r109-newapi-conversation, r105r109-provider-switch, r105r109-upgrade-auth, r105r109-diagnostics, r105r109-browser-channel, periodic-pricing-shared-route]
 
 downstream_protocols: [OPENAI, RESPONSES, ANTHROPIC, GEMINI]
 upstream_protocols: [OPENAI, RESPONSES, ANTHROPIC, GEMINI]
@@ -231,13 +231,15 @@ utilities:
 
 usage:
   schema_version: 2
-  evidence_schema_version: 17
+  evidence_schema_version: 18
   storage: normalized_request_component_graph
   semantic_dimensions: [component_identity, quantity_key, quantity_value, accounting_role, image_result, issue]
   unknown_policy: explicit_unknown_never_zero_fill
-  evidence: [r102-usage-v2-domain, r102-rating-v4-domain, r102-evidence-v17-domain, r102-postgres-metered-image, r102-postgres-migration, r10608-billing, r104r107-billing, r104r107-usage-ownership, r104r107-platform-cost, r104r107-svg-flat, r105r109-billing]
+  evidence: [r102-usage-v2-domain, r102-rating-v4-domain, r102-evidence-v17-domain, r102-postgres-metered-image, r102-postgres-migration, r10608-billing, r104r107-billing, r104r107-usage-ownership, r104r107-platform-cost, r104r107-svg-flat, r105r109-billing, periodic-pricing-v18-domain]
 
 evidence:
+  - { id: periodic-pricing-shared-route, kind: test, reference: "proxy::direct_execution_regression::images::periodic_pricing::two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_evidence", summary: "Runs two shared-schedule Rate Cards through the public proxy and verifies frozen V18 cost and credit evidence across publication." }
+  - { id: periodic-pricing-v18-domain, kind: test, reference: "request_evidence::v18::tests::v18_envelope_validates_and_hashes_frozen_schedule_identity_and_cost", summary: "Pins V18 evidence to the selected schedule identity and V5 cost without rerating." }
   - { id: r102-workspace-gate, kind: command, reference: "rtk cargo test --locked --workspace", summary: "Runs the complete current Rust workspace test discovery." }
   - { id: r102-transform-quality-gate, kind: command, reference: "rtk cargo run --locked -p cyder-transform --bin transform_quality_gate -- --quick", summary: "Runs replay, eleven transform contracts, and seven benchmark checks." }
   - { id: r102-postgres-schema, kind: command, reference: "rtk proxy python3 scripts/schema_contract_check.py --backend postgres", summary: "Checks the current PostgreSQL schema and the 32-column limit." }

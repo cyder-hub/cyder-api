@@ -11,30 +11,33 @@ pub(crate) enum EvidenceAdmissionResult {
 
 pub(crate) struct EvidenceSubmission {
     pub(super) sequence: SubmissionSequence,
-    pub(super) input: TerminalRequestInputV17,
+    pub(super) input: TerminalRequestInput,
     pub(super) resources: SubmissionResources,
 }
 
 impl EvidenceSubmission {
     #[cfg(test)]
-    pub(crate) fn new(sequence: SubmissionSequence, input: TerminalRequestInputV17) -> Self {
+    pub(crate) fn new(
+        sequence: SubmissionSequence,
+        input: impl Into<TerminalRequestInput>,
+    ) -> Self {
         Self {
             sequence,
-            input,
+            input: input.into(),
             resources: SubmissionResources::default(),
         }
     }
 
     pub(crate) fn with_resources(
         sequence: SubmissionSequence,
-        input: TerminalRequestInputV17,
+        input: impl Into<TerminalRequestInput>,
         artifact_ownership: Vec<ArtifactOwnershipGuard>,
         credit_lease: Option<CreditRuntimeLease>,
         completion: Option<RequestCompletionNotifier>,
     ) -> Self {
         Self {
             sequence,
-            input,
+            input: input.into(),
             resources: SubmissionResources {
                 _artifact_ownership: artifact_ownership,
                 credit_lease,
@@ -115,7 +118,7 @@ impl Drop for AdmissionWaiterGuard {
 pub(super) struct PendingAdmission {
     pub(super) sequence: SubmissionSequence,
     pub(super) request_id: RequestRecordId,
-    pub(super) input: Option<TerminalRequestInputV17>,
+    pub(super) input: Option<TerminalRequestInput>,
     pub(super) resources: Option<SubmissionResources>,
     pub(super) reservation: Option<ByteReservation>,
     pub(super) shared: Arc<WriterShared>,
@@ -125,14 +128,14 @@ pub(super) struct PendingAdmission {
 impl PendingAdmission {
     pub(super) fn new(
         sequence: SubmissionSequence,
-        input: TerminalRequestInputV17,
+        input: TerminalRequestInput,
         resources: SubmissionResources,
         reservation: ByteReservation,
         shared: Arc<WriterShared>,
     ) -> Self {
         Self {
             sequence,
-            request_id: input.envelope.request_id().clone(),
+            request_id: input.request_id().clone(),
             input: Some(input),
             resources: Some(resources),
             reservation: Some(reservation),

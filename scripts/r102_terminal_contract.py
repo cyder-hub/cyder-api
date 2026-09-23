@@ -56,6 +56,61 @@ UPDATE credit_balance_projection SET revision=revision+1,available_amount_picos=
 """
 
 
+def periodic_request_graph(backend: str, include_ref: bool = False) -> str:
+    digest = "decode(repeat('11',32),'hex')" if backend == "postgres" else "X'" + "11" * 32 + "'"
+    request_digest = "decode(repeat('33',32),'hex')" if backend == "postgres" else "X'" + "33" * 32 + "'"
+    matched = "TRUE" if backend == "postgres" else "1"
+    ref = f"INSERT INTO cost_component_schedule_ref VALUES(901,0,501,5011,1,101,{digest},{matched});" if include_ref else ""
+    return f"""
+INSERT INTO model_billing_profile_version VALUES(5003,501,101,2,'METERED',501,2);
+UPDATE model_billing_profile SET current_version_id=5003,revision=1,updated_at=2 WHERE id=501;
+INSERT INTO request_record(record_id,request_id,api_key_id,api_key_version_id,api_key_credential_id,operation,downstream_protocol,requested_model_name,requested_model_namespace,requested_model_variant,status,terminal_stage,visibility,received_at,persisted_at,total_duration_ms,evidence_schema_version,evidence_content_sha256,canonical_request_sha256)
+VALUES(901,'req-periodic-901',601,6001,6101,'CONVERSATION','RESPONSES','chat','PHYSICAL','BASE','SUCCESS','DOWNSTREAM_DELIVERY','body_started',10,20,10,18,{request_digest},{request_digest});
+INSERT INTO request_record_detail(request_record_id,downstream_route_id,upstream_outcome,actual_response_mode)
+VALUES(901,'RESPONSES_CREATE','SUCCEEDED','NON_STREAMING');
+INSERT INTO request_execution_component(request_record_id,component_ordinal,component_role,billing_scene,provider_id,provider_version_id,model_id,model_version_id,public_name,upstream_model_name,billing_profile_id,billing_profile_version_id,producer_profile,usage_finality)
+VALUES(901,0,'PRIMARY','CONVERSATION',1,11,101,1001,'chat','chat-native',501,5003,'RESPONSES_CONVERSATION','FINAL');
+INSERT INTO request_usage_fact VALUES(901,2,'APPLICABLE','COMPLETE','FINAL',1,0,'RESPONSES_CONVERSATION',20);
+INSERT INTO cost_fact VALUES(901,5,'RATED',10,{request_digest},{request_digest},20);
+INSERT INTO cost_component(request_record_id,component_ordinal,status,billing_mode,billing_scene,currency_code,known_subtotal_picos,adjusted_subtotal_picos,rate_card_id,rate_card_version_id,price_profile,adjustment_factor_ppm)
+VALUES(901,0,'RATED','METERED','CONVERSATION','CNY',60,60,501,5011,'PERIODIC_ALTERNATE',1000000);
+INSERT INTO cost_line VALUES(901,0,0,'REQUEST_COUNT',NULL,NULL,NULL,NULL,NULL,NULL,1,1,60,60,'FLAT',NULL);
+{ref}
+INSERT INTO credit_settlement VALUES(901,2,601,701,'SETTLED','CNY',60,FALSE,NULL,20);
+INSERT INTO credit_settlement_component(request_record_id,component_ordinal,source_currency_code,source_amount_picos,fx_kind,account_currency_code,converted_amount_picos)
+VALUES(901,0,'CNY',60,'IDENTITY','CNY',60);
+INSERT INTO credit_transaction(id,credit_account_id,kind,amount_picos,request_record_id,created_at)
+VALUES(9901,701,'COST_DEBIT',-60,901,20);
+UPDATE credit_balance_projection SET revision=revision+1,available_amount_picos=available_amount_picos-60,consumed_amount_picos=consumed_amount_picos+60,updated_at=20 WHERE credit_account_id=701;
+"""
+
+
+def periodic_ref_case(backend: str, *, schedule_id: int = 1, version_id: int = 101,
+                      card_id: int = 501, card_version_id: int = 5011,
+                      digest_byte: str = "11", record_id: int = 901) -> str:
+    digest = f"decode(repeat('{digest_byte}',32),'hex')" if backend == "postgres" else f"X'{digest_byte * 32}'"
+    matched = "TRUE" if backend == "postgres" else "1"
+    return f"INSERT INTO cost_component_schedule_ref VALUES({record_id},0,{card_id},{card_version_id},{schedule_id},{version_id},{digest},{matched});"
+
+
+def periodic_terminal_cases(backend: str) -> list[tuple[str, str, bool]]:
+    return [
+        ("wrong_schedule_root", periodic_ref_case(backend, schedule_id=2, version_id=201), False),
+        ("wrong_schedule_version", periodic_ref_case(backend, version_id=201), False),
+        ("wrong_schedule_digest", periodic_ref_case(backend, digest_byte="22"), False),
+        ("wrong_cost_card_identity", periodic_ref_case(backend, card_id=502, card_version_id=5021), False),
+        ("v2_card_cannot_have_schedule_ref", periodic_ref_case(backend, card_id=402, card_version_id=4002), False),
+        ("cost_fact_schema_must_match_evidence", "INSERT INTO cost_fact VALUES(901,4,'RATED',10," + ("decode(repeat('44',32),'hex')" if backend == "postgres" else "X'" + "44" * 32 + "'") + "," + ("decode(repeat('44',32),'hex')" if backend == "postgres" else "X'" + "44" * 32 + "'") + ",20);", False),
+        ("duplicate_schedule_ref", periodic_ref_case(backend), True),
+        ("immutable_schedule_ref_update", "UPDATE cost_component_schedule_ref SET matched=FALSE WHERE request_record_id=901;", True),
+        ("immutable_schedule_ref_delete", "DELETE FROM cost_component_schedule_ref WHERE request_record_id=901;", True),
+    ]
+
+
+def periodic_setup(backend: str, include_ref: bool = False) -> str:
+    return schema.ddl(backend) + catalog.graph(backend) + catalog.periodic_graph(backend) + auth_graph(backend) + periodic_request_graph(backend, include_ref)
+
+
 def run_sqlite() -> int:
     with sqlite3.connect(":memory:") as connection:
         connection.execute("PRAGMA foreign_keys=ON")
@@ -84,7 +139,25 @@ def run_sqlite() -> int:
         else:
             raise AssertionError("duplicate debit accepted")
         assert not list(connection.execute("PRAGMA foreign_key_check"))
-    return 9
+    with sqlite3.connect(":memory:") as connection:
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.executescript("BEGIN;" + periodic_setup("sqlite") + periodic_ref_case("sqlite") + "COMMIT;")
+        assert connection.execute("SELECT available_amount_picos,consumed_amount_picos FROM credit_balance_projection").fetchone() == (99940,60)
+        assert connection.execute("SELECT COUNT(*) FROM cost_component_schedule_ref WHERE request_record_id=901 AND matched=1").fetchone()[0] == 1
+        assert not list(connection.execute("PRAGMA foreign_key_check"))
+    cases = periodic_terminal_cases("sqlite")
+    for name, statement, include_ref in cases:
+        with sqlite3.connect(":memory:") as connection:
+            connection.execute("PRAGMA foreign_keys=ON")
+            connection.executescript("BEGIN;" + periodic_setup("sqlite", include_ref) + "COMMIT;")
+            try:
+                connection.executescript("BEGIN;" + statement + "COMMIT;")
+            except sqlite3.IntegrityError:
+                connection.rollback()
+            else:
+                raise AssertionError(f"{name}: invalid schedule fact accepted")
+            assert not list(connection.execute("PRAGMA foreign_key_check")), name
+    return 10 + len(cases)
 
 
 def run_postgres(url: str | None, container: str) -> int:
@@ -99,7 +172,15 @@ def run_postgres(url: str | None, container: str) -> int:
     result=pg.owned(setup+request_graph("postgres",801,"req-801","01",100,1)+request_graph("postgres",802,"req-802","06",200)+"SELECT available_amount_picos||':'||consumed_amount_picos||':'||unknown_exposure_count FROM credit_balance_projection;")
     assert result=="99700:300:1"
     pg.owned(setup+request_graph("postgres",801,"req-801","01",100,1)+"INSERT INTO credit_transaction(id,credit_account_id,kind,amount_picos,request_record_id,created_at) VALUES(99999,701,'COST_DEBIT',-1,801,21);",False)
-    return 8
+    result = pg.owned(periodic_setup("postgres") + periodic_ref_case("postgres") + "SELECT available_amount_picos||':'||consumed_amount_picos||':'||(SELECT COUNT(*) FROM cost_component_schedule_ref WHERE request_record_id=901 AND matched) FROM credit_balance_projection;")
+    assert result == "99940:60:1"
+    cases = periodic_terminal_cases("postgres")
+    for name, statement, include_ref in cases:
+        try:
+            pg.owned(periodic_setup("postgres", include_ref) + statement + "SET CONSTRAINTS ALL IMMEDIATE;", False)
+        except AssertionError as error:
+            raise AssertionError(f"{name}: {error}") from error
+    return 9 + len(cases)
 
 
 def main()->int:

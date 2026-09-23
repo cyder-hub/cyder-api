@@ -60,6 +60,58 @@ CASES = [
 ]
 
 
+def periodic_graph(backend: str) -> str:
+    digest = "decode(repeat('11',32),'hex')" if backend == "postgres" else "X'" + "11" * 32 + "'"
+    return f"""
+INSERT INTO pricing_schedule(id,name_key,name,current_version_id,revision,created_at,updated_at)
+VALUES(1,'shared-one','Shared one',NULL,0,1,1),(2,'shared-two','Shared two',NULL,0,1,1);
+INSERT INTO pricing_schedule_version(id,schedule_id,version_no,effective_from,timezone,canonical_sha256,created_at)
+VALUES(101,1,1,10,'Asia/Shanghai',{digest},1),(201,2,1,10,'Asia/Shanghai',{digest},1);
+INSERT INTO pricing_schedule_rule(schedule_version_id,rule_key,name,day_kind)
+VALUES(101,'workday','Workday','MONDAY_TO_FRIDAY'),(201,'foreign','Foreign','EVERY_DAY');
+INSERT INTO pricing_schedule_interval(schedule_version_id,rule_key,start_minute,end_minute)
+VALUES(101,'workday',540,720),(101,'workday',840,1080),(201,'foreign',0,1440);
+INSERT INTO pricing_schedule_include_date VALUES(101,'2026-09-23','workday');
+INSERT INTO pricing_schedule_exclude_date VALUES(101,'2026-09-23');
+UPDATE pricing_schedule SET current_version_id=101 WHERE id=1;
+UPDATE pricing_schedule SET current_version_id=201 WHERE id=2;
+INSERT INTO rate_card(id,name_key,name,billing_scene,currency_code,current_version_id,revision,created_at,updated_at)
+VALUES(501,'periodic-one','Periodic one','CONVERSATION','USD',5011,0,1,1),
+      (502,'periodic-two','Periodic two','CONVERSATION','USD',5021,0,1,1);
+INSERT INTO rate_card_version(id,rate_card_id,version_no,effective_from,pricing_schema_version,canonical_sha256,created_at)
+VALUES(5011,501,1,10,3,{digest},1),(5021,502,1,10,3,{digest},1);
+INSERT INTO rate_price_profile(id,rate_card_version_id,profile_kind,timezone)
+VALUES(50111,5011,'PERIODIC_DEFAULT',NULL),(50112,5011,'PERIODIC_ALTERNATE',NULL);
+INSERT INTO rate_card_schedule_ref VALUES(5011,501,1);
+"""
+
+
+DRAFT_VERSION_102 = "INSERT INTO pricing_schedule_version(id,schedule_id,version_no,effective_from,timezone,canonical_sha256,created_at) VALUES(102,1,2,20,'Asia/Shanghai',{digest},11);"
+
+PERIODIC_CASES = [
+    ("invalid_interval", DRAFT_VERSION_102 + "INSERT INTO pricing_schedule_rule VALUES(102,'draft','Draft','EVERY_DAY');INSERT INTO pricing_schedule_interval VALUES(102,'draft',1320,360);", False),
+    ("invalid_day_kind", DRAFT_VERSION_102 + "INSERT INTO pricing_schedule_rule VALUES(102,'bad','Bad','CUSTOM_WEEKDAYS');", False),
+    ("duplicate_include_date", DRAFT_VERSION_102 + "INSERT INTO pricing_schedule_rule VALUES(102,'draft','Draft','EVERY_DAY');INSERT INTO pricing_schedule_include_date VALUES(102,'2026-09-23','draft');INSERT INTO pricing_schedule_include_date VALUES(102,'2026-09-23','draft');", False),
+    ("cross_version_include_rule", DRAFT_VERSION_102 + "INSERT INTO pricing_schedule_include_date VALUES(102,'2026-09-24','foreign');", False),
+    ("published_rule_update", "UPDATE pricing_schedule_rule SET name='changed' WHERE schedule_version_id=101;", False),
+    ("published_rule_insert", "INSERT INTO pricing_schedule_rule VALUES(101,'late','Late','EVERY_DAY');", False),
+    ("published_interval_delete", "DELETE FROM pricing_schedule_interval WHERE schedule_version_id=101 AND start_minute=540;", False),
+    ("version_content_update", "UPDATE pricing_schedule_version SET timezone='UTC' WHERE id=101;", False),
+    ("future_cancellation_fields", "UPDATE pricing_schedule_version SET cancelled_at=5,cancellation_reason='reschedule' WHERE id=101;", True),
+    ("cancelled_version_cannot_change_again", "UPDATE pricing_schedule_version SET cancelled_at=5,cancellation_reason='reschedule' WHERE id=101;UPDATE pricing_schedule_version SET cancelled_at=6 WHERE id=101;", False),
+    ("current_pointer_cross_root", "UPDATE pricing_schedule SET current_version_id=201 WHERE id=1;", False),
+    ("v2_schedule_reference", "INSERT INTO rate_card_schedule_ref VALUES(4002,402,1);", False),
+    ("wrong_rate_card_owner", "INSERT INTO rate_card_schedule_ref VALUES(5021,501,2);", False),
+    ("v3_legacy_timezone", "INSERT INTO rate_price_profile(id,rate_card_version_id,profile_kind,timezone) VALUES(50211,5021,'PERIODIC_DEFAULT','UTC');", False),
+    ("v3_legacy_window", "INSERT INTO rate_schedule_window VALUES(50111,0,'EVERY_DAY',NULL,0,1440);", False),
+]
+
+
+def periodic_case_sql(backend: str, statement: str) -> str:
+    digest = "decode(repeat('11',32),'hex')" if backend == "postgres" else "X'" + "11" * 32 + "'"
+    return statement.replace("{digest}", digest)
+
+
 def run_sqlite() -> int:
     for name, statement, valid in CASES:
         with sqlite3.connect(":memory:") as connection:
@@ -86,7 +138,21 @@ def run_sqlite() -> int:
         except sqlite3.IntegrityError:
             connection.rollback()
         assert connection.execute("SELECT count(*) FROM model_version WHERE id=1004").fetchone()[0] == 0, "partial graph committed"
-    return len(CASES) + 2
+    for name, statement, valid in PERIODIC_CASES:
+        with sqlite3.connect(":memory:") as connection:
+            connection.execute("PRAGMA foreign_keys=ON")
+            connection.executescript(schema.ddl("sqlite"))
+            connection.executescript("BEGIN;" + graph("sqlite") + periodic_graph("sqlite") + "COMMIT;")
+            assert connection.execute("SELECT COUNT(*) FROM pricing_schedule_include_date i JOIN pricing_schedule_exclude_date e ON e.schedule_version_id=i.schedule_version_id AND e.date=i.date").fetchone()[0] == 1
+            try:
+                connection.executescript("BEGIN;" + periodic_case_sql("sqlite", statement) + "COMMIT;")
+            except sqlite3.IntegrityError:
+                connection.rollback()
+                assert not valid, f"{name}: valid case rejected"
+            else:
+                assert valid, f"{name}: invalid case accepted"
+            assert not list(connection.execute("PRAGMA foreign_key_check")), name
+    return len(CASES) + len(PERIODIC_CASES) + 2
 
 
 def run_postgres(url: str | None, container: str) -> int:
@@ -101,7 +167,14 @@ def run_postgres(url: str | None, container: str) -> int:
     failed = pg.run("BEGIN;CREATE SCHEMA r102_catalog_failure;SET LOCAL search_path TO r102_catalog_failure;" + schema.ddl("postgres") + graph("postgres") + "INSERT INTO model_version VALUES(1004,101,1,2,'next','next',TRUE,TRUE,NULL,2);INSERT INTO model_version_capability VALUES(1004,'CONVERSATION');INSERT INTO model_version_capability VALUES(1004,'CONVERSATION');COMMIT;")
     assert failed.returncode != 0
     assert pg.checked("SELECT count(*) FROM pg_namespace WHERE nspname='r102_catalog_failure';") == "0"
-    return len(CASES) + 2
+    periodic_setup = schema.ddl("postgres") + graph("postgres") + periodic_graph("postgres")
+    assert pg.owned(periodic_setup + "SELECT COUNT(*) FROM pricing_schedule_include_date i JOIN pricing_schedule_exclude_date e ON e.schedule_version_id=i.schedule_version_id AND e.date=i.date;") == "1"
+    for name, statement, valid in PERIODIC_CASES:
+        try:
+            pg.owned(periodic_setup + periodic_case_sql("postgres", statement) + "SET CONSTRAINTS ALL IMMEDIATE;", valid)
+        except AssertionError as error:
+            raise AssertionError(f"{name}: {error}") from error
+    return len(CASES) + len(PERIODIC_CASES) + 3
 
 
 def main() -> int:

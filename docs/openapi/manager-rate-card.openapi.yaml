@@ -2,13 +2,13 @@ openapi: 3.1.0
 info:
   title: Cyder Manager Rate Card API
   version: 1.0.0-pre.10
-  description: Current R10.2 scene-owned Pricing V2 management contract.
+  description: Scene-owned Rate Cards. New versions use Pricing V3; reads include historical V2 versions. V3 periodic prices reference a shared Pricing Schedule root, whose effective version is selected at request time.
 servers:
   - url: /
 security:
   - managerAccessToken: []
 paths:
-  /ai/manager/api/rate-card/:
+  /ai/manager/api/rate-card:
     post:
       operationId: createRateCard
       requestBody:
@@ -28,6 +28,13 @@ paths:
         - { name: currency, in: query, schema: { type: string, pattern: "^[A-Z]{3}$" } }
       responses:
         "200": { $ref: "#/components/responses/RateCardListSuccess" }
+        default: { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/rate-card/legacy-schedule-check:
+    get:
+      operationId: checkLegacyRateCardSchedules
+      description: One read-only database snapshot of all Rate Cards and versions. Readiness covers configuration transition at checked_at; it does not authorize deletion of historical data.
+      responses:
+        "200": { $ref: "#/components/responses/LegacyScheduleCheckSuccess" }
         default: { $ref: "#/components/responses/ManagerError" }
   /ai/manager/api/rate-card/{id}:
     parameters:
@@ -91,6 +98,12 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/RateCardListEnvelope" }
+    LegacyScheduleCheckSuccess:
+      description: Complete read-only legacy schedule classification.
+      headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/LegacyScheduleCheckEnvelope" }
     ManagerError:
       description: Manager authentication, validation, conflict, not-found, or service error.
       headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
@@ -241,25 +254,45 @@ components:
           oneOf: [{ $ref: "#/components/schemas/PriceProfile" }, { type: "null" }]
         scheduled:
           oneOf: [{ $ref: "#/components/schemas/ScheduledPricing" }, { type: "null" }]
+    ScheduledPricingV3:
+      type: object
+      additionalProperties: false
+      required: [default_profile, alternate_profile, schedule_id]
+      description: A matched schedule interval selects the alternate profile; otherwise the default profile applies. Either amount may be higher. The schedule rules are not copied into the Rate Card.
+      properties:
+        default_profile: { $ref: "#/components/schemas/PriceProfile" }
+        alternate_profile: { $ref: "#/components/schemas/PriceProfile" }
+        schedule_id: { type: integer, format: int64, minimum: 1 }
+    PricingPayloadV3:
+      type: object
+      additionalProperties: false
+      required: [standard, scheduled]
+      properties:
+        standard:
+          oneOf: [{ $ref: "#/components/schemas/PriceProfile" }, { type: "null" }]
+        scheduled:
+          oneOf: [{ $ref: "#/components/schemas/ScheduledPricingV3" }, { type: "null" }]
     CreateRateCardRequest:
       type: object
       additionalProperties: false
-      required: [name, description, scene, currency_code, effective_from, pricing]
+      required: [pricing_schema_version, name, scene, currency_code, effective_from, pricing]
       properties:
+        pricing_schema_version: { type: integer, const: 3 }
         name: { type: string, minLength: 1 }
         description: { type: [string, "null"] }
         scene: { $ref: "#/components/schemas/BillingScene" }
         currency_code: { type: string, pattern: "^[A-Z]{3}$" }
         effective_from: { type: integer, format: int64, minimum: 0 }
-        pricing: { $ref: "#/components/schemas/PricingPayload" }
+        pricing: { $ref: "#/components/schemas/PricingPayloadV3" }
     CreateRateCardVersionRequest:
       type: object
       additionalProperties: false
-      required: [expected_revision, effective_from, pricing]
+      required: [pricing_schema_version, expected_revision, effective_from, pricing]
       properties:
+        pricing_schema_version: { type: integer, const: 3 }
         expected_revision: { type: integer, format: int64, minimum: 0 }
         effective_from: { type: integer, format: int64, minimum: 0 }
-        pricing: { $ref: "#/components/schemas/PricingPayload" }
+        pricing: { $ref: "#/components/schemas/PricingPayloadV3" }
     CancelRateCardVersionRequest:
       type: object
       additionalProperties: false
@@ -275,8 +308,11 @@ components:
         id: { type: integer, format: int64, minimum: 1 }
         version_no: { type: integer, format: int64, minimum: 1 }
         effective_from: { type: integer, format: int64, minimum: 0 }
-        pricing_schema_version: { type: integer, const: 2 }
-        pricing: { $ref: "#/components/schemas/PricingPayload" }
+        pricing_schema_version: { type: integer, enum: [2, 3] }
+        pricing:
+          anyOf:
+            - { $ref: "#/components/schemas/PricingPayload" }
+            - { $ref: "#/components/schemas/PricingPayloadV3" }
         payload_hash: { type: string }
         cancelled_at: { type: [integer, "null"], format: int64, minimum: 0 }
         cancellation_reason: { type: [string, "null"] }
@@ -308,6 +344,55 @@ components:
       properties:
         code: { type: integer, const: 0 }
         data: { type: array, items: { $ref: "#/components/schemas/RateCard" } }
+    LegacyScheduleClass:
+      type: string
+      enum: [CURRENT, FUTURE, HISTORICAL, CANCELLED]
+    LegacyScheduleCounts:
+      type: object
+      additionalProperties: false
+      required: [current, future, historical, cancelled]
+      properties:
+        current: { type: integer, minimum: 0 }
+        future: { type: integer, minimum: 0 }
+        historical: { type: integer, minimum: 0 }
+        cancelled: { type: integer, minimum: 0 }
+    LegacyScheduleDetail:
+      type: object
+      additionalProperties: false
+      required: [rate_card_id, rate_card_name, rate_card_archived_at, version_id, version_no, effective_from, cancelled_at, classification, bound_model_ids, bound_model_count, rate_card_link]
+      properties:
+        rate_card_id: { type: integer, format: int64, minimum: 1 }
+        rate_card_name: { type: string }
+        rate_card_archived_at: { type: [integer, "null"], format: int64 }
+        version_id: { type: integer, format: int64, minimum: 1 }
+        version_no: { type: integer, format: int64, minimum: 1 }
+        effective_from: { type: integer, format: int64 }
+        cancelled_at: { type: [integer, "null"], format: int64 }
+        classification: { $ref: "#/components/schemas/LegacyScheduleClass" }
+        bound_model_ids: { type: array, uniqueItems: true, items: { type: integer, format: int64, minimum: 1 } }
+        bound_model_count: { type: integer, minimum: 0 }
+        rate_card_link: { type: string, description: Management UI path for the Card detail. }
+    LegacyScheduleCheck:
+      type: object
+      additionalProperties: false
+      required: [checked_at, scan_complete, rate_card_count, version_count, legacy_version_count, counts, blocking_count, configuration_transition_ready, details]
+      properties:
+        checked_at: { type: integer, format: int64, description: One UTC millisecond instant used to classify every version. }
+        scan_complete: { type: boolean, const: true, description: Failures return an error response instead of a partial ready result. }
+        rate_card_count: { type: integer, minimum: 0, description: All Cards, including archived and unbound Cards. }
+        version_count: { type: integer, minimum: 0, description: All versions, including V2 standard and V3 versions. }
+        legacy_version_count: { type: integer, minimum: 0, description: V2 inline periodic versions only. }
+        counts: { $ref: "#/components/schemas/LegacyScheduleCounts" }
+        blocking_count: { type: integer, minimum: 0, description: CURRENT plus FUTURE. }
+        configuration_transition_ready: { type: boolean, description: No current or future V2 inline periodic version at checked_at; historical deletion and request drain are outside this check. }
+        details: { type: array, items: { $ref: "#/components/schemas/LegacyScheduleDetail" } }
+    LegacyScheduleCheckEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, data]
+      properties:
+        code: { type: integer, const: 0 }
+        data: { $ref: "#/components/schemas/LegacyScheduleCheck" }
     ManagerError:
       type: object
       additionalProperties: false

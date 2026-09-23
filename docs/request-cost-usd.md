@@ -1,10 +1,11 @@
 # Request cost, settlement, and USD analysis
 
-The current R10.2 graph separates three monetary facts with different
+The current request graph separates three monetary facts with different
 ownership:
 
-1. CostFact V4 rates each physical execution component in the Rate Card's
-   original currency.
+1. CostFact V5 rates new requests, including requests using retained V2 Rate
+   Cards, in each physical execution component's original currency. Historical
+   CostFact V4 remains readable without rerating.
 2. CreditSettlement V2 converts billable components into one credit account
    currency for admission and debit.
 3. USD CostFact V2 provides an immutable analysis projection. It never changes
@@ -13,16 +14,17 @@ ownership:
 All amounts are signed integer picos. FX uses positive integer numerator and
 denominator ratios with checked arithmetic and deterministic half-up rounding.
 
-## CostFact V4
+## CostFact V5 and retained V4
 
-RatingContext V3 freezes the pricing instant, account currency, primary and
-optional hosted-tool component identities, billing profiles, Rate Card V2
-versions, pricing adjustments, and component FX evidence. Dispatch admission
+RatingContext V4 freezes the pricing instant, account currency, primary and
+optional hosted-tool component identities, billing profiles, Rate Card V2/V3
+versions, the selected V3 Pricing Schedule version when applicable, pricing
+adjustments, and component FX evidence. Dispatch admission
 fails before an upstream call when a potentially billable component lacks the
 known pricing or credit facts required for the request.
 
 Usage V2 supplies typed quantities and image-result specifications. Rating
-produces one CostFact V4 per request with one row per execution component,
+produces one CostFact V5 per new request with one row per execution component,
 bounded line items, explicit issues, original-currency subtotals, and one of:
 
 - `RATED`
@@ -33,7 +35,9 @@ bounded line items, explicit issues, original-currency subtotals, and one of:
 
 Each component independently records its role, scene, physical Model version,
 billing mode, rating status, source currency, adjusted amount, lines, and
-issues. Multiple original currencies are never summed under the first
+issues. V3 periodic components persist the selected schedule ID, version ID,
+digest and match result even when the default price was selected. Multiple
+original currencies are never summed under the first
 component's currency. Missing usage, image specification, price, tier basis, or
 FX remains unknown or partial and is not filled with zero.
 
@@ -52,7 +56,7 @@ HTTP retry or fallback behavior. Free-only requests create no debit.
 
 ## Immutable USD CostFact V2
 
-Cost Analysis derives a separate USD fact from the persisted CostFact V4. It
+Cost Analysis derives a separate USD fact from the persisted CostFact V4/V5. It
 converts every known component from its original currency to USD at the frozen
 pricing instant and stores:
 
@@ -85,7 +89,7 @@ boundary and advances a durable keyset cursor, so retries do not chase new
 traffic or duplicate facts.
 
 Backfill and reconciliation may append a missing USD fact or rebuild derived
-analysis columns. They never rerate CostFact V4, replace FX evidence, change
+analysis columns. They never rerate CostFact V4/V5, replace FX evidence, change
 CreditSettlement V2, debit an account, or rewrite RequestRecord, Usage,
 Evidence, or Artifact facts. See
 [`docs/openapi/manager-cost-analysis.openapi.yaml`](openapi/manager-cost-analysis.openapi.yaml)
@@ -99,12 +103,16 @@ V4 component tables, CreditSettlement V2 component tables, immutable USD V2
 tables, and bounded backfill state. Empty, R10.1, R10.3, and current R10.2
 registration prefixes are supported. The R10.2 transition deliberately rebuilds
 prior cost, evidence, settlement, USD, and analysis rows rather than
-interpreting them as current facts.
+interpreting them as current facts. The later periodic-pricing increment is a
+different boundary: it adds V3 Pricing Schedules and V18/V5 evidence storage
+while retaining every R10.2 Rate Card, request, cost, settlement, debit and
+balance fact. See [Periodic pricing operations](periodic-pricing.md) for the
+new write contract and rollback limit.
 
-For production cutover, preserve the old environment as a complete rollback
-unit and let startup apply all pending migrations transactionally. Old
-Request, Usage, Cost, settlement, USD, and analysis facts are removed as part
-of the owned rebuild; non-request Credit state remains. Follow
+For the historical R10.2 cutover, preserve the old environment as a complete
+rollback unit and let startup apply all pending migrations transactionally.
+Old Request, Usage, Cost, settlement, USD, and analysis facts were removed as
+part of its owned rebuild; non-request Credit state remained. Follow
 [`docs/r10.2-operator-cutover.md`](r10.2-operator-cutover.md).
 
 ## Verification

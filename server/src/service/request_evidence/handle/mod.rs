@@ -103,7 +103,7 @@ struct RequestEvidenceDraft {
     usage_observation: Option<WireUsageObservation>,
     native_usage_components: BTreeMap<u16, cyder_domain::usage::v2::UsageComponentObservation>,
     usage_finality: WireFinality,
-    dispatch_pricing: Option<cyder_domain::cost::preflight::FrozenDispatchPricingV3>,
+    dispatch_pricing: Option<cyder_domain::cost::preflight::FrozenDispatchPricingV4>,
     billing_profiles: Vec<cyder_database::terminal_v17::BillingProfileSnapshotV17>,
     diagnostic_context: Option<cyder_domain::model_diagnostics::DiagnosticRequestContext>,
     diagnostics: DiagnosticCollectorV5,
@@ -623,7 +623,7 @@ impl RequestEvidenceHandle {
 
     pub(crate) fn begin_dispatch_evidence(
         &self,
-        pricing: cyder_domain::cost::preflight::FrozenDispatchPricingV3,
+        pricing: cyder_domain::cost::preflight::FrozenDispatchPricingV4,
         billing_profiles: Vec<cyder_database::terminal_v17::BillingProfileSnapshotV17>,
         profile: WireUsageProfile,
         input_image_count: i64,
@@ -675,7 +675,7 @@ impl RequestEvidenceHandle {
     #[cfg(test)]
     pub(crate) fn freeze_dispatch_pricing(
         &self,
-        pricing: cyder_domain::cost::preflight::FrozenDispatchPricingV3,
+        pricing: cyder_domain::cost::preflight::FrozenDispatchPricingV4,
         billing_profiles: Vec<cyder_database::terminal_v17::BillingProfileSnapshotV17>,
     ) -> bool {
         self.mutate(|draft| {
@@ -1235,7 +1235,7 @@ impl RequestEvidenceHandle {
             Some(pricing) => super::project_request_usage_v2(
                 wire_usage_observation.as_ref(),
                 draft.usage_finality,
-                &pricing.rating,
+                pricing.rating.calculation_context(),
                 draft.native_usage_components.into_values().collect(),
                 record.facts().outcome.status == RequestRecordStatus::Success,
                 record.facts().actual_response_mode != ActualResponseMode::NotFormed,

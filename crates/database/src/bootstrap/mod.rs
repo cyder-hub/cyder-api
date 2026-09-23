@@ -27,6 +27,7 @@ pub(crate) const DIAGNOSTIC_SETTINGS_VERSION: &str = "20260922090000";
 pub(crate) const REQUEST_DIAGNOSTIC_CONTEXT_VERSION: &str = "20260922100000";
 pub(crate) const DIAGNOSTIC_TEMPLATE_V2_VERSION: &str = "20260923100000";
 pub(crate) const R105_R109_CHANNELS_VERSION: &str = "20260923110000";
+pub(crate) const PERIODIC_PRICING_VERSION: &str = "20260923120000";
 pub(crate) const SQLITE_R102_MIGRATIONS: EmbeddedMigrations =
     embed_migrations!("migrations/sqlite_r102");
 pub(crate) const POSTGRES_R102_MIGRATIONS: EmbeddedMigrations =
@@ -62,6 +63,7 @@ enum MigrationState {
     DiagnosticSettings,
     RequestDiagnosticContext,
     DiagnosticTemplateV2,
+    R105R109Channels,
     Current,
 }
 
@@ -75,7 +77,7 @@ impl fmt::Display for MigrationRegistrationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} database has an unknown or non-contiguous migration registration {:?}; expected an empty registration or a prefix of [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}]",
+            "{} database has an unknown or non-contiguous migration registration {:?}; expected an empty registration or a prefix of [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}]",
             self.backend,
             self.versions,
             R101_BASELINE_VERSION,
@@ -89,7 +91,8 @@ impl fmt::Display for MigrationRegistrationError {
             DIAGNOSTIC_SETTINGS_VERSION,
             REQUEST_DIAGNOSTIC_CONTEXT_VERSION,
             DIAGNOSTIC_TEMPLATE_V2_VERSION,
-            R105_R109_CHANNELS_VERSION
+            R105_R109_CHANNELS_VERSION,
+            PERIODIC_PRICING_VERSION
         )
     }
 }
@@ -238,6 +241,14 @@ fn classify_versions(
                 && classify_versions(backend, prefix.to_vec())?
                     == MigrationState::DiagnosticTemplateV2 =>
         {
+            MigrationState::R105R109Channels
+        }
+        [prefix @ .., version]
+            if prefix.len() == 12
+                && version == PERIODIC_PRICING_VERSION
+                && classify_versions(backend, prefix.to_vec())?
+                    == MigrationState::R105R109Channels =>
+        {
             MigrationState::Current
         }
         _ => {
@@ -316,7 +327,7 @@ pub(crate) fn run_sqlite_migrations(connection: &mut SqliteConnection) -> Migrat
     let result = connection.transaction::<_, Box<dyn Error + Send + Sync>, _>(|tx| {
         tx.run_pending_migrations(SQLITE_R102_MIGRATIONS)?;
         if sqlite_migration_state(tx)? != MigrationState::Current {
-            return Err("SQLite migrations did not reach the current R10.2 registration".into());
+            return Err("SQLite migrations did not reach the current registration".into());
         }
         validate_sqlite_foreign_keys(tx)
     });
@@ -331,9 +342,7 @@ pub(crate) fn run_postgres_migrations(connection: &mut PgConnection) -> Migratio
     connection.transaction::<_, Box<dyn Error + Send + Sync>, _>(|tx| {
         tx.run_pending_migrations(POSTGRES_R102_MIGRATIONS)?;
         if postgres_migration_state(tx)? != MigrationState::Current {
-            return Err(
-                "PostgreSQL migrations did not reach the current R10.2 registration".into(),
-            );
+            return Err("PostgreSQL migrations did not reach the current registration".into());
         }
         Ok(())
     })?;
@@ -344,7 +353,7 @@ fn validate_sqlite_foreign_keys(connection: &mut SqliteConnection) -> MigrationB
     let count = diesel::sql_query("SELECT count(*) AS value FROM pragma_foreign_key_check")
         .get_result::<CountRow>(connection)?;
     if count.value != 0 {
-        return Err(std::io::Error::other("R10.2 migration has inconsistent foreign keys").into());
+        return Err(std::io::Error::other("migration has inconsistent foreign keys").into());
     }
     Ok(())
 }
@@ -502,6 +511,31 @@ mod tests {
                         REQUEST_DIAGNOSTIC_CONTEXT_VERSION,
                         DIAGNOSTIC_TEMPLATE_V2_VERSION,
                         R105_R109_CHANNELS_VERSION,
+                    ]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect()
+                )
+                .unwrap(),
+                MigrationState::R105R109Channels
+            );
+            assert_eq!(
+                classify_versions(
+                    backend,
+                    [
+                        R101_BASELINE_VERSION,
+                        R103_POLICY_VERSION,
+                        R102_INCREMENT_VERSION,
+                        RATE_CARD_ROOT_BINDING_VERSION,
+                        R106_R108_CHANNELS_VERSION,
+                        R104_R107_CHANNELS_VERSION,
+                        BILLING_PROFILE_DEFAULTS_VERSION,
+                        REQUEST_CHANNEL_SNAPSHOT_INVARIANTS_VERSION,
+                        DIAGNOSTIC_SETTINGS_VERSION,
+                        REQUEST_DIAGNOSTIC_CONTEXT_VERSION,
+                        DIAGNOSTIC_TEMPLATE_V2_VERSION,
+                        R105_R109_CHANNELS_VERSION,
+                        PERIODIC_PRICING_VERSION,
                     ]
                     .into_iter()
                     .map(str::to_owned)

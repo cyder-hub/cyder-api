@@ -430,7 +430,7 @@ async fn r105_r109_upgrade_keeps_old_manager_key_and_diagnostic_selection_execut
         .filter(|path| path.is_dir())
         .collect::<Vec<_>>();
     dirs.sort();
-    assert_eq!(dirs.len(), 12);
+    assert_eq!(dirs.len(), 13);
     assert!(
         dirs[11]
             .file_name()

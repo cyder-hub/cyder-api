@@ -5,6 +5,7 @@ import type {
   RateCardVersionProjection,
 } from "../../../services/types/index";
 import type { PricingProfileEditorState } from "./pricingProfileEditor.ts";
+import type { PricingProfileV3EditorState } from "./pricingProfileV3Editor.ts";
 
 export interface RateCardLifecycleCapabilities {
   canCreateVersion: boolean;
@@ -72,7 +73,7 @@ function normalize(value: unknown): unknown {
 }
 
 export function buildRateCardEditorSnapshot(
-  editor: PricingProfileEditorState,
+  editor: PricingProfileEditorState | PricingProfileV3EditorState,
 ): string {
   return JSON.stringify(normalize(editor));
 }

@@ -3,9 +3,7 @@ import { computed, ref } from "vue";
 import {
   ChevronDown,
   ChevronRight,
-  Clock3,
   Plus,
-  Scissors,
   Trash2,
 } from "lucide-vue-next";
 import { Button } from "@/components/ui/button";
@@ -34,12 +32,12 @@ import {
   removeSelector,
   selectorOption,
   selectorOptionsForScene,
-  splitCrossMidnightWindow,
   type EditablePriceBand,
   type EditablePriceItem,
-  type PricingProfileEditorState,
 } from "../composables/pricingProfileEditor";
+import type { PricingProfileV3EditorState } from "../composables/pricingProfileV3Editor";
 import { usePricingQuantityText } from "../composables/pricingQuantity";
+import RateCardSchedulePicker from "./RateCardSchedulePicker.vue";
 import RateCardSpecPriceEditor from "./RateCardSpecPriceEditor.vue";
 
 const props = defineProps<{
@@ -47,7 +45,7 @@ const props = defineProps<{
   currency: string;
   disabled?: boolean;
 }>();
-const editor = defineModel<PricingProfileEditorState>({ required: true });
+const editor = defineModel<PricingProfileV3EditorState>({ required: true });
 const selectorToAdd = ref("");
 const expandedSpec = ref<string[]>([]);
 const quantityText = usePricingQuantityText();
@@ -84,15 +82,6 @@ const effectiveFromLocal = computed({
       ? new Date(timestamp).toISOString()
       : value;
   },
-});
-const timezones = computed(() => {
-  const supported =
-    (
-      Intl as typeof Intl & {
-        supportedValuesOf?: (key: "timeZone") => string[];
-      }
-    ).supportedValuesOf?.("timeZone") ?? [];
-  return [...new Set([editor.value.timezone, "UTC", ...supported])];
 });
 
 function itemFor(
@@ -165,24 +154,6 @@ function toggleSpec(selectorId: string): void {
   expandedSpec.value = toggled(expandedSpec.value, selectorId);
 }
 
-function addWindow(): void {
-  if (editor.value.windows.length < 64)
-    editor.value.windows.push({
-      selectorKind: "WEEKDAYS",
-      weekdays: [],
-      start: "09:00",
-      end: "17:00",
-    });
-}
-
-function setExplicitDays(index: number, value: unknown): void {
-  const window = editor.value.windows[index];
-  if (window)
-    window.weekdays = String(value)
-      .split(",")
-      .map((day) => Number(day.trim()))
-      .filter(Number.isInteger);
-}
 </script>
 
 <template>
@@ -738,112 +709,10 @@ function setExplicitDays(index: number, value: unknown): void {
       </section>
     </div>
 
-    <div
-      v-if="editor.mode === 'SCHEDULED'"
-      class="space-y-4 border-t border-gray-100 pt-5"
-    >
-      <div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div class="w-full sm:max-w-md">
-          <Label for="rate-card-timezone">
-            {{ $t("rateCardEditPage.editor.timezone") }}
-          </Label>
-          <Select v-model="editor.timezone" :disabled="disabled">
-            <SelectTrigger id="rate-card-timezone" class="mt-1.5 w-full">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent class="max-h-80">
-              <SelectItem v-for="zone in timezones" :key="zone" :value="zone">
-                {{ zone }}
-              </SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          :disabled="disabled || editor.windows.length >= 64"
-          @click="addWindow"
-        >
-          <Clock3 class="h-4 w-4" />
-          {{ $t("rateCardEditPage.editor.addWindow") }}
-        </Button>
-      </div>
-      <div
-        v-for="(window, index) in editor.windows"
-        :key="index"
-        class="grid grid-cols-1 gap-3 border-b border-gray-100 pb-4 sm:grid-cols-[1fr_1fr_1fr_auto] sm:items-end"
-      >
-        <div>
-          <Label>{{ $t("rateCardEditPage.editor.days") }}</Label>
-          <Select v-model="window.selectorKind" :disabled="disabled">
-            <SelectTrigger class="mt-1.5 w-full"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="EVERY_DAY">
-                {{ $t("rateCardEditPage.editor.everyDay") }}
-              </SelectItem>
-              <SelectItem value="WEEKDAYS">
-                {{ $t("rateCardEditPage.editor.weekdays") }}
-              </SelectItem>
-              <SelectItem value="WEEKENDS">
-                {{ $t("rateCardEditPage.editor.weekends") }}
-              </SelectItem>
-              <SelectItem value="EXPLICIT_DAYS">
-                {{ $t("rateCardEditPage.editor.customDays") }}
-              </SelectItem>
-            </SelectContent>
-          </Select>
-          <Input
-            v-if="window.selectorKind === 'EXPLICIT_DAYS'"
-            class="mt-2"
-            :model-value="window.weekdays.join(',')"
-            :placeholder="$t('rateCardEditPage.editor.explicitDays')"
-            :disabled="disabled"
-            @update:model-value="setExplicitDays(index, $event)"
-          />
-        </div>
-        <div>
-          <Label>{{ $t("rateCardEditPage.editor.start") }}</Label>
-          <Input
-            v-model="window.start"
-            type="time"
-            class="mt-1.5 font-mono"
-            :disabled="disabled"
-          />
-        </div>
-        <div>
-          <Label>{{ $t("rateCardEditPage.editor.end") }}</Label>
-          <Input
-            v-model="window.end"
-            type="time"
-            class="mt-1.5 font-mono"
-            :disabled="disabled"
-          />
-        </div>
-        <div class="flex gap-1">
-          <Button
-            type="button"
-            size="icon-sm"
-            variant="outline"
-            :aria-label="$t('rateCardEditPage.editor.splitWindow')"
-            :disabled="disabled"
-            @click="splitCrossMidnightWindow(editor, index)"
-          >
-            <Scissors />
-          </Button>
-          <Button
-            type="button"
-            size="icon-sm"
-            variant="ghost"
-            class="text-gray-400 hover:text-red-600"
-            :aria-label="$t('common.delete')"
-            :disabled="disabled"
-            @click="editor.windows.splice(index, 1)"
-          >
-            <Trash2 />
-          </Button>
-        </div>
-      </div>
+    <div v-if="editor.mode === 'SCHEDULED'" class="space-y-3 border-t border-gray-100 pt-5">
+      <p v-if="editor.migratedFromLegacySchedule" role="status" class="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{{ $t("rateCardV3.legacyMigration") }}</p>
+      <RateCardSchedulePicker v-model="editor.scheduleId" :disabled="disabled" />
+      <p v-if="editor.scheduleId === null" class="text-sm text-amber-800">{{ $t("rateCardV3.scheduleRequired") }}</p>
     </div>
   </section>
 </template>

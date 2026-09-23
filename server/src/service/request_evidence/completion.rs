@@ -12,6 +12,7 @@ use cyder_domain::{
     model_diagnostics::{CostCompleteness, ExactPicos},
     request_evidence::{
         EvidenceErrorCategory, EvidenceGapReason, RequestRecordId, v17::EvidenceEnvelopeV17,
+        v18::EvidenceEnvelopeV18,
     },
 };
 
@@ -61,15 +62,46 @@ impl RequestCompletionCost {
     }
 
     fn from_envelope(envelope: &EvidenceEnvelopeV17) -> Self {
-        if envelope.request_record().execution.is_none() {
+        Self::from_parts(
+            envelope.request_record().execution.is_some(),
+            envelope
+                .rating_context()
+                .map(|context| context.account_currency().clone()),
+            envelope.cost_fact(),
+            envelope
+                .terminal_credit()
+                .map(|terminal| &terminal.settlement),
+        )
+    }
+
+    fn from_envelope_v18(envelope: &EvidenceEnvelopeV18) -> Self {
+        Self::from_parts(
+            envelope.request_record().execution.is_some(),
+            envelope
+                .rating_context()
+                .map(|context| context.account_currency().clone()),
+            envelope.cost_fact().map(|cost| cost.calculation_fact()),
+            envelope
+                .terminal_credit()
+                .map(|terminal| &terminal.settlement),
+        )
+    }
+
+    fn from_parts(
+        dispatched: bool,
+        currency: Option<cyder_domain::cost::rate_card::CurrencyCode>,
+        cost: Option<&cyder_domain::cost::rating::v4::CostFactV4>,
+        settlement: Option<&cyder_domain::credit::settlement_v2::CreditSettlementDraftV2>,
+    ) -> Self {
+        if !dispatched {
             return Self::not_applicable();
         }
-        let Some(context) = envelope.rating_context() else {
+        let Some(currency) = currency else {
             return Self::unknown();
         };
-        let Some(cost) = envelope.cost_fact() else {
+        let Some(cost) = cost else {
             return Self {
-                currency: Some(context.account_currency().clone()),
+                currency: Some(currency),
                 ..Self::unknown()
             };
         };
@@ -93,9 +125,6 @@ impl RequestCompletionCost {
                 .count(),
         )
         .unwrap_or(u16::MAX);
-        let settlement = envelope
-            .terminal_credit()
-            .map(|terminal| &terminal.settlement);
         let amount_picos = settlement
             .and_then(|settlement| settlement.converted_amount_picos)
             .or_else(|| (cost.status() == CostFactStatusV4::NotBillable).then_some(0))
@@ -111,7 +140,7 @@ impl RequestCompletionCost {
         };
         Self {
             applicability: RequestCompletionCostApplicability::Applicable,
-            currency: Some(context.account_currency().clone()),
+            currency: Some(currency),
             amount_picos,
             completeness,
             component_count,
@@ -150,11 +179,17 @@ pub(crate) struct RequestCompletionUsage {
 
 impl RequestCompletionUsage {
     fn from_envelope(envelope: &EvidenceEnvelopeV17) -> Self {
-        fn total(envelope: &EvidenceEnvelopeV17, direction: UsageDirection) -> Option<u64> {
+        Self::from_usage_fact(envelope.usage_fact())
+    }
+
+    fn from_usage_fact(fact: &cyder_domain::usage::v2::RequestUsageFact) -> Self {
+        fn total(
+            fact: &cyder_domain::usage::v2::RequestUsageFact,
+            direction: UsageDirection,
+        ) -> Option<u64> {
             let mut seen = false;
             let mut sum = 0_u64;
-            for quantity in envelope
-                .usage_fact()
+            for quantity in fact
                 .components()
                 .iter()
                 .flat_map(|component| component.quantities())
@@ -176,8 +211,8 @@ impl RequestCompletionUsage {
             seen.then_some(sum)
         }
         Self {
-            input_tokens: total(envelope, UsageDirection::Input),
-            output_tokens: total(envelope, UsageDirection::Output),
+            input_tokens: total(fact, UsageDirection::Input),
+            output_tokens: total(fact, UsageDirection::Output),
         }
     }
 }
@@ -260,6 +295,13 @@ impl RequestCompletionNotifier {
     pub(super) fn set_envelope(&mut self, envelope: &EvidenceEnvelopeV17) {
         self.cost = RequestCompletionCost::from_envelope(envelope);
         self.usage = RequestCompletionUsage::from_envelope(envelope);
+        self.fallback_reason = EvidenceGapReason::WorkerPanicked;
+        self.fallback_category = Some(EvidenceErrorCategory::Invariant);
+    }
+
+    pub(super) fn set_envelope_v18(&mut self, envelope: &EvidenceEnvelopeV18) {
+        self.cost = RequestCompletionCost::from_envelope_v18(envelope);
+        self.usage = RequestCompletionUsage::from_usage_fact(envelope.usage_fact());
         self.fallback_reason = EvidenceGapReason::WorkerPanicked;
         self.fallback_category = Some(EvidenceErrorCategory::Invariant);
     }

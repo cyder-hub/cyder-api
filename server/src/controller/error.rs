@@ -55,6 +55,8 @@ pub enum ManagerApiError {
         reason: String,
     },
     DiagnosticBusy,
+    PricingScheduleReferenced(Vec<cyder_database::pricing_schedule::ReferencingRateCardVersion>),
+    PricingScheduleRevisionConflict,
     RuntimeSyncFailed(ManagerRuntimeSyncResource),
     Unauthorized(Option<String>),
     Forbidden(Option<String>),
@@ -86,6 +88,9 @@ pub enum ManagerRuntimeSyncResource {
     },
     RequestPatch {
         receipt: crate::service::admin::request_patch::RequestPatchAdminCommitReceipt,
+    },
+    PricingSchedule {
+        id: i64,
     },
 }
 
@@ -172,10 +177,66 @@ impl From<crate::service::admin::rate_card::RateCardAdminError> for ManagerApiEr
             RateCardAdminError::InvalidInput(message) => Self::ParamInvalid(message),
             RateCardAdminError::NotFound(message) => Self::NotFound(message),
             RateCardAdminError::Contract(error) => Self::ParamInvalid(Some(error.to_string())),
+            RateCardAdminError::ContractV3(error) => Self::ParamInvalid(Some(error.to_string())),
+            RateCardAdminError::ScheduleCatalog(error) => Self::StoreError(Some(error.to_string())),
+            RateCardAdminError::Internal(error) => Self::StoreError(Some(error)),
             RateCardAdminError::Persistence(
                 cyder_database::catalog_v2::CatalogV2PersistenceError::Persistence(error),
             ) => error.into(),
+            RateCardAdminError::Persistence(
+                cyder_database::catalog_v2::CatalogV2PersistenceError::Inconsistent,
+            ) => Self::StoreError(Some("Rate Card catalog graph is inconsistent".into())),
             RateCardAdminError::Persistence(error) => Self::ParamInvalid(Some(error.to_string())),
+        }
+    }
+}
+
+impl From<crate::service::admin::pricing_schedule::PricingScheduleAdminError> for ManagerApiError {
+    fn from(error: crate::service::admin::pricing_schedule::PricingScheduleAdminError) -> Self {
+        use crate::service::admin::pricing_schedule::PricingScheduleAdminError;
+        use cyder_database::pricing_schedule::PricingSchedulePersistenceError;
+        match error {
+            PricingScheduleAdminError::Contract(
+                cyder_domain::cost::pricing_schedule::PricingScheduleError::RevisionConflict,
+            ) => Self::PricingScheduleRevisionConflict,
+            PricingScheduleAdminError::Contract(error) => {
+                Self::ParamInvalid(Some(error.to_string()))
+            }
+            PricingScheduleAdminError::InvalidInput(message) => Self::ParamInvalid(Some(message)),
+            PricingScheduleAdminError::Persistence(
+                PricingSchedulePersistenceError::RevisionConflict,
+            ) => Self::PricingScheduleRevisionConflict,
+            PricingScheduleAdminError::Persistence(PricingSchedulePersistenceError::Referenced) => {
+                Self::DatabaseDup(Some("pricing schedule is referenced".into()))
+            }
+            PricingScheduleAdminError::Persistence(
+                PricingSchedulePersistenceError::Inconsistent,
+            ) => Self::ParamInvalid(Some("pricing schedule graph is invalid".into())),
+            PricingScheduleAdminError::Persistence(
+                PricingSchedulePersistenceError::Persistence(
+                    cyder_database::error::PersistenceError::DatabaseFatal(Some(message)),
+                ),
+            ) if message == "Record not found" => {
+                Self::NotFound(Some("pricing schedule was not found".into()))
+            }
+            PricingScheduleAdminError::Persistence(
+                PricingSchedulePersistenceError::Persistence(error),
+            ) => error.into(),
+            PricingScheduleAdminError::Referenced(references) => {
+                Self::PricingScheduleReferenced(references)
+            }
+            PricingScheduleAdminError::Catalog(
+                crate::service::catalog::PricingScheduleCatalogError::CommittedSync {
+                    schedule_id,
+                    ..
+                },
+            ) => Self::RuntimeSyncFailed(ManagerRuntimeSyncResource::PricingSchedule {
+                id: schedule_id,
+            }),
+            PricingScheduleAdminError::Catalog(error) => Self::StoreError(Some(error.to_string())),
+            PricingScheduleAdminError::Internal(message) => {
+                Self::InternalServerError(Some(message))
+            }
         }
     }
 }
@@ -457,6 +518,25 @@ impl IntoResponse for ManagerApiError {
             _ => {}
         }
         match self {
+            ManagerApiError::PricingScheduleRevisionConflict => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "code": 1217,
+                        "symbol": "PRICING_SCHEDULE_REVISION_CONFLICT",
+                        "msg": "pricing schedule revision changed",
+                    })),
+                )
+                    .into_response();
+            }
+            ManagerApiError::PricingScheduleReferenced(references) => {
+                return (StatusCode::CONFLICT, Json(json!({
+                    "code": 1216,
+                    "symbol": "PRICING_SCHEDULE_REFERENCED",
+                    "msg": "cancelling this version would leave a referenced Rate Card without an effective schedule version",
+                    "references": references,
+                }))).into_response();
+            }
             ManagerApiError::LogicalPublicNameConflict {
                 public_name,
                 owners,
@@ -670,6 +750,10 @@ impl IntoResponse for ManagerApiError {
                         "type": "REQUEST_PATCH",
                         "receipt": receipt,
                     }),
+                    ManagerRuntimeSyncResource::PricingSchedule { id } => json!({
+                        "type": "PRICING_SCHEDULE",
+                        "id": id,
+                    }),
                 };
                 return (
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -695,6 +779,7 @@ fn runtime_sync_resource_name(resource: &ManagerRuntimeSyncResource) -> &'static
         ManagerRuntimeSyncResource::Model { .. } => "model",
         ManagerRuntimeSyncResource::Provider { .. } => "provider",
         ManagerRuntimeSyncResource::RequestPatch { .. } => "request_patch",
+        ManagerRuntimeSyncResource::PricingSchedule { .. } => "pricing_schedule",
     }
 }
 
@@ -768,6 +853,8 @@ fn simple_manager_error_response(error: ManagerApiError) -> Response {
             | ManagerApiError::DiagnosticPlanStale
             | ManagerApiError::DiagnosticCredentialInvalid { .. }
             | ManagerApiError::DiagnosticBusy
+            | ManagerApiError::PricingScheduleReferenced(_)
+            | ManagerApiError::PricingScheduleRevisionConflict
             | ManagerApiError::RuntimeSyncFailed(_) => {
                 unreachable!("structured Manager errors are handled before simple errors")
             }

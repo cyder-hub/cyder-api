@@ -24,6 +24,7 @@ use model::create_model_controller_router;
 use model_diagnostics::create_model_diagnostics_router;
 use portable_config::create_portable_config_router;
 use pricing_adjustment::create_pricing_adjustment_router;
+use pricing_schedule::create_pricing_schedule_router;
 use provider::create_provider_router;
 use provider_runtime::create_provider_runtime_router;
 use rate_card::create_rate_card_router;
@@ -50,6 +51,7 @@ mod model;
 mod model_diagnostics;
 mod portable_config;
 mod pricing_adjustment;
+mod pricing_schedule;
 mod prometheus;
 mod provider;
 mod provider_runtime;
@@ -124,6 +126,7 @@ fn create_manager_router_with_public_dir(
             .merge(create_provider_runtime_router())
             .merge(create_portable_config_router())
             .merge(create_rate_card_router())
+            .merge(create_pricing_schedule_router())
             .merge(create_pricing_adjustment_router())
             .merge(create_api_key_management_router())
             .merge(create_logical_model_router())

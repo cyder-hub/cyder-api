@@ -40,7 +40,9 @@ use crate::logging::{RequestCompletionError, RequestCompletionFacts};
 use cyder_domain::{
     cost::rating::v4::{CostFactStatusV4, CostFactV4},
     enums::{DownstreamProtocol, RequestRecordStatus, UpstreamProtocol},
-    request_evidence::{DiagnosticDetailV5, DiagnosticEventV5, v17::EvidenceEnvelopeV17},
+    request_evidence::{
+        DiagnosticDetailV5, DiagnosticEventV5, v17::EvidenceEnvelopeV17, v18::EvidenceEnvelopeV18,
+    },
     usage::v2::{
         RequestUsageFact, UsageFactApplicability, UsageFactCompleteness, UsageFactFinality,
         UsageMeasure, UsageQuantityKey, UsageQuantitySource, UsageQuantityValue,
@@ -304,6 +306,32 @@ impl ProcessMetrics {
     ) {
         let usage_fact = envelope.usage_fact();
         let cost_fact = envelope.cost_fact();
+        self.record_best_effort(RecordingComponent::Usage, |inner| {
+            record_usage_fact_v2(inner, usage_fact, cost_fact);
+        });
+        if let Some(cost_fact) = cost_fact {
+            self.record_best_effort(RecordingComponent::Cost, |inner| {
+                record_cost_fact_v4(inner, cost_fact);
+            });
+        }
+        self.record_diagnostic_metrics(
+            envelope.request_record().downstream_protocol,
+            envelope
+                .request_record()
+                .execution
+                .as_ref()
+                .map(|execution| execution.request_contract.wire_protocol()),
+            diagnostic_events,
+        );
+    }
+
+    pub(crate) fn record_terminal_graph_v18(
+        &self,
+        envelope: &EvidenceEnvelopeV18,
+        diagnostic_events: &[DiagnosticEventV5],
+    ) {
+        let usage_fact = envelope.usage_fact();
+        let cost_fact = envelope.cost_fact().map(|value| value.calculation_fact());
         self.record_best_effort(RecordingComponent::Usage, |inner| {
             record_usage_fact_v2(inner, usage_fact, cost_fact);
         });

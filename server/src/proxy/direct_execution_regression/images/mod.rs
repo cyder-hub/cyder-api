@@ -74,6 +74,8 @@ use crate::{
     },
 };
 
+#[path = "../periodic_pricing.rs"]
+mod periodic_pricing;
 mod r102_postgres;
 mod r102_resources;
 mod r104_r107_billing;
@@ -92,6 +94,7 @@ mod r106_r108_billing;
 mod r108_siliconflow_conversation;
 mod r108_siliconflow_images;
 mod r108_siliconflow_utility;
+mod r_periodic_boundary;
 
 const PROVIDER_SECRET: &str = "r102-image-provider-secret";
 

@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use cyder_domain::canonical::ContentDigest;
 use diesel::{
     QueryableByName,
     sql_types::{BigInt, Binary, Bool, Nullable, Text},
@@ -153,6 +154,19 @@ pub struct RequestCostComponentV2 {
     pub source_currency_code: Option<String>,
     pub source_amount_picos: Option<i64>,
     pub usd_amount_picos: Option<i64>,
+    pub rate_card_id: Option<i64>,
+    pub rate_card_version_id: Option<i64>,
+    pub rate_card_schema_version: Option<i64>,
+    pub price_profile: Option<String>,
+    pub schedule: Option<RequestCostScheduleRefV1>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RequestCostScheduleRefV1 {
+    pub schedule_id: i64,
+    pub version_id: i64,
+    pub digest: String,
+    pub matched: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -531,6 +545,22 @@ struct CostComponentRow {
     source_amount_picos: Option<i64>,
     #[diesel(sql_type = Nullable<BigInt>)]
     usd_amount_picos: Option<i64>,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    rate_card_id: Option<i64>,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    rate_card_version_id: Option<i64>,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    rate_card_schema_version: Option<i64>,
+    #[diesel(sql_type = Nullable<Text>)]
+    price_profile: Option<String>,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    schedule_id: Option<i64>,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    schedule_version_id: Option<i64>,
+    #[diesel(sql_type = Nullable<Binary>)]
+    schedule_sha256: Option<Vec<u8>>,
+    #[diesel(sql_type = Nullable<Bool>)]
+    schedule_matched: Option<bool>,
 }
 
 #[derive(QueryableByName)]
@@ -1853,8 +1883,39 @@ impl QueryV2Repository {
     ) -> Result<Vec<RequestCostComponentV2>, PersistenceError> {
         database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, {
-                let rows = diesel_async::RunQueryDsl::load::<CostComponentRow>(diesel::sql_query("SELECT c.component_ordinal,e.component_role,e.provider_id,e.model_id,c.status AS rating_status,c.currency_code AS source_currency_code,c.adjusted_subtotal_picos AS source_amount_picos,u.usd_amount_picos FROM cost_component c JOIN request_execution_component e ON e.request_record_id=c.request_record_id AND e.component_ordinal=c.component_ordinal LEFT JOIN cost_usd_component u ON u.request_record_id=c.request_record_id AND u.component_ordinal=c.component_ordinal WHERE c.request_record_id=$1 ORDER BY c.component_ordinal").bind::<BigInt,_>(request_record_id), &mut **conn).await.map_err(PersistenceError::from)?;
-                Ok(rows.into_iter().map(|row| RequestCostComponentV2 { component_ordinal: row.component_ordinal, component_role: row.component_role, provider_id: row.provider_id, model_id: row.model_id, rating_status: row.rating_status, source_currency_code: row.source_currency_code, source_amount_picos: row.source_amount_picos, usd_amount_picos: row.usd_amount_picos }).collect())
+                let rows = diesel_async::RunQueryDsl::load::<CostComponentRow>(
+                    diesel::sql_query(
+                        "SELECT c.component_ordinal,e.component_role,e.provider_id,e.model_id,c.status AS rating_status,c.currency_code AS source_currency_code,c.adjusted_subtotal_picos AS source_amount_picos,u.usd_amount_picos,c.rate_card_id,c.rate_card_version_id,rv.pricing_schema_version AS rate_card_schema_version,c.price_profile,s.schedule_id,s.schedule_version_id,s.schedule_sha256,s.matched AS schedule_matched FROM cost_component c JOIN request_execution_component e ON e.request_record_id=c.request_record_id AND e.component_ordinal=c.component_ordinal LEFT JOIN cost_usd_component u ON u.request_record_id=c.request_record_id AND u.component_ordinal=c.component_ordinal LEFT JOIN rate_card_version rv ON rv.id=c.rate_card_version_id LEFT JOIN cost_component_schedule_ref s ON s.request_record_id=c.request_record_id AND s.component_ordinal=c.component_ordinal WHERE c.request_record_id=$1 ORDER BY c.component_ordinal"
+                    ).bind::<BigInt,_>(request_record_id),
+                    &mut **conn,
+                ).await.map_err(PersistenceError::from)?;
+                rows.into_iter().map(|row| {
+                    let schedule = match (row.schedule_id, row.schedule_version_id, row.schedule_sha256, row.schedule_matched) {
+                        (None, None, None, None) => None,
+                        (Some(schedule_id), Some(version_id), Some(digest), Some(matched)) => {
+                            let digest = ContentDigest::try_from_slice(&digest).map_err(|error| {
+                                PersistenceError::InternalServerError(Some(format!("invalid cost component schedule digest: {error}")))
+                            })?;
+                            Some(RequestCostScheduleRefV1 { schedule_id, version_id, digest: digest.to_hex(), matched })
+                        }
+                        _ => return Err(PersistenceError::InternalServerError(Some("incomplete cost component schedule reference".into()))),
+                    };
+                    Ok(RequestCostComponentV2 {
+                        component_ordinal: row.component_ordinal,
+                        component_role: row.component_role,
+                        provider_id: row.provider_id,
+                        model_id: row.model_id,
+                        rating_status: row.rating_status,
+                        source_currency_code: row.source_currency_code,
+                        source_amount_picos: row.source_amount_picos,
+                        usd_amount_picos: row.usd_amount_picos,
+                        rate_card_id: row.rate_card_id,
+                        rate_card_version_id: row.rate_card_version_id,
+                        rate_card_schema_version: row.rate_card_schema_version,
+                        price_profile: row.price_profile,
+                        schedule,
+                    })
+                }).collect()
             })
         })).await
     }

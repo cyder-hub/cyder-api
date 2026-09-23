@@ -10,7 +10,10 @@ use crate::{
             CurrencyCode,
             v2::{PriceSelectionError, PriceSelectorV2},
         },
-        rating::v4::{ComponentBillingContextV3, RatingContextV3},
+        rating::{
+            v4::{ComponentBillingContextV3, RatingContextV3},
+            v5::{ComponentBillingContextV4, FrozenRateCardAny, RatingContextV4},
+        },
     },
     enums::{BillingMode, CreditAccountStatus},
     usage::v2::ImageSpec,
@@ -22,6 +25,72 @@ pub struct KnownDispatchPriceFactV3 {
     pub selector: PriceSelectorV2,
     pub tier_basis_quantity: Option<u64>,
     pub image_spec: Option<ImageSpec>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrozenDispatchPricingV4 {
+    pub rating: RatingContextV4,
+    pub credit: Option<FrozenCreditAdmissionV2>,
+    pub valid_until: Option<i64>,
+    known_facts: Vec<KnownDispatchPriceFactV3>,
+}
+
+impl FrozenDispatchPricingV4 {
+    pub fn try_new(
+        rating: RatingContextV4,
+        credit: Option<FrozenCreditAdmissionV2>,
+        valid_until: Option<i64>,
+        known_facts: &[KnownDispatchPriceFactV3],
+    ) -> Result<Self, DispatchPricingAdmissionError> {
+        let scheduled = rating
+            .components()
+            .iter()
+            .any(|component| match &component.billing {
+                ComponentBillingContextV4::Metered {
+                    rate_card: Some(FrozenRateCardAny::V2(card)),
+                    ..
+                } => card.pricing.payload().scheduled.is_some(),
+                ComponentBillingContextV4::Metered {
+                    rate_card: Some(FrozenRateCardAny::V3(card)),
+                    ..
+                } => card.schedule().is_some(),
+                _ => false,
+            });
+        let valid_until = if scheduled {
+            let next_second = rating
+                .pricing_at()
+                .checked_div(1000)
+                .and_then(|value| value.checked_add(1))
+                .and_then(|value| value.checked_mul(1000))
+                .ok_or(DispatchPricingAdmissionError::InvalidBoundary)?;
+            Some(valid_until.map_or(next_second, |boundary| boundary.min(next_second)))
+        } else {
+            valid_until
+        };
+        let validated = FrozenDispatchPricingV3::try_new(
+            rating.calculation_context().clone(),
+            credit,
+            valid_until,
+            known_facts,
+        )?;
+        Ok(Self {
+            rating,
+            credit: validated.credit,
+            valid_until: validated.valid_until,
+            known_facts: validated.known_facts,
+        })
+    }
+
+    pub fn requires_refresh(&self, dispatch_at: i64) -> bool {
+        dispatch_at < self.rating.pricing_at()
+            || self
+                .valid_until
+                .is_some_and(|boundary| dispatch_at >= boundary)
+    }
+
+    pub fn known_facts(&self) -> &[KnownDispatchPriceFactV3] {
+        &self.known_facts
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

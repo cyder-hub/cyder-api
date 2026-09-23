@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Cyder Manager Request Record API
   version: 1.0.0-r10.5-r10.9
-  description: Current RequestRecord V17 query, diagnostics V3, image specification provenance, cost projection, and Artifact V4 contract.
+  description: Current RequestRecord query for retained V17 and newly written V18 evidence, diagnostics V3, image specification provenance, cost projection, and Artifact V4 contract.
 x-cyder-diagnostics-event-limit: 128
 servers:
   - url: /
@@ -25,7 +25,7 @@ paths:
     get:
       operationId: listRequestRecords
       description: >-
-        Lists request-cardinal V17 projections. Supplying page, page_size, or snapshot_at selects
+        Lists request-cardinal projections from retained V17 and new V18 evidence. Supplying page, page_size, or snapshot_at selects
         stable numbered pagination; the first numbered response returns snapshot_at and subsequent
         pages must reuse it. Current evidence filters require numbered pagination. Cursor and limit
         remain available only for the unfiltered compatibility query and cannot be combined with
@@ -154,7 +154,7 @@ components:
       headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
       content: { application/json: { schema: { $ref: "#/components/schemas/CostFactEnvelope" } } }
     DiagnosticTimelineSuccess:
-      description: Current flattened V17 diagnostic timeline.
+      description: Current flattened diagnostic timeline, whose diagnostic schema remains 17.
       headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
       content: { application/json: { schema: { $ref: "#/components/schemas/DiagnosticTimelineEnvelope" } } }
     ArtifactListSuccess:
@@ -270,7 +270,7 @@ components:
     CostComponent:
       type: object
       additionalProperties: false
-      required: [component_ordinal, component_role, provider_id, model_id, rating_status, source_currency_code, source_amount_picos, usd_amount_picos]
+      required: [component_ordinal, component_role, provider_id, model_id, rating_status, source_currency_code, source_amount_picos, usd_amount_picos, rate_card_id, rate_card_version_id, rate_card_schema_version, price_profile, schedule]
       properties:
         component_ordinal: { type: integer, format: int64, minimum: 0 }
         component_role: { type: string }
@@ -280,6 +280,22 @@ components:
         source_currency_code: { type: [string, "null"] }
         source_amount_picos: { type: [integer, "null"], format: int64 }
         usd_amount_picos: { type: [integer, "null"], format: int64 }
+        rate_card_id: { type: [integer, "null"], format: int64 }
+        rate_card_version_id: { type: [integer, "null"], format: int64 }
+        rate_card_schema_version: { type: [integer, "null"], enum: [2, 3, null] }
+        price_profile: { type: [string, "null"] }
+        schedule:
+          oneOf: [{ $ref: "#/components/schemas/CostScheduleRef" }, { type: "null" }]
+          description: Persisted V3 schedule version actually selected for this request; null for standard or legacy V2 pricing.
+    CostScheduleRef:
+      type: object
+      additionalProperties: false
+      required: [schedule_id, version_id, digest, matched]
+      properties:
+        schedule_id: { type: integer, format: int64, minimum: 1 }
+        version_id: { type: integer, format: int64, minimum: 1 }
+        digest: { type: string, description: Hex SHA-256 digest of the selected immutable schedule version. }
+        matched: { type: boolean, description: Whether the selected version chose the alternate price. }
     CostLine:
       type: object
       additionalProperties: false
@@ -409,7 +425,7 @@ components:
       type: object
       required: [evidence_schema_version, lifecycle, accepting, degraded, queue_capacity, queue_depth, buffered_bytes, in_flight, gaps_by_reason]
       properties:
-        evidence_schema_version: { type: integer, const: 17 }
+        evidence_schema_version: { type: integer, const: 18 }
         lifecycle: { type: string, enum: [OPEN, DRAINING, CLOSED, FAILED] }
         accepting: { type: boolean }
         degraded: { type: boolean }

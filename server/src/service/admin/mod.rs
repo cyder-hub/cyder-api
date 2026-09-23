@@ -15,6 +15,7 @@ use self::logical_model::LogicalModelAdminService;
 use self::model::ModelAdminService;
 use self::model_diagnostics::ModelDiagnosticsAdminService;
 use self::mutation::AdminMutationRunner;
+use self::pricing_schedule::PricingScheduleAdminService;
 use self::provider::ProviderAdminService;
 use self::rate_card::RateCardAdminService;
 use self::request_patch::RequestPatchAdminService;
@@ -31,6 +32,7 @@ pub mod logical_model;
 pub mod model;
 pub mod model_diagnostics;
 pub mod mutation;
+pub mod pricing_schedule;
 pub mod provider;
 pub mod rate_card;
 pub mod request_patch;
@@ -59,6 +61,7 @@ pub struct AdminServices {
     pub model: Arc<ModelAdminService>,
     pub model_diagnostics: Arc<ModelDiagnosticsAdminService>,
     pub rate_card: Arc<RateCardAdminService>,
+    pub pricing_schedule: Arc<PricingScheduleAdminService>,
     pub request_patch: Arc<RequestPatchAdminService>,
     pub request_record: Arc<RequestRecordReadService>,
     pub transform_diagnostics: Arc<TransformDiagnosticsAdminService>,
@@ -128,6 +131,9 @@ impl AdminServices {
                 &mutation_runner,
             ))),
             rate_card: Arc::new(RateCardAdminService::new(Arc::clone(&mutation_runner))),
+            pricing_schedule: Arc::new(PricingScheduleAdminService::new(Arc::clone(
+                &mutation_runner,
+            ))),
             request_patch: Arc::new(RequestPatchAdminService::new(Arc::clone(&mutation_runner))),
             request_record: Arc::new(RequestRecordReadService::new(Arc::clone(&database))),
             transform_diagnostics: Arc::new(TransformDiagnosticsAdminService::new(Arc::clone(

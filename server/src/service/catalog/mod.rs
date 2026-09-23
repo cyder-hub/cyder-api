@@ -8,5 +8,5 @@ pub(crate) use service::{
 };
 pub use service::{
     CatalogPricingAdjustmentResolution, CatalogRateCardResolutionError, CatalogService,
-    CatalogSyncError, CatalogSyncStage,
+    CatalogSyncError, CatalogSyncStage, PricingScheduleCatalogError,
 };

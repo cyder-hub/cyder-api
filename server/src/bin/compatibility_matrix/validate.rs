@@ -31,9 +31,9 @@ fn validate_product_boundary(boundary: &ProductBoundary) -> Result<(), String> {
     let expected = ProductBoundary {
         administrator_model: "single_administrator_gateway".into(),
         max_business_dispatches: 1,
-        evidence_schema: "V17".into(),
+        evidence_schema: "V18".into(),
         usage_schema: "V2".into(),
-        cost_schema: "V4".into(),
+        cost_schema: "V5".into(),
         settlement_schema: "V2".into(),
         artifact_schema: "V4".into(),
         old_business_schema: "rejected".into(),
@@ -63,6 +63,7 @@ fn validate_product_boundary(boundary: &ProductBoundary) -> Result<(), String> {
             "r105r109-upgrade-auth".into(),
             "r105r109-diagnostics".into(),
             "r105r109-browser-channel".into(),
+            "periodic-pricing-shared-route".into(),
         ],
     };
     (boundary == &expected)
@@ -325,7 +326,7 @@ fn validate_usage(usage: &UsageContract) -> Result<(), String> {
         "issue",
     ];
     if usage.schema_version != 2
-        || usage.evidence_schema_version != 17
+        || usage.evidence_schema_version != 18
         || usage.storage != "normalized_request_component_graph"
         || usage
             .semantic_dimensions
@@ -347,9 +348,10 @@ fn validate_usage(usage: &UsageContract) -> Result<(), String> {
                 "r104r107-platform-cost".to_string(),
                 "r104r107-svg-flat".to_string(),
                 "r105r109-billing".to_string(),
+                "periodic-pricing-v18-domain".to_string(),
             ]
     {
-        return Err("usage contract must pin Usage V2, Evidence V17, and explicit unknowns".into());
+        return Err("usage contract must pin Usage V2, Evidence V18, and explicit unknowns".into());
     }
     Ok(())
 }

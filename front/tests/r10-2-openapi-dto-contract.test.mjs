@@ -50,7 +50,8 @@ test("R10.2 Manager OpenAPI and frontend DTOs expose the same current image mana
     assert.match(rateDoc, new RegExp(`\\b${value}\\b`));
     assert.match(rateTypes, new RegExp(`\\b${value}\\b`));
   }
-  assert.match(rateDoc, /pricing_schema_version: \{ type: integer, const: 2 \}/);
+  assert.match(rateDoc, /pricing_schema_version: \{ type: integer, const: 3 \}/);
+  assert.match(rateDoc, /pricing_schema_version: \{ type: integer, enum: \[2, 3\] \}/);
 
   for (const field of [
     "usage_quantities",

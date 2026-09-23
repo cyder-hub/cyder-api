@@ -254,6 +254,7 @@ const fn billing_diagnostic_reason(kind: BillingPreflightFailureKind) -> Billing
         | BillingPreflightFailureKind::InvalidRateCardSnapshot
         | BillingPreflightFailureKind::BillingSceneMismatch
         | BillingPreflightFailureKind::PricingAdjustmentUnavailable
+        | BillingPreflightFailureKind::ScheduleUnavailable
         | BillingPreflightFailureKind::InvalidRatingContext
         | BillingPreflightFailureKind::PricingBoundaryCrossed => {
             BillingDiagnosticReasonV1::RateCardNotReady
@@ -456,8 +457,12 @@ pub(in crate::proxy) async fn send_materialized_request(
             "LLM request",
             send_deadline,
             || async {
+                #[cfg(test)]
+                cancellation
+                    .pause_before_dispatch_permission_for_test()
+                    .await;
                 let dispatch = billing_resolution
-                    .at_dispatch_boundary(&app_state.database())
+                    .at_dispatch_boundary(&app_state.catalog(), Utc::now().timestamp_millis().max(0))
                     .await
                     .map_err(DispatchStartError::BillingRefresh)?;
                 let request_sent_at = dispatch.pricing_at;
@@ -468,10 +473,6 @@ pub(in crate::proxy) async fn send_materialized_request(
                     dispatch_pricing.rating.pricing_at() <= request_sent_at,
                     "dispatch timing, RatingContext, and BillingContext must share one UTC millisecond",
                 );
-                #[cfg(test)]
-                cancellation
-                    .pause_before_dispatch_permission_for_test()
-                    .await;
                 let _dispatch_permission = cancellation
                     .acquire_dispatch_permission()
                     .map_err(DispatchStartError::Permission)?;

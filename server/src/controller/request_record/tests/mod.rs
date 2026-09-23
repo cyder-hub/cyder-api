@@ -70,8 +70,18 @@ fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
     assert_eq!(
         schemas["RequestEvidenceRuntime"]["properties"]["evidence_schema_version"]["const"]
             .as_u64(),
-        Some(17)
+        Some(18)
     );
+    for field in [
+        "rate_card_id",
+        "rate_card_version_id",
+        "rate_card_schema_version",
+        "price_profile",
+        "schedule",
+    ] {
+        assert!(schemas["CostComponent"]["properties"][field].is_mapping());
+    }
+    assert!(schemas["CostScheduleRef"]["properties"]["digest"].is_mapping());
     assert_eq!(
         schemas["DiagnosticTimeline"]["properties"]["diagnostics_schema_version"]["const"].as_u64(),
         Some(17)

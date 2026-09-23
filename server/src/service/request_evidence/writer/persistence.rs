@@ -41,6 +41,22 @@ impl V17PersistenceError {
         }
     }
 
+    fn from_store_v18(error: TerminalStoreV18Error) -> Self {
+        match error {
+            TerminalStoreV18Error::Persistence(error) => Self::from_persistence(error),
+            TerminalStoreV18Error::InvalidInput => Self {
+                category: EvidenceErrorCategory::Validation,
+                transient: false,
+            },
+            TerminalStoreV18Error::IdempotencyConflict
+            | TerminalStoreV18Error::InconsistentGraph
+            | TerminalStoreV18Error::CreditConflict => Self {
+                category: EvidenceErrorCategory::Invariant,
+                transient: false,
+            },
+        }
+    }
+
     fn from_persistence(error: cyder_database::error::PersistenceError) -> Self {
         use cyder_database::error::PersistenceError;
         match error {
@@ -97,7 +113,7 @@ impl V17PersistenceError {
 pub(super) trait EvidencePersister: Send + Sync {
     async fn persist(
         &self,
-        input: &TerminalRequestInputV17,
+        input: &TerminalRequestInput,
     ) -> Result<V17PersistOutcome, V17PersistenceError>;
 }
 
@@ -109,12 +125,41 @@ pub(super) struct RepositoryEvidencePersister {
 impl EvidencePersister for RepositoryEvidencePersister {
     async fn persist(
         &self,
-        input: &TerminalRequestInputV17,
+        input: &TerminalRequestInput,
     ) -> Result<V17PersistOutcome, V17PersistenceError> {
-        match TerminalStoreV17::persist(self.database.as_ref(), input.clone()).await {
-            Ok(cyder_database::terminal_v17::TerminalPersistOutcomeV17::Inserted) => {
+        let outcome = match input {
+            TerminalRequestInput::V17(value) => {
+                match TerminalStoreV17::persist(self.database.as_ref(), value.clone()).await {
+                    Ok(cyder_database::terminal_v17::TerminalPersistOutcomeV17::Inserted) => {
+                        Ok(true)
+                    }
+                    Ok(cyder_database::terminal_v17::TerminalPersistOutcomeV17::Existing) => {
+                        Ok(false)
+                    }
+                    Err(TerminalStoreV17Error::IdempotencyConflict) => {
+                        return Ok(V17PersistOutcome::Conflict);
+                    }
+                    Err(error) => Err(V17PersistenceError::from_store(error)),
+                }
+            }
+            TerminalRequestInput::V18(value) => {
+                match TerminalStoreV18::persist(self.database.as_ref(), value.clone()).await {
+                    Ok(cyder_database::terminal_v18::TerminalPersistOutcomeV18::Inserted) => {
+                        Ok(true)
+                    }
+                    Ok(cyder_database::terminal_v18::TerminalPersistOutcomeV18::Existing) => {
+                        Ok(false)
+                    }
+                    Err(TerminalStoreV18Error::IdempotencyConflict) => {
+                        return Ok(V17PersistOutcome::Conflict);
+                    }
+                    Err(error) => Err(V17PersistenceError::from_store_v18(error)),
+                }
+            }
+        };
+        match outcome {
+            Ok(true) => {
                 let credit_account = match input
-                    .envelope
                     .request_record()
                     .execution
                     .as_ref()
@@ -132,15 +177,12 @@ impl EvidencePersister for RepositoryEvidencePersister {
                     None => None,
                 };
                 Ok(V17PersistOutcome::Inserted {
-                    request_record_id: input.record_id,
+                    request_record_id: input.record_id(),
                     credit_account,
                 })
             }
-            Ok(cyder_database::terminal_v17::TerminalPersistOutcomeV17::Existing) => {
-                Ok(V17PersistOutcome::AlreadyPersisted)
-            }
-            Err(TerminalStoreV17Error::IdempotencyConflict) => Ok(V17PersistOutcome::Conflict),
-            Err(error) => Err(V17PersistenceError::from_store(error)),
+            Ok(false) => Ok(V17PersistOutcome::AlreadyPersisted),
+            Err(error) => Err(error),
         }
     }
 }
@@ -166,8 +208,7 @@ pub(super) async fn process_submission(
     notification_sender: &mpsc::Sender<PostCommitNotification>,
 ) {
     let input = submission.take_input();
-    let envelope = &input.envelope;
-    let request_id = envelope.request_id().as_str().to_string();
+    let request_id = input.request_id().as_str().to_string();
     let config = submission.shared.config.clone();
     let mut attempt_count = 1_u32;
     let mut transient_categories = BTreeSet::new();
@@ -208,12 +249,14 @@ pub(super) async fn process_submission(
             }) => {
                 record_recoveries(&submission.shared, &transient_categories, attempt_count);
                 let credit_lease = submission.take_credit_lease();
-                let record = envelope.request_record();
+                let record = input.request_record();
                 let context = RequestRecordPersistedContext {
                     request_record_id,
                     request_id: request_id.clone(),
                     api_key_id: record.api_key_id,
-                    completed_at: input.received_at.saturating_add(input.total_duration_ms),
+                    completed_at: input
+                        .received_at()
+                        .saturating_add(input.total_duration_ms()),
                     credit_account,
                     #[cfg(test)]
                     final_error_stage: None,
@@ -266,8 +309,8 @@ pub(super) async fn process_submission(
                 crate::warn_event!(
                     "persistence.request_record_conflict",
                     request_id = &request_id,
-                    schema_version = envelope.schema_version(),
-                    digest_prefix = &envelope.content_digest()[..12],
+                    schema_version = input.schema_version(),
+                    digest_prefix = &input.content_digest()[..12],
                     reason = reason.as_str(),
                 );
                 return;
@@ -275,7 +318,7 @@ pub(super) async fn process_submission(
             Err(error) if error.is_transient() && attempt_count < config.max_persist_attempts => {
                 let category = error.category();
                 transient_categories.insert(category);
-                let delay = retry_delay(&config, envelope.request_id(), attempt_count);
+                let delay = retry_delay(&config, input.request_id(), attempt_count);
                 submission.shared.record_retry_scheduled(
                     submission.sequence,
                     category,

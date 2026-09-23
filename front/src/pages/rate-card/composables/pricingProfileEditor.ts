@@ -238,6 +238,11 @@ export interface PricingProfileEditorState {
   windows: EditableScheduleWindow[];
 }
 
+export type EditableProfileFields = Pick<
+  PricingProfileEditorState,
+  "mode" | "tierBasis" | "base" | "tiers"
+>;
+
 export interface PricingEditorIssue {
   path: string;
   code: string;
@@ -301,7 +306,7 @@ export function createPriceItem(selectorIdValue: string): EditablePriceItem {
   };
 }
 
-function initialSelectorIds(scene: BillingScene): string[] {
+export function initialSelectorIds(scene: BillingScene): string[] {
   switch (scene) {
     case "CONVERSATION":
       return [
@@ -349,7 +354,7 @@ function cloneItem(item: EditablePriceItem): EditablePriceItem {
   };
 }
 
-export function addTier(state: PricingProfileEditorState): boolean {
+export function addTier(state: EditableProfileFields): boolean {
   if (state.tiers.length >= 32) return false;
   const source = state.tiers.at(-1) ?? state.base;
   state.tiers.push({ threshold: "", items: source.items.map(cloneItem) });
@@ -359,7 +364,7 @@ export function addTier(state: PricingProfileEditorState): boolean {
 }
 
 export function addSelector(
-  state: PricingProfileEditorState,
+  state: EditableProfileFields,
   id: string,
 ): boolean {
   if (
@@ -374,7 +379,7 @@ export function addSelector(
 }
 
 export function removeSelector(
-  state: PricingProfileEditorState,
+  state: EditableProfileFields,
   id: string,
 ): void {
   state.base.items = state.base.items.filter((item) => item.selectorId !== id);
@@ -444,7 +449,7 @@ function pushIssue(
   });
 }
 
-function parseEffectiveFrom(value: string, now: number): number {
+export function parseEffectiveFrom(value: string, now: number): number {
   if (
     !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?Z$/.test(
       value.trim(),
@@ -724,8 +729,8 @@ function buildBand(
   return { min_basis_quantity: threshold, items };
 }
 
-function buildProfile(
-  state: PricingProfileEditorState,
+export function buildProfile(
+  state: EditableProfileFields,
   scene: BillingScene,
   alternate: boolean,
   issues: PricingEditorIssue[],
@@ -950,7 +955,7 @@ function editableItem(
   return value;
 }
 
-function editableBand(
+export function editableBand(
   primary: PriceBand,
   alternate?: PriceBand,
 ): EditablePriceBand {
@@ -965,6 +970,8 @@ function editableBand(
 export function hydratePricingEditor(
   version: RateCardVersionDetail,
 ): PricingProfileEditorState {
+  if (version.pricing_schema_version !== 2)
+    throw new Error("Legacy V2 editor cannot hydrate a V3 version");
   const scheduled = version.pricing.scheduled;
   const primary = version.pricing.standard ?? scheduled?.default_profile;
   if (!primary) throw new Error("Pricing Version has no profile");

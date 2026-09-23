@@ -38,6 +38,8 @@ use super::reload::{
 };
 
 mod entity;
+mod pricing_schedule;
+pub use pricing_schedule::PricingScheduleCatalogError;
 mod reload_runtime;
 mod timeline;
 mod trust;
@@ -238,6 +240,13 @@ pub struct CatalogPricingAdjustmentResolution {
 
 pub struct CatalogService {
     database: Arc<DatabaseRuntime>,
+    pricing_schedule_runtime:
+        tokio::sync::Mutex<HashMap<i64, pricing_schedule::ScheduleCacheEntry>>,
+    pricing_schedule_write_locks: tokio::sync::Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
+    pricing_publication_gate: Arc<tokio::sync::RwLock<()>>,
+    pricing_generation: Arc<std::sync::atomic::AtomicU64>,
+    #[cfg(test)]
+    pricing_schedule_load_gate: tokio::sync::Mutex<Option<Arc<pricing_schedule::ScheduleLoadGate>>>,
     api_key_cache: CacheRepo<CacheApiKey>,
     models_catalog_cache: CacheRepo<CacheModelsCatalog>,
     provider_cache: CacheRepo<CacheProvider>,
@@ -358,6 +367,12 @@ impl CatalogService {
 
         Self {
             database,
+            pricing_schedule_runtime: tokio::sync::Mutex::new(HashMap::new()),
+            pricing_schedule_write_locks: tokio::sync::Mutex::new(HashMap::new()),
+            pricing_publication_gate: Arc::new(tokio::sync::RwLock::new(())),
+            pricing_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            #[cfg(test)]
+            pricing_schedule_load_gate: tokio::sync::Mutex::new(None),
             api_key_cache: repositories.api_key,
             models_catalog_cache: repositories.models_catalog,
             provider_cache: repositories.provider,

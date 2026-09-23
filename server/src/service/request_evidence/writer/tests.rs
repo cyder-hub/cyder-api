@@ -5,8 +5,11 @@ use std::sync::{
 
 use cyder_database::{
     TestDatabase,
+    catalog_v2::CatalogV2Repository,
     model_diagnostics::PreparedRequestDiagnosticContextV1,
+    pricing_schedule::PricingScheduleRepository,
     terminal_v17::{BillingProfileSnapshotV17, ChannelSnapshotInputV17, TerminalRequestInputV17},
+    terminal_v18::TerminalRequestInputV18,
 };
 use cyder_domain::{
     channel::{
@@ -15,11 +18,33 @@ use cyder_domain::{
     },
     cost::{
         preflight::FrozenDispatchPricingV3,
+        pricing_schedule::{
+            BaseDayKindV1, BaseRuleV1, MinuteIntervalV1, PricingSchedulePayloadV1,
+            PricingScheduleRootV1, ValidatedPricingScheduleV1,
+        },
         rate_card::CurrencyCode,
+        rate_card::{
+            ChargeTrigger,
+            v2::{
+                DaySelectorV2, PriceBandV2, PriceItemV2, PriceProfileV2, PriceSelectorV2,
+                PricingPayloadV2, RateCardAggregateV2, RateCardRootV2, RateCardVersionV2,
+                ScheduleWindowV2, ScheduledPricingV2, UnitPriceV2, ValidatedPricingPayloadV2,
+            },
+            v3::{
+                PricingPayloadV3, RateCardAggregateMixed, RateCardVersionAny, RateCardVersionV3,
+                ScheduledPricingV3, ValidatedPricingPayloadV3,
+            },
+        },
         rating::v4::{
-            ComponentBillingContextV3, ComponentRatingContextV3, RatingContextV3, rate_cost_fact_v4,
+            ComponentBillingContextV3, ComponentRatingContextV3, FrozenRateCardV2, RatingContextV3,
+            rate_cost_fact_v4,
+        },
+        rating::v5::{
+            ComponentBillingContextV4, ComponentRatingContextV4, FrozenRateCardAny,
+            FrozenRateCardV3, RatingContextV4, rate_cost_fact_v5,
         },
     },
+    credit::{AccountCurrency, settlement_v2::TerminalCreditSettlementDraftV2},
     enums::{DownstreamProtocol, RequestOperation},
     model::BillingScene,
     model_diagnostics::{
@@ -29,9 +54,11 @@ use cyder_domain::{
     request_evidence::{
         DiagnosticApiSelectionProof, FrozenGenerationApiPolicy, RequestRecordId,
         v17::{
-            EvidenceEnvelopeV17, EvidenceEnvelopeV17Input, EvidenceTerminalStageV17,
-            EvidenceTerminalStatusV17, EvidenceTerminalV17, ExecutionSnapshotV17, RequestRecordV17,
+            CreditAccountSnapshotV17, EvidenceEnvelopeV17, EvidenceEnvelopeV17Input,
+            EvidenceTerminalStageV17, EvidenceTerminalStatusV17, EvidenceTerminalV17,
+            ExecutionSnapshotV17, RequestRecordV17,
         },
+        v18::{EvidenceEnvelopeV18, EvidenceEnvelopeV18Input},
     },
     usage::v2::{
         RequestUsageObservation, TOKEN_INPUT_STANDARD, TOKEN_OUTPUT_STANDARD, UsageAccountingRole,
@@ -194,6 +221,319 @@ fn terminal_input(request_id: &str, record_id: i64) -> TerminalRequestInputV17 {
         }],
         envelope,
     }
+}
+
+fn terminal_input_v18(request_id: &str, record_id: i64) -> TerminalRequestInputV18 {
+    let old = terminal_input(request_id, record_id);
+    let identity = old
+        .envelope
+        .request_record()
+        .execution
+        .as_ref()
+        .unwrap()
+        .components[0]
+        .clone();
+    let rating = RatingContextV4::try_new(
+        request_id,
+        100,
+        CurrencyCode::parse("USD").unwrap(),
+        vec![ComponentRatingContextV4 {
+            identity,
+            billing: ComponentBillingContextV4::Free {
+                retained_rate_card_id: None,
+                retained_rate_card_version_id: None,
+            },
+            fx: None,
+        }],
+    )
+    .unwrap();
+    let cost = rate_cost_fact_v5(old.envelope.usage_fact(), &rating).unwrap();
+    let envelope = EvidenceEnvelopeV18::try_new(EvidenceEnvelopeV18Input {
+        request_record: old.envelope.request_record().clone(),
+        usage_fact: old.envelope.usage_fact().clone(),
+        rating_context: Some(rating),
+        cost_fact: Some(cost),
+        terminal_credit: None,
+        diagnostics: Vec::new(),
+        artifact_initial_manifests: Vec::new(),
+    })
+    .unwrap();
+    TerminalRequestInputV18 {
+        record_id: old.record_id,
+        api_key_version_id: old.api_key_version_id,
+        api_key_credential_id: old.api_key_credential_id,
+        client_request_id: old.client_request_id,
+        client_ip: old.client_ip,
+        logical_model_id: old.logical_model_id,
+        logical_model_version_id: old.logical_model_version_id,
+        requested_model_name: old.requested_model_name,
+        base_requested_model_name: old.base_requested_model_name,
+        resolved_patch_suffix: old.resolved_patch_suffix,
+        requested_model_namespace: old.requested_model_namespace,
+        requested_model_variant: old.requested_model_variant,
+        visibility: old.visibility,
+        upstream_outcome: old.upstream_outcome,
+        actual_response_mode: old.actual_response_mode,
+        error_code: old.error_code,
+        received_at: old.received_at,
+        persisted_at: old.persisted_at,
+        total_duration_ms: old.total_duration_ms,
+        upstream_request_sent_after_ms: old.upstream_request_sent_after_ms,
+        first_response_body_after_ms: old.first_response_body_after_ms,
+        first_token_after_ms: old.first_token_after_ms,
+        upstream_request_sent_at: old.upstream_request_sent_at,
+        upstream_response_headers_after_ms: old.upstream_response_headers_after_ms,
+        upstream_first_body_chunk_after_ms: old.upstream_first_body_chunk_after_ms,
+        max_upstream_response_idle_ms: old.max_upstream_response_idle_ms,
+        downstream_route_id: old.downstream_route_id,
+        upstream_http_status: old.upstream_http_status,
+        downstream_http_status: old.downstream_http_status,
+        error_http_status: old.error_http_status,
+        timeout_phase: old.timeout_phase,
+        retry_after_seconds: old.retry_after_seconds,
+        error_summary: old.error_summary,
+        error_summary_truncated: old.error_summary_truncated,
+        error_summary_original_bytes: old.error_summary_original_bytes,
+        channel: old.channel,
+        diagnostic_context: old.diagnostic_context,
+        billing_profiles: old.billing_profiles,
+        envelope,
+    }
+}
+
+fn test_price_profile(amount_picos: i64) -> PriceProfileV2 {
+    PriceProfileV2 {
+        tier_basis: None,
+        base: PriceBandV2 {
+            min_basis_quantity: 0,
+            items: vec![PriceItemV2 {
+                selector: PriceSelectorV2::RequestCount,
+                unit_price: UnitPriceV2::Flat {
+                    amount_picos,
+                    pricing_quantity: 1,
+                },
+                charge_trigger: Some(ChargeTrigger::UpstreamDispatched),
+            }],
+        },
+        tiers: Vec::new(),
+    }
+}
+
+async fn seed_v3_schedule_card(
+    database: &TestDatabase,
+) -> (
+    ValidatedPricingPayloadV3,
+    cyder_domain::cost::pricing_schedule::PricingScheduleVersionV1,
+) {
+    let runtime = database.runtime();
+    let schedule_root = PricingScheduleRootV1 {
+        id: 1200,
+        name_key: "writer-schedule".into(),
+        name: "Writer schedule".into(),
+        description: None,
+        current_version_id: None,
+        revision: 0,
+        created_at: 1,
+        updated_at: 1,
+        archived_at: None,
+    };
+    PricingScheduleRepository::insert_root(&runtime, schedule_root, 10)
+        .await
+        .unwrap();
+    let schedule = PricingScheduleRepository::get(&runtime, 1200, 10)
+        .await
+        .unwrap();
+    let payload = ValidatedPricingScheduleV1::try_new(PricingSchedulePayloadV1 {
+        timezone: "UTC".into(),
+        rules: vec![BaseRuleV1 {
+            rule_key: "all".into(),
+            name: "All".into(),
+            day_kind: BaseDayKindV1::EveryDay,
+            intervals: vec![MinuteIntervalV1 {
+                start_minute: 0,
+                end_minute: 1440,
+            }],
+        }],
+        include_dates: Vec::new(),
+        exclude_dates: Vec::new(),
+    })
+    .unwrap();
+    let plan = schedule.plan_version(0, 1201, 20, payload, 10).unwrap();
+    PricingScheduleRepository::commit_version(&runtime, 1200, plan, 10)
+        .await
+        .unwrap();
+    let schedule = PricingScheduleRepository::get(&runtime, 1200, 100)
+        .await
+        .unwrap()
+        .versions[0]
+        .clone();
+    let pricing = ValidatedPricingPayloadV3::try_new(
+        BillingScene::Conversation,
+        PricingPayloadV3 {
+            standard: None,
+            scheduled: Some(ScheduledPricingV3 {
+                default_profile: test_price_profile(20),
+                alternate_profile: test_price_profile(30),
+                schedule_id: 1200,
+            }),
+        },
+    )
+    .unwrap();
+    CatalogV2Repository::insert_rate_card_v3(
+        &runtime,
+        RateCardAggregateMixed {
+            root: RateCardRootV2 {
+                id: 1300,
+                name_key: "writer-card".into(),
+                name: "Writer card".into(),
+                description: None,
+                scene: BillingScene::Conversation,
+                currency_code: CurrencyCode::parse("USD").unwrap(),
+                archived_at: None,
+                revision: 0,
+                created_at: 1,
+                updated_at: 1,
+            },
+            current_version_id: 1301,
+            versions: vec![RateCardVersionAny::V3(RateCardVersionV3 {
+                id: 1301,
+                rate_card_id: 1300,
+                version_no: 1,
+                effective_from: 30,
+                pricing_schema_version: 3,
+                pricing_payload: pricing.canonical().into(),
+                payload_hash: pricing.digest(),
+                cancelled_at: None,
+                cancellation_reason: None,
+                created_at: 1,
+            })],
+        },
+        10,
+    )
+    .await
+    .unwrap();
+    (pricing, schedule)
+}
+
+async fn seed_v2_card(database: &TestDatabase, periodic: bool) -> FrozenRateCardV2 {
+    let currency = CurrencyCode::parse("USD").unwrap();
+    let pricing = ValidatedPricingPayloadV2::try_new(
+        BillingScene::Conversation,
+        if periodic {
+            PricingPayloadV2 {
+                standard: None,
+                scheduled: Some(ScheduledPricingV2 {
+                    default_profile: test_price_profile(20),
+                    alternate_profile: test_price_profile(40),
+                    timezone: "UTC".into(),
+                    windows: vec![ScheduleWindowV2 {
+                        day_selector: DaySelectorV2::EveryDay,
+                        start_minute: 0,
+                        end_minute: 1440,
+                    }],
+                }),
+            }
+        } else {
+            PricingPayloadV2 {
+                standard: Some(test_price_profile(15)),
+                scheduled: None,
+            }
+        },
+    )
+    .unwrap();
+    CatalogV2Repository::insert_rate_card(
+        &database.runtime(),
+        RateCardAggregateV2 {
+            root: RateCardRootV2 {
+                id: 1400,
+                name_key: "writer-v2-card".into(),
+                name: "Writer V2".into(),
+                description: None,
+                scene: BillingScene::Conversation,
+                currency_code: currency.clone(),
+                archived_at: None,
+                revision: 0,
+                created_at: 1,
+                updated_at: 1,
+            },
+            versions: vec![RateCardVersionV2 {
+                id: 1401,
+                rate_card_id: 1400,
+                version_no: 1,
+                effective_from: 30,
+                pricing_schema_version: 2,
+                pricing_payload: pricing.canonical().into(),
+                payload_hash: pricing.digest(),
+                cancelled_at: None,
+                cancellation_reason: None,
+                created_at: 1,
+            }],
+        },
+        10,
+    )
+    .await
+    .unwrap();
+    FrozenRateCardV2::try_new(
+        1400,
+        1401,
+        1,
+        30,
+        currency,
+        pricing,
+        BillingScene::Conversation,
+    )
+    .unwrap()
+}
+
+fn metered_v18_input(
+    request_id: &str,
+    record_id: i64,
+    rate_card: FrozenRateCardAny,
+) -> TerminalRequestInputV18 {
+    let mut input = terminal_input_v18(request_id, record_id);
+    let mut record = input.envelope.request_record().clone();
+    record.execution.as_mut().unwrap().credit = Some(CreditAccountSnapshotV17 {
+        api_key_id: 50,
+        credit_account_id: 70,
+        account_currency: AccountCurrency::Usd,
+        verified_at: 90,
+    });
+    let currency = CurrencyCode::parse("USD").unwrap();
+    let rating = RatingContextV4::try_new(
+        request_id,
+        100,
+        currency.clone(),
+        vec![ComponentRatingContextV4 {
+            identity: record.execution.as_ref().unwrap().components[0].clone(),
+            billing: ComponentBillingContextV4::Metered {
+                rate_card: Some(rate_card),
+                adjustment: None,
+            },
+            fx: Some(cyder_domain::cost::rating::v4::FrozenFxConversionV2::identity(currency)),
+        }],
+    )
+    .unwrap();
+    let usage = input.envelope.usage_fact().clone();
+    let cost = rate_cost_fact_v5(&usage, &rating).unwrap();
+    let settlement = TerminalCreditSettlementDraftV2::from_cost_fact(
+        50,
+        70,
+        AccountCurrency::Usd,
+        cost.calculation_fact(),
+        rating.calculation_context(),
+    )
+    .unwrap();
+    input.envelope = EvidenceEnvelopeV18::try_new(EvidenceEnvelopeV18Input {
+        request_record: record,
+        usage_fact: usage,
+        rating_context: Some(rating),
+        cost_fact: Some(cost),
+        terminal_credit: settlement,
+        diagnostics: Vec::new(),
+        artifact_initial_manifests: Vec::new(),
+    })
+    .unwrap();
+    input
 }
 
 fn diagnostic_terminal_input(
@@ -385,7 +725,7 @@ struct FixedPersister(Result<V17PersistOutcome, V17PersistenceError>);
 impl EvidencePersister for FixedPersister {
     async fn persist(
         &self,
-        _input: &TerminalRequestInputV17,
+        _input: &TerminalRequestInput,
     ) -> Result<V17PersistOutcome, V17PersistenceError> {
         self.0.clone()
     }
@@ -397,7 +737,7 @@ struct PanickingPersister;
 impl EvidencePersister for PanickingPersister {
     async fn persist(
         &self,
-        _input: &TerminalRequestInputV17,
+        _input: &TerminalRequestInput,
     ) -> Result<V17PersistOutcome, V17PersistenceError> {
         panic!("scripted persistence panic")
     }
@@ -424,9 +764,9 @@ impl RequestRecordPersistedSink for BlockingPersistedSink {
 impl EvidencePersister for CountingPersister {
     async fn persist(
         &self,
-        input: &TerminalRequestInputV17,
+        input: &TerminalRequestInput,
     ) -> Result<V17PersistOutcome, V17PersistenceError> {
-        assert_eq!(input.envelope.schema_version(), 17);
+        assert_eq!(input.schema_version(), 17);
         let attempt = self.attempts.fetch_add(1, Ordering::SeqCst);
         if self.fail_first && attempt == 0 {
             return Err(V17PersistenceError {
@@ -435,7 +775,7 @@ impl EvidencePersister for CountingPersister {
             });
         }
         Ok(V17PersistOutcome::Inserted {
-            request_record_id: input.record_id,
+            request_record_id: input.record_id(),
             credit_account: None,
         })
     }
@@ -715,6 +1055,169 @@ async fn repository_writer_persists_a_v17_graph_visible_to_manager_queries() {
     assert_eq!(row.usage_finality.as_deref(), Some("FINAL"));
     assert_eq!(row.cost.component_count, 1);
     assert!(writer.close_and_drain().await.completed);
+    database.runtime().close_and_drain().await;
+}
+
+#[tokio::test]
+async fn repository_writer_persists_v18_and_preserves_idempotency() {
+    let database = TestDatabase::new_sqlite_default("v18-writer-repository.sqlite").await;
+    seed_terminal_input_identities(&database).await;
+    let request_id = "12000000-0000-4000-8000-000000000024";
+    let input = terminal_input_v18(request_id, 1024);
+    let writer = EvidenceWriter::new(database.runtime());
+    assert!(writer.admit_input(input.clone()).await.accepted());
+    assert_eq!(writer.flush().await.unwrap().inserted, 1);
+    assert!(writer.admit_input(input).await.accepted());
+    let retry = writer.flush().await.unwrap();
+    assert_eq!(retry.inserted, 1);
+    assert_eq!(retry.already_persisted, 1);
+    let summary =
+        cyder_database::terminal_v18::TerminalStoreV18::load_summary(&database, request_id.into())
+            .await
+            .unwrap();
+    assert_eq!(summary.cost_components, 1);
+    assert_eq!(summary.debit_count, 0);
+    let row =
+        cyder_database::query_v2::QueryV2Repository::get_request(&database, request_id.into())
+            .await
+            .unwrap();
+    assert_eq!(row.cost.component_count, 1);
+    let components =
+        cyder_database::query_v2::QueryV2Repository::load_cost_components(&database, 1024)
+            .await
+            .unwrap();
+    assert_eq!(components.len(), 1);
+    assert!(components[0].schedule.is_none());
+    assert!(writer.close_and_drain().await.completed);
+    database.runtime().close_and_drain().await;
+}
+
+#[tokio::test]
+async fn v18_periodic_writer_saves_selected_schedule_and_single_credit_debit() {
+    let database = TestDatabase::new_sqlite_default("v18-periodic-writer.sqlite").await;
+    seed_terminal_input_identities(&database).await;
+    let (pricing, schedule) = seed_v3_schedule_card(&database).await;
+    database.execute_unbounded_fixture_batch(
+        "INSERT INTO credit_account(id,api_key_id,currency_code,status,revision,created_at,updated_at) VALUES(70,50,'USD','OPEN',0,1,1);
+         INSERT INTO credit_balance_projection(credit_account_id,revision,available_amount_picos,consumed_amount_picos,unknown_exposure_count,updated_at) VALUES(70,0,1000,0,0,1);"
+    ).await.unwrap();
+    let request_id = "12000000-0000-4000-8000-000000000025";
+    let input = metered_v18_input(
+        request_id,
+        1025,
+        FrozenRateCardAny::V3(
+            FrozenRateCardV3::try_new(
+                1300,
+                1301,
+                1,
+                30,
+                CurrencyCode::parse("USD").unwrap(),
+                pricing,
+                Some(&schedule),
+                BillingScene::Conversation,
+                100,
+            )
+            .unwrap(),
+        ),
+    );
+    let writer = EvidenceWriter::new(database.runtime());
+    assert!(writer.admit_input(input.clone()).await.accepted());
+    let flush = writer.flush().await.unwrap();
+    assert_eq!(flush.inserted, 1, "{flush:?}");
+    let summary =
+        cyder_database::terminal_v18::TerminalStoreV18::load_summary(&database, request_id.into())
+            .await
+            .unwrap();
+    assert_eq!(summary.cost_components, 1);
+    assert_eq!(summary.debit_count, 1);
+    let components =
+        cyder_database::query_v2::QueryV2Repository::load_cost_components(&database, 1025)
+            .await
+            .unwrap();
+    assert_eq!(components.len(), 1);
+    assert_eq!(components[0].rate_card_schema_version, Some(3));
+    assert_eq!(components[0].source_amount_picos, Some(30));
+    assert_eq!(
+        components[0].price_profile.as_deref(),
+        Some("PERIODIC_ALTERNATE")
+    );
+    let selected = components[0].schedule.as_ref().unwrap();
+    assert_eq!(selected.schedule_id, 1200);
+    assert_eq!(selected.version_id, 1201);
+    assert_eq!(selected.digest, schedule.payload_digest.to_hex());
+    assert!(selected.matched);
+    assert_eq!(
+        cyder_database::terminal_v18::TerminalStoreV18::persist(&database, input)
+            .await
+            .unwrap(),
+        cyder_database::terminal_v18::TerminalPersistOutcomeV18::Existing
+    );
+    let balance = cyder_database::credit_account::CreditAccountRepository::load(&database, 70)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(balance.projection.available_amount_picos, 970);
+    assert_eq!(balance.projection.consumed_amount_picos, 30);
+    assert!(writer.close_and_drain().await.completed);
+    database.runtime().close_and_drain().await;
+}
+
+#[tokio::test]
+async fn v18_writer_rates_historical_v2_card_without_schedule_reference() {
+    let database = TestDatabase::new_sqlite_default("v18-v2-card-writer.sqlite").await;
+    seed_terminal_input_identities(&database).await;
+    let card = seed_v2_card(&database, false).await;
+    database.execute_unbounded_fixture_batch(
+        "INSERT INTO credit_account(id,api_key_id,currency_code,status,revision,created_at,updated_at) VALUES(70,50,'USD','OPEN',0,1,1);
+         INSERT INTO credit_balance_projection(credit_account_id,revision,available_amount_picos,consumed_amount_picos,unknown_exposure_count,updated_at) VALUES(70,0,1000,0,0,1);"
+    ).await.unwrap();
+    let request_id = "12000000-0000-4000-8000-000000000026";
+    let input = metered_v18_input(request_id, 1026, FrozenRateCardAny::V2(card));
+    assert_eq!(
+        cyder_database::terminal_v18::TerminalStoreV18::persist(&database, input)
+            .await
+            .unwrap(),
+        cyder_database::terminal_v18::TerminalPersistOutcomeV18::Inserted
+    );
+    let components =
+        cyder_database::query_v2::QueryV2Repository::load_cost_components(&database, 1026)
+            .await
+            .unwrap();
+    assert_eq!(components[0].rate_card_schema_version, Some(2));
+    assert_eq!(components[0].source_amount_picos, Some(15));
+    assert_eq!(components[0].price_profile.as_deref(), Some("STANDARD"));
+    assert!(components[0].schedule.is_none());
+    database.runtime().close_and_drain().await;
+}
+
+#[tokio::test]
+async fn v18_writer_retains_legacy_v2_periodic_price_without_new_schedule_ref() {
+    let database = TestDatabase::new_sqlite_default("v18-v2-periodic-writer.sqlite").await;
+    seed_terminal_input_identities(&database).await;
+    let card = seed_v2_card(&database, true).await;
+    database.execute_unbounded_fixture_batch(
+        "INSERT INTO credit_account(id,api_key_id,currency_code,status,revision,created_at,updated_at) VALUES(70,50,'USD','OPEN',0,1,1);
+         INSERT INTO credit_balance_projection(credit_account_id,revision,available_amount_picos,consumed_amount_picos,unknown_exposure_count,updated_at) VALUES(70,0,1000,0,0,1);"
+    ).await.unwrap();
+    let request_id = "12000000-0000-4000-8000-000000000027";
+    let input = metered_v18_input(request_id, 1027, FrozenRateCardAny::V2(card));
+    assert_eq!(
+        cyder_database::terminal_v18::TerminalStoreV18::persist(&database, input)
+            .await
+            .unwrap(),
+        cyder_database::terminal_v18::TerminalPersistOutcomeV18::Inserted
+    );
+    let components =
+        cyder_database::query_v2::QueryV2Repository::load_cost_components(&database, 1027)
+            .await
+            .unwrap();
+    assert_eq!(components[0].rate_card_schema_version, Some(2));
+    assert_eq!(components[0].source_amount_picos, Some(40));
+    assert_eq!(
+        components[0].price_profile.as_deref(),
+        Some("PERIODIC_ALTERNATE")
+    );
+    assert!(components[0].schedule.is_none());
     database.runtime().close_and_drain().await;
 }
 

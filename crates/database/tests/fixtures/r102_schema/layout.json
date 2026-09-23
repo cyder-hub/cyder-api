@@ -1,8 +1,8 @@
 {
   "schema_contract_version": 1,
-"baseline": "2026-09-23-110000_r105_r109_channels",
-"table_count": 69,
-"column_count": 698,
+  "baseline": "2026-09-23-120000_periodic_pricing_transition",
+  "table_count": 77,
+  "column_count": 740,
   "max_columns": 26,
   "tables": {
     "api_key": {
@@ -160,6 +160,19 @@
         "price_profile",
         "pricing_adjustment_id",
         "adjustment_factor_ppm"
+      ]
+    },
+    "cost_component_schedule_ref": {
+      "column_count": 8,
+      "columns": [
+        "request_record_id",
+        "component_ordinal",
+        "rate_card_id",
+        "rate_card_version_id",
+        "schedule_id",
+        "schedule_version_id",
+        "schedule_sha256",
+        "matched"
       ]
     },
     "cost_fact": {
@@ -633,6 +646,67 @@
         "created_at"
       ]
     },
+    "pricing_schedule": {
+      "column_count": 9,
+      "columns": [
+        "id",
+        "name_key",
+        "name",
+        "description",
+        "current_version_id",
+        "revision",
+        "created_at",
+        "updated_at",
+        "archived_at"
+      ]
+    },
+    "pricing_schedule_exclude_date": {
+      "column_count": 2,
+      "columns": [
+        "schedule_version_id",
+        "date"
+      ]
+    },
+    "pricing_schedule_include_date": {
+      "column_count": 3,
+      "columns": [
+        "schedule_version_id",
+        "date",
+        "rule_key"
+      ]
+    },
+    "pricing_schedule_interval": {
+      "column_count": 4,
+      "columns": [
+        "schedule_version_id",
+        "rule_key",
+        "start_minute",
+        "end_minute"
+      ]
+    },
+    "pricing_schedule_rule": {
+      "column_count": 4,
+      "columns": [
+        "schedule_version_id",
+        "rule_key",
+        "name",
+        "day_kind"
+      ]
+    },
+    "pricing_schedule_version": {
+      "column_count": 9,
+      "columns": [
+        "id",
+        "schedule_id",
+        "version_no",
+        "effective_from",
+        "timezone",
+        "canonical_sha256",
+        "cancelled_at",
+        "cancellation_reason",
+        "created_at"
+      ]
+    },
     "provider": {
       "column_count": 9,
       "columns": [
@@ -696,6 +770,14 @@
         "archived_at",
         "created_at",
         "updated_at"
+      ]
+    },
+    "rate_card_schedule_ref": {
+      "column_count": 3,
+      "columns": [
+        "rate_card_version_id",
+        "rate_card_id",
+        "schedule_id"
       ]
     },
     "rate_card_version": {

@@ -7,6 +7,7 @@ import type {
   RateCardDetail,
   RateCardListPage,
   RateCardListQuery,
+  LegacyScheduleCheck,
 } from "./types";
 
 const RATE_CARD_BASE = "/ai/manager/api/rate-card";
@@ -55,4 +56,8 @@ export function cancelRateCardVersion(
     `${RATE_CARD_BASE}/${id}/version/${versionId}/cancel`,
     payload,
   );
+}
+
+export function getLegacyScheduleCheck(signal?: AbortSignal): Promise<LegacyScheduleCheck> {
+  return request.get(`${RATE_CARD_BASE}/legacy-schedule-check`, { signal });
 }

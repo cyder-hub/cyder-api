@@ -20,7 +20,8 @@ use crate::{
 use cyder_database::{
     credit_account::CreditAccountSnapshot,
     runtime::{DatabaseBackendKind, DatabaseRuntime},
-    terminal_v17::{TerminalRequestInputV17, TerminalStoreV17, TerminalStoreV17Error},
+    terminal_v17::{TerminalStoreV17, TerminalStoreV17Error},
+    terminal_v18::{TerminalStoreV18, TerminalStoreV18Error},
 };
 
 use super::{
@@ -33,6 +34,7 @@ use super::{
 mod admission;
 mod barrier;
 mod dispatcher;
+mod input;
 mod persistence;
 mod sink;
 mod state;
@@ -42,6 +44,7 @@ mod tests;
 use admission::{AdmissionWaiterGuard, ByteReservation, PendingAdmission, SubmissionResources};
 use barrier::{BarrierTotals, FlushBarrierState};
 use dispatcher::{BufferedSubmission, SubmissionPhase, run_dispatcher, supervise_dispatcher};
+use input::TerminalRequestInput;
 #[cfg(test)]
 use persistence::retry_delay;
 use persistence::{
@@ -311,7 +314,7 @@ impl EvidenceWriter {
     #[cfg(test)]
     pub(crate) async fn admit_input(
         &self,
-        input: TerminalRequestInputV17,
+        input: impl Into<TerminalRequestInput>,
     ) -> EvidenceAdmissionResult {
         let submission = EvidenceSubmission::new(self.next_sequence(), input);
         self.admit_submission(submission).await
@@ -320,10 +323,10 @@ impl EvidenceWriter {
     async fn admit(
         &self,
         sequence: SubmissionSequence,
-        input: TerminalRequestInputV17,
+        input: TerminalRequestInput,
         mut resources: SubmissionResources,
     ) -> EvidenceAdmissionResult {
-        let request_id = input.envelope.request_id().clone();
+        let request_id = input.request_id().clone();
         let reservation = match self.shared.reserve_bytes(input.canonical_size_bytes()) {
             Ok(reservation) => reservation,
             Err(reason) => {
@@ -407,9 +410,10 @@ impl EvidenceWriter {
     fn admit_detached(
         &self,
         sequence: SubmissionSequence,
-        input: TerminalRequestInputV17,
+        input: impl Into<TerminalRequestInput>,
     ) -> EvidenceAdmissionResult {
-        let request_id = input.envelope.request_id().clone();
+        let input = input.into();
+        let request_id = input.request_id().clone();
         let reservation = match self.shared.reserve_bytes(input.canonical_size_bytes()) {
             Ok(reservation) => reservation,
             Err(reason) => return self.admission_gap(sequence, &request_id, reason),

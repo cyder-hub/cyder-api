@@ -58,3 +58,19 @@ path = "tests/r104_r107_postgres.rs"
 [[test]]
 name = "r105_r109_postgres"
 path = "tests/r105_r109_postgres.rs"
+
+[[test]]
+name = "periodic_pricing_baseline"
+path = "tests/periodic_pricing_baseline.rs"
+
+[[test]]
+name = "periodic_pricing_postgres"
+path = "tests/periodic_pricing_postgres.rs"
+
+[[test]]
+name = "periodic_pricing_repository"
+path = "tests/periodic_pricing_repository.rs"
+
+[[test]]
+name = "legacy_schedule_check"
+path = "tests/legacy_schedule_check.rs"

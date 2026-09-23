@@ -9,6 +9,11 @@ use cyder_domain::{
         PricingAdjustmentV2, RateCardAggregateV2, RateCardCancellationPlanV2, RateCardRootV2,
         RateCardVersionPlanV2, RateCardVersionV2, ValidatedPricingPayloadV2,
     },
+    cost::rate_card::v3::{
+        PricingPayloadV3, RateCardAggregateMixed, RateCardCancellationPlanMixed,
+        RateCardVersionAny, RateCardVersionPlanV3, RateCardVersionV3, ScheduledPricingV3,
+        ValidatedPricingPayloadV3,
+    },
     enums::BillingMode,
     logical_model::capability::{
         CapabilityLogicalModelMutationPlan, VersionedCapabilityLogicalModel,
@@ -49,6 +54,20 @@ impl From<diesel::result::Error> for CatalogV2PersistenceError {
     fn from(value: diesel::result::Error) -> Self {
         Self::Persistence(value.into())
     }
+}
+
+/// Bounded dispatch read: only the effective version's price graph is loaded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RateCardPricingSnapshot {
+    pub root: RateCardRootV2,
+    pub effective_version: Option<RateCardVersionAny>,
+    pub next_effective_from: Option<i64>,
+}
+
+#[derive(QueryableByName)]
+struct RateBoundaryRow {
+    #[diesel(sql_type = Nullable<BigInt>)]
+    next_effective_from: Option<i64>,
 }
 
 #[derive(QueryableByName)]
@@ -190,6 +209,8 @@ struct RateRootRow {
     #[diesel(sql_type = Text)]
     currency_code: String,
     #[diesel(sql_type = BigInt)]
+    current_version_id: i64,
+    #[diesel(sql_type = BigInt)]
     revision: i64,
     #[diesel(sql_type = Nullable<BigInt>)]
     archived_at: Option<i64>,
@@ -219,6 +240,12 @@ struct RateVersionRow {
     cancellation_reason: Option<String>,
     #[diesel(sql_type = BigInt)]
     created_at: i64,
+}
+
+#[derive(QueryableByName)]
+struct RateScheduleRefRow {
+    #[diesel(sql_type = BigInt)]
+    schedule_id: i64,
 }
 
 #[derive(QueryableByName)]
@@ -895,6 +922,246 @@ impl CatalogV2Repository {
         Ok(values)
     }
 
+    pub async fn get_rate_card_for_pricing(
+        database: &DatabaseRuntime,
+        rate_card_id: i64,
+        pricing_at: i64,
+    ) -> Result<RateCardPricingSnapshot, CatalogV2PersistenceError> {
+        if pricing_at < 0 {
+            return Err(CatalogV2PersistenceError::Inconsistent);
+        }
+        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, {
+                use diesel::OptionalExtension;
+                use diesel_async::AsyncConnection;
+                conn.transaction(async move |conn| {
+                    let root = diesel_async::RunQueryDsl::get_result::<RateRootRow>(
+                        diesel::sql_query("SELECT id,name_key,name,description,billing_scene,currency_code,current_version_id,revision,archived_at,created_at,updated_at FROM rate_card WHERE id=$1")
+                            .bind::<BigInt,_>(rate_card_id), &mut *conn,
+                    ).await.map_err(PersistenceError::from)?;
+                    let root: RateCardRootV2 = root.try_into()?;
+                    let row = diesel_async::RunQueryDsl::get_result::<RateVersionRow>(
+                        diesel::sql_query("SELECT id,rate_card_id,version_no,effective_from,pricing_schema_version,canonical_sha256,cancelled_at,cancellation_reason,created_at FROM rate_card_version WHERE rate_card_id=$1 AND cancelled_at IS NULL AND effective_from<=$2 ORDER BY effective_from DESC,id DESC LIMIT 1")
+                            .bind::<BigInt,_>(rate_card_id).bind::<BigInt,_>(pricing_at), &mut *conn,
+                    ).await.optional().map_err(PersistenceError::from)?;
+                    let boundary = diesel_async::RunQueryDsl::get_result::<RateBoundaryRow>(
+                        diesel::sql_query("SELECT MIN(effective_from) AS next_effective_from FROM rate_card_version WHERE rate_card_id=$1 AND cancelled_at IS NULL AND effective_from>$2")
+                            .bind::<BigInt,_>(rate_card_id).bind::<BigInt,_>(pricing_at), &mut *conn,
+                    ).await.map_err(PersistenceError::from)?;
+                    let effective_version = match row {
+                        Some(row) => {
+                            let version = load_rate_card_version_mixed(conn, row, root.scene).await?;
+                            version.validate(&root).map_err(|_| CatalogV2PersistenceError::Inconsistent)?;
+                            Some(version)
+                        }
+                        None => None,
+                    };
+                    Ok(RateCardPricingSnapshot {
+                        root,
+                        effective_version,
+                        next_effective_from: boundary.next_effective_from,
+                    })
+                }).await
+            })
+        })).await
+    }
+
+    pub async fn get_rate_card_mixed(
+        database: &DatabaseRuntime,
+        rate_card_id: i64,
+        now: i64,
+    ) -> Result<RateCardAggregateMixed, CatalogV2PersistenceError> {
+        database
+            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, no_models, {
+                        use diesel_async::AsyncConnection;
+                        conn.transaction(async move |conn| {
+                            load_rate_card_mixed(conn, rate_card_id, now).await
+                        })
+                        .await
+                    })
+                })
+            })
+            .await
+    }
+
+    pub async fn list_rate_cards_mixed(
+        database: &DatabaseRuntime,
+        now: i64,
+    ) -> Result<Vec<RateCardAggregateMixed>, CatalogV2PersistenceError> {
+        database
+            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, no_models, {
+                        use diesel_async::AsyncConnection;
+                        conn.transaction(async move |conn| {
+                            let ids = diesel_async::RunQueryDsl::load::<IdRow>(
+                                diesel::sql_query("SELECT id FROM rate_card ORDER BY id"),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(PersistenceError::from)?;
+                            let mut result = Vec::with_capacity(ids.len());
+                            for row in ids {
+                                result.push(load_rate_card_mixed(conn, row.id, now).await?);
+                            }
+                            Ok(result)
+                        })
+                        .await
+                    })
+                })
+            })
+            .await
+    }
+
+    pub async fn get_rate_card_version_mixed(
+        database: &DatabaseRuntime,
+        version_id: i64,
+        now: i64,
+    ) -> Result<(RateCardRootV2, RateCardVersionAny), CatalogV2PersistenceError> {
+        #[derive(QueryableByName)]
+        struct OwnerRow {
+            #[diesel(sql_type = BigInt)]
+            rate_card_id: i64,
+        }
+        database
+            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, no_models, {
+                        use diesel_async::AsyncConnection;
+                        conn.transaction(async move |conn| {
+                            let owner = diesel_async::RunQueryDsl::get_result::<OwnerRow>(
+                                diesel::sql_query(
+                                    "SELECT rate_card_id FROM rate_card_version WHERE id=$1",
+                                )
+                                .bind::<BigInt, _>(version_id),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(PersistenceError::from)?;
+                            let aggregate =
+                                load_rate_card_mixed(conn, owner.rate_card_id, now).await?;
+                            let version = aggregate
+                                .versions
+                                .into_iter()
+                                .find(|value| value.id() == version_id)
+                                .ok_or(CatalogV2PersistenceError::Inconsistent)?;
+                            Ok((aggregate.root, version))
+                        })
+                        .await
+                    })
+                })
+            })
+            .await
+    }
+
+    pub async fn insert_rate_card_v3(
+        database: &DatabaseRuntime,
+        aggregate: RateCardAggregateMixed,
+        now: i64,
+    ) -> Result<(), CatalogV2PersistenceError> {
+        aggregate
+            .validate(now)
+            .map_err(|_| CatalogV2PersistenceError::Inconsistent)?;
+        if aggregate
+            .versions
+            .iter()
+            .any(|version| !matches!(version, RateCardVersionAny::V3(_)))
+        {
+            return Err(CatalogV2PersistenceError::Inconsistent);
+        }
+        let ids = std::sync::Arc::clone(database.id_generator());
+        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, {
+                use diesel_async::AsyncConnection;
+                conn.transaction(async move |conn| {
+                    diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO rate_card(id,name_key,name,description,billing_scene,currency_code,current_version_id,revision,archived_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)")
+                        .bind::<BigInt,_>(aggregate.root.id).bind::<Text,_>(&aggregate.root.name_key).bind::<Text,_>(&aggregate.root.name)
+                        .bind::<Nullable<Text>,_>(aggregate.root.description.as_deref()).bind::<Text,_>(scene_str(aggregate.root.scene))
+                        .bind::<Text,_>(aggregate.root.currency_code.as_str()).bind::<BigInt,_>(aggregate.current_version_id)
+                        .bind::<BigInt,_>(aggregate.root.revision).bind::<Nullable<BigInt>,_>(aggregate.root.archived_at)
+                        .bind::<BigInt,_>(aggregate.root.created_at).bind::<BigInt,_>(aggregate.root.updated_at), &mut *conn)
+                        .await.map_err(PersistenceError::from)?;
+                    for version in &aggregate.versions {
+                        let RateCardVersionAny::V3(value) = version else { return Err(CatalogV2PersistenceError::Inconsistent) };
+                        insert_rate_version_v3(conn, aggregate.root.scene, value, &ids).await?;
+                    }
+                    Ok(())
+                }).await
+            })
+        })).await
+    }
+
+    pub async fn commit_rate_card_version_v3(
+        database: &DatabaseRuntime,
+        rate_card_id: i64,
+        scene: BillingScene,
+        plan: RateCardVersionPlanV3,
+        now: i64,
+    ) -> Result<i64, CatalogV2PersistenceError> {
+        let RateCardVersionPlanV3::Create {
+            expected_revision,
+            new_revision,
+            version,
+        } = plan;
+        if version.rate_card_id != rate_card_id
+            || new_revision
+                != expected_revision
+                    .checked_add(1)
+                    .ok_or(CatalogV2PersistenceError::Inconsistent)?
+        {
+            return Err(CatalogV2PersistenceError::Inconsistent);
+        }
+        let ids = std::sync::Arc::clone(database.id_generator());
+        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, {
+                use diesel_async::AsyncConnection;
+                conn.transaction(async move |conn| {
+                    let affected = diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE rate_card SET current_version_id=$1,revision=$2,updated_at=$3 WHERE id=$4 AND revision=$5 AND archived_at IS NULL")
+                        .bind::<BigInt,_>(version.id).bind::<BigInt,_>(new_revision).bind::<BigInt,_>(now)
+                        .bind::<BigInt,_>(rate_card_id).bind::<BigInt,_>(expected_revision), &mut *conn)
+                        .await.map_err(PersistenceError::from)?;
+                    if affected != 1 { return Err(CatalogV2PersistenceError::RevisionConflict); }
+                    insert_rate_version_v3(conn, scene, &version, &ids).await?;
+                    load_rate_card_mixed(conn, rate_card_id, now).await?;
+                    Ok(version.id)
+                }).await
+            })
+        })).await
+    }
+
+    pub async fn cancel_rate_card_version_mixed(
+        database: &DatabaseRuntime,
+        rate_card_id: i64,
+        plan: RateCardCancellationPlanMixed,
+    ) -> Result<(), CatalogV2PersistenceError> {
+        let RateCardCancellationPlanMixed::Cancel {
+            expected_revision,
+            new_revision,
+            version_id,
+            cancelled_at,
+            reason,
+        } = plan;
+        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, {
+                use diesel_async::AsyncConnection;
+                conn.transaction(async move |conn| {
+                    let root = diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE rate_card SET revision=$1,updated_at=$2 WHERE id=$3 AND revision=$4 AND archived_at IS NULL")
+                        .bind::<BigInt,_>(new_revision).bind::<BigInt,_>(cancelled_at).bind::<BigInt,_>(rate_card_id)
+                        .bind::<BigInt,_>(expected_revision), &mut *conn).await.map_err(PersistenceError::from)?;
+                    if root != 1 { return Err(CatalogV2PersistenceError::RevisionConflict); }
+                    let changed = diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE rate_card_version SET cancelled_at=$1,cancellation_reason=$2 WHERE id=$3 AND rate_card_id=$4 AND cancelled_at IS NULL AND effective_from>$1")
+                        .bind::<BigInt,_>(cancelled_at).bind::<Text,_>(&reason).bind::<BigInt,_>(version_id)
+                        .bind::<BigInt,_>(rate_card_id), &mut *conn).await.map_err(PersistenceError::from)?;
+                    if changed != 1 { return Err(CatalogV2PersistenceError::InvalidBinding); }
+                    load_rate_card_mixed(conn, rate_card_id, cancelled_at).await?;
+                    Ok(())
+                }).await
+            })
+        })).await
+    }
+
     pub async fn get_rate_card_version(
         database: &DatabaseRuntime,
         version_id: i64,
@@ -1421,18 +1688,58 @@ where
     Vec<u8>: ToSql<Binary, C::Backend> + FromSql<Binary, C::Backend>,
     RateRootRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
     RateVersionRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
+    RateScheduleRefRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
     PriceProfileRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
     ScheduleWindowRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
     PriceBandRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
     PriceItemRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
     SpecPriceRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
 {
-    use cyder_domain::{
-        canonical::ContentDigest,
-        cost::rate_card::{CurrencyCode, v2::PricingPayloadV2},
-    };
+    let mixed = load_rate_card_mixed(conn, rate_card_id, now).await?;
+    let versions = mixed
+        .versions
+        .into_iter()
+        .map(|version| match version {
+            RateCardVersionAny::V2(value) => Ok(value),
+            RateCardVersionAny::V3(_) => Err(CatalogV2PersistenceError::Inconsistent),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(RateCardAggregateV2 {
+        root: mixed.root,
+        versions,
+    })
+}
+
+async fn load_rate_card_mixed<C>(
+    conn: &mut C,
+    rate_card_id: i64,
+    now: i64,
+) -> Result<RateCardAggregateMixed, CatalogV2PersistenceError>
+where
+    C: diesel_async::AsyncConnection + Send,
+    for<'a> &'a mut C: diesel_async::RunQueryDsl<C>,
+    C::Backend: 'static
+        + DieselReserveSpecialization
+        + HasSqlType<BigInt>
+        + HasSqlType<Binary>
+        + HasSqlType<Bool>
+        + HasSqlType<Text>,
+    i64: ToSql<BigInt, C::Backend> + FromSql<BigInt, C::Backend>,
+    bool: ToSql<Bool, C::Backend> + FromSql<Bool, C::Backend>,
+    str: ToSql<Text, C::Backend>,
+    String: FromSql<Text, C::Backend>,
+    Vec<u8>: ToSql<Binary, C::Backend> + FromSql<Binary, C::Backend>,
+    RateRootRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
+    RateVersionRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
+    RateScheduleRefRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
+    PriceProfileRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
+    ScheduleWindowRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
+    PriceBandRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
+    PriceItemRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
+    SpecPriceRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
+{
     let root = diesel_async::RunQueryDsl::get_result::<RateRootRow>(
-        diesel::sql_query("SELECT id,name_key,name,description,billing_scene,currency_code,revision,archived_at,created_at,updated_at FROM rate_card WHERE id=$1")
+        diesel::sql_query("SELECT id,name_key,name,description,billing_scene,currency_code,current_version_id,revision,archived_at,created_at,updated_at FROM rate_card WHERE id=$1")
             .bind::<BigInt, _>(rate_card_id),
         &mut *conn,
     )
@@ -1448,117 +1755,223 @@ where
     .map_err(PersistenceError::from)?;
     let mut versions = Vec::with_capacity(rows.len());
     for row in rows {
-        let profiles = diesel_async::RunQueryDsl::load::<PriceProfileRow>(
-            diesel::sql_query("SELECT id,profile_kind,timezone,tier_measure,tier_direction,tier_modality,tier_cache,tier_purpose FROM rate_price_profile WHERE rate_card_version_id=$1 ORDER BY profile_kind")
-                .bind::<BigInt, _>(row.id),
-            &mut *conn,
-        )
-        .await
-        .map_err(PersistenceError::from)?;
-        let mut standard = None;
-        let mut periodic_default = None;
-        let mut periodic_alternate = None;
-        let mut default_timezone = None;
-        let mut alternate_timezone = None;
-        let mut default_profile_id = None;
-        for profile in profiles {
-            let profile_value = load_price_profile(conn, &profile).await?;
-            match profile.profile_kind.as_str() {
-                "STANDARD" if standard.is_none() => standard = Some(profile_value),
-                "PERIODIC_DEFAULT" if periodic_default.is_none() => {
-                    periodic_default = Some(profile_value);
-                    default_timezone = profile.timezone;
-                    default_profile_id = Some(profile.id);
-                }
-                "PERIODIC_ALTERNATE" if periodic_alternate.is_none() => {
-                    periodic_alternate = Some(profile_value);
-                    alternate_timezone = profile.timezone;
-                }
-                _ => return Err(CatalogV2PersistenceError::Inconsistent),
-            }
-        }
-        let scheduled = match (
-            periodic_default,
-            periodic_alternate,
-            default_timezone,
-            alternate_timezone,
-            default_profile_id,
-        ) {
-            (
-                Some(default_profile),
-                Some(alternate_profile),
-                Some(default_timezone),
-                Some(alternate_timezone),
-                Some(profile_id),
-            ) if default_timezone == alternate_timezone => {
-                let window_rows = diesel_async::RunQueryDsl::load::<ScheduleWindowRow>(
-                    diesel::sql_query("SELECT ordinal,day_selector,weekdays_mask,start_minute,end_minute FROM rate_schedule_window WHERE price_profile_id=$1 ORDER BY ordinal")
-                        .bind::<BigInt, _>(profile_id),
-                    &mut *conn,
-                )
-                .await
-                .map_err(PersistenceError::from)?;
-                let windows = window_rows
-                    .into_iter()
-                    .map(window_from_row)
-                    .collect::<Result<Vec<_>, _>>()?;
-                Some(cyder_domain::cost::rate_card::v2::ScheduledPricingV2 {
-                    default_profile,
-                    alternate_profile,
-                    timezone: default_timezone,
-                    windows,
-                })
-            }
-            (None, None, None, None, None) => None,
-            _ => return Err(CatalogV2PersistenceError::Inconsistent),
-        };
-        let validated = ValidatedPricingPayloadV2::try_new(
-            scene,
-            PricingPayloadV2 {
-                standard,
-                scheduled,
-            },
-        )
-        .map_err(|_| CatalogV2PersistenceError::Inconsistent)?;
-        let stored_digest = ContentDigest::try_from_slice(&row.canonical_sha256)
-            .map_err(|_| CatalogV2PersistenceError::Inconsistent)?;
-        if validated.digest() != stored_digest {
-            return Err(CatalogV2PersistenceError::Inconsistent);
-        }
-        versions.push(cyder_domain::cost::rate_card::v2::RateCardVersionV2 {
-            id: row.id,
-            rate_card_id: row.rate_card_id,
-            version_no: row.version_no,
-            effective_from: row.effective_from,
-            pricing_schema_version: u32::try_from(row.pricing_schema_version)
-                .map_err(|_| CatalogV2PersistenceError::Inconsistent)?,
-            pricing_payload: validated.canonical().to_owned(),
-            payload_hash: stored_digest,
-            cancelled_at: row.cancelled_at,
-            cancellation_reason: row.cancellation_reason,
-            created_at: row.created_at,
-        });
+        versions.push(load_rate_card_version_mixed(conn, row, scene).await?);
     }
-    let aggregate = RateCardAggregateV2 {
-        root: cyder_domain::cost::rate_card::v2::RateCardRootV2 {
-            id: root.id,
-            name_key: root.name_key,
-            name: root.name,
-            description: root.description,
-            scene,
-            currency_code: CurrencyCode::parse(&root.currency_code)
-                .map_err(|_| CatalogV2PersistenceError::Inconsistent)?,
-            archived_at: root.archived_at,
-            revision: root.revision,
-            created_at: root.created_at,
-            updated_at: root.updated_at,
-        },
+    let aggregate = RateCardAggregateMixed {
+        current_version_id: root.current_version_id,
+        root: root.try_into()?,
         versions,
     };
     aggregate
         .validate(now)
         .map_err(|_| CatalogV2PersistenceError::Inconsistent)?;
     Ok(aggregate)
+}
+
+impl TryFrom<RateRootRow> for RateCardRootV2 {
+    type Error = CatalogV2PersistenceError;
+
+    fn try_from(root: RateRootRow) -> Result<Self, Self::Error> {
+        Ok(Self {
+            id: root.id,
+            name_key: root.name_key,
+            name: root.name,
+            description: root.description,
+            scene: parse_scene(&root.billing_scene)?,
+            currency_code: cyder_domain::cost::rate_card::CurrencyCode::parse(&root.currency_code)
+                .map_err(|_| CatalogV2PersistenceError::Inconsistent)?,
+            archived_at: root.archived_at,
+            revision: root.revision,
+            created_at: root.created_at,
+            updated_at: root.updated_at,
+        })
+    }
+}
+
+async fn load_rate_card_version_mixed<C>(
+    conn: &mut C,
+    row: RateVersionRow,
+    scene: BillingScene,
+) -> Result<RateCardVersionAny, CatalogV2PersistenceError>
+where
+    C: diesel_async::AsyncConnection + Send,
+    for<'a> &'a mut C: diesel_async::RunQueryDsl<C>,
+    C::Backend: 'static
+        + DieselReserveSpecialization
+        + HasSqlType<BigInt>
+        + HasSqlType<Binary>
+        + HasSqlType<Bool>
+        + HasSqlType<Text>,
+    i64: ToSql<BigInt, C::Backend> + FromSql<BigInt, C::Backend>,
+    bool: ToSql<Bool, C::Backend> + FromSql<Bool, C::Backend>,
+    str: ToSql<Text, C::Backend>,
+    String: FromSql<Text, C::Backend>,
+    Vec<u8>: ToSql<Binary, C::Backend> + FromSql<Binary, C::Backend>,
+    RateScheduleRefRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
+    PriceProfileRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
+    ScheduleWindowRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
+    PriceBandRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
+    PriceItemRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
+    SpecPriceRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
+{
+    use cyder_domain::{canonical::ContentDigest, cost::rate_card::v2::PricingPayloadV2};
+    let profiles = diesel_async::RunQueryDsl::load::<PriceProfileRow>(
+        diesel::sql_query("SELECT id,profile_kind,timezone,tier_measure,tier_direction,tier_modality,tier_cache,tier_purpose FROM rate_price_profile WHERE rate_card_version_id=$1 ORDER BY profile_kind")
+            .bind::<BigInt, _>(row.id),
+        &mut *conn,
+    )
+    .await
+    .map_err(PersistenceError::from)?;
+    let mut standard = None;
+    let mut periodic_default = None;
+    let mut periodic_alternate = None;
+    let mut default_timezone = None;
+    let mut alternate_timezone = None;
+    let mut default_profile_id = None;
+    for profile in profiles {
+        let profile_value = load_price_profile(conn, &profile).await?;
+        match profile.profile_kind.as_str() {
+            "STANDARD" if standard.is_none() => standard = Some(profile_value),
+            "PERIODIC_DEFAULT" if periodic_default.is_none() => {
+                periodic_default = Some(profile_value);
+                default_timezone = profile.timezone;
+                default_profile_id = Some(profile.id);
+            }
+            "PERIODIC_ALTERNATE" if periodic_alternate.is_none() => {
+                periodic_alternate = Some(profile_value);
+                alternate_timezone = profile.timezone;
+            }
+            _ => return Err(CatalogV2PersistenceError::Inconsistent),
+        }
+    }
+    let stored_digest = ContentDigest::try_from_slice(&row.canonical_sha256)
+        .map_err(|_| CatalogV2PersistenceError::Inconsistent)?;
+    let refs = diesel_async::RunQueryDsl::load::<RateScheduleRefRow>(
+        diesel::sql_query(
+            "SELECT schedule_id FROM rate_card_schedule_ref WHERE rate_card_version_id=$1",
+        )
+        .bind::<BigInt, _>(row.id),
+        &mut *conn,
+    )
+    .await
+    .map_err(PersistenceError::from)?;
+    Ok(match row.pricing_schema_version {
+        2 if refs.is_empty() => {
+            let scheduled = match (
+                periodic_default,
+                periodic_alternate,
+                default_timezone,
+                alternate_timezone,
+                default_profile_id,
+            ) {
+                (
+                    Some(default_profile),
+                    Some(alternate_profile),
+                    Some(default_timezone),
+                    Some(alternate_timezone),
+                    Some(profile_id),
+                ) if default_timezone == alternate_timezone => {
+                    let window_rows = diesel_async::RunQueryDsl::load::<ScheduleWindowRow>(
+                        diesel::sql_query("SELECT ordinal,day_selector,weekdays_mask,start_minute,end_minute FROM rate_schedule_window WHERE price_profile_id=$1 ORDER BY ordinal")
+                            .bind::<BigInt,_>(profile_id), &mut *conn,
+                    ).await.map_err(PersistenceError::from)?;
+                    let windows = window_rows
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, window)| {
+                            if window.ordinal
+                                != i64::try_from(index)
+                                    .map_err(|_| CatalogV2PersistenceError::Inconsistent)?
+                            {
+                                return Err(CatalogV2PersistenceError::Inconsistent);
+                            }
+                            window_from_row(window)
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Some(cyder_domain::cost::rate_card::v2::ScheduledPricingV2 {
+                        default_profile,
+                        alternate_profile,
+                        timezone: default_timezone,
+                        windows,
+                    })
+                }
+                (None, None, None, None, None) => None,
+                _ => return Err(CatalogV2PersistenceError::Inconsistent),
+            };
+            let validated = ValidatedPricingPayloadV2::try_new(
+                scene,
+                PricingPayloadV2 {
+                    standard,
+                    scheduled,
+                },
+            )
+            .map_err(|_| CatalogV2PersistenceError::Inconsistent)?;
+            if validated.digest() != stored_digest {
+                return Err(CatalogV2PersistenceError::Inconsistent);
+            }
+            RateCardVersionAny::V2(RateCardVersionV2 {
+                id: row.id,
+                rate_card_id: row.rate_card_id,
+                version_no: row.version_no,
+                effective_from: row.effective_from,
+                pricing_schema_version: 2,
+                pricing_payload: validated.canonical().to_owned(),
+                payload_hash: stored_digest,
+                cancelled_at: row.cancelled_at,
+                cancellation_reason: row.cancellation_reason,
+                created_at: row.created_at,
+            })
+        }
+        3 if default_timezone.is_none() && alternate_timezone.is_none() => {
+            let scheduled = match (
+                periodic_default,
+                periodic_alternate,
+                default_profile_id,
+                refs.as_slice(),
+            ) {
+                (Some(default_profile), Some(alternate_profile), Some(profile_id), [reference]) => {
+                    let windows = diesel_async::RunQueryDsl::load::<ScheduleWindowRow>(
+                        diesel::sql_query("SELECT ordinal,day_selector,weekdays_mask,start_minute,end_minute FROM rate_schedule_window WHERE price_profile_id=$1")
+                            .bind::<BigInt,_>(profile_id), &mut *conn,
+                    ).await.map_err(PersistenceError::from)?;
+                    if !windows.is_empty() {
+                        return Err(CatalogV2PersistenceError::Inconsistent);
+                    }
+                    Some(ScheduledPricingV3 {
+                        default_profile,
+                        alternate_profile,
+                        schedule_id: reference.schedule_id,
+                    })
+                }
+                (None, None, None, []) => None,
+                _ => return Err(CatalogV2PersistenceError::Inconsistent),
+            };
+            let validated = ValidatedPricingPayloadV3::try_new(
+                scene,
+                PricingPayloadV3 {
+                    standard,
+                    scheduled,
+                },
+            )
+            .map_err(|_| CatalogV2PersistenceError::Inconsistent)?;
+            if validated.digest() != stored_digest {
+                return Err(CatalogV2PersistenceError::Inconsistent);
+            }
+            RateCardVersionAny::V3(RateCardVersionV3 {
+                id: row.id,
+                rate_card_id: row.rate_card_id,
+                version_no: row.version_no,
+                effective_from: row.effective_from,
+                pricing_schema_version: 3,
+                pricing_payload: validated.canonical().to_owned(),
+                payload_hash: stored_digest,
+                cancelled_at: row.cancelled_at,
+                cancellation_reason: row.cancellation_reason,
+                created_at: row.created_at,
+            })
+        }
+        _ => return Err(CatalogV2PersistenceError::Inconsistent),
+    })
 }
 
 async fn load_price_profile<C>(
@@ -1870,6 +2283,77 @@ fn parse_usage_scope(
         "INVOCATION" => cyder_domain::usage::v2::UsageObservationScope::Invocation,
         _ => return Err(CatalogV2PersistenceError::Inconsistent),
     })
+}
+
+async fn insert_rate_version_v3<C>(
+    conn: &mut C,
+    scene: BillingScene,
+    version: &RateCardVersionV3,
+    ids: &cyder_domain::id::IdGenerator,
+) -> Result<(), CatalogV2PersistenceError>
+where
+    C: diesel_async::AsyncConnection + Send,
+    for<'a> &'a mut C: diesel_async::RunQueryDsl<C>,
+    C::Backend: 'static
+        + DieselReserveSpecialization
+        + HasSqlType<BigInt>
+        + HasSqlType<Binary>
+        + HasSqlType<Bool>
+        + HasSqlType<Text>,
+    i64: ToSql<BigInt, C::Backend> + FromSql<BigInt, C::Backend>,
+    bool: ToSql<Bool, C::Backend> + FromSql<Bool, C::Backend>,
+    str: ToSql<Text, C::Backend>,
+    String: FromSql<Text, C::Backend>,
+    Vec<u8>: ToSql<Binary, C::Backend>,
+    CountRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
+{
+    let pricing =
+        ValidatedPricingPayloadV3::decode(scene, &version.pricing_payload, version.payload_hash)
+            .map_err(|_| CatalogV2PersistenceError::Inconsistent)?;
+    if version.pricing_schema_version != 3 {
+        return Err(CatalogV2PersistenceError::Inconsistent);
+    }
+    if let Some(schedule_id) = pricing.schedule_id() {
+        let existing = diesel_async::RunQueryDsl::get_result::<CountRow>(diesel::sql_query(
+            "SELECT COUNT(*) AS count FROM pricing_schedule s JOIN pricing_schedule_version v ON v.schedule_id=s.id WHERE s.id=$1 AND s.archived_at IS NULL AND v.cancelled_at IS NULL AND v.effective_from<=$2"
+        ).bind::<BigInt,_>(schedule_id).bind::<BigInt,_>(version.effective_from), &mut *conn)
+            .await.map_err(PersistenceError::from)?;
+        if existing.count == 0 {
+            return Err(CatalogV2PersistenceError::InvalidBinding);
+        }
+    }
+    diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO rate_card_version(id,rate_card_id,version_no,effective_from,pricing_schema_version,canonical_sha256,cancelled_at,cancellation_reason,created_at) VALUES($1,$2,$3,$4,3,$5,$6,$7,$8)")
+        .bind::<BigInt,_>(version.id).bind::<BigInt,_>(version.rate_card_id).bind::<BigInt,_>(version.version_no)
+        .bind::<BigInt,_>(version.effective_from).bind::<Binary,_>(version.payload_hash.as_bytes().to_vec())
+        .bind::<Nullable<BigInt>,_>(version.cancelled_at).bind::<Nullable<Text>,_>(version.cancellation_reason.as_deref())
+        .bind::<BigInt,_>(version.created_at), &mut *conn).await.map_err(PersistenceError::from)?;
+    if let Some(profile) = &pricing.payload().standard {
+        insert_price_profile(conn, version.id, "STANDARD", None, profile, ids).await?;
+    }
+    if let Some(scheduled) = &pricing.payload().scheduled {
+        insert_price_profile(
+            conn,
+            version.id,
+            "PERIODIC_DEFAULT",
+            None,
+            &scheduled.default_profile,
+            ids,
+        )
+        .await?;
+        insert_price_profile(
+            conn,
+            version.id,
+            "PERIODIC_ALTERNATE",
+            None,
+            &scheduled.alternate_profile,
+            ids,
+        )
+        .await?;
+        diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO rate_card_schedule_ref(rate_card_version_id,rate_card_id,schedule_id) VALUES($1,$2,$3)")
+            .bind::<BigInt,_>(version.id).bind::<BigInt,_>(version.rate_card_id).bind::<BigInt,_>(scheduled.schedule_id), &mut *conn)
+            .await.map_err(PersistenceError::from)?;
+    }
+    Ok(())
 }
 
 async fn insert_rate_version_graph<C>(

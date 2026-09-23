@@ -25,7 +25,7 @@ pub(crate) struct FrozenRequestEvidence {
     pub(crate) diagnostic_events: Vec<DiagnosticEventV5>,
     pub(crate) artifact_captures: Vec<ArtifactCaptureHandle>,
     pub(crate) credit_lease: Option<CreditRuntimeLease>,
-    pub(crate) dispatch_pricing: Option<cyder_domain::cost::preflight::FrozenDispatchPricingV3>,
+    pub(crate) dispatch_pricing: Option<cyder_domain::cost::preflight::FrozenDispatchPricingV4>,
     pub(crate) billing_profiles: Vec<cyder_database::terminal_v17::BillingProfileSnapshotV17>,
     pub(crate) diagnostic_context:
         Option<cyder_domain::model_diagnostics::DiagnosticRequestContext>,
@@ -61,7 +61,7 @@ impl FrozenRequestEvidence {
         }
 
         let sequence = writer.allocate_submission_sequence();
-        let input = match build_terminal_input_v17(
+        let input = match build_terminal_input_v18(
             writer.allocate_record_id(),
             request_record,
             usage_fact,
@@ -74,7 +74,7 @@ impl FrozenRequestEvidence {
             Err(reason) => {
                 crate::error_event!(
                     "persistence.request_record_freeze_failed",
-                    field = "v17_envelope",
+                    field = "v18_envelope",
                     reason = reason,
                 );
                 writer.complete_freeze_gap(
@@ -87,9 +87,9 @@ impl FrozenRequestEvidence {
             }
         };
         if let Some(completion) = completion.as_mut() {
-            completion.set_envelope(&input.envelope);
+            completion.set_envelope_v18(&input.envelope);
         }
-        process_metrics.record_terminal_graph(&input.envelope, &diagnostic_events);
+        process_metrics.record_terminal_graph_v18(&input.envelope, &diagnostic_events);
         let submission = EvidenceSubmission::with_resources(
             sequence,
             input,
@@ -105,24 +105,27 @@ impl FrozenRequestEvidence {
     }
 }
 
-fn build_terminal_input_v17(
+fn build_terminal_input_v18(
     record_id: i64,
     record: RequestRecord,
     usage_fact: cyder_domain::usage::v2::RequestUsageFact,
-    dispatch_pricing: Option<cyder_domain::cost::preflight::FrozenDispatchPricingV3>,
+    dispatch_pricing: Option<cyder_domain::cost::preflight::FrozenDispatchPricingV4>,
     billing_profiles: Vec<cyder_database::terminal_v17::BillingProfileSnapshotV17>,
     artifact_initial_manifests: Vec<cyder_domain::request_evidence::ArtifactInitialManifestV4>,
     diagnostic_context: Option<cyder_domain::model_diagnostics::DiagnosticRequestContext>,
-) -> Result<cyder_database::terminal_v17::TerminalRequestInputV17, &'static str> {
-    use cyder_database::terminal_v17::{ChannelSnapshotInputV17, TerminalRequestInputV17};
+) -> Result<cyder_database::terminal_v18::TerminalRequestInputV18, &'static str> {
+    use cyder_database::terminal_v18::{ChannelSnapshotInputV17, TerminalRequestInputV18};
     use cyder_domain::{
-        cost::rating::v4::rate_cost_fact_v4,
+        cost::rating::v5::rate_cost_fact_v5,
         credit::{AccountCurrency, settlement_v2::TerminalCreditSettlementDraftV2},
         enums::{ActualResponseMode, ExecutionStage, RequestRecordStatus},
-        request_evidence::v17::{
-            CreditAccountSnapshotV17, EvidenceDiagnosticCodeV17, EvidenceDiagnosticV17,
-            EvidenceEnvelopeV17, EvidenceEnvelopeV17Input, EvidenceTerminalStageV17,
-            EvidenceTerminalStatusV17, EvidenceTerminalV17, ExecutionSnapshotV17, RequestRecordV17,
+        request_evidence::{
+            v17::{
+                CreditAccountSnapshotV17, EvidenceDiagnosticCodeV17, EvidenceDiagnosticV17,
+                EvidenceTerminalStageV17, EvidenceTerminalStatusV17, EvidenceTerminalV17,
+                ExecutionSnapshotV17, RequestRecordV17,
+            },
+            v18::{EvidenceEnvelopeV18, EvidenceEnvelopeV18Input},
         },
         usage::v2::{UsageFactCompleteness, UsageFactFinality},
     };
@@ -187,9 +190,9 @@ fn build_terminal_input_v17(
 
     let (usage_fact, rating_context, cost_fact, terminal_credit, execution, channel) = if dispatched
     {
-        let pricing = dispatch_pricing.ok_or("dispatched request is missing V3 pricing")?;
+        let pricing = dispatch_pricing.ok_or("dispatched request is missing V4 pricing")?;
         let usage = usage_fact;
-        let cost = rate_cost_fact_v4(&usage, &pricing.rating).map_err(|_| "V4 rating failed")?;
+        let cost = rate_cost_fact_v5(&usage, &pricing.rating).map_err(|_| "V5 rating failed")?;
         let credit = pricing
             .credit
             .as_ref()
@@ -210,8 +213,8 @@ fn build_terminal_input_v17(
                     facts.api_key.id,
                     credit.credit_account_id,
                     credit.account_currency,
-                    &cost,
-                    &pricing.rating,
+                    cost.calculation_fact(),
+                    pricing.rating.calculation_context(),
                 )
                 .map_err(|_| "V2 credit settlement failed")?
                 .ok_or("metered request is missing terminal credit settlement")?,
@@ -339,7 +342,7 @@ fn build_terminal_input_v17(
         push_diagnostic(EvidenceDiagnosticCodeV17::ArtifactCaptureFailed);
     }
 
-    let envelope = EvidenceEnvelopeV17::try_new(EvidenceEnvelopeV17Input {
+    let envelope = EvidenceEnvelopeV18::try_new(EvidenceEnvelopeV18Input {
         request_record,
         usage_fact,
         rating_context,
@@ -348,7 +351,7 @@ fn build_terminal_input_v17(
         diagnostics,
         artifact_initial_manifests,
     })
-    .map_err(|_| "invalid V17 evidence graph")?;
+    .map_err(|_| "invalid V18 evidence graph")?;
 
     let error = facts.outcome.error.as_ref();
     let requested_model_name = facts
@@ -374,7 +377,7 @@ fn build_terminal_input_v17(
             .map_err(|_| "invalid diagnostic request context")
         })
         .transpose()?;
-    Ok(TerminalRequestInputV17 {
+    Ok(TerminalRequestInputV18 {
         record_id,
         api_key_version_id: facts.api_key.version_id,
         api_key_credential_id: facts.api_key.credential_id,

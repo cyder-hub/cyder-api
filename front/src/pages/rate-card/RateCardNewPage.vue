@@ -24,19 +24,19 @@ import {
   validateRateCardIdentity,
 } from "./composables/rateCardCreateState";
 import {
-  buildPricingPayload,
-  createEmptyPricingEditor,
-} from "./composables/pricingProfileEditor";
+  buildPricingV3Payload,
+  createEmptyPricingV3Editor,
+} from "./composables/pricingProfileV3Editor";
 
 const router = useRouter();
 const { t } = useI18n();
 const form = ref(createRateCardCreateState());
-const editor = ref(createEmptyPricingEditor(form.value.scene));
+const editor = ref(createEmptyPricingV3Editor(form.value.scene));
 const issues = ref<{ path: string; code: string; message: string }[]>([]);
 const error = ref<string | null>(null);
 const submitting = ref(false);
 const previewOpen = ref(false);
-const previewPricing = ref<ReturnType<typeof buildPricingPayload> | null>(null);
+const previewPricing = ref<ReturnType<typeof buildPricingV3Payload> | null>(null);
 const scenes: BillingScene[] = [
   "CONVERSATION",
   "IMAGE_GENERATION",
@@ -50,19 +50,19 @@ const validation = computed(() => validateRateCardIdentity(form.value));
 
 function changeScene(value: unknown): void {
   form.value.scene = String(value) as BillingScene;
-  editor.value = createEmptyPricingEditor(form.value.scene);
+  editor.value = createEmptyPricingV3Editor(form.value.scene);
   issues.value = [];
   previewOpen.value = false;
 }
 function preview(): void {
-  const result = buildPricingPayload(editor.value, form.value.scene);
+  const result = buildPricingV3Payload(editor.value, form.value.scene);
   previewPricing.value = result;
   issues.value = result.ok ? [] : result.issues;
   previewOpen.value = result.ok;
 }
 async function submit(): Promise<void> {
   if (!validation.value.valid || submitting.value) return;
-  const result = buildPricingPayload(editor.value, form.value.scene);
+  const result = buildPricingV3Payload(editor.value, form.value.scene);
   if (!result.ok) {
     issues.value = result.issues;
     return;
@@ -71,6 +71,7 @@ async function submit(): Promise<void> {
   error.value = null;
   try {
     const created = await createRateCard({
+      pricing_schema_version: 3,
       name: form.value.name.trim(),
       description: form.value.description.trim() || null,
       scene: form.value.scene,
@@ -170,7 +171,7 @@ async function submit(): Promise<void> {
       <ul class="mt-2 space-y-1">
         <li v-for="issue in issues" :key="`${issue.path}:${issue.code}`">
           <span class="font-mono">{{ issue.path }}</span
-          >: {{ issue.message }}
+          >: {{ issue.code === "schedule_required" ? $t("rateCardV3.scheduleRequired") : issue.message }}
         </li>
       </ul>
     </div>

@@ -72,10 +72,10 @@ fn r102_postgres() {
     assert!(
         gate.status.success()
             && gate_stdout.contains("backend=postgres")
-            && gate_stdout.contains("tables=69")
-            && gate_stdout.contains("columns=698")
+            && gate_stdout.contains("tables=77")
+            && gate_stdout.contains("columns=740")
             && gate_stdout.contains("max_columns=26")
-            && gate_stdout.contains("cases=19 status=passed"),
+            && gate_stdout.contains("cases=20 status=passed"),
         "current native PostgreSQL gate failed\n{}\n{}",
         gate_stdout,
         String::from_utf8_lossy(&gate.stderr)

@@ -9,7 +9,7 @@ pub(super) enum SubmissionPhase {
 pub(super) struct BufferedSubmission {
     pub(super) sequence: SubmissionSequence,
     pub(super) request_id: RequestRecordId,
-    pub(super) input: Option<TerminalRequestInputV17>,
+    pub(super) input: Option<TerminalRequestInput>,
     pub(super) resources: SubmissionResources,
     pub(super) _reservation: ByteReservation,
     pub(super) shared: Arc<WriterShared>,
@@ -20,14 +20,14 @@ pub(super) struct BufferedSubmission {
 impl BufferedSubmission {
     pub(super) fn new(
         sequence: SubmissionSequence,
-        input: TerminalRequestInputV17,
+        input: TerminalRequestInput,
         resources: SubmissionResources,
         reservation: ByteReservation,
         shared: Arc<WriterShared>,
     ) -> Self {
         Self {
             sequence,
-            request_id: input.envelope.request_id().clone(),
+            request_id: input.request_id().clone(),
             input: Some(input),
             resources,
             _reservation: reservation,
@@ -42,7 +42,7 @@ impl BufferedSubmission {
         self.shared.mark_in_flight();
     }
 
-    pub(super) fn take_input(&mut self) -> TerminalRequestInputV17 {
+    pub(super) fn take_input(&mut self) -> TerminalRequestInput {
         self.input
             .take()
             .expect("buffered terminal Evidence input should be consumed once")

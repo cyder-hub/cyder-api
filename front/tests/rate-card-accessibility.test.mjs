@@ -4,11 +4,12 @@ import { readFile } from "node:fs/promises";
 const read = (path) => readFile(new URL(path, import.meta.url), "utf8");
 
 test("Rate Card icon controls expose names and every top-level field is labelled", async () => {
-  const [editor, specEditor, list, create] = await Promise.all([
+  const [editor, specEditor, list, create, schedulePicker] = await Promise.all([
     read("../src/pages/rate-card/components/RateCardVersionEditor.vue"),
     read("../src/pages/rate-card/components/RateCardSpecPriceEditor.vue"),
     read("../src/pages/rate-card/RateCardPage.vue"),
     read("../src/pages/rate-card/RateCardNewPage.vue"),
+    read("../src/pages/rate-card/components/RateCardSchedulePicker.vue"),
   ]);
   const iconButtons =
     `${editor}\n${specEditor}`.match(
@@ -19,7 +20,6 @@ test("Rate Card icon controls expose names and every top-level field is labelled
   for (const id of [
     "rate-card-effective-from",
     "rate-card-pricing-mode",
-    "rate-card-timezone",
     "rate-card-tier-basis",
   ]) {
     assert.match(editor, new RegExp(`for="${id}"`));
@@ -42,7 +42,10 @@ test("Rate Card icon controls expose names and every top-level field is labelled
     assert.match(create, new RegExp(`for="${id}"`));
     assert.match(create, new RegExp(`id="${id}"`));
   }
-  assert.match(editor, /splitCrossMidnightWindow/);
+  assert.match(editor, /RateCardSchedulePicker/);
+  assert.doesNotMatch(editor, /splitCrossMidnightWindow|EXPLICIT_DAYS|editor\.windows/);
+  assert.match(schedulePicker, /for="rate-card-schedule-search"/);
+  assert.match(schedulePicker, /id="rate-card-schedule-search"/);
   assert.match(specEditor, /specRows\.splice/);
 });
 
@@ -117,9 +120,9 @@ test("preview is read-only and persistence always rebuilds and validates the dra
     read("../src/pages/rate-card/RateCardNewPage.vue"),
     read("../src/pages/rate-card/components/RateCardVersionPreview.vue"),
   ]);
-  assert.match(edit, /buildPricingPayload/);
+  assert.match(edit, /buildPricingV3Payload/);
   assert.match(edit, /createRateCardVersion/);
-  assert.match(create, /buildPricingPayload/);
+  assert.match(create, /buildPricingV3Payload/);
   assert.match(create, /createRateCard/);
   assert.match(preview, /Read-only|previewExact/);
   assert.doesNotMatch(

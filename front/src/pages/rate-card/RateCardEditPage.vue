@@ -20,16 +20,16 @@ import {
   buildRateCardLifecycleCapabilities,
 } from "./composables/rateCardEditState";
 import {
-  buildPricingPayload,
-  createEmptyPricingEditor,
-  hydratePricingEditor,
-} from "./composables/pricingProfileEditor";
+  buildPricingV3Payload,
+  createEmptyPricingV3Editor,
+  hydratePricingV3Editor,
+} from "./composables/pricingProfileV3Editor";
 
 const route = useRoute();
 const router = useRouter();
 const { t } = useI18n();
 const store = useRateCardStore();
-const editor = ref<ReturnType<typeof createEmptyPricingEditor> | null>(null);
+const editor = ref<ReturnType<typeof createEmptyPricingV3Editor> | null>(null);
 const baseline = ref("");
 const editorOpen = ref(false);
 const previewOpen = ref(false);
@@ -46,13 +46,13 @@ const dirty = computed(
 );
 const previewPayload = computed(() => {
   if (!editor.value || !detail.value) return null;
-  const result = buildPricingPayload(editor.value, detail.value.scene);
+  const result = buildPricingV3Payload(editor.value, detail.value.scene);
   return result.ok ? result.pricing : null;
 });
 
 function resetEditor(): void {
   if (!detail.value) return;
-  editor.value = createEmptyPricingEditor(detail.value.scene);
+  editor.value = createEmptyPricingV3Editor(detail.value.scene);
   baseline.value = buildRateCardEditorSnapshot(editor.value);
   issues.value = [];
 }
@@ -66,8 +66,8 @@ function openEditor(versionId?: number): void {
     ? detail.value.versions.find((candidate) => candidate.id === versionId)
     : undefined;
   editor.value = version
-    ? hydratePricingEditor(version)
-    : createEmptyPricingEditor(detail.value.scene);
+    ? hydratePricingV3Editor(version)
+    : createEmptyPricingV3Editor(detail.value.scene);
   baseline.value = buildRateCardEditorSnapshot(editor.value);
   issues.value = [];
   editorOpen.value = true;
@@ -75,7 +75,7 @@ function openEditor(versionId?: number): void {
 async function saveVersion(): Promise<void> {
   if (!detail.value || !editor.value || !lifecycle.value?.canCreateVersion)
     return;
-  const built = buildPricingPayload(editor.value, detail.value.scene);
+  const built = buildPricingV3Payload(editor.value, detail.value.scene);
   if (!built.ok) {
     issues.value = built.issues;
     return;
@@ -83,6 +83,7 @@ async function saveVersion(): Promise<void> {
   try {
     const updated = await store.runDetailMutation(() =>
       createRateCardVersion(detail.value!.id, {
+        pricing_schema_version: 3,
         expected_revision: detail.value!.revision,
         effective_from: built.effectiveFrom,
         pricing: built.pricing,
@@ -281,7 +282,7 @@ onBeforeRouteLeave(
           <ul class="mt-2 space-y-1">
             <li v-for="issue in issues" :key="`${issue.path}:${issue.code}`">
               <span class="font-mono">{{ issue.path }}</span
-              >: {{ issue.message }}
+              >: {{ issue.code === "schedule_required" ? $t("rateCardV3.scheduleRequired") : issue.message }}
             </li>
           </ul>
         </div>

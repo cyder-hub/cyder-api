@@ -95,7 +95,7 @@ onBeforeUnmount(() => store.stop());
     content-class="app-section--fill space-y-4"
     ><template #navigation><PricingTabs model-value="rate-cards" /></template
     ><template #actions
-      ><Button @click="router.push({ name: 'RateCardNew' })"
+      ><Button variant="outline" @click="router.push({ name: 'LegacyScheduleCheck' })">{{ $t("legacyScheduleCheck.entry") }}</Button><Button @click="router.push({ name: 'RateCardNew' })"
         ><Plus />{{ $t("rateCardPage.actions.create") }}</Button
       ></template
     ><template #loading

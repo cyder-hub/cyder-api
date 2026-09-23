@@ -12,6 +12,7 @@ export * from "./providerRuntime";
 export * from "./requestPatch";
 export * from "./records";
 export * from "./rateCards";
+export * from "./pricingSchedules";
 export * from "./pricingAdjustments";
 export * from "./costAnalysis";
 export * from "./modelDiagnostics";

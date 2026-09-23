@@ -1159,6 +1159,30 @@ fn profile_shape(
     )
 }
 
+pub(crate) fn normalize_standard_profile(
+    scene: BillingScene,
+    profile: PriceProfileV2,
+) -> Result<PriceProfileV2, RateCardV2Error> {
+    let pricing = ValidatedPricingPayloadV2::try_new(
+        scene,
+        PricingPayloadV2 {
+            standard: Some(profile),
+            scheduled: None,
+        },
+    )?;
+    pricing
+        .payload
+        .standard
+        .ok_or(RateCardV2Error::InvalidPricing)
+}
+
+pub(crate) fn price_profiles_have_same_shape(
+    left: &PriceProfileV2,
+    right: &PriceProfileV2,
+) -> bool {
+    profile_shape(left) == profile_shape(right)
+}
+
 fn validate_root(root: &RateCardRootV2) -> Result<(), RateCardV2Error> {
     if root.id <= 0
         || root.name_key.is_empty()

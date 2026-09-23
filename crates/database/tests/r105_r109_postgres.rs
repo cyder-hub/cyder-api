@@ -34,8 +34,8 @@ fn r105_r109_postgres() {
         gate.status.success()
             && stdout.contains("backend=postgres")
             && stdout.contains("R10.5-R10.9")
-            && stdout.contains("tables=69 columns=698")
-            && stdout.contains("cases=19 status=passed"),
+            && stdout.contains("tables=77 columns=740")
+            && stdout.contains("cases=20 status=passed"),
         "native PostgreSQL gate failed\n{stdout}\n{}",
         String::from_utf8_lossy(&gate.stderr)
     );

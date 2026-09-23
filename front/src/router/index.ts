@@ -64,6 +64,17 @@ const router = createRouter({
           },
         },
         {
+          path: "pricing-schedule",
+          name: "PricingSchedule",
+          component: () => import("@/pages/pricing-schedule/PricingSchedulePage.vue"),
+          meta: {
+            titleKey: "pricingSchedulePage.title",
+            navKey: "rateCard",
+            navGroup: "governance",
+            operatorPriority: "secondary",
+          },
+        },
+        {
           path: "security",
           name: "Security",
           redirect: { name: "Settings", hash: "#security" },
@@ -167,6 +178,42 @@ const router = createRouter({
           meta: {
             titleKey: "rateCardNewPage.title",
             navKey: "rateCardNew",
+            parentNavKey: "rateCard",
+            navGroup: "governance",
+            operatorPriority: "detail",
+          },
+        },
+        {
+          path: "rate-card/legacy-schedule-check",
+          name: "LegacyScheduleCheck",
+          component: () => import("@/pages/rate-card/LegacyScheduleCheckPage.vue"),
+          meta: {
+            titleKey: "legacyScheduleCheck.title",
+            navKey: "legacyScheduleCheck",
+            parentNavKey: "rateCard",
+            navGroup: "governance",
+            operatorPriority: "detail",
+          },
+        },
+        {
+          path: "pricing-schedule/new",
+          name: "PricingScheduleNew",
+          component: () => import("@/pages/pricing-schedule/PricingScheduleNewPage.vue"),
+          meta: {
+            titleKey: "pricingSchedulePage.newTitle",
+            navKey: "pricingScheduleNew",
+            parentNavKey: "rateCard",
+            navGroup: "governance",
+            operatorPriority: "detail",
+          },
+        },
+        {
+          path: "pricing-schedule/:id/edit",
+          name: "PricingScheduleEdit",
+          component: () => import("@/pages/pricing-schedule/PricingScheduleEditPage.vue"),
+          meta: {
+            titleKey: "pricingSchedulePage.editTitle",
+            navKey: "pricingScheduleEdit",
             parentNavKey: "rateCard",
             navGroup: "governance",
             operatorPriority: "detail",

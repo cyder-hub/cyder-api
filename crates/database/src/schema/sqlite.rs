@@ -1043,6 +1043,88 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    pricing_schedule (id) {
+        id -> BigInt,
+        name_key -> Text,
+        name -> Text,
+        description -> Nullable<Text>,
+        current_version_id -> Nullable<BigInt>,
+        revision -> BigInt,
+        created_at -> BigInt,
+        updated_at -> BigInt,
+        archived_at -> Nullable<BigInt>,
+    }
+}
+
+diesel::table! {
+    pricing_schedule_version (id) {
+        id -> BigInt,
+        schedule_id -> BigInt,
+        version_no -> BigInt,
+        effective_from -> BigInt,
+        timezone -> Text,
+        canonical_sha256 -> Binary,
+        cancelled_at -> Nullable<BigInt>,
+        cancellation_reason -> Nullable<Text>,
+        created_at -> BigInt,
+    }
+}
+
+diesel::table! {
+    pricing_schedule_rule (schedule_version_id, rule_key) {
+        schedule_version_id -> BigInt,
+        rule_key -> Text,
+        name -> Text,
+        day_kind -> Text,
+    }
+}
+
+diesel::table! {
+    pricing_schedule_interval (schedule_version_id, rule_key, start_minute, end_minute) {
+        schedule_version_id -> BigInt,
+        rule_key -> Text,
+        start_minute -> BigInt,
+        end_minute -> BigInt,
+    }
+}
+
+diesel::table! {
+    pricing_schedule_include_date (schedule_version_id, date) {
+        schedule_version_id -> BigInt,
+        date -> Text,
+        rule_key -> Text,
+    }
+}
+
+diesel::table! {
+    pricing_schedule_exclude_date (schedule_version_id, date) {
+        schedule_version_id -> BigInt,
+        date -> Text,
+    }
+}
+
+diesel::table! {
+    rate_card_schedule_ref (rate_card_version_id) {
+        rate_card_version_id -> BigInt,
+        rate_card_id -> BigInt,
+        schedule_id -> BigInt,
+    }
+}
+
+diesel::table! {
+    cost_component_schedule_ref (request_record_id, component_ordinal) {
+        request_record_id -> BigInt,
+        component_ordinal -> BigInt,
+        rate_card_id -> BigInt,
+        rate_card_version_id -> BigInt,
+        schedule_id -> BigInt,
+        schedule_version_id -> BigInt,
+        schedule_sha256 -> Binary,
+        matched -> Bool,
+    }
+}
+
 diesel::joinable!(api_key_credential -> api_key (api_key_id));
 diesel::joinable!(api_key_quota_rollup -> api_key (api_key_id));
 diesel::joinable!(api_key_version_acl_rule -> api_key_version (api_key_version_id));
@@ -1103,6 +1185,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     cost_analysis_projection_state,
     cost_analysis_request_projection,
     cost_component,
+    cost_component_schedule_ref,
     cost_fact,
     cost_issue,
     cost_line,
@@ -1138,11 +1221,18 @@ diesel::allow_tables_to_appear_in_same_query!(
     model_version,
     model_version_capability,
     pricing_adjustment,
+    pricing_schedule,
+    pricing_schedule_version,
+    pricing_schedule_rule,
+    pricing_schedule_interval,
+    pricing_schedule_include_date,
+    pricing_schedule_exclude_date,
     provider,
     provider_credential,
     provider_version,
     rate_card,
     rate_card_version,
+    rate_card_schedule_ref,
     rate_image_spec_price,
     rate_price_band,
     rate_price_item,

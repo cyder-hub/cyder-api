@@ -90,7 +90,7 @@ generation time.
 
 ## Usage, cost, and platform boundaries
 
-Each dispatched operation produces at most one current Evidence V17 graph.
+Each dispatched operation produces at most one current Evidence V18 graph.
 Usage is normalized per channel/API contract: wire totals cross-check known
 components instead of being added twice, valid final images determine image
 count, and absent or ambiguous quantities remain unknown. SiliconFlow rerank's
@@ -99,7 +99,7 @@ CLIProxyAPI deployment accounting and SiliconFlow platform totals are not
 Cyder pricing authorities.
 
 Cyder rates only its normalized Usage with the Model's internal Rate Card,
-then applies the existing CostFact V4 and Credit Settlement V2 contracts.
+then applies the current CostFact V5 and Credit Settlement V2 contracts.
 Unknown quantity, image specification, price, or FX stays unknown—it is never
 treated as free or filled with zero. Cyder's single upstream HTTP dispatch also
 says nothing about retry, routing, execution count, or billing inside a

@@ -440,12 +440,21 @@ mod tests {
             TerminalPersistOutcomeV17::Existing
         );
         let new_id = "14000000-0000-4000-8000-000000000003";
-        TerminalStoreV17::persist(
-            database.runtime().as_ref(),
-            terminal_input(new_id, 1003, DiagnosticCaseId::ConversationTextNonStreaming),
+        let mut v2_payload: DiagnosticRequestContextInput = serde_json::from_str(
+            &context(new_id, DiagnosticCaseId::ConversationTextNonStreaming)
+                .canonical_payload()
+                .unwrap(),
         )
-        .await
         .unwrap();
+        v2_payload.template_version = 2;
+        let v2_context = DiagnosticRequestContext::try_new(v2_payload).unwrap();
+        let mut v2_input =
+            terminal_input(new_id, 1003, DiagnosticCaseId::ConversationTextNonStreaming);
+        v2_input.diagnostic_context =
+            Some(PreparedRequestDiagnosticContextV1::try_new(&v2_context, 110).unwrap());
+        TerminalStoreV17::persist(database.runtime().as_ref(), v2_input)
+            .await
+            .unwrap();
         assert_eq!(
             RequestDiagnosticContextRepository::load_by_request_id(
                 database.runtime().as_ref(),

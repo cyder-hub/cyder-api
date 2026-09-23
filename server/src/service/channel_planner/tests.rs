@@ -43,6 +43,14 @@ fn provider(channel_type: ChannelType) -> CacheProvider {
             base_url_override: Some("https://gateway.example/silicon/v1".to_string()),
             use_proxy: false,
         }),
+        ChannelType::Xai => ChannelConfig::Xai(KnownApiRootConfig::for_channel(ChannelType::Xai)),
+        ChannelType::NewApi => ChannelConfig::NewApi(DeploymentRootConfig {
+            generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+                ChannelType::NewApi,
+            ),
+            base_url: "https://gateway.example/new-api".to_string(),
+            use_proxy: true,
+        }),
         _ => panic!("planner fixture only needs multi-generation channels"),
     };
     CacheProvider {
@@ -56,6 +64,210 @@ fn provider(channel_type: ChannelType) -> CacheProvider {
         channel_config,
         is_enabled: true,
     }
+}
+
+#[test]
+fn r105_r109_static_candidates_exclude_disabled_apis_before_dispatch() {
+    for (channel, disabled, expected_total) in [
+        (ChannelType::Xai, ChannelApiId::Responses, 4),
+        (ChannelType::NewApi, ChannelApiId::Responses, 8),
+    ] {
+        let mut provider = provider(channel);
+        let default = ChannelApiId::ChatCompletions;
+        provider
+            .channel_config
+            .set_generation_api_policy(
+                cyder_domain::channel::GenerationApiPolicy::try_new(channel, default, [disabled])
+                    .unwrap(),
+            )
+            .unwrap();
+        let model = model();
+        for is_stream in [false, true] {
+            let set = evaluate_static_channel_apis(StaticChannelApiInput {
+                provider: &provider,
+                model: &model,
+                request_patch_variants: &[],
+                requested_patch_suffix: None,
+                operation: RequestOperation::Conversation,
+                is_stream,
+            })
+            .unwrap();
+            assert_eq!(set.trace.len(), expected_total);
+            assert_eq!(
+                set.trace
+                    .iter()
+                    .find(|candidate| candidate.api.api_id == disabled)
+                    .unwrap()
+                    .disposition,
+                ChannelCandidateDisposition::Disabled
+            );
+            assert!(
+                set.candidates
+                    .iter()
+                    .all(|candidate| candidate.identity.api_id != disabled)
+            );
+            assert!(
+                set.candidates
+                    .iter()
+                    .any(|candidate| candidate.identity.api_id == default)
+            );
+            assert!(
+                set.trace
+                    .iter()
+                    .filter(
+                        |candidate| candidate.disposition == ChannelCandidateDisposition::Eligible
+                    )
+                    .count()
+                    >= 1
+            );
+        }
+    }
+}
+
+#[test]
+fn r105_r109_static_candidates_feed_frozen_protocol_default_and_remaining_selection() {
+    use cyder_domain::request_evidence::{
+        FrozenGenerationApiPolicy, FrozenGenerationSelection, GenerationCandidateDisposition,
+        GenerationCandidateEvidence, GenerationCandidateExclusion, GenerationCandidateLoss,
+        GenerationSelectionReason,
+    };
+    for (channel, protocol, expected, reason) in [
+        (
+            ChannelType::Xai,
+            DownstreamProtocol::Responses,
+            ChannelApiId::Responses,
+            GenerationSelectionReason::ProtocolMatch,
+        ),
+        (
+            ChannelType::Xai,
+            DownstreamProtocol::Anthropic,
+            ChannelApiId::Responses,
+            GenerationSelectionReason::InstanceDefault,
+        ),
+        (
+            ChannelType::NewApi,
+            DownstreamProtocol::Openai,
+            ChannelApiId::ChatCompletions,
+            GenerationSelectionReason::ProtocolMatch,
+        ),
+        (
+            ChannelType::NewApi,
+            DownstreamProtocol::Responses,
+            ChannelApiId::Responses,
+            GenerationSelectionReason::ProtocolMatch,
+        ),
+        (
+            ChannelType::NewApi,
+            DownstreamProtocol::Anthropic,
+            ChannelApiId::Messages,
+            GenerationSelectionReason::ProtocolMatch,
+        ),
+        (
+            ChannelType::NewApi,
+            DownstreamProtocol::Gemini,
+            ChannelApiId::GenerateContent,
+            GenerationSelectionReason::ProtocolMatch,
+        ),
+    ] {
+        let provider = provider(channel);
+        let model = model();
+        let set = evaluate_static_channel_apis(StaticChannelApiInput {
+            provider: &provider,
+            model: &model,
+            request_patch_variants: &[],
+            requested_patch_suffix: None,
+            operation: RequestOperation::Conversation,
+            is_stream: false,
+        })
+        .unwrap();
+        let candidates = set
+            .trace
+            .iter()
+            .filter(|candidate| {
+                candidate
+                    .request_contract
+                    .implemented_operations()
+                    .contains(&RequestOperation::Conversation)
+            })
+            .map(|candidate| GenerationCandidateEvidence {
+                api_id: candidate.api.api_id,
+                disposition: GenerationCandidateDisposition::Eligible {
+                    loss: GenerationCandidateLoss::Lossless,
+                },
+            })
+            .collect();
+        let policy = FrozenGenerationApiPolicy::capture(
+            provider.id,
+            provider.version_id,
+            channel,
+            provider.channel_config.generation_api_policy().clone(),
+        )
+        .unwrap();
+        let selected = FrozenGenerationSelection::try_new(
+            policy,
+            model.id,
+            model.version_id,
+            protocol,
+            candidates,
+        )
+        .unwrap();
+        assert_eq!(selected.selected_api(), expected);
+        assert_eq!(selected.selection_reason(), reason);
+    }
+
+    let provider = provider(ChannelType::NewApi);
+    let model = model();
+    let set = evaluate_static_channel_apis(StaticChannelApiInput {
+        provider: &provider,
+        model: &model,
+        request_patch_variants: &[],
+        requested_patch_suffix: None,
+        operation: RequestOperation::Conversation,
+        is_stream: false,
+    })
+    .unwrap();
+    let candidates = set
+        .trace
+        .iter()
+        .filter(|candidate| {
+            candidate
+                .request_contract
+                .implemented_operations()
+                .contains(&RequestOperation::Conversation)
+        })
+        .map(|candidate| GenerationCandidateEvidence {
+            api_id: candidate.api.api_id,
+            disposition: if candidate.api.api_id == ChannelApiId::ChatCompletions {
+                GenerationCandidateDisposition::Excluded {
+                    reason: GenerationCandidateExclusion::SemanticRejected,
+                }
+            } else {
+                GenerationCandidateDisposition::Eligible {
+                    loss: GenerationCandidateLoss::Lossless,
+                }
+            },
+        })
+        .collect();
+    let policy = FrozenGenerationApiPolicy::capture(
+        provider.id,
+        provider.version_id,
+        provider.channel_type,
+        provider.channel_config.generation_api_policy().clone(),
+    )
+    .unwrap();
+    let selected = FrozenGenerationSelection::try_new(
+        policy,
+        model.id,
+        model.version_id,
+        DownstreamProtocol::Openai,
+        candidates,
+    )
+    .unwrap();
+    assert_eq!(selected.selected_api(), ChannelApiId::Responses);
+    assert_eq!(
+        selected.selection_reason(),
+        GenerationSelectionReason::RemainingPriority
+    );
 }
 
 fn conversation_body(protocol: DownstreamProtocol, stream: bool) -> Value {

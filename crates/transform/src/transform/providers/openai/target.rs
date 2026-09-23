@@ -1163,7 +1163,7 @@ pub(crate) fn validate_openai_target_request(
         // opaque extensions; the channel-local controls are checked by
         // `opencode_zen`.
         ChannelApiIdentity {
-            channel_type: ChannelType::OpencodeZen,
+            channel_type: ChannelType::OpencodeZen | ChannelType::Xai | ChannelType::NewApi,
             api_id: ChannelApiId::ChatCompletions,
         } => {
             let object = validate_openai_core(data)?;

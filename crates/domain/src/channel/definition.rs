@@ -34,6 +34,8 @@ pub enum ChannelType {
     Siliconflow,
     Openrouter,
     OpencodeZen,
+    Xai,
+    NewApi,
 }
 
 impl ChannelType {
@@ -53,6 +55,8 @@ impl ChannelType {
             Self::Siliconflow => "SILICONFLOW",
             Self::Openrouter => "OPENROUTER",
             Self::OpencodeZen => "OPENCODE_ZEN",
+            Self::Xai => "XAI",
+            Self::NewApi => "NEW_API",
         }
     }
 }
@@ -132,6 +136,8 @@ pub enum ApiRequestContractId {
     CompatibleRerank,
     SiliconflowImages,
     OpenrouterImages,
+    XaiImagesGenerations,
+    XaiImagesEdits,
 }
 
 #[derive(
@@ -160,9 +166,9 @@ pub struct ChannelApiIdentity {
 #[serde(transparent)]
 pub struct ChannelRulesVersion(pub u32);
 
-/// R10.4/R10.7 add two direct channels. Historical V1--V4 evidence is
+/// R10.5/R10.9 add two direct channels. Historical V1--V5 evidence is
 /// interpreted by its own frozen registry and never by these live defaults.
-pub const CHANNEL_RULES_VERSION: ChannelRulesVersion = ChannelRulesVersion(5);
+pub const CHANNEL_RULES_VERSION: ChannelRulesVersion = ChannelRulesVersion(6);
 
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, bincode::Encode, bincode::Decode,
@@ -229,6 +235,15 @@ pub enum ChannelConstraintPolicy {
     OpencodeZenResponses,
     OpencodeZenMessages,
     OpencodeZenGemini,
+    XaiChat,
+    XaiResponses,
+    XaiImages,
+    NewApiChat,
+    NewApiResponses,
+    NewApiMessages,
+    NewApiGemini,
+    NewApiImages,
+    NewApiUtility,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -255,6 +270,14 @@ pub enum ChannelEndpoint {
     CliproxyapiMessages,
     CliproxyapiGeminiGenerateContent,
     OpenrouterImages,
+    NewApiResponses,
+    NewApiChatCompletions,
+    NewApiMessages,
+    NewApiGeminiGenerateContent,
+    NewApiImagesGenerations,
+    NewApiImagesEdits,
+    NewApiEmbeddings,
+    NewApiRerank,
 }
 
 /// Response, streaming and usage projection recipes reuse the existing codecs;
@@ -347,6 +370,8 @@ impl ApiRequestContractId {
             Self::ChatCompletions | Self::Responses | Self::AnthropicMessages => &CONVERSATION,
             Self::ImagesGenerations => &IMAGE_GENERATION,
             Self::ImagesEdits => &IMAGE_EDIT,
+            Self::XaiImagesGenerations => &IMAGE_GENERATION,
+            Self::XaiImagesEdits => &IMAGE_EDIT,
             Self::GeminiGenerateContent => &GEMINI_GENERATE_CONTENT,
             Self::GeminiCountTokens => &COUNT_TOKENS,
             Self::OpenaiEmbeddings => &EMBEDDING,
@@ -368,6 +393,9 @@ impl ApiRequestContractId {
             Self::CompatibleRerank => ChannelResponseAdapter::CompatibleRerank,
             Self::SiliconflowImages => ChannelResponseAdapter::SiliconflowImages,
             Self::OpenrouterImages => ChannelResponseAdapter::OpenrouterImages,
+            Self::XaiImagesGenerations | Self::XaiImagesEdits => {
+                ChannelResponseAdapter::OpenaiImages
+            }
         }
     }
 
@@ -381,6 +409,7 @@ impl ApiRequestContractId {
             | Self::CompatibleRerank
             | Self::SiliconflowImages
             | Self::OpenrouterImages => UpstreamProtocol::Openai,
+            Self::XaiImagesGenerations | Self::XaiImagesEdits => UpstreamProtocol::Openai,
             Self::Responses => UpstreamProtocol::Responses,
             Self::AnthropicMessages => UpstreamProtocol::Anthropic,
             Self::GeminiGenerateContent | Self::GeminiCountTokens => UpstreamProtocol::Gemini,
@@ -586,7 +615,7 @@ impl ChannelType {
         }
     }
 
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 16] = [
         Self::Openai,
         Self::Anthropic,
         Self::Gemini,
@@ -601,6 +630,8 @@ impl ChannelType {
         Self::Siliconflow,
         Self::Openrouter,
         Self::OpencodeZen,
+        Self::Xai,
+        Self::NewApi,
     ];
 
     pub const fn definition(self) -> ChannelDefinition {
@@ -934,6 +965,128 @@ impl ChannelType {
                             A::GeminiApiKey,
                             E::GeminiGenerateContent,
                             P::OpencodeZenGemini,
+                        ),
+                    ]
+                },
+            ),
+            Self::Xai => (
+                Some("https://api.x.ai/v1"),
+                true,
+                ChannelCredentialForm::ApiKey,
+                ChannelConfigShape::KnownApiRoot,
+                const {
+                    &[
+                        api(
+                            I::Responses,
+                            C::Responses,
+                            true,
+                            A::BearerApiKey,
+                            E::Responses,
+                            P::XaiResponses,
+                        ),
+                        api(
+                            I::ChatCompletions,
+                            C::ChatCompletions,
+                            false,
+                            A::BearerApiKey,
+                            E::ChatCompletions,
+                            P::XaiChat,
+                        ),
+                        api_with_options(
+                            I::ImagesGenerations,
+                            C::XaiImagesGenerations,
+                            C::XaiImagesGenerations.implemented_operations(),
+                            false,
+                            false,
+                            A::BearerApiKey,
+                            E::ImagesGenerations,
+                            P::XaiImages,
+                        ),
+                        api_with_options(
+                            I::ImagesEdits,
+                            C::XaiImagesEdits,
+                            C::XaiImagesEdits.implemented_operations(),
+                            false,
+                            false,
+                            A::BearerApiKey,
+                            E::ImagesEdits,
+                            P::XaiImages,
+                        ),
+                    ]
+                },
+            ),
+            Self::NewApi => (
+                None,
+                true,
+                ChannelCredentialForm::ApiKey,
+                ChannelConfigShape::DeploymentRoot,
+                const {
+                    &[
+                        api(
+                            I::ChatCompletions,
+                            C::ChatCompletions,
+                            true,
+                            A::BearerApiKey,
+                            E::NewApiChatCompletions,
+                            P::NewApiChat,
+                        ),
+                        api(
+                            I::Responses,
+                            C::Responses,
+                            false,
+                            A::BearerApiKey,
+                            E::NewApiResponses,
+                            P::NewApiResponses,
+                        ),
+                        api(
+                            I::Messages,
+                            C::AnthropicMessages,
+                            false,
+                            A::BearerApiKey,
+                            E::NewApiMessages,
+                            P::NewApiMessages,
+                        ),
+                        api_with_options(
+                            I::GenerateContent,
+                            C::GeminiGenerateContent,
+                            &[RequestOperation::Conversation],
+                            true,
+                            false,
+                            A::BearerApiKey,
+                            E::NewApiGeminiGenerateContent,
+                            P::NewApiGemini,
+                        ),
+                        api(
+                            I::ImagesGenerations,
+                            C::ImagesGenerations,
+                            false,
+                            A::BearerApiKey,
+                            E::NewApiImagesGenerations,
+                            P::NewApiImages,
+                        ),
+                        api(
+                            I::ImagesEdits,
+                            C::ImagesEdits,
+                            false,
+                            A::BearerApiKey,
+                            E::NewApiImagesEdits,
+                            P::NewApiImages,
+                        ),
+                        api(
+                            I::Embeddings,
+                            C::OpenaiEmbeddings,
+                            false,
+                            A::BearerApiKey,
+                            E::NewApiEmbeddings,
+                            P::NewApiUtility,
+                        ),
+                        api(
+                            I::Rerank,
+                            C::CompatibleRerank,
+                            false,
+                            A::BearerApiKey,
+                            E::NewApiRerank,
+                            P::NewApiUtility,
                         ),
                     ]
                 },

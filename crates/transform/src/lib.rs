@@ -3,12 +3,14 @@ mod context;
 pub mod gemini_images;
 pub mod images;
 pub mod images_bridge;
+pub mod newapi_images;
 pub mod openrouter_images;
 pub mod responses_image_tool;
 pub mod siliconflow_images;
 mod sse;
 mod transform;
 pub mod wire_usage;
+pub mod xai_images;
 
 pub use context::TransformContext;
 pub use sse::SseEvent;

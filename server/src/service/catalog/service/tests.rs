@@ -1,5 +1,59 @@
 use super::*;
 
+fn r105_r109_cache_providers() -> Vec<CacheProvider> {
+    use cyder_domain::{
+        channel::{
+            CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, ChannelType, DeploymentRootConfig,
+            GenerationApiPolicy, KnownApiRootConfig,
+        },
+        enums::ProviderApiKeyMode,
+    };
+    [ChannelType::Xai, ChannelType::NewApi]
+        .into_iter()
+        .enumerate()
+        .map(|(index, channel_type)| CacheProvider {
+            id: index as i64 + 1,
+            version_id: index as i64 + 11,
+            provider_key: channel_type.as_str().to_lowercase(),
+            name: channel_type.as_str().to_string(),
+            provider_api_key_mode: ProviderApiKeyMode::Queue,
+            channel_type,
+            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
+            channel_config: match channel_type {
+                ChannelType::Xai => {
+                    ChannelConfig::Xai(KnownApiRootConfig::for_channel(channel_type))
+                }
+                ChannelType::NewApi => ChannelConfig::NewApi(DeploymentRootConfig {
+                    base_url: "https://new.example/gateway".into(),
+                    use_proxy: true,
+                    generation_api_policy: GenerationApiPolicy::initial(channel_type),
+                }),
+                _ => unreachable!(),
+            },
+            is_enabled: true,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn r105_r109_memory_catalog_round_trips_new_channel_types() {
+    use crate::service::cache::{CacheBackend, types::CacheEntry};
+    let cache = MemoryCacheBackend::<CacheProvider>::new();
+    for provider in r105_r109_cache_providers() {
+        let key = provider.provider_key.clone();
+        cache
+            .set(
+                &key,
+                Arc::new(CacheEntry::Positive(Arc::new(provider.clone()))),
+                None,
+            )
+            .await
+            .unwrap();
+        let restored = cache.get(&key).await.unwrap().unwrap();
+        assert_eq!(restored.as_ref(), &CacheEntry::Positive(Arc::new(provider)));
+    }
+}
+
 #[test]
 fn cache_backend_status_reports_memory_without_redis_configuration() {
     let status = select_catalog_cache_backend_status(CacheBackendType::Memory, false, false, false);
@@ -99,7 +153,8 @@ async fn redis_catalog_schema_prefix_isolated_restart_and_retired_namespace_cont
     };
     use bb8_redis::{RedisConnectionManager, bb8::Pool};
 
-    assert_eq!(CATALOG_CACHE_SCHEMA_PREFIX, "r10407:");
+    assert_eq!(CATALOG_CACHE_SCHEMA_PREFIX, "r10509:");
+    assert!(RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&"r10407:"));
     assert!(
         RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&"r10608:"),
         "the R10.6/R10.8 prefix must be retired so old bincode is never read as a new structure"
@@ -128,7 +183,7 @@ async fn redis_catalog_schema_prefix_isolated_restart_and_retired_namespace_cont
     // including the R10.6/R10.8 prefix whose bincode shape this increment
     // changed by adding channel types.
     let mut retired_backends = Vec::new();
-    for prefix in ["r10608:", "r102:"] {
+    for prefix in ["r10407:", "r10608:", "r102:"] {
         assert!(
             RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&prefix),
             "{prefix} must be retired"
@@ -157,6 +212,39 @@ async fn redis_catalog_schema_prefix_isolated_restart_and_retired_namespace_cont
         .await
         .unwrap();
 
+    let provider_cache =
+        RedisCacheBackend::<CacheProvider>::new(pool.clone(), current_prefix.clone());
+    for provider in r105_r109_cache_providers() {
+        let key = provider.provider_key.clone();
+        provider_cache
+            .set(
+                &key,
+                Arc::new(CacheEntry::Positive(Arc::new(provider.clone()))),
+                None,
+            )
+            .await
+            .unwrap();
+        let restarted_provider_cache =
+            RedisCacheBackend::<CacheProvider>::new(pool.clone(), current_prefix.clone());
+        assert_eq!(
+            restarted_provider_cache
+                .get(&key)
+                .await
+                .unwrap()
+                .unwrap()
+                .as_ref(),
+            &CacheEntry::Positive(Arc::new(provider))
+        );
+    }
+    let unrelated = RedisCacheBackend::<Vec<String>>::new(pool.clone(), format!("{run}unrelated:"));
+    unrelated
+        .set(
+            key,
+            Arc::new(CacheEntry::Positive(Arc::new(vec!["keep".into()]))),
+            None,
+        )
+        .await
+        .unwrap();
     let restarted = RedisCacheBackend::<Vec<String>>::new(pool, current_prefix);
     let restored = restarted.get(key).await.unwrap().unwrap();
     assert_eq!(
@@ -170,4 +258,6 @@ async fn redis_catalog_schema_prefix_isolated_restart_and_retired_namespace_cont
     // Clearing a retired namespace must not remove the current entry.
     assert!(restarted.get(key).await.unwrap().is_some());
     restarted.clear().await.unwrap();
+    assert!(unrelated.get(key).await.unwrap().is_some());
+    unrelated.clear().await.unwrap();
 }

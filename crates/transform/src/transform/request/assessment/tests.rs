@@ -5,6 +5,8 @@ use cyder_domain::channel::{
 use serde_json::json;
 
 mod advanced;
+mod newapi;
+mod xai;
 /// Cross-channel request matrices cover only the channels whose request rules
 /// exist in the current transform. This is the single place that admits a
 /// declared R10.4/R10.7 channel, so a channel cannot silently join the matrices
@@ -18,10 +20,15 @@ pub(super) const fn pending_channel_request_rules(channel: ChannelType) -> bool 
     }
 }
 
+/// Shared historical codec matrix. New channels have their own direct-contract
+/// matrices because their budget and hosted-control semantics differ.
 pub(super) fn request_rule_channels() -> Vec<ChannelType> {
     ChannelType::ALL
         .into_iter()
-        .filter(|channel| !pending_channel_request_rules(*channel))
+        .filter(|channel| {
+            !pending_channel_request_rules(*channel)
+                && !matches!(channel, ChannelType::Xai | ChannelType::NewApi)
+        })
         .collect()
 }
 

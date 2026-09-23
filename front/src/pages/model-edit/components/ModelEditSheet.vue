@@ -95,7 +95,7 @@ async function onSaveAndClose(): Promise<void> {
                   {{ currentProvider?.is_enabled ? t("common.enabled") : t("common.disabled") }}
                 </Badge>
               </div>
-              <ModelBaseInfoForm v-model:editing-data="editingData" :models="modelStore.models" />
+              <ModelBaseInfoForm v-model:editing-data="editingData" :models="modelStore.models" :channel-type="currentProvider?.channel_type" />
             </TabsContent>
             <TabsContent value="billing" class="pt-4">
               <ModelRateCardPanel

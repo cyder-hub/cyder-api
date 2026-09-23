@@ -502,8 +502,12 @@ fn api_matches_contract(api: ChannelApiId, contract: ApiRequestContractId) -> bo
                 ApiRequestContractId::ImagesGenerations
                     | ApiRequestContractId::SiliconflowImages
                     | ApiRequestContractId::OpenrouterImages
+                    | ApiRequestContractId::XaiImagesGenerations
             )
-            | (ChannelApiId::ImagesEdits, ApiRequestContractId::ImagesEdits)
+            | (
+                ChannelApiId::ImagesEdits,
+                ApiRequestContractId::ImagesEdits | ApiRequestContractId::XaiImagesEdits
+            )
             | (
                 ChannelApiId::Messages,
                 ApiRequestContractId::AnthropicMessages
@@ -1270,6 +1274,26 @@ mod tests {
         assert!(!api_matches_contract(
             ChannelApiId::ImagesGenerations,
             ApiRequestContractId::ImagesEdits
+        ));
+    }
+
+    #[test]
+    fn r105_r109_xai_images_api_is_bound_to_each_distinct_evidence_contract() {
+        assert!(api_matches_contract(
+            ChannelApiId::ImagesGenerations,
+            ApiRequestContractId::XaiImagesGenerations
+        ));
+        assert!(api_matches_contract(
+            ChannelApiId::ImagesEdits,
+            ApiRequestContractId::XaiImagesEdits
+        ));
+        assert!(!api_matches_contract(
+            ChannelApiId::ImagesGenerations,
+            ApiRequestContractId::XaiImagesEdits
+        ));
+        assert!(!api_matches_contract(
+            ChannelApiId::ImagesEdits,
+            ApiRequestContractId::XaiImagesGenerations
         ));
     }
 

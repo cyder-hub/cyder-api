@@ -41,13 +41,19 @@ const channelTypes = [
   "GEMINI_COMPATIBLE",
   "OPENROUTER",
   "OPENCODE_ZEN",
+  "XAI",
+  "NEW_API",
 ];
 
 function definition(channelType) {
   const compatible = channelType.endsWith("_COMPATIBLE");
   const vertex = channelType === "VERTEX_AI";
-  const deployment = channelType === "CLIPROXYAPI";
-  const apiIds = deployment
+  const deployment = channelType === "CLIPROXYAPI" || channelType === "NEW_API";
+  const apiIds = channelType === "NEW_API"
+    ? ["chat_completions", "responses", "messages", "generate_content", "images_generations", "images_edits", "embeddings", "rerank"]
+    : channelType === "XAI"
+      ? ["chat_completions", "responses", "images_generations", "images_edits"]
+      : deployment
     ? ["chat_completions", "responses", "messages", "generate_content", "images_generations", "images_edits"]
     : channelType === "SILICONFLOW"
       ? ["chat_completions", "messages", "images_generations", "embeddings", "rerank"]
@@ -63,10 +69,12 @@ function definition(channelType) {
   const requestContract = (id) => ({
     responses: "RESPONSES",
     chat_completions: "CHAT_COMPLETIONS",
-    images_generations: channelType === "SILICONFLOW"
+    images_generations: channelType === "XAI"
+      ? "XAI_IMAGES_GENERATIONS"
+      : channelType === "SILICONFLOW"
       ? "SILICONFLOW_IMAGES"
       : channelType === "OPENROUTER" ? "OPENROUTER_IMAGES" : "IMAGES_GENERATIONS",
-    images_edits: "IMAGES_EDITS",
+    images_edits: channelType === "XAI" ? "XAI_IMAGES_EDITS" : "IMAGES_EDITS",
     embeddings: "OPENAI_EMBEDDINGS",
     messages: "ANTHROPIC_MESSAGES",
     generate_content: "GEMINI_GENERATE_CONTENT",
@@ -75,7 +83,7 @@ function definition(channelType) {
   return {
     config_structure_version: 2,
     channel_type: channelType,
-    rules_version: 5,
+    rules_version: 6,
     options_shape: channelType === "OPENROUTER" ? "OPENROUTER_PARAMETER_SUPPORT" : "NONE",
     credential_form: vertex ? "VERTEX_SERVICE_ACCOUNT" : "API_KEY",
     config_shape: vertex
@@ -129,7 +137,7 @@ function validDraft(item) {
   return draft;
 }
 
-test("all twelve server definitions build their exact typed save payload", () => {
+test("all sixteen server definitions build their exact typed save payload", () => {
   assert.deepEqual(definitions.map((item) => item.channel_type), channelTypes);
   for (const item of definitions) {
     const draft = validDraft(item);
@@ -410,10 +418,10 @@ test("channel labels, APIs, validation, and failure reasons exist in both locale
 });
 
 test("request-record filters accept new channel identities while retaining V3 labels", () => {
-  for (const channel_type of ["CLIPROXYAPI", "SILICONFLOW", "OPENROUTER", "OPENCODE_ZEN"]) {
+  for (const channel_type of ["CLIPROXYAPI", "SILICONFLOW", "OPENROUTER", "OPENCODE_ZEN", "XAI", "NEW_API"]) {
     assert.equal(parseRecordRouteState({ channel_type }).filters.channel_type, channel_type);
   }
-  for (const channel_type of channelTypes.filter((value) => !["CLIPROXYAPI", "SILICONFLOW", "OPENROUTER", "OPENCODE_ZEN"].includes(value))) {
+  for (const channel_type of channelTypes.filter((value) => !["CLIPROXYAPI", "SILICONFLOW", "OPENROUTER", "OPENCODE_ZEN", "XAI", "NEW_API"].includes(value))) {
     assert.equal(parseRecordRouteState({ channel_type }).filters.channel_type, channel_type);
   }
 });
@@ -444,8 +452,8 @@ test("Manager Provider OpenAPI and frontend DTOs publish the same current channe
     .match(/"[A-Z0-9_]+"/g)
     .map((value) => value.slice(1, -1));
   assert.deepEqual(openapiContracts, dtoContracts);
-  assert.match(openapi, /version: 1\.0\.0-r10\.7-r10\.8/);
-  assert.match(openapi, /const: CLIPROXYAPI[\s\S]*DeploymentRootConfig/);
+  assert.match(openapi, /version: 1\.0\.0-r10\.5-r10\.9/);
+  assert.match(openapi, /enum: \[CLIPROXYAPI, NEW_API\][\s\S]*DeploymentRootConfig/);
   // The console renders typed channel controls from this response, so the
   // OpenAPI must publish the option shape contract it reads.
   assert.match(openapi, /ChannelOptionsShape:[\s\S]*enum: \[NONE, OPENROUTER_PARAMETER_SUPPORT\]/);

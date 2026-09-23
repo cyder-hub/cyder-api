@@ -1,5 +1,5 @@
-schema_version: 11
-release: R10.6/R10.8 and R10.4/R10.7
+schema_version: 12
+release: R10.6/R10.8, R10.4/R10.7, and R10.5/R10.9
 
 product_boundary:
   administrator_model: single_administrator_gateway
@@ -10,7 +10,7 @@ product_boundary:
   settlement_schema: V2
   artifact_schema: V4
   old_business_schema: rejected
-  evidence: [r102-workspace-gate, r102-postgres-schema, r102-postgres-metered-image, r102-postgres-migration, r102-minio-object-store, r102-minio-artifact, r102-browser-tables, r102-browser-management, r10608-router-matrix, r10608-postgres-router, r10608-redis-catalog, r10608-migration-auth, r104r107-provider-lifecycle, r104r107-openrouter-policy, r104r107-zen-entry, r104r107-migration-auth, r104r107-migration-router, r104r107-portable-boundary, r104r107-browser-channel]
+  evidence: [r102-workspace-gate, r102-postgres-schema, r102-postgres-metered-image, r102-postgres-migration, r102-minio-object-store, r102-minio-artifact, r102-browser-tables, r102-browser-management, r10608-router-matrix, r10608-postgres-router, r10608-redis-catalog, r10608-migration-auth, r104r107-provider-lifecycle, r104r107-openrouter-policy, r104r107-zen-entry, r104r107-migration-auth, r104r107-migration-router, r104r107-portable-boundary, r104r107-browser-channel, r105r109-xai-conversation, r105r109-newapi-conversation, r105r109-provider-switch, r105r109-upgrade-auth, r105r109-diagnostics, r105r109-browser-channel]
 
 downstream_protocols: [OPENAI, RESPONSES, ANTHROPIC, GEMINI]
 upstream_protocols: [OPENAI, RESPONSES, ANTHROPIC, GEMINI]
@@ -90,6 +90,22 @@ channels:
       - { api_id: responses, operations: [CONVERSATION], upstream_protocol: RESPONSES, supports_streaming: true, default_conversation: false }
       - { api_id: messages, operations: [CONVERSATION], upstream_protocol: ANTHROPIC, supports_streaming: true, default_conversation: false }
       - { api_id: generate_content, operations: [CONVERSATION], upstream_protocol: GEMINI, supports_streaming: true, default_conversation: false }
+  - channel_type: XAI
+    apis:
+      - { api_id: responses, operations: [CONVERSATION], upstream_protocol: RESPONSES, supports_streaming: true, default_conversation: true }
+      - { api_id: chat_completions, operations: [CONVERSATION], upstream_protocol: OPENAI, supports_streaming: true, default_conversation: false }
+      - { api_id: images_generations, operations: [IMAGE_GENERATION], upstream_protocol: OPENAI, supports_streaming: false, default_conversation: false }
+      - { api_id: images_edits, operations: [IMAGE_EDIT], upstream_protocol: OPENAI, supports_streaming: false, default_conversation: false }
+  - channel_type: NEW_API
+    apis:
+      - { api_id: chat_completions, operations: [CONVERSATION], upstream_protocol: OPENAI, supports_streaming: true, default_conversation: true }
+      - { api_id: responses, operations: [CONVERSATION], upstream_protocol: RESPONSES, supports_streaming: true, default_conversation: false }
+      - { api_id: messages, operations: [CONVERSATION], upstream_protocol: ANTHROPIC, supports_streaming: true, default_conversation: false }
+      - { api_id: generate_content, operations: [CONVERSATION], upstream_protocol: GEMINI, supports_streaming: true, default_conversation: false }
+      - { api_id: images_generations, operations: [IMAGE_GENERATION], upstream_protocol: OPENAI, supports_streaming: true, default_conversation: false }
+      - { api_id: images_edits, operations: [IMAGE_EDIT], upstream_protocol: OPENAI, supports_streaming: true, default_conversation: false }
+      - { api_id: embeddings, operations: [EMBEDDING], upstream_protocol: OPENAI, supports_streaming: false, default_conversation: false }
+      - { api_id: rerank, operations: [RERANK], upstream_protocol: OPENAI, supports_streaming: false, default_conversation: false }
 
 routes:
   - downstream_protocol: OPENAI
@@ -160,12 +176,14 @@ image_generation:
     - { channel_type: SILICONFLOW, independent_images: siliconflow_url_generation_and_edit, conversation_image_output: rejected, streaming: synchronous_only, evidence: [r10608-siliconflow-images] }
     - { channel_type: OPENROUTER, independent_images: openrouter_json_generation_and_edit, conversation_image_output: native_chat_image_output, streaming: native_and_conversation_events, evidence: [r104r107-openrouter-images, r104r107-openrouter-image-formats, r104r107-image-stream, r104r107-buffered-json-stream, r104r107-conversation-images] }
     - { channel_type: OPENCODE_ZEN, independent_images: rejected, conversation_image_output: not_inferred, streaming: not_applicable, evidence: [r104r107-zen-image-refusal, r104r107-usage-ownership] }
-  evidence: [r102-native-generation, r102-native-edit, r102-native-aliases, r102-logical-image-acl, r102-independent-image-reject, r102-gemini-bridge, r102-gemini-stream-reject, r102-vertex-bridge, r102-gemini-compatible-bridge, r10608-cli-images, r10608-cli-conversation-images, r10608-siliconflow-images, r104r107-openrouter-images, r104r107-openrouter-image-formats, r104r107-image-stream, r104r107-buffered-json-stream, r104r107-conversation-images, r104r107-usage-ownership, r104r107-zen-image-refusal, r102-image-boundaries, r102-image-capacity, r102-artifact-degraded, r102-minio-object-store, r102-minio-artifact]
+    - { channel_type: XAI, independent_images: xai_json_generation_and_edit, conversation_image_output: responses_image_tool_local_binding, streaming: conversation_events_only, evidence: [r105r109-xai-images, r105r109-xai-tool] }
+    - { channel_type: NEW_API, independent_images: native_generation_and_edit, conversation_image_output: chat_gemini_native_and_responses_image_tool, streaming: images_and_conversation_events, evidence: [r105r109-newapi-images, r105r109-newapi-conversation-images] }
+  evidence: [r102-native-generation, r102-native-edit, r102-native-aliases, r102-logical-image-acl, r102-independent-image-reject, r102-gemini-bridge, r102-gemini-stream-reject, r102-vertex-bridge, r102-gemini-compatible-bridge, r10608-cli-images, r10608-cli-conversation-images, r10608-siliconflow-images, r104r107-openrouter-images, r104r107-openrouter-image-formats, r104r107-image-stream, r104r107-buffered-json-stream, r104r107-conversation-images, r104r107-usage-ownership, r104r107-zen-image-refusal, r105r109-xai-images, r105r109-xai-tool, r105r109-newapi-images, r105r109-newapi-conversation-images, r102-image-boundaries, r102-image-capacity, r102-artifact-degraded, r102-minio-object-store, r102-minio-artifact]
 
 utilities:
   - { name: models, route: /models, method: GET, exposed_on: [OPENAI, RESPONSES, ANTHROPIC, GEMINI], allowed_upstreams: [], evidence: [r102-utility-contracts] }
-  - { name: embeddings, route: "/ai/openai/{version}/embeddings", method: POST, exposed_on: [OPENAI], allowed_upstreams: [OPENAI], evidence: [r102-utility-contracts, r10608-siliconflow-embedding, r104r107-utility] }
-  - { name: rerank, route: "/ai/openai/{version}/rerank", method: POST, exposed_on: [OPENAI], allowed_upstreams: [OPENAI], evidence: [r102-utility-contracts, r10608-siliconflow-rerank, r104r107-utility, r104r107-rerank-unknown] }
+  - { name: embeddings, route: "/ai/openai/{version}/embeddings", method: POST, exposed_on: [OPENAI], allowed_upstreams: [OPENAI], evidence: [r102-utility-contracts, r10608-siliconflow-embedding, r104r107-utility, r105r109-newapi-utility] }
+  - { name: rerank, route: "/ai/openai/{version}/rerank", method: POST, exposed_on: [OPENAI], allowed_upstreams: [OPENAI], evidence: [r102-utility-contracts, r10608-siliconflow-rerank, r104r107-utility, r104r107-rerank-unknown, r105r109-newapi-utility] }
   - { name: countTokens, route: "/ai/gemini/{version}/models/{model}:countTokens", method: POST, exposed_on: [GEMINI], allowed_upstreams: [GEMINI], evidence: [r102-utility-contracts] }
 
 usage:
@@ -174,7 +192,7 @@ usage:
   storage: normalized_request_component_graph
   semantic_dimensions: [component_identity, quantity_key, quantity_value, accounting_role, image_result, issue]
   unknown_policy: explicit_unknown_never_zero_fill
-  evidence: [r102-usage-v2-domain, r102-rating-v4-domain, r102-evidence-v17-domain, r102-postgres-metered-image, r102-postgres-migration, r10608-billing, r104r107-billing, r104r107-usage-ownership, r104r107-platform-cost, r104r107-svg-flat]
+  evidence: [r102-usage-v2-domain, r102-rating-v4-domain, r102-evidence-v17-domain, r102-postgres-metered-image, r102-postgres-migration, r10608-billing, r104r107-billing, r104r107-usage-ownership, r104r107-platform-cost, r104r107-svg-flat, r105r109-billing]
 
 evidence:
   - { id: r102-workspace-gate, kind: command, reference: "rtk cargo test --locked --workspace", summary: "Runs the complete current Rust workspace test discovery." }
@@ -203,7 +221,7 @@ evidence:
   - { id: r102-usage-v2-domain, kind: test, reference: "usage::v2::tests::explicit_zero_and_unknown_tool_usage_are_distinct", summary: "Proves explicit zero and unknown remain distinct in Usage V2." }
   - { id: r102-rating-v4-domain, kind: test, reference: "cost::rating::v4::tests::unknown_tool_usage_settles_known_amount_and_adds_exposure_once", summary: "Proves partial multi-component rating never fills an unknown with zero." }
   - { id: r102-evidence-v17-domain, kind: test, reference: "request_evidence::v17::tests::dispatched_v17_is_canonical_bounded_and_current_only", summary: "Pins the sealed current-only V17 envelope and golden bytes." }
-  - { id: r10608-router-matrix, kind: test, reference: "proxy::channel_extension_regression::r104_r107_all_104_declared_channel_conversation_cells_cross_the_real_router_once", summary: "Runs all 104 declared-channel conversation target, public protocol, and stream-mode cells (CLIProxyAPI, SiliconFlow and the R10.4 OpenRouter / R10.7 OpenCode Zen entries) through the real Router once." }
+  - { id: r10608-router-matrix, kind: test, reference: "proxy::channel_extension_regression::r104_r107_all_104_declared_channel_conversation_cells_cross_the_real_router_once", summary: "Runs 104 earlier channel/API, public protocol, and stream-mode cells (including CLIProxyAPI, SiliconFlow, OpenRouter, and OpenCode Zen) through the real Router once." }
   - { id: r10608-postgres-router, kind: test, reference: "proxy::channel_extension_regression::postgres_new_channel_router_persists_one_v17_graph", summary: "Runs one SiliconFlow Router dispatch and V17 persistence on isolated PostgreSQL 17." }
   - { id: r10608-redis-catalog, kind: test, reference: "service::catalog::service::tests::redis_catalog_schema_prefix_isolated_restart_and_retired_namespace_contract", summary: "Pins r10608 catalog publication, restart reads, and r102 retirement isolation on Redis." }
   - { id: r10608-migration-auth, kind: test, reference: "service::admin::auth::tests::migration_auth::r106_r108_migrated_manager_and_api_keys_complete_application_authentication", summary: "Proves migrated Manager credentials and issued API keys still complete application authentication." }
@@ -232,6 +250,18 @@ evidence:
   - { id: r104r107-portable-boundary, kind: test, reference: "controller::portable_config::tests::portable_config_stays_unavailable_without_extracting_a_request_body", summary: "Keeps every Portable route at an explicit 503 without reading the request body." }
   - { id: r104r107-browser-channel, kind: browser, reference: front/tests/browser/r104-r107-provider-channel-smoke.mjs, summary: "Runs Provider channel drafts, typed options, conflicts, and final payload in Chrome on desktop and mobile viewports." }
   - { id: r104r107-zen-image-refusal, kind: test, reference: "proxy::channel_extension_regression::r104_r107_zen_publishes_conversation_only_and_refuses_independent_images_without_dispatch", summary: "Publishes Conversation only for OpenCode Zen and refuses an independent image request without any dispatch." }
+  - { id: r105r109-xai-conversation, kind: test, reference: "proxy::direct_execution_regression::images::r105_r109_xai_conversation::r105_r109_xai_responses_dispatches_one_frozen_bearer_request", summary: "Runs xAI Responses with one frozen Bearer target and native budget semantics." }
+  - { id: r105r109-newapi-conversation, kind: test, reference: "proxy::direct_execution_regression::images::r105_r109_newapi_conversation::r105_r109_newapi_four_public_conversation_paths_dispatch_once_with_bearer", summary: "Runs all four New API conversation wires through their public routes with one Bearer dispatch each." }
+  - { id: r105r109-provider-switch, kind: test, reference: "controller::provider::tests::r105_r109::r105_r109_manager_switch_preserves_models_credentials_patches_and_stale_conflict", summary: "Preserves Provider Models, credentials, and Patches across xAI/New API switches with revision checks." }
+  - { id: r105r109-upgrade-auth, kind: test, reference: "proxy::direct_execution_regression::images::r105_r109_governance::r105_r109_upgrade_keeps_old_manager_key_and_diagnostic_selection_executable", summary: "Runs old Manager and API Key identities after the retained schema upgrade." }
+  - { id: r105r109-diagnostics, kind: test, reference: "proxy::model_diagnostics::execution::tests::r105_r109_formal_chat_diagnostics_use_saved_targets_and_persist_context", summary: "PREVIEW and PREPARE execute saved xAI/New API diagnostics with a V3 context and receipt." }
+  - { id: r105r109-browser-channel, kind: browser, reference: front/tests/browser/r105-r109-provider-channel-smoke.mjs, summary: "Checks two-channel editing, switching, historical image cost explanations, and three viewport widths in Chrome." }
+  - { id: r105r109-xai-images, kind: test, reference: "proxy::direct_execution_regression::images::r105_r109_xai_images::r105_r109_xai_generation_uses_one_json_dispatch_and_actual_result_count", summary: "Runs xAI JSON Images once and records only actual final results." }
+  - { id: r105r109-xai-tool, kind: test, reference: "proxy::direct_execution_regression::images::r105_r109_xai_image_tool::r105_r109_xai_image_tool_keeps_local_component_but_sends_no_tool_model", summary: "Keeps local hosted-tool identity while omitting any tool model on the xAI wire." }
+  - { id: r105r109-newapi-images, kind: test, reference: "proxy::direct_execution_regression::images::r105_r109_newapi_images::r105_r109_newapi_images_native_sse_counts_final_not_preview", summary: "Counts New API Images SSE final outputs without charging previews." }
+  - { id: r105r109-newapi-conversation-images, kind: test, reference: "proxy::direct_execution_regression::images::r105_r109_newapi_conversation_images::newapi_chat_native_images_are_counted_without_fetching_urls", summary: "Counts New API Chat native image output without remote URL fetches." }
+  - { id: r105r109-newapi-utility, kind: test, reference: "proxy::direct_execution_regression::images::r105_r109_newapi_utility::r105_r109_newapi_embedding_preserves_out_of_order_indices_and_logical_acl", summary: "Runs New API text Embedding through a Logical ACL and preserves native result indexes." }
+  - { id: r105r109-billing, kind: test, reference: "proxy::direct_execution_regression::images::r105_r109_billing::r105_r109_platform_money_never_changes_flat_image_rating_or_credit", summary: "Keeps platform money out of local image Rate Card, CostFact, and Credit inputs." }
 
 follow_up:
   - { owner: R9.10, scope: schema freeze, reason: "Current development migrations do not replace the release schema freeze." }

@@ -7,7 +7,7 @@ use crate::{
 
 /// Bumped whenever a diagnostic request template or its assertion semantics
 /// change. Prepared execution credentials bind this value.
-pub const DIAGNOSTIC_TEMPLATE_VERSION: u32 = 2;
+pub const DIAGNOSTIC_TEMPLATE_VERSION: u32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]

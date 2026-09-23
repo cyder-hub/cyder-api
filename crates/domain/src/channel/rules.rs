@@ -11,6 +11,7 @@ pub const HISTORICAL_CHANNEL_RULES_V1: ChannelRulesVersion = ChannelRulesVersion
 pub const HISTORICAL_CHANNEL_RULES_V2: ChannelRulesVersion = ChannelRulesVersion(2);
 pub const HISTORICAL_CHANNEL_RULES_V3: ChannelRulesVersion = ChannelRulesVersion(3);
 pub const HISTORICAL_CHANNEL_RULES_V4: ChannelRulesVersion = ChannelRulesVersion(4);
+pub const HISTORICAL_CHANNEL_RULES_V5: ChannelRulesVersion = ChannelRulesVersion(5);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChannelRulesApi {
@@ -145,7 +146,9 @@ pub fn channel_rules_definition(
             | ChannelType::Cliproxyapi
             | ChannelType::Siliconflow
             | ChannelType::Openrouter
-            | ChannelType::OpencodeZen => {
+            | ChannelType::OpencodeZen
+            | ChannelType::Xai
+            | ChannelType::NewApi => {
                 return Err(ChannelRulesRegistryError::UnsupportedRulesVersion);
             }
         };
@@ -251,7 +254,9 @@ pub fn channel_rules_definition(
             ChannelType::Cliproxyapi
             | ChannelType::Siliconflow
             | ChannelType::Openrouter
-            | ChannelType::OpencodeZen => {
+            | ChannelType::OpencodeZen
+            | ChannelType::Xai
+            | ChannelType::NewApi => {
                 return Err(ChannelRulesRegistryError::UnsupportedRulesVersion);
             }
         };
@@ -361,7 +366,9 @@ pub fn channel_rules_definition(
             ChannelType::Cliproxyapi
             | ChannelType::Siliconflow
             | ChannelType::Openrouter
-            | ChannelType::OpencodeZen => {
+            | ChannelType::OpencodeZen
+            | ChannelType::Xai
+            | ChannelType::NewApi => {
                 return Err(ChannelRulesRegistryError::UnsupportedRulesVersion);
             }
         };
@@ -383,7 +390,10 @@ pub fn channel_rules_definition(
                 .collect(),
         });
     }
-    if rules == HISTORICAL_CHANNEL_RULES_V4 {
+    if matches!(
+        rules,
+        HISTORICAL_CHANNEL_RULES_V4 | HISTORICAL_CHANNEL_RULES_V5
+    ) {
         use crate::enums::RequestOperation;
         use crate::enums::RequestOperation as O;
         use ApiRequestContractId as C;
@@ -399,6 +409,26 @@ pub fn channel_rules_definition(
             Option<&'static [RequestOperation]>,
         );
         const CONVERSATION_ONLY: &[RequestOperation] = &[O::Conversation];
+        const IMAGE_GENERATION_ONLY: &[RequestOperation] = &[O::ImageGeneration];
+        const IMAGE_EDIT_ONLY: &[RequestOperation] = &[O::ImageEdit];
+        const BOTH_IMAGE_OPERATIONS: &[RequestOperation] = &[O::ImageGeneration, O::ImageEdit];
+        const GEMINI_OPERATIONS: &[RequestOperation] =
+            &[O::Conversation, O::ImageGeneration, O::ImageEdit];
+        const COUNT_TOKENS_ONLY: &[RequestOperation] = &[O::CountTokens];
+        const EMBEDDING_ONLY: &[RequestOperation] = &[O::Embedding];
+        const RERANK_ONLY: &[RequestOperation] = &[O::Rerank];
+        let frozen_operations = |contract| -> &'static [RequestOperation] {
+            match contract {
+                C::ChatCompletions | C::Responses | C::AnthropicMessages => CONVERSATION_ONLY,
+                C::ImagesGenerations | C::XaiImagesGenerations => IMAGE_GENERATION_ONLY,
+                C::ImagesEdits | C::XaiImagesEdits => IMAGE_EDIT_ONLY,
+                C::GeminiGenerateContent => GEMINI_OPERATIONS,
+                C::GeminiCountTokens => COUNT_TOKENS_ONLY,
+                C::OpenaiEmbeddings => EMBEDDING_ONLY,
+                C::CompatibleRerank => RERANK_ONLY,
+                C::SiliconflowImages | C::OpenrouterImages => BOTH_IMAGE_OPERATIONS,
+            }
+        };
         let (credential_form, initial_default_api, apis): (_, _, &'static [FrozenApi]) =
             match channel {
                 ChannelType::Openai => (
@@ -506,7 +536,37 @@ pub fn channel_rules_definition(
                         (I::Rerank, C::CompatibleRerank, false, None),
                     ],
                 ),
-                ChannelType::Openrouter | ChannelType::OpencodeZen => {
+                ChannelType::Openrouter if rules == HISTORICAL_CHANNEL_RULES_V5 => (
+                    ChannelCredentialForm::ApiKey,
+                    I::ChatCompletions,
+                    &[
+                        (I::ChatCompletions, C::ChatCompletions, true, None),
+                        (I::Responses, C::Responses, true, None),
+                        (I::Messages, C::AnthropicMessages, true, None),
+                        (I::ImagesGenerations, C::OpenrouterImages, true, None),
+                        (I::Embeddings, C::OpenaiEmbeddings, false, None),
+                        (I::Rerank, C::CompatibleRerank, false, None),
+                    ],
+                ),
+                ChannelType::OpencodeZen if rules == HISTORICAL_CHANNEL_RULES_V5 => (
+                    ChannelCredentialForm::ApiKey,
+                    I::ChatCompletions,
+                    &[
+                        (I::ChatCompletions, C::ChatCompletions, true, None),
+                        (I::Responses, C::Responses, true, None),
+                        (I::Messages, C::AnthropicMessages, true, None),
+                        (
+                            I::GenerateContent,
+                            C::GeminiGenerateContent,
+                            true,
+                            Some(CONVERSATION_ONLY),
+                        ),
+                    ],
+                ),
+                ChannelType::Openrouter
+                | ChannelType::OpencodeZen
+                | ChannelType::Xai
+                | ChannelType::NewApi => {
                     return Err(ChannelRulesRegistryError::UnsupportedRulesVersion);
                 }
             };
@@ -523,7 +583,7 @@ pub fn channel_rules_definition(
                         request_contract,
                         supports_streaming,
                         operations: operations.map_or_else(
-                            || request_contract.implemented_operations().to_vec(),
+                            || frozen_operations(request_contract).to_vec(),
                             <[RequestOperation]>::to_vec,
                         ),
                     },
@@ -703,6 +763,43 @@ mod tests {
             channel_rules_definition(ChannelType::Openai, HISTORICAL_CHANNEL_RULES_V4).unwrap();
         assert!(openai.supports_operation(O::ImageGeneration));
         assert!(!openai.supports_operation(O::Rerank));
+    }
+
+    #[test]
+    fn r105_r109_v5_registry_keeps_fourteen_literal_channel_definitions() {
+        use crate::enums::RequestOperation as O;
+        use ChannelApiId as I;
+        let mut api_count = 0;
+        for channel in ChannelType::ALL.into_iter().take(14) {
+            let frozen = channel_rules_definition(channel, HISTORICAL_CHANNEL_RULES_V5).unwrap();
+            assert_eq!(frozen.rules_version(), HISTORICAL_CHANNEL_RULES_V5);
+            assert_eq!(
+                frozen.initial_default_api(),
+                channel.generation_api_priority()[0]
+            );
+            api_count += frozen.apis().len();
+        }
+        assert_eq!(api_count, 46);
+        let openrouter =
+            channel_rules_definition(ChannelType::Openrouter, HISTORICAL_CHANNEL_RULES_V5).unwrap();
+        assert_eq!(openrouter.apis().len(), 6);
+        assert_eq!(
+            openrouter.api(I::ImagesGenerations).unwrap().operations,
+            vec![O::ImageGeneration, O::ImageEdit]
+        );
+        let zen = channel_rules_definition(ChannelType::OpencodeZen, HISTORICAL_CHANNEL_RULES_V5)
+            .unwrap();
+        assert_eq!(zen.apis().len(), 4);
+        assert_eq!(
+            zen.api(I::GenerateContent).unwrap().operations,
+            vec![O::Conversation]
+        );
+        for channel in [ChannelType::Xai, ChannelType::NewApi] {
+            assert_eq!(
+                channel_rules_definition(channel, HISTORICAL_CHANNEL_RULES_V5),
+                Err(ChannelRulesRegistryError::UnsupportedRulesVersion)
+            );
+        }
     }
 
     fn frozen_operations_include_image(api: ChannelApiId, rules: &ChannelRulesDefinition) -> bool {

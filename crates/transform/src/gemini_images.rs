@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -46,6 +47,54 @@ pub fn classify_gemini_output_intent(
     } else {
         GeminiOutputIntent::TextOnly
     })
+}
+
+/// Validate native image bytes exposed by a New API Gemini response. A media
+/// declaration must agree with the local bytes; URL lookup is never attempted.
+pub fn validate_newapi_gemini_images(value: &Value) -> Result<usize, GeminiImageError> {
+    if value.get("candidates").is_none() && value.get("usageMetadata").is_some() {
+        return Ok(0);
+    }
+    let candidates = value
+        .get("candidates")
+        .and_then(Value::as_array)
+        .ok_or(GeminiImageError::InvalidResponse)?;
+    let mut count = 0;
+    for candidate in candidates {
+        let Some(parts) = candidate
+            .pointer("/content/parts")
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
+        for part in parts {
+            let Some(inline) = part.get("inlineData").or_else(|| part.get("inline_data")) else {
+                continue;
+            };
+            let mime = inline
+                .get("mimeType")
+                .or_else(|| inline.get("mime_type"))
+                .and_then(Value::as_str)
+                .ok_or(GeminiImageError::InvalidImagePart)?;
+            if !mime.starts_with("image/") {
+                continue;
+            }
+            let encoded = inline
+                .get("data")
+                .and_then(Value::as_str)
+                .ok_or(GeminiImageError::InvalidImagePart)?;
+            let bytes = STANDARD
+                .decode(encoded)
+                .map_err(|_| GeminiImageError::InvalidImagePart)?;
+            let actual = crate::xai_images::detected_image_mime(&bytes)
+                .ok_or(GeminiImageError::InvalidImagePart)?;
+            if !crate::xai_images::mime_matches(mime, actual) {
+                return Err(GeminiImageError::InvalidImagePart);
+            }
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -339,6 +388,15 @@ pub enum GeminiImageError {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn newapi_gemini_image_validation_counts_real_bytes_and_rejects_false_mime() {
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/uWQAAAAASUVORK5CYII=";
+        let valid = json!({"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":png}}]}}]});
+        assert_eq!(validate_newapi_gemini_images(&valid).unwrap(), 1);
+        let invalid = json!({"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/jpeg","data":png}}]}}]});
+        assert!(validate_newapi_gemini_images(&invalid).is_err());
+    }
 
     #[test]
     fn omitted_modalities_use_model_default_and_explicit_text_is_provable() {

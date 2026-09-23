@@ -47,10 +47,12 @@ use cyder_transform::images::{
     ImagesRequest, MultipartAttachment, materialize_openai_images_request,
 };
 use cyder_transform::images_bridge::{GeminiImagesBridgeProfile, bridge_images_request_to_gemini};
+use cyder_transform::newapi_images::materialize_newapi_images_request;
 use cyder_transform::siliconflow_images::{
     materialize_siliconflow_images_request, validate_materialized_siliconflow_request,
 };
 use cyder_transform::wire_usage::WireUsageProfile;
+use cyder_transform::xai_images::materialize_xai_images_request;
 
 pub(in crate::proxy) struct MaterializedRequest {
     pub final_url: String,
@@ -161,6 +163,27 @@ fn image_spec_from_request(
         height,
         resolution_tier: None,
         quality,
+    })
+}
+
+fn xai_image_spec(
+    quality: Option<&str>,
+    resolution: Option<&str>,
+) -> Result<ImageSpec, ProxyError> {
+    let declared = |field: &str, value: &str| {
+        NamespacedImageSpecValue::new("xai.images", value, ImageSpecSource::RequestDeclared)
+            .map_err(|_| patch_validation_error(field, "invalid xAI image specification"))
+    };
+    Ok(ImageSpec {
+        width: None,
+        height: None,
+        resolution_tier: resolution
+            .map(|value| declared("/resolution", value))
+            .transpose()?,
+        quality: quality
+            .filter(|value| *value != "auto")
+            .map(|value| declared("/quality", value))
+            .transpose()?,
     })
 }
 
@@ -317,12 +340,84 @@ pub(in crate::proxy) async fn materialize_generation_request(
             multipart: false,
         },
     )?;
+    if matches!(
+        target.provider.channel_type,
+        cyder_domain::channel::ChannelType::Xai | cyder_domain::channel::ChannelType::NewApi
+    ) {
+        match target.channel_api.identity().api_id {
+            ChannelApiId::Responses => {
+                let image_tool = body
+                    .get("tools")
+                    .and_then(Value::as_array)
+                    .is_some_and(|tools| {
+                        tools.iter().any(|tool| {
+                            tool.get("type").and_then(Value::as_str) == Some("image_generation")
+                        })
+                    });
+                if image_tool && target.hosted_image_tool.is_none() {
+                    return Err(patch_validation_error(
+                        "/tools",
+                        "an image tool requires a frozen local binding",
+                    ));
+                }
+            }
+            ChannelApiId::ChatCompletions
+                if target.provider.channel_type == cyder_domain::channel::ChannelType::NewApi =>
+            {
+                let intent = cyder_transform::openrouter_images::classify_chat_output_intent(&body)
+                    .map_err(|_| {
+                        patch_validation_error("/modalities", "invalid Chat image output intent")
+                    })?;
+                if intent == cyder_transform::openrouter_images::ChatOutputIntent::IncludesImage
+                    && !target.requires_image_resources
+                {
+                    return Err(patch_validation_error(
+                        "/modalities",
+                        "image output was not admitted before Patch",
+                    ));
+                }
+            }
+            ChannelApiId::GenerateContent
+                if target.provider.channel_type == cyder_domain::channel::ChannelType::NewApi =>
+            {
+                let intent =
+                    cyder_transform::gemini_images::classify_gemini_output_intent(&body, false)
+                        .map_err(|_| {
+                            patch_validation_error(
+                                "/generationConfig/responseModalities",
+                                "invalid Gemini image output intent",
+                            )
+                        })?;
+                if intent == cyder_transform::gemini_images::GeminiOutputIntent::IncludesImage
+                    && !target.requires_image_resources
+                {
+                    return Err(patch_validation_error(
+                        "/generationConfig/responseModalities",
+                        "image output was not admitted before Patch",
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
     let mut known_price_facts = Vec::new();
     if let Some(tool) = target.hosted_image_tool.as_ref() {
-        let rewrite = cyder_transform::responses_image_tool::rewrite_responses_image_tool(
-            &mut body,
-            &tool.identity,
-        )
+        if target.provider.channel_type == cyder_domain::channel::ChannelType::Xai {
+            assessment
+                .validate_after_patch(&body)
+                .map_err(|error| patch_validation_error(error.path, error.reason))?;
+        }
+        let rewrite = if target.provider.channel_type == cyder_domain::channel::ChannelType::Xai {
+            cyder_transform::responses_image_tool::rewrite_xai_responses_image_tool(
+                &mut body,
+                &tool.identity,
+            )
+        } else {
+            cyder_transform::responses_image_tool::rewrite_responses_image_tool(
+                &mut body,
+                &tool.identity,
+            )
+        }
         .map_err(|error| {
             ProxyError::gateway(
                 ProxyErrorCode::InvalidRequestError,
@@ -371,7 +466,10 @@ pub(in crate::proxy) async fn materialize_generation_request(
             downstream_protocol: target.downstream_protocol,
             upstream_protocol,
             native_image_output: target.requires_image_resources
-                && target.channel_api.identity().api_id == ChannelApiId::GenerateContent,
+                && (target.channel_api.identity().api_id == ChannelApiId::GenerateContent
+                    || (target.provider.channel_type
+                        == cyder_domain::channel::ChannelType::NewApi
+                        && target.channel_api.identity().api_id == ChannelApiId::ChatCompletions)),
             hosted_image_tool: target.hosted_image_tool.is_some(),
         },
         usage_profile,
@@ -478,7 +576,15 @@ pub(in crate::proxy) async fn materialize_images_request(
     let siliconflow =
         target.provider.channel_type == cyder_domain::channel::ChannelType::Siliconflow;
     let openrouter = target.provider.channel_type == cyder_domain::channel::ChannelType::Openrouter;
-    if !cliproxyapi && !siliconflow && !openrouter && !request.extensions.is_empty() {
+    let xai = target.provider.channel_type == cyder_domain::channel::ChannelType::Xai;
+    let newapi = target.provider.channel_type == cyder_domain::channel::ChannelType::NewApi;
+    if !cliproxyapi
+        && !siliconflow
+        && !openrouter
+        && !xai
+        && !newapi
+        && !request.extensions.is_empty()
+    {
         return Err(images_request_materialization_error(
             "the selected channel does not accept image extension fields",
         ));
@@ -513,6 +619,12 @@ pub(in crate::proxy) async fn materialize_images_request(
             attachments,
         )
         .map_err(|error| images_request_materialization_error(&error.to_string()))?
+    } else if xai {
+        materialize_xai_images_request(request, upstream_model(target), attachments)
+            .map_err(|error| images_request_materialization_error(&error.to_string()))?
+    } else if newapi {
+        materialize_newapi_images_request(request, upstream_model(target), attachments)
+            .map_err(|error| images_request_materialization_error(&error.to_string()))?
     } else {
         materialize_openai_images_request(request, upstream_model(target), attachments)
             .map_err(|error| images_request_materialization_error(&error.to_string()))?
@@ -535,6 +647,11 @@ pub(in crate::proxy) async fn materialize_images_request(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    if xai && !patches.is_empty() {
+        return Err(images_request_materialization_error(
+            "xAI Images does not accept request patches",
+        ));
+    }
     let multipart = materialized
         .content_type
         .starts_with("multipart/form-data;");
@@ -569,6 +686,12 @@ pub(in crate::proxy) async fn materialize_images_request(
                 .map_err(|error| images_request_materialization_error(&error.to_string()))?;
         } else if openrouter {
             cyder_transform::openrouter_images::validate_materialized_openrouter_images_request(
+                &patch_body,
+                request.operation,
+            )
+            .map_err(|error| images_request_materialization_error(&error.to_string()))?;
+        } else if newapi {
+            cyder_transform::newapi_images::validate_materialized_newapi_images_request(
                 &patch_body,
                 request.operation,
             )
@@ -608,6 +731,10 @@ pub(in crate::proxy) async fn materialize_images_request(
         "siliconflow.images"
     } else if openrouter {
         "openrouter"
+    } else if xai {
+        "xai.images"
+    } else if newapi {
+        "newapi.images"
     } else {
         "openai.images"
     };
@@ -624,13 +751,20 @@ pub(in crate::proxy) async fn materialize_images_request(
         (request.size.as_deref(), request.quality.as_deref())
     };
     let patched_resolution = patch_body.get("resolution").and_then(Value::as_str);
-    let image_spec = image_spec_from_request_for_channel(
-        target,
-        patched_size,
-        patched_quality,
-        patched_resolution,
-        namespace,
-    )?;
+    let image_spec = if xai {
+        xai_image_spec(
+            request.quality.as_deref(),
+            request.extensions.get("resolution").and_then(Value::as_str),
+        )?
+    } else {
+        image_spec_from_request_for_channel(
+            target,
+            patched_size,
+            patched_quality,
+            patched_resolution,
+            namespace,
+        )?
+    };
     Ok(MaterializedRequest {
         final_url: url.to_string(),
         final_headers: headers,
@@ -643,6 +777,8 @@ pub(in crate::proxy) async fn materialize_images_request(
             cliproxyapi,
             siliconflow,
             openrouter,
+            xai,
+            newapi,
         },
         usage_profile,
         input_image_count: i64::try_from(request.images.len()).unwrap_or(i64::MAX),

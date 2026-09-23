@@ -269,6 +269,13 @@ impl ChannelType {
                 I::Messages,
                 I::GenerateContent,
             ],
+            Self::Xai => &[I::Responses, I::ChatCompletions],
+            Self::NewApi => &[
+                I::ChatCompletions,
+                I::Responses,
+                I::Messages,
+                I::GenerateContent,
+            ],
         }
     }
 }

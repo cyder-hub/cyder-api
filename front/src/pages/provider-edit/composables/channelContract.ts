@@ -172,7 +172,7 @@ export function buildChannelConfig(
   }
   if (definition.config_shape === "DEPLOYMENT_ROOT") {
     return {
-      channel_type: draft.channel_type as "CLIPROXYAPI",
+      channel_type: draft.channel_type as "CLIPROXYAPI" | "NEW_API",
       config: {
         base_url: draft.base_url.trim(),
         use_proxy: draft.use_proxy,
@@ -202,7 +202,8 @@ export function buildChannelConfig(
       | "DEEPSEEK"
       | "CLINEPASS"
       | "SILICONFLOW"
-      | "OPENCODE_ZEN",
+      | "OPENCODE_ZEN"
+      | "XAI",
     config: knownRootConfig,
   };
 }

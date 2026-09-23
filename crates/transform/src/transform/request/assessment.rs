@@ -156,6 +156,12 @@ impl GenerationRequestAssessment {
                 reason: "OpenCode Zen declared controls must survive Patch",
             })?;
         }
+        if xai::owns_rules(self.target_api.channel_type) {
+            xai::validate_target(patched, self.target_contract.wire_protocol())?;
+        }
+        if newapi::owns_rules(self.target_api.channel_type) {
+            newapi::validate_target(patched, self.target_contract.wire_protocol())?;
+        }
         validate_final_generation_request_for_downstream(
             patched,
             Some(self.downstream_protocol),
@@ -225,6 +231,12 @@ pub fn assess_generation_request(
     }
     if opencode_zen::owns_rules(target_api.channel_type) {
         opencode_zen::validate_source(&data, policy, downstream_protocol)?;
+    }
+    if xai::owns_rules(target_api.channel_type) {
+        xai::validate_source(&data, downstream_protocol, definition.request_contract)?;
+    }
+    if newapi::owns_rules(target_api.channel_type) {
+        newapi::validate_source(&data, downstream_protocol)?;
     }
     let wire = definition.request_contract.wire_protocol();
     let strict_schema_required = match downstream_protocol {

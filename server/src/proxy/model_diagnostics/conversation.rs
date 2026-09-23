@@ -108,7 +108,7 @@ pub(crate) fn build_conversation_template(
     let request = match case_id {
         DiagnosticCaseId::ConversationTextNonStreaming
         | DiagnosticCaseId::ConversationTextStreaming => {
-            text_request(definition.request_contract, requested_model, is_stream)
+            text_request(api, definition.request_contract, requested_model, is_stream)
         }
         DiagnosticCaseId::ConversationVision => {
             vision_request(definition.request_contract, requested_model)
@@ -139,13 +139,26 @@ fn downstream_protocol(
     }
 }
 
-fn text_request(contract: ApiRequestContractId, model: &str, stream: bool) -> Value {
+fn text_request(
+    api: ChannelApiIdentity,
+    contract: ApiRequestContractId,
+    model: &str,
+    stream: bool,
+) -> Value {
     let prompt = if stream {
         "Reply with exactly STREAM_OK."
     } else {
         "Reply with exactly DIAGNOSTIC_OK."
     };
     match contract {
+        ApiRequestContractId::ChatCompletions
+            if api.channel_type == cyder_domain::channel::ChannelType::Xai =>
+        {
+            json!({
+                "model":model,"messages":[{"role":"user","content":prompt}],
+                "stream":stream,"max_tokens":TEXT_OUTPUT_TOKENS
+            })
+        }
         ApiRequestContractId::ChatCompletions => json!({
             "model":model,"messages":[{"role":"user","content":prompt}],
             "stream":stream,"max_tokens":TEXT_OUTPUT_TOKENS
@@ -228,6 +241,21 @@ fn reasoning_request(
                 "thinking":{"type":"enabled"},"output_config":{"effort":"low"}
             }),
             _ => unreachable!("DeepSeek has three conversation contracts"),
+        };
+    }
+    if api.channel_type == cyder_domain::channel::ChannelType::Xai {
+        return match contract {
+            ApiRequestContractId::ChatCompletions => json!({
+                "model":model,"messages":[{"role":"user","content":prompt}],
+                "stream":false,"max_tokens":TEXT_OUTPUT_TOKENS,
+                "reasoning_effort":"low"
+            }),
+            ApiRequestContractId::Responses => json!({
+                "model":model,"input":prompt,"stream":false,
+                "max_output_tokens":TEXT_OUTPUT_TOKENS,
+                "reasoning":{"effort":"low"}
+            }),
+            _ => unreachable!("xAI has two conversation contracts"),
         };
     }
     match contract {
@@ -706,6 +734,36 @@ mod tests {
     use axum::http::HeaderMap;
     use cyder_domain::channel::ChannelType;
     use std::sync::Arc;
+
+    #[test]
+    fn r105_r109_xai_native_templates_keep_chat_and_responses_budget_meanings() {
+        for api_id in [
+            cyder_domain::channel::ChannelApiId::ChatCompletions,
+            cyder_domain::channel::ChannelApiId::Responses,
+        ] {
+            let api = ChannelApiIdentity {
+                channel_type: ChannelType::Xai,
+                api_id,
+            };
+            for case_id in [
+                DiagnosticCaseId::ConversationTextNonStreaming,
+                DiagnosticCaseId::ConversationReasoning,
+            ] {
+                let template = build_conversation_template(api, case_id, "grok-test").unwrap();
+                assert_eq!(template.template_version, 3);
+                assert_eq!(template.request["model"], "grok-test");
+                if api_id == cyder_domain::channel::ChannelApiId::ChatCompletions {
+                    assert_eq!(template.request["max_tokens"], TEXT_OUTPUT_TOKENS);
+                    assert!(template.request.get("max_completion_tokens").is_none());
+                    assert!(template.request.get("max_output_tokens").is_none());
+                } else {
+                    assert_eq!(template.request["max_output_tokens"], TEXT_OUTPUT_TOKENS);
+                    assert!(template.request.get("max_tokens").is_none());
+                    assert!(template.request.pointer("/reasoning/summary").is_none());
+                }
+            }
+        }
+    }
 
     fn response(body: Value) -> DiagnosticBufferedResponse {
         DiagnosticBufferedResponse {

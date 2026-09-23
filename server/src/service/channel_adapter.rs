@@ -173,14 +173,22 @@ pub(crate) fn resolve_channel_request_target(
         E::Embeddings => append_segments(&mut url, &["embeddings"]),
         E::Messages => append_segments(&mut url, &["messages"]),
         E::DeepseekMessages => append_segments(&mut url, &["anthropic", "v1", "messages"]),
-        E::CliproxyapiResponses => append_segments(&mut url, &["v1", "responses"]),
-        E::CliproxyapiChatCompletions => append_segments(&mut url, &["v1", "chat", "completions"]),
-        E::CliproxyapiImagesGenerations => {
+        E::CliproxyapiResponses | E::NewApiResponses => {
+            append_segments(&mut url, &["v1", "responses"])
+        }
+        E::CliproxyapiChatCompletions | E::NewApiChatCompletions => {
+            append_segments(&mut url, &["v1", "chat", "completions"])
+        }
+        E::CliproxyapiImagesGenerations | E::NewApiImagesGenerations => {
             append_segments(&mut url, &["v1", "images", "generations"])
         }
-        E::CliproxyapiImagesEdits => append_segments(&mut url, &["v1", "images", "edits"]),
-        E::CliproxyapiMessages => append_segments(&mut url, &["v1", "messages"]),
-        E::CliproxyapiGeminiGenerateContent => {
+        E::CliproxyapiImagesEdits | E::NewApiImagesEdits => {
+            append_segments(&mut url, &["v1", "images", "edits"])
+        }
+        E::CliproxyapiMessages | E::NewApiMessages => {
+            append_segments(&mut url, &["v1", "messages"])
+        }
+        E::CliproxyapiGeminiGenerateContent | E::NewApiGeminiGenerateContent => {
             append_segments(&mut url, &["v1beta"])?;
             append_model_action(&mut url, upstream_model, gemini_action(mode))?;
             if mode == ChannelRequestMode::Stream {
@@ -201,6 +209,8 @@ pub(crate) fn resolve_channel_request_target(
         E::GeminiOpenaiChat => append_segments(&mut url, &["openai", "chat", "completions"]),
         E::GeminiOpenaiEmbeddings => append_segments(&mut url, &["openai", "embeddings"]),
         E::Rerank => append_segments(&mut url, &["rerank"]),
+        E::NewApiEmbeddings => append_segments(&mut url, &["v1", "embeddings"]),
+        E::NewApiRerank => append_segments(&mut url, &["v1", "rerank"]),
     }?;
 
     Ok(ChannelRequestTarget {
@@ -297,6 +307,14 @@ mod tests {
                 options: cyder_domain::channel::OpenRouterOptions::default(),
             }),
             ChannelType::OpencodeZen => ChannelConfig::OpencodeZen(known()),
+            ChannelType::Xai => ChannelConfig::Xai(known()),
+            ChannelType::NewApi => ChannelConfig::NewApi(DeploymentRootConfig {
+                generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+                    channel_type,
+                ),
+                base_url: "https://gateway.example/new-api".to_string(),
+                use_proxy: true,
+            }),
         }
     }
 
@@ -584,6 +602,183 @@ mod tests {
             assert!(!headers.contains_key("x-goog-api-key"));
             assert!(!headers.contains_key(ANTHROPIC_VERSION_HEADER));
         }
+    }
+
+    #[test]
+    fn r105_r109_twelve_targets_preserve_roots_proxy_and_single_bearer() {
+        use ChannelApiId as I;
+        use ChannelType as C;
+        let cases = [
+            (
+                C::Xai,
+                I::Responses,
+                "https://gateway.example/root/responses",
+            ),
+            (
+                C::Xai,
+                I::ChatCompletions,
+                "https://gateway.example/root/chat/completions",
+            ),
+            (
+                C::Xai,
+                I::ImagesGenerations,
+                "https://gateway.example/root/images/generations",
+            ),
+            (
+                C::Xai,
+                I::ImagesEdits,
+                "https://gateway.example/root/images/edits",
+            ),
+            (
+                C::NewApi,
+                I::Responses,
+                "https://gateway.example/new-api/v1/responses",
+            ),
+            (
+                C::NewApi,
+                I::ChatCompletions,
+                "https://gateway.example/new-api/v1/chat/completions",
+            ),
+            (
+                C::NewApi,
+                I::Messages,
+                "https://gateway.example/new-api/v1/messages",
+            ),
+            (
+                C::NewApi,
+                I::GenerateContent,
+                "https://gateway.example/new-api/v1beta/models/model-1:generateContent",
+            ),
+            (
+                C::NewApi,
+                I::ImagesGenerations,
+                "https://gateway.example/new-api/v1/images/generations",
+            ),
+            (
+                C::NewApi,
+                I::ImagesEdits,
+                "https://gateway.example/new-api/v1/images/edits",
+            ),
+            (
+                C::NewApi,
+                I::Embeddings,
+                "https://gateway.example/new-api/v1/embeddings",
+            ),
+            (
+                C::NewApi,
+                I::Rerank,
+                "https://gateway.example/new-api/v1/rerank",
+            ),
+        ];
+        assert_eq!(cases.len(), 12);
+        let credential = ProviderCredential::for_test(7, "private-provider-secret");
+        for (channel, api, expected) in cases {
+            let target = resolve_channel_request_target(
+                &config(channel),
+                id(channel, api),
+                "model-1",
+                ChannelRequestMode::NonStream,
+            )
+            .unwrap();
+            assert_eq!(target.url().as_str(), expected);
+            assert_eq!(target.method(), Method::POST);
+            assert!(target.use_proxy());
+            assert_eq!(target.auth(), ChannelApiAuth::BearerApiKey);
+            let mut headers = HeaderMap::new();
+            headers.insert("authorization", HeaderValue::from_static("Bearer stale"));
+            headers.insert("x-api-key", HeaderValue::from_static("stale"));
+            headers.insert("x-goog-api-key", HeaderValue::from_static("stale"));
+            headers.insert(ANTHROPIC_VERSION_HEADER, HeaderValue::from_static("stale"));
+            apply_channel_request_authentication(&mut headers, &target, &credential).unwrap();
+            assert_eq!(
+                headers.get("authorization").unwrap(),
+                "Bearer private-provider-secret"
+            );
+            assert_eq!(headers.len(), 1, "channel={channel:?} api={api:?}");
+        }
+    }
+
+    #[test]
+    fn r105_r109_stream_gemini_escaping_and_invalid_roots() {
+        use ChannelApiId as I;
+        use ChannelType as C;
+        let default_xai = ChannelConfig::Xai(KnownApiRootConfig::for_channel(C::Xai));
+        assert_eq!(
+            resolve_channel_request_target(
+                &default_xai,
+                id(C::Xai, I::Responses),
+                "grok",
+                ChannelRequestMode::Stream
+            )
+            .unwrap()
+            .url()
+            .as_str(),
+            "https://api.x.ai/v1/responses"
+        );
+        let new_api = config(C::NewApi);
+        let gemini = resolve_channel_request_target(
+            &new_api,
+            id(C::NewApi, I::GenerateContent),
+            "model 1",
+            ChannelRequestMode::Stream,
+        )
+        .unwrap();
+        assert_eq!(
+            gemini.url().as_str(),
+            "https://gateway.example/new-api/v1beta/models/model%201:streamGenerateContent?alt=sse"
+        );
+        for (channel, api) in [
+            (C::Xai, I::Responses),
+            (C::Xai, I::ChatCompletions),
+            (C::NewApi, I::Responses),
+            (C::NewApi, I::ChatCompletions),
+            (C::NewApi, I::Messages),
+        ] {
+            let target = resolve_channel_request_target(
+                &config(channel),
+                id(channel, api),
+                "model-1",
+                ChannelRequestMode::Stream,
+            )
+            .unwrap();
+            assert!(!target.url().query_pairs().any(|(key, _)| key == "alt"));
+        }
+        for api in [I::Embeddings, I::Rerank] {
+            assert_eq!(
+                resolve_channel_request_target(
+                    &new_api,
+                    id(C::NewApi, api),
+                    "model-1",
+                    ChannelRequestMode::Stream
+                ),
+                Err(ChannelAdapterError::StreamingUnsupported)
+            );
+        }
+        for model in ["models/a", "a%2fb", " a"] {
+            assert!(
+                resolve_channel_request_target(
+                    &new_api,
+                    id(C::NewApi, I::GenerateContent),
+                    model,
+                    ChannelRequestMode::NonStream
+                )
+                .is_err()
+            );
+        }
+        let invalid = ChannelConfig::NewApi(DeploymentRootConfig {
+            generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(C::NewApi),
+            base_url: "https://gateway.example/new-api/v1?unsafe=1".into(),
+            use_proxy: false,
+        });
+        assert!(matches!(
+            resolve_channel_request_target(
+                &invalid,
+                id(C::NewApi, I::Responses),
+                "model-1",
+                ChannelRequestMode::NonStream
+            ),
+            Err(ChannelAdapterError::InvalidChannelConfig(_))
+        ));
     }
 
     #[test]

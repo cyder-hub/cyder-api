@@ -140,6 +140,8 @@ pub enum ChannelConfig {
     Siliconflow(KnownApiRootConfig),
     Openrouter(OpenrouterChannelConfig),
     OpencodeZen(KnownApiRootConfig),
+    Xai(KnownApiRootConfig),
+    NewApi(DeploymentRootConfig),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
@@ -241,12 +243,13 @@ impl ChannelConfig {
             | Self::Clinepass(c)
             | Self::Siliconflow(c)
             | Self::OpencodeZen(c) => &c.generation_api_policy,
+            Self::Xai(c) => &c.generation_api_policy,
             Self::Openrouter(c) => &c.generation_api_policy,
             Self::OpenaiCompatible(c)
             | Self::ResponsesCompatible(c)
             | Self::AnthropicCompatible(c)
             | Self::GeminiCompatible(c) => &c.generation_api_policy,
-            Self::Cliproxyapi(c) => &c.generation_api_policy,
+            Self::Cliproxyapi(c) | Self::NewApi(c) => &c.generation_api_policy,
             Self::VertexAi(c) => &c.generation_api_policy,
         }
     }
@@ -260,12 +263,13 @@ impl ChannelConfig {
             | Self::Clinepass(c)
             | Self::Siliconflow(c)
             | Self::OpencodeZen(c) => c.generation_api_policy = policy,
+            Self::Xai(c) => c.generation_api_policy = policy,
             Self::Openrouter(c) => c.generation_api_policy = policy,
             Self::OpenaiCompatible(c)
             | Self::ResponsesCompatible(c)
             | Self::AnthropicCompatible(c)
             | Self::GeminiCompatible(c) => c.generation_api_policy = policy,
-            Self::Cliproxyapi(c) => c.generation_api_policy = policy,
+            Self::Cliproxyapi(c) | Self::NewApi(c) => c.generation_api_policy = policy,
             Self::VertexAi(c) => c.generation_api_policy = policy,
         }
     }
@@ -289,6 +293,8 @@ impl ChannelConfig {
             Self::Siliconflow(_) => ChannelType::Siliconflow,
             Self::Openrouter(_) => ChannelType::Openrouter,
             Self::OpencodeZen(_) => ChannelType::OpencodeZen,
+            Self::Xai(_) => ChannelType::Xai,
+            Self::NewApi(_) => ChannelType::NewApi,
             Self::VertexAi(_) => ChannelType::VertexAi,
             Self::OpenaiCompatible(_) => ChannelType::OpenaiCompatible,
             Self::ResponsesCompatible(_) => ChannelType::ResponsesCompatible,
@@ -306,12 +312,13 @@ impl ChannelConfig {
             | Self::Clinepass(c)
             | Self::Siliconflow(c)
             | Self::OpencodeZen(c) => c.use_proxy,
+            Self::Xai(c) => c.use_proxy,
             Self::Openrouter(c) => c.use_proxy,
             Self::OpenaiCompatible(c)
             | Self::ResponsesCompatible(c)
             | Self::AnthropicCompatible(c)
             | Self::GeminiCompatible(c) => c.use_proxy,
-            Self::Cliproxyapi(c) => c.use_proxy,
+            Self::Cliproxyapi(c) | Self::NewApi(c) => c.use_proxy,
             Self::VertexAi(c) => c.use_proxy,
         }
     }
@@ -325,12 +332,13 @@ impl ChannelConfig {
             | Self::Clinepass(c)
             | Self::Siliconflow(c)
             | Self::OpencodeZen(c) => c.base_url_override.as_deref(),
+            Self::Xai(c) => c.base_url_override.as_deref(),
             Self::Openrouter(c) => c.base_url_override.as_deref(),
             Self::OpenaiCompatible(c)
             | Self::ResponsesCompatible(c)
             | Self::AnthropicCompatible(c)
             | Self::GeminiCompatible(c) => Some(&c.base_url),
-            Self::Cliproxyapi(c) => Some(&c.base_url),
+            Self::Cliproxyapi(c) | Self::NewApi(c) => Some(&c.base_url),
             Self::VertexAi(_) => None,
         }
     }
@@ -347,7 +355,7 @@ impl ChannelConfig {
     fn validate_connection(&self) -> Result<(), ChannelConfigError> {
         match self {
             Self::VertexAi(c) => c.validate()?,
-            Self::Cliproxyapi(c) => validate_deployment_root(&c.base_url)?,
+            Self::Cliproxyapi(c) | Self::NewApi(c) => validate_deployment_root(&c.base_url)?,
             _ => {
                 if let Some(root) = self.explicit_base_url() {
                     validate_channel_api_root(root)?;
@@ -364,7 +372,10 @@ impl ChannelConfig {
         channel_type: ChannelType,
         structure_version: u32,
     ) -> Result<(), ChannelConfigError> {
-        if !matches!(structure_version, 1 | CHANNEL_CONFIG_STRUCTURE_VERSION) {
+        if !matches!(structure_version, 1 | CHANNEL_CONFIG_STRUCTURE_VERSION)
+            || (structure_version == 1
+                && matches!(channel_type, ChannelType::Xai | ChannelType::NewApi))
+        {
             return Err(ChannelConfigError::UnsupportedVersion);
         }
         if self.channel_type() != channel_type {
@@ -386,7 +397,10 @@ impl ChannelConfig {
         structure_version: u32,
         json: &str,
     ) -> Result<Self, ChannelConfigError> {
-        if !matches!(structure_version, 1 | CHANNEL_CONFIG_STRUCTURE_VERSION) {
+        if !matches!(structure_version, 1 | CHANNEL_CONFIG_STRUCTURE_VERSION)
+            || (structure_version == 1
+                && matches!(channel_type, ChannelType::Xai | ChannelType::NewApi))
+        {
             return Err(ChannelConfigError::UnsupportedVersion);
         }
         if json.len() > MAX_CHANNEL_CONFIG_JSON_BYTES {
@@ -465,6 +479,8 @@ impl ChannelConfig {
                 }
                 Self::OpencodeZen(parse(json)?)
             }
+            ChannelType::Xai => Self::Xai(parse(json)?),
+            ChannelType::NewApi => Self::NewApi(parse(json)?),
             ChannelType::VertexAi => Self::VertexAi(if structure_version == 1 {
                 let c: VertexV1 = parse(json)?;
                 VertexChannelConfig {
@@ -495,12 +511,13 @@ impl ChannelConfig {
             | Self::Clinepass(c)
             | Self::Siliconflow(c)
             | Self::OpencodeZen(c) => serde_json::to_string(c),
+            Self::Xai(c) => serde_json::to_string(c),
             Self::Openrouter(c) => serde_json::to_string(c),
             Self::OpenaiCompatible(c)
             | Self::ResponsesCompatible(c)
             | Self::AnthropicCompatible(c)
             | Self::GeminiCompatible(c) => serde_json::to_string(c),
-            Self::Cliproxyapi(c) => serde_json::to_string(c),
+            Self::Cliproxyapi(c) | Self::NewApi(c) => serde_json::to_string(c),
             Self::VertexAi(c) => serde_json::to_string(c),
         }
         .map_err(|_| ChannelConfigError::InvalidFields)?;
@@ -553,8 +570,8 @@ impl ChannelConfig {
         }
         let mut cleared_fields = Vec::new();
         let use_proxy = self.use_proxy();
-        let crosses_deployment_root =
-            matches!(self, Self::Cliproxyapi(_)) != (target == ChannelType::Cliproxyapi);
+        let crosses_deployment_root = matches!(self, Self::Cliproxyapi(_) | Self::NewApi(_))
+            != matches!(target, ChannelType::Cliproxyapi | ChannelType::NewApi);
         if crosses_deployment_root && self.explicit_base_url().is_some() {
             cleared_fields.push(ClearedChannelField::BaseUrl);
         }
@@ -606,15 +623,22 @@ impl ChannelConfig {
                 ChannelType::Siliconflow => Self::Siliconflow(known()),
                 ChannelType::Openrouter => Self::Openrouter(openrouter()),
                 ChannelType::OpencodeZen => Self::OpencodeZen(known()),
-                ChannelType::Cliproxyapi => Self::Cliproxyapi(
-                    root.clone()
+                ChannelType::Xai => Self::Xai(known()),
+                ChannelType::Cliproxyapi | ChannelType::NewApi => {
+                    let deployment = root
+                        .clone()
                         .map(|base_url| DeploymentRootConfig {
                             base_url,
                             use_proxy,
                             generation_api_policy: generation_policy_switch.policy.clone(),
                         })
-                        .ok_or(ChannelConfigError::RequiredBaseUrl)?,
-                ),
+                        .ok_or(ChannelConfigError::RequiredBaseUrl)?;
+                    if target == ChannelType::NewApi {
+                        Self::NewApi(deployment)
+                    } else {
+                        Self::Cliproxyapi(deployment)
+                    }
+                }
                 ChannelType::OpenaiCompatible => Self::OpenaiCompatible(compatible()?),
                 ChannelType::ResponsesCompatible => Self::ResponsesCompatible(compatible()?),
                 ChannelType::AnthropicCompatible => Self::AnthropicCompatible(compatible()?),
@@ -662,8 +686,8 @@ impl ChannelConfig {
         }
         proposed.replace_generation_api_policy(generation_policy_switch.policy.clone());
         let mut cleared_fields = Vec::new();
-        let crosses_deployment_root =
-            matches!(self, Self::Cliproxyapi(_)) != matches!(proposed, Self::Cliproxyapi(_));
+        let crosses_deployment_root = matches!(self, Self::Cliproxyapi(_) | Self::NewApi(_))
+            != matches!(proposed, Self::Cliproxyapi(_) | Self::NewApi(_));
         if self.explicit_base_url().is_some()
             && (proposed.explicit_base_url().is_none() || crosses_deployment_root)
         {

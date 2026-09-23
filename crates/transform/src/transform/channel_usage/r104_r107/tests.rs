@@ -153,7 +153,7 @@ fn r104_r107_seven_profiles_are_owned_by_their_exact_channel_api() {
             "{profile:?}"
         );
     }
-    assert_eq!(WireUsageProfile::ALL.len(), 28);
+    assert_eq!(WireUsageProfile::ALL.len(), 38); // R10.5/R10.9 adds ten profiles through New API Images.
 }
 
 #[test]

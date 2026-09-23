@@ -1,0 +1,35 @@
+POST /v1/images/edits HTTP/1.1
+Host: example.invalid
+Content-Type: multipart/form-data; boundary=synthetic-boundary
+
+--synthetic-boundary
+Content-Disposition: form-data; name="model"
+
+synthetic-image-model
+--synthetic-boundary
+Content-Disposition: form-data; name="prompt"
+
+Edit the image
+--synthetic-boundary
+Content-Disposition: form-data; name="image"; filename="one.png"
+Content-Type: image/png
+
+<synthetic local PNG bytes>
+--synthetic-boundary
+Content-Disposition: form-data; name="mask"; filename="mask.png"
+Content-Type: image/png
+
+<synthetic local PNG mask bytes>
+--synthetic-boundary
+Content-Disposition: form-data; name="stream"
+
+false
+--synthetic-boundary
+Content-Disposition: form-data; name="partial_images"
+
+0
+--synthetic-boundary
+Content-Disposition: form-data; name="watermark"
+
+false
+--synthetic-boundary--

@@ -2502,6 +2502,7 @@
     "defaultTool": "Default image tool",
     "noDefaultTool": "No default image tool",
     "defaultToolHelp": "Candidates are enabled hosted-image-tool models owned by this Provider. The saved reference uses the stable Model ID.",
+    "xaiDefaultToolHelp": "This local binding controls access and Rate Card selection for xAI hosted image tools. No tool model name is sent upstream; the actual model remains unknown unless xAI reports it.",
     "directAccessHelp": "Direct access controls public physical-model requests. Hosted tool participation remains independently governed.",
     "items": {
       "CONVERSATION": {
@@ -3647,7 +3648,7 @@
       "apiRoot": "API root",
       "apiRootPlaceholder": "https://gateway.example/v1",
       "deploymentRoot": "Deployment root",
-      "deploymentRootHelp": "Enter the CLIProxyAPI deployment root without a trailing /v1 or /v1beta; Cyder appends the selected API path.",
+      "deploymentRootHelp": "Enter the deployment root without a trailing /v1 or /v1beta; Cyder appends the selected API path.",
       "knownRootHelp": "Leave empty to use the server-owned official root; an override replaces only that root.",
       "compatibleRootHelp": "Enter the complete compatibility root, including its API prefix such as /v1.",
       "project": "Google Cloud project",
@@ -3695,7 +3696,9 @@
         "CLIPROXYAPI": "CLIProxyAPI",
         "SILICONFLOW": "SiliconFlow",
         "OPENROUTER": "OpenRouter",
-        "OPENCODE_ZEN": "OpenCode Zen"
+        "OPENCODE_ZEN": "OpenCode Zen",
+        "XAI": "xAI",
+        "NEW_API": "New API"
       },
       "apis": {
         "responses": "Responses",
@@ -3713,7 +3716,7 @@
       "validation": {
         "BASE_URL_REQUIRED": "A compatibility API root is required.",
         "BASE_URL_INVALID": "The API root must be a complete HTTP(S) URL without credentials, query, or fragment.",
-        "DEPLOYMENT_ROOT_REQUIRED": "A CLIProxyAPI deployment root is required.",
+        "DEPLOYMENT_ROOT_REQUIRED": "A deployment root is required.",
         "DEPLOYMENT_ROOT_VERSIONED": "The deployment root must not end in /v1 or /v1beta; Cyder appends the API version.",
         "PROJECT_REQUIRED": "Google Cloud project is required.",
         "PROJECT_INVALID": "Project must be a lowercase resource segment using letters, digits, or hyphens.",
@@ -4320,8 +4323,20 @@
     "materialized": "Downstream materialized",
     "delivery": "Delivery",
     "dimensions": "Pixel dimensions",
+    "dimensionWidth": "Width",
+    "dimensionHeight": "Height",
     "resolution": "Resolution specification",
     "quality": "Quality specification",
+    "imageSpec": "Image specification",
+    "specSource": {
+      "REQUEST_DECLARED": "Requested; actual output is unconfirmed",
+      "PROVIDER_REPORTED": "Reported by provider",
+      "DECODED_HEADER": "Read from image bytes",
+      "CONTRACT_GUARANTEED": "Guaranteed by protocol",
+      "UNKNOWN": "Source unknown"
+    },
+    "hostedToolIdentity": "About hosted image tool identity",
+    "hostedToolIdentityHelp": "This component identifies the locally authorized model and Rate Card. It does not prove which model the upstream platform actually ran.",
     "noImages": "No image results were recorded.",
     "unknownComponents": "{count} components have unknown cost",
     "providerModelIds": "Provider #{provider} · Model #{model}",

@@ -1,0 +1,18 @@
+{
+  "request_n": 3,
+  "response": {
+    "created": 1760000000,
+    "data": [
+      {"url": "https://example.invalid/synthetic-temporary-image.png"},
+      {"b64_json": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/uWQAAAAASUVORK5CYII="}
+    ],
+    "cost_in_usd_ticks": 1250
+  },
+  "expected": {
+    "actual_final_images": 2,
+    "image_tokens": null,
+    "pixel_spec": null,
+    "internal_cost_from_reported_money": false,
+    "url_fetches": 0
+  }
+}

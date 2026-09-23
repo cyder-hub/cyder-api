@@ -108,7 +108,7 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `crates/domain/src` | `cyder-domain`: API key, auth, provider/model, single-target Logical Model and its pure public-name Registry/impact contracts, request patch, Usage, cost/rating, FX, credit, Request Evidence, and shared ID contracts |
 | `crates/database/src` | `cyder-database`: SQLite/PostgreSQL repositories, connection-scoped public-name state loading/final-state validation, private Diesel enum adapters/schema, atomic evidence persistence, immutable USD CostFact/backfill storage, runtime admission, and startup DB access |
 | `crates/database/src/query_v2.rs` | Current request, component Usage/Cost, settlement, USD projection and bounded backfill read/write projections over the current graph |
-| `crates/database/migrations` | One ordered SQLite/PostgreSQL chain: R10.1 base, R10.3 increment, irreversible retained-data R10.2 increment, the retained-data R10.6/R10.8 and R10.4/R10.7 channel increments, the missing model FREE-profile repair, and the request-channel snapshot invariant repair; startup accepts only contiguous migration registrations and applies all pending versions in one outer transaction |
+| `crates/database/migrations` | One ordered twelve-step SQLite/PostgreSQL chain: R10.1 base, R10.3 and retained-data R10.2 increments, R10.6/R10.8 and R10.4/R10.7 channels, intervening model/diagnostic/schema repairs, and the retained R10.5/R10.9 channels; startup accepts only contiguous migration registrations and applies all pending versions in one outer transaction |
 | `crates/database/tests` | Terminal schema, repository, capacity and dedicated PostgreSQL integration contracts; PostgreSQL cases require the explicit test database |
 | `crates/transform/src` | `cyder-transform`: four-protocol request/response/stream transforms, unified IR, diagnostics, and transform quality contracts |
 | `crates/transform/src/bin`, `crates/transform/benches` | Transform quality gate and development-only benchmark; neither depends back on `cyder-api` |
@@ -137,12 +137,12 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `server/src/controller` | Manager/System HTTP DTOs, extraction, authorization, response mapping, minimal liveness/readiness, the fixed root Prometheus machine endpoint, the base-path account-balance route, and the real-wire Provider Channel Check adapter |
 | `server/src/controller/portable_config` | Temporary authenticated `503 PORTABLE_CONFIG_UNAVAILABLE` boundary on the five original paths; no input extraction, package DTO, KDF, database orchestration, or restart latch |
 
-The terminal relational schema contains 67 business tables and 673 columns on
+The terminal relational schema contains 69 business tables and 698 columns on
 both SQLite and PostgreSQL. Every table has at most 26 columns, and Diesel uses
 only its default `32-column-tables` support. Root/Version/Credential ownership,
 typed immutable Evidence, and narrow rebuildable projections replace the
 retired wide tables. Startup treats R10.1 as the base and R10.3, R10.2,
-R10.6/R10.8, and R10.4/R10.7 as normal increments; an empty registration or any
+R10.6/R10.8, R10.4/R10.7, and R10.5/R10.9 as normal increments; an empty registration or any
 contiguous prefix is valid, while unknown or non-contiguous registrations are
 rejected.
 
@@ -377,6 +377,13 @@ The canonical public route and protocol evidence is
 `docs/protocol-compatibility.yaml`; `docs/protocol-compatibility.md` is generated
 from it by the `compatibility_matrix` binary.
 
+`XAI` and `NEW_API` extend the code-owned Channel registry to sixteen types,
+while the four downstream and upstream wire families remain unchanged. xAI
+hosted image tools freeze a local ACL/Rate Card Model identity without sending
+that tool Model upstream; New API owns its deployment root and native image
+output rules. Both run through the same V17/Usage V2/Cost V4/Credit and
+retained-upgrade boundaries. See [xAI and New API](xai-newapi.md).
+
 ## Historical Transform diagnostics read boundary
 
 The terminal schema exposes immutable RequestRecord and Diagnostic V5
@@ -446,7 +453,7 @@ the two OpenAPI documents.
 
 ## Channel generation policy and dedicated profiles
 
-The current catalog contains fourteen channels and four upstream wire families.
+The current catalog contains sixteen channels and four upstream wire families.
 DeepSeek owns Chat Completions, Responses and Messages; ClinePass owns Chat
 Completions. CLIProxyAPI owns four Conversation APIs plus native generation and
 edit; SiliconFlow owns Chat, Messages, synchronous Images, text Embedding, and
@@ -454,19 +461,27 @@ text Rerank. OpenRouter owns three Conversation APIs, one JSON Images route
 that serves generation and edit, text Embedding, and text Rerank, and is the
 only channel with a typed option set. OpenCode Zen is a per-instance channel
 whose four Conversation entries publish no independent image or Utility
-operation even where a reused request contract describes more operations. Provider Config V2 requires an instance generation policy with a
-valid enabled default and a unique disabled generation-API set. At least one
-generation API remains enabled. Utility APIs are independent. The current binary does not load an older Provider configuration schema.
+operation even where a reused request contract describes more operations.
+Provider Config V2 requires an instance generation policy with a valid
+enabled default and a unique disabled generation-API set. At least one
+generation API remains enabled. Utility APIs are independent. The current
+binary does not load an older Provider configuration schema.
 
 Within one physical model, the planner excludes disabled and semantically
 invalid candidates before ranking. It chooses a legal same-protocol API, then
 the instance default, then the remaining minimum-loss candidate using explicit
-channel priority to break ties. It freezes current Rules V5, the policy and complete
-candidate proof before one dispatch; final validation or a remote failure
+channel priority to break ties. It freezes current Rules V6, the policy and
+complete candidate proof before one dispatch; final validation or a remote failure
 cannot trigger another API, model, channel or request. Type-switch preview
 retains policy by request contract, reports cleared/default changes and requires
 conflicts to be corrected before saving. Disabled APIs retain their Patch and
 historical runtime rows.
+
+xAI owns Responses, Chat, and synchronous JSON Images; New API owns four
+Conversation wires, Images, Embedding, and Rerank under a required deployment
+root. Hosted xAI image-tool model identity is local to ACL and Rate Card
+selection and is never injected upstream. The [channel guide](xai-newapi.md)
+states the image, Usage, diagnostic, and upgrade boundaries.
 
 DeepSeek's three APIs, ClinePass Chat, CLIProxyAPI, and SiliconFlow have
 dedicated request constraints, response validation, and Usage producers. Ordinary channel wire behavior remains
@@ -566,7 +581,7 @@ The current Usage V2, Rate Card V2, CostFact V4, Cost Analysis V2, and Credit Se
   Diesel schema assets; review their generator/input changes instead of applying
   ordinary hand-written file-size rules.
 - Current schema contract tests verify empty, R10.1, R10.3, R10.2,
-  R10.6/R10.8, and R10.4/R10.7 registration prefixes plus transactional failure
+  R10.6/R10.8, R10.4/R10.7, and R10.5/R10.9 registration prefixes plus transactional failure
   rollback. New
   repository behavior tests belong with the owning repository or in focused
   integration tests.

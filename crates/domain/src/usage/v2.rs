@@ -269,7 +269,10 @@ impl UsageProducerProfileV2 {
 
     pub fn supports_quantity(self, key: UsageQuantityKey) -> bool {
         match self {
-            Self::OpenAiImages | Self::OpenAiCompatibleImages | Self::GeminiImagesBridge => {
+            Self::OpenAiImages => {
+                key.measure == UsageMeasure::Image || key.measure == UsageMeasure::Token
+            }
+            Self::OpenAiCompatibleImages | Self::GeminiImagesBridge => {
                 key.measure == UsageMeasure::Image
                     || (key.measure == UsageMeasure::Token
                         && key.purpose != UsagePurpose::Reasoning)
@@ -2084,6 +2087,8 @@ mod tests {
         assert!(UsageProducerProfileV2::OpenAiConversation.supports_quantity(cache_read));
         assert!(UsageProducerProfileV2::AnthropicConversation.supports_quantity(cache_write));
         assert!(UsageProducerProfileV2::ResponsesConversation.supports_quantity(reasoning));
+        assert!(UsageProducerProfileV2::OpenAiImages.supports_quantity(reasoning));
+        assert!(!UsageProducerProfileV2::OpenAiCompatibleImages.supports_quantity(reasoning));
         assert!(UsageProducerProfileV2::Embedding.supports_quantity(TOKEN_INPUT_STANDARD));
         assert!(UsageProducerProfileV2::Rerank.supports_quantity(TOKEN_INPUT_STANDARD));
         assert!(UsageProducerProfileV2::CountTokens.supports_quantity(TOKEN_INPUT_STANDARD));

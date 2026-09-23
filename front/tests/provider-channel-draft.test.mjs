@@ -45,16 +45,26 @@ const CHANNEL_APIS = {
     ["chat_completions", "CHAT_COMPLETIONS"],
     ["responses", "RESPONSES"],
   ],
+  XAI: [
+    ["chat_completions", "CHAT_COMPLETIONS"],
+    ["responses", "RESPONSES"],
+  ],
+  NEW_API: [
+    ["chat_completions", "CHAT_COMPLETIONS"],
+    ["responses", "RESPONSES"],
+    ["messages", "ANTHROPIC_MESSAGES"],
+    ["generate_content", "GEMINI_GENERATE_CONTENT"],
+  ],
   VERTEX_AI: [["generate_content", "GEMINI_GENERATE_CONTENT"]],
 };
 
 function definition(channelType) {
-  const deployment = channelType === "CLIPROXYAPI";
+  const deployment = channelType === "CLIPROXYAPI" || channelType === "NEW_API";
   const vertex = channelType === "VERTEX_AI";
   return {
     config_structure_version: 2,
     channel_type: channelType,
-    rules_version: 5,
+    rules_version: 6,
     credential_form: vertex ? "VERTEX_SERVICE_ACCOUNT" : "API_KEY",
     config_shape: vertex
       ? "VERTEX_DEPLOYMENT"
@@ -87,6 +97,36 @@ const openai = definition("OPENAI");
 const anthropic = definition("ANTHROPIC");
 const openrouter = definition("OPENROUTER");
 const cliproxy = definition("CLIPROXYAPI");
+const xai = definition("XAI");
+const newapi = definition("NEW_API");
+
+test("xAI and New API drafts keep their distinct roots across A-B-A switches", () => {
+  const session = createProviderChannelDraftSession();
+  const xaiDraft = createChannelConfigDraft(xai);
+  xaiDraft.base_url = "https://xai-relay.example/v1";
+  xaiDraft.generation_api_policy.default_api = "responses";
+  const newapiDraft = activateProviderChannelDraft(session, newapi, xaiDraft, xai);
+  assert.equal(newapiDraft.base_url, "");
+  assert.equal(validateChannelConfigDraft(newapiDraft, newapi)?.code, "DEPLOYMENT_ROOT_REQUIRED");
+  newapiDraft.base_url = "https://newapi.example/v1";
+  assert.equal(validateChannelConfigDraft(newapiDraft, newapi)?.code, "DEPLOYMENT_ROOT_VERSIONED");
+  newapiDraft.base_url = "https://newapi.example/deployment";
+  newapiDraft.generation_api_policy.disabled_apis = ["messages"];
+  assert.equal(validateChannelConfigDraft(newapiDraft, newapi), null);
+  assert.deepEqual(buildChannelConfig(newapiDraft, newapi), {
+    channel_type: "NEW_API",
+    config: {
+      base_url: "https://newapi.example/deployment",
+      use_proxy: false,
+      generation_api_policy: newapiDraft.generation_api_policy,
+    },
+  });
+  const restoredXai = activateProviderChannelDraft(session, xai, newapiDraft, newapi);
+  assert.deepEqual(restoredXai, xaiDraft);
+  const restoredNewApi = activateProviderChannelDraft(session, newapi, restoredXai, xai);
+  assert.equal(restoredNewApi.base_url, "https://newapi.example/deployment");
+  assert.deepEqual(restoredNewApi.generation_api_policy.disabled_apis, ["messages"]);
+});
 const vertex = definition("VERTEX_AI");
 
 function editingData(definition_, overrides = {}) {

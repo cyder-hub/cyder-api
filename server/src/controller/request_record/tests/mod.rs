@@ -11,7 +11,10 @@ fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
         "../../../../../docs/openapi/manager-request-record.openapi.yaml"
     ))
     .expect("manager RequestRecord OpenAPI should parse");
-    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.11"));
+    assert_eq!(
+        document["info"]["version"].as_str(),
+        Some("1.0.0-r10.5-r10.9")
+    );
     for path in [
         "/ai/manager/api/request-evidence/runtime",
         "/ai/manager/api/request-artifacts/runtime",
@@ -25,6 +28,21 @@ fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
         assert!(document["paths"][path]["get"].is_mapping());
     }
     let schemas = &document["components"]["schemas"];
+    let image_fields = schemas["ImageResult"]["required"]
+        .as_sequence()
+        .expect("image provenance fields are required")
+        .iter()
+        .filter_map(serde_yaml::Value::as_str)
+        .collect::<std::collections::BTreeSet<_>>();
+    for field in [
+        "width_source",
+        "height_source",
+        "resolution_source",
+        "quality_source",
+    ] {
+        assert!(image_fields.contains(field));
+        assert!(schemas["ImageResult"]["properties"][field].is_mapping());
+    }
     let list_parameters = document["paths"]["/ai/manager/api/request-records"]["get"]["parameters"]
         .as_sequence()
         .expect("request list parameters should be explicit");

@@ -1,0 +1,13 @@
+event: image_generation.partial_image
+data: {"type":"image_generation.partial_image","partial_image_index":0,"b64_json":"cHJldmlldw=="}
+
+event: image_generation.completed
+data: {"type":"image_generation.completed","id":"synthetic-image-event-1","data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/uWQAAAAASUVORK5CYII="}]}
+
+event: image_generation.completed
+data: {"type":"image_generation.completed","id":"synthetic-image-event-1","data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/uWQAAAAASUVORK5CYII="}]}
+
+event: error
+data: {"type":"error","error":{"type":"upstream_error","message":"synthetic terminal failure"}}
+
+: end-of-fixture

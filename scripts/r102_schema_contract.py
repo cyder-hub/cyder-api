@@ -30,6 +30,7 @@ MIGRATIONS = [
     ("20260922090000", "2026-09-22-090000_diagnostic_settings"),
     ("20260922100000", "2026-09-22-100000_request_diagnostic_context"),
     ("20260923100000", "2026-09-23-100000_diagnostic_template_v2"),
+    ("20260923110000", "2026-09-23-110000_r105_r109_channels"),
 ]
 
 
@@ -198,6 +199,62 @@ def run_sqlite() -> int:
             except sqlite3.IntegrityError as error:
                 assert "request_channel_api_snapshot is immutable" in str(error)
         cases += 1
+    with sqlite3.connect(":memory:") as connection:
+        connection.execute("PRAGMA foreign_keys=OFF")
+        connection.executescript(MARKER)
+        sqlite_apply(connection, 0, len(MIGRATIONS) - 1)
+        before_triggers = {
+            row[0]: row[1]
+            for row in connection.execute(
+                "SELECT name,sql FROM sqlite_master WHERE type='trigger'"
+            )
+        }
+        before_indexes = {
+            row[0]: row[1]
+            for row in connection.execute(
+                "SELECT name,sql FROM sqlite_master WHERE type='index' AND sql IS NOT NULL"
+            )
+        }
+        rebuilt = (
+            "provider_version", "request_channel_api_snapshot",
+            "request_diagnostic_context",
+        )
+        before_foreign_keys = {
+            table: list(connection.execute(f"PRAGMA foreign_key_list({table})"))
+            for table in rebuilt
+        }
+        before_unique_shapes = {
+            table: sorted(
+                tuple(row[2] for row in connection.execute(f"PRAGMA index_info({index[1]})"))
+                for index in connection.execute(f"PRAGMA index_list({table})")
+                if index[3] == "u"
+            )
+            for table in rebuilt
+        }
+        sqlite_apply(connection, len(MIGRATIONS) - 1)
+        after_triggers = {
+            row[0]: row[1]
+            for row in connection.execute(
+                "SELECT name,sql FROM sqlite_master WHERE type='trigger'"
+            )
+        }
+        assert after_triggers == before_triggers, "retained trigger body changed"
+        assert {
+            row[0]: row[1]
+            for row in connection.execute(
+                "SELECT name,sql FROM sqlite_master WHERE type='index' AND sql IS NOT NULL"
+            )
+        } == before_indexes, "retained explicit index changed"
+        for table in rebuilt:
+            assert list(connection.execute(f"PRAGMA foreign_key_list({table})")) == before_foreign_keys[table]
+            unique_shapes = sorted(
+                tuple(row[2] for row in connection.execute(f"PRAGMA index_info({index[1]})"))
+                for index in connection.execute(f"PRAGMA index_list({table})")
+                if index[3] == "u"
+            )
+            assert unique_shapes == before_unique_shapes[table], f"{table}: unique key changed"
+        assert not list(connection.execute("PRAGMA foreign_key_check"))
+        cases += 1
     for versions in [
         [MIGRATIONS[1][0]],
         [MIGRATIONS[0][0], MIGRATIONS[2][0]],
@@ -235,7 +292,11 @@ class Postgres:
             parsed = urllib.parse.urlsplit(url)
             assert parsed.scheme in ("postgres", "postgresql")
             assert parsed.hostname in ("localhost", "127.0.0.1", "::1")
-            assert parsed.path in ("/cyder_schema_test", "/cyder_r102_schema")
+            assert parsed.path in (
+                "/cyder_schema_test",
+                "/cyder_r102_schema",
+                "/cyder_r105_r109_test",
+            )
             assert not parsed.query and not parsed.fragment
             if shutil.which("psql"):
                 self.command = [
@@ -369,7 +430,7 @@ def main() -> int:
         else run_postgres(args.postgres_url, args.postgres_container)
     )
     print(
-        f"schema-contract backend={args.backend} chain=R10.1,R10.3,R10.2,rate-card-root-binding,R10.6-R10.8,R10.4-R10.7,billing-profile-defaults,request-channel-snapshot-invariants,diagnostic-settings,request-diagnostic-context,diagnostic-template-v2 "
+        f"schema-contract backend={args.backend} chain=R10.1,R10.3,R10.2,rate-card-root-binding,R10.6-R10.8,R10.4-R10.7,billing-profile-defaults,request-channel-snapshot-invariants,diagnostic-settings,request-diagnostic-context,diagnostic-template-v2,R10.5-R10.9 "
         f"tables=69 columns=698 max_columns=26 cases={count} status=passed"
     )
     return 0

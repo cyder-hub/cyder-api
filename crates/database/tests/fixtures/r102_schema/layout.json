@@ -1,6 +1,6 @@
 {
   "schema_contract_version": 1,
-"baseline": "2026-09-23-100000_diagnostic_template_v2",
+"baseline": "2026-09-23-110000_r105_r109_channels",
 "table_count": 69,
 "column_count": 698,
   "max_columns": 26,

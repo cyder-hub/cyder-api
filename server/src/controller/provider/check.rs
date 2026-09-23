@@ -177,6 +177,8 @@ fn check_body(contract: ApiRequestContractId, upstream_model: &str) -> Value {
         | ApiRequestContractId::ImagesEdits
         | ApiRequestContractId::SiliconflowImages
         | ApiRequestContractId::OpenrouterImages
+        | ApiRequestContractId::XaiImagesGenerations
+        | ApiRequestContractId::XaiImagesEdits
         | ApiRequestContractId::GeminiCountTokens
         | ApiRequestContractId::OpenaiEmbeddings
         | ApiRequestContractId::CompatibleRerank => {

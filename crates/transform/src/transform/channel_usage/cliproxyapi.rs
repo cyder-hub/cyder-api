@@ -15,7 +15,7 @@ pub(in crate::transform) fn observe_value(
     super::observe_declared_usage(profile, body, required)
 }
 
-pub(super) fn gemini_duplicate_fields(raw: &[u8]) -> Vec<F> {
+pub(super) fn gemini_duplicate_fields(profile: WireUsageProfile, raw: &[u8]) -> Vec<F> {
     fn pairs(raw: &[u8]) -> Option<ObjectPairs<'_>> {
         serde_json::from_slice(raw).ok()
     }
@@ -32,7 +32,7 @@ pub(super) fn gemini_duplicate_fields(raw: &[u8]) -> Vec<F> {
     };
     let usage = values(&root, "usageMetadata");
     if usage.len() > 1 {
-        return tokens(WireUsageProfile::CliproxyapiGeminiConversation);
+        return tokens(profile);
     }
     let Some(usage) = usage
         .first()
@@ -45,7 +45,7 @@ pub(super) fn gemini_duplicate_fields(raw: &[u8]) -> Vec<F> {
         F::Meter(M::TokenOutput),
         F::Detail(D::ReasoningOutputTokens),
     ];
-    let all = tokens(WireUsageProfile::CliproxyapiGeminiConversation);
+    let all = tokens(profile);
     let mut conflicts = Vec::new();
     for (field, affected) in [
         ("promptTokenCount", input.as_slice()),

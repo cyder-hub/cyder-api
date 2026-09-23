@@ -73,10 +73,20 @@ pub enum WireUsageProfile {
     OpencodeZenResponsesConversation,
     OpencodeZenMessagesConversation,
     OpencodeZenGeminiConversation,
+    XaiChatConversation,
+    XaiResponsesConversation,
+    XaiImages,
+    NewApiChatConversation,
+    NewApiResponsesConversation,
+    NewApiMessagesConversation,
+    NewApiGeminiConversation,
+    NewApiEmbedding,
+    NewApiRerank,
+    NewApiImages,
 }
 
 impl WireUsageProfile {
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 38] = [
         Self::OpenAiConversation,
         Self::OpenAiImages,
         Self::OpenAiEmbedding,
@@ -105,6 +115,16 @@ impl WireUsageProfile {
         Self::OpencodeZenResponsesConversation,
         Self::OpencodeZenMessagesConversation,
         Self::OpencodeZenGeminiConversation,
+        Self::XaiChatConversation,
+        Self::XaiResponsesConversation,
+        Self::XaiImages,
+        Self::NewApiChatConversation,
+        Self::NewApiResponsesConversation,
+        Self::NewApiMessagesConversation,
+        Self::NewApiGeminiConversation,
+        Self::NewApiEmbedding,
+        Self::NewApiRerank,
+        Self::NewApiImages,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -137,6 +157,16 @@ impl WireUsageProfile {
             Self::OpencodeZenResponsesConversation => "OPENCODE_ZEN_RESPONSES_CONVERSATION",
             Self::OpencodeZenMessagesConversation => "OPENCODE_ZEN_MESSAGES_CONVERSATION",
             Self::OpencodeZenGeminiConversation => "OPENCODE_ZEN_GEMINI_CONVERSATION",
+            Self::XaiChatConversation => "XAI_CHAT_CONVERSATION",
+            Self::XaiResponsesConversation => "XAI_RESPONSES_CONVERSATION",
+            Self::XaiImages => "XAI_IMAGES",
+            Self::NewApiChatConversation => "NEW_API_CHAT_CONVERSATION",
+            Self::NewApiResponsesConversation => "NEW_API_RESPONSES_CONVERSATION",
+            Self::NewApiMessagesConversation => "NEW_API_MESSAGES_CONVERSATION",
+            Self::NewApiGeminiConversation => "NEW_API_GEMINI_CONVERSATION",
+            Self::NewApiEmbedding => "NEW_API_EMBEDDING",
+            Self::NewApiRerank => "NEW_API_RERANK",
+            Self::NewApiImages => "NEW_API_IMAGES",
         }
     }
 
@@ -150,6 +180,32 @@ impl WireUsageProfile {
                 })?;
         if channel_api.channel_type == ChannelType::Clinepass {
             return Ok(Self::ClinepassChatConversation);
+        }
+        if channel_api.channel_type == ChannelType::Xai {
+            return match channel_api.api_id {
+                ChannelApiId::ChatCompletions => Ok(Self::XaiChatConversation),
+                ChannelApiId::Responses => Ok(Self::XaiResponsesConversation),
+                ChannelApiId::ImagesGenerations | ChannelApiId::ImagesEdits => Ok(Self::XaiImages),
+                _ => Err(WireProfileError::UnsupportedChannelApi {
+                    channel_api: *channel_api,
+                }),
+            };
+        }
+        if channel_api.channel_type == ChannelType::NewApi {
+            return match channel_api.api_id {
+                ChannelApiId::ChatCompletions => Ok(Self::NewApiChatConversation),
+                ChannelApiId::Responses => Ok(Self::NewApiResponsesConversation),
+                ChannelApiId::Messages => Ok(Self::NewApiMessagesConversation),
+                ChannelApiId::GenerateContent => Ok(Self::NewApiGeminiConversation),
+                ChannelApiId::Embeddings => Ok(Self::NewApiEmbedding),
+                ChannelApiId::Rerank => Ok(Self::NewApiRerank),
+                ChannelApiId::ImagesGenerations | ChannelApiId::ImagesEdits => {
+                    Ok(Self::NewApiImages)
+                }
+                _ => Err(WireProfileError::UnsupportedChannelApi {
+                    channel_api: *channel_api,
+                }),
+            };
         }
         if channel_api.channel_type == ChannelType::Cliproxyapi {
             return match channel_api.api_id {
@@ -276,21 +332,32 @@ impl WireUsageProfile {
             | Self::SiliconflowImages
             | Self::OpenrouterChatConversation
             | Self::OpencodeZenChatConversation => UpstreamProtocol::Openai,
+            Self::XaiChatConversation
+            | Self::XaiImages
+            | Self::NewApiChatConversation
+            | Self::NewApiEmbedding
+            | Self::NewApiRerank => UpstreamProtocol::Openai,
+            Self::NewApiImages => UpstreamProtocol::Openai,
             Self::ResponsesConversation
             | Self::DeepseekResponsesConversation
             | Self::CliproxyapiResponsesConversation
             | Self::OpenrouterResponsesConversation
             | Self::OpencodeZenResponsesConversation => UpstreamProtocol::Responses,
+            Self::XaiResponsesConversation | Self::NewApiResponsesConversation => {
+                UpstreamProtocol::Responses
+            }
             Self::AnthropicConversation
             | Self::DeepseekMessagesConversation
             | Self::CliproxyapiMessagesConversation
             | Self::SiliconflowMessagesConversation
             | Self::OpenrouterMessagesConversation
-            | Self::OpencodeZenMessagesConversation => UpstreamProtocol::Anthropic,
+            | Self::OpencodeZenMessagesConversation
+            | Self::NewApiMessagesConversation => UpstreamProtocol::Anthropic,
             Self::GeminiConversation
             | Self::GeminiCountTokens
             | Self::CliproxyapiGeminiConversation
-            | Self::OpencodeZenGeminiConversation => UpstreamProtocol::Gemini,
+            | Self::OpencodeZenGeminiConversation
+            | Self::NewApiGeminiConversation => UpstreamProtocol::Gemini,
         }
     }
 
@@ -317,9 +384,21 @@ impl WireUsageProfile {
             | Self::OpencodeZenResponsesConversation
             | Self::OpencodeZenMessagesConversation
             | Self::OpencodeZenGeminiConversation => WireUsageOperation::Conversation,
-            Self::OpenAiEmbedding | Self::SiliconflowEmbedding => WireUsageOperation::Embedding,
-            Self::OpenAiImages | Self::SiliconflowImages => WireUsageOperation::Images,
-            Self::OpenAiRerank | Self::SiliconflowRerank => WireUsageOperation::Rerank,
+            Self::XaiChatConversation
+            | Self::XaiResponsesConversation
+            | Self::NewApiChatConversation
+            | Self::NewApiResponsesConversation
+            | Self::NewApiMessagesConversation
+            | Self::NewApiGeminiConversation => WireUsageOperation::Conversation,
+            Self::OpenAiEmbedding | Self::SiliconflowEmbedding | Self::NewApiEmbedding => {
+                WireUsageOperation::Embedding
+            }
+            Self::OpenAiImages | Self::SiliconflowImages | Self::XaiImages | Self::NewApiImages => {
+                WireUsageOperation::Images
+            }
+            Self::OpenAiRerank | Self::SiliconflowRerank | Self::NewApiRerank => {
+                WireUsageOperation::Rerank
+            }
             Self::GeminiCountTokens => WireUsageOperation::CountTokens,
         }
     }
@@ -345,10 +424,17 @@ impl WireUsageProfile {
                     | Self::OpenrouterChatConversation
                     | Self::OpenrouterMessagesConversation
                     | Self::OpencodeZenMessagesConversation
+                    | Self::NewApiMessagesConversation
             ),
             WireMeter::TokenCacheRead => matches!(
                 self,
-                Self::OpenAiConversation
+                Self::XaiChatConversation
+                    | Self::XaiResponsesConversation
+                    | Self::NewApiChatConversation
+                    | Self::NewApiResponsesConversation
+                    | Self::NewApiMessagesConversation
+                    | Self::NewApiGeminiConversation
+                    | Self::OpenAiConversation
                     | Self::OpenAiImages
                     | Self::ResponsesConversation
                     | Self::AnthropicConversation
@@ -373,8 +459,16 @@ impl WireUsageProfile {
             ),
             WireMeter::TokenOutput => matches!(
                 self,
-                Self::OpenAiConversation
+                Self::XaiChatConversation
+                    | Self::XaiResponsesConversation
+                    | Self::NewApiChatConversation
+                    | Self::NewApiResponsesConversation
+                    | Self::NewApiMessagesConversation
+                    | Self::NewApiGeminiConversation
+                    | Self::OpenAiConversation
                     | Self::OpenAiImages
+                    | Self::XaiImages
+                    | Self::NewApiImages
                     | Self::ResponsesConversation
                     | Self::AnthropicConversation
                     | Self::GeminiConversation
@@ -398,8 +492,14 @@ impl WireUsageProfile {
             ),
             WireMeter::ImageOutputCount => matches!(
                 self,
-                Self::OpenAiConversation
+                Self::XaiResponsesConversation
+                    | Self::NewApiChatConversation
+                    | Self::NewApiResponsesConversation
+                    | Self::NewApiGeminiConversation
+                    | Self::OpenAiConversation
                     | Self::OpenAiImages
+                    | Self::XaiImages
+                    | Self::NewApiImages
                     | Self::ResponsesConversation
                     | Self::AnthropicConversation
                     | Self::GeminiConversation
@@ -423,7 +523,12 @@ impl WireUsageProfile {
         match detail {
             WireDetail::ReasoningOutputTokens => matches!(
                 self,
-                Self::OpenAiConversation
+                Self::XaiChatConversation
+                    | Self::XaiResponsesConversation
+                    | Self::NewApiChatConversation
+                    | Self::NewApiResponsesConversation
+                    | Self::NewApiGeminiConversation
+                    | Self::OpenAiConversation
                     | Self::ResponsesConversation
                     | Self::GeminiConversation
                     | Self::DeepseekChatConversation
@@ -447,6 +552,7 @@ impl WireUsageProfile {
                         | Self::CliproxyapiGeminiConversation
                         | Self::SiliconflowImages
                         | Self::OpencodeZenGeminiConversation
+                        | Self::NewApiGeminiConversation
                 )
             }
         }

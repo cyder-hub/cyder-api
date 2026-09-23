@@ -7,9 +7,9 @@ use cyder_domain::{
     channel::{ApiRequestContractId, ChannelApiId, ChannelApiIdentity},
     model::{ModelCapability, ModelCapabilitySet},
     model_diagnostics::{
-        CaseApplicability, DiagnosticCaseId, DiagnosticEntryKind, DiagnosticIntent,
-        PlanExclusionReason, default_selected_cases, diagnostic_case, evaluate_advanced_cases,
-        quick_case,
+        CaseApplicability, DiagnosticCaseId, DiagnosticDependencyContext, DiagnosticEntryKind,
+        DiagnosticIntent, PlanExclusionReason, default_selected_cases, diagnostic_case,
+        evaluate_advanced_cases_for_channel, quick_case,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -466,8 +466,15 @@ fn append_model_items(
     if input.entry_kind != DiagnosticEntryKind::ModelAdvanced {
         let case_id =
             quick_case(&capabilities).ok_or(DiagnosticPlanBuildError::NoExecutableCases)?;
-        let api = quick_api(provider.channel_type, case_id)
-            .ok_or(DiagnosticPlanBuildError::NoExecutableCases)?;
+        let api = quick_api(
+            provider.channel_type,
+            provider
+                .channel_config
+                .generation_api_policy()
+                .default_api(),
+            case_id,
+        )
+        .ok_or(DiagnosticPlanBuildError::NoExecutableCases)?;
         let (execution_model, applicability, hosted_tool) =
             if case_id == DiagnosticCaseId::HostedImageTool {
                 resolve_hosted_image_host(provider.id, model, hosted_image_host)
@@ -500,7 +507,22 @@ fn append_model_items(
             .definition()
             .api(api_id)
             .map_err(|_| DiagnosticPlanBuildError::InvalidSelection("unknown API"))?;
-        let evaluations = evaluate_advanced_cases(api, &capabilities, Default::default());
+        let dependencies = DiagnosticDependencyContext {
+            conversation_image_requires_hosted_tool: matches!(
+                provider.channel_type,
+                cyder_domain::channel::ChannelType::Xai
+                    | cyder_domain::channel::ChannelType::NewApi
+            ) && api.request_contract
+                == ApiRequestContractId::Responses,
+            default_hosted_image_tool_available: model.default_image_tool_model_id.is_some(),
+            ..Default::default()
+        };
+        let evaluations = evaluate_advanced_cases_for_channel(
+            provider.channel_type,
+            api,
+            &capabilities,
+            dependencies,
+        );
         let selected = selected.unwrap_or_else(|| default_selected_cases(&evaluations));
         for evaluation in evaluations
             .into_iter()
@@ -559,6 +581,7 @@ fn selected_advanced_api_cases(
 
 fn quick_api(
     channel_type: cyder_domain::channel::ChannelType,
+    generation_default: ChannelApiId,
     case_id: DiagnosticCaseId,
 ) -> Option<&'static cyder_domain::channel::ChannelApiDefinition> {
     let channel = channel_type.definition();
@@ -570,7 +593,7 @@ fn quick_api(
     }
     let definition = diagnostic_case(case_id);
     if definition.operation == cyder_domain::enums::RequestOperation::Conversation {
-        channel.default_generation_api().ok()
+        channel.api(generation_default).ok()
     } else {
         channel
             .apis
@@ -755,8 +778,12 @@ mod tests {
 
     #[test]
     fn hosted_image_quick_checks_select_the_responses_contract() {
-        let api = quick_api(ChannelType::Cliproxyapi, DiagnosticCaseId::HostedImageTool)
-            .expect("CLIProxyAPI exposes Responses");
+        let api = quick_api(
+            ChannelType::Cliproxyapi,
+            ChannelApiId::ChatCompletions,
+            DiagnosticCaseId::HostedImageTool,
+        )
+        .expect("CLIProxyAPI exposes Responses");
 
         assert_eq!(api.id, ChannelApiId::Responses);
         assert_eq!(api.request_contract, ApiRequestContractId::Responses);

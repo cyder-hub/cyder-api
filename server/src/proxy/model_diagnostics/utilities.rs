@@ -293,6 +293,22 @@ mod tests {
             ),
             (
                 ChannelApiIdentity {
+                    channel_type: ChannelType::NewApi,
+                    api_id: ChannelApiId::Embeddings,
+                },
+                DiagnosticCaseId::EmbeddingBasic,
+                RequestOperation::Embedding,
+            ),
+            (
+                ChannelApiIdentity {
+                    channel_type: ChannelType::NewApi,
+                    api_id: ChannelApiId::Rerank,
+                },
+                DiagnosticCaseId::RerankBasic,
+                RequestOperation::Rerank,
+            ),
+            (
+                ChannelApiIdentity {
                     channel_type: ChannelType::Gemini,
                     api_id: ChannelApiId::CountTokens,
                 },

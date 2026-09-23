@@ -398,7 +398,10 @@ fn conversation_image_request(
             "generationConfig":{"responseModalities":["TEXT","IMAGE"]}
         })),
         (DiagnosticCaseId::ConversationImageOutput, ApiRequestContractId::ChatCompletions)
-            if api.channel_type == ChannelType::Openrouter =>
+            if matches!(
+                api.channel_type,
+                ChannelType::Openrouter | ChannelType::NewApi
+            ) =>
         {
             Some(json!({
                 "model":model,
@@ -853,5 +856,30 @@ mod projection_tests {
         assert_eq!(request["model"], "image-model");
         assert_eq!(request["modalities"], json!(["image", "text"]));
         assert_eq!(request["messages"][0]["role"], "user");
+    }
+
+    #[test]
+    fn r105_r109_newapi_chat_image_output_and_xai_hosted_tool_use_native_templates() {
+        let chat = conversation_image_request(
+            ChannelApiIdentity {
+                channel_type: ChannelType::NewApi,
+                api_id: cyder_domain::channel::ChannelApiId::ChatCompletions,
+            },
+            DiagnosticCaseId::ConversationImageOutput,
+            "newapi-image",
+        )
+        .unwrap();
+        assert_eq!(chat["modalities"], json!(["image", "text"]));
+        let hosted = conversation_image_request(
+            ChannelApiIdentity {
+                channel_type: ChannelType::Xai,
+                api_id: cyder_domain::channel::ChannelApiId::Responses,
+            },
+            DiagnosticCaseId::HostedImageTool,
+            "grok-host",
+        )
+        .unwrap();
+        assert_eq!(hosted["tools"][0]["type"], "image_generation");
+        assert!(hosted["tools"][0].get("model").is_none());
     }
 }

@@ -186,11 +186,15 @@ export interface RequestImageResult {
   source: string;
   projected: boolean;
   width: number | null;
+  width_source: string | null;
   height: number | null;
+  height_source: string | null;
   resolution_namespace: string | null;
   resolution_value: string | null;
+  resolution_source: string | null;
   quality_namespace: string | null;
   quality_value: string | null;
+  quality_source: string | null;
 }
 
 /**

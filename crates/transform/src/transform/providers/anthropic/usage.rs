@@ -234,6 +234,12 @@ impl AnthropicUsageReducer {
             ..Self::default()
         }
     }
+    pub(crate) fn newapi_messages() -> Self {
+        Self {
+            profile: Some(WireUsageProfile::NewApiMessagesConversation),
+            ..Self::default()
+        }
+    }
     pub(crate) fn observe_event_bytes(&mut self, event: &str) -> bool {
         if matches!(
             self.profile,
@@ -243,6 +249,7 @@ impl AnthropicUsageReducer {
                     | WireUsageProfile::SiliconflowMessagesConversation
                     | WireUsageProfile::OpenrouterMessagesConversation
                     | WireUsageProfile::OpencodeZenMessagesConversation
+                    | WireUsageProfile::NewApiMessagesConversation
             )
         ) {
             let conflicts = crate::transform::channel_usage::duplicate_fields(

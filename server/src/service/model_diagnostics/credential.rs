@@ -206,4 +206,25 @@ mod tests {
         let _three = authority.try_acquire().unwrap();
         assert!(authority.try_acquire().is_none());
     }
+
+    #[test]
+    fn r105_r109_old_prepared_templates_cannot_run_as_v3() {
+        let authority = DiagnosticExecutionAuthority::new();
+        for template_version in [1, 2] {
+            let mut old = credential();
+            old.schema_version = CREDENTIAL_SCHEMA_VERSION;
+            old.template_version = template_version;
+            old.expires_at = 200;
+            let payload = serde_json::to_vec(&old).unwrap();
+            let token = format!(
+                "{}.{}",
+                URL_SAFE_NO_PAD.encode(&payload),
+                URL_SAFE_NO_PAD.encode(authority.sign(&payload))
+            );
+            assert_eq!(
+                authority.verify(&token, 1, 101),
+                Err(DiagnosticCredentialError::VersionMismatch)
+            );
+        }
+    }
 }

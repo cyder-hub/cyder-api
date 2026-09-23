@@ -152,7 +152,9 @@ fn stable_channels_have_unique_apis_and_one_generation_default() {
             "\"CLIPROXYAPI\"",
             "\"SILICONFLOW\"",
             "\"OPENROUTER\"",
-            "\"OPENCODE_ZEN\""
+            "\"OPENCODE_ZEN\"",
+            "\"XAI\"",
+            "\"NEW_API\""
         ]
     );
     let expected = [
@@ -170,8 +172,10 @@ fn stable_channels_have_unique_apis_and_one_generation_default() {
         ChannelApiId::ChatCompletions,
         ChannelApiId::ChatCompletions,
         ChannelApiId::ChatCompletions,
+        ChannelApiId::Responses,
+        ChannelApiId::ChatCompletions,
     ];
-    assert_eq!(ChannelType::ALL.len(), 14);
+    assert_eq!(ChannelType::ALL.len(), 16);
     assert_eq!(expected.len(), ChannelType::ALL.len());
     for (channel, default) in ChannelType::ALL.into_iter().zip(expected) {
         let definition = channel.definition();
@@ -312,6 +316,28 @@ fn api_names_and_full_initial_operation_matrix_are_frozen() {
                 // image operations nor grants independent image capability:
                 // OpenCode Zen is a Conversation-only channel like CLIProxyAPI.
                 ("generate_content", vec![O::Conversation]),
+            ],
+        ),
+        (
+            ChannelType::Xai,
+            vec![
+                ("responses", vec![O::Conversation]),
+                ("chat_completions", vec![O::Conversation]),
+                ("images_generations", vec![O::ImageGeneration]),
+                ("images_edits", vec![O::ImageEdit]),
+            ],
+        ),
+        (
+            ChannelType::NewApi,
+            vec![
+                ("chat_completions", vec![O::Conversation]),
+                ("responses", vec![O::Conversation]),
+                ("messages", vec![O::Conversation]),
+                ("generate_content", vec![O::Conversation]),
+                ("images_generations", vec![O::ImageGeneration]),
+                ("images_edits", vec![O::ImageEdit]),
+                ("embeddings", vec![O::Embedding]),
+                ("rerank", vec![O::Rerank]),
             ],
         ),
     ];
@@ -1736,6 +1762,12 @@ fn default_config_json(channel: ChannelType) -> String {
         ChannelType::Clinepass => ChannelConfig::Clinepass(known()),
         ChannelType::Siliconflow => ChannelConfig::Siliconflow(known()),
         ChannelType::OpencodeZen => ChannelConfig::OpencodeZen(known()),
+        ChannelType::Xai => ChannelConfig::Xai(known()),
+        ChannelType::NewApi => ChannelConfig::NewApi(DeploymentRootConfig {
+            base_url: "https://gateway.example/new-api".to_string(),
+            use_proxy: false,
+            generation_api_policy: GenerationApiPolicy::initial(channel),
+        }),
         ChannelType::Openrouter => {
             ChannelConfig::Openrouter(OpenrouterChannelConfig::for_channel())
         }
@@ -1920,4 +1952,175 @@ fn r104_r107_config_json_budget_is_unchanged_and_sized_bound() {
         ),
         Err(ChannelConfigError::TooLarge)
     );
+}
+
+#[test]
+fn r105_r109_channels_have_exact_operation_stream_and_patch_contracts() {
+    use ChannelApiId as I;
+    use ChannelType as C;
+    use RequestOperation as O;
+    let xai = C::Xai.definition();
+    assert_eq!(xai.rules_version, ChannelRulesVersion(6));
+    assert_eq!(xai.default_base_url, Some("https://api.x.ai/v1"));
+    assert_eq!(xai.config_shape, ChannelConfigShape::KnownApiRoot);
+    assert_eq!(xai.options_shape, ChannelOptionsShape::None);
+    assert_eq!(
+        xai.generation_api_priority,
+        &[I::Responses, I::ChatCompletions]
+    );
+    assert_eq!(xai.apis.len(), 4);
+    for (id, operation, stream, contract) in [
+        (
+            I::Responses,
+            O::Conversation,
+            true,
+            ApiRequestContractId::Responses,
+        ),
+        (
+            I::ChatCompletions,
+            O::Conversation,
+            true,
+            ApiRequestContractId::ChatCompletions,
+        ),
+        (
+            I::ImagesGenerations,
+            O::ImageGeneration,
+            false,
+            ApiRequestContractId::XaiImagesGenerations,
+        ),
+        (
+            I::ImagesEdits,
+            O::ImageEdit,
+            false,
+            ApiRequestContractId::XaiImagesEdits,
+        ),
+    ] {
+        let api = xai.api(id).unwrap();
+        assert_eq!(api.operations, &[operation]);
+        assert_eq!(api.supports_streaming, stream);
+        assert_eq!(api.request_contract, contract);
+        assert_eq!(api.auth, ChannelApiAuth::BearerApiKey);
+    }
+    assert!(!ApiRequestContractId::XaiImagesGenerations.accepts_patch());
+    assert!(!ApiRequestContractId::XaiImagesEdits.accepts_patch());
+    assert!(ApiRequestContractId::ImagesGenerations.accepts_patch());
+
+    let new_api = C::NewApi.definition();
+    assert_eq!(new_api.config_shape, ChannelConfigShape::DeploymentRoot);
+    assert_eq!(new_api.default_base_url, None);
+    assert_eq!(new_api.options_shape, ChannelOptionsShape::None);
+    assert_eq!(new_api.apis.len(), 8);
+    assert_eq!(
+        new_api.generation_api_priority,
+        &[
+            I::ChatCompletions,
+            I::Responses,
+            I::Messages,
+            I::GenerateContent
+        ]
+    );
+    for (id, operation, stream) in [
+        (I::ChatCompletions, O::Conversation, true),
+        (I::Responses, O::Conversation, true),
+        (I::Messages, O::Conversation, true),
+        (I::GenerateContent, O::Conversation, true),
+        (I::ImagesGenerations, O::ImageGeneration, true),
+        (I::ImagesEdits, O::ImageEdit, true),
+        (I::Embeddings, O::Embedding, false),
+        (I::Rerank, O::Rerank, false),
+    ] {
+        let api = new_api.api(id).unwrap();
+        assert_eq!(api.operations, &[operation]);
+        assert_eq!(api.supports_streaming, stream);
+        assert_eq!(api.auth, ChannelApiAuth::BearerApiKey);
+    }
+    assert!(!new_api.supports_operation(O::CountTokens));
+}
+
+#[test]
+fn r105_r109_config_v1_is_refused_and_deployment_switch_preserves_only_compatible_root() {
+    use ChannelType as C;
+    for channel in [C::Xai, C::NewApi] {
+        let json = default_config_json(channel);
+        let config =
+            ChannelConfig::from_json(channel, CHANNEL_CONFIG_STRUCTURE_VERSION, &json).unwrap();
+        assert_eq!(config.to_json().unwrap(), json);
+        assert_eq!(
+            ChannelConfig::from_json(channel, 1, &json),
+            Err(ChannelConfigError::UnsupportedVersion)
+        );
+        assert_eq!(
+            config.validate_version(channel, 1),
+            Err(ChannelConfigError::UnsupportedVersion)
+        );
+    }
+    let new_api = ChannelConfig::from_json(C::NewApi, 2, &default_config_json(C::NewApi)).unwrap();
+    let cli = new_api.plan_type_switch(C::Cliproxyapi, None).unwrap();
+    assert_eq!(
+        cli.config.explicit_base_url(),
+        Some("https://gateway.example/new-api")
+    );
+    assert!(cli.cleared_fields.is_empty());
+    let xai = new_api.plan_type_switch(C::Xai, None).unwrap();
+    assert_eq!(xai.config.explicit_base_url(), None);
+    assert_eq!(xai.cleared_fields, vec![ClearedChannelField::BaseUrl]);
+    assert_eq!(
+        xai.config.plan_type_switch(C::NewApi, None),
+        Err(ChannelConfigError::RequiredBaseUrl)
+    );
+    let malformed = default_config_json(C::NewApi).replace(
+        "https://gateway.example/new-api",
+        "https://gateway.example/v1",
+    );
+    assert_eq!(
+        ChannelConfig::from_json(C::NewApi, 2, &malformed),
+        Err(ChannelConfigError::InvalidDeploymentRoot)
+    );
+}
+
+#[test]
+fn r105_r109_generation_policy_refuses_disabled_defaults_and_all_disabled() {
+    use ChannelApiId as I;
+    use ChannelType as C;
+    for (channel, all_conversation) in [
+        (C::Xai, vec![I::Responses, I::ChatCompletions]),
+        (
+            C::NewApi,
+            vec![
+                I::ChatCompletions,
+                I::Responses,
+                I::Messages,
+                I::GenerateContent,
+            ],
+        ),
+    ] {
+        let initial = GenerationApiPolicy::initial(channel);
+        initial.validate_for(channel).unwrap();
+        assert!(initial.is_enabled(channel, initial.default_api()));
+        assert!(!initial.is_enabled(channel, I::ImagesGenerations));
+        let disabled_default =
+            GenerationApiPolicy::try_new(channel, initial.default_api(), [initial.default_api()]);
+        assert!(matches!(
+            disabled_default,
+            Err(GenerationApiPolicyError::DefaultDisabled { .. })
+        ));
+        let all_disabled =
+            GenerationApiPolicy::try_new(channel, initial.default_api(), all_conversation);
+        assert!(all_disabled.is_err());
+        let raw = if channel == C::Xai {
+            r#"{"default_api":"responses","disabled_apis":["responses","chat_completions"]}"#
+        } else {
+            r#"{"default_api":"chat_completions","disabled_apis":["chat_completions","responses","messages","generate_content"]}"#
+        };
+        let all_disabled: GenerationApiPolicy = serde_json::from_str(raw).unwrap();
+        assert!(
+            all_disabled
+                .issues_for(channel)
+                .contains(&GenerationApiPolicyError::AllDisabled)
+        );
+        assert!(matches!(
+            GenerationApiPolicy::try_new(channel, I::ImagesGenerations, []),
+            Err(GenerationApiPolicyError::UtilityApi { .. })
+        ));
+    }
 }

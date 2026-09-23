@@ -78,6 +78,15 @@ mod r102_postgres;
 mod r102_resources;
 mod r104_r107_billing;
 mod r104_r107_openrouter_utility;
+mod r105_r109_billing;
+mod r105_r109_governance;
+mod r105_r109_newapi_conversation;
+mod r105_r109_newapi_conversation_images;
+mod r105_r109_newapi_images;
+mod r105_r109_newapi_utility;
+mod r105_r109_xai_conversation;
+mod r105_r109_xai_image_tool;
+mod r105_r109_xai_images;
 mod r106_cliproxyapi_conversation_images;
 mod r106_r108_billing;
 mod r108_siliconflow_conversation;
@@ -507,6 +516,8 @@ impl ImageRouterFixture {
                 ChannelConfig::Siliconflow(config) => config.generation_api_policy = policy,
                 ChannelConfig::Openrouter(config) => config.generation_api_policy = policy,
                 ChannelConfig::OpencodeZen(config) => config.generation_api_policy = policy,
+                ChannelConfig::Xai(config) => config.generation_api_policy = policy,
+                ChannelConfig::NewApi(config) => config.generation_api_policy = policy,
                 _ => unreachable!("the extension matrix only configures declared channels"),
             }
         }
@@ -1344,6 +1355,16 @@ fn channel_config(channel: ChannelType, base_url: &str) -> ChannelConfig {
         ChannelType::OpencodeZen => ChannelConfig::OpencodeZen(KnownApiRootConfig {
             generation_api_policy: GenerationApiPolicy::initial(channel),
             base_url_override: Some(format!("{base_url}/v1")),
+            use_proxy: false,
+        }),
+        ChannelType::Xai => ChannelConfig::Xai(KnownApiRootConfig {
+            generation_api_policy: GenerationApiPolicy::initial(channel),
+            base_url_override: Some(format!("{base_url}/v1")),
+            use_proxy: false,
+        }),
+        ChannelType::NewApi => ChannelConfig::NewApi(DeploymentRootConfig {
+            generation_api_policy: GenerationApiPolicy::initial(channel),
+            base_url: base_url.to_owned(),
             use_proxy: false,
         }),
     }

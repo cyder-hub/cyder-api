@@ -41,10 +41,9 @@ pub(crate) fn project_request_usage_v2(
         }
     };
     let profile_for_wire = |profile| match profile {
-        // Only the OpenRouter chat contract declares the platform's native
-        // image carrier; the other OpenAI-wire chat channels keep the text-only
-        // producer profile they have always persisted.
-        WireUsageProfile::OpenrouterChatConversation => {
+        // These Chat contracts declare native image output on the primary
+        // component; other OpenAI-wire Chat profiles remain text-only.
+        WireUsageProfile::OpenrouterChatConversation | WireUsageProfile::NewApiChatConversation => {
             UsageProducerProfileV2::OpenAiConversationImages
         }
         WireUsageProfile::OpenAiConversation
@@ -52,14 +51,15 @@ pub(crate) fn project_request_usage_v2(
         | WireUsageProfile::ClinepassChatConversation
         | WireUsageProfile::CliproxyapiChatConversation
         | WireUsageProfile::SiliconflowChatConversation
-        | WireUsageProfile::OpencodeZenChatConversation => {
-            UsageProducerProfileV2::OpenAiConversation
-        }
+        | WireUsageProfile::OpencodeZenChatConversation
+        | WireUsageProfile::XaiChatConversation => UsageProducerProfileV2::OpenAiConversation,
         WireUsageProfile::ResponsesConversation
         | WireUsageProfile::DeepseekResponsesConversation
         | WireUsageProfile::CliproxyapiResponsesConversation
         | WireUsageProfile::OpenrouterResponsesConversation
-        | WireUsageProfile::OpencodeZenResponsesConversation => {
+        | WireUsageProfile::OpencodeZenResponsesConversation
+        | WireUsageProfile::XaiResponsesConversation
+        | WireUsageProfile::NewApiResponsesConversation => {
             UsageProducerProfileV2::ResponsesConversation
         }
         WireUsageProfile::AnthropicConversation
@@ -67,23 +67,24 @@ pub(crate) fn project_request_usage_v2(
         | WireUsageProfile::CliproxyapiMessagesConversation
         | WireUsageProfile::SiliconflowMessagesConversation
         | WireUsageProfile::OpenrouterMessagesConversation
-        | WireUsageProfile::OpencodeZenMessagesConversation => {
+        | WireUsageProfile::OpencodeZenMessagesConversation
+        | WireUsageProfile::NewApiMessagesConversation => {
             UsageProducerProfileV2::AnthropicConversation
         }
         WireUsageProfile::GeminiConversation
         | WireUsageProfile::CliproxyapiGeminiConversation
-        | WireUsageProfile::OpencodeZenGeminiConversation => {
-            UsageProducerProfileV2::GeminiConversation
-        }
-        WireUsageProfile::OpenAiImages | WireUsageProfile::SiliconflowImages => {
-            UsageProducerProfileV2::OpenAiImages
-        }
-        WireUsageProfile::OpenAiEmbedding | WireUsageProfile::SiliconflowEmbedding => {
-            UsageProducerProfileV2::Embedding
-        }
-        WireUsageProfile::OpenAiRerank | WireUsageProfile::SiliconflowRerank => {
-            UsageProducerProfileV2::Rerank
-        }
+        | WireUsageProfile::OpencodeZenGeminiConversation
+        | WireUsageProfile::NewApiGeminiConversation => UsageProducerProfileV2::GeminiConversation,
+        WireUsageProfile::OpenAiImages
+        | WireUsageProfile::SiliconflowImages
+        | WireUsageProfile::XaiImages
+        | WireUsageProfile::NewApiImages => UsageProducerProfileV2::OpenAiImages,
+        WireUsageProfile::OpenAiEmbedding
+        | WireUsageProfile::SiliconflowEmbedding
+        | WireUsageProfile::NewApiEmbedding => UsageProducerProfileV2::Embedding,
+        WireUsageProfile::OpenAiRerank
+        | WireUsageProfile::SiliconflowRerank
+        | WireUsageProfile::NewApiRerank => UsageProducerProfileV2::Rerank,
         WireUsageProfile::GeminiCountTokens => UsageProducerProfileV2::CountTokens,
     };
     let profile = if identity.scene == cyder_domain::model::BillingScene::Conversation {

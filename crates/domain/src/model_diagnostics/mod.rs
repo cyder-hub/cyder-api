@@ -13,7 +13,8 @@ pub use plan::{
     AdvancedCaseEvaluation, AdvancedPlanEstimate, CaseApplicability, DiagnosticDependencyContext,
     DiagnosticObjectState, DiagnosticPlanError, DiagnosticTargetRole, HostedImageHostAvailability,
     PlanExclusionReason, PlanPrerequisites, default_selected_cases, estimate_advanced_plan,
-    evaluate_advanced_cases, evaluate_plan_prerequisites, evaluate_target,
+    evaluate_advanced_cases, evaluate_advanced_cases_for_channel, evaluate_plan_prerequisites,
+    evaluate_target,
 };
 pub use registry::{
     DIAGNOSTIC_CASES, DIAGNOSTIC_TEMPLATE_VERSION, DiagnosticCaseDefinition, DiagnosticCaseId,

@@ -110,6 +110,12 @@ pub(in crate::transform) fn validate_final_generation_request_for_downstream(
     if channel_api.channel_type == cyder_domain::channel::ChannelType::Siliconflow {
         siliconflow::validate_target(data, api.request_contract)?;
     }
+    if xai::owns_rules(channel_api.channel_type) {
+        xai::validate_target(data, upstream_protocol)?;
+    }
+    if newapi::owns_rules(channel_api.channel_type) {
+        newapi::validate_target(data, upstream_protocol)?;
+    }
     match upstream_protocol {
         UpstreamProtocol::Openai => {
             crate::transform::providers::openai::validate_openai_target_request(data, channel_api)

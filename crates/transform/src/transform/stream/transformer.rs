@@ -142,7 +142,7 @@ fn anthropic_sse_payload_type(raw: &str) -> Option<&str> {
     }
 }
 
-fn cliproxyapi_responses_image_event(raw: &str) -> Option<bool> {
+fn responses_image_event(raw: &str) -> Option<bool> {
     let value = serde_json::from_str::<Value>(raw).ok()?;
     let event_type = value.get("type").and_then(Value::as_str)?;
     if event_type.starts_with("response.image_generation_call.") {
@@ -1408,9 +1408,14 @@ impl StreamTransformer {
                 | (UpstreamProtocol::Anthropic, DownstreamProtocol::Anthropic)
                 | (UpstreamProtocol::Gemini, DownstreamProtocol::Gemini)
         ) {
-            if self.usage_reducer.declared_channel_profile()
-                == Some(crate::wire_usage::WireUsageProfile::CliproxyapiResponsesConversation)
-                && let Some(terminal) = cliproxyapi_responses_image_event(&event.data)
+            if matches!(
+                self.usage_reducer.declared_channel_profile(),
+                Some(
+                    crate::wire_usage::WireUsageProfile::CliproxyapiResponsesConversation
+                        | crate::wire_usage::WireUsageProfile::XaiResponsesConversation
+                        | crate::wire_usage::WireUsageProfile::NewApiResponsesConversation
+                )
+            ) && let Some(terminal) = responses_image_event(&event.data)
             {
                 if terminal && self.observe_degraded_responses_core(&event.data).is_err() {
                     return Err(transform_failure(

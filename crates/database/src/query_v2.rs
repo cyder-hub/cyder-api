@@ -181,11 +181,15 @@ pub struct RequestImageResultV2 {
     pub source: String,
     pub projected: bool,
     pub width: Option<i64>,
+    pub width_source: Option<String>,
     pub height: Option<i64>,
+    pub height_source: Option<String>,
     pub resolution_namespace: Option<String>,
     pub resolution_value: Option<String>,
+    pub resolution_source: Option<String>,
     pub quality_namespace: Option<String>,
     pub quality_value: Option<String>,
+    pub quality_source: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -621,16 +625,24 @@ struct ImageResultRow {
     projected: bool,
     #[diesel(sql_type = Nullable<BigInt>)]
     width: Option<i64>,
+    #[diesel(sql_type = Nullable<Text>)]
+    width_source: Option<String>,
     #[diesel(sql_type = Nullable<BigInt>)]
     height: Option<i64>,
+    #[diesel(sql_type = Nullable<Text>)]
+    height_source: Option<String>,
     #[diesel(sql_type = Nullable<Text>)]
     resolution_namespace: Option<String>,
     #[diesel(sql_type = Nullable<Text>)]
     resolution_value: Option<String>,
     #[diesel(sql_type = Nullable<Text>)]
+    resolution_source: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
     quality_namespace: Option<String>,
     #[diesel(sql_type = Nullable<Text>)]
     quality_value: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    quality_source: Option<String>,
 }
 
 #[derive(QueryableByName)]
@@ -1893,8 +1905,8 @@ impl QueryV2Repository {
     ) -> Result<Vec<RequestImageResultV2>, PersistenceError> {
         database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, {
-                let rows = diesel_async::RunQueryDsl::load::<ImageResultRow>(diesel::sql_query("SELECT r.component_ordinal,r.result_ordinal,r.result_id,r.result_class,r.source,r.projected,s.width,s.height,s.resolution_namespace,s.resolution_value,s.quality_namespace,s.quality_value FROM request_image_result r LEFT JOIN request_image_spec s ON s.request_record_id=r.request_record_id AND s.component_ordinal=r.component_ordinal AND s.result_ordinal=r.result_ordinal WHERE r.request_record_id=$1 ORDER BY r.component_ordinal,r.result_ordinal").bind::<BigInt,_>(request_record_id), &mut **conn).await.map_err(PersistenceError::from)?;
-                Ok(rows.into_iter().map(|row| RequestImageResultV2 { component_ordinal: row.component_ordinal, result_ordinal: row.result_ordinal, result_id: row.result_id, result_class: row.result_class, source: row.source, projected: row.projected, width: row.width, height: row.height, resolution_namespace: row.resolution_namespace, resolution_value: row.resolution_value, quality_namespace: row.quality_namespace, quality_value: row.quality_value }).collect())
+                let rows = diesel_async::RunQueryDsl::load::<ImageResultRow>(diesel::sql_query("SELECT r.component_ordinal,r.result_ordinal,r.result_id,r.result_class,r.source,r.projected,s.width,s.width_source,s.height,s.height_source,s.resolution_namespace,s.resolution_value,s.resolution_source,s.quality_namespace,s.quality_value,s.quality_source FROM request_image_result r LEFT JOIN request_image_spec s ON s.request_record_id=r.request_record_id AND s.component_ordinal=r.component_ordinal AND s.result_ordinal=r.result_ordinal WHERE r.request_record_id=$1 ORDER BY r.component_ordinal,r.result_ordinal").bind::<BigInt,_>(request_record_id), &mut **conn).await.map_err(PersistenceError::from)?;
+                Ok(rows.into_iter().map(|row| RequestImageResultV2 { component_ordinal: row.component_ordinal, result_ordinal: row.result_ordinal, result_id: row.result_id, result_class: row.result_class, source: row.source, projected: row.projected, width: row.width, width_source: row.width_source, height: row.height, height_source: row.height_source, resolution_namespace: row.resolution_namespace, resolution_value: row.resolution_value, resolution_source: row.resolution_source, quality_namespace: row.quality_namespace, quality_value: row.quality_value, quality_source: row.quality_source }).collect())
             })
         })).await
     }

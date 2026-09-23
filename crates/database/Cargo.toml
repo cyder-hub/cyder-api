@@ -54,3 +54,7 @@ path = "tests/r106_r108_postgres.rs"
 [[test]]
 name = "r104_r107_postgres"
 path = "tests/r104_r107_postgres.rs"
+
+[[test]]
+name = "r105_r109_postgres"
+path = "tests/r105_r109_postgres.rs"

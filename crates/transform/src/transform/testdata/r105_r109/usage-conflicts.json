@@ -1,0 +1,15 @@
+{
+  "xai_chat_reported_example": {
+    "usage": {"prompt_tokens": 32, "completion_tokens": 9, "total_tokens": 135, "completion_tokens_details": {"reasoning_tokens": 94}},
+    "expected": {"visible_output_tokens": 9, "reasoning_tokens": 94, "reported_total_tokens": 135, "infer_output_plus_reasoning_as_total": false}
+  },
+  "negative_input": {"usage": {"prompt_tokens": -1, "completion_tokens": 2}, "expected_input_tokens": null},
+  "alias_conflict": {"usage": {"prompt_tokens": 12, "input_tokens": 13}, "expected_input_tokens": null},
+  "component_exceeds_total": {"usage": {"input_tokens": 4, "output_tokens": 8, "total_tokens": 7}, "expected_total_tokens": null},
+  "missing_usage": {"response": {"choices": [{"message": {"content": "ok"}}]}, "expected_input_tokens": null, "expected_output_tokens": null},
+  "duplicate_keys_raw_json": "{\"usage\":{\"prompt_tokens\":4,\"prompt_tokens\":5,\"completion_tokens\":2}}",
+  "reported_money": {
+    "response": {"cost": "0.002", "cost_in_usd_ticks": 250, "cost_in_nano_usd": 4000, "quota": 33, "balance": 12},
+    "expected": {"internal_cost_uses_reported_money": false, "usage_meter_from_reported_money": false}
+  }
+}

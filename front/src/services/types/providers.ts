@@ -95,7 +95,9 @@ export type ChannelType =
   | "ANTHROPIC_COMPATIBLE"
   | "GEMINI_COMPATIBLE"
   | "OPENROUTER"
-  | "OPENCODE_ZEN";
+  | "OPENCODE_ZEN"
+  | "XAI"
+  | "NEW_API";
 
 export type ChannelOptionsShape =
   | "NONE"
@@ -197,8 +199,10 @@ export type ChannelConfig =
   | { channel_type: "CLINEPASS"; config: KnownApiRootConfig }
   | { channel_type: "SILICONFLOW"; config: KnownApiRootConfig }
   | { channel_type: "OPENCODE_ZEN"; config: KnownApiRootConfig }
+  | { channel_type: "XAI"; config: KnownApiRootConfig }
   | { channel_type: "OPENROUTER"; config: OpenRouterChannelConfig }
   | { channel_type: "CLIPROXYAPI"; config: DeploymentRootConfig }
+  | { channel_type: "NEW_API"; config: DeploymentRootConfig }
   | { channel_type: "OPENAI"; config: KnownApiRootConfig }
   | { channel_type: "ANTHROPIC"; config: KnownApiRootConfig }
   | { channel_type: "GEMINI"; config: KnownApiRootConfig }

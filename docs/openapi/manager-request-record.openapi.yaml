@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Cyder Manager Request Record API
-  version: 1.0.0-pre.11
-  description: Current R10.2 RequestRecord V17 query, diagnostics, cost projection, and Artifact V4 contract.
+  version: 1.0.0-r10.5-r10.9
+  description: Current RequestRecord V17 query, diagnostics V3, image specification provenance, cost projection, and Artifact V4 contract.
 x-cyder-diagnostics-event-limit: 128
 servers:
   - url: /
@@ -37,7 +37,7 @@ paths:
         - { name: api_key_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
         - { name: provider_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
         - { name: model_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
-        - { name: channel_type, in: query, schema: { type: string, enum: [OPENAI, ANTHROPIC, GEMINI, DEEPSEEK, CLINEPASS, CLIPROXYAPI, SILICONFLOW, VERTEX_AI, OPENAI_COMPATIBLE, RESPONSES_COMPATIBLE, ANTHROPIC_COMPATIBLE, GEMINI_COMPATIBLE, OPENROUTER, OPENCODE_ZEN] } }
+        - { name: channel_type, in: query, schema: { type: string, enum: [OPENAI, ANTHROPIC, GEMINI, DEEPSEEK, CLINEPASS, CLIPROXYAPI, SILICONFLOW, VERTEX_AI, OPENAI_COMPATIBLE, RESPONSES_COMPATIBLE, ANTHROPIC_COMPATIBLE, GEMINI_COMPATIBLE, OPENROUTER, OPENCODE_ZEN, XAI, NEW_API] } }
         - { name: api_id, in: query, schema: { type: string, enum: [responses, chat_completions, images_generations, images_edits, embeddings, messages, generate_content, count_tokens, openai_chat, openai_embeddings, rerank] } }
         - { name: provider_credential_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
         - { name: logical_model_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
@@ -249,7 +249,7 @@ components:
     ImageResult:
       type: object
       additionalProperties: false
-      required: [component_ordinal, result_ordinal, result_id, result_class, source, projected, width, height, resolution_namespace, resolution_value, quality_namespace, quality_value]
+      required: [component_ordinal, result_ordinal, result_id, result_class, source, projected, width, width_source, height, height_source, resolution_namespace, resolution_value, resolution_source, quality_namespace, quality_value, quality_source]
       properties:
         component_ordinal: { type: integer, format: int64, minimum: 0 }
         result_ordinal: { type: integer, format: int64, minimum: 0 }
@@ -258,11 +258,15 @@ components:
         source: { type: string }
         projected: { type: boolean }
         width: { type: [integer, "null"], format: int64, minimum: 1 }
+        width_source: { type: [string, "null"], enum: [PROVIDER_REPORTED, DECODED_HEADER, CONTRACT_GUARANTEED, REQUEST_DECLARED, null] }
         height: { type: [integer, "null"], format: int64, minimum: 1 }
+        height_source: { type: [string, "null"], enum: [PROVIDER_REPORTED, DECODED_HEADER, CONTRACT_GUARANTEED, REQUEST_DECLARED, null] }
         resolution_namespace: { type: [string, "null"] }
         resolution_value: { type: [string, "null"] }
+        resolution_source: { type: [string, "null"], enum: [PROVIDER_REPORTED, DECODED_HEADER, CONTRACT_GUARANTEED, REQUEST_DECLARED, null] }
         quality_namespace: { type: [string, "null"] }
         quality_value: { type: [string, "null"] }
+        quality_source: { type: [string, "null"], enum: [PROVIDER_REPORTED, DECODED_HEADER, CONTRACT_GUARANTEED, REQUEST_DECLARED, null] }
     CostComponent:
       type: object
       additionalProperties: false

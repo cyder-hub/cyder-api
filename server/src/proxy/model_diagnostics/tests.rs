@@ -34,7 +34,9 @@ use crate::{
     },
     service::{
         lifecycle::ShutdownCause,
-        model_diagnostics::planner::{DiagnosticPlanBuildError, DiagnosticPlanInput, build_plan},
+        model_diagnostics::planner::{
+            DiagnosticApiCaseSelection, DiagnosticPlanBuildError, DiagnosticPlanInput, build_plan,
+        },
         request_evidence::{RequestCompletionCostApplicability, RequestCompletionPersistence},
     },
 };
@@ -217,6 +219,106 @@ async fn preview_prepare_and_signed_single_case_execution_are_stateless_and_exac
 
     upstream.stop().await;
     fixture.close().await;
+}
+
+#[tokio::test]
+async fn r105_r109_formal_chat_diagnostics_use_saved_targets_and_persist_context() {
+    for (channel, name) in [
+        (ChannelType::Xai, "r10509-diagnostic-xai-chat.sqlite"),
+        (ChannelType::NewApi, "r10509-diagnostic-newapi-chat.sqlite"),
+    ] {
+        let upstream = MockUpstream::spawn(json!({
+            "id":"chat-diagnostic","object":"chat.completion","model":"upstream-image-model",
+            "choices":[{"index":0,"message":{"role":"assistant","content":"DIAGNOSTIC_OK"},"finish_reason":"stop"}],
+            "usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}
+        }))
+        .await;
+        let fixture = ImageRouterFixture::new_for_conversation_api(
+            name,
+            channel,
+            ChannelApiId::ChatCompletions,
+            &upstream.base_url,
+        )
+        .await;
+        let target = configure_diagnostic_target(&fixture).await;
+        let input = |intent, preview_fingerprint| DiagnosticPlanInput {
+            manager_id: 1,
+            provider_id: target.provider_id,
+            intent,
+            entry_kind: DiagnosticEntryKind::ModelQuick,
+            model_id: Some(target.model_id),
+            provider_credential_id: Some(target.credential_id),
+            reference_model_id: None,
+            host_model_id: None,
+            api_ids: Vec::new(),
+            case_ids: Vec::new(),
+            api_case_selections: Vec::new(),
+            preview_fingerprint,
+        };
+        let preview = build_plan(
+            fixture.app_state(),
+            input(
+                cyder_domain::model_diagnostics::DiagnosticIntent::Preview,
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(preview.items[0].api.api_id, ChannelApiId::ChatCompletions);
+        let prepared = build_plan(
+            fixture.app_state(),
+            input(
+                cyder_domain::model_diagnostics::DiagnosticIntent::Prepare,
+                Some(preview.fingerprint),
+            ),
+        )
+        .await
+        .unwrap();
+        let credential = fixture
+            .app_state()
+            .model_diagnostics()
+            .authority()
+            .verify(
+                prepared.items[0].execution_credential.as_ref().unwrap(),
+                1,
+                chrono::Utc::now().timestamp(),
+            )
+            .unwrap();
+        assert_eq!(credential.template_version, 3);
+        let result = crate::proxy::model_diagnostics::runner::execute_prepared_case(
+            Arc::clone(fixture.app_state()),
+            credential,
+            DiagnosticRequestCancellation::new(),
+        )
+        .await;
+        assert_eq!(
+            result.status,
+            cyder_domain::model_diagnostics::DiagnosticExecutionStatus::Succeeded,
+            "{channel:?}: {result:?}"
+        );
+        assert!(result.billing_confirmed);
+        let requests = upstream.requests().await;
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].path, "/v1/chat/completions");
+        assert_eq!(
+            requests[0].headers.get("authorization").unwrap(),
+            "Bearer r102-image-provider-secret"
+        );
+        let sent: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(sent["model"], "upstream-image-model");
+        assert_eq!(
+            sent["messages"][0]["content"],
+            "Reply with exactly DIAGNOSTIC_OK."
+        );
+        assert!(sent.get("max_completion_tokens").is_none());
+        let record =
+            QueryV2Repository::get_request(fixture.database(), result.request_ids[0].clone())
+                .await
+                .unwrap();
+        assert_eq!(record.diagnostic.unwrap().source, "ADMIN_DIAGNOSTIC");
+        upstream.stop().await;
+        fixture.close().await;
+    }
 }
 
 #[tokio::test]
@@ -728,6 +830,37 @@ async fn assert_diagnostic_utility_dispatch(
 }
 
 #[tokio::test]
+async fn r105_r109_newapi_utility_diagnostics_use_native_paths_and_receipts() {
+    assert_diagnostic_utility_dispatch(
+        "r10509-diagnostic-newapi-embedding.sqlite",
+        ChannelType::NewApi,
+        ModelCapability::Embedding,
+        ChannelApiId::Embeddings,
+        DiagnosticCaseId::EmbeddingBasic,
+        "/v1/embeddings",
+        json!({
+            "object":"list","model":"upstream-image-model",
+            "data":[{"object":"embedding","index":0,"embedding":[0.25,-0.5]}],
+            "usage":{"prompt_tokens":2,"total_tokens":2}
+        }),
+    )
+    .await;
+    assert_diagnostic_utility_dispatch(
+        "r10509-diagnostic-newapi-rerank.sqlite",
+        ChannelType::NewApi,
+        ModelCapability::Rerank,
+        ChannelApiId::Rerank,
+        DiagnosticCaseId::RerankBasic,
+        "/v1/rerank",
+        json!({
+            "results":[{"index":0,"relevance_score":0.8},{"index":1,"relevance_score":0.1}],
+            "meta":{"billed_units":{"search_units":1}}
+        }),
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn utility_diagnostics_use_native_embedding_rerank_and_count_tokens_paths() {
     assert_diagnostic_utility_dispatch(
         "diagnostic-utility-embedding.sqlite",
@@ -768,6 +901,304 @@ async fn utility_diagnostics_use_native_embedding_rerank_and_count_tokens_paths(
         json!({"totalTokens":3,"promptTokensDetails":[{"modality":"TEXT","tokenCount":3}]}),
     )
     .await;
+}
+
+#[tokio::test]
+async fn r105_r109_newapi_chat_image_diagnostic_runs_native_nonstreaming_case() {
+    let upstream = MockUpstream::spawn(json!({
+        "id":"chat-image","object":"chat.completion","created":1,"model":"upstream-image-model",
+        "choices":[{"index":0,"message":{"role":"assistant","content":"done","images":[{
+            "type":"image_url","image_url":{"url":"https://images.invalid/native.png"}
+        }]},"finish_reason":"stop"}],
+        "usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}
+    }))
+    .await;
+    let fixture = ImageRouterFixture::new_for_conversation_api_with_capabilities(
+        "r10509-diagnostic-newapi-chat-image.sqlite",
+        ChannelType::NewApi,
+        ChannelApiId::ChatCompletions,
+        &upstream.base_url,
+        ModelCapabilitySet::from_array([
+            ModelCapability::Conversation,
+            ModelCapability::ConversationImageOutput,
+        ]),
+    )
+    .await;
+    let target = configure_diagnostic_target(&fixture).await;
+    let input = |intent, preview_fingerprint| DiagnosticPlanInput {
+        manager_id: 1,
+        provider_id: target.provider_id,
+        intent,
+        entry_kind: DiagnosticEntryKind::ModelAdvanced,
+        model_id: Some(target.model_id),
+        provider_credential_id: Some(target.credential_id),
+        reference_model_id: None,
+        host_model_id: None,
+        api_ids: Vec::new(),
+        case_ids: Vec::new(),
+        api_case_selections: vec![DiagnosticApiCaseSelection {
+            api_id: ChannelApiId::ChatCompletions,
+            case_ids: vec![DiagnosticCaseId::ConversationImageOutput],
+        }],
+        preview_fingerprint,
+    };
+    let preview = build_plan(
+        fixture.app_state(),
+        input(
+            cyder_domain::model_diagnostics::DiagnosticIntent::Preview,
+            None,
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(preview.items[0].executable, "{:?}", preview.items);
+    let prepared = build_plan(
+        fixture.app_state(),
+        input(
+            cyder_domain::model_diagnostics::DiagnosticIntent::Prepare,
+            Some(preview.fingerprint),
+        ),
+    )
+    .await
+    .unwrap();
+    let credential = fixture
+        .app_state()
+        .model_diagnostics()
+        .authority()
+        .verify(
+            prepared.items[0].execution_credential.as_ref().unwrap(),
+            1,
+            chrono::Utc::now().timestamp(),
+        )
+        .unwrap();
+    let result = crate::proxy::model_diagnostics::runner::execute_prepared_case(
+        Arc::clone(fixture.app_state()),
+        credential,
+        DiagnosticRequestCancellation::new(),
+    )
+    .await;
+    assert_eq!(
+        result.status,
+        cyder_domain::model_diagnostics::DiagnosticExecutionStatus::Succeeded,
+        "{result:?}"
+    );
+    let requests = upstream.requests().await;
+    assert_eq!(requests.len(), 1);
+    let sent: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(sent["modalities"], json!(["image", "text"]));
+    let record = QueryV2Repository::get_request(fixture.database(), result.request_ids[0].clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        record.diagnostic.unwrap().case_id,
+        "CONVERSATION_IMAGE_OUTPUT"
+    );
+    upstream.stop().await;
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn r105_r109_xai_hosted_tool_diagnostic_uses_local_binding_without_wire_model() {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACAQMAAABIeJ9nAAAAA1BMVEX/AAAZ4gk3AAAADElEQVQI12NgYGAAAAAEAAEnNCcKAAAAAElFTkSuQmCC";
+    let upstream = MockUpstream::spawn(json!({
+        "id":"resp-tool","object":"response","status":"completed","model":"upstream-image-model",
+        "output":[{"type":"image_generation_call","id":"call-1","status":"completed","result":PNG}],
+        "usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3},
+        "tool_usage":{"image_gen":{"images":1}}
+    }))
+    .await;
+    let fixture = ImageRouterFixture::new_for_default_conversation(
+        "r10509-diagnostic-xai-hosted.sqlite",
+        ChannelType::Xai,
+        &upstream.base_url,
+    )
+    .await;
+    let tool_id = fixture
+        .create_and_select_hosted_image_tool("diagnostic-image-tool")
+        .await;
+    let host = configure_diagnostic_target(&fixture).await;
+    let catalog = fixture
+        .app_state()
+        .catalog()
+        .get_models_catalog()
+        .await
+        .unwrap();
+    let tool = catalog
+        .models
+        .iter()
+        .find(|model| model.id == tool_id)
+        .unwrap();
+    let input = |intent, preview_fingerprint| DiagnosticPlanInput {
+        manager_id: 1,
+        provider_id: host.provider_id,
+        intent,
+        entry_kind: DiagnosticEntryKind::ModelAdvanced,
+        model_id: Some(tool_id),
+        provider_credential_id: Some(host.credential_id),
+        reference_model_id: None,
+        host_model_id: Some(host.model_id),
+        api_ids: Vec::new(),
+        case_ids: Vec::new(),
+        api_case_selections: vec![DiagnosticApiCaseSelection {
+            api_id: ChannelApiId::Responses,
+            case_ids: vec![DiagnosticCaseId::HostedImageTool],
+        }],
+        preview_fingerprint,
+    };
+    let preview = build_plan(
+        fixture.app_state(),
+        input(
+            cyder_domain::model_diagnostics::DiagnosticIntent::Preview,
+            None,
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(preview.items[0].executable, "{:?}", preview.items);
+    assert_eq!(preview.items[0].hosted_tool_model_id, Some(tool.id));
+    let prepared = build_plan(
+        fixture.app_state(),
+        input(
+            cyder_domain::model_diagnostics::DiagnosticIntent::Prepare,
+            Some(preview.fingerprint),
+        ),
+    )
+    .await
+    .unwrap();
+    let credential = fixture
+        .app_state()
+        .model_diagnostics()
+        .authority()
+        .verify(
+            prepared.items[0].execution_credential.as_ref().unwrap(),
+            1,
+            chrono::Utc::now().timestamp(),
+        )
+        .unwrap();
+    let result = crate::proxy::model_diagnostics::runner::execute_prepared_case(
+        Arc::clone(fixture.app_state()),
+        credential,
+        DiagnosticRequestCancellation::new(),
+    )
+    .await;
+    assert_eq!(
+        result.status,
+        cyder_domain::model_diagnostics::DiagnosticExecutionStatus::Succeeded,
+        "{result:?}"
+    );
+    let requests = upstream.requests().await;
+    assert_eq!(requests.len(), 1);
+    let sent: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(sent["model"], "upstream-image-model");
+    assert_eq!(sent["tools"][0]["type"], "image_generation");
+    assert!(sent["tools"][0].get("model").is_none());
+    let record = QueryV2Repository::get_request(fixture.database(), result.request_ids[0].clone())
+        .await
+        .unwrap();
+    assert_eq!(record.diagnostic.unwrap().case_id, "HOSTED_IMAGE_TOOL");
+    upstream.stop().await;
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn r105_r109_formal_image_diagnostics_keep_unknown_size_and_persist_receipt() {
+    for (channel, name) in [
+        (ChannelType::Xai, "r10509-diagnostic-xai-image.sqlite"),
+        (ChannelType::NewApi, "r10509-diagnostic-newapi-image.sqlite"),
+    ] {
+        let upstream = MockUpstream::spawn(json!({
+            "created":1,"data":[{"url":"https://images.invalid/diagnostic.png"}]
+        }))
+        .await;
+        let fixture = ImageRouterFixture::new(
+            name,
+            channel,
+            &upstream.base_url,
+            ModelCapabilitySet::from_array([ModelCapability::ImageGeneration]),
+        )
+        .await;
+        let target = configure_diagnostic_target(&fixture).await;
+        let input = |intent, preview_fingerprint| DiagnosticPlanInput {
+            manager_id: 1,
+            provider_id: target.provider_id,
+            intent,
+            entry_kind: DiagnosticEntryKind::ModelAdvanced,
+            model_id: Some(target.model_id),
+            provider_credential_id: Some(target.credential_id),
+            reference_model_id: None,
+            host_model_id: None,
+            api_ids: Vec::new(),
+            case_ids: Vec::new(),
+            api_case_selections: vec![DiagnosticApiCaseSelection {
+                api_id: ChannelApiId::ImagesGenerations,
+                case_ids: vec![DiagnosticCaseId::ImageGeneration],
+            }],
+            preview_fingerprint,
+        };
+        let preview = build_plan(
+            fixture.app_state(),
+            input(
+                cyder_domain::model_diagnostics::DiagnosticIntent::Preview,
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(
+            preview.items[0].executable,
+            "{channel:?}: {:?}",
+            preview.items
+        );
+        let prepared = build_plan(
+            fixture.app_state(),
+            input(
+                cyder_domain::model_diagnostics::DiagnosticIntent::Prepare,
+                Some(preview.fingerprint),
+            ),
+        )
+        .await
+        .unwrap();
+        let credential = fixture
+            .app_state()
+            .model_diagnostics()
+            .authority()
+            .verify(
+                prepared.items[0].execution_credential.as_ref().unwrap(),
+                1,
+                chrono::Utc::now().timestamp(),
+            )
+            .unwrap();
+        let result = crate::proxy::model_diagnostics::runner::execute_prepared_case(
+            Arc::clone(fixture.app_state()),
+            credential,
+            DiagnosticRequestCancellation::new(),
+        )
+        .await;
+        assert_eq!(
+            result.status,
+            cyder_domain::model_diagnostics::DiagnosticExecutionStatus::Succeeded,
+            "{channel:?}: {result:?}"
+        );
+        assert!(result.billing_confirmed);
+        let requests = upstream.requests().await;
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].path, "/v1/images/generations");
+        assert_eq!(
+            requests[0].headers.get("authorization").unwrap(),
+            "Bearer r102-image-provider-secret"
+        );
+        let sent: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(sent["model"], "upstream-image-model");
+        assert!(sent.get("size").is_none());
+        assert!(sent.get("quality").is_none());
+        let record =
+            QueryV2Repository::get_request(fixture.database(), result.request_ids[0].clone())
+                .await
+                .unwrap();
+        assert_eq!(record.diagnostic.unwrap().case_id, "IMAGE_GENERATION");
+        upstream.stop().await;
+        fixture.close().await;
+    }
 }
 
 #[tokio::test]

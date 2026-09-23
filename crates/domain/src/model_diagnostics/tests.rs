@@ -21,6 +21,78 @@ fn api(channel: ChannelType, api: ChannelApiId) -> &'static crate::channel::Chan
     channel.definition().api(api).unwrap()
 }
 
+#[test]
+fn r105_r109_native_image_diagnostics_follow_the_selected_api_and_binding() {
+    let image = capabilities(&[
+        ModelCapability::Conversation,
+        ModelCapability::ConversationImageOutput,
+        ModelCapability::HostedImageTool,
+    ]);
+    let case = |channel, api_id, case_id, binding| {
+        evaluate_advanced_cases_for_channel(
+            channel,
+            api(channel, api_id),
+            &image,
+            DiagnosticDependencyContext {
+                conversation_image_requires_hosted_tool: binding,
+                default_hosted_image_tool_available: !binding,
+                ..Default::default()
+            },
+        )
+        .into_iter()
+        .find(|entry| entry.case_id == case_id)
+        .unwrap()
+        .applicability
+    };
+    assert!(
+        case(
+            ChannelType::Xai,
+            ChannelApiId::Responses,
+            DiagnosticCaseId::HostedImageTool,
+            false
+        )
+        .is_executable()
+    );
+    assert_eq!(
+        case(
+            ChannelType::Xai,
+            ChannelApiId::ChatCompletions,
+            DiagnosticCaseId::ConversationImageOutput,
+            false
+        ),
+        CaseApplicability::Excluded(PlanExclusionReason::ApiOperationUnsupported)
+    );
+    assert_eq!(
+        case(
+            ChannelType::Xai,
+            ChannelApiId::Responses,
+            DiagnosticCaseId::ConversationImageOutput,
+            true
+        ),
+        CaseApplicability::Excluded(PlanExclusionReason::DefaultHostedImageToolRequired)
+    );
+    for api_id in [ChannelApiId::ChatCompletions, ChannelApiId::GenerateContent] {
+        assert!(
+            case(
+                ChannelType::NewApi,
+                api_id,
+                DiagnosticCaseId::ConversationImageOutput,
+                false
+            )
+            .is_executable()
+        );
+    }
+    assert_eq!(
+        case(
+            ChannelType::NewApi,
+            ChannelApiId::Messages,
+            DiagnosticCaseId::ConversationImageOutput,
+            false
+        ),
+        CaseApplicability::Excluded(PlanExclusionReason::ApiOperationUnsupported)
+    );
+}
+
 fn diagnostic_selection() -> DiagnosticApiSelectionProof {
     let api = ChannelApiIdentity {
         channel_type: ChannelType::Openai,
@@ -77,7 +149,7 @@ fn request_context_is_canonical_bounded_and_step_bound_to_the_selection() {
     assert_eq!(context.request_id(), &request_id);
     assert_eq!(context.content_digest().unwrap().as_bytes().len(), 32);
 
-    for version in [1, DIAGNOSTIC_TEMPLATE_VERSION] {
+    for version in [1, 2, DIAGNOSTIC_TEMPLATE_VERSION] {
         let mut historical: DiagnosticRequestContextInput = serde_json::from_str(&payload).unwrap();
         historical.template_version = version;
         let historical = DiagnosticRequestContext::try_new(historical).unwrap();
@@ -107,7 +179,7 @@ fn request_context_is_canonical_bounded_and_step_bound_to_the_selection() {
 #[test]
 fn registry_is_closed_and_quick_priority_matches_the_product_contract() {
     assert_eq!(DiagnosticCaseId::ALL.len(), DIAGNOSTIC_CASES.len());
-    assert_eq!(DIAGNOSTIC_TEMPLATE_VERSION, 2);
+    assert_eq!(DIAGNOSTIC_TEMPLATE_VERSION, 3);
     let ids = DIAGNOSTIC_CASES
         .iter()
         .map(|definition| definition.id)

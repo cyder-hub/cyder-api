@@ -106,6 +106,7 @@ const {
             <ModelBaseInfoForm
               v-model:editing-data="editingData"
               :models="modelStore.models"
+              :channel-type="currentProvider?.channel_type"
             />
             <ModelRateCardPanel
               :model-id="editingData.id"

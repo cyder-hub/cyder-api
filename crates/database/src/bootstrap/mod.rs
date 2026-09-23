@@ -26,6 +26,7 @@ pub(crate) const REQUEST_CHANNEL_SNAPSHOT_INVARIANTS_VERSION: &str = "2026092111
 pub(crate) const DIAGNOSTIC_SETTINGS_VERSION: &str = "20260922090000";
 pub(crate) const REQUEST_DIAGNOSTIC_CONTEXT_VERSION: &str = "20260922100000";
 pub(crate) const DIAGNOSTIC_TEMPLATE_V2_VERSION: &str = "20260923100000";
+pub(crate) const R105_R109_CHANNELS_VERSION: &str = "20260923110000";
 pub(crate) const SQLITE_R102_MIGRATIONS: EmbeddedMigrations =
     embed_migrations!("migrations/sqlite_r102");
 pub(crate) const POSTGRES_R102_MIGRATIONS: EmbeddedMigrations =
@@ -60,6 +61,7 @@ enum MigrationState {
     RequestChannelSnapshotInvariants,
     DiagnosticSettings,
     RequestDiagnosticContext,
+    DiagnosticTemplateV2,
     Current,
 }
 
@@ -73,7 +75,7 @@ impl fmt::Display for MigrationRegistrationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} database has an unknown or non-contiguous migration registration {:?}; expected an empty registration or a prefix of [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}]",
+            "{} database has an unknown or non-contiguous migration registration {:?}; expected an empty registration or a prefix of [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}]",
             self.backend,
             self.versions,
             R101_BASELINE_VERSION,
@@ -86,7 +88,8 @@ impl fmt::Display for MigrationRegistrationError {
             REQUEST_CHANNEL_SNAPSHOT_INVARIANTS_VERSION,
             DIAGNOSTIC_SETTINGS_VERSION,
             REQUEST_DIAGNOSTIC_CONTEXT_VERSION,
-            DIAGNOSTIC_TEMPLATE_V2_VERSION
+            DIAGNOSTIC_TEMPLATE_V2_VERSION,
+            R105_R109_CHANNELS_VERSION
         )
     }
 }
@@ -226,6 +229,14 @@ fn classify_versions(
                 && version == DIAGNOSTIC_TEMPLATE_V2_VERSION
                 && classify_versions(backend, prefix.to_vec())?
                     == MigrationState::RequestDiagnosticContext =>
+        {
+            MigrationState::DiagnosticTemplateV2
+        }
+        [prefix @ .., version]
+            if prefix.len() == 11
+                && version == R105_R109_CHANNELS_VERSION
+                && classify_versions(backend, prefix.to_vec())?
+                    == MigrationState::DiagnosticTemplateV2 =>
         {
             MigrationState::Current
         }
@@ -467,6 +478,30 @@ mod tests {
                         DIAGNOSTIC_SETTINGS_VERSION,
                         REQUEST_DIAGNOSTIC_CONTEXT_VERSION,
                         DIAGNOSTIC_TEMPLATE_V2_VERSION,
+                    ]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect()
+                )
+                .unwrap(),
+                MigrationState::DiagnosticTemplateV2
+            );
+            assert_eq!(
+                classify_versions(
+                    backend,
+                    [
+                        R101_BASELINE_VERSION,
+                        R103_POLICY_VERSION,
+                        R102_INCREMENT_VERSION,
+                        RATE_CARD_ROOT_BINDING_VERSION,
+                        R106_R108_CHANNELS_VERSION,
+                        R104_R107_CHANNELS_VERSION,
+                        BILLING_PROFILE_DEFAULTS_VERSION,
+                        REQUEST_CHANNEL_SNAPSHOT_INVARIANTS_VERSION,
+                        DIAGNOSTIC_SETTINGS_VERSION,
+                        REQUEST_DIAGNOSTIC_CONTEXT_VERSION,
+                        DIAGNOSTIC_TEMPLATE_V2_VERSION,
+                        R105_R109_CHANNELS_VERSION,
                     ]
                     .into_iter()
                     .map(str::to_owned)

@@ -27,16 +27,27 @@ Choose **More → Advanced diagnostic** on a saved model in the Provider editor 
 
 The result page groups cases by API. Each row reports the diagnostic assertion separately from the underlying request transport status, input/output Token observations, case elapsed time, exact currency+pico costs, Evidence persistence status, billing confirmation, incomplete/unknown cost counts, and links to the ordinary Request Record. `billing_confirmed=true` means every request receipt was inserted or already persisted; a failed or unavailable receipt makes the case fail and keeps billing unconfirmed. Hosted image execution may contain both host and tool billing components but is still one upstream request. Different currencies remain separate.
 
-Conversation template V2 allows up to 2,048 output tokens per request, including
-reasoning tokens. Text, vision, multi-turn, and tool probes retain the model's
-default thinking behavior; the explicit reasoning probe uses channel-specific
+Conversation template V3 uses a bounded native output control where the
+selected API defines one. xAI Chat's `max_tokens` limits visible output,
+whereas xAI Responses' `max_output_tokens` includes reasoning; a budget is
+not carried across those meanings. Text, vision, multi-turn, and tool probes
+retain the model's default thinking behavior; the explicit reasoning probe uses channel-specific
 controls. Tool probes use the prompt to ask for exactly one `diagnostic_add`
 call with `left=2` and `right=3`, without forced `tool_choice` or Gemini `ANY`.
 They assert the returned call count, name, and arguments before returning the
 tool result. Both steps retain tool definitions, and the second step carries
 the complete native assistant history. Output-limit truncation is reported
-separately from a missing call or answer. Older immutable V1 contexts remain
-readable with their original template version.
+separately from a missing call or answer. V1/V2 contexts remain readable with
+their historical meaning, while a PREPARE credential signed for either older
+template is rejected under V3.
+
+xAI and New API use saved Provider roots and the same consumer API Key,
+upstream credential, three execution permits, receipts, and cancellation
+path. New API exposes the applicable Chat, Responses, Messages, Gemini,
+Images, Embedding, and Rerank cases. Native New API Chat image output is a
+non-streaming case; xAI hosted-image diagnostics use the host's saved default
+tool binding and never send a tool model name. Independent xAI Images probes
+do not request an unproven size or quality. See [xAI and New API](xai-newapi.md).
 
 DeepSeek Responses history preserves native output items, including plain
 `reasoning_text`, `summary`, `encrypted_content`, and message metadata. DeepSeek

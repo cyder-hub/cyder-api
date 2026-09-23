@@ -16,15 +16,17 @@ mod tests {
         assert_eq!(rendered, render_markdown(&matrix));
         assert!(rendered.contains("Historical schemas and removed tests are not evidence"));
         assert_eq!(matrix.channels.len(), ChannelType::ALL.len());
-        assert_eq!(matrix.channels.len(), 14);
+        assert_eq!(matrix.channels.len(), 16);
         assert!(rendered.contains("| CLIPROXYAPI | `chat_completions`"));
         assert!(rendered.contains("| SILICONFLOW | `images_generations`"));
         assert!(rendered.contains("| OPENROUTER | `images_generations`"));
         assert!(rendered.contains("| OPENCODE_ZEN | `generate_content`"));
+        assert!(rendered.contains("| XAI | `images_generations`"));
+        assert!(rendered.contains("| NEW_API | `rerank`"));
         assert!(rendered.contains("| OPENROUTER | `openrouter_json_generation_and_edit` | `native_chat_image_output`"));
         assert!(rendered.contains("| OPENCODE_ZEN | `rejected` | `not_inferred`"));
         assert!(rendered.contains("r104r107-rerank-unknown"));
-        assert!(rendered.contains("current R10.6/R10.8 and R10.4/R10.7 executable contract"));
+        assert!(rendered.contains("current R10.6/R10.8, R10.4/R10.7, and R10.5/R10.9 executable contract"));
         assert!(!rendered.contains("Evidence V16"));
         assert!(!rendered.contains("ModelKind"));
     }
@@ -38,7 +40,7 @@ mod tests {
         assert!(
             validate_matrix(&matrix, &workspace_root().unwrap())
                 .unwrap_err()
-                .contains("14 current channel types")
+                .contains("16 current channel types")
         );
 
         let mut matrix = canonical_matrix();
@@ -189,7 +191,7 @@ mod tests {
 
     #[test]
     fn unknown_fields_and_retired_ollama_channel_are_parse_errors() {
-        let unknown = CANONICAL_SOURCE.replacen("schema_version: 11", "schema_version: 11\nunknown: true", 1);
+        let unknown = CANONICAL_SOURCE.replacen("schema_version: 12", "schema_version: 12\nunknown: true", 1);
         assert!(serde_yaml::from_str::<CompatibilityMatrix>(&unknown).is_err());
         let ollama = CANONICAL_SOURCE.replacen("channel_type: OPENAI", "channel_type: OLLAMA", 1);
         assert!(serde_yaml::from_str::<CompatibilityMatrix>(&ollama).is_err());

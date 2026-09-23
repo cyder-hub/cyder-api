@@ -58,6 +58,7 @@ mod clinepass;
 mod cliproxyapi;
 mod controls;
 mod deepseek;
+mod newapi;
 mod openai;
 mod opencode_zen;
 mod openrouter;
@@ -65,6 +66,7 @@ mod responses;
 mod siliconflow;
 mod transform;
 mod validation;
+mod xai;
 
 use anthropic::*;
 pub use assessment::{GenerationLossLevel, GenerationRequestAssessment, assess_generation_request};

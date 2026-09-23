@@ -181,6 +181,7 @@
   <ModelCreateSheet
     v-model:open="isCreateSheetOpen"
     :provider-id="editingData.id"
+    :channel-type="editingData.channel_type"
     @saved="handleCreateModelSaved"
   />
 </template>

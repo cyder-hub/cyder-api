@@ -2,6 +2,7 @@ use super::*;
 use cyder_domain::channel::{CompatibleApiRootConfig, KnownApiRootConfig};
 
 mod r104_r107;
+mod r105_r109;
 
 #[tokio::test]
 async fn delete_provider_handler_removes_provider_from_manager_list() {
@@ -93,11 +94,7 @@ async fn channel_definition_endpoint_is_code_owned_and_has_one_generation_defaul
             .count(),
         ChannelType::ALL.len() - 1
     );
-    assert_eq!(
-        definitions.len(),
-        14,
-        "R10.4/R10.7 add exactly two channel types"
-    );
+    assert_eq!(definitions.len(), 16, "R10.5/R10.9 add xAI and New API");
 }
 
 #[test]
@@ -191,7 +188,7 @@ fn manager_provider_openapi_matches_channel_routes_and_strict_fields() {
     assert_eq!(document["openapi"].as_str(), Some("3.1.0"));
     assert_eq!(
         document["info"]["version"].as_str(),
-        Some("1.0.0-r10.7-r10.8")
+        Some("1.0.0-r10.5-r10.9")
     );
 
     for path in [

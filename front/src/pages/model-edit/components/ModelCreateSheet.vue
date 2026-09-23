@@ -18,8 +18,9 @@ import { useModelStore } from "@/store/modelStore";
 import ModelBaseInfoForm from "./ModelBaseInfoForm.vue";
 import type { EditingModelData } from "../types";
 import { billingScenesForCapabilities } from "../composables/modelRateCardState";
+import type { ChannelType } from "@/services/types";
 
-const props = defineProps<{ open: boolean; providerId: number | null }>();
+const props = defineProps<{ open: boolean; providerId: number | null; channelType?: ChannelType }>();
 const emit = defineEmits<{
   "update:open": [value: boolean];
   saved: [model: EditingModelData];
@@ -126,7 +127,7 @@ async function handleSave(): Promise<void> {
         </DrawerDescription>
       </DrawerHeader>
       <div class="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
-        <ModelBaseInfoForm v-model:editing-data="draft" :models="modelStore.models" />
+        <ModelBaseInfoForm v-model:editing-data="draft" :models="modelStore.models" :channel-type="channelType" />
         <div
           v-if="error"
           role="alert"

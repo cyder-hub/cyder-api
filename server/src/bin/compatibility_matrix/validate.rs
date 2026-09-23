@@ -57,6 +57,12 @@ fn validate_product_boundary(boundary: &ProductBoundary) -> Result<(), String> {
             "r104r107-migration-router".into(),
             "r104r107-portable-boundary".into(),
             "r104r107-browser-channel".into(),
+            "r105r109-xai-conversation".into(),
+            "r105r109-newapi-conversation".into(),
+            "r105r109-provider-switch".into(),
+            "r105r109-upgrade-auth".into(),
+            "r105r109-diagnostics".into(),
+            "r105r109-browser-channel".into(),
         ],
     };
     (boundary == &expected)
@@ -270,6 +276,8 @@ fn expected_image_channels() -> Vec<ImageChannelContract> {
         cell(C::Siliconflow, "siliconflow_url_generation_and_edit", "rejected", "synchronous_only", &["r10608-siliconflow-images"]),
         cell(C::Openrouter, "openrouter_json_generation_and_edit", "native_chat_image_output", "native_and_conversation_events", &["r104r107-openrouter-images", "r104r107-openrouter-image-formats", "r104r107-image-stream", "r104r107-buffered-json-stream", "r104r107-conversation-images"]),
         cell(C::OpencodeZen, "rejected", "not_inferred", "not_applicable", &["r104r107-zen-image-refusal", "r104r107-usage-ownership"]),
+        cell(C::Xai, "xai_json_generation_and_edit", "responses_image_tool_local_binding", "conversation_events_only", &["r105r109-xai-images", "r105r109-xai-tool"]),
+        cell(C::NewApi, "native_generation_and_edit", "chat_gemini_native_and_responses_image_tool", "images_and_conversation_events", &["r105r109-newapi-images", "r105r109-newapi-conversation-images"]),
     ]
 }
 
@@ -278,8 +286,8 @@ fn validate_utilities(utilities: &[UtilityContract]) -> Result<(), String> {
     use UpstreamProtocol as U;
     let expected = vec![
         UtilityContract { name: "models".into(), route: "/models".into(), method: "GET".into(), exposed_on: D::ALL.into(), allowed_upstreams: vec![], evidence: vec!["r102-utility-contracts".into()] },
-        UtilityContract { name: "embeddings".into(), route: "/ai/openai/{version}/embeddings".into(), method: "POST".into(), exposed_on: vec![D::Openai], allowed_upstreams: vec![U::Openai], evidence: vec!["r102-utility-contracts".into(), "r10608-siliconflow-embedding".into(), "r104r107-utility".into()] },
-        UtilityContract { name: "rerank".into(), route: "/ai/openai/{version}/rerank".into(), method: "POST".into(), exposed_on: vec![D::Openai], allowed_upstreams: vec![U::Openai], evidence: vec!["r102-utility-contracts".into(), "r10608-siliconflow-rerank".into(), "r104r107-utility".into(), "r104r107-rerank-unknown".into()] },
+        UtilityContract { name: "embeddings".into(), route: "/ai/openai/{version}/embeddings".into(), method: "POST".into(), exposed_on: vec![D::Openai], allowed_upstreams: vec![U::Openai], evidence: vec!["r102-utility-contracts".into(), "r10608-siliconflow-embedding".into(), "r104r107-utility".into(), "r105r109-newapi-utility".into()] },
+        UtilityContract { name: "rerank".into(), route: "/ai/openai/{version}/rerank".into(), method: "POST".into(), exposed_on: vec![D::Openai], allowed_upstreams: vec![U::Openai], evidence: vec!["r102-utility-contracts".into(), "r10608-siliconflow-rerank".into(), "r104r107-utility".into(), "r104r107-rerank-unknown".into(), "r105r109-newapi-utility".into()] },
         UtilityContract { name: "countTokens".into(), route: "/ai/gemini/{version}/models/{model}:countTokens".into(), method: "POST".into(), exposed_on: vec![D::Gemini], allowed_upstreams: vec![U::Gemini], evidence: vec!["r102-utility-contracts".into()] },
     ];
     (utilities == expected)
@@ -318,6 +326,7 @@ fn validate_usage(usage: &UsageContract) -> Result<(), String> {
                 "r104r107-usage-ownership".to_string(),
                 "r104r107-platform-cost".to_string(),
                 "r104r107-svg-flat".to_string(),
+                "r105r109-billing".to_string(),
             ]
     {
         return Err("usage contract must pin Usage V2, Evidence V17, and explicit unknowns".into());

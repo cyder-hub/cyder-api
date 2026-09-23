@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Serialize;
 use serde_json::Value;
 use thiserror::Error;
@@ -46,6 +47,24 @@ pub fn rewrite_responses_image_tool(
     body: &mut Value,
     identity: &FrozenHostedImageToolIdentity,
 ) -> Result<HostedImageToolRewrite, ResponsesImageToolError> {
+    rewrite_image_tool(body, identity, true)
+}
+
+/// xAI's Responses image tool has no model field. The frozen identity still
+/// governs local ACL, usage, and rate selection; it is never sent as a tool
+/// model or presented as xAI's actual chosen model.
+pub fn rewrite_xai_responses_image_tool(
+    body: &mut Value,
+    identity: &FrozenHostedImageToolIdentity,
+) -> Result<HostedImageToolRewrite, ResponsesImageToolError> {
+    rewrite_image_tool(body, identity, false)
+}
+
+fn rewrite_image_tool(
+    body: &mut Value,
+    identity: &FrozenHostedImageToolIdentity,
+    send_model: bool,
+) -> Result<HostedImageToolRewrite, ResponsesImageToolError> {
     identity.validate()?;
     let tools = body
         .get_mut("tools")
@@ -70,22 +89,96 @@ pub fn rewrite_responses_image_tool(
     let tool = tools[ordinal]
         .as_object_mut()
         .ok_or(ResponsesImageToolError::InvalidTool)?;
+    if !send_model && tool.contains_key("model") {
+        return Err(ResponsesImageToolError::UnplannedModel);
+    }
     let explicit_public_model = match tool.get("model") {
         None | Some(Value::Null) => false,
         Some(Value::String(value)) if value == &identity.public_name => true,
         Some(Value::String(_)) => return Err(ResponsesImageToolError::UnplannedModel),
         Some(_) => return Err(ResponsesImageToolError::InvalidTool),
     };
-    tool.insert(
-        "model".to_owned(),
-        Value::String(identity.upstream_model_name.clone()),
-    );
+    if send_model {
+        tool.insert(
+            "model".to_owned(),
+            Value::String(identity.upstream_model_name.clone()),
+        );
+    }
     Ok(HostedImageToolRewrite {
         tool_ordinal: ordinal,
         explicit_public_model,
         frozen_model_id: identity.model_id,
         frozen_model_version_id: identity.model_version_id,
     })
+}
+
+fn valid_xai_final_payload(encoded: &str) -> bool {
+    STANDARD
+        .decode(encoded)
+        .is_ok_and(|bytes| crate::xai_images::detected_image_mime(&bytes).is_some())
+}
+
+/// xAI documents base64 image bytes for final tool results. Validate those
+/// bytes before recording final image facts; progress and failed calls may
+/// have no result at all.
+pub fn validate_xai_image_tool_response(response: &Value) -> Result<(), ResponsesImageToolError> {
+    let output = response
+        .get("output")
+        .and_then(Value::as_array)
+        .ok_or(ResponsesImageToolError::InvalidResult)?;
+    for item in output
+        .iter()
+        .filter(|item| item.get("type").and_then(Value::as_str) == Some("image_generation_call"))
+    {
+        match item.get("result").or_else(|| item.get("results")) {
+            Some(Value::String(encoded)) if valid_xai_final_payload(encoded) => {}
+            Some(Value::Array(results)) => {
+                for result in results.iter().filter(|result| result_is_final(result)) {
+                    let encoded = result
+                        .get("b64_json")
+                        .or_else(|| result.get("result"))
+                        .and_then(Value::as_str)
+                        .ok_or(ResponsesImageToolError::InvalidResult)?;
+                    if !valid_xai_final_payload(encoded) {
+                        return Err(ResponsesImageToolError::InvalidResult);
+                    }
+                }
+            }
+            None | Some(Value::Null)
+                if item.get("status").and_then(Value::as_str) != Some("completed") => {}
+            _ => return Err(ResponsesImageToolError::InvalidResult),
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_xai_image_tool_stream_event(event: &Value) -> Result<(), ResponsesImageToolError> {
+    match event.get("type").and_then(Value::as_str) {
+        Some("response.image_generation_call.final_image") => {
+            let encoded = event
+                .get("b64_json")
+                .or_else(|| event.get("result"))
+                .and_then(Value::as_str)
+                .ok_or(ResponsesImageToolError::InvalidResult)?;
+            if !valid_xai_final_payload(encoded) {
+                return Err(ResponsesImageToolError::InvalidResult);
+            }
+        }
+        Some("response.image_generation_call.completed") => {
+            if let Some(encoded) = event.get("b64_json").or_else(|| event.get("result")) {
+                if !encoded.as_str().is_some_and(valid_xai_final_payload) {
+                    return Err(ResponsesImageToolError::InvalidResult);
+                }
+            }
+        }
+        Some("response.completed" | "response.failed" | "response.incomplete") => {
+            if let Some(response) = event.get("response") {
+                validate_xai_image_tool_response(response)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -547,6 +640,45 @@ mod tests {
             rewrite_responses_image_tool(&mut duplicate, &identity()),
             Err(ResponsesImageToolError::DuplicateTool)
         );
+    }
+
+    #[test]
+    fn r105_r109_xai_image_tool_keeps_frozen_identity_without_sending_model() {
+        for action in [None, Some("auto"), Some("generate"), Some("edit")] {
+            let mut tool = json!({"type":"image_generation"});
+            if let Some(action) = action {
+                tool["action"] = json!(action);
+            }
+            let mut body = json!({"model":"host","tools":[tool]});
+            let rewrite = rewrite_xai_responses_image_tool(&mut body, &identity()).unwrap();
+            assert_eq!(rewrite.frozen_model_id, 20);
+            assert_eq!(rewrite.frozen_model_version_id, 120);
+            assert!(!rewrite.explicit_public_model);
+            assert!(body["tools"][0].get("model").is_none());
+            assert_eq!(
+                body["tools"][0].get("action").and_then(Value::as_str),
+                action
+            );
+        }
+        for model in [json!("image-tool"), json!("native-image-tool"), Value::Null] {
+            let mut body = json!({"tools":[{"type":"image_generation","model":model}]});
+            assert_eq!(
+                rewrite_xai_responses_image_tool(&mut body, &identity()),
+                Err(ResponsesImageToolError::UnplannedModel)
+            );
+        }
+        let mut other = json!({"tools":[{"type":"image_generation"}]});
+        rewrite_responses_image_tool(&mut other, &identity()).unwrap();
+        assert_eq!(other["tools"][0]["model"], "native-image-tool");
+    }
+
+    #[test]
+    fn r105_r109_xai_image_tool_requires_real_final_image_bytes() {
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/uWQAAAAASUVORK5CYII=";
+        assert!(validate_xai_image_tool_response(&json!({"output":[{"type":"image_generation_call","id":"ig-1","status":"completed","result":png}]})).is_ok());
+        assert!(validate_xai_image_tool_response(&json!({"output":[{"type":"image_generation_call","id":"ig-1","status":"completed","result":"AA=="}]})).is_err());
+        assert!(validate_xai_image_tool_stream_event(&json!({"type":"response.image_generation_call.final_image","item_id":"ig-1","b64_json":"AA=="})).is_err());
+        assert!(validate_xai_image_tool_stream_event(&json!({"type":"response.image_generation_call.final_image","item_id":"ig-1","b64_json":png})).is_ok());
     }
 
     #[test]

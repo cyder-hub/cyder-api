@@ -13,7 +13,9 @@ export type ApiRequestContractId =
   | "OPENAI_EMBEDDINGS"
   | "COMPATIBLE_RERANK"
   | "SILICONFLOW_IMAGES"
-  | "OPENROUTER_IMAGES";
+  | "OPENROUTER_IMAGES"
+  | "XAI_IMAGES_GENERATIONS"
+  | "XAI_IMAGES_EDITS";
 
 export type PatchCapableRequestContract =
   | "CHAT_COMPLETIONS"

@@ -3,15 +3,22 @@ use super::*;
 #[derive(Default)]
 struct StreamNativeUsageReducers {
     images: Option<cyder_transform::images::NativeImagesStreamReducer>,
+    newapi_images: Option<cyder_transform::newapi_images::NewApiImagesStreamReducer>,
     cliproxyapi_images: Option<cyder_transform::cliproxyapi_images::CliproxyapiImagesStreamReducer>,
     openrouter_images: Option<cyder_transform::openrouter_images::OpenrouterImagesStreamReducer>,
     gemini: Option<cyder_transform::gemini_images::GeminiNativeImageReducer>,
     hosted_tool: Option<cyder_transform::responses_image_tool::ResponsesImageToolReducer>,
+    xai_tool: bool,
+    newapi_gemini_images: bool,
+    admitted_gemini_images: bool,
     applied: bool,
 }
 
 impl StreamNativeUsageReducers {
-    fn new(response_mode: ProxyResponseMode) -> Self {
+    fn new(
+        response_mode: ProxyResponseMode,
+        channel_api: cyder_domain::channel::ChannelApiIdentity,
+    ) -> Self {
         match response_mode {
             ProxyResponseMode::Images {
                 cliproxyapi: true, ..
@@ -25,6 +32,10 @@ impl StreamNativeUsageReducers {
                 openrouter_images: Some(Default::default()),
                 ..Default::default()
             },
+            ProxyResponseMode::Images { newapi: true, .. } => Self {
+                newapi_images: Some(Default::default()),
+                ..Default::default()
+            },
             ProxyResponseMode::Images {
                 bridge_to_gemini: false,
                 cliproxyapi: false,
@@ -36,10 +47,21 @@ impl StreamNativeUsageReducers {
             ProxyResponseMode::Conversation {
                 native_image_output,
                 hosted_image_tool,
+                upstream_protocol,
                 ..
             } => Self {
-                gemini: native_image_output.then(Default::default),
+                gemini: (native_image_output && upstream_protocol == UpstreamProtocol::Gemini)
+                    .then(Default::default),
                 hosted_tool: hosted_image_tool.then(Default::default),
+                xai_tool: hosted_image_tool
+                    && matches!(
+                        channel_api.channel_type,
+                        cyder_domain::channel::ChannelType::Xai
+                            | cyder_domain::channel::ChannelType::NewApi
+                    ),
+                newapi_gemini_images: upstream_protocol == UpstreamProtocol::Gemini
+                    && channel_api.channel_type == cyder_domain::channel::ChannelType::NewApi,
+                admitted_gemini_images: native_image_output,
                 ..Default::default()
             },
             _ => Self::default(),
@@ -48,7 +70,71 @@ impl StreamNativeUsageReducers {
 
     fn observe_event(&mut self, event: &SseEvent) -> Result<(), TransformFailure> {
         if event.data.trim() == "[DONE]" {
+            if let Some(reducer) = self.newapi_images.as_mut() {
+                reducer.observe_done_sentinel().map_err(|_| {
+                    cyder_transform::transform_failure(
+                        cyder_domain::request_evidence::TransformFailureOrigin::UpstreamPayload,
+                        cyder_domain::request_evidence::TransformPhase::StreamDecode,
+                        TransformSemanticUnit::StreamError,
+                        cyder_domain::request_evidence::TransformReasonCode::InvalidProtocolShape,
+                        None,
+                    )
+                })?;
+            }
             return Ok(());
+        }
+        if self.xai_tool {
+            let valid = serde_json::from_str::<serde_json::Value>(&event.data)
+                .ok()
+                .is_some_and(|value| {
+                    cyder_transform::responses_image_tool::validate_xai_image_tool_stream_event(
+                        &value,
+                    )
+                    .is_ok()
+                });
+            if !valid {
+                return Err(cyder_transform::transform_failure(
+                    cyder_domain::request_evidence::TransformFailureOrigin::UpstreamPayload,
+                    cyder_domain::request_evidence::TransformPhase::StreamDecode,
+                    TransformSemanticUnit::StreamError,
+                    cyder_domain::request_evidence::TransformReasonCode::InvalidProtocolShape,
+                    Some(cyder_transform::TransformSafeSummary::from_bytes(
+                        event.data.as_bytes(),
+                    )),
+                ));
+            }
+        }
+        if self.newapi_gemini_images {
+            let valid = serde_json::from_str::<serde_json::Value>(&event.data)
+                .ok()
+                .and_then(|value| {
+                    cyder_transform::gemini_images::validate_newapi_gemini_images(&value).ok()
+                })
+                .is_some_and(|count| count == 0 || self.admitted_gemini_images);
+            if !valid {
+                return Err(cyder_transform::transform_failure(
+                    cyder_domain::request_evidence::TransformFailureOrigin::UpstreamPayload,
+                    cyder_domain::request_evidence::TransformPhase::StreamDecode,
+                    TransformSemanticUnit::StreamError,
+                    cyder_domain::request_evidence::TransformReasonCode::InvalidProtocolShape,
+                    Some(cyder_transform::TransformSafeSummary::from_bytes(
+                        event.data.as_bytes(),
+                    )),
+                ));
+            }
+        }
+        if let Some(reducer) = self.newapi_images.as_mut() {
+            reducer.observe_event(event.data.as_bytes()).map_err(|_| {
+                cyder_transform::transform_failure(
+                    cyder_domain::request_evidence::TransformFailureOrigin::UpstreamPayload,
+                    cyder_domain::request_evidence::TransformPhase::StreamDecode,
+                    TransformSemanticUnit::StreamError,
+                    cyder_domain::request_evidence::TransformReasonCode::InvalidProtocolShape,
+                    Some(cyder_transform::TransformSafeSummary::from_bytes(
+                        event.data.as_bytes(),
+                    )),
+                )
+            })?;
         }
         if let Some(reducer) = self.images.as_mut() {
             let _ = reducer.observe_json(event.data.as_bytes());
@@ -121,6 +207,18 @@ impl StreamNativeUsageReducers {
             .is_some_and(|reducer| reducer.failed())
     }
 
+    fn newapi_images_failed(&self) -> bool {
+        self.newapi_images
+            .as_ref()
+            .is_some_and(|reducer| reducer.failed())
+    }
+
+    fn newapi_images_incomplete(&self) -> bool {
+        self.newapi_images
+            .as_ref()
+            .is_some_and(|reducer| !reducer.valid_terminal())
+    }
+
     async fn apply_once(&mut self, evidence_context: &Arc<TokioMutex<RequestEvidenceContext>>) {
         if self.applied {
             return;
@@ -148,6 +246,15 @@ impl StreamNativeUsageReducers {
             (_, _, _, Some(reducer), Some(identity)) => reducer.usage_observation(identity).ok(),
             _ => None,
         };
+        let primary_observation = primary_observation.or_else(|| {
+            self.newapi_images.as_ref().and_then(|reducer| {
+                evidence.usage_component_identity(1).and_then(|identity| {
+                    reducer
+                        .usage_observation(identity, primary_spec.as_ref())
+                        .ok()
+                })
+            })
+        });
         if let Some(observation) = primary_observation
             && !evidence.apply_native_usage_component(observation)
         {
@@ -297,7 +404,7 @@ async fn run_guarded_stream_worker_body(
         )
     };
     let mut parser = SseParser::new(sse_response_limits.clone());
-    let mut native_usage = StreamNativeUsageReducers::new(response_mode);
+    let mut native_usage = StreamNativeUsageReducers::new(response_mode, channel_api);
     let mut upstream_body_limit =
         SseBodyLimitCounter::new(sse_response_limits.upstream_body_limit_bytes);
     let mut saw_nonempty_raw_body = false;
@@ -582,6 +689,9 @@ async fn run_guarded_stream_worker_body(
                             &failure,
                         )
                         .await;
+                        if native_usage.newapi_images_failed() {
+                            native_usage.apply_once(&evidence_context).await;
+                        }
                         sync_stream_usage_to_evidence_context(
                             &evidence_context,
                             &mut transformer,
@@ -870,7 +980,7 @@ async fn run_guarded_stream_worker_body(
                 }
             }
 
-            if native_usage.openrouter_images_failed() {
+            if native_usage.openrouter_images_failed() || native_usage.newapi_images_failed() {
                 // The platform reported an application failure inside the
                 // stream. Its terminal error frame has already been forwarded,
                 // so the attempt is recorded as failed rather than succeeding on
@@ -960,6 +1070,29 @@ async fn run_guarded_stream_worker_body(
     if cancellation.is_cancelled() {
         downstream_capture.finish_partial(ArtifactPartialReasonV4::ClientCancelled);
         snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer).await;
+        return;
+    }
+    if native_usage.newapi_images_incomplete() {
+        let proxy_error = upstream_stream_error(
+            ProxyErrorCode::UpstreamResponseError,
+            &response_visibility,
+            "New API Images stream ended without a usable terminal image",
+        );
+        snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer).await;
+        finalize_guarded_stream_failure(
+            &app_state,
+            &cancellation,
+            &coordinator,
+            &sender,
+            &mut downstream_capture,
+            &evidence_context,
+            &url,
+            status_code,
+            &response_visibility,
+            api_key_request_lease,
+            &proxy_error,
+        )
+        .await;
         return;
     }
     if let Err(failure) = transformer.validate_source_termination() {

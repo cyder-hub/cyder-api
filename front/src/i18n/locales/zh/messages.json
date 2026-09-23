@@ -2502,6 +2502,7 @@
     "defaultTool": "默认图片工具",
     "noDefaultTool": "不设置默认图片工具",
     "defaultToolHelp": "候选项仅包含同一渠道下已启用且具有托管图片工具能力的模型；保存的是稳定 Model ID。",
+    "xaiDefaultToolHelp": "此本地绑定用于控制 xAI 托管图片工具的访问权限和费率卡选择。请求不会向上游发送工具模型名；除非 xAI 明确报告，否则实际使用的模型未知。",
     "directAccessHelp": "直接访问控制公开物理模型请求；托管工具参与仍独立进行权限治理。",
     "items": {
       "CONVERSATION": {
@@ -3647,7 +3648,7 @@
       "apiRoot": "API 根地址",
       "apiRootPlaceholder": "https://gateway.example/v1",
       "deploymentRoot": "部署根地址",
-      "deploymentRootHelp": "填写 CLIProxyAPI 部署根地址，不要以 /v1 或 /v1beta 结尾；Cyder 会追加所选 API 路径。",
+      "deploymentRootHelp": "填写部署根地址，不要以 /v1 或 /v1beta 结尾；Cyder 会追加所选 API 路径。",
       "knownRootHelp": "留空使用服务端定义的官方根地址；覆盖值只替换该根地址。",
       "compatibleRootHelp": "填写完整兼容根地址，并包含 /v1 等 API 前缀。",
       "project": "Google Cloud 项目",
@@ -3695,7 +3696,9 @@
         "CLIPROXYAPI": "CLIProxyAPI",
         "SILICONFLOW": "硅基流动",
         "OPENROUTER": "OpenRouter",
-        "OPENCODE_ZEN": "OpenCode Zen"
+        "OPENCODE_ZEN": "OpenCode Zen",
+        "XAI": "xAI",
+        "NEW_API": "New API"
       },
       "apis": {
         "responses": "Responses",
@@ -3713,7 +3716,7 @@
       "validation": {
         "BASE_URL_REQUIRED": "兼容 API 根地址为必填项。",
         "BASE_URL_INVALID": "API 根地址必须是完整 HTTP(S) URL，且不能包含凭据、查询或片段。",
-        "DEPLOYMENT_ROOT_REQUIRED": "CLIProxyAPI 部署根地址为必填项。",
+        "DEPLOYMENT_ROOT_REQUIRED": "部署根地址为必填项。",
         "DEPLOYMENT_ROOT_VERSIONED": "部署根地址不能以 /v1 或 /v1beta 结尾；Cyder 会追加 API 版本。",
         "PROJECT_REQUIRED": "Google Cloud 项目为必填项。",
         "PROJECT_INVALID": "项目只能使用小写字母、数字和连字符，并以字母或数字开头结尾。",
@@ -4320,8 +4323,20 @@
     "materialized": "已物化到下游",
     "delivery": "交付",
     "dimensions": "像素尺寸",
+    "dimensionWidth": "宽",
+    "dimensionHeight": "高",
     "resolution": "分辨率规格",
     "quality": "质量规格",
+    "imageSpec": "图片规格",
+    "specSource": {
+      "REQUEST_DECLARED": "请求声明；实际输出尚未确认",
+      "PROVIDER_REPORTED": "供应商报告",
+      "DECODED_HEADER": "从图片字节读取",
+      "CONTRACT_GUARANTEED": "协议保证",
+      "UNKNOWN": "来源未知"
+    },
+    "hostedToolIdentity": "托管图片工具身份说明",
+    "hostedToolIdentityHelp": "此组成记录本地授权模型和费率卡，不能证明上游平台实际运行了哪个模型。",
     "noImages": "未记录图片结果。",
     "unknownComponents": "{count} 个组成的费用未知",
     "providerModelIds": "供应商 #{provider} · 模型 #{model}",

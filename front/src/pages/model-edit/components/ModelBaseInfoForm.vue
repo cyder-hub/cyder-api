@@ -13,14 +13,14 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import type { ModelCapability, ModelSummaryItem } from "@/services/types";
+import type { ChannelType, ModelCapability, ModelSummaryItem } from "@/services/types";
 import {
   MODEL_CAPABILITIES,
   setModelCapability,
 } from "../composables/modelCapabilities";
 import type { EditingModelData } from "../types";
 
-const props = defineProps<{ models: ModelSummaryItem[] }>();
+const props = defineProps<{ models: ModelSummaryItem[]; channelType?: ChannelType }>();
 const editingData = defineModel<EditingModelData>("editingData", { required: true });
 const { t } = useI18n();
 
@@ -127,7 +127,7 @@ function toggle(capability: ModelCapability, value: boolean | "indeterminate"): 
         </SelectContent>
       </Select>
       <p class="text-xs leading-5 text-gray-500">
-        {{ t("modelCapabilities.defaultToolHelp") }}
+        {{ t(channelType === "XAI" ? "modelCapabilities.xaiDefaultToolHelp" : "modelCapabilities.defaultToolHelp") }}
       </p>
     </div>
 

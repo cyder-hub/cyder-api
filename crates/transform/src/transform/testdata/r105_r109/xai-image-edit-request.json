@@ -1,0 +1,23 @@
+{
+  "source": {
+    "model": "synthetic-image-model",
+    "prompt": "Change the background",
+    "image": [
+      "https://example.invalid/reference-1.png",
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/uWQAAAAASUVORK5CYII="
+    ],
+    "n": 2,
+    "aspect_ratio": "16:9"
+  },
+  "materialized": {
+    "model": "synthetic-image-model",
+    "prompt": "Change the background",
+    "images": [
+      {"url": "https://example.invalid/reference-1.png"},
+      {"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/uWQAAAAASUVORK5CYII="}
+    ],
+    "n": 2,
+    "aspect_ratio": "16:9"
+  },
+  "expected": {"remote_fetches": 0, "outbound_content_type": "application/json"}
+}

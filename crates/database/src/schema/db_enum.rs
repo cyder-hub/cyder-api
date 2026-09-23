@@ -356,6 +356,8 @@ db_enum_mapping!(
         Siliconflow => "SILICONFLOW",
         Openrouter => "OPENROUTER",
         OpencodeZen => "OPENCODE_ZEN",
+        Xai => "XAI",
+        NewApi => "NEW_API",
     ]
 );
 db_enum_mapping!(

@@ -1560,6 +1560,20 @@ mod tests {
                 .source,
             SelectedUnitPriceSourceV2::UnmatchedSpecDefault
         );
+        for namespace in ["xai.images", "newapi.images"] {
+            let mut platform_spec = image_spec(1024, 1024, "1K", "high");
+            platform_spec.resolution_tier = Some(
+                NamespacedImageSpecValue::new(namespace, "1K", ImageSpecSource::ProviderReported)
+                    .unwrap(),
+            );
+            assert_eq!(
+                pricing
+                    .select_price(0, usage(IMAGE_OUTPUT_FINAL), None, Some(&platform_spec))
+                    .unwrap()
+                    .source,
+                SelectedUnitPriceSourceV2::UnmatchedSpecDefault,
+            );
+        }
         let mut unknown = image_spec(1024, 1024, "1K", "high");
         unknown.quality = None;
         assert_eq!(

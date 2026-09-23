@@ -78,6 +78,8 @@ impl WireUsageStreamReducer {
             reducer.anthropic = AnthropicUsageReducer::openrouter_messages();
         } else if profile == WireUsageProfile::OpencodeZenMessagesConversation {
             reducer.anthropic = AnthropicUsageReducer::opencode_zen_messages();
+        } else if profile == WireUsageProfile::NewApiMessagesConversation {
+            reducer.anthropic = AnthropicUsageReducer::newapi_messages();
         }
         Ok(reducer)
     }
@@ -125,6 +127,24 @@ impl WireUsageStreamReducer {
             ) => crate::transform::channel_usage::opencode_zen::observe_value(
                 profile, value, required,
             ),
+            Some(
+                profile @ (WireUsageProfile::NewApiChatConversation
+                | WireUsageProfile::NewApiResponsesConversation
+                | WireUsageProfile::NewApiMessagesConversation
+                | WireUsageProfile::NewApiGeminiConversation),
+            ) => crate::transform::channel_usage::newapi::observe_value(profile, value, required),
+            Some(
+                profile @ (WireUsageProfile::XaiChatConversation
+                | WireUsageProfile::XaiResponsesConversation),
+            ) => {
+                let raw = serde_json::to_vec(value).map_err(|_| {
+                    WireUsageError::ProducerProfileMismatch {
+                        expected: WireUsageProfile::XaiChatConversation,
+                        observed: profile,
+                    }
+                })?;
+                crate::transform::channel_usage::xai::observe_bytes(profile, &raw, required)
+            }
             _ => observe_protocol_usage(self.protocol, value, required),
         }
     }
@@ -154,6 +174,12 @@ impl WireUsageStreamReducer {
                     | WireUsageProfile::OpencodeZenResponsesConversation
                     | WireUsageProfile::OpencodeZenMessagesConversation
                     | WireUsageProfile::OpencodeZenGeminiConversation
+                    | WireUsageProfile::XaiChatConversation
+                    | WireUsageProfile::XaiResponsesConversation
+                    | WireUsageProfile::NewApiChatConversation
+                    | WireUsageProfile::NewApiResponsesConversation
+                    | WireUsageProfile::NewApiMessagesConversation
+                    | WireUsageProfile::NewApiGeminiConversation
             )
         })
     }
@@ -171,6 +197,12 @@ impl WireUsageStreamReducer {
                     | WireUsageProfile::CliproxyapiGeminiConversation
                     | WireUsageProfile::SiliconflowChatConversation
                     | WireUsageProfile::SiliconflowMessagesConversation
+                    | WireUsageProfile::XaiChatConversation
+                    | WireUsageProfile::XaiResponsesConversation
+                    | WireUsageProfile::NewApiChatConversation
+                    | WireUsageProfile::NewApiResponsesConversation
+                    | WireUsageProfile::NewApiMessagesConversation
+                    | WireUsageProfile::NewApiGeminiConversation
             )
         )
     }
@@ -255,6 +287,28 @@ impl WireUsageStreamReducer {
         ) = self.declared_channel_profile()
         {
             crate::transform::channel_usage::opencode_zen::observe_bytes(
+                profile,
+                event.data.as_bytes(),
+                false,
+            )
+        } else if let Some(
+            profile @ (WireUsageProfile::NewApiChatConversation
+            | WireUsageProfile::NewApiResponsesConversation
+            | WireUsageProfile::NewApiMessagesConversation
+            | WireUsageProfile::NewApiGeminiConversation),
+        ) = self.declared_channel_profile()
+        {
+            crate::transform::channel_usage::newapi::observe_bytes(
+                profile,
+                event.data.as_bytes(),
+                false,
+            )
+        } else if let Some(
+            profile @ (WireUsageProfile::XaiChatConversation
+            | WireUsageProfile::XaiResponsesConversation),
+        ) = self.declared_channel_profile()
+        {
+            crate::transform::channel_usage::xai::observe_bytes(
                 profile,
                 event.data.as_bytes(),
                 false,

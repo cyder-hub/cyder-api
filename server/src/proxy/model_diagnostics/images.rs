@@ -308,6 +308,41 @@ mod tests {
     }
 
     #[test]
+    fn r105_r109_image_templates_omit_unproven_size_and_tool_model() {
+        for channel_type in [ChannelType::Xai, ChannelType::NewApi] {
+            let generation = build_image_template(
+                ChannelApiIdentity {
+                    channel_type,
+                    api_id: ChannelApiId::ImagesGenerations,
+                },
+                DiagnosticCaseId::ImageGeneration,
+                "image-model",
+            )
+            .unwrap();
+            assert_eq!(generation.template_version, 3);
+            assert_eq!(generation.sizing, ImageSizing::InterfaceDefault);
+            let body: Value = serde_json::from_slice(&generation.body).unwrap();
+            assert_eq!(body["model"], "image-model");
+            assert!(body.get("size").is_none());
+            assert!(body.get("quality").is_none());
+            assert!(body.get("n").is_none());
+            let edit = build_image_template(
+                ChannelApiIdentity {
+                    channel_type,
+                    api_id: ChannelApiId::ImagesEdits,
+                },
+                DiagnosticCaseId::ImageEdit,
+                "image-model",
+            )
+            .unwrap();
+            let body = String::from_utf8_lossy(&edit.body);
+            assert!(body.contains("name=\"image[]\""));
+            assert!(!body.contains("name=\"size\""));
+            assert!(!body.contains("name=\"quality\""));
+        }
+    }
+
+    #[test]
     fn templates_fix_one_image_and_distinguish_known_size_from_interface_default() {
         let openai = build_image_template(
             ChannelApiIdentity {
@@ -452,6 +487,29 @@ mod tests {
                 &receipt(2),
             ),
             Ok(ImageUsageObservation::Observed),
+        );
+    }
+
+    #[test]
+    fn r105_r109_newapi_chat_image_assertion_uses_native_carrier() {
+        let api = ChannelApiIdentity {
+            channel_type: ChannelType::NewApi,
+            api_id: ChannelApiId::ChatCompletions,
+        };
+        let output = response(json!({
+            "choices":[{"message":{"role":"assistant","content":null,"images":[{
+                "image_url":{"url":"https://images.invalid/generated.png"}
+            }]},"finish_reason":"stop"}],
+            "usage":{"prompt_tokens":1,"completion_tokens":1}
+        }));
+        assert_eq!(
+            assert_conversation_image_response(
+                api,
+                DiagnosticCaseId::ConversationImageOutput,
+                &output,
+                &receipt(1),
+            ),
+            Ok(ImageUsageObservation::Observed)
         );
     }
 }

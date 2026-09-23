@@ -618,13 +618,15 @@ fn resolve_image_execution_requirements(
         return Ok((None, requires_image_resources));
     }
 
-    // OpenRouter Chat returns native image output only when the request asks for
+    // OpenRouter and New API Chat return native image output only when the request asks for
     // it. The gateway accepts that request only when the model exposes the
     // capability and the selected downstream can carry the image without turning
     // it into text or a fabricated tool call; the other entry points are refused
     // before dispatch instead of acting as a lossy fallback.
-    if channel_api.channel_type == cyder_domain::channel::ChannelType::Openrouter
-        && channel_api.api_id == ChannelApiId::ChatCompletions
+    if matches!(
+        channel_api.channel_type,
+        cyder_domain::channel::ChannelType::Openrouter | cyder_domain::channel::ChannelType::NewApi
+    ) && channel_api.api_id == ChannelApiId::ChatCompletions
     {
         let body = request_body.ok_or_else(|| {
             ExecutionPlanBuildError::InvalidRequest(
@@ -723,6 +725,11 @@ fn resolve_image_execution_requirements(
         ));
     }
     let configured = image_tools[0].get("model");
+    if channel_api.channel_type == cyder_domain::channel::ChannelType::Xai && configured.is_some() {
+        return Err(ExecutionPlanBuildError::InvalidRequest(
+            "xAI image_generation does not accept a tool model.".into(),
+        ));
+    }
     let tool = match configured {
         None | Some(Value::Null) => resolved
             .model

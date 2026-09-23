@@ -3,7 +3,10 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{channel::ChannelApiDefinition, model::ModelCapabilitySet};
+use crate::{
+    channel::{ApiRequestContractId, ChannelApiDefinition, ChannelType},
+    model::ModelCapabilitySet,
+};
 
 use super::{DIAGNOSTIC_CASES, DiagnosticCaseId, DiagnosticEntryKind, diagnostic_case};
 
@@ -255,6 +258,43 @@ pub fn evaluate_advanced_cases(
             }
         })
         .collect()
+}
+
+/// Refines the shared operation checks for native image-output contracts on
+/// channels whose APIs differ within the same Conversation operation.
+pub fn evaluate_advanced_cases_for_channel(
+    channel_type: ChannelType,
+    api: &ChannelApiDefinition,
+    capabilities: &ModelCapabilitySet,
+    dependencies: DiagnosticDependencyContext,
+) -> Vec<AdvancedCaseEvaluation> {
+    let mut evaluations = evaluate_advanced_cases(api, capabilities, dependencies);
+    if !matches!(channel_type, ChannelType::Xai | ChannelType::NewApi) {
+        return evaluations;
+    }
+    for evaluation in &mut evaluations {
+        let supported = match evaluation.case_id {
+            DiagnosticCaseId::HostedImageTool => {
+                api.request_contract == ApiRequestContractId::Responses
+            }
+            DiagnosticCaseId::ConversationImageOutput => match channel_type {
+                ChannelType::Xai => api.request_contract == ApiRequestContractId::Responses,
+                ChannelType::NewApi => matches!(
+                    api.request_contract,
+                    ApiRequestContractId::Responses
+                        | ApiRequestContractId::ChatCompletions
+                        | ApiRequestContractId::GeminiGenerateContent
+                ),
+                _ => unreachable!(),
+            },
+            _ => true,
+        };
+        if !supported && evaluation.applicability.is_executable() {
+            evaluation.applicability =
+                CaseApplicability::Excluded(PlanExclusionReason::ApiOperationUnsupported);
+        }
+    }
+    evaluations
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

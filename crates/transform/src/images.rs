@@ -162,7 +162,9 @@ struct JsonImagesRequest {
     model: String,
     prompt: String,
     #[serde(default)]
-    images: Option<OneOrMany<JsonImageReference>>,
+    image: Option<serde_json::Value>,
+    #[serde(default)]
+    images: Option<serde_json::Value>,
     #[serde(default)]
     mask: Option<JsonImageReference>,
     #[serde(default)]
@@ -230,13 +232,6 @@ fn parse_unique_json_object(
     Ok(object.0)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(untagged)]
-enum OneOrMany<T> {
-    One(T),
-    Many(Vec<T>),
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ImagesRequest {
     pub operation: ImagesOperation,
@@ -258,13 +253,24 @@ impl ImagesRequest {
         let object = parse_unique_json_object(body)?;
         let input = serde_json::from_value::<JsonImagesRequest>(serde_json::Value::Object(object))
             .map_err(|_| ImagesRequestError::InvalidJson)?;
-        let images = match input.images {
+        if input.image.is_some() && input.images.is_some() {
+            return Err(ImagesRequestError::ConflictingImageFields);
+        }
+        let images = match input.image.or(input.images) {
             None => Vec::new(),
-            Some(OneOrMany::One(value)) => vec![value.normalize()?],
-            Some(OneOrMany::Many(values)) => values
+            Some(serde_json::Value::Array(values)) => values
                 .into_iter()
-                .map(JsonImageReference::normalize)
+                .map(|value| {
+                    serde_json::from_value::<JsonImageReference>(value)
+                        .map_err(|_| ImagesRequestError::InvalidReference)?
+                        .normalize()
+                })
                 .collect::<Result<Vec<_>, _>>()?,
+            Some(value) => vec![
+                serde_json::from_value::<JsonImageReference>(value)
+                    .map_err(|_| ImagesRequestError::InvalidReference)?
+                    .normalize()?,
+            ],
         };
         let mask = input.mask.map(JsonImageReference::normalize).transpose()?;
         Self::validated(
@@ -856,16 +862,20 @@ impl NativeImagesResponse {
     pub fn parse(body: &[u8]) -> Result<Self, ImagesResponseError> {
         let value =
             serde_json::from_slice::<Self>(body).map_err(|_| ImagesResponseError::InvalidJson)?;
-        if value.created < 0
-            || value.data.is_empty()
-            || value
+        value.validate()
+    }
+
+    pub(crate) fn validate(self) -> Result<Self, ImagesResponseError> {
+        if self.created < 0
+            || self.data.is_empty()
+            || self
                 .data
                 .iter()
                 .any(|output| output.b64_json.is_some() == output.url.is_some())
         {
             return Err(ImagesResponseError::InvalidTerminalResponse);
         }
-        Ok(value)
+        Ok(self)
     }
 }
 
@@ -874,6 +884,30 @@ pub fn observe_native_images_usage(
     profile: cyder_domain::usage::v2::UsageProducerProfileV2,
     response: &NativeImagesResponse,
     image_spec: Option<&cyder_domain::usage::v2::ImageSpec>,
+) -> Result<cyder_domain::usage::v2::UsageComponentObservation, ImagesResponseError> {
+    observe_native_images_usage_inner(identity, profile, response, image_spec, false)
+}
+
+pub fn observe_xai_images_usage(
+    identity: cyder_domain::usage::v2::UsageComponentIdentity,
+    response: &NativeImagesResponse,
+    image_spec: Option<&cyder_domain::usage::v2::ImageSpec>,
+) -> Result<cyder_domain::usage::v2::UsageComponentObservation, ImagesResponseError> {
+    observe_native_images_usage_inner(
+        identity,
+        cyder_domain::usage::v2::UsageProducerProfileV2::OpenAiImages,
+        response,
+        image_spec,
+        true,
+    )
+}
+
+fn observe_native_images_usage_inner(
+    identity: cyder_domain::usage::v2::UsageComponentIdentity,
+    profile: cyder_domain::usage::v2::UsageProducerProfileV2,
+    response: &NativeImagesResponse,
+    image_spec: Option<&cyder_domain::usage::v2::ImageSpec>,
+    xai: bool,
 ) -> Result<cyder_domain::usage::v2::UsageComponentObservation, ImagesResponseError> {
     use cyder_domain::usage::v2::{
         IMAGE_OUTPUT_FINAL, ImageResultClass, ImageResultIdentity, ImageResultSource,
@@ -999,7 +1033,9 @@ pub fn observe_native_images_usage(
                 )
                 .map_err(|_| ImagesResponseError::InvalidUsage)?;
         }
-        if let Some(quantity) = usage
+        if xai {
+            observe_xai_output_tokens(&mut observation, usage, output_image)?;
+        } else if let Some(quantity) = usage
             .get("output_tokens")
             .and_then(serde_json::Value::as_u64)
         {
@@ -1029,6 +1065,136 @@ pub fn observe_native_images_usage(
     }
     observation.observe_terminal();
     Ok(observation)
+}
+
+fn observe_xai_output_tokens(
+    observation: &mut cyder_domain::usage::v2::UsageComponentObservation,
+    usage: &serde_json::Value,
+    output_image: cyder_domain::usage::v2::UsageQuantityKey,
+) -> Result<(), ImagesResponseError> {
+    use cyder_domain::usage::v2::{
+        TOKEN_OUTPUT_STANDARD, UsageAccountingRole, UsageCache, UsageModality,
+        UsageObservationSemantics, UsagePurpose, UsageQuantityKey, UsageQuantitySource,
+        UsageUnknownReason,
+    };
+    let total = usage
+        .get("output_tokens")
+        .and_then(serde_json::Value::as_u64);
+    let details = usage.get("output_tokens_details");
+    let image = details
+        .and_then(|value| value.get("image_tokens"))
+        .and_then(serde_json::Value::as_u64);
+    let text = details
+        .and_then(|value| value.get("text_tokens"))
+        .and_then(serde_json::Value::as_u64);
+    let reasoning = details
+        .and_then(|value| value.get("reasoning_tokens"))
+        .and_then(serde_json::Value::as_u64);
+    let reported = UsageQuantitySource::ProviderReported;
+    let chargeable = UsageAccountingRole::Chargeable;
+    let terminal = UsageObservationSemantics::TerminalAbsolute;
+    let output_all = UsageQuantityKey {
+        modality: UsageModality::All,
+        cache: UsageCache::Aggregate,
+        ..TOKEN_OUTPUT_STANDARD
+    };
+    let output_provider_total = UsageQuantityKey {
+        purpose: UsagePurpose::ProviderTotal,
+        ..output_all
+    };
+    let reasoning_detail = UsageQuantityKey {
+        purpose: UsagePurpose::Reasoning,
+        ..TOKEN_OUTPUT_STANDARD
+    };
+
+    if image.is_none() && text.is_none() && reasoning.is_none() {
+        if let Some(total) = total {
+            observation
+                .observe_quantity(output_all, total, reported, chargeable, terminal)
+                .map_err(|_| ImagesResponseError::InvalidUsage)?;
+        }
+        return Ok(());
+    }
+    if let Some(total) = total {
+        observation
+            .observe_quantity(
+                output_provider_total,
+                total,
+                reported,
+                UsageAccountingRole::ReconciliationTotal,
+                terminal,
+            )
+            .map_err(|_| ImagesResponseError::InvalidUsage)?;
+    }
+    if let Some(reasoning) = reasoning {
+        observation
+            .observe_quantity(
+                reasoning_detail,
+                reasoning,
+                reported,
+                UsageAccountingRole::Detail,
+                terminal,
+            )
+            .map_err(|_| ImagesResponseError::InvalidUsage)?;
+    }
+    if let Some(image) = image {
+        observation
+            .observe_quantity(output_image, image, reported, chargeable, terminal)
+            .map_err(|_| ImagesResponseError::InvalidUsage)?;
+    }
+
+    let text_with_reasoning = match (text, reasoning) {
+        (Some(text), Some(reasoning)) => text.checked_add(reasoning),
+        _ => None,
+    };
+    if let (Some(total), Some(image)) = (total, image) {
+        let remaining = total.checked_sub(image);
+        let known_text_minimum = text.unwrap_or(0).checked_add(reasoning.unwrap_or(0));
+        let conflicting = match (remaining, known_text_minimum) {
+            (Some(remaining), Some(minimum)) if text.is_some() && reasoning.is_some() => {
+                remaining != minimum
+            }
+            (Some(remaining), Some(minimum)) => minimum > remaining,
+            _ => true,
+        };
+        if conflicting {
+            for key in [TOKEN_OUTPUT_STANDARD, output_image] {
+                observation
+                    .mark_unknown(key, chargeable, UsageUnknownReason::ConflictingObservation)
+                    .map_err(|_| ImagesResponseError::InvalidUsage)?;
+            }
+        } else {
+            observation
+                .derive_residual(
+                    output_provider_total,
+                    &[output_image],
+                    TOKEN_OUTPUT_STANDARD,
+                    chargeable,
+                )
+                .map_err(|_| ImagesResponseError::InvalidUsage)?;
+        }
+    } else if let Some(text_with_reasoning) = text_with_reasoning {
+        observation
+            .observe_quantity(
+                TOKEN_OUTPUT_STANDARD,
+                text_with_reasoning,
+                UsageQuantitySource::CalculatedResidual,
+                chargeable,
+                terminal,
+            )
+            .map_err(|_| ImagesResponseError::InvalidUsage)?;
+        if total.is_some() {
+            observation
+                .derive_residual(
+                    output_provider_total,
+                    &[TOKEN_OUTPUT_STANDARD],
+                    output_image,
+                    chargeable,
+                )
+                .map_err(|_| ImagesResponseError::InvalidUsage)?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1537,6 +1703,133 @@ mod tests {
                 UsageAccountingRole::Chargeable
             ),
             Some(40)
+        );
+    }
+
+    #[test]
+    fn xai_image_usage_partitions_output_instead_of_charging_aggregate_as_image() {
+        use cyder_domain::usage::v2::{
+            RequestUsageObservation, UsageAccountingRole, UsageCache, UsageComponentIdentity,
+            UsageComponentRole, UsageDirection, UsageFactFinality, UsageMeasure, UsageModality,
+            UsageObservationScope, UsagePurpose, UsageQuantityKey,
+        };
+        let identity = || {
+            UsageComponentIdentity::new(
+                1,
+                UsageComponentRole::Primary,
+                cyder_domain::model::BillingScene::ImageGeneration,
+                10,
+                20,
+                30,
+                "public",
+                "native",
+            )
+            .unwrap()
+        };
+        let key = |modality, purpose| UsageQuantityKey {
+            measure: UsageMeasure::Token,
+            direction: UsageDirection::Output,
+            modality,
+            cache: if modality == UsageModality::All {
+                UsageCache::Aggregate
+            } else {
+                UsageCache::NotApplicable
+            },
+            purpose,
+            scope: UsageObservationScope::Component,
+        };
+        let quantity = |component: &cyder_domain::usage::v2::UsageComponent,
+                        key: UsageQuantityKey,
+                        role: UsageAccountingRole| {
+            component
+                .quantities()
+                .iter()
+                .find(|value| value.key == key && value.accounting_role == role)
+                .and_then(|value| value.value.quantity())
+        };
+        let response = NativeImagesResponse::parse(br#"{"created":1,"data":[{"url":"https://example.invalid/image.png"}],"usage":{"output_tokens":40,"output_tokens_details":{"text_tokens":10,"reasoning_tokens":5,"image_tokens":25}}}"#).unwrap();
+        let component = observe_xai_images_usage(identity(), &response, None).unwrap();
+        let mut request = RequestUsageObservation::default();
+        request.add_component(component).unwrap();
+        let fact = request.freeze(UsageFactFinality::Final).unwrap();
+        let component = &fact.components()[0];
+        assert_eq!(
+            quantity(
+                component,
+                key(UsageModality::Image, UsagePurpose::Standard),
+                UsageAccountingRole::Chargeable
+            ),
+            Some(25)
+        );
+        assert_eq!(
+            quantity(
+                &component,
+                key(UsageModality::Text, UsagePurpose::Standard),
+                UsageAccountingRole::Chargeable
+            ),
+            Some(15)
+        );
+        assert_eq!(
+            quantity(
+                &component,
+                key(UsageModality::Text, UsagePurpose::Reasoning),
+                UsageAccountingRole::Detail
+            ),
+            Some(5)
+        );
+        assert_eq!(
+            quantity(
+                &component,
+                key(UsageModality::All, UsagePurpose::ProviderTotal),
+                UsageAccountingRole::ReconciliationTotal
+            ),
+            Some(40)
+        );
+
+        let response = NativeImagesResponse::parse(br#"{"created":1,"data":[{"url":"https://example.invalid/image.png"}],"usage":{"output_tokens":40}}"#).unwrap();
+        let component = observe_xai_images_usage(identity(), &response, None).unwrap();
+        let mut request = RequestUsageObservation::default();
+        request.add_component(component).unwrap();
+        let fact = request.freeze(UsageFactFinality::Final).unwrap();
+        let component = &fact.components()[0];
+        assert_eq!(
+            quantity(
+                &component,
+                key(UsageModality::Image, UsagePurpose::Standard),
+                UsageAccountingRole::Chargeable
+            ),
+            None
+        );
+        assert_eq!(
+            quantity(
+                &component,
+                key(UsageModality::All, UsagePurpose::Standard),
+                UsageAccountingRole::Chargeable
+            ),
+            Some(40)
+        );
+
+        let response = NativeImagesResponse::parse(br#"{"created":1,"data":[{"url":"https://example.invalid/image.png"}],"usage":{"output_tokens":40,"output_tokens_details":{"text_tokens":20,"image_tokens":25}}}"#).unwrap();
+        let component = observe_xai_images_usage(identity(), &response, None).unwrap();
+        let mut request = RequestUsageObservation::default();
+        request.add_component(component).unwrap();
+        let fact = request.freeze(UsageFactFinality::Final).unwrap();
+        let component = &fact.components()[0];
+        assert_eq!(
+            quantity(
+                component,
+                key(UsageModality::Image, UsagePurpose::Standard),
+                UsageAccountingRole::Chargeable
+            ),
+            None
+        );
+        assert_eq!(
+            quantity(
+                component,
+                key(UsageModality::Text, UsagePurpose::Standard),
+                UsageAccountingRole::Chargeable
+            ),
+            None
         );
     }
 }

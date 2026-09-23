@@ -261,7 +261,7 @@ async fn cliproxyapi_main_and_hosted_image_components_rate_and_debit_once() {
 
     let (response, request_id) = fixture
         .post_json(
-            "/responses/v1/responses",
+            "/openai/v1/responses",
             json!({
                 "model":fixture.requested_model,
                 "input":"draw",

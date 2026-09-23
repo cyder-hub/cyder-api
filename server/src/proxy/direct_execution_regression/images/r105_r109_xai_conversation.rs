@@ -16,7 +16,7 @@ async fn r105_r109_xai_responses_dispatches_one_frozen_bearer_request() {
     .await;
     let (response, _) = fixture
         .post_json(
-            "/responses/v1/responses",
+            "/openai/v1/responses",
             json!({
                 "model":fixture.requested_model,"input":"hello","max_output_tokens":64,"store":false
             }),
@@ -91,7 +91,7 @@ async fn r105_r109_xai_incompatible_budget_and_hosted_search_dispatch_zero_times
         json!({"model":fixture.requested_model,"messages":[{"role":"user","content":"hello"}],"tools":[{"type":"web_search_preview"}]}),
     ] {
         let path = if payload.get("input").is_some() {
-            "/responses/v1/responses"
+            "/openai/v1/responses"
         } else {
             "/openai/v1/chat/completions"
         };
@@ -122,7 +122,7 @@ async fn r105_r109_xai_upstream_error_and_truncated_stream_keep_one_dispatch_evi
     .await;
     let (response, _) = fixture
         .post_json(
-            "/responses/v1/responses",
+            "/openai/v1/responses",
             json!({"model":fixture.requested_model,"input":"hello"}),
         )
         .await;

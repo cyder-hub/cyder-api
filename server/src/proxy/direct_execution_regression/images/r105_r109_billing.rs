@@ -133,7 +133,7 @@ async fn r105_r109_host_and_tool_keep_separate_rated_components() {
                 .await
                 .unwrap()
                 .unwrap();
-        let (response,request_id)=fixture.post_json("/responses/v1/responses",json!({"model":fixture.requested_model,"input":"draw","tools":[{"type":"image_generation"}]})).await;
+        let (response,request_id)=fixture.post_json("/openai/v1/responses",json!({"model":fixture.requested_model,"input":"draw","tools":[{"type":"image_generation"}]})).await;
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{name}: {body}");
         fixture

@@ -7,11 +7,12 @@ audit trail, metrics API, trace protocol, or substitute for Request Evidence.
 
 ## Request identity
 
-Every request under the four public proxy prefixes receives one gateway-owned
+Every request on the explicit or aggregate public Proxy surface receives one gateway-owned
 canonical `request_id`. The same value is returned as `X-Request-ID`, sent to
-the selected upstream, attached to structured request events, and—when the
-request reaches authenticated registered execution—stored as the RequestRecord
+the selected upstream for business execution, attached to structured request events, and—when the
+request reaches authenticated registered business execution—stored as the RequestRecord
 public key. Caller-supplied `X-Request-ID` never replaces it.
+Local model directory requests remain local and do not form RequestRecords.
 
 The observation context is enriched only when stable facts form:
 

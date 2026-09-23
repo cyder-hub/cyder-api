@@ -79,8 +79,7 @@ pub fn create_application_router(
         .merge(create_proxy_router_for_app_state(
             client_identity_resolver,
             &app_state,
-        ))
-        .fallback(handle_404);
+        ));
     let mut router = if base_path == "/" {
         create_state_router().merge(application)
     } else {

@@ -183,7 +183,7 @@ async fn dispatch_public_conversation(
         DownstreamProtocol::Responses => {
             fixture
                 .post_json(
-                    "/responses/v1/responses",
+                    "/openai/v1/responses",
                     json!({"model":model,"input":"hi","stream":stream,"store":false}),
                 )
                 .await

@@ -191,10 +191,47 @@ mod tests {
 
     #[test]
     fn unknown_fields_and_retired_ollama_channel_are_parse_errors() {
-        let unknown = CANONICAL_SOURCE.replacen("schema_version: 12", "schema_version: 12\nunknown: true", 1);
+        let unknown = CANONICAL_SOURCE.replacen("schema_version: 13", "schema_version: 13\nunknown: true", 1);
         assert!(serde_yaml::from_str::<CompatibilityMatrix>(&unknown).is_err());
         let ollama = CANONICAL_SOURCE.replacen("channel_type: OPENAI", "channel_type: OLLAMA", 1);
         assert!(serde_yaml::from_str::<CompatibilityMatrix>(&ollama).is_err());
+    }
+
+    #[test]
+    fn published_route_alias_policy_detail_and_duplicates_are_closed() {
+        let mut matrix = canonical_matrix();
+        matrix.routes[4].endpoints.remove(0);
+        assert!(validate_matrix(&matrix, &workspace_root().unwrap())
+            .unwrap_err().contains("public routes differ"));
+
+        let mut matrix = canonical_matrix();
+        matrix.routes[4].endpoints.push(RouteEndpoint {
+            path: "/chat/completions".into(), method: "POST".into(),
+            operation: RouteOperation::Conversation, policy: RouteProtocolPolicy::Openai,
+        });
+        assert!(validate_matrix(&matrix, &workspace_root().unwrap())
+            .unwrap_err().contains("public routes differ"));
+
+        let mut matrix = canonical_matrix();
+        matrix.routes[0].endpoints[1].policy = RouteProtocolPolicy::Openai;
+        assert!(validate_matrix(&matrix, &workspace_root().unwrap())
+            .unwrap_err().contains("public routes differ"));
+
+        let mut matrix = canonical_matrix();
+        matrix.routes[1].endpoints.pop();
+        assert!(validate_matrix(&matrix, &workspace_root().unwrap())
+            .unwrap_err().contains("public routes differ"));
+
+        let mut matrix = canonical_matrix();
+        let duplicate = matrix.routes[0].endpoints[0].clone();
+        matrix.routes[0].endpoints.push(duplicate);
+        assert!(validate_matrix(&matrix, &workspace_root().unwrap())
+            .unwrap_err().contains("duplicate public route"));
+
+        let fifth_protocol = CANONICAL_SOURCE.replacen(
+            "policy: AGGREGATE_MODELS", "policy: OLLAMA", 1,
+        );
+        assert!(serde_yaml::from_str::<CompatibilityMatrix>(&fifth_protocol).is_err());
     }
 
     #[test]

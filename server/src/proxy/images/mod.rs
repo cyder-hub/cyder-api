@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -26,13 +25,14 @@ use super::{
     pipeline::{OperationAdapter, ProxyPipelineContext},
     request::parse_raw_request,
     request_context::ProxyRequestContext,
+    request_query::ProxyQuery,
     runtime::{facade::ImagesOrchestrationInput, route_resolver::ExecutionPlan},
 };
 use crate::service::image_admission::ImageGenerationLease;
 
 pub(super) async fn images_proxy_handler(
     app_state: Arc<AppState>,
-    query_params: HashMap<String, String>,
+    query_params: ProxyQuery,
     request: Request<Body>,
     operation: RequestOperation,
 ) -> Result<Response<Body>, ProxyError> {

@@ -1,14 +1,14 @@
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use axum::{body::Body, extract::Request, response::Response};
 
-use super::{ProxyError, pipeline::OperationAdapter};
+use super::{ProxyError, pipeline::OperationAdapter, request_query::ProxyQuery};
 use {crate::service::app_state::AppState, cyder_domain::enums::DownstreamProtocol};
 
 /// Unified proxy handler for the four public downstream generation protocols.
 pub(super) async fn unified_proxy_handler(
     app_state: Arc<AppState>,
-    query_params: HashMap<String, String>,
+    query_params: ProxyQuery,
     downstream_protocol: DownstreamProtocol,
     request: Request<Body>,
 ) -> Result<Response<Body>, ProxyError> {

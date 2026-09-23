@@ -239,12 +239,17 @@ Manager routes are under:
 Proxy routes are under:
 
 - `/ai/openai/*`
-- `/ai/responses/*`
 - `/ai/anthropic/*`
 - `/ai/gemini/*`
+- aggregate `/ai/*` operations, including `/ai/chat/completions`,
+  `/ai/responses`, `/ai/messages`, and `/ai/models`
 
-Unversioned routes are direct compatibility aliases for current `/v1`
-semantics; Gemini also exposes `/v1beta`. There is no public Ollama route and
+Unversioned routes are recommended. `/v1` routes are direct current aliases;
+Gemini model routes also expose `/v1beta`. Responses is available at
+`/ai/openai/responses` and `/ai/responses`; the former `/ai/responses/*`
+subtree is closed. Aggregate model directories select OpenAI, Anthropic, or
+Gemini from supported headers and query credentials, while explicit roots fix
+the protocol. There is no public Ollama route and
 no native `/api/*` gateway contract. To connect an Ollama deployment, create
 an ordinary `OPENAI_COMPATIBLE` Source whose base URL points at its OpenAI
 compatibility root (normally `.../v1`), then explicitly configure the model

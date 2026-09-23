@@ -14,47 +14,75 @@ This document describes the current R10.6/R10.8, R10.4/R10.7, and R10.5/R10.9 ex
 
 ## Public routes
 
-### OpenAI
+The unversioned paths are the recommended gateway entry points. `/v1` and Gemini `/v1beta` are current aliases. Replace the documented `/ai` base with the configured base path. Fixed entries keep the listed wire format; aggregate model directories select OpenAI, Anthropic, or Gemini from the supported request hints. `AGGREGATE_MODELS` is a directory policy, not another wire protocol.
+
+### OpenAI explicit
 
 Prefix `/ai/openai`; versions `unversioned`, `v1`.
 
-| Method | Path | Operation |
-| --- | --- | --- |
-| POST | `/chat/completions` | `CONVERSATION` |
-| POST | `/images/generations` | `IMAGE_GENERATION` |
-| POST | `/images/edits` | `IMAGE_EDIT` |
-| POST | `/embeddings` | `EMBEDDING` |
-| POST | `/rerank` | `RERANK` |
-| GET | `/models` | `LOCAL_MODELS_DIRECTORY` |
+| Method | Path | Operation | Wire or directory policy |
+| --- | --- | --- | --- |
+| POST | `/chat/completions` | `CONVERSATION` | `OPENAI` |
+| POST | `/responses` | `CONVERSATION` | `RESPONSES` |
+| POST | `/embeddings` | `EMBEDDING` | `OPENAI` |
+| POST | `/rerank` | `RERANK` | `OPENAI` |
+| POST | `/images/generations` | `IMAGE_GENERATION` | `OPENAI` |
+| POST | `/images/edits` | `IMAGE_EDIT` | `OPENAI` |
+| GET | `/models` | `LOCAL_MODELS_DIRECTORY` | `OPENAI` |
+| GET | `/models/{id}` | `LOCAL_MODEL_DETAIL` | `OPENAI` |
 
-### Responses
-
-Prefix `/ai/responses`; versions `unversioned`, `v1`.
-
-| Method | Path | Operation |
-| --- | --- | --- |
-| POST | `/responses` | `CONVERSATION` |
-| GET | `/models` | `LOCAL_MODELS_DIRECTORY` |
-
-### Anthropic
+### Anthropic explicit
 
 Prefix `/ai/anthropic`; versions `unversioned`, `v1`.
 
-| Method | Path | Operation |
-| --- | --- | --- |
-| POST | `/messages` | `CONVERSATION` |
-| GET | `/models` | `LOCAL_MODELS_DIRECTORY` |
+| Method | Path | Operation | Wire or directory policy |
+| --- | --- | --- | --- |
+| POST | `/messages` | `CONVERSATION` | `ANTHROPIC` |
+| GET | `/models` | `LOCAL_MODELS_DIRECTORY` | `ANTHROPIC` |
+| GET | `/models/{id}` | `LOCAL_MODEL_DETAIL` | `ANTHROPIC` |
 
-### Gemini
+### Gemini explicit
 
 Prefix `/ai/gemini`; versions `unversioned`, `v1`, `v1beta`.
 
-| Method | Path | Operation |
-| --- | --- | --- |
-| POST | `/models/{model}:generateContent` | `CONVERSATION` |
-| POST | `/models/{model}:streamGenerateContent` | `CONVERSATION` |
-| POST | `/models/{model}:countTokens` | `COUNT_TOKENS` |
-| GET | `/models` | `LOCAL_MODELS_DIRECTORY` |
+| Method | Path | Operation | Wire or directory policy |
+| --- | --- | --- | --- |
+| POST | `/models/{id}:generateContent` | `CONVERSATION` | `GEMINI` |
+| POST | `/models/{id}:streamGenerateContent` | `CONVERSATION` | `GEMINI` |
+| POST | `/models/{id}:countTokens` | `COUNT_TOKENS` | `GEMINI` |
+| GET | `/models` | `LOCAL_MODELS_DIRECTORY` | `GEMINI` |
+| GET | `/models/{id}` | `LOCAL_MODEL_DETAIL` | `GEMINI` |
+
+### Aggregate
+
+Prefix `/ai`; versions `unversioned`, `v1`.
+
+| Method | Path | Operation | Wire or directory policy |
+| --- | --- | --- | --- |
+| POST | `/chat/completions` | `CONVERSATION` | `OPENAI` |
+| POST | `/responses` | `CONVERSATION` | `RESPONSES` |
+| POST | `/messages` | `CONVERSATION` | `ANTHROPIC` |
+| POST | `/embeddings` | `EMBEDDING` | `OPENAI` |
+| POST | `/rerank` | `RERANK` | `OPENAI` |
+| POST | `/images/generations` | `IMAGE_GENERATION` | `OPENAI` |
+| POST | `/images/edits` | `IMAGE_EDIT` | `OPENAI` |
+| POST | `/models/{id}:generateContent` | `CONVERSATION` | `GEMINI` |
+| POST | `/models/{id}:streamGenerateContent` | `CONVERSATION` | `GEMINI` |
+| POST | `/models/{id}:countTokens` | `COUNT_TOKENS` | `GEMINI` |
+| GET | `/models` | `LOCAL_MODELS_DIRECTORY` | `AGGREGATE_MODELS` |
+| GET | `/models/{id}` | `LOCAL_MODEL_DETAIL` | `AGGREGATE_MODELS` |
+
+### Aggregate
+
+Prefix `/ai`; versions `v1beta`.
+
+| Method | Path | Operation | Wire or directory policy |
+| --- | --- | --- | --- |
+| POST | `/models/{id}:generateContent` | `CONVERSATION` | `GEMINI` |
+| POST | `/models/{id}:streamGenerateContent` | `CONVERSATION` | `GEMINI` |
+| POST | `/models/{id}:countTokens` | `COUNT_TOKENS` | `GEMINI` |
+| GET | `/models` | `LOCAL_MODELS_DIRECTORY` | `GEMINI` |
+| GET | `/models/{id}` | `LOCAL_MODEL_DETAIL` | `GEMINI` |
 
 ## Channel API registry
 
@@ -142,7 +170,7 @@ Prefix `/ai/gemini`; versions `unversioned`, `v1`, `v1beta`.
 
 ## Image generation and editing
 
-Public routes: `/ai/openai/images/generations`, `/ai/openai/v1/images/generations`, `/ai/openai/images/edits`, `/ai/openai/v1/images/edits`. Maximum business dispatches: `1`. Remote image fetch: `no`.
+Public routes: `/ai/openai/images/generations`, `/ai/openai/v1/images/generations`, `/ai/images/generations`, `/ai/v1/images/generations`, `/ai/openai/images/edits`, `/ai/openai/v1/images/edits`, `/ai/images/edits`, `/ai/v1/images/edits`. Maximum business dispatches: `1`. Remote image fetch: `no`.
 
 | Channel | Independent Images | Conversation image output | Streaming | Evidence |
 | --- | --- | --- | --- | --- |
@@ -169,10 +197,10 @@ Resource and aggregate evidence: r102-native-generation, r102-native-edit, r102-
 
 | Utility | Method | Route | Public surfaces | Upstream wires | Evidence |
 | --- | --- | --- | --- | --- | --- |
-| `models` | GET | `/models` | OpenAI, Responses, Anthropic, Gemini |  | r102-utility-contracts |
-| `embeddings` | POST | `/ai/openai/{version}/embeddings` | OpenAI | OpenAI | r102-utility-contracts, r10608-siliconflow-embedding, r104r107-utility, r105r109-newapi-utility |
-| `rerank` | POST | `/ai/openai/{version}/rerank` | OpenAI | OpenAI | r102-utility-contracts, r10608-siliconflow-rerank, r104r107-utility, r104r107-rerank-unknown, r105r109-newapi-utility |
-| `countTokens` | POST | `/ai/gemini/{version}/models/{model}:countTokens` | Gemini | Gemini | r102-utility-contracts |
+| `models` | GET | `/ai/openai/models`<br>`/ai/openai/v1/models`<br>`/ai/anthropic/models`<br>`/ai/anthropic/v1/models`<br>`/ai/gemini/models`<br>`/ai/gemini/v1/models`<br>`/ai/gemini/v1beta/models`<br>`/ai/models`<br>`/ai/v1/models`<br>`/ai/v1beta/models`<br>`/ai/openai/models/{id}`<br>`/ai/openai/v1/models/{id}`<br>`/ai/anthropic/models/{id}`<br>`/ai/anthropic/v1/models/{id}`<br>`/ai/gemini/models/{id}`<br>`/ai/gemini/v1/models/{id}`<br>`/ai/gemini/v1beta/models/{id}`<br>`/ai/models/{id}`<br>`/ai/v1/models/{id}`<br>`/ai/v1beta/models/{id}` | OpenAI, Responses, Anthropic, Gemini |  | r102-utility-contracts |
+| `embeddings` | POST | `/ai/openai/embeddings`<br>`/ai/openai/v1/embeddings`<br>`/ai/embeddings`<br>`/ai/v1/embeddings` | OpenAI | OpenAI | r102-utility-contracts, r10608-siliconflow-embedding, r104r107-utility, r105r109-newapi-utility |
+| `rerank` | POST | `/ai/openai/rerank`<br>`/ai/openai/v1/rerank`<br>`/ai/rerank`<br>`/ai/v1/rerank` | OpenAI | OpenAI | r102-utility-contracts, r10608-siliconflow-rerank, r104r107-utility, r104r107-rerank-unknown, r105r109-newapi-utility |
+| `countTokens` | POST | `/ai/gemini/models/{id}:countTokens`<br>`/ai/gemini/v1/models/{id}:countTokens`<br>`/ai/gemini/v1beta/models/{id}:countTokens`<br>`/ai/models/{id}:countTokens`<br>`/ai/v1/models/{id}:countTokens`<br>`/ai/v1beta/models/{id}:countTokens` | Gemini | Gemini | r102-utility-contracts |
 
 ## Usage and financial evidence
 

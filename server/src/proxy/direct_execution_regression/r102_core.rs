@@ -72,7 +72,7 @@ async fn four_protocol_generation_routes_reach_current_auth_pipeline() {
     let app_state = create_test_app_state(database.clone()).await;
     for path in [
         "/openai/v1/chat/completions",
-        "/responses/v1/responses",
+        "/openai/v1/responses",
         "/anthropic/v1/messages",
         "/gemini/v1beta/models/example:generateContent",
     ] {

@@ -1,21 +1,20 @@
+use super::resolution::ResolvedProxySurface;
 use super::*;
+use std::collections::{BTreeMap, btree_map::Entry};
 
-struct QueryParams(HashMap<String, String>);
+use crate::proxy::endpoint_contract::{
+    BindingGroup, EndpointId, HttpMethod, ProtocolPolicy, binding_groups,
+};
+use axum::http::header::ALLOW;
 
-impl<'de> Deserialize<'de> for QueryParams {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let params = HashMap::<String, String>::deserialize(deserializer)?;
-        if params
-            .iter()
-            .any(|(key, value)| key.contains('\0') || value.contains('\0'))
-        {
-            return Err(D::Error::custom("query parameters must not contain NUL"));
-        }
-        Ok(Self(params))
-    }
+fn parse_proxy_query(request: &Request<Body>) -> Result<ProxyQuery, ProxyError> {
+    request
+        .extensions()
+        .get::<ResolvedProxySurface>()
+        .expect("proxy surface must parse query before its handler")
+        .query
+        .clone()
+        .map_err(|_| extractor_rejection_error("query"))
 }
 
 fn protocol_adapter(
@@ -26,7 +25,11 @@ fn protocol_adapter(
         .extensions()
         .get::<Arc<ProxyRequestContext>>()
         .expect("protocol surface must run after request identity middleware");
-    ProtocolErrorResponseAdapter::for_request(downstream_protocol, Arc::clone(request_context))
+    let resolved_protocol = request
+        .extensions()
+        .get::<ResolvedProxySurface>()
+        .map_or(downstream_protocol, |resolved| resolved.protocol);
+    ProtocolErrorResponseAdapter::for_request(resolved_protocol, Arc::clone(request_context))
 }
 
 fn adapt_handler_result(
@@ -61,218 +64,201 @@ fn extractor_rejection_error(kind: &'static str) -> ProxyError {
 }
 
 fn generation_route(downstream_protocol: DownstreamProtocol) -> MethodRouter<Arc<AppState>> {
-    post(
-        move |State(app_state),
-              query: Result<Query<QueryParams>, QueryRejection>,
-              request: Request<Body>| async move {
-            let adapter = protocol_adapter(&request, downstream_protocol);
-            let result = match query {
-                Ok(Query(QueryParams(query_params))) => {
-                    unified_proxy_handler(app_state, query_params, downstream_protocol, request)
-                        .await
-                }
-                Err(_) => Err(extractor_rejection_error("query")),
-            };
-            adapt_handler_result(adapter, result)
-        },
-    )
+    post(move |State(app_state), request: Request<Body>| async move {
+        let adapter = protocol_adapter(&request, downstream_protocol);
+        let result = match parse_proxy_query(&request) {
+            Ok(query_params) => {
+                unified_proxy_handler(app_state, query_params, downstream_protocol, request).await
+            }
+            Err(error) => Err(error),
+        };
+        adapt_handler_result(adapter, result)
+    })
 }
 
 fn openai_utility_route(
     downstream_path: &'static str,
     request_operation: RequestOperation,
 ) -> MethodRouter<Arc<AppState>> {
-    post(
-        move |State(app_state),
-              query: Result<Query<QueryParams>, QueryRejection>,
-              request: Request<Body>| async move {
-            let adapter = protocol_adapter(&request, DownstreamProtocol::Openai);
-            let result = match query {
-                Ok(Query(QueryParams(params))) => {
-                    openai_utility_handler(
-                        app_state,
-                        params,
-                        request,
-                        downstream_path,
-                        request_operation,
-                    )
-                    .await
-                }
-                Err(_) => Err(extractor_rejection_error("query")),
-            };
-            adapt_handler_result(adapter, result)
-        },
-    )
-}
-
-fn images_route(operation: RequestOperation) -> MethodRouter<Arc<AppState>> {
-    post(
-        move |State(app_state),
-              query: Result<Query<QueryParams>, QueryRejection>,
-              request: Request<Body>| async move {
-            let adapter = protocol_adapter(&request, DownstreamProtocol::Openai);
-            let result = match query {
-                Ok(Query(QueryParams(params))) => {
-                    images_proxy_handler(app_state, params, request, operation).await
-                }
-                Err(_) => Err(extractor_rejection_error("query")),
-            };
-            adapt_handler_result(adapter, result)
-        },
-    )
-}
-
-fn models_route(downstream_protocol: DownstreamProtocol) -> MethodRouter<Arc<AppState>> {
-    get(
-        move |State(app_state),
-              query: Result<Query<QueryParams>, QueryRejection>,
-              request: Request<Body>| async move {
-            let adapter = protocol_adapter(&request, downstream_protocol);
-            let result = match query {
-                Ok(Query(QueryParams(params))) => {
-                    list_models_handler(app_state, params, request, downstream_protocol).await
-                }
-                Err(_) => Err(extractor_rejection_error("query")),
-            };
-            adapt_handler_result(adapter, result)
-        },
-    )
-}
-
-fn add_generation_routes(
-    router: StateRouter,
-    downstream_protocol: DownstreamProtocol,
-    paths: &[&'static str],
-) -> StateRouter {
-    paths.iter().fold(router, |router, path| {
-        router.route(path, generation_route(downstream_protocol))
+    post(move |State(app_state), request: Request<Body>| async move {
+        let adapter = protocol_adapter(&request, DownstreamProtocol::Openai);
+        let result = match parse_proxy_query(&request) {
+            Ok(params) => {
+                openai_utility_handler(
+                    app_state,
+                    params,
+                    request,
+                    downstream_path,
+                    request_operation,
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
+        adapt_handler_result(adapter, result)
     })
 }
 
-fn add_openai_utility_routes(
-    router: StateRouter,
-    paths: &[(&'static str, &'static str, RequestOperation)],
-) -> StateRouter {
-    paths.iter().fold(
-        router,
-        |router, (route_path, downstream_path, operation)| {
-            router.route(
-                route_path,
-                openai_utility_route(downstream_path, *operation),
-            )
+fn images_route(operation: RequestOperation) -> MethodRouter<Arc<AppState>> {
+    post(move |State(app_state), request: Request<Body>| async move {
+        let adapter = protocol_adapter(&request, DownstreamProtocol::Openai);
+        let result = match parse_proxy_query(&request) {
+            Ok(params) => images_proxy_handler(app_state, params, request, operation).await,
+            Err(error) => Err(error),
+        };
+        adapt_handler_result(adapter, result)
+    })
+}
+
+fn models_route(downstream_protocol: DownstreamProtocol) -> MethodRouter<Arc<AppState>> {
+    get(move |State(app_state), request: Request<Body>| async move {
+        let selected_protocol = request
+            .extensions()
+            .get::<ResolvedProxySurface>()
+            .map_or(downstream_protocol, |resolved| resolved.protocol);
+        let adapter = protocol_adapter(&request, selected_protocol);
+        let result = match parse_proxy_query(&request) {
+            Ok(params) => list_models_handler(app_state, params, request, selected_protocol).await,
+            Err(error) => Err(error),
+        };
+        adapt_handler_result(adapter, result)
+    })
+}
+
+fn model_detail_route(downstream_protocol: DownstreamProtocol) -> MethodRouter<Arc<AppState>> {
+    get(
+        move |path: Result<Path<String>, PathRejection>,
+              State(app_state),
+              request: Request<Body>| async move {
+            let selected_protocol = request
+                .extensions()
+                .get::<ResolvedProxySurface>()
+                .map_or(downstream_protocol, |resolved| resolved.protocol);
+            let adapter = protocol_adapter(&request, selected_protocol);
+            let result = match (path, parse_proxy_query(&request)) {
+                (Err(_), _) => Err(extractor_rejection_error("path")),
+                (_, Err(error)) => Err(error),
+                (Ok(Path(model_id)), Ok(params)) => {
+                    retrieve_model_handler(app_state, params, request, selected_protocol, model_id)
+                        .await
+                }
+            };
+            adapt_handler_result(adapter, result)
         },
     )
 }
 
-fn nest_router_variants(
-    router: StateRouter,
-    include_root_routes: bool,
-    version_prefixes: &[&'static str],
-    downstream_protocol: DownstreamProtocol,
-) -> StateRouter {
-    let router = configure_protocol_rejections(router, downstream_protocol);
-    let router_variants = version_prefixes
-        .iter()
-        .fold(create_state_router(), |router_variants, version_prefix| {
-            router_variants.nest(version_prefix, router.clone())
-        });
-
-    let router = if include_root_routes {
-        router_variants.merge(router)
-    } else {
-        router_variants
-    };
-    configure_protocol_rejections(router, downstream_protocol)
+#[cfg(test)]
+pub(super) fn create_directory_test_routes(downstream_protocol: DownstreamProtocol) -> StateRouter {
+    create_state_router()
+        .route("/models", models_route(downstream_protocol))
+        .route(
+            "/models/{*model_resource}",
+            model_detail_route(downstream_protocol),
+        )
 }
 
-fn configure_protocol_rejections(
-    router: StateRouter,
-    downstream_protocol: DownstreamProtocol,
-) -> StateRouter {
+#[cfg(test)]
+pub(super) fn create_dynamic_surface_test_routes() -> StateRouter {
+    create_published_proxy_routes()
+}
+
+fn configure_protocol_rejections(router: StateRouter) -> StateRouter {
     router
-        .fallback(move |request: Request<Body>| async move {
-            protocol_adapter(&request, downstream_protocol)
+        .fallback(|request: Request<Body>| async move {
+            protocol_adapter(&request, DownstreamProtocol::Openai)
                 .router_rejection_response(RouterRejection::RouteNotFound)
         })
-        .method_not_allowed_fallback(move |request: Request<Body>| async move {
-            protocol_adapter(&request, downstream_protocol)
-                .router_rejection_response(RouterRejection::MethodNotAllowed)
+        .method_not_allowed_fallback(|request: Request<Body>| async move {
+            let mut headers = axum::http::HeaderMap::new();
+            if let Some(pattern) = request
+                .extensions()
+                .get::<ResolvedProxySurface>()
+                .and_then(|resolved| resolved.binding_pattern.as_deref())
+            {
+                let allowed = binding_groups()
+                    .into_iter()
+                    .filter(|group| group.pattern == pattern)
+                    .map(|group| match group.method {
+                        HttpMethod::Get => "GET, HEAD",
+                        HttpMethod::Post => "POST",
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if let Ok(value) = HeaderValue::from_str(&allowed) {
+                    headers.insert(ALLOW, value);
+                }
+            }
+            protocol_adapter(&request, DownstreamProtocol::Openai)
+                .router_rejection_response_with_headers(RouterRejection::MethodNotAllowed, headers)
         })
 }
 
-pub(super) fn create_openai_router() -> StateRouter {
-    let router = add_generation_routes(
-        create_state_router(),
-        DownstreamProtocol::Openai,
-        &["/chat/completions"],
-    );
-    let router = add_openai_utility_routes(
-        router,
-        &[
-            ("/embeddings", "embeddings", RequestOperation::Embedding),
-            ("/rerank", "rerank", RequestOperation::Rerank),
-        ],
+fn gemini_action_route() -> MethodRouter<Arc<AppState>> {
+    post(
+        |path: Result<Path<String>, PathRejection>, State(app_state), request: Request<Body>| async move {
+            let adapter = protocol_adapter(&request, DownstreamProtocol::Gemini);
+            let result = match (path, parse_proxy_query(&request)) {
+                (Err(_), _) => Err(extractor_rejection_error("path")),
+                (_, Err(error)) => Err(error),
+                (Ok(Path(path_segment)), Ok(query_params)) => {
+                    handle_gemini_request(app_state, path_segment, query_params, request).await
+                }
+            };
+            adapt_handler_result(adapter, result)
+        },
     )
-    .route(
-        "/images/generations",
-        images_route(RequestOperation::ImageGeneration),
-    )
-    .route("/images/edits", images_route(RequestOperation::ImageEdit))
-    .route("/models", models_route(DownstreamProtocol::Openai));
-
-    nest_router_variants(router, true, &["/v1"], DownstreamProtocol::Openai)
 }
 
-pub(super) fn create_anthropic_router() -> StateRouter {
-    let router = add_generation_routes(
-        create_state_router(),
-        DownstreamProtocol::Anthropic,
-        &["/messages"],
-    )
-    .route("/models", models_route(DownstreamProtocol::Anthropic));
-
-    nest_router_variants(router, true, &["/v1"], DownstreamProtocol::Anthropic)
+fn route_for_group(group: &BindingGroup) -> MethodRouter<Arc<AppState>> {
+    let protocol = match group.protocol_policy {
+        ProtocolPolicy::Fixed(protocol) => protocol,
+        ProtocolPolicy::AggregateModels => DownstreamProtocol::Openai,
+    };
+    match group.endpoint_ids.as_slice() {
+        [EndpointId::ModelsList] => models_route(protocol),
+        [EndpointId::ModelsRetrieve] => model_detail_route(protocol),
+        [EndpointId::ChatCompletions | EndpointId::Responses | EndpointId::Messages] => {
+            generation_route(protocol)
+        }
+        [EndpointId::Embeddings] => openai_utility_route("embeddings", RequestOperation::Embedding),
+        [EndpointId::Rerank] => openai_utility_route("rerank", RequestOperation::Rerank),
+        [EndpointId::ImagesGenerations] => images_route(RequestOperation::ImageGeneration),
+        [EndpointId::ImagesEdits] => images_route(RequestOperation::ImageEdit),
+        ids if ids.iter().all(|id| {
+            matches!(
+                id,
+                EndpointId::GeminiGenerate
+                    | EndpointId::GeminiStream
+                    | EndpointId::GeminiCountTokens
+            )
+        }) =>
+        {
+            gemini_action_route()
+        }
+        _ => unreachable!("unsupported published route binding group"),
+    }
 }
 
-pub(super) fn create_responses_router() -> StateRouter {
-    let router = add_generation_routes(
-        create_state_router(),
-        DownstreamProtocol::Responses,
-        &["/responses"],
-    )
-    .route("/models", models_route(DownstreamProtocol::Responses));
-
-    nest_router_variants(router, true, &["/v1"], DownstreamProtocol::Responses)
-}
-
-pub(super) fn create_gemini_router() -> StateRouter {
-    let router = create_state_router()
-        .route("/models", models_route(DownstreamProtocol::Gemini))
-        .route(
-            "/models/{*model_action_segment}",
-            post(
-                |path: Result<Path<String>, PathRejection>,
-                 query: Result<Query<QueryParams>, QueryRejection>,
-                 State(app_state),
-                 request: Request<Body>| async move {
-                    let adapter = protocol_adapter(&request, DownstreamProtocol::Gemini);
-                    let result = match (path, query) {
-                        (Err(_), _) => Err(extractor_rejection_error("path")),
-                        (_, Err(_)) => Err(extractor_rejection_error("query")),
-                        (Ok(Path(path_segment)), Ok(Query(QueryParams(query_params)))) => {
-                            handle_gemini_request(app_state, path_segment, query_params, request)
-                                .await
-                        }
-                    };
-                    adapt_handler_result(adapter, result)
-                },
-            ),
-        );
-
-    nest_router_variants(
-        router,
-        true,
-        &["/v1beta", "/v1"],
-        DownstreamProtocol::Gemini,
-    )
+/// Registers every pattern exactly once, merging GET and POST on shared model
+/// catch-alls. The route contract remains the only source of public URLs.
+pub(super) fn create_published_proxy_routes() -> StateRouter {
+    let mut patterns: BTreeMap<String, MethodRouter<Arc<AppState>>> = BTreeMap::new();
+    for group in binding_groups() {
+        let route = route_for_group(&group);
+        match patterns.entry(group.pattern) {
+            Entry::Vacant(entry) => {
+                entry.insert(route);
+            }
+            Entry::Occupied(mut entry) => {
+                let _ = entry.insert(entry.get().clone().merge(route));
+            }
+        }
+    }
+    let router = patterns
+        .into_iter()
+        .fold(create_state_router(), |router, (pattern, method_router)| {
+            router.route(&pattern, method_router)
+        });
+    configure_protocol_rejections(router)
 }

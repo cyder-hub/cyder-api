@@ -10,6 +10,7 @@ use std::{
 use axum::{
     Router,
     body::{Body, to_bytes},
+    extract::ConnectInfo,
     http::{HeaderValue, Request, StatusCode, header},
 };
 use tokio::sync::oneshot;
@@ -149,10 +150,15 @@ fn router(exporter: Arc<PrometheusExporter>) -> Router {
 }
 
 fn request(uri: &str) -> Request<Body> {
-    Request::builder()
+    let mut request = Request::builder()
         .uri(uri)
         .body(Body::empty())
-        .expect("request fixture should build")
+        .expect("request fixture should build");
+    // The owned HTTP accept loop supplies the peer address before Router entry.
+    request.extensions_mut().insert(ConnectInfo(
+        "127.0.0.1:31002".parse::<std::net::SocketAddr>().unwrap(),
+    ));
+    request
 }
 
 async fn body(response: Response<Body>) -> String {

@@ -1,4 +1,4 @@
-schema_version: 12
+schema_version: 13
 release: R10.6/R10.8, R10.4/R10.7, and R10.5/R10.9
 
 product_boundary:
@@ -108,36 +108,59 @@ channels:
       - { api_id: rerank, operations: [RERANK], upstream_protocol: OPENAI, supports_streaming: false, default_conversation: false }
 
 routes:
-  - downstream_protocol: OPENAI
+  - entry: OPENAI
     public_prefix: /ai/openai
     versions: [unversioned, v1]
     endpoints:
-      - { path: /chat/completions, method: POST, operation: CONVERSATION }
-      - { path: /images/generations, method: POST, operation: IMAGE_GENERATION }
-      - { path: /images/edits, method: POST, operation: IMAGE_EDIT }
-      - { path: /embeddings, method: POST, operation: EMBEDDING }
-      - { path: /rerank, method: POST, operation: RERANK }
-      - { path: /models, method: GET, operation: LOCAL_MODELS_DIRECTORY }
-  - downstream_protocol: RESPONSES
-    public_prefix: /ai/responses
-    versions: [unversioned, v1]
-    endpoints:
-      - { path: /responses, method: POST, operation: CONVERSATION }
-      - { path: /models, method: GET, operation: LOCAL_MODELS_DIRECTORY }
-  - downstream_protocol: ANTHROPIC
+      - { path: /chat/completions, method: POST, operation: CONVERSATION, policy: OPENAI }
+      - { path: /responses, method: POST, operation: CONVERSATION, policy: RESPONSES }
+      - { path: /embeddings, method: POST, operation: EMBEDDING, policy: OPENAI }
+      - { path: /rerank, method: POST, operation: RERANK, policy: OPENAI }
+      - { path: /images/generations, method: POST, operation: IMAGE_GENERATION, policy: OPENAI }
+      - { path: /images/edits, method: POST, operation: IMAGE_EDIT, policy: OPENAI }
+      - { path: /models, method: GET, operation: LOCAL_MODELS_DIRECTORY, policy: OPENAI }
+      - { path: "/models/{id}", method: GET, operation: LOCAL_MODEL_DETAIL, policy: OPENAI }
+  - entry: ANTHROPIC
     public_prefix: /ai/anthropic
     versions: [unversioned, v1]
     endpoints:
-      - { path: /messages, method: POST, operation: CONVERSATION }
-      - { path: /models, method: GET, operation: LOCAL_MODELS_DIRECTORY }
-  - downstream_protocol: GEMINI
+      - { path: /messages, method: POST, operation: CONVERSATION, policy: ANTHROPIC }
+      - { path: /models, method: GET, operation: LOCAL_MODELS_DIRECTORY, policy: ANTHROPIC }
+      - { path: "/models/{id}", method: GET, operation: LOCAL_MODEL_DETAIL, policy: ANTHROPIC }
+  - entry: GEMINI
     public_prefix: /ai/gemini
     versions: [unversioned, v1, v1beta]
     endpoints:
-      - { path: "/models/{model}:generateContent", method: POST, operation: CONVERSATION }
-      - { path: "/models/{model}:streamGenerateContent", method: POST, operation: CONVERSATION }
-      - { path: "/models/{model}:countTokens", method: POST, operation: COUNT_TOKENS }
-      - { path: /models, method: GET, operation: LOCAL_MODELS_DIRECTORY }
+      - { path: "/models/{id}:generateContent", method: POST, operation: CONVERSATION, policy: GEMINI }
+      - { path: "/models/{id}:streamGenerateContent", method: POST, operation: CONVERSATION, policy: GEMINI }
+      - { path: "/models/{id}:countTokens", method: POST, operation: COUNT_TOKENS, policy: GEMINI }
+      - { path: /models, method: GET, operation: LOCAL_MODELS_DIRECTORY, policy: GEMINI }
+      - { path: "/models/{id}", method: GET, operation: LOCAL_MODEL_DETAIL, policy: GEMINI }
+  - entry: AGGREGATE
+    public_prefix: /ai
+    versions: [unversioned, v1]
+    endpoints:
+      - { path: /chat/completions, method: POST, operation: CONVERSATION, policy: OPENAI }
+      - { path: /responses, method: POST, operation: CONVERSATION, policy: RESPONSES }
+      - { path: /messages, method: POST, operation: CONVERSATION, policy: ANTHROPIC }
+      - { path: /embeddings, method: POST, operation: EMBEDDING, policy: OPENAI }
+      - { path: /rerank, method: POST, operation: RERANK, policy: OPENAI }
+      - { path: /images/generations, method: POST, operation: IMAGE_GENERATION, policy: OPENAI }
+      - { path: /images/edits, method: POST, operation: IMAGE_EDIT, policy: OPENAI }
+      - { path: "/models/{id}:generateContent", method: POST, operation: CONVERSATION, policy: GEMINI }
+      - { path: "/models/{id}:streamGenerateContent", method: POST, operation: CONVERSATION, policy: GEMINI }
+      - { path: "/models/{id}:countTokens", method: POST, operation: COUNT_TOKENS, policy: GEMINI }
+      - { path: /models, method: GET, operation: LOCAL_MODELS_DIRECTORY, policy: AGGREGATE_MODELS }
+      - { path: "/models/{id}", method: GET, operation: LOCAL_MODEL_DETAIL, policy: AGGREGATE_MODELS }
+  - entry: AGGREGATE
+    public_prefix: /ai
+    versions: [v1beta]
+    endpoints:
+      - { path: "/models/{id}:generateContent", method: POST, operation: CONVERSATION, policy: GEMINI }
+      - { path: "/models/{id}:streamGenerateContent", method: POST, operation: CONVERSATION, policy: GEMINI }
+      - { path: "/models/{id}:countTokens", method: POST, operation: COUNT_TOKENS, policy: GEMINI }
+      - { path: /models, method: GET, operation: LOCAL_MODELS_DIRECTORY, policy: GEMINI }
+      - { path: "/models/{id}", method: GET, operation: LOCAL_MODEL_DETAIL, policy: GEMINI }
 
 generation_cells:
   - { downstream: OPENAI, upstream: OPENAI, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix] }
@@ -158,7 +181,7 @@ generation_cells:
   - { downstream: GEMINI, upstream: GEMINI, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix] }
 
 image_generation:
-  public_routes: [/ai/openai/images/generations, /ai/openai/v1/images/generations, /ai/openai/images/edits, /ai/openai/v1/images/edits]
+  public_routes: [/ai/openai/images/generations, /ai/openai/v1/images/generations, /ai/images/generations, /ai/v1/images/generations, /ai/openai/images/edits, /ai/openai/v1/images/edits, /ai/images/edits, /ai/v1/images/edits]
   max_business_dispatches: 1
   remote_image_fetch: false
   channels:
@@ -181,10 +204,30 @@ image_generation:
   evidence: [r102-native-generation, r102-native-edit, r102-native-aliases, r102-logical-image-acl, r102-independent-image-reject, r102-gemini-bridge, r102-gemini-stream-reject, r102-vertex-bridge, r102-gemini-compatible-bridge, r10608-cli-images, r10608-cli-conversation-images, r10608-siliconflow-images, r104r107-openrouter-images, r104r107-openrouter-image-formats, r104r107-image-stream, r104r107-buffered-json-stream, r104r107-conversation-images, r104r107-usage-ownership, r104r107-zen-image-refusal, r105r109-xai-images, r105r109-xai-tool, r105r109-newapi-images, r105r109-newapi-conversation-images, r102-image-boundaries, r102-image-capacity, r102-artifact-degraded, r102-minio-object-store, r102-minio-artifact]
 
 utilities:
-  - { name: models, route: /models, method: GET, exposed_on: [OPENAI, RESPONSES, ANTHROPIC, GEMINI], allowed_upstreams: [], evidence: [r102-utility-contracts] }
-  - { name: embeddings, route: "/ai/openai/{version}/embeddings", method: POST, exposed_on: [OPENAI], allowed_upstreams: [OPENAI], evidence: [r102-utility-contracts, r10608-siliconflow-embedding, r104r107-utility, r105r109-newapi-utility] }
-  - { name: rerank, route: "/ai/openai/{version}/rerank", method: POST, exposed_on: [OPENAI], allowed_upstreams: [OPENAI], evidence: [r102-utility-contracts, r10608-siliconflow-rerank, r104r107-utility, r104r107-rerank-unknown, r105r109-newapi-utility] }
-  - { name: countTokens, route: "/ai/gemini/{version}/models/{model}:countTokens", method: POST, exposed_on: [GEMINI], allowed_upstreams: [GEMINI], evidence: [r102-utility-contracts] }
+  - name: models
+    routes: [/ai/openai/models, /ai/openai/v1/models, /ai/anthropic/models, /ai/anthropic/v1/models, /ai/gemini/models, /ai/gemini/v1/models, /ai/gemini/v1beta/models, /ai/models, /ai/v1/models, /ai/v1beta/models, "/ai/openai/models/{id}", "/ai/openai/v1/models/{id}", "/ai/anthropic/models/{id}", "/ai/anthropic/v1/models/{id}", "/ai/gemini/models/{id}", "/ai/gemini/v1/models/{id}", "/ai/gemini/v1beta/models/{id}", "/ai/models/{id}", "/ai/v1/models/{id}", "/ai/v1beta/models/{id}"]
+    method: GET
+    exposed_on: [OPENAI, RESPONSES, ANTHROPIC, GEMINI]
+    allowed_upstreams: []
+    evidence: [r102-utility-contracts]
+  - name: embeddings
+    routes: [/ai/openai/embeddings, /ai/openai/v1/embeddings, /ai/embeddings, /ai/v1/embeddings]
+    method: POST
+    exposed_on: [OPENAI]
+    allowed_upstreams: [OPENAI]
+    evidence: [r102-utility-contracts, r10608-siliconflow-embedding, r104r107-utility, r105r109-newapi-utility]
+  - name: rerank
+    routes: [/ai/openai/rerank, /ai/openai/v1/rerank, /ai/rerank, /ai/v1/rerank]
+    method: POST
+    exposed_on: [OPENAI]
+    allowed_upstreams: [OPENAI]
+    evidence: [r102-utility-contracts, r10608-siliconflow-rerank, r104r107-utility, r104r107-rerank-unknown, r105r109-newapi-utility]
+  - name: countTokens
+    routes: ["/ai/gemini/models/{id}:countTokens", "/ai/gemini/v1/models/{id}:countTokens", "/ai/gemini/v1beta/models/{id}:countTokens", "/ai/models/{id}:countTokens", "/ai/v1/models/{id}:countTokens", "/ai/v1beta/models/{id}:countTokens"]
+    method: POST
+    exposed_on: [GEMINI]
+    allowed_upstreams: [GEMINI]
+    evidence: [r102-utility-contracts]
 
 usage:
   schema_version: 2

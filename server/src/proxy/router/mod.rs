@@ -1,17 +1,13 @@
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use axum::{
     body::Body,
-    extract::{
-        OriginalUri, Path, Query, Request, State,
-        rejection::{PathRejection, QueryRejection},
-    },
+    extract::{OriginalUri, Path, Request, State, rejection::PathRejection},
     http::{HeaderName, HeaderValue, Method, header::CACHE_CONTROL},
     middleware::{self, Next},
     response::Response,
     routing::{MethodRouter, get, post},
 };
-use serde::{Deserialize, Deserializer, de::Error as _};
 use tower_http::cors::{AllowHeaders, Any, CorsLayer};
 use tower_http::set_header::SetResponseHeaderLayer;
 
@@ -27,11 +23,12 @@ use {
 use crate::service::lifecycle::WorkerPolicy;
 
 use super::gemini::handle_gemini_request;
-use super::handlers::{list_models_handler, openai_utility_handler};
+use super::handlers::{list_models_handler, openai_utility_handler, retrieve_model_handler};
 use super::images::images_proxy_handler;
 use super::request_context::{
     ProxyRequestContext, ProxyRequestControl, X_CLIENT_REQUEST_ID, X_REQUEST_ID,
 };
+use super::request_query::ProxyQuery;
 use super::unified::unified_proxy_handler;
 use super::{
     ExecutionStage, ProtocolErrorResponseAdapter, ProxyError, ProxyErrorCode, ResponseVisibility,
@@ -39,12 +36,10 @@ use super::{
 };
 
 mod lifecycle_body;
+mod resolution;
 mod routes;
 mod surface;
 
-use routes::{
-    create_anthropic_router, create_gemini_router, create_openai_router, create_responses_router,
-};
 use surface::ProtocolSurface;
 #[cfg(test)]
 pub(crate) use surface::public_proxy_cors_layer;
@@ -77,40 +72,36 @@ fn create_proxy_router_with_process_metrics(
     process_metrics: Arc<ProcessMetrics>,
     lifecycle: Arc<AppLifecycle>,
 ) -> StateRouter {
-    let openai = ProtocolSurface::new(
-        DownstreamProtocol::Openai,
-        Arc::clone(&client_identity_resolver),
-        Arc::clone(&process_metrics),
-        Arc::clone(&lifecycle),
-    )
-    .bind(create_openai_router());
-    let responses = ProtocolSurface::new(
-        DownstreamProtocol::Responses,
-        Arc::clone(&client_identity_resolver),
-        Arc::clone(&process_metrics),
-        Arc::clone(&lifecycle),
-    )
-    .bind(create_responses_router());
-    let anthropic = ProtocolSurface::new(
-        DownstreamProtocol::Anthropic,
-        Arc::clone(&client_identity_resolver),
-        Arc::clone(&process_metrics),
-        Arc::clone(&lifecycle),
-    )
-    .bind(create_anthropic_router());
-    let gemini = ProtocolSurface::new(
-        DownstreamProtocol::Gemini,
-        client_identity_resolver,
-        process_metrics,
-        lifecycle,
-    )
-    .bind(create_gemini_router());
+    ProtocolSurface::dynamic(client_identity_resolver, process_metrics, lifecycle)
+        .bind(routes::create_published_proxy_routes())
+}
 
-    create_state_router()
-        .nest("/openai", openai)
-        .nest("/anthropic", anthropic)
-        .nest("/responses", responses)
-        .nest("/gemini", gemini)
+#[cfg(test)]
+pub(crate) fn create_directory_test_router(
+    client_identity_resolver: Arc<ClientIdentityResolver>,
+    app_state: &Arc<AppState>,
+    downstream_protocol: DownstreamProtocol,
+) -> StateRouter {
+    ProtocolSurface::new(
+        downstream_protocol,
+        client_identity_resolver,
+        Arc::clone(app_state.process_metrics()),
+        app_state.proxy_lifecycle(),
+    )
+    .bind(routes::create_directory_test_routes(downstream_protocol))
+}
+
+#[cfg(test)]
+pub(crate) fn create_dynamic_surface_test_router(
+    client_identity_resolver: Arc<ClientIdentityResolver>,
+    app_state: &Arc<AppState>,
+) -> StateRouter {
+    ProtocolSurface::dynamic(
+        client_identity_resolver,
+        Arc::clone(app_state.process_metrics()),
+        app_state.proxy_lifecycle(),
+    )
+    .bind(routes::create_dynamic_surface_test_routes())
 }
 
 #[cfg(test)]

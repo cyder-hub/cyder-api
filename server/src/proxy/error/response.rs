@@ -86,6 +86,28 @@ impl ProtocolErrorResponseAdapter {
         self.router_rejection_response_with_headers(rejection, HeaderMap::new())
     }
 
+    /// HTTP-only local directory 404. Its caller owns terminal observation;
+    /// there is deliberately no persistent ProxyErrorCode for this case.
+    pub(crate) fn local_model_not_found_response(&self) -> Response<Body> {
+        let category = match self.downstream_protocol {
+            DownstreamProtocol::Openai | DownstreamProtocol::Responses => "invalid_request_error",
+            DownstreamProtocol::Anthropic => "not_found_error",
+            DownstreamProtocol::Gemini => "NOT_FOUND",
+        };
+        self.render(
+            ProtocolResponseFact {
+                status: StatusCode::NOT_FOUND,
+                code: "model_not_found",
+                category,
+                message: "Model not found.",
+                upstream_error: None,
+                credit_balance: None,
+            },
+            None,
+            HeaderMap::new(),
+        )
+    }
+
     pub(crate) fn router_rejection_response_with_headers(
         &self,
         rejection: RouterRejection,

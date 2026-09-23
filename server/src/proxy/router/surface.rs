@@ -1,4 +1,7 @@
 use super::lifecycle_body::guard_response_body;
+#[cfg(test)]
+use super::resolution::fixed_proxy_surface;
+use super::resolution::{ResolvedProxySurface, SurfaceSelectionError, resolve_proxy_surface};
 use super::*;
 #[cfg(test)]
 use crate::proxy::ProxyCancellationContext;
@@ -77,13 +80,21 @@ fn request_duration_ms(request_context: &ProxyRequestContext) -> i64 {
 
 #[derive(Clone)]
 pub(super) struct ProtocolSurface {
-    downstream_protocol: DownstreamProtocol,
+    resolution_mode: SurfaceResolutionMode,
     client_identity_resolver: Arc<ClientIdentityResolver>,
     process_metrics: Arc<ProcessMetrics>,
     lifecycle: Arc<AppLifecycle>,
 }
 
+#[derive(Clone, Copy)]
+enum SurfaceResolutionMode {
+    #[cfg(test)]
+    Fixed(DownstreamProtocol),
+    Dynamic,
+}
+
 impl ProtocolSurface {
+    #[cfg(test)]
     pub(super) fn new(
         downstream_protocol: DownstreamProtocol,
         client_identity_resolver: Arc<ClientIdentityResolver>,
@@ -91,7 +102,20 @@ impl ProtocolSurface {
         lifecycle: Arc<AppLifecycle>,
     ) -> Self {
         Self {
-            downstream_protocol,
+            resolution_mode: SurfaceResolutionMode::Fixed(downstream_protocol),
+            client_identity_resolver,
+            process_metrics,
+            lifecycle,
+        }
+    }
+
+    pub(super) fn dynamic(
+        client_identity_resolver: Arc<ClientIdentityResolver>,
+        process_metrics: Arc<ProcessMetrics>,
+        lifecycle: Arc<AppLifecycle>,
+    ) -> Self {
+        Self {
+            resolution_mode: SurfaceResolutionMode::Dynamic,
             client_identity_resolver,
             process_metrics,
             lifecycle,
@@ -99,15 +123,17 @@ impl ProtocolSurface {
     }
 
     pub(super) fn bind(self, router: StateRouter) -> StateRouter {
-        let downstream_protocol = self.downstream_protocol;
+        let resolution_mode = self.resolution_mode;
         let resolver = self.client_identity_resolver;
         let process_metrics = self.process_metrics;
         let lifecycle = self.lifecycle;
 
         router
+            .layer(middleware::from_fn(resolution_error_middleware))
             .layer(middleware::from_fn(move |request, next| {
                 let lifecycle = Arc::clone(&lifecycle);
                 async move {
+                    let downstream_protocol = resolved_protocol(&request);
                     request_lifecycle_middleware(lifecycle, downstream_protocol, request, next)
                         .await
                 }
@@ -116,6 +142,7 @@ impl ProtocolSurface {
             .layer(middleware::from_fn(move |request, next| {
                 let resolver = Arc::clone(&resolver);
                 async move {
+                    let downstream_protocol = resolved_protocol(&request);
                     proxy_client_identity_middleware(resolver, downstream_protocol, request, next)
                         .await
                 }
@@ -123,6 +150,7 @@ impl ProtocolSurface {
             .layer(middleware::from_fn(move |request, next| {
                 let process_metrics = Arc::clone(&process_metrics);
                 async move {
+                    let downstream_protocol = resolved_protocol(&request);
                     request_identity_middleware(downstream_protocol, process_metrics, request, next)
                         .await
                 }
@@ -135,7 +163,72 @@ impl ProtocolSurface {
                 HeaderName::from_static("x-content-type-options"),
                 HeaderValue::from_static("nosniff"),
             ))
+            .layer(middleware::from_fn(move |request, next| async move {
+                resolution_middleware(resolution_mode, request, next).await
+            }))
     }
+}
+
+fn resolved_protocol(request: &Request<Body>) -> DownstreamProtocol {
+    request
+        .extensions()
+        .get::<ResolvedProxySurface>()
+        .expect("proxy surface resolution must precede request identity")
+        .protocol
+}
+
+async fn resolution_middleware(
+    mode: SurfaceResolutionMode,
+    mut request: Request<Body>,
+    next: Next,
+) -> Response {
+    let raw_query = request.uri().query().unwrap_or_default();
+    let resolution = match mode {
+        #[cfg(test)]
+        SurfaceResolutionMode::Fixed(protocol) => fixed_proxy_surface(protocol, raw_query),
+        SurfaceResolutionMode::Dynamic => resolve_proxy_surface(
+            request.method(),
+            request.uri().path(),
+            request.headers(),
+            raw_query,
+        ),
+    };
+    request.extensions_mut().insert(resolution);
+    next.run(request).await
+}
+
+async fn resolution_error_middleware(request: Request<Body>, next: Next) -> Response {
+    let resolved = request
+        .extensions()
+        .get::<ResolvedProxySurface>()
+        .expect("proxy surface resolution must precede error adaptation");
+    let Some(error) = resolved.selection_error else {
+        return next.run(request).await;
+    };
+    let context = request
+        .extensions()
+        .get::<Arc<ProxyRequestContext>>()
+        .cloned()
+        .expect("request identity must precede resolution error adaptation");
+    let (public_message, operator_message) = match error {
+        SurfaceSelectionError::InvalidQuery => (
+            "The request query parameters are invalid.",
+            "proxy query decoding failed",
+        ),
+        SurfaceSelectionError::ConflictingDirectoryHints => (
+            "The model directory protocol hints conflict.",
+            "conflicting model directory protocol hints",
+        ),
+    };
+    ProtocolErrorResponseAdapter::for_request(resolved.protocol, context).proxy_error_response(
+        ProxyError::gateway(
+            ProxyErrorCode::InvalidRequestError,
+            ExecutionStage::Parse,
+            ResponseVisibility::NotVisible,
+            Some(public_message.to_owned()),
+            operator_message,
+        ),
+    )
 }
 
 async fn request_lifecycle_middleware(

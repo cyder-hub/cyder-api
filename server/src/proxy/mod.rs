@@ -1,6 +1,7 @@
 mod auth;
 mod cancellation;
 mod conversation;
+pub mod endpoint_contract;
 mod error;
 mod gemini;
 mod handlers;
@@ -11,6 +12,7 @@ mod models;
 mod pipeline;
 mod request;
 mod request_context;
+mod request_query;
 mod requested_model;
 mod response_materializer;
 mod router;
@@ -23,6 +25,8 @@ mod utility;
 mod channel_extension_regression;
 #[cfg(test)]
 mod direct_execution_regression;
+#[cfg(test)]
+mod entrypoints_regression;
 #[cfg(test)]
 mod error_contract_regression;
 

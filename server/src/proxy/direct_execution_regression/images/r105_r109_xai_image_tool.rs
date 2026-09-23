@@ -33,7 +33,7 @@ async fn r105_r109_xai_image_tool_keeps_local_component_but_sends_no_tool_model(
         }
         let (response, request_id) = fixture
             .post_json(
-                "/responses/v1/responses",
+                "/openai/v1/responses",
                 json!({
                     "model":fixture.requested_model,"input":"draw a poster","tools":[tool]
                 }),
@@ -105,7 +105,7 @@ async fn r105_r109_xai_image_tool_missing_default_or_denied_acl_dispatches_zero_
     .await;
     let (response, _) = missing
         .post_json(
-            "/responses/v1/responses",
+            "/openai/v1/responses",
             json!({
                 "model":missing.requested_model,"input":"draw","tools":[{"type":"image_generation"}]
             }),
@@ -127,7 +127,7 @@ async fn r105_r109_xai_image_tool_missing_default_or_denied_acl_dispatches_zero_
     denied.allow_primary_but_deny_hosted_tool().await;
     let (response, _) = denied
         .post_json(
-            "/responses/v1/responses",
+            "/openai/v1/responses",
             json!({
                 "model":denied.requested_model,"input":"draw","tools":[{"type":"image_generation"}]
             }),
@@ -162,7 +162,7 @@ async fn r105_r109_xai_image_tool_rejects_explicit_model_and_extra_controls_befo
     ] {
         let (response, _) = fixture
             .post_json(
-                "/responses/v1/responses",
+                "/openai/v1/responses",
                 json!({
                     "model":fixture.requested_model,"input":"draw","tools":[tool]
                 }),
@@ -216,7 +216,7 @@ async fn r105_r109_xai_image_tool_disabled_binding_and_foreign_explicit_name_dis
     fixture.app_state.catalog().reload().await;
     let (response, _) = fixture
         .post_json(
-            "/responses/v1/responses",
+            "/openai/v1/responses",
             json!({
                 "model":fixture.requested_model,"input":"draw","tools":[{"type":"image_generation"}]
             }),
@@ -228,7 +228,7 @@ async fn r105_r109_xai_image_tool_disabled_binding_and_foreign_explicit_name_dis
         .await;
     let (response, _) = fixture
         .post_json(
-            "/responses/v1/responses",
+            "/openai/v1/responses",
             json!({
                 "model":fixture.requested_model,"input":"draw",
                 "tools":[{"type":"image_generation","model":"foreign-image-binding"}]
@@ -324,7 +324,7 @@ async fn r105_r109_xai_image_tool_multiple_calls_and_no_call_have_distinct_facts
         fixture
             .create_and_select_hosted_image_tool("local-image-binding")
             .await;
-        let (response,request_id)=fixture.post_json("/responses/v1/responses",json!({
+        let (response,request_id)=fixture.post_json("/openai/v1/responses",json!({
             "model":fixture.requested_model,"input":"draw if needed","tools":[{"type":"image_generation"}]
         })).await;
         assert_eq!(consume(response).await.0, StatusCode::OK);
@@ -396,7 +396,7 @@ async fn r105_r109_xai_image_tool_stream_deduplicates_final_and_records_failed_t
         .await;
     let (response, request_id) = fixture
         .post_json(
-            "/responses/v1/responses",
+            "/openai/v1/responses",
             json!({
                 "model":fixture.requested_model,"input":"draw","stream":true,
                 "tools":[{"type":"image_generation","action":"generate"}]
@@ -461,7 +461,7 @@ async fn r105_r109_xai_image_tool_failed_stream_preserves_dispatch_without_final
         .await;
     let (response, request_id) = fixture
         .post_json(
-            "/responses/v1/responses",
+            "/openai/v1/responses",
             json!({
                 "model":fixture.requested_model,"input":"draw","stream":true,
                 "tools":[{"type":"image_generation"}]
@@ -508,7 +508,7 @@ async fn r105_r109_xai_image_tool_client_cancel_keeps_frozen_dispatch_identity()
         .await;
     let (response, request_id) = fixture
         .post_json(
-            "/responses/v1/responses",
+            "/openai/v1/responses",
             json!({
                 "model":fixture.requested_model,"input":"draw","stream":true,
                 "tools":[{"type":"image_generation"}]
@@ -554,7 +554,7 @@ async fn r105_r109_xai_image_tool_unusable_final_payload_fails_after_one_dispatc
         .await;
     let (response, request_id) = fixture
         .post_json(
-            "/responses/v1/responses",
+            "/openai/v1/responses",
             json!({
                 "model":fixture.requested_model,"input":"draw","tools":[{"type":"image_generation"}]
             }),

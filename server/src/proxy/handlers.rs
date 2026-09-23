@@ -1,10 +1,11 @@
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use axum::{body::Body, extract::Request, response::Response};
 
 use super::{
     ProxyError,
     pipeline::{AuthenticationStrategy, OperationAdapter},
+    request_query::ProxyQuery,
     utility::UtilityOperation,
 };
 use {
@@ -14,7 +15,7 @@ use {
 
 pub(super) async fn openai_utility_handler(
     app_state: Arc<AppState>,
-    params: HashMap<String, String>,
+    params: ProxyQuery,
     request: Request<Body>,
     downstream_path: &'static str,
     request_operation: RequestOperation,
@@ -34,11 +35,23 @@ pub(super) async fn openai_utility_handler(
 
 pub(super) async fn list_models_handler(
     app_state: Arc<AppState>,
-    params: HashMap<String, String>,
+    params: ProxyQuery,
     request: Request<Body>,
     downstream_protocol: DownstreamProtocol,
 ) -> Result<Response<Body>, ProxyError> {
     OperationAdapter::list_models(downstream_protocol)
+        .execute(app_state, params, request)
+        .await
+}
+
+pub(super) async fn retrieve_model_handler(
+    app_state: Arc<AppState>,
+    params: ProxyQuery,
+    request: Request<Body>,
+    downstream_protocol: DownstreamProtocol,
+    model_id: String,
+) -> Result<Response<Body>, ProxyError> {
+    OperationAdapter::retrieve_model(downstream_protocol, model_id)
         .execute(app_state, params, request)
         .await
 }

@@ -22,13 +22,14 @@ fn render_markdown(matrix: &CompatibilityMatrix) -> String {
     writeln!(output, "- Evidence: {}.\n", boundary.evidence.join(", ")).unwrap();
 
     writeln!(output, "## Public routes\n").unwrap();
+    writeln!(output, "The unversioned paths are the recommended gateway entry points. `/v1` and Gemini `/v1beta` are current aliases. Replace the documented `/ai` base with the configured base path. Fixed entries keep the listed wire format; aggregate model directories select OpenAI, Anthropic, or Gemini from the supported request hints. `AGGREGATE_MODELS` is a directory policy, not another wire protocol.\n").unwrap();
     for route in &matrix.routes {
-        writeln!(output, "### {}\n", downstream_label(route.downstream_protocol)).unwrap();
+        writeln!(output, "### {}\n", route.entry.label()).unwrap();
         writeln!(output, "Prefix `{}`; versions `{}`.\n", route.public_prefix, route.versions.join("`, `")).unwrap();
-        writeln!(output, "| Method | Path | Operation |").unwrap();
-        writeln!(output, "| --- | --- | --- |").unwrap();
+        writeln!(output, "| Method | Path | Operation | Wire or directory policy |").unwrap();
+        writeln!(output, "| --- | --- | --- | --- |").unwrap();
         for endpoint in &route.endpoints {
-            writeln!(output, "| {} | `{}` | `{}` |", endpoint.method, endpoint.path, endpoint.operation.label()).unwrap();
+            writeln!(output, "| {} | `{}` | `{}` | `{}` |", endpoint.method, endpoint.path, endpoint.operation.label(), endpoint.policy.label()).unwrap();
         }
         writeln!(output).unwrap();
     }
@@ -82,7 +83,7 @@ fn render_markdown(matrix: &CompatibilityMatrix) -> String {
     writeln!(output, "| Utility | Method | Route | Public surfaces | Upstream wires | Evidence |").unwrap();
     writeln!(output, "| --- | --- | --- | --- | --- | --- |").unwrap();
     for utility in &matrix.utilities {
-        writeln!(output, "| `{}` | {} | `{}` | {} | {} | {} |", utility.name, utility.method, utility.route, utility.exposed_on.iter().copied().map(downstream_label).collect::<Vec<_>>().join(", "), utility.allowed_upstreams.iter().copied().map(upstream_label).collect::<Vec<_>>().join(", "), utility.evidence.join(", ")).unwrap();
+        writeln!(output, "| `{}` | {} | {} | {} | {} | {} |", utility.name, utility.method, utility.routes.iter().map(|route| format!("`{route}`")).collect::<Vec<_>>().join("<br>"), utility.exposed_on.iter().copied().map(downstream_label).collect::<Vec<_>>().join(", "), utility.allowed_upstreams.iter().copied().map(upstream_label).collect::<Vec<_>>().join(", "), utility.evidence.join(", ")).unwrap();
     }
 
     writeln!(output, "\n## Usage and financial evidence\n").unwrap();

@@ -17,6 +17,35 @@ SPEC.loader.exec_module(runtime)
 
 
 class R97SecurityRuntimeTests(unittest.TestCase):
+    def test_protocol_probe_builds_current_downstream_paths_once(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            harness = runtime.RuntimeHarness(
+                pathlib.Path(temporary), ["minimal"], "unused:test", False
+            )
+            calls = []
+
+            def capture(base_url, method, path, body, headers):
+                calls.append((base_url, method, path, body, headers))
+                return runtime.HttpResponse(
+                    200, {"X-Request-ID": f"request-{len(calls)}"}, b"data: done\n\n"
+                )
+
+            with mock.patch.object(harness, "proxy_request", side_effect=capture):
+                ids = harness.exercise_protocols(
+                    "https://gateway.example", "issued-key", "provider/model"
+                )
+            self.assertEqual(len(ids), 5)
+            self.assertEqual([call[2] for call in calls], [
+                "/ai/openai/v1/chat/completions",
+                "/ai/responses",
+                "/ai/anthropic/v1/messages",
+                "/ai/gemini/v1beta/models/provider%2Fmodel:generateContent?key=issued-key",
+                "/ai/openai/v1/chat/completions",
+            ])
+            self.assertTrue(all(call[1] == "POST" for call in calls))
+            self.assertTrue(all("/responses/v1/" not in call[2] for call in calls))
+            self.assertTrue(all("/v1/v1/" not in call[2] for call in calls))
+
     def test_totp_uses_the_standard_six_digit_hotp_projection(self):
         # RFC 4226 shared secret, counter 1, truncated to the product's six digits.
         self.assertEqual(

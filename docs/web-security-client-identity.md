@@ -7,9 +7,10 @@ This document defines the browser boundary and client-IP trust contract for the 
 | Surface | Routes | Browser contract | Client identity |
 | --- | --- | --- | --- |
 | Manager | `/ai/manager/ui`, `/ai/manager/api/*` | Same-origin only; no CORS headers | Required before auth/UI handling |
-| Public AI proxy | `/ai/openai/*`, `/ai/responses/*`, `/ai/anthropic/*`, `/ai/gemini/*` | Fixed public CORS | Required before proxy auth/routing |
+| Public AI proxy | explicit `/ai/openai/*`, `/ai/anthropic/*`, `/ai/gemini/*` and aggregate operations/fallback under `/ai/*` | Fixed public CORS | Required before proxy auth/routing |
+| Account balance | `/ai/account/balance` | No public Proxy CORS | Independently resolved |
 | System | `/ai/health`, `/ai/ready` | No CORS added by this contract | Not resolved |
-| Base fallback | other `/ai/*` paths | No CORS added by this contract | Not resolved |
+| Listener root / outside base | `/metrics`, other paths outside `/ai` | No Proxy CORS | Not resolved by Proxy |
 
 Manager remains same-origin and now enforces the R2.11 browser Auth boundary described below. This does not make Manager cross-origin.
 
@@ -87,7 +88,7 @@ Manager never returns `Access-Control-Allow-Origin` or `Access-Control-Allow-Cre
 
 ## Public proxy CORS
 
-The four AI protocol prefixes share one fixed public policy. Their exact
+The explicit and aggregate AI routes share one fixed public policy. Their exact
 version aliases, methods, and endpoint ownership are defined by the generated
 [Protocol Compatibility Matrix](protocol-compatibility.md):
 
@@ -101,7 +102,7 @@ version aliases, methods, and endpoint ownership are defined by the generated
 
 This browser policy does not narrow the existing non-browser Axum method routers. A preflight requesting PUT, PATCH, or DELETE does not receive that method in `Access-Control-Allow-Methods`, so the browser rejects it.
 
-Ordinary success, authentication/governance rejection, parameter error, and protocol-prefix 404 responses receive the public CORS policy. Every Proxy response also overrides:
+Ordinary success, authentication/governance rejection, parameter error, and Proxy 404 responses under the base path receive the public CORS policy. Every Proxy response also overrides:
 
 ```http
 Cache-Control: no-store

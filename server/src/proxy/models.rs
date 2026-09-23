@@ -2,11 +2,20 @@ use std::{collections::HashSet, sync::Arc};
 
 use axum::{body::Body, response::Response};
 use chrono::Utc;
-use serde::Serialize;
+
+mod pagination;
+mod projection;
+
+use pagination::{ListOptions, ListPage, paginate_models};
+use projection::{
+    CatalogModelView, GeminiMethod, direct_gemini_methods, logical_gemini_methods, render_model,
+    render_models_page,
+};
 
 use super::{
-    ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility, auth::admit_api_key_request,
-    auth::evaluate_access_control, request_context::ProxyRequestContext,
+    ExecutionStage, ProtocolErrorResponseAdapter, ProxyError, ProxyErrorCode, ResponseVisibility,
+    auth::admit_api_key_request, auth::evaluate_access_control,
+    request_context::ProxyRequestContext, request_query::ProxyQuery,
 };
 use cyder_tools::log::{debug, error};
 use {
@@ -26,17 +35,11 @@ use {
     },
 };
 
-#[derive(Debug)]
-pub(super) struct AccessibleModel {
-    pub id: String,
-    pub owned_by: String,
-}
-
 pub(super) async fn get_accessible_models(
     app_state: &Arc<AppState>,
     api_key: &CacheApiKey,
     downstream_protocol: DownstreamProtocol,
-) -> Result<Vec<AccessibleModel>, ProxyError> {
+) -> Result<Vec<CatalogModelView>, ProxyError> {
     let catalog = app_state
         .catalog()
         .get_models_catalog()
@@ -61,11 +64,54 @@ fn models_catalog_error(store_err: crate::service::app_state::AppStoreError) -> 
     )
 }
 
-pub(super) async fn execute_models_listing(
+pub(super) enum LocalModelsOperation {
+    List(ListOptions),
+    Retrieve(String),
+}
+
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct LocalModelsPause {
+    pub entered: Arc<tokio::sync::Notify>,
+    pub resume: Arc<tokio::sync::Notify>,
+}
+
+pub(super) fn prepare_models_operation(
+    protocol: DownstreamProtocol,
+    query: &ProxyQuery,
+    requested_id: Option<&str>,
+) -> Result<LocalModelsOperation, ProxyError> {
+    if let Some(id) = requested_id {
+        if id.is_empty() || id.split('/').any(str::is_empty) || id.chars().any(char::is_control) {
+            return Err(ProxyError::gateway(
+                ProxyErrorCode::InvalidRequestError,
+                ExecutionStage::Parse,
+                ResponseVisibility::NotVisible,
+                Some("The model ID is invalid.".to_owned()),
+                "invalid local model ID shape",
+            ));
+        }
+        return Ok(LocalModelsOperation::Retrieve(id.to_owned()));
+    }
+    let options = ListOptions::parse(protocol, query).map_err(|error| {
+        ProxyError::gateway(
+            ProxyErrorCode::InvalidRequestError,
+            ExecutionStage::Parse,
+            ResponseVisibility::NotVisible,
+            Some(error.public_message().to_owned()),
+            format!("invalid local models pagination: {error:?}"),
+        )
+    })?;
+    Ok(LocalModelsOperation::List(options))
+}
+
+pub(super) async fn execute_models_operation(
     app_state: Arc<AppState>,
     api_key: Arc<CacheApiKey>,
     downstream_protocol: DownstreamProtocol,
+    operation: LocalModelsOperation,
     request_context: Arc<ProxyRequestContext>,
+    #[cfg(test)] test_pause: Option<LocalModelsPause>,
 ) -> Result<Response<Body>, ProxyError> {
     let request_lease = admit_api_key_request(&app_state, &api_key).await?;
     let mut request_lease = super::runtime::api_key_lease::ApiKeyRequestLeaseFinalizer::new(
@@ -73,9 +119,37 @@ pub(super) async fn execute_models_listing(
         request_lease,
         request_context.observation(),
     );
+    #[cfg(test)]
+    if let Some(pause) = test_pause {
+        pause.entered.notify_one();
+        pause.resume.notified().await;
+    }
     let result = async {
         let models = get_accessible_models(&app_state, &api_key, downstream_protocol).await?;
-        let response_body = render_models_response(downstream_protocol, &models)?;
+        let response_body = match operation {
+            LocalModelsOperation::List(options) => {
+                let page = paginate_models(&models, options, api_key.id).map_err(|error| {
+                    ProxyError::gateway(
+                        ProxyErrorCode::InvalidRequestError,
+                        ExecutionStage::Capability,
+                        ResponseVisibility::NotVisible,
+                        Some(error.public_message().to_owned()),
+                        format!("invalid local models pagination: {error:?}"),
+                    )
+                })?;
+                render_models_response(downstream_protocol, &page)?
+            }
+            LocalModelsOperation::Retrieve(id) => {
+                let Some(model) = models.iter().find(|model| model.id == id) else {
+                    return Ok(ProtocolErrorResponseAdapter::for_request(
+                        downstream_protocol,
+                        Arc::clone(&request_context),
+                    )
+                    .local_model_not_found_response());
+                };
+                render_model(downstream_protocol, model).map_err(models_serialization_error)?
+            }
+        };
         Ok(Response::builder()
             .status(200)
             .header("content-type", "application/json")
@@ -87,63 +161,31 @@ pub(super) async fn execute_models_listing(
     result
 }
 
-#[derive(Serialize, Debug)]
-pub(super) struct ModelListResponse {
-    pub object: String,
-    pub data: Vec<ModelInfo>,
-}
-
-#[derive(Serialize, Debug)]
-pub(super) struct ModelInfo {
-    pub id: String,
-    pub object: String,
-    pub owned_by: String,
-}
-
-#[derive(Serialize, Debug)]
-pub(super) struct GeminiModelListResponse {
-    pub models: Vec<GeminiModelInfo>,
-}
-
-#[derive(Serialize, Debug)]
-pub(super) struct GeminiModelInfo {
-    pub name: String,
-}
-
 fn render_models_response(
     downstream_protocol: DownstreamProtocol,
-    accessible_models: &[AccessibleModel],
+    page: &ListPage,
 ) -> Result<String, ProxyError> {
-    match downstream_protocol {
-        DownstreamProtocol::Gemini => serde_json::to_string(&GeminiModelListResponse {
-            models: accessible_models
-                .iter()
-                .map(|model| GeminiModelInfo {
-                    name: format!("models/{}", model.id),
-                })
-                .collect(),
-        }),
-        _ => serde_json::to_string(&ModelListResponse {
-            object: "list".to_string(),
-            data: accessible_models
-                .iter()
-                .map(|model| ModelInfo {
-                    id: model.id.clone(),
-                    object: "model".to_string(),
-                    owned_by: model.owned_by.clone(),
-                })
-                .collect(),
-        }),
-    }
-    .map_err(|err| {
-        ProxyError::gateway(
-            ProxyErrorCode::DownstreamSendError,
-            ExecutionStage::DownstreamSend,
-            ResponseVisibility::NotVisible,
-            None,
-            format!("Failed to serialize models list: {err}"),
-        )
-    })
+    render_models_page(downstream_protocol, page).map_err(models_serialization_error)
+}
+
+#[cfg(test)]
+fn render_models_response_for_test(
+    downstream_protocol: DownstreamProtocol,
+    models: &[CatalogModelView],
+) -> Result<String, ProxyError> {
+    let options = ListOptions::parse(downstream_protocol, &ProxyQuery::default()).unwrap();
+    let page = paginate_models(models, options, 1).unwrap();
+    render_models_response(downstream_protocol, &page)
+}
+
+fn models_serialization_error(err: serde_json::Error) -> ProxyError {
+    ProxyError::gateway(
+        ProxyErrorCode::DownstreamSendError,
+        ExecutionStage::DownstreamSend,
+        ResponseVisibility::NotVisible,
+        None,
+        format!("Failed to serialize local model response: {err}"),
+    )
 }
 
 #[cfg(test)]
@@ -151,7 +193,7 @@ fn collect_accessible_models(
     catalog: &CacheModelsCatalog,
     api_key: &CacheApiKey,
     downstream_protocol: DownstreamProtocol,
-) -> Vec<AccessibleModel> {
+) -> Vec<CatalogModelView> {
     collect_accessible_models_from_snapshots(
         catalog,
         &catalog.logical_models,
@@ -165,7 +207,7 @@ fn collect_accessible_models_from_snapshots(
     logical_models: &[CacheLogicalModel],
     api_key: &CacheApiKey,
     downstream_protocol: DownstreamProtocol,
-) -> Vec<AccessibleModel> {
+) -> Vec<CatalogModelView> {
     let mut result = Vec::new();
     let mut seen_ids = HashSet::new();
 
@@ -203,6 +245,11 @@ fn collect_accessible_models_from_snapshots(
                 &mut seen_ids,
                 format!("{}/{}", provider.provider_key, model.model_name),
                 &provider.provider_key,
+                if downstream_protocol == DownstreamProtocol::Gemini {
+                    direct_gemini_methods(catalog, provider, model, None)
+                } else {
+                    Vec::new()
+                },
             );
 
             if !model.supports_operation(RequestOperation::Conversation) {
@@ -234,6 +281,11 @@ fn collect_accessible_models_from_snapshots(
                         &mut seen_ids,
                         format!("{}/{}-{}", provider.provider_key, model.model_name, suffix),
                         &provider.provider_key,
+                        if downstream_protocol == DownstreamProtocol::Gemini {
+                            direct_gemini_methods(catalog, provider, model, Some(&suffix))
+                        } else {
+                            Vec::new()
+                        },
                     );
                 }
             }
@@ -296,6 +348,11 @@ fn collect_accessible_models_from_snapshots(
                 &mut seen_ids,
                 public_name.public_name.clone(),
                 "cyder",
+                if downstream_protocol == DownstreamProtocol::Gemini {
+                    logical_gemini_methods(catalog, api_key, public_name, evaluated_at_ms)
+                } else {
+                    Vec::new()
+                },
             );
         }
     }
@@ -305,15 +362,17 @@ fn collect_accessible_models_from_snapshots(
 }
 
 fn push_model(
-    result: &mut Vec<AccessibleModel>,
+    result: &mut Vec<CatalogModelView>,
     seen_ids: &mut HashSet<String>,
     id: String,
     owned_by: &str,
+    gemini_methods: Vec<GeminiMethod>,
 ) {
     if seen_ids.insert(id.clone()) {
-        result.push(AccessibleModel {
+        result.push(CatalogModelView {
             id,
             owned_by: owned_by.to_string(),
+            gemini_methods,
         });
     }
 }
@@ -378,6 +437,12 @@ mod channel_tests {
     fn catalog(channel_type: ChannelType, capability: &str) -> CacheModelsCatalog {
         let channel_config = match channel_type {
             ChannelType::Openai => ChannelConfig::Openai(KnownApiRootConfig::default()),
+            ChannelType::Gemini => {
+                ChannelConfig::Gemini(KnownApiRootConfig::for_channel(ChannelType::Gemini))
+            }
+            ChannelType::Siliconflow => ChannelConfig::Siliconflow(
+                KnownApiRootConfig::for_channel(ChannelType::Siliconflow),
+            ),
             ChannelType::OpenaiCompatible => {
                 ChannelConfig::OpenaiCompatible(CompatibleApiRootConfig {
                     generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
@@ -602,20 +667,248 @@ mod channel_tests {
 
     #[test]
     fn protocol_response_shapes_preserve_only_public_directory_fields() {
-        let models = vec![AccessibleModel {
+        let models = vec![CatalogModelView {
             id: "public".to_string(),
             owned_by: "cyder".to_string(),
+            gemini_methods: Vec::new(),
         }];
         let openai: serde_json::Value = serde_json::from_str(
-            &render_models_response(DownstreamProtocol::Openai, &models).unwrap(),
+            &render_models_response_for_test(DownstreamProtocol::Openai, &models).unwrap(),
         )
         .unwrap();
         assert_eq!(openai["data"][0]["id"], "public");
         assert_eq!(openai["data"][0]["owned_by"], "cyder");
+        assert_eq!(openai["data"][0]["created"], 0);
+        let anthropic: serde_json::Value = serde_json::from_str(
+            &render_models_response_for_test(DownstreamProtocol::Anthropic, &models).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(anthropic["data"][0]["display_name"], "public");
+        assert_eq!(
+            anthropic["data"][0]["capabilities"],
+            serde_json::Value::Null
+        );
         let gemini: serde_json::Value = serde_json::from_str(
-            &render_models_response(DownstreamProtocol::Gemini, &models).unwrap(),
+            &render_models_response_for_test(DownstreamProtocol::Gemini, &models).unwrap(),
         )
         .unwrap();
         assert_eq!(gemini["models"][0]["name"], "models/public");
+    }
+
+    #[test]
+    fn downstream_api_projection_uses_only_public_identity_and_fixed_unknown_values() {
+        let view = CatalogModelView {
+            id: "public-name".to_string(),
+            owned_by: "cyder".to_string(),
+            gemini_methods: vec![GeminiMethod::GenerateContent, GeminiMethod::CountTokens],
+        };
+        let openai = serde_json::to_value(view.openai()).unwrap();
+        assert_eq!(
+            openai,
+            serde_json::json!({
+                "id":"public-name", "object":"model", "created":0, "owned_by":"cyder"
+            })
+        );
+        let anthropic = serde_json::to_value(view.anthropic()).unwrap();
+        assert_eq!(
+            anthropic,
+            serde_json::json!({
+                "id":"public-name", "type":"model", "display_name":"public-name",
+                "created_at":"1970-01-01T00:00:00Z", "capabilities":null,
+                "max_input_tokens":null, "max_tokens":null
+            })
+        );
+        let gemini = serde_json::to_value(view.gemini()).unwrap();
+        assert_eq!(
+            gemini,
+            serde_json::json!({
+                "name":"models/public-name", "baseModelId":"public-name", "version":"unknown",
+                "displayName":"public-name", "supportedGenerationMethods":["generateContent","countTokens"]
+            })
+        );
+        for (protocol, expected) in [
+            (DownstreamProtocol::Openai, openai),
+            (DownstreamProtocol::Anthropic, anthropic),
+            (DownstreamProtocol::Gemini, gemini),
+        ] {
+            let list: serde_json::Value = serde_json::from_str(
+                &render_models_response_for_test(protocol, std::slice::from_ref(&view)).unwrap(),
+            )
+            .unwrap();
+            let item = if protocol == DownstreamProtocol::Gemini {
+                &list["models"][0]
+            } else {
+                &list["data"][0]
+            };
+            assert_eq!(*item, expected);
+        }
+    }
+
+    #[test]
+    fn downstream_api_projection_gemini_methods_require_static_capability_and_stream_proof() {
+        let mut catalog = catalog(ChannelType::Gemini, "CONVERSATION");
+        catalog.models[0]
+            .capabilities
+            .push("COUNT_TOKENS".to_owned());
+        let views = collect_accessible_models(
+            &catalog,
+            &api_key(Action::Allow),
+            DownstreamProtocol::Gemini,
+        );
+        assert_eq!(
+            views
+                .iter()
+                .map(|view| view.id.as_str())
+                .collect::<Vec<_>>(),
+            ["provider/physical"]
+        );
+        assert_eq!(
+            views[0].gemini_methods,
+            [
+                GeminiMethod::GenerateContent,
+                GeminiMethod::StreamGenerateContent,
+                GeminiMethod::CountTokens
+            ]
+        );
+
+        let count_only = self::catalog(ChannelType::Gemini, "COUNT_TOKENS");
+        let count_views = collect_accessible_models(
+            &count_only,
+            &api_key(Action::Allow),
+            DownstreamProtocol::Gemini,
+        );
+        assert_eq!(count_views.len(), 1);
+        assert_eq!(count_views[0].gemini_methods, [GeminiMethod::CountTokens]);
+
+        let nonstream = self::catalog(ChannelType::Siliconflow, "IMAGE_GENERATION");
+        let static_stream = crate::service::channel_planner::evaluate_static_channel_apis(
+            crate::service::channel_planner::StaticChannelApiInput {
+                provider: &nonstream.providers[0],
+                model: &nonstream.models[0],
+                request_patch_variants: &nonstream.request_patch_variants,
+                requested_patch_suffix: None,
+                operation: RequestOperation::ImageGeneration,
+                is_stream: true,
+            },
+        );
+        assert!(static_stream.is_err(), "{static_stream:?}");
+        let nonstream_views = collect_accessible_models(
+            &nonstream,
+            &api_key(Action::Allow),
+            DownstreamProtocol::Gemini,
+        );
+        assert_eq!(nonstream_views.len(), 1);
+        assert!(nonstream_views[0].gemini_methods.is_empty());
+        for (channel, capability) in [
+            (ChannelType::Openai, "EMBEDDING"),
+            (ChannelType::OpenaiCompatible, "RERANK"),
+        ] {
+            let utility_only = self::catalog(channel, capability);
+            let openai_views = collect_accessible_models(
+                &utility_only,
+                &api_key(Action::Allow),
+                DownstreamProtocol::Openai,
+            );
+            assert_eq!(openai_views.len(), 1);
+            assert!(openai_views[0].gemini_methods.is_empty());
+            assert!(
+                collect_accessible_models(
+                    &utility_only,
+                    &api_key(Action::Allow),
+                    DownstreamProtocol::Gemini,
+                )
+                .is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn downstream_api_projection_image_only_models_do_not_advertise_gemini_generation() {
+        for capability in ["IMAGE_GENERATION", "IMAGE_EDIT"] {
+            let mut catalog = catalog(ChannelType::Gemini, capability);
+            let direct_views = collect_accessible_models(
+                &catalog,
+                &api_key(Action::Allow),
+                DownstreamProtocol::Gemini,
+            );
+            logical(&mut catalog);
+            let logical_views = collect_accessible_models(
+                &catalog,
+                &api_key(Action::Allow),
+                DownstreamProtocol::Gemini,
+            );
+            for (views, expected_id) in [
+                (direct_views, "provider/physical"),
+                (logical_views, "public"),
+            ] {
+                assert_eq!(views.len(), 1, "{capability}");
+                assert_eq!(views[0].id, expected_id);
+                let response: serde_json::Value = serde_json::from_str(
+                    &render_models_response_for_test(DownstreamProtocol::Gemini, &views).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(
+                    response["models"][0]["supportedGenerationMethods"],
+                    serde_json::json!([]),
+                    "{capability}: {expected_id}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn downstream_api_projection_logical_suffix_and_count_only_preserve_directory_membership() {
+        let mut catalog = catalog(ChannelType::Gemini, "CONVERSATION");
+        catalog.request_patch_variants.push(suffix_variant(
+            50,
+            ApiRequestContractId::GeminiGenerateContent,
+            true,
+            true,
+        ));
+        catalog.models[0]
+            .capabilities
+            .push("COUNT_TOKENS".to_owned());
+        logical(&mut catalog);
+        let views = collect_accessible_models(
+            &catalog,
+            &api_key(Action::Allow),
+            DownstreamProtocol::Gemini,
+        );
+        assert_eq!(
+            views
+                .iter()
+                .map(|view| view.id.as_str())
+                .collect::<Vec<_>>(),
+            ["public", "public-fast"]
+        );
+        assert!(views.iter().all(|view| view.owned_by == "cyder"));
+        assert_eq!(
+            views[0].gemini_methods,
+            [
+                GeminiMethod::GenerateContent,
+                GeminiMethod::StreamGenerateContent,
+                GeminiMethod::CountTokens
+            ]
+        );
+        assert_eq!(
+            views[1].gemini_methods,
+            [
+                GeminiMethod::GenerateContent,
+                GeminiMethod::StreamGenerateContent
+            ],
+            "CountTokens is not applicable to a Logical suffix cell"
+        );
+
+        let mut count_only = self::catalog(ChannelType::Gemini, "COUNT_TOKENS");
+        logical(&mut count_only);
+        assert!(
+            collect_accessible_models(
+                &count_only,
+                &api_key(Action::Allow),
+                DownstreamProtocol::Gemini,
+            )
+            .is_empty(),
+            "CountTokens-only Logical cell remains non-directory-bearing"
+        );
     }
 }

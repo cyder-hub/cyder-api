@@ -167,8 +167,10 @@ rejected.
 3. `controller::create_manager_router` and `controller::create_system_router`
    own management/system HTTP entry points. `controller::account_balance` owns
    the independent base-path `GET /account/balance` route, outside every public
-   protocol family. `proxy::create_proxy_router` owns
-   `/openai`, `/responses`, `/anthropic`, and `/gemini` below the base path.
+   protocol family. `proxy::create_proxy_router` owns explicit `/openai`,
+   `/anthropic`, and `/gemini` routes plus aggregate operations such as
+   `/chat/completions`, `/responses`, `/messages`, and `/models` below the base
+   path. The old `/responses/*` namespace is not mounted.
    When explicitly enabled, `controller::prometheus` mounts `GET /metrics` at
    the listener root, independently of `base_path`, Manager authentication, and
    Proxy middleware. `controller::system` mounts base-path-relative `/health`
@@ -373,9 +375,10 @@ runtime revalidation prevent rules from reintroducing them; canonical
 `X-Request-ID`, Provider authentication, protocol-specific Headers, responses,
 and Evidence remain separate contracts.
 
-The canonical public route and protocol evidence is
-`docs/protocol-compatibility.yaml`; `docs/protocol-compatibility.md` is generated
-from it by the `compatibility_matrix` binary.
+The public method/path declaration is `server/src/proxy/endpoint_contract.rs`;
+`docs/protocol-compatibility.yaml` is validated against it, and
+`docs/protocol-compatibility.md` is generated from that validated YAML by the
+`compatibility_matrix` binary.
 
 `XAI` and `NEW_API` extend the code-owned Channel registry to sixteen types,
 while the four downstream and upstream wire families remain unchanged. xAI

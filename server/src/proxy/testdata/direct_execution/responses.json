@@ -1,8 +1,8 @@
 {
   "protocol":"RESPONSES",
   "channel_type":"OPENAI_COMPATIBLE",
-  "downstream_path":"/responses/v1/responses",
-  "downstream_stream_path":"/responses/v1/responses",
+  "downstream_path":"/openai/v1/responses",
+  "downstream_stream_path":"/openai/v1/responses",
   "downstream_auth":"bearer",
   "upstream_headers":{"authorization":"Bearer provider-baseline-secret","content-type":"application/json"},
   "request":{"downstream":{"model":"$REQUESTED_MODEL","input":[{"role":"user","content":[{"type":"input_text","text":"baseline ping"}]}]},"upstream":{"model":"$UPSTREAM_MODEL","messages":[{"role":"user","content":"baseline ping"}],"stream":false},"upstream_path":"/v1/chat/completions"},

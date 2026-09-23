@@ -1,8 +1,8 @@
 use super::{
     ApiKeyCheckResult, ApiKeyPosition, ProxyErrorCode, api_key_governance_error_to_proxy_error,
     authentication_error, check_system_api_key, classify_inactive_api_key_row,
-    governance_diagnostic_detail, governance_error, log_auth_request_accepted,
-    log_auth_request_rejected, parse_anthropic_api_key_from_headers,
+    extract_proxy_api_key, governance_diagnostic_detail, governance_error,
+    log_auth_request_accepted, log_auth_request_rejected,
 };
 use axum::http::{HeaderMap, HeaderValue, header::AUTHORIZATION};
 use chrono::Utc;
@@ -12,6 +12,7 @@ use cyder_domain::request_evidence::{
 use std::{sync::Arc, time::Duration};
 
 use crate::config::SecretEncryptionConfig;
+use crate::proxy::request_query::ProxyQuery;
 use crate::service::admin::AdminServices;
 use crate::service::app_state::create_test_app_state;
 use crate::service::cache::types::CacheApiKey;
@@ -303,54 +304,182 @@ fn governance_internal_failure_maps_to_stable_kind_without_raw_message() {
 }
 
 #[test]
-fn proxy_auth_anthropic_prefers_x_api_key_over_authorization() {
+fn downstream_api_auth_anthropic_accepts_matching_headers_and_rejects_conflict() {
     let mut headers = HeaderMap::new();
-    headers.insert(
-        "x-api-key",
-        HeaderValue::from_static("cyder-from-x-api-key"),
-    );
+    headers.insert("x-api-key", HeaderValue::from_static("cyder-same-key"));
     headers.insert(
         AUTHORIZATION,
-        HeaderValue::from_static("Bearer cyder-from-authorization"),
+        HeaderValue::from_static("Bearer cyder-same-key"),
     );
-
-    let (key, position) = parse_anthropic_api_key_from_headers(&headers).unwrap();
-
-    assert_eq!(key, "cyder-from-x-api-key");
-    assert_eq!(position, ApiKeyPosition::XApiKeyHeader);
+    let empty = ProxyQuery::parse("").unwrap();
+    let (key, position) =
+        extract_proxy_api_key(DownstreamProtocol::Anthropic, &headers, &empty).unwrap();
+    assert_eq!(key, "cyder-same-key");
+    assert_eq!(position, ApiKeyPosition::AuthorizationHeader);
+    headers.append("x-api-key", HeaderValue::from_static("cyder-other-key"));
+    let error = extract_proxy_api_key(DownstreamProtocol::Anthropic, &headers, &empty).unwrap_err();
+    assert_eq!(error.code(), ProxyErrorCode::InvalidRequestError);
+    assert_eq!(error.stage(), ExecutionStage::Authentication);
 }
 
 #[test]
-fn proxy_auth_anthropic_falls_back_to_authorization_header() {
+fn downstream_api_auth_anthropic_accepts_bearer_alone() {
     let mut headers = HeaderMap::new();
     headers.insert(
         AUTHORIZATION,
         HeaderValue::from_static("Bearer cyder-from-authorization"),
     );
-
-    let (key, position) = parse_anthropic_api_key_from_headers(&headers).unwrap();
-
+    let (key, position) = extract_proxy_api_key(
+        DownstreamProtocol::Anthropic,
+        &headers,
+        &ProxyQuery::parse("").unwrap(),
+    )
+    .unwrap();
     assert_eq!(key, "cyder-from-authorization");
     assert_eq!(position, ApiKeyPosition::AuthorizationHeader);
 }
 
 #[test]
-fn proxy_auth_anthropic_rejects_invalid_authorization_scheme() {
+fn downstream_api_auth_anthropic_rejects_invalid_authorization_scheme() {
     let mut headers = HeaderMap::new();
     headers.insert(AUTHORIZATION, HeaderValue::from_static("Basic abc"));
+    let err = extract_proxy_api_key(
+        DownstreamProtocol::Anthropic,
+        &headers,
+        &ProxyQuery::parse("").unwrap(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), ProxyErrorCode::InvalidRequestError);
+}
 
-    let err = parse_anthropic_api_key_from_headers(&headers).unwrap_err();
-
+#[test]
+fn downstream_api_auth_anthropic_requires_header_when_none_present() {
+    let headers = HeaderMap::new();
+    let err = extract_proxy_api_key(
+        DownstreamProtocol::Anthropic,
+        &headers,
+        &ProxyQuery::parse("key=not-anthropic").unwrap(),
+    )
+    .unwrap_err();
     assert_eq!(err.code(), ProxyErrorCode::AuthenticationError);
 }
 
 #[test]
-fn proxy_auth_anthropic_requires_header_when_none_present() {
-    let headers = HeaderMap::new();
+fn downstream_api_auth_all_supported_positions_and_priority() {
+    for (protocol, native_name, native_position) in [
+        (
+            DownstreamProtocol::Anthropic,
+            "x-api-key",
+            ApiKeyPosition::XApiKeyHeader,
+        ),
+        (
+            DownstreamProtocol::Gemini,
+            "x-goog-api-key",
+            ApiKeyPosition::XGoogApiKeyHeader,
+        ),
+    ] {
+        let mut headers = HeaderMap::new();
+        headers.insert(native_name, HeaderValue::from_static("same-key"));
+        assert_eq!(
+            extract_proxy_api_key(protocol, &headers, &ProxyQuery::parse("").unwrap()).unwrap(),
+            ("same-key".to_owned(), native_position)
+        );
+        if protocol == DownstreamProtocol::Gemini {
+            assert_eq!(
+                extract_proxy_api_key(
+                    protocol,
+                    &headers,
+                    &ProxyQuery::parse("key=same-key").unwrap(),
+                )
+                .unwrap(),
+                ("same-key".to_owned(), native_position)
+            );
+        }
+        headers.insert(AUTHORIZATION, HeaderValue::from_static("bEaReR   same-key"));
+        let query = if protocol == DownstreamProtocol::Gemini {
+            "key=same-key&key=same-key"
+        } else {
+            "key=ignored-anthropic-query"
+        };
+        assert_eq!(
+            extract_proxy_api_key(protocol, &headers, &ProxyQuery::parse(query).unwrap()).unwrap(),
+            ("same-key".to_owned(), ApiKeyPosition::AuthorizationHeader)
+        );
+        if protocol == DownstreamProtocol::Gemini {
+            headers.remove(native_name);
+            assert_eq!(
+                extract_proxy_api_key(
+                    protocol,
+                    &headers,
+                    &ProxyQuery::parse("key=same-key").unwrap()
+                )
+                .unwrap(),
+                ("same-key".to_owned(), ApiKeyPosition::AuthorizationHeader)
+            );
+        }
+    }
+    for protocol in [
+        DownstreamProtocol::Openai,
+        DownstreamProtocol::Responses,
+        DownstreamProtocol::Gemini,
+    ] {
+        assert_eq!(
+            extract_proxy_api_key(
+                protocol,
+                &HeaderMap::new(),
+                &ProxyQuery::parse("key=query-key&key=query-key").unwrap()
+            )
+            .unwrap(),
+            ("query-key".to_owned(), ApiKeyPosition::KeyQuery)
+        );
+    }
+}
 
-    let err = parse_anthropic_api_key_from_headers(&headers).unwrap_err();
-
-    assert_eq!(err.code(), ProxyErrorCode::AuthenticationError);
+#[test]
+fn downstream_api_auth_rejects_every_malformed_or_conflicting_supported_value() {
+    let query = ProxyQuery::parse("key=good-key").unwrap();
+    for bad in [
+        "Basic good-key",
+        "Bearer",
+        "Bearer good-key extra",
+        "Bearer good,key",
+        "Bearer bad-key",
+    ] {
+        let mut headers = HeaderMap::new();
+        headers.insert(AUTHORIZATION, HeaderValue::from_str(bad).unwrap());
+        let error =
+            extract_proxy_api_key(DownstreamProtocol::Openai, &headers, &query).unwrap_err();
+        assert_eq!(error.code(), ProxyErrorCode::InvalidRequestError, "{bad}");
+        assert!(!format!("{error:?}").contains("good-key"));
+    }
+    for raw in [
+        "key=",
+        "key=good-key&key=other",
+        "key=good%20key",
+        "key=good%2Ckey",
+        "key=good%1Fkey",
+    ] {
+        let error = extract_proxy_api_key(
+            DownstreamProtocol::Gemini,
+            &HeaderMap::new(),
+            &ProxyQuery::parse(raw).unwrap(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), ProxyErrorCode::InvalidRequestError, "{raw}");
+    }
+    let mut headers = HeaderMap::new();
+    headers.append(AUTHORIZATION, HeaderValue::from_static("Bearer good-key"));
+    headers.append(AUTHORIZATION, HeaderValue::from_static("Bearer other-key"));
+    assert_eq!(
+        extract_proxy_api_key(
+            DownstreamProtocol::Responses,
+            &headers,
+            &ProxyQuery::parse("").unwrap()
+        )
+        .unwrap_err()
+        .code(),
+        ProxyErrorCode::InvalidRequestError
+    );
 }
 
 #[test]

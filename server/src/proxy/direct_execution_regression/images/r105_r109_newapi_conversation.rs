@@ -17,7 +17,7 @@ async fn r105_r109_newapi_four_public_conversation_paths_dispatch_once_with_bear
         ),
         (
             ChannelApiId::Responses,
-            "/responses/v1/responses".to_string(),
+            "/openai/v1/responses".to_string(),
             "/v1/responses",
             json!({"input":"hello","store":false}),
         ),
@@ -144,7 +144,7 @@ async fn r105_r109_newapi_async_and_hosted_search_refuse_before_dispatch() {
             .as_object_mut()
             .unwrap()
             .extend(control.as_object().unwrap().clone());
-        let (response, _) = fixture.post_json("/responses/v1/responses", request).await;
+        let (response, _) = fixture.post_json("/openai/v1/responses", request).await;
         assert!(!response.status().is_success());
     }
     assert!(upstream.requests().await.is_empty());

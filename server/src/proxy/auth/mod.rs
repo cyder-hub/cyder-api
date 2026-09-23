@@ -2,11 +2,12 @@ use cyder_domain::request_evidence::{
     DiagnosticDetailV5, GovernanceDimensionV1, GovernanceFailedDetailV1, GovernanceFailureKindV1,
     GovernanceRejectedDetailV1,
 };
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use axum::http::HeaderMap;
 use reqwest::header::AUTHORIZATION;
 
+use super::request_query::ProxyQuery;
 use super::{ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility, error::ProxyLogLevel};
 use {
     crate::logging::RequestObservationContext,
@@ -142,96 +143,56 @@ fn internal_error(stage: ExecutionStage, message: impl Into<String>) -> ProxyErr
     )
 }
 
-// Authenticates an OpenAI-style request (Bearer token or query param).
+async fn authenticate_proxy_request(
+    headers: &HeaderMap,
+    params: &ProxyQuery,
+    app_state: &Arc<AppState>,
+    observation: &RequestObservationContext,
+    downstream_protocol: DownstreamProtocol,
+) -> Result<ApiKeyCheckResult, ProxyError> {
+    let (system_api_key_str, position) =
+        extract_proxy_api_key(downstream_protocol, headers, params).map_err(|error| {
+            log_auth_request_rejected(downstream_protocol, None, &error);
+            error
+        })?;
+    let result = check_system_api_key(app_state, &system_api_key_str, position).await;
+    match &result {
+        Ok(auth) => log_auth_request_accepted(downstream_protocol, auth, observation),
+        Err(proxy_error) => {
+            log_auth_request_rejected(downstream_protocol, Some(position), proxy_error)
+        }
+    }
+    result
+}
+
 pub(super) async fn authenticate_openai_request(
     headers: &HeaderMap,
-    params: &HashMap<String, String>,
+    params: &ProxyQuery,
     app_state: &Arc<AppState>,
     observation: &RequestObservationContext,
     downstream_protocol: DownstreamProtocol,
 ) -> Result<ApiKeyCheckResult, ProxyError> {
-    let (system_api_key_str, position) =
-        parse_token_from_request(headers, params).map_err(|err_msg| {
-            let proxy_error = authentication_error(ProxyErrorCode::AuthenticationError, err_msg);
-            log_auth_request_rejected(downstream_protocol, None, &proxy_error);
-            proxy_error
-        })?;
-    let result = check_system_api_key(app_state, &system_api_key_str, position).await;
-    match &result {
-        Ok(auth) => log_auth_request_accepted(downstream_protocol, auth, observation),
-        Err(proxy_error) => {
-            log_auth_request_rejected(downstream_protocol, Some(position), proxy_error)
-        }
-    }
-    result
+    authenticate_proxy_request(headers, params, app_state, observation, downstream_protocol).await
 }
 
-// Authenticates a Gemini-style request (X-Goog-Api-Key header or 'key' query param).
 pub(super) async fn authenticate_gemini_request(
     headers: &HeaderMap,
-    params: &HashMap<String, String>,
+    params: &ProxyQuery,
     app_state: &Arc<AppState>,
     observation: &RequestObservationContext,
     downstream_protocol: DownstreamProtocol,
 ) -> Result<ApiKeyCheckResult, ProxyError> {
-    let (system_api_key_str, position) = match headers.get("X-Goog-Api-Key") {
-        Some(header_value) => match header_value.to_str() {
-            Ok(key) => (key.to_string(), ApiKeyPosition::XGoogApiKeyHeader),
-            Err(_) => {
-                let proxy_error = authentication_error(
-                    ProxyErrorCode::AuthenticationError,
-                    "Invalid characters in X-Goog-Api-Key header",
-                );
-                log_auth_request_rejected(
-                    downstream_protocol,
-                    Some(ApiKeyPosition::XGoogApiKeyHeader),
-                    &proxy_error,
-                );
-                return Err(proxy_error);
-            }
-        },
-        None => match params.get("key") {
-            Some(key) => (key.clone(), ApiKeyPosition::KeyQuery),
-            None => {
-                let proxy_error = authentication_error(
-                    ProxyErrorCode::AuthenticationError,
-                    "Missing API key. Provide it in 'X-Goog-Api-Key' header or 'key' query parameter.",
-                );
-                log_auth_request_rejected(downstream_protocol, None, &proxy_error);
-                return Err(proxy_error);
-            }
-        },
-    };
-    let result = check_system_api_key(app_state, &system_api_key_str, position).await;
-    match &result {
-        Ok(auth) => log_auth_request_accepted(downstream_protocol, auth, observation),
-        Err(proxy_error) => {
-            log_auth_request_rejected(downstream_protocol, Some(position), proxy_error)
-        }
-    }
-    result
+    authenticate_proxy_request(headers, params, app_state, observation, downstream_protocol).await
 }
 
-// Authenticates an Anthropic-style request (x-api-key header).
 pub(super) async fn authenticate_anthropic_request(
     headers: &HeaderMap,
+    params: &ProxyQuery,
     app_state: &Arc<AppState>,
     observation: &RequestObservationContext,
     downstream_protocol: DownstreamProtocol,
 ) -> Result<ApiKeyCheckResult, ProxyError> {
-    let (system_api_key_str, position) =
-        parse_anthropic_api_key_from_headers(headers).map_err(|err| {
-            log_auth_request_rejected(downstream_protocol, None, &err);
-            err
-        })?;
-    let result = check_system_api_key(app_state, &system_api_key_str, position).await;
-    match &result {
-        Ok(auth) => log_auth_request_accepted(downstream_protocol, auth, observation),
-        Err(proxy_error) => {
-            log_auth_request_rejected(downstream_protocol, Some(position), proxy_error)
-        }
-    }
-    result
+    authenticate_proxy_request(headers, params, app_state, observation, downstream_protocol).await
 }
 
 // Checks if the request is allowed by the API key's embedded ACL snapshot.
@@ -429,67 +390,85 @@ fn api_key_governance_error_to_proxy_error(
     }
 }
 
-const BEARER_PREFIX: &str = "Bearer ";
-
-fn parse_anthropic_api_key_from_headers(
-    headers: &HeaderMap,
-) -> Result<(String, ApiKeyPosition), ProxyError> {
-    if let Some(header_value) = headers.get("x-api-key") {
-        return match header_value.to_str() {
-            Ok(key) => Ok((key.to_string(), ApiKeyPosition::XApiKeyHeader)),
-            Err(_) => Err(authentication_error(
-                ProxyErrorCode::AuthenticationError,
-                "Invalid characters in x-api-key header",
-            )),
-        };
-    }
-
-    match headers.get(AUTHORIZATION) {
-        Some(header_value) => match header_value.to_str() {
-            Ok(auth_str) => match auth_str.strip_prefix(BEARER_PREFIX) {
-                Some(token) if !token.is_empty() => {
-                    Ok((token.to_string(), ApiKeyPosition::AuthorizationHeader))
-                }
-                _ => Err(authentication_error(
-                    ProxyErrorCode::AuthenticationError,
-                    "Invalid Authorization header. Expected 'Bearer <api-key>'.",
-                )),
-            },
-            Err(_) => Err(authentication_error(
-                ProxyErrorCode::AuthenticationError,
-                "Invalid characters in Authorization header",
-            )),
-        },
-        None => Err(authentication_error(
-            ProxyErrorCode::AuthenticationError,
-            "Missing API key. Provide it in 'x-api-key' header or 'Authorization: Bearer <api-key>' header.",
-        )),
-    }
+fn invalid_credential(position: &'static str) -> ProxyError {
+    authentication_error(
+        ProxyErrorCode::InvalidRequestError,
+        format!("Invalid API key format at {position}."),
+    )
 }
 
-pub(super) fn parse_token_from_request(
+fn valid_key(value: &str) -> bool {
+    !value.is_empty()
+        && !value.chars().any(|character| {
+            character.is_control() || character.is_whitespace() || character == ','
+        })
+}
+
+fn extract_proxy_api_key(
+    protocol: DownstreamProtocol,
     headers: &HeaderMap,
-    params: &HashMap<String, String>,
-) -> Result<(String, ApiKeyPosition), String> {
-    if let Some(auth_header_value) = headers.get(AUTHORIZATION) {
-        if let Ok(auth_str) = auth_header_value.to_str() {
-            if let Some(token) = auth_str.strip_prefix(BEARER_PREFIX) {
-                if !token.is_empty() && token != "raspberry" {
-                    return Ok((token.to_string(), ApiKeyPosition::AuthorizationHeader));
-                }
+    params: &ProxyQuery,
+) -> Result<(String, ApiKeyPosition), ProxyError> {
+    let mut candidates = Vec::new();
+    for header in headers.get_all(AUTHORIZATION) {
+        let value = header
+            .to_str()
+            .map_err(|_| invalid_credential("Authorization header"))?;
+        let mut parts = value.split_whitespace();
+        let scheme = parts.next();
+        let token = parts.next();
+        if !scheme.is_some_and(|part| part.eq_ignore_ascii_case("Bearer"))
+            || token.is_none_or(|part| !valid_key(part))
+            || parts.next().is_some()
+        {
+            return Err(invalid_credential("Authorization header"));
+        }
+        candidates.push((
+            token.unwrap().to_owned(),
+            ApiKeyPosition::AuthorizationHeader,
+        ));
+    }
+
+    let native_header = match protocol {
+        DownstreamProtocol::Anthropic => Some(("x-api-key", ApiKeyPosition::XApiKeyHeader)),
+        DownstreamProtocol::Gemini => Some(("x-goog-api-key", ApiKeyPosition::XGoogApiKeyHeader)),
+        DownstreamProtocol::Openai | DownstreamProtocol::Responses => None,
+    };
+    if let Some((name, position)) = native_header {
+        for header in headers.get_all(name) {
+            let value = header.to_str().map_err(|_| invalid_credential(name))?;
+            if !valid_key(value) {
+                return Err(invalid_credential(name));
             }
+            candidates.push((value.to_owned(), position));
         }
     }
 
-    // Fallback to query parameter
-    params
-        .get("key")
-        .cloned()
-        .map(|key| (key, ApiKeyPosition::KeyQuery))
-        .ok_or_else(|| {
-            "Missing API key. Provide it in 'Authorization' header or 'key' query parameter."
-                .to_string()
-        })
+    if protocol != DownstreamProtocol::Anthropic {
+        for value in params.values("key") {
+            if !valid_key(value) {
+                return Err(invalid_credential("key query parameter"));
+            }
+            candidates.push((value.to_owned(), ApiKeyPosition::KeyQuery));
+        }
+    }
+
+    let Some((first, position)) = candidates.first() else {
+        return Err(authentication_error(
+            ProxyErrorCode::AuthenticationError,
+            "Missing API key in a supported credential position.",
+        ));
+    };
+    if candidates
+        .iter()
+        .any(|(candidate, _)| candidate.as_bytes() != first.as_bytes())
+    {
+        return Err(authentication_error(
+            ProxyErrorCode::InvalidRequestError,
+            "Conflicting API key values in supported credential positions.",
+        ));
+    }
+    Ok((first.clone(), *position))
 }
 
 // Checks system API key from AppState cache

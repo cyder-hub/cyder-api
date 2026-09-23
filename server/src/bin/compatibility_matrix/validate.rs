@@ -108,77 +108,91 @@ fn validate_channels(channels: &[ChannelContract]) -> Result<(), String> {
 }
 
 fn validate_routes(routes: &[RouteContract]) -> Result<(), String> {
-    let expected = expected_routes();
-    if routes != expected {
-        return Err("public routes must exactly match the four current downstream surfaces".into());
+    let mut declared = BTreeSet::new();
+    let mut addresses = BTreeSet::new();
+    for group in routes {
+        if group.versions.is_empty() || group.endpoints.is_empty() {
+            return Err("route groups must have versions and endpoints".into());
+        }
+        for version in &group.versions {
+            let version_prefix = match version.as_str() {
+                "unversioned" => "",
+                "v1" => "/v1",
+                "v1beta" => "/v1beta",
+                _ => return Err(format!("unknown public route version {version}")),
+            };
+            for endpoint in &group.endpoints {
+                let key = RouteKey {
+                    path: format!("{}{}{}", group.public_prefix, version_prefix, endpoint.path),
+                    method: endpoint.method.clone(),
+                    operation: endpoint.operation,
+                    policy: endpoint.policy,
+                    entry: group.entry,
+                };
+                if !addresses.insert((key.path.clone(), key.method.clone())) {
+                    return Err(format!("duplicate public route {} {}", key.method, key.path));
+                }
+                declared.insert(key);
+            }
+        }
+    }
+    let expected = published_routes()
+        .into_iter()
+        .map(|route| RouteKey {
+            path: format!("/ai{}", route.path),
+            method: route.method.as_str().into(),
+            operation: route_operation(route.operation),
+            policy: route_policy(route.protocol_policy),
+            entry: route_entry(route.entry),
+        })
+        .collect::<BTreeSet<_>>();
+    if declared != expected || declared.len() != 66 {
+        let missing = expected.difference(&declared).collect::<Vec<_>>();
+        let extra = declared.difference(&expected).collect::<Vec<_>>();
+        return Err(format!("public routes differ from runtime declaration; missing={missing:?} extra={extra:?}"));
     }
     Ok(())
 }
 
-fn expected_routes() -> &'static [RouteContract] {
-    use DownstreamProtocol as D;
-    use RouteOperation as O;
-    use std::sync::OnceLock;
-    static ROUTES: OnceLock<Vec<RouteContract>> = OnceLock::new();
-    ROUTES.get_or_init(|| {
-        let endpoint = |path: &str, method: &str, operation| RouteEndpoint {
-            path: path.into(),
-            method: method.into(),
-            operation,
-        };
-        vec![
-            RouteContract {
-                downstream_protocol: D::Openai,
-                public_prefix: "/ai/openai".into(),
-                versions: vec!["unversioned".into(), "v1".into()],
-                endpoints: vec![
-                    endpoint("/chat/completions", "POST", O::Conversation),
-                    endpoint("/images/generations", "POST", O::ImageGeneration),
-                    endpoint("/images/edits", "POST", O::ImageEdit),
-                    endpoint("/embeddings", "POST", O::Embedding),
-                    endpoint("/rerank", "POST", O::Rerank),
-                    endpoint("/models", "GET", O::LocalModelsDirectory),
-                ],
-            },
-            RouteContract {
-                downstream_protocol: D::Responses,
-                public_prefix: "/ai/responses".into(),
-                versions: vec!["unversioned".into(), "v1".into()],
-                endpoints: vec![
-                    endpoint("/responses", "POST", O::Conversation),
-                    endpoint("/models", "GET", O::LocalModelsDirectory),
-                ],
-            },
-            RouteContract {
-                downstream_protocol: D::Anthropic,
-                public_prefix: "/ai/anthropic".into(),
-                versions: vec!["unversioned".into(), "v1".into()],
-                endpoints: vec![
-                    endpoint("/messages", "POST", O::Conversation),
-                    endpoint("/models", "GET", O::LocalModelsDirectory),
-                ],
-            },
-            RouteContract {
-                downstream_protocol: D::Gemini,
-                public_prefix: "/ai/gemini".into(),
-                versions: vec!["unversioned".into(), "v1".into(), "v1beta".into()],
-                endpoints: vec![
-                    endpoint(
-                        "/models/{model}:generateContent",
-                        "POST",
-                        O::Conversation,
-                    ),
-                    endpoint(
-                        "/models/{model}:streamGenerateContent",
-                        "POST",
-                        O::Conversation,
-                    ),
-                    endpoint("/models/{model}:countTokens", "POST", O::CountTokens),
-                    endpoint("/models", "GET", O::LocalModelsDirectory),
-                ],
-            },
-        ]
-    })
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct RouteKey {
+    path: String,
+    method: String,
+    operation: RouteOperation,
+    policy: RouteProtocolPolicy,
+    entry: RouteEntry,
+}
+
+fn route_entry(entry: EntryKind) -> RouteEntry {
+    match entry {
+        EntryKind::Openai => RouteEntry::Openai,
+        EntryKind::Anthropic => RouteEntry::Anthropic,
+        EntryKind::Gemini => RouteEntry::Gemini,
+        EntryKind::Aggregate => RouteEntry::Aggregate,
+    }
+}
+
+fn route_policy(policy: ProtocolPolicy) -> RouteProtocolPolicy {
+    match policy {
+        ProtocolPolicy::Fixed(DownstreamProtocol::Openai) => RouteProtocolPolicy::Openai,
+        ProtocolPolicy::Fixed(DownstreamProtocol::Responses) => RouteProtocolPolicy::Responses,
+        ProtocolPolicy::Fixed(DownstreamProtocol::Anthropic) => RouteProtocolPolicy::Anthropic,
+        ProtocolPolicy::Fixed(DownstreamProtocol::Gemini) => RouteProtocolPolicy::Gemini,
+        ProtocolPolicy::AggregateModels => RouteProtocolPolicy::AggregateModels,
+    }
+}
+
+fn route_operation(operation: PublishedOperation) -> RouteOperation {
+    match operation {
+        PublishedOperation::Business(RequestOperation::Conversation) => RouteOperation::Conversation,
+        PublishedOperation::Business(RequestOperation::ImageGeneration) => RouteOperation::ImageGeneration,
+        PublishedOperation::Business(RequestOperation::ImageEdit) => RouteOperation::ImageEdit,
+        PublishedOperation::Business(RequestOperation::Embedding) => RouteOperation::Embedding,
+        PublishedOperation::Business(RequestOperation::Rerank) => RouteOperation::Rerank,
+        PublishedOperation::Business(RequestOperation::CountTokens) => RouteOperation::CountTokens,
+        PublishedOperation::LocalModelsDirectory => RouteOperation::LocalModelsDirectory,
+        PublishedOperation::LocalModelDetail => RouteOperation::LocalModelDetail,
+    }
 }
 
 fn validate_generation_cells(cells: &[GenerationCell]) -> Result<(), String> {
@@ -212,19 +226,17 @@ fn validate_generation_cells(cells: &[GenerationCell]) -> Result<(), String> {
 }
 
 fn validate_images(images: &ImageGenerationContract) -> Result<(), String> {
-    let expected_routes = [
-        "/ai/openai/images/generations",
-        "/ai/openai/v1/images/generations",
-        "/ai/openai/images/edits",
-        "/ai/openai/v1/images/edits",
-    ];
-    if images.public_routes.iter().map(String::as_str).collect::<Vec<_>>() != expected_routes
+    let expected_routes = published_paths_for(&[
+        EndpointId::ImagesGenerations,
+        EndpointId::ImagesEdits,
+    ]);
+    if images.public_routes != expected_routes
         || images.max_business_dispatches != 1
         || images.remote_image_fetch
         || images.channels.len() != ChannelType::ALL.len()
     {
         return Err(format!(
-            "image contract must pin four routes, one dispatch, no fetch, and {} channels",
+            "image contract must pin published routes, one dispatch, no fetch, and {} channels",
             ChannelType::ALL.len()
         ));
     }
@@ -285,14 +297,22 @@ fn validate_utilities(utilities: &[UtilityContract]) -> Result<(), String> {
     use DownstreamProtocol as D;
     use UpstreamProtocol as U;
     let expected = vec![
-        UtilityContract { name: "models".into(), route: "/models".into(), method: "GET".into(), exposed_on: D::ALL.into(), allowed_upstreams: vec![], evidence: vec!["r102-utility-contracts".into()] },
-        UtilityContract { name: "embeddings".into(), route: "/ai/openai/{version}/embeddings".into(), method: "POST".into(), exposed_on: vec![D::Openai], allowed_upstreams: vec![U::Openai], evidence: vec!["r102-utility-contracts".into(), "r10608-siliconflow-embedding".into(), "r104r107-utility".into(), "r105r109-newapi-utility".into()] },
-        UtilityContract { name: "rerank".into(), route: "/ai/openai/{version}/rerank".into(), method: "POST".into(), exposed_on: vec![D::Openai], allowed_upstreams: vec![U::Openai], evidence: vec!["r102-utility-contracts".into(), "r10608-siliconflow-rerank".into(), "r104r107-utility".into(), "r104r107-rerank-unknown".into(), "r105r109-newapi-utility".into()] },
-        UtilityContract { name: "countTokens".into(), route: "/ai/gemini/{version}/models/{model}:countTokens".into(), method: "POST".into(), exposed_on: vec![D::Gemini], allowed_upstreams: vec![U::Gemini], evidence: vec!["r102-utility-contracts".into()] },
+        UtilityContract { name: "models".into(), routes: published_paths_for(&[EndpointId::ModelsList, EndpointId::ModelsRetrieve]), method: "GET".into(), exposed_on: D::ALL.into(), allowed_upstreams: vec![], evidence: vec!["r102-utility-contracts".into()] },
+        UtilityContract { name: "embeddings".into(), routes: published_paths_for(&[EndpointId::Embeddings]), method: "POST".into(), exposed_on: vec![D::Openai], allowed_upstreams: vec![U::Openai], evidence: vec!["r102-utility-contracts".into(), "r10608-siliconflow-embedding".into(), "r104r107-utility".into(), "r105r109-newapi-utility".into()] },
+        UtilityContract { name: "rerank".into(), routes: published_paths_for(&[EndpointId::Rerank]), method: "POST".into(), exposed_on: vec![D::Openai], allowed_upstreams: vec![U::Openai], evidence: vec!["r102-utility-contracts".into(), "r10608-siliconflow-rerank".into(), "r104r107-utility".into(), "r104r107-rerank-unknown".into(), "r105r109-newapi-utility".into()] },
+        UtilityContract { name: "countTokens".into(), routes: published_paths_for(&[EndpointId::GeminiCountTokens]), method: "POST".into(), exposed_on: vec![D::Gemini], allowed_upstreams: vec![U::Gemini], evidence: vec!["r102-utility-contracts".into()] },
     ];
     (utilities == expected)
         .then_some(())
         .ok_or_else(|| "utility contracts differ from the current router".into())
+}
+
+fn published_paths_for(ids: &[EndpointId]) -> Vec<String> {
+    published_routes()
+        .into_iter()
+        .filter(|route| ids.contains(&route.endpoint_id))
+        .map(|route| format!("/ai{}", route.path))
+        .collect()
 }
 
 fn validate_usage(usage: &UsageContract) -> Result<(), String> {

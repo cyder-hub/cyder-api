@@ -48,7 +48,7 @@ async fn newapi_responses_hosted_tool_uses_local_binding_and_one_dispatch() {
     ] {
         let (response, request_id) = fixture
             .post_json(
-                "/responses/v1/responses",
+                "/openai/v1/responses",
                 json!({"model":fixture.requested_model,"input":"draw","tools":[tool]}),
             )
             .await;
@@ -96,7 +96,7 @@ async fn newapi_responses_missing_or_denied_binding_never_dispatches() {
         image_capabilities(),
     )
     .await;
-    let (response,_)=missing.post_json("/responses/v1/responses",json!({"model":missing.requested_model,"input":"draw","tools":[{"type":"image_generation"}]})).await;
+    let (response,_)=missing.post_json("/openai/v1/responses",json!({"model":missing.requested_model,"input":"draw","tools":[{"type":"image_generation"}]})).await;
     assert!(response.status().is_client_error());
     missing.close().await;
     let denied = ImageRouterFixture::new_for_conversation_api_with_capabilities(
@@ -111,7 +111,7 @@ async fn newapi_responses_missing_or_denied_binding_never_dispatches() {
         .create_and_select_hosted_image_tool("local-image-binding")
         .await;
     denied.allow_primary_but_deny_hosted_tool().await;
-    let (response,_)=denied.post_json("/responses/v1/responses",json!({"model":denied.requested_model,"input":"draw","tools":[{"type":"image_generation"}]})).await;
+    let (response,_)=denied.post_json("/openai/v1/responses",json!({"model":denied.requested_model,"input":"draw","tools":[{"type":"image_generation"}]})).await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert!(upstream.requests().await.is_empty());
     denied.close().await;
@@ -302,7 +302,7 @@ async fn newapi_responses_invalid_hosted_image_bytes_fail_without_tool_image_fac
     fixture
         .create_and_select_hosted_image_tool("local-image-binding")
         .await;
-    let (response,request_id)=fixture.post_json("/responses/v1/responses",json!({"model":fixture.requested_model,"input":"draw","tools":[{"type":"image_generation"}]})).await;
+    let (response,request_id)=fixture.post_json("/openai/v1/responses",json!({"model":fixture.requested_model,"input":"draw","tools":[{"type":"image_generation"}]})).await;
     assert!(!response.status().is_success());
     assert!(image_results(&fixture, &request_id).await.is_empty());
     assert_eq!(upstream.requests().await.len(), 1);
@@ -384,7 +384,7 @@ async fn newapi_responses_stream_deduplicates_tool_final() {
     fixture
         .create_and_select_hosted_image_tool("local-image-binding")
         .await;
-    let (response,request_id)=fixture.post_json("/responses/v1/responses",json!({"model":fixture.requested_model,"input":"draw","stream":true,"tools":[{"type":"image_generation"}]})).await;
+    let (response,request_id)=fixture.post_json("/openai/v1/responses",json!({"model":fixture.requested_model,"input":"draw","stream":true,"tools":[{"type":"image_generation"}]})).await;
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await

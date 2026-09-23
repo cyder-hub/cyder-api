@@ -174,7 +174,7 @@ async fn cli_responses_hosted_tool_freezes_and_rewrites_the_same_provider_model(
         .await;
     let (response, request_id) = fixture
         .post_json(
-            "/responses/v1/responses",
+            "/openai/v1/responses",
             json!({
                 "model":fixture.requested_model,
                 "input":"draw",
@@ -275,7 +275,7 @@ async fn cli_responses_stream_records_preview_and_one_deduplicated_final_compone
         .await;
     let (response, request_id) = fixture
         .post_json(
-            "/responses/v1/responses",
+            "/openai/v1/responses",
             json!({
                 "model":fixture.requested_model,
                 "input":"draw",
@@ -341,7 +341,7 @@ async fn cli_responses_failed_tool_stream_persists_partial_preview_without_final
         .await;
     let (response, request_id) = fixture
         .post_json(
-            "/responses/v1/responses",
+            "/openai/v1/responses",
             json!({
                 "model":fixture.requested_model,
                 "input":"draw",
@@ -407,7 +407,7 @@ async fn cli_conversation_image_capability_default_and_tool_acl_fail_before_disp
     .await;
     let (response, request_id) = missing_default
         .post_json(
-            "/responses/v1/responses",
+            "/openai/v1/responses",
             json!({"model":missing_default.requested_model,"input":"draw","tools":[{"type":"image_generation"}]}),
         )
         .await;
@@ -430,7 +430,7 @@ async fn cli_conversation_image_capability_default_and_tool_acl_fail_before_disp
         .await;
     let (response, request_id) = cross_provider
         .post_json(
-            "/responses/v1/responses",
+            "/openai/v1/responses",
             json!({"model":cross_provider.requested_model,"input":"draw","tools":[{"type":"image_generation","model":"foreign-tool"}]}),
         )
         .await;
@@ -454,7 +454,7 @@ async fn cli_conversation_image_capability_default_and_tool_acl_fail_before_disp
     denied_tool.allow_primary_but_deny_hosted_tool().await;
     let (response, request_id) = denied_tool
         .post_json(
-            "/responses/v1/responses",
+            "/openai/v1/responses",
             json!({"model":denied_tool.requested_model,"input":"draw","tools":[{"type":"image_generation"}]}),
         )
         .await;

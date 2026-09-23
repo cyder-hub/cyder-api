@@ -8,7 +8,7 @@ use std::{
 use axum::{
     body::{Body, Bytes},
     extract::ConnectInfo,
-    http::{Method, Request, StatusCode, header::CONTENT_TYPE},
+    http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header::CONTENT_TYPE},
     response::Response,
     routing::any,
 };
@@ -376,6 +376,57 @@ pub(in crate::proxy) struct ImageRouterFixture {
 }
 
 impl ImageRouterFixture {
+    /// Enters through the real proxy router without adding any implicit headers.
+    /// A caller can use HeaderMap::append to exercise repeated credentials.
+    pub(in crate::proxy) async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        headers: HeaderMap,
+        body: Body,
+    ) -> (Response<Body>, String) {
+        self.request_with_observer(method, path, headers, body, None)
+            .await
+    }
+
+    pub(in crate::proxy) async fn request_with_observer(
+        &self,
+        method: Method,
+        path: &str,
+        headers: HeaderMap,
+        body: Body,
+        observer: Option<crate::logging::TestEventObserver>,
+    ) -> (Response<Body>, String) {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .body(body)
+            .unwrap();
+        *request.headers_mut() = headers;
+        if let Some(observer) = observer {
+            request.extensions_mut().insert(observer);
+        }
+        request.extensions_mut().insert(ConnectInfo(
+            "127.0.0.1:31002".parse::<SocketAddr>().unwrap(),
+        ));
+        let response = create_proxy_router_for_app_state(
+            Arc::new(ClientIdentityResolver::new(&ClientIdentityConfig::default())),
+            &self.app_state,
+        )
+        .with_state(Arc::clone(&self.app_state))
+        .oneshot(request)
+        .await
+        .unwrap();
+        let request_id = response
+            .headers()
+            .get(&X_REQUEST_ID)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        (response, request_id)
+    }
+
     pub(in crate::proxy) fn app_state(&self) -> &Arc<AppState> {
         &self.app_state
     }
@@ -400,6 +451,10 @@ impl ImageRouterFixture {
 
     pub(in crate::proxy) fn downstream_key_id(&self) -> i64 {
         self.downstream_key_id
+    }
+
+    pub(in crate::proxy) fn downstream_key(&self) -> &str {
+        &self.downstream_key
     }
 
     pub(in crate::proxy) async fn new(
@@ -1087,32 +1142,19 @@ impl ImageRouterFixture {
         path: &str,
         body: Value,
     ) -> (Response<Body>, String) {
-        let mut request = Request::builder()
-            .method(Method::POST)
-            .uri(path)
-            .header(CONTENT_TYPE, "application/json")
-            .header("x-goog-api-key", &self.downstream_key)
-            .body(Body::from(serde_json::to_vec(&body).unwrap()))
-            .unwrap();
-        request.extensions_mut().insert(ConnectInfo(
-            "127.0.0.1:31002".parse::<SocketAddr>().unwrap(),
-        ));
-        let response = create_proxy_router_for_app_state(
-            Arc::new(ClientIdentityResolver::new(&ClientIdentityConfig::default())),
-            &self.app_state,
+        let mut headers = HeaderMap::new();
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        headers.insert(
+            "x-goog-api-key",
+            HeaderValue::from_str(&self.downstream_key).unwrap(),
+        );
+        self.request(
+            Method::POST,
+            path,
+            headers,
+            Body::from(serde_json::to_vec(&body).unwrap()),
         )
-        .with_state(Arc::clone(&self.app_state))
-        .oneshot(request)
         .await
-        .unwrap();
-        let request_id = response
-            .headers()
-            .get(&X_REQUEST_ID)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .to_owned();
-        (response, request_id)
     }
 
     async fn post(
@@ -1149,32 +1191,14 @@ impl ImageRouterFixture {
         content_type: &str,
         body: Vec<u8>,
     ) -> (Response<Body>, String) {
-        let mut request = Request::builder()
-            .method(Method::POST)
-            .uri(path)
-            .header(CONTENT_TYPE, content_type)
-            .header("authorization", format!("Bearer {api_key}"))
-            .body(Body::from(body))
-            .unwrap();
-        request.extensions_mut().insert(ConnectInfo(
-            "127.0.0.1:31002".parse::<SocketAddr>().unwrap(),
-        ));
-        let response = create_proxy_router_for_app_state(
-            Arc::new(ClientIdentityResolver::new(&ClientIdentityConfig::default())),
-            &self.app_state,
-        )
-        .with_state(Arc::clone(&self.app_state))
-        .oneshot(request)
-        .await
-        .unwrap();
-        let request_id = response
-            .headers()
-            .get(&X_REQUEST_ID)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .to_owned();
-        (response, request_id)
+        let mut headers = HeaderMap::new();
+        headers.insert(CONTENT_TYPE, HeaderValue::from_str(content_type).unwrap());
+        headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {api_key}")).unwrap(),
+        );
+        self.request(Method::POST, path, headers, Body::from(body))
+            .await
     }
 
     pub(in crate::proxy) async fn assert_v17(
@@ -1276,7 +1300,7 @@ impl ImageRouterFixture {
     }
 }
 
-fn channel_config(channel: ChannelType, base_url: &str) -> ChannelConfig {
+pub(in crate::proxy) fn channel_config(channel: ChannelType, base_url: &str) -> ChannelConfig {
     match channel {
         ChannelType::Openai => ChannelConfig::Openai(KnownApiRootConfig {
             generation_api_policy: GenerationApiPolicy::initial(channel),

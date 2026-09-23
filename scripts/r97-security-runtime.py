@@ -1297,7 +1297,7 @@ class RuntimeHarness:
                 {"Authorization": f"Bearer {api_key}"},
             ),
             (
-                "/ai/responses/v1/responses",
+                "/ai/responses",
                 {"model": model, "input": "responses runtime"},
                 {"Authorization": f"Bearer {api_key}"},
             ),

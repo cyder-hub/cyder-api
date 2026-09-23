@@ -50,7 +50,7 @@ struct ChannelApiContract {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct RouteContract {
-    downstream_protocol: DownstreamProtocol,
+    entry: RouteEntry,
     public_prefix: String,
     versions: Vec<String>,
     endpoints: Vec<RouteEndpoint>,
@@ -62,9 +62,53 @@ struct RouteEndpoint {
     path: String,
     method: String,
     operation: RouteOperation,
+    policy: RouteProtocolPolicy,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum RouteEntry {
+    Openai,
+    Anthropic,
+    Gemini,
+    Aggregate,
+}
+
+impl RouteEntry {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Openai => "OpenAI explicit",
+            Self::Anthropic => "Anthropic explicit",
+            Self::Gemini => "Gemini explicit",
+            Self::Aggregate => "Aggregate",
+        }
+    }
+}
+
+/// AggregateModels is a directory selection policy, not a wire protocol.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum RouteProtocolPolicy {
+    Openai,
+    Responses,
+    Anthropic,
+    Gemini,
+    AggregateModels,
+}
+
+impl RouteProtocolPolicy {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Openai => "OPENAI",
+            Self::Responses => "RESPONSES",
+            Self::Anthropic => "ANTHROPIC",
+            Self::Gemini => "GEMINI",
+            Self::AggregateModels => "AGGREGATE_MODELS",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 enum RouteOperation {
     Conversation,
@@ -74,6 +118,7 @@ enum RouteOperation {
     Rerank,
     CountTokens,
     LocalModelsDirectory,
+    LocalModelDetail,
 }
 
 impl RouteOperation {
@@ -86,6 +131,7 @@ impl RouteOperation {
             Self::Rerank => "RERANK",
             Self::CountTokens => "COUNT_TOKENS",
             Self::LocalModelsDirectory => "LOCAL_MODELS_DIRECTORY",
+            Self::LocalModelDetail => "LOCAL_MODEL_DETAIL",
         }
     }
 }
@@ -138,7 +184,7 @@ struct ImageChannelContract {
 #[serde(deny_unknown_fields)]
 struct UtilityContract {
     name: String,
-    route: String,
+    routes: Vec<String>,
     method: String,
     exposed_on: Vec<DownstreamProtocol>,
     allowed_upstreams: Vec<UpstreamProtocol>,

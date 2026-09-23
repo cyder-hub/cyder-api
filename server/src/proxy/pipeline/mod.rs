@@ -1,5 +1,5 @@
 use cyder_domain::request_evidence::{ApiKeySnapshot, ArtifactKindV4, normalize_url};
-use std::{collections::HashMap, future::Future, sync::Arc};
+use std::{future::Future, sync::Arc};
 
 use axum::{body::Body, extract::Request, http::HeaderMap, response::Response};
 
@@ -16,9 +16,10 @@ use super::{
         ImagesExecutionInput, execute_images_proxy, hold_image_lease_until_body_completion,
         parse_images_downstream_request,
     },
-    models::execute_models_listing,
+    models::{execute_models_operation, prepare_models_operation},
     request::{ParsedProxyRequest, parse_json_request},
     request_context::{ProxyRequestContext, ProxyRequestControl, ProxyRouteMetadata},
+    request_query::ProxyQuery,
     response_materializer::{DownstreamArtifactApplicability, materialize_error_response},
     runtime::{
         log_writer::{finish_request_evidence_error, finish_request_evidence_error_async},
@@ -70,9 +71,16 @@ pub(super) struct UtilityPipelineOperation {
     pub model_source: ModelSource,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct ModelsOperation {
     pub downstream_protocol: DownstreamProtocol,
+    pub action: ModelsAction,
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum ModelsAction {
+    List,
+    Retrieve { model_id: String },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -86,6 +94,7 @@ pub(super) enum ProxyOperation {
     Images(ImagesPipelineOperation),
     Utility(UtilityPipelineOperation),
     Models(ModelsOperation),
+    PendingGemini(Result<Box<ProxyOperation>, ProxyError>),
 }
 
 pub(super) struct ProxyPipelineContext {
@@ -256,11 +265,48 @@ impl OperationAdapter {
         )
     }
 
+    /// Keeps Gemini action parsing side-effect-free until the single key lookup
+    /// has succeeded. Invalid actions carry no invented business operation.
+    pub(super) fn pending_gemini(prepared: Result<Self, ProxyError>) -> Self {
+        let route_metadata = prepared.as_ref().map_or(
+            ProxyRouteMetadata {
+                operation: None,
+                downstream_protocol: DownstreamProtocol::Gemini,
+                initial_stream_mode: RequestStreamMode::Unknown,
+            },
+            |adapter| adapter.route_metadata,
+        );
+        Self::new(
+            AuthenticationStrategy::Gemini,
+            ProxyOperation::PendingGemini(prepared.map(|adapter| Box::new(adapter.operation))),
+            route_metadata,
+        )
+    }
+
     pub(super) fn list_models(downstream_protocol: DownstreamProtocol) -> Self {
         Self::new(
             AuthenticationStrategy::for_downstream_protocol(downstream_protocol),
             ProxyOperation::Models(ModelsOperation {
                 downstream_protocol,
+                action: ModelsAction::List,
+            }),
+            ProxyRouteMetadata {
+                operation: None,
+                downstream_protocol,
+                initial_stream_mode: RequestStreamMode::NonStreaming,
+            },
+        )
+    }
+
+    pub(super) fn retrieve_model(
+        downstream_protocol: DownstreamProtocol,
+        model_id: String,
+    ) -> Self {
+        Self::new(
+            AuthenticationStrategy::for_downstream_protocol(downstream_protocol),
+            ProxyOperation::Models(ModelsOperation {
+                downstream_protocol,
+                action: ModelsAction::Retrieve { model_id },
             }),
             ProxyRouteMetadata {
                 operation: None,
@@ -273,7 +319,7 @@ impl OperationAdapter {
     pub(super) async fn execute(
         self,
         app_state: Arc<AppState>,
-        query_params: HashMap<String, String>,
+        query_params: ProxyQuery,
         request: Request<Body>,
     ) -> Result<Response<Body>, ProxyError> {
         let request_context = request
@@ -316,7 +362,7 @@ impl OperationAdapter {
     async fn execute_registered(
         self,
         app_state: Arc<AppState>,
-        query_params: HashMap<String, String>,
+        query_params: ProxyQuery,
         request: Request<Body>,
         request_context: Arc<ProxyRequestContext>,
         cancellation: ProxyCancellationContext,
@@ -368,30 +414,61 @@ impl OperationAdapter {
                 &request_context,
             )
             .await?;
+        let operation = match self.operation {
+            ProxyOperation::PendingGemini(prepared) => *prepared?,
+            operation => operation,
+        };
         let route_metadata = request_context
             .route_metadata()
             .expect("registered proxy route metadata should be attached");
-        if let ProxyOperation::Models(operation) = self.operation {
+        if let ProxyOperation::Models(operation) = &operation {
             cancellation.set_stage(ExecutionStage::Capability);
             let timing_origin_set =
                 cancellation.set_timing_origin(request_context.received_at_instant);
             debug_assert!(timing_origin_set);
-            let result = execute_models_listing(
+            let requested_id = match &operation.action {
+                ModelsAction::List => None,
+                ModelsAction::Retrieve { model_id } => Some(model_id.as_str()),
+            };
+            let prepared = prepare_models_operation(
+                operation.downstream_protocol,
+                &query_params,
+                requested_id,
+            )?;
+            #[cfg(test)]
+            let test_pause = request
+                .extensions()
+                .get::<super::models::LocalModelsPause>()
+                .cloned();
+            let result = execute_models_operation(
                 Arc::clone(&app_state),
                 api_key,
                 operation.downstream_protocol,
+                prepared,
                 Arc::clone(&request_context),
+                #[cfg(test)]
+                test_pause,
             )
             .await;
             if let Ok(response) = &result {
+                let status = response.status();
+                let success = status.is_success();
                 request_context
                     .response_visibility
                     .advance_to(ResponseVisibility::HeadersCommitted);
                 request_context
                     .observation()
                     .complete(&crate::logging::RequestCompletionFacts {
-                        request_status: cyder_domain::enums::RequestRecordStatus::Success,
-                        stage: ExecutionStage::DownstreamSend,
+                        request_status: if success {
+                            cyder_domain::enums::RequestRecordStatus::Success
+                        } else {
+                            cyder_domain::enums::RequestRecordStatus::Error
+                        },
+                        stage: if success {
+                            ExecutionStage::DownstreamSend
+                        } else {
+                            ExecutionStage::Capability
+                        },
                         duration_ms: request_context
                             .received_at_instant
                             .elapsed()
@@ -401,7 +478,7 @@ impl OperationAdapter {
                         operation: None,
                         requested_response_mode: Some(RequestStreamMode::NonStreaming),
                         actual_response_mode: Some(ActualResponseMode::NonStreaming),
-                        downstream_http_status: Some(response.status().as_u16()),
+                        downstream_http_status: Some(status.as_u16()),
                         response_visibility: Some(ResponseVisibility::HeadersCommitted),
                         upstream_protocol: None,
                         error_code: None,
@@ -478,7 +555,7 @@ impl OperationAdapter {
         );
         let context_app_state = Arc::clone(&context.app_state);
         let terminal_request_context = Arc::clone(&context.request_context);
-        let result = match self.operation {
+        let result = match operation {
             ProxyOperation::Conversation(operation) => {
                 execute_conversation_operation(context, cancellation, operation, request).await
             }
@@ -489,6 +566,9 @@ impl OperationAdapter {
                 execute_utility_operation(context, cancellation, operation, request).await
             }
             ProxyOperation::Models(_) => unreachable!("model listing returns before Evidence"),
+            ProxyOperation::PendingGemini(_) => {
+                unreachable!("pending Gemini operation is resolved after authentication")
+            }
         };
         let result = match result {
             Err(error) if !evidence.is_terminal() => {
@@ -518,7 +598,7 @@ impl OperationAdapter {
         &self,
         app_state: &Arc<AppState>,
         headers: &HeaderMap,
-        query_params: &HashMap<String, String>,
+        query_params: &ProxyQuery,
         request_context: &ProxyRequestContext,
     ) -> Result<Arc<CacheApiKey>, ProxyError> {
         let observation = request_context.observation();
@@ -537,6 +617,7 @@ impl OperationAdapter {
             AuthenticationStrategy::Anthropic => {
                 authenticate_anthropic_request(
                     headers,
+                    query_params,
                     app_state,
                     &observation,
                     downstream_protocol,

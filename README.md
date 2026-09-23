@@ -295,14 +295,14 @@ Retry/fallback and multi-target routing are outside this contract.
 
 ### Proxy Request Identity
 
-Every request under the four public proxy prefixes—`/ai/openai/*`, `/ai/responses/*`, `/ai/anthropic/*`, and `/ai/gemini/*`—receives a gateway-owned canonical request identity:
+Every request handled by the public Proxy surface—under `/ai/openai/*`, `/ai/anthropic/*`, `/ai/gemini/*`, or the aggregate `/ai/*` entry—receives a gateway-owned canonical request identity:
 
 - Cyder always generates `X-Request-ID` as a lowercase, hyphenated UUID v4 at the outer proxy boundary.
 - A caller-provided `X-Request-ID` is ignored. It cannot become the canonical identity or override the response, upstream request, structured events, or RequestRecord.
 - A caller may instead send one `X-Client-Request-ID`. It is accepted only when it is 1–64 ASCII characters from `[A-Za-z0-9._:-]`. Empty, unsafe, overlong, non-UTF-8, or repeated values are ignored without logging the rejected value.
 - A valid client ID is echoed in `X-Client-Request-ID` and stored as an optional, non-unique troubleshooting field. It is caller-provided and must never be treated as identity, authentication, authorization, or trusted evidence.
 
-The canonical ID is returned on success, authentication and client-identity errors, proxy-prefix 404/405 responses, and CORS preflight responses. It is sent to the selected upstream as `X-Request-ID`, included in structured events, and becomes the public key of a RequestRecord only after downstream API-key authentication succeeds for a registered operation. Authentication, route/extractor, and client-identity failures do not create RequestRecords. `X-Client-Request-ID` is never sent upstream. Manager, System, the base `/ai` fallback, and unknown `/ai/ollama/*` routes are outside this identity layer.
+The canonical ID is returned on success, authentication and client-identity errors, Proxy 404/405 responses, and CORS preflight responses. It is sent to the selected upstream as `X-Request-ID`, included in structured events, and becomes the public key of a RequestRecord only after downstream API-key authentication succeeds for a registered business operation. Local model directories and authentication, route/extractor, and client-identity failures do not create RequestRecords. `X-Client-Request-ID` is never sent upstream. Manager, System, account balance, and paths outside the configured base path stay outside this identity layer.
 
 Request Patch Create and Update reject `x-request-id`, `x-client-request-id`,
 `traceparent`, `tracestate`, and `baggage`; runtime validation also prevents a
@@ -629,17 +629,76 @@ Assuming `base_path: /ai`:
 
 ### Gateway Endpoints
 
-- OpenAI-compatible: `/ai/openai/*` and `/ai/openai/v1/*`
-- Responses-compatible: `/ai/responses/*` and `/ai/responses/v1/*`
-- Anthropic-compatible: `/ai/anthropic/*` and `/ai/anthropic/v1/*`
-- Gemini-compatible: `/ai/gemini/*`, `/ai/gemini/v1/*`, and `/ai/gemini/v1beta/*`
+The recommended URLs have no version segment. The same operations are available
+under an explicit protocol root and an aggregate root:
+
+| Operation | Explicit URL | Aggregate URL |
+| --- | --- | --- |
+| Chat Completions | `/ai/openai/chat/completions` | `/ai/chat/completions` |
+| Responses | `/ai/openai/responses` | `/ai/responses` |
+| Anthropic Messages | `/ai/anthropic/messages` | `/ai/messages` |
+| Gemini generation | `/ai/gemini/models/{id}:generateContent` | `/ai/models/{id}:generateContent` |
+| Model list | `/ai/{openai,anthropic,gemini}/models` | `/ai/models` |
+| Model detail | `/ai/{openai,anthropic,gemini}/models/{id}` | `/ai/models/{id}` |
+
+Insert `/v1` after the explicit root or `/ai` for current aliases. Gemini model
+list, detail, and actions also have `/v1beta` aliases at the explicit and
+aggregate roots. Embeddings, Rerank, and Images generation/edit have OpenAI
+explicit and aggregate URLs with the same unversioned and `/v1` pattern. The
+former `/ai/responses/*` subtree is closed; `/ai/responses` is the aggregate
+Responses operation.
+
+An OpenAI style client with base URL `https://gateway.example/ai` can append
+both `/chat/completions` and `/responses`. `.../ai/openai` is the fixed OpenAI
+root and also exposes Responses. For clients that append `/v1/models` or
+`/v1/messages` themselves, use `.../ai` or `.../ai/anthropic` as the base URL;
+do not include `/v1` twice. A Google style client that appends
+`/v1beta/models` uses `.../ai` or `.../ai/gemini`.
+
+```bash
+curl https://gateway.example/ai/chat/completions \
+  -H 'Authorization: Bearer ISSUED_KEY' -H 'Content-Type: application/json' \
+  -d '{"model":"provider/model","messages":[{"role":"user","content":"Hello"}]}'
+curl https://gateway.example/ai/responses \
+  -H 'Authorization: Bearer ISSUED_KEY' -H 'Content-Type: application/json' \
+  -d '{"model":"provider/model","input":"Hello"}'
+curl https://gateway.example/ai/messages \
+  -H 'x-api-key: ISSUED_KEY' -H 'anthropic-version: 2023-06-01' \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"provider/model","max_tokens":64,"messages":[{"role":"user","content":"Hello"}]}'
+curl 'https://gateway.example/ai/v1beta/models/provider%2Fmodel:generateContent' \
+  -H 'x-goog-api-key: ISSUED_KEY' -H 'Content-Type: application/json' \
+  -d '{"contents":[{"role":"user","parts":[{"text":"Hello"}]}]}'
+curl https://gateway.example/ai/models -H 'Authorization: Bearer ISSUED_KEY'
+```
+
+OpenAI and Responses accept Bearer or query `key`; Anthropic accepts
+`x-api-key` or Bearer; Gemini accepts `x-goog-api-key`, query `key`, or Bearer.
+Supported positions must contain the same nonempty key when combined; malformed
+or conflicting values return 400. An explicit root fixes the response format.
+For aggregate `/models` and `/v1/models`, `anthropic-version` or `x-api-key`
+selects Anthropic, `x-goog-api-key` selects Gemini, and query `key` without
+Authorization selects Gemini. Conflicting Anthropic and Gemini hints return 400.
+Bearer alone, including Bearer plus a same-value query key, selects OpenAI.
+Aggregate `/v1beta/models` is always Gemini. An Anthropic version header is a
+format hint, not an additional version requirement.
+
+Model lists use only names visible to the API key. OpenAI returns the full
+sorted list. Anthropic supports `limit` (1–1000), `after_id`, and `before_id`;
+Gemini supports `pageSize` (positive, capped at 1000) and `pageToken`. A Gemini
+token binds to the current visible model objects and API key: permission or
+directory changes require restarting at page one. The gateway reports unknown
+creation time as epoch, unknown Gemini version as `unknown`, and unknown
+Anthropic limits/capabilities as `null`; it does not fetch provider metadata.
+Copy a Gemini model `name` such as `models/provider/model` directly into the
+detail or action URL after the version prefix; do not add another `models/`.
 
 The independent read-only account endpoint is `GET /ai/account/balance`. It is
 not nested under a protocol family and accepts only the caller's issued Bearer
 API key. See [Provider and API Key balance queries](docs/provider-balance.md).
 
-The unversioned routes are direct compatibility aliases for the current `/v1`
-semantics, not redirects or a permanent protocol-version claim. There is no
+The `/v1` routes are current aliases, not redirects or a permanent
+protocol-version claim. There is no
 public `/ai/ollama/*` route and no native `/api/chat`, `/api/embed`,
 `/api/generate`, or `/api/tags` gateway contract. See [Ollama through
 OpenAI-Compatible](docs/ollama-openai-compatible.md) for the supported
@@ -672,7 +731,7 @@ for component detail.
 
 The Manager UI/API is same-origin and does not expose CORS. Its responses carry a strict script CSP, anti-embedding and content-type protections, a minimal permissions policy, and status-aware cache rules.
 
-The four public AI protocol prefixes allow browser calls from any Origin with GET/POST, mirrored request headers, exposed response headers, no credentials, and a 600-second preflight cache. Manager, System, and base fallback routes do not inherit this public CORS policy.
+The public Proxy routes, including aggregate operations and Proxy 404/405 responses under the base path, allow browser calls from any Origin with GET/POST, mirrored request headers, exposed response headers, no credentials, and a 600-second preflight cache. Manager, System, account balance, and listener-root routes do not inherit this public CORS policy.
 
 Client IP defaults to the TCP peer. To trust a reverse proxy, add only its canonical CIDR to `client_identity.trusted_proxy_cidrs`; the proxy must clear untrusted forwarding headers before generating `Forwarded` or `X-Forwarded-For`. Invalid metadata from a trusted peer is rejected rather than silently falling back.
 

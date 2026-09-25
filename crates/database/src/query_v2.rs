@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 
 use cyder_domain::canonical::ContentDigest;
+use cyder_domain::cost::accounting::{CostAttribution, RetainedAccountingPolicy};
 use diesel::{
     QueryableByName,
     sql_types::{BigInt, Binary, Bool, Nullable, Text},
@@ -43,7 +44,9 @@ pub struct RequestCostSummaryV2 {
     /// Present only when every known component has the same source currency.
     pub single_source_currency: Option<String>,
     pub known_source_amount_picos: Option<i64>,
+    pub known_source_amount_picos_exact: Option<String>,
     pub usd_amount_picos: Option<i64>,
+    pub usd_amount_picos_exact: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -153,12 +156,50 @@ pub struct RequestCostComponentV2 {
     pub rating_status: String,
     pub source_currency_code: Option<String>,
     pub source_amount_picos: Option<i64>,
+    /// Exact valuation text; retained FREE zeroes are not known valuations.
+    pub valuation_amount_picos: Option<String>,
+    pub valuation_applicable: bool,
     pub usd_amount_picos: Option<i64>,
+    pub wallet_debit_enabled: bool,
+    pub cost_attribution: CostAttribution,
     pub rate_card_id: Option<i64>,
     pub rate_card_version_id: Option<i64>,
     pub rate_card_schema_version: Option<i64>,
     pub price_profile: Option<String>,
     pub schedule: Option<RequestCostScheduleRefV1>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RequestWalletDebitV1 {
+    pub account_currency_code: String,
+    pub amount_picos: String,
+    /// Allocations are shown only when they reconcile to the ledger debit.
+    pub components: Vec<RequestWalletDebitComponentV1>,
+    pub breakdown_complete: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RequestWalletDebitComponentV1 {
+    pub component_ordinal: i64,
+    pub amount_picos: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RequestUsdProjectionV3 {
+    pub amount_kind: String,
+    pub schema_version: i64,
+    pub source_coverage: String,
+    pub usd_amount_picos: Option<String>,
+    pub components: Vec<RequestUsdComponentV3>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RequestUsdComponentV3 {
+    pub component_ordinal: i64,
+    pub source_currency_code: Option<String>,
+    pub source_amount_picos: Option<String>,
+    pub usd_amount_picos: Option<String>,
+    pub missing_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -251,7 +292,9 @@ pub struct RequestCostLineV2 {
     pub quantity: i64,
     pub pricing_quantity: i64,
     pub unit_amount_picos: i64,
+    pub unit_amount_picos_exact: String,
     pub amount_picos: i64,
+    pub amount_picos_exact: String,
     pub unit_price_source: String,
     pub image_result_id: Option<String>,
 }
@@ -543,6 +586,8 @@ struct CostComponentRow {
     source_currency_code: Option<String>,
     #[diesel(sql_type = Nullable<BigInt>)]
     source_amount_picos: Option<i64>,
+    #[diesel(sql_type = Text)]
+    billing_mode: String,
     #[diesel(sql_type = Nullable<BigInt>)]
     usd_amount_picos: Option<i64>,
     #[diesel(sql_type = Nullable<BigInt>)]
@@ -705,6 +750,22 @@ struct SettlementComponentRow {
     converted_amount_picos: Option<i64>,
     #[diesel(sql_type = Nullable<Text>)]
     issue_code: Option<String>,
+}
+
+#[derive(QueryableByName)]
+struct WalletDebitRow {
+    #[diesel(sql_type = BigInt)]
+    amount_picos: i64,
+    #[diesel(sql_type = Text)]
+    account_currency_code: String,
+}
+
+#[derive(QueryableByName)]
+struct WalletDebitAllocationRow {
+    #[diesel(sql_type = BigInt)]
+    component_ordinal: i64,
+    #[diesel(sql_type = BigInt)]
+    amount_picos: i64,
 }
 
 #[derive(QueryableByName)]
@@ -947,12 +1008,125 @@ struct BackfillRow {
 struct UsdSourceRow {
     #[diesel(sql_type = BigInt)]
     pricing_at: i64,
+    #[diesel(sql_type = Binary)]
+    cost_input_fingerprint: Vec<u8>,
+    #[diesel(sql_type = Binary)]
+    cost_canonical_sha256: Vec<u8>,
+    #[diesel(sql_type = Text)]
+    billing_mode: String,
     #[diesel(sql_type = BigInt)]
     component_ordinal: i64,
     #[diesel(sql_type = Nullable<Text>)]
     source_currency_code: Option<String>,
     #[diesel(sql_type = Nullable<BigInt>)]
     source_amount_picos: Option<i64>,
+}
+
+#[derive(QueryableByName)]
+struct WalletUsdHeaderRow {
+    #[diesel(sql_type = BigInt)]
+    pricing_at: i64,
+    #[diesel(sql_type = Binary)]
+    cost_input_fingerprint: Vec<u8>,
+    #[diesel(sql_type = Binary)]
+    cost_canonical_sha256: Vec<u8>,
+    #[diesel(sql_type = BigInt)]
+    settlement_schema_version: i64,
+    #[diesel(sql_type = BigInt)]
+    settlement_api_key_id: i64,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    settlement_credit_account_id: Option<i64>,
+    #[diesel(sql_type = Text)]
+    settlement_status: String,
+    #[diesel(sql_type = Nullable<Text>)]
+    account_currency_code: Option<String>,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    settled_amount_picos: Option<i64>,
+    #[diesel(sql_type = Bool)]
+    unknown_exposure_added: bool,
+    #[diesel(sql_type = Nullable<Text>)]
+    failure_reason: Option<String>,
+    #[diesel(sql_type = BigInt)]
+    settlement_created_at: i64,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    debit_id: Option<i64>,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    debit_amount_picos: Option<i64>,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    debit_credit_account_id: Option<i64>,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    debit_created_at: Option<i64>,
+    #[diesel(sql_type = Nullable<Text>)]
+    ledger_currency_code: Option<String>,
+}
+
+#[derive(QueryableByName)]
+struct WalletUsdComponentRow {
+    #[diesel(sql_type = BigInt)]
+    component_ordinal: i64,
+    #[diesel(sql_type = Nullable<Text>)]
+    source_currency_code: Option<String>,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    source_amount_picos: Option<i64>,
+    #[diesel(sql_type = Nullable<Text>)]
+    fx_kind: Option<String>,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    fx_rate_fact_id: Option<i64>,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    fx_numerator: Option<i64>,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    fx_denominator: Option<i64>,
+    #[diesel(sql_type = Nullable<Text>)]
+    account_currency_code: Option<String>,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    converted_amount_picos: Option<i64>,
+    #[diesel(sql_type = Nullable<Text>)]
+    issue_code: Option<String>,
+}
+
+fn hash_usd_optional_i64(hash: &mut Sha256, value: Option<i64>) {
+    hash.update([u8::from(value.is_some())]);
+    if let Some(value) = value {
+        hash.update(value.to_be_bytes());
+    }
+}
+
+fn hash_usd_optional_text(hash: &mut Sha256, value: Option<&str>) {
+    hash.update([u8::from(value.is_some())]);
+    if let Some(value) = value {
+        hash.update((value.len() as u64).to_be_bytes());
+        hash.update(value.as_bytes());
+    }
+}
+
+#[derive(QueryableByName)]
+struct UsdVersionRow {
+    #[diesel(sql_type = BigInt)]
+    schema_version: i64,
+}
+
+#[derive(QueryableByName)]
+struct UsdProjectionReadRow {
+    #[diesel(sql_type = BigInt)]
+    schema_version: i64,
+    #[diesel(sql_type = Text)]
+    source_coverage: String,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    usd_amount_picos: Option<i64>,
+}
+
+#[derive(QueryableByName)]
+struct UsdComponentReadRow {
+    #[diesel(sql_type = BigInt)]
+    component_ordinal: i64,
+    #[diesel(sql_type = Nullable<Text>)]
+    source_currency_code: Option<String>,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    source_amount_picos: Option<i64>,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    usd_amount_picos: Option<i64>,
+    #[diesel(sql_type = Nullable<Text>)]
+    missing_reason: Option<String>,
 }
 
 #[derive(QueryableByName)]
@@ -1064,6 +1238,7 @@ impl QueryV2Repository {
                     WITH component_cost AS (
                         SELECT request_record_id, COUNT(*) AS component_count,
                                SUM(CASE WHEN adjusted_subtotal_picos IS NULL THEN 1 ELSE 0 END) AS unknown_component_count,
+                               SUM(CASE WHEN billing_mode <> 'FREE' THEN 1 ELSE 0 END) AS valuation_applicable_count,
                                COUNT(DISTINCT currency_code) AS currency_count,
                                MIN(currency_code) AS single_currency,
                                CAST(SUM(adjusted_subtotal_picos) AS BIGINT) AS known_amount
@@ -1089,7 +1264,7 @@ impl QueryV2Repository {
                            COALESCE(cc.component_count,0) AS component_count,COALESCE(cc.unknown_component_count,0) AS unknown_component_count,
                            CASE WHEN cc.currency_count=1 THEN cc.single_currency END AS single_source_currency,
                            CASE WHEN cc.currency_count=1 AND cc.unknown_component_count=0 THEN cc.known_amount END AS known_source_amount_picos,
-                           usd.usd_amount_picos,
+                           CASE WHEN cc.valuation_applicable_count>0 THEN usd.usd_amount_picos END AS usd_amount_picos,
                            dc.source AS diagnostic_source,dc.entry_kind AS diagnostic_entry_kind,dc.case_id AS diagnostic_case_id,
                            dc.template_version AS diagnostic_template_version,dc.step_ordinal AS diagnostic_step_ordinal,
                            dc.channel_type AS diagnostic_channel_type,dc.api_id AS diagnostic_api_id
@@ -1102,7 +1277,7 @@ impl QueryV2Repository {
                  LEFT JOIN cost_fact f ON f.request_record_id=r.record_id
                  LEFT JOIN component_cost cc ON cc.request_record_id=r.record_id
                  LEFT JOIN credit_settlement s ON s.request_record_id=r.record_id
-                 LEFT JOIN cost_usd_fact usd ON usd.request_record_id=r.record_id
+                 LEFT JOIN cost_usd_fact usd ON usd.request_record_id=r.record_id AND usd.amount_kind='VALUATION'
                  LEFT JOIN request_diagnostic_context dc ON dc.request_record_id=r.record_id
                      WHERE r.request_id=$1
                 "#).bind::<Text,_>(&request_id), &mut **conn).await.map_err(PersistenceError::from)?;
@@ -1407,7 +1582,7 @@ impl QueryV2Repository {
                           JOIN request_execution_component e ON e.request_record_id=c.request_record_id AND e.component_ordinal=c.component_ordinal
                           JOIN provider p ON p.id=e.provider_id
                           JOIN model m ON m.id=e.model_id
-                     LEFT JOIN cost_usd_component usd ON usd.request_record_id=c.request_record_id AND usd.component_ordinal=c.component_ordinal
+                     LEFT JOIN cost_usd_component usd ON usd.request_record_id=c.request_record_id AND usd.component_ordinal=c.component_ordinal AND usd.amount_kind='VALUATION'
                          WHERE r.received_at >= $1 AND r.received_at < $2
                            AND c.adjusted_subtotal_picos IS NOT NULL AND c.currency_code IS NOT NULL
                            AND ($3 IS NULL OR e.provider_id=$3)
@@ -1529,6 +1704,7 @@ impl QueryV2Repository {
                                 WITH component_cost AS (
                                     SELECT request_record_id, COUNT(*) AS component_count,
                                            SUM(CASE WHEN adjusted_subtotal_picos IS NULL THEN 1 ELSE 0 END) AS unknown_component_count,
+                                           SUM(CASE WHEN billing_mode <> 'FREE' THEN 1 ELSE 0 END) AS valuation_applicable_count,
                                            COUNT(DISTINCT currency_code) AS currency_count,
                                            MIN(currency_code) AS single_currency,
                                            CAST(SUM(adjusted_subtotal_picos) AS BIGINT) AS known_amount
@@ -1561,7 +1737,7 @@ impl QueryV2Repository {
                                        COALESCE(cc.unknown_component_count, 0) AS unknown_component_count,
                                        CASE WHEN cc.currency_count=1 THEN cc.single_currency END AS single_source_currency,
                                        CASE WHEN cc.currency_count=1 AND cc.unknown_component_count=0 THEN cc.known_amount END AS known_source_amount_picos,
-                                       usd.usd_amount_picos,
+                                       CASE WHEN cc.valuation_applicable_count>0 THEN usd.usd_amount_picos END AS usd_amount_picos,
                                        dc.source AS diagnostic_source,dc.entry_kind AS diagnostic_entry_kind,dc.case_id AS diagnostic_case_id,
                                        dc.template_version AS diagnostic_template_version,dc.step_ordinal AS diagnostic_step_ordinal,
                                        dc.channel_type AS diagnostic_channel_type,dc.api_id AS diagnostic_api_id
@@ -1574,7 +1750,7 @@ impl QueryV2Repository {
                              LEFT JOIN cost_fact f ON f.request_record_id=r.record_id
                              LEFT JOIN component_cost cc ON cc.request_record_id=r.record_id
                              LEFT JOIN credit_settlement s ON s.request_record_id=r.record_id
-                             LEFT JOIN cost_usd_fact usd ON usd.request_record_id=r.record_id
+                             LEFT JOIN cost_usd_fact usd ON usd.request_record_id=r.record_id AND usd.amount_kind='VALUATION'
                              LEFT JOIN request_diagnostic_context dc ON dc.request_record_id=r.record_id
                                  WHERE (r.received_at<$1 OR (r.received_at=$1 AND r.record_id<=$2))
                                    AND ($3 IS NULL OR r.received_at<$3 OR (r.received_at=$3 AND r.record_id<$4))
@@ -1777,6 +1953,7 @@ impl QueryV2Repository {
                                 ), component_cost AS (
                                     SELECT c.request_record_id,COUNT(*) AS component_count,
                                            SUM(CASE WHEN c.adjusted_subtotal_picos IS NULL THEN 1 ELSE 0 END) AS unknown_component_count,
+                                           SUM(CASE WHEN c.billing_mode <> 'FREE' THEN 1 ELSE 0 END) AS valuation_applicable_count,
                                            COUNT(DISTINCT c.currency_code) AS currency_count,
                                            MIN(c.currency_code) AS single_currency,
                                            CAST(SUM(c.adjusted_subtotal_picos) AS BIGINT) AS known_amount
@@ -1809,7 +1986,7 @@ impl QueryV2Repository {
                                        COALESCE(cc.unknown_component_count,0) AS unknown_component_count,
                                        CASE WHEN cc.currency_count=1 THEN cc.single_currency END AS single_source_currency,
                                        CASE WHEN cc.currency_count=1 AND cc.unknown_component_count=0 THEN cc.known_amount END AS known_source_amount_picos,
-                                       usd.usd_amount_picos,
+                                       CASE WHEN cc.valuation_applicable_count>0 THEN usd.usd_amount_picos END AS usd_amount_picos,
                                        dc.source AS diagnostic_source,dc.entry_kind AS diagnostic_entry_kind,dc.case_id AS diagnostic_case_id,
                                        dc.template_version AS diagnostic_template_version,dc.step_ordinal AS diagnostic_step_ordinal,
                                        dc.channel_type AS diagnostic_channel_type,dc.api_id AS diagnostic_api_id
@@ -1822,7 +1999,7 @@ impl QueryV2Repository {
                              LEFT JOIN cost_fact cf ON cf.request_record_id=r.record_id
                              LEFT JOIN component_cost cc ON cc.request_record_id=r.record_id
                              LEFT JOIN credit_settlement s ON s.request_record_id=r.record_id
-                             LEFT JOIN cost_usd_fact usd ON usd.request_record_id=r.record_id
+                             LEFT JOIN cost_usd_fact usd ON usd.request_record_id=r.record_id AND usd.amount_kind='VALUATION'
                              LEFT JOIN request_diagnostic_context dc ON dc.request_record_id=r.record_id
                               ORDER BY r.received_at DESC,r.record_id DESC
                             "#)
@@ -1885,11 +2062,17 @@ impl QueryV2Repository {
             async_db_execute!(connection as conn, no_models, {
                 let rows = diesel_async::RunQueryDsl::load::<CostComponentRow>(
                     diesel::sql_query(
-                        "SELECT c.component_ordinal,e.component_role,e.provider_id,e.model_id,c.status AS rating_status,c.currency_code AS source_currency_code,c.adjusted_subtotal_picos AS source_amount_picos,u.usd_amount_picos,c.rate_card_id,c.rate_card_version_id,rv.pricing_schema_version AS rate_card_schema_version,c.price_profile,s.schedule_id,s.schedule_version_id,s.schedule_sha256,s.matched AS schedule_matched FROM cost_component c JOIN request_execution_component e ON e.request_record_id=c.request_record_id AND e.component_ordinal=c.component_ordinal LEFT JOIN cost_usd_component u ON u.request_record_id=c.request_record_id AND u.component_ordinal=c.component_ordinal LEFT JOIN rate_card_version rv ON rv.id=c.rate_card_version_id LEFT JOIN cost_component_schedule_ref s ON s.request_record_id=c.request_record_id AND s.component_ordinal=c.component_ordinal WHERE c.request_record_id=$1 ORDER BY c.component_ordinal"
+                        "SELECT c.component_ordinal,e.component_role,e.provider_id,e.model_id,c.status AS rating_status,c.currency_code AS source_currency_code,c.adjusted_subtotal_picos AS source_amount_picos,c.billing_mode,u.usd_amount_picos,c.rate_card_id,c.rate_card_version_id,rv.pricing_schema_version AS rate_card_schema_version,c.price_profile,s.schedule_id,s.schedule_version_id,s.schedule_sha256,s.matched AS schedule_matched FROM cost_component c JOIN request_execution_component e ON e.request_record_id=c.request_record_id AND e.component_ordinal=c.component_ordinal LEFT JOIN cost_usd_component u ON u.request_record_id=c.request_record_id AND u.component_ordinal=c.component_ordinal AND u.amount_kind='VALUATION' LEFT JOIN rate_card_version rv ON rv.id=c.rate_card_version_id LEFT JOIN cost_component_schedule_ref s ON s.request_record_id=c.request_record_id AND s.component_ordinal=c.component_ordinal WHERE c.request_record_id=$1 ORDER BY c.component_ordinal"
                     ).bind::<BigInt,_>(request_record_id),
                     &mut **conn,
                 ).await.map_err(PersistenceError::from)?;
                 rows.into_iter().map(|row| {
+                    let policy = RetainedAccountingPolicy::from_storage(&row.billing_mode)
+                        .map_err(|_| PersistenceError::InternalServerError(Some("invalid retained component accounting policy".into())))?;
+                    let valuation_amount_picos = (!policy.legacy_valuation_is_unrated())
+                        .then_some(row.source_amount_picos)
+                        .flatten()
+                        .map(|amount| amount.to_string());
                     let schedule = match (row.schedule_id, row.schedule_version_id, row.schedule_sha256, row.schedule_matched) {
                         (None, None, None, None) => None,
                         (Some(schedule_id), Some(version_id), Some(digest), Some(matched)) => {
@@ -1908,7 +2091,11 @@ impl QueryV2Repository {
                         rating_status: row.rating_status,
                         source_currency_code: row.source_currency_code,
                         source_amount_picos: row.source_amount_picos,
+                        valuation_amount_picos,
+                        valuation_applicable: !policy.legacy_valuation_is_unrated(),
                         usd_amount_picos: row.usd_amount_picos,
+                        wallet_debit_enabled: policy.requires_wallet(),
+                        cost_attribution: policy.cost_attribution(),
                         rate_card_id: row.rate_card_id,
                         rate_card_version_id: row.rate_card_version_id,
                         rate_card_schema_version: row.rate_card_schema_version,
@@ -1928,7 +2115,7 @@ impl QueryV2Repository {
         database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, {
                 let rows = diesel_async::RunQueryDsl::load::<CostLineRow>(diesel::sql_query("SELECT component_ordinal,line_ordinal,selector_kind,measure,direction,modality,cache_kind,purpose,observation_scope,quantity,pricing_quantity,unit_amount_picos,amount_picos,unit_price_source,image_result_id FROM cost_line WHERE request_record_id=$1 ORDER BY component_ordinal,line_ordinal").bind::<BigInt,_>(request_record_id), &mut **conn).await.map_err(PersistenceError::from)?;
-                Ok(rows.into_iter().map(|row| RequestCostLineV2 { component_ordinal: row.component_ordinal, line_ordinal: row.line_ordinal, selector_kind: row.selector_kind, measure: row.measure, direction: row.direction, modality: row.modality, cache_kind: row.cache_kind, purpose: row.purpose, observation_scope: row.observation_scope, quantity: row.quantity, pricing_quantity: row.pricing_quantity, unit_amount_picos: row.unit_amount_picos, amount_picos: row.amount_picos, unit_price_source: row.unit_price_source, image_result_id: row.image_result_id }).collect())
+                Ok(rows.into_iter().map(|row| RequestCostLineV2 { component_ordinal: row.component_ordinal, line_ordinal: row.line_ordinal, selector_kind: row.selector_kind, measure: row.measure, direction: row.direction, modality: row.modality, cache_kind: row.cache_kind, purpose: row.purpose, observation_scope: row.observation_scope, quantity: row.quantity, pricing_quantity: row.pricing_quantity, unit_amount_picos: row.unit_amount_picos, unit_amount_picos_exact: row.unit_amount_picos.to_string(), amount_picos: row.amount_picos, amount_picos_exact: row.amount_picos.to_string(), unit_price_source: row.unit_price_source, image_result_id: row.image_result_id }).collect())
             })
         })).await
     }
@@ -1986,6 +2173,91 @@ impl QueryV2Repository {
         })).await
     }
 
+    /// Reads the actual request debit from the immutable wallet ledger. A
+    /// settlement draft alone is not evidence that money was deducted.
+    pub async fn load_wallet_debit(
+        database: &DatabaseRuntime,
+        request_record_id: i64,
+    ) -> Result<Option<RequestWalletDebitV1>, PersistenceError> {
+        database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, {
+                let debit = diesel_async::RunQueryDsl::get_result::<WalletDebitRow>(
+                    diesel::sql_query("SELECT t.amount_picos,a.currency_code AS account_currency_code FROM credit_transaction t JOIN credit_account a ON a.id=t.credit_account_id WHERE t.request_record_id=$1 AND t.kind='COST_DEBIT'")
+                        .bind::<BigInt,_>(request_record_id),
+                    &mut **conn,
+                ).await.optional().map_err(PersistenceError::from)?;
+                let Some(debit) = debit else { return Ok(None); };
+                let debited_amount = debit.amount_picos.checked_neg()
+                    .filter(|amount| *amount >= 0)
+                    .ok_or_else(|| PersistenceError::InternalServerError(Some("invalid wallet debit ledger delta".into())))?;
+                let rows = diesel_async::RunQueryDsl::load::<WalletDebitAllocationRow>(
+                    diesel::sql_query("SELECT component_ordinal,converted_amount_picos AS amount_picos FROM credit_settlement_component WHERE request_record_id=$1 AND converted_amount_picos IS NOT NULL ORDER BY component_ordinal")
+                        .bind::<BigInt,_>(request_record_id),
+                    &mut **conn,
+                ).await.map_err(PersistenceError::from)?;
+                let mut allocated = 0_i128;
+                let mut components = Vec::with_capacity(rows.len());
+                for row in rows {
+                    if row.amount_picos < 0 {
+                        return Err(PersistenceError::InternalServerError(Some("negative wallet debit component amount".into())));
+                    }
+                    allocated = allocated.checked_add(i128::from(row.amount_picos))
+                        .ok_or_else(|| PersistenceError::InternalServerError(Some("wallet debit allocation overflow".into())))?;
+                    components.push(RequestWalletDebitComponentV1 {
+                        component_ordinal: row.component_ordinal,
+                        amount_picos: row.amount_picos.to_string(),
+                    });
+                }
+                let breakdown_complete = allocated == i128::from(debited_amount);
+                if !breakdown_complete { components.clear(); }
+                Ok(Some(RequestWalletDebitV1 {
+                    account_currency_code: debit.account_currency_code,
+                    amount_picos: debited_amount.to_string(),
+                    components,
+                    breakdown_complete,
+                }))
+            })
+        })).await
+    }
+
+    pub async fn load_usd_projection(
+        database: &DatabaseRuntime,
+        request_record_id: i64,
+        amount_kind: &'static str,
+    ) -> Result<Option<RequestUsdProjectionV3>, PersistenceError> {
+        if !matches!(amount_kind, "VALUATION" | "WALLET_DEBIT") {
+            return Err(PersistenceError::ParamInvalid(Some(
+                "invalid USD amount kind".into(),
+            )));
+        }
+        database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, {
+                let fact = diesel_async::RunQueryDsl::get_result::<UsdProjectionReadRow>(
+                    diesel::sql_query("SELECT schema_version,source_coverage,usd_amount_picos FROM cost_usd_fact WHERE request_record_id=$1 AND amount_kind=$2")
+                        .bind::<BigInt,_>(request_record_id).bind::<Text,_>(amount_kind), &mut **conn)
+                    .await.optional().map_err(PersistenceError::from)?;
+                let Some(fact) = fact else { return Ok(None); };
+                let components = diesel_async::RunQueryDsl::load::<UsdComponentReadRow>(
+                    diesel::sql_query("SELECT component_ordinal,source_currency_code,source_amount_picos,usd_amount_picos,missing_reason FROM cost_usd_component WHERE request_record_id=$1 AND amount_kind=$2 ORDER BY component_ordinal")
+                        .bind::<BigInt,_>(request_record_id).bind::<Text,_>(amount_kind), &mut **conn)
+                    .await.map_err(PersistenceError::from)?;
+                Ok(Some(RequestUsdProjectionV3 {
+                    amount_kind: amount_kind.into(),
+                    schema_version: fact.schema_version,
+                    source_coverage: fact.source_coverage,
+                    usd_amount_picos: fact.usd_amount_picos.map(|v| v.to_string()),
+                    components: components.into_iter().map(|row| RequestUsdComponentV3 {
+                        component_ordinal: row.component_ordinal,
+                        source_currency_code: row.source_currency_code,
+                        source_amount_picos: row.source_amount_picos.map(|v| v.to_string()),
+                        usd_amount_picos: row.usd_amount_picos.map(|v| v.to_string()),
+                        missing_reason: row.missing_reason,
+                    }).collect(),
+                }))
+            })
+        })).await
+    }
+
     pub async fn load_diagnostics(
         database: &DatabaseRuntime,
         request_record_id: i64,
@@ -2004,10 +2276,8 @@ impl QueryV2Repository {
         projection_epoch: i64,
         projected_at: i64,
     ) -> Result<(), PersistenceError> {
-        database.run_db(DatabaseWorkload::Background, move |connection| Box::pin(async move {
-            async_db_execute!(connection as conn, no_models, {
-                use diesel_async::AsyncConnection;
-                conn.transaction::<_, PersistenceError, _>(async move |conn| {
+        database.run_projection_db(move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, write_transaction(PersistenceError), async move |conn| {
                     let source = diesel_async::RunQueryDsl::get_result::<CountRow>(diesel::sql_query("SELECT COUNT(*) AS count FROM request_record WHERE record_id=$1").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
                     if source.count != 1 { return Err(PersistenceError::NotFound(Some("request projection source".into()))); }
                     diesel_async::RunQueryDsl::execute(diesel::sql_query("DELETE FROM cost_analysis_component_projection WHERE request_record_id=$1").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
@@ -2015,7 +2285,6 @@ impl QueryV2Repository {
                     diesel_async::RunQueryDsl::execute(diesel::sql_query("WITH wanted AS (SELECT $1 AS record_id) INSERT INTO cost_analysis_request_projection(request_record_id,projection_epoch,source_presence_mask,source_fingerprint,source_changed_at,projected_at,cost_event_at,api_key_id,logical_model_id,requested_model_namespace,requested_model_variant,downstream_protocol,request_operation,request_status,upstream_dispatched,usage_applicability,usage_completeness,usage_finality,rating_status,settlement_status,known_account_amount_picos,account_currency_code,component_count,unknown_component_count) SELECT r.record_id,$2,(CASE WHEN u.request_record_id IS NULL THEN 0 ELSE 1 END)+(CASE WHEN f.request_record_id IS NULL THEN 0 ELSE 2 END)+(CASE WHEN s.request_record_id IS NULL THEN 0 ELSE 4 END)+(CASE WHEN d.request_record_id IS NULL THEN 0 ELSE 8 END),r.evidence_content_sha256,r.persisted_at,$3,COALESCE(f.created_at,r.persisted_at),r.api_key_id,r.logical_model_id,r.requested_model_namespace,r.requested_model_variant,r.downstream_protocol,r.operation,r.status,CASE WHEN d.upstream_request_sent_at IS NULL THEN FALSE ELSE TRUE END,u.applicability,u.completeness,u.finality,f.status,s.status,s.converted_amount_picos,s.account_currency_code,(SELECT COUNT(*) FROM cost_component c WHERE c.request_record_id=r.record_id),(SELECT COUNT(*) FROM cost_component c WHERE c.request_record_id=r.record_id AND c.adjusted_subtotal_picos IS NULL) FROM request_record r JOIN wanted w ON w.record_id=r.record_id LEFT JOIN request_record_detail d ON d.request_record_id=r.record_id LEFT JOIN request_usage_fact u ON u.request_record_id=r.record_id LEFT JOIN cost_fact f ON f.request_record_id=r.record_id LEFT JOIN credit_settlement s ON s.request_record_id=r.record_id").bind::<BigInt,_>(request_record_id).bind::<BigInt,_>(projection_epoch).bind::<BigInt,_>(projected_at), &mut *conn).await.map_err(PersistenceError::from)?;
                     diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO cost_analysis_component_projection(request_record_id,component_ordinal,component_role,provider_id,model_id,billing_scene,rating_status,source_currency_code,source_amount_picos,account_amount_picos) SELECT c.request_record_id,c.component_ordinal,e.component_role,e.provider_id,e.model_id,c.billing_scene,c.status,c.currency_code,c.adjusted_subtotal_picos,s.converted_amount_picos FROM cost_component c JOIN request_execution_component e ON e.request_record_id=c.request_record_id AND e.component_ordinal=c.component_ordinal LEFT JOIN credit_settlement_component s ON s.request_record_id=c.request_record_id AND s.component_ordinal=c.component_ordinal WHERE c.request_record_id=$1").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
                     Ok(())
-                }).await
             })
         })).await
     }
@@ -2043,9 +2312,71 @@ impl QueryV2Repository {
         request_record_id: i64,
         created_at: i64,
     ) -> Result<MetricIngestOutcomeV2, PersistenceError> {
+        let valuation =
+            Self::ensure_valuation_usd_projection(database, request_record_id, created_at).await?;
+        let wallet =
+            Self::ensure_wallet_usd_projection(database, request_record_id, created_at).await?;
+        Ok(
+            if matches!(valuation, MetricIngestOutcomeV2::Inserted)
+                || matches!(wallet, Some(MetricIngestOutcomeV2::Inserted))
+            {
+                MetricIngestOutcomeV2::Inserted
+            } else {
+                MetricIngestOutcomeV2::Existing
+            },
+        )
+    }
+
+    /// Backfill may append a wallet kind beside frozen V2/V3 valuation evidence.
+    /// It must not resolve FX again for an already frozen valuation row.
+    pub async fn ensure_missing_usd_projections(
+        database: &DatabaseRuntime,
+        request_record_id: i64,
+        created_at: i64,
+    ) -> Result<MetricIngestOutcomeV2, PersistenceError> {
+        let valuation_missing = Self::load_usd_projection(database, request_record_id, "VALUATION")
+            .await?
+            .is_none();
+        let wallet_missing = Self::load_usd_projection(database, request_record_id, "WALLET_DEBIT")
+            .await?
+            .is_none();
+        let valuation = if valuation_missing {
+            Self::ensure_valuation_usd_projection(database, request_record_id, created_at).await?
+        } else {
+            MetricIngestOutcomeV2::Existing
+        };
+        let wallet = if wallet_missing {
+            Self::ensure_wallet_usd_projection(database, request_record_id, created_at).await?
+        } else {
+            None
+        };
+        Ok(
+            if matches!(valuation, MetricIngestOutcomeV2::Inserted)
+                || matches!(wallet, Some(MetricIngestOutcomeV2::Inserted))
+            {
+                MetricIngestOutcomeV2::Inserted
+            } else {
+                MetricIngestOutcomeV2::Existing
+            },
+        )
+    }
+
+    async fn ensure_valuation_usd_projection(
+        database: &DatabaseRuntime,
+        request_record_id: i64,
+        created_at: i64,
+    ) -> Result<MetricIngestOutcomeV2, PersistenceError> {
+        let legacy = database.run_db(DatabaseWorkload::Background, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, {
+                diesel_async::RunQueryDsl::get_result::<UsdVersionRow>(diesel::sql_query("SELECT schema_version FROM cost_usd_fact WHERE request_record_id=$1 AND amount_kind='VALUATION'").bind::<BigInt,_>(request_record_id), &mut **conn).await.optional().map_err(PersistenceError::from)
+            })
+        })).await?;
+        if matches!(legacy, Some(UsdVersionRow { schema_version: 2 })) {
+            return Ok(MetricIngestOutcomeV2::Existing);
+        }
         let rows = database.run_db(DatabaseWorkload::Background, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, {
-                diesel_async::RunQueryDsl::load::<UsdSourceRow>(diesel::sql_query("SELECT f.pricing_at,c.component_ordinal,c.currency_code AS source_currency_code,c.adjusted_subtotal_picos AS source_amount_picos FROM cost_component c JOIN cost_fact f ON f.request_record_id=c.request_record_id WHERE c.request_record_id=$1 ORDER BY c.component_ordinal").bind::<BigInt,_>(request_record_id), &mut **conn).await.map_err(PersistenceError::from)
+                diesel_async::RunQueryDsl::load::<UsdSourceRow>(diesel::sql_query("SELECT f.pricing_at,f.input_fingerprint AS cost_input_fingerprint,f.canonical_sha256 AS cost_canonical_sha256,c.billing_mode,c.component_ordinal,c.currency_code AS source_currency_code,c.adjusted_subtotal_picos AS source_amount_picos FROM cost_component c JOIN cost_fact f ON f.request_record_id=c.request_record_id WHERE c.request_record_id=$1 ORDER BY c.component_ordinal").bind::<BigInt,_>(request_record_id), &mut **conn).await.map_err(PersistenceError::from)
             })
         })).await?;
         if rows.is_empty() {
@@ -2057,8 +2388,15 @@ impl QueryV2Repository {
         let mut known_total = 0_i64;
         let mut known_count = 0_usize;
         let mut fingerprint = Sha256::new();
+        fingerprint.update(b"CYDER_USD_V3\0VALUATION\0");
         fingerprint.update(request_record_id.to_be_bytes());
-        for row in rows {
+        for mut row in rows {
+            fingerprint.update(row.billing_mode.as_bytes());
+            if row.billing_mode == "FREE" {
+                row.source_amount_picos = None;
+            }
+            fingerprint.update(&row.cost_input_fingerprint);
+            fingerprint.update(&row.cost_canonical_sha256);
             fingerprint.update(row.component_ordinal.to_be_bytes());
             if let Some(value) = row.source_currency_code.as_deref() {
                 fingerprint.update(value.as_bytes());
@@ -2071,7 +2409,11 @@ impl QueryV2Repository {
             let mut fx_numerator = None;
             let mut fx_denominator = None;
             let usd_amount_picos = if direct_usd {
+                fx_numerator = Some(1);
+                fx_denominator = Some(1);
                 row.source_amount_picos
+            } else if row.source_amount_picos == Some(0) && row.source_currency_code.is_some() {
+                Some(0)
             } else if let (Some(currency), Some(amount)) =
                 (row.source_currency_code.as_deref(), row.source_amount_picos)
             {
@@ -2128,6 +2470,15 @@ impl QueryV2Repository {
                 })?;
                 known_count += 1;
             }
+            let missing_reason = if row.source_amount_picos.is_none() {
+                Some("SOURCE_AMOUNT_UNKNOWN".to_string())
+            } else if row.source_currency_code.is_none() {
+                Some("SOURCE_CURRENCY_UNKNOWN".to_string())
+            } else {
+                usd_amount_picos
+                    .is_none()
+                    .then(|| "USD_FX_UNAVAILABLE".to_string())
+            };
             components.push(UsdComponentInputV2 {
                 component_ordinal: row.component_ordinal,
                 source_currency_code: row.source_currency_code,
@@ -2136,9 +2487,7 @@ impl QueryV2Repository {
                 fx_numerator,
                 fx_denominator,
                 usd_amount_picos,
-                missing_reason: usd_amount_picos
-                    .is_none()
-                    .then(|| "USD_FX_UNAVAILABLE".to_string()),
+                missing_reason,
             });
         }
         let source_coverage = if known_count == components.len() {
@@ -2151,7 +2500,7 @@ impl QueryV2Repository {
         .to_string();
         let input_fingerprint = fingerprint.finalize().to_vec();
         let canonical_sha256 = Sha256::digest(&input_fingerprint).to_vec();
-        Self::persist_usd_projection(
+        Self::persist_usd_projection_kind(
             database,
             UsdProjectionInputV2 {
                 request_record_id,
@@ -2159,17 +2508,228 @@ impl QueryV2Repository {
                 usd_amount_picos: (known_count == components.len()).then_some(known_total),
                 input_fingerprint,
                 canonical_sha256,
-                capture_source: "R102_SERVICE".into(),
+                capture_source: "HOME_USAGE_SERVICE".into(),
                 created_at,
                 components,
             },
+            "VALUATION",
+            3,
         )
         .await
+    }
+
+    async fn ensure_wallet_usd_projection(
+        database: &DatabaseRuntime,
+        request_record_id: i64,
+        created_at: i64,
+    ) -> Result<Option<MetricIngestOutcomeV2>, PersistenceError> {
+        let (header, rows) = database.run_db(DatabaseWorkload::Background, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, {
+                let header = diesel_async::RunQueryDsl::get_result::<WalletUsdHeaderRow>(
+                    diesel::sql_query("SELECT f.pricing_at,f.input_fingerprint AS cost_input_fingerprint,f.canonical_sha256 AS cost_canonical_sha256,s.schema_version AS settlement_schema_version,s.api_key_id AS settlement_api_key_id,s.credit_account_id AS settlement_credit_account_id,s.status AS settlement_status,s.account_currency_code,s.converted_amount_picos AS settled_amount_picos,s.unknown_exposure_added,s.failure_reason,s.created_at AS settlement_created_at,t.id AS debit_id,t.amount_picos AS debit_amount_picos,t.credit_account_id AS debit_credit_account_id,t.created_at AS debit_created_at,a.currency_code AS ledger_currency_code FROM credit_settlement s JOIN cost_fact f ON f.request_record_id=s.request_record_id LEFT JOIN credit_transaction t ON t.request_record_id=s.request_record_id AND t.kind='COST_DEBIT' LEFT JOIN credit_account a ON a.id=t.credit_account_id WHERE s.request_record_id=$1")
+                        .bind::<BigInt,_>(request_record_id), &mut **conn).await.optional().map_err(PersistenceError::from)?;
+                let rows = if header.is_some() {
+                    diesel_async::RunQueryDsl::load::<WalletUsdComponentRow>(diesel::sql_query("SELECT component_ordinal,source_currency_code,source_amount_picos,fx_kind,fx_rate_fact_id,fx_numerator,fx_denominator,account_currency_code,converted_amount_picos,issue_code FROM credit_settlement_component WHERE request_record_id=$1 ORDER BY component_ordinal").bind::<BigInt,_>(request_record_id), &mut **conn).await.map_err(PersistenceError::from)?
+                } else { Vec::new() };
+                Ok((header,rows))
+            })
+        })).await?;
+        let Some(header) = header else {
+            return Ok(None);
+        };
+        let actual_debit = match header.debit_amount_picos {
+            Some(amount) if amount < 0 => amount.checked_neg().ok_or_else(|| {
+                PersistenceError::DatabaseFatal(Some("wallet debit overflow".into()))
+            })?,
+            Some(_) => {
+                return Err(PersistenceError::DatabaseFatal(Some(
+                    "invalid wallet debit ledger delta".into(),
+                )));
+            }
+            None if header.settlement_status == "SETTLED"
+                && header.settled_amount_picos == Some(0) =>
+            {
+                0
+            }
+            None => return Ok(None),
+        };
+        if header.settled_amount_picos != Some(actual_debit) {
+            return Err(PersistenceError::DatabaseFatal(Some(
+                "wallet debit differs from settlement".into(),
+            )));
+        }
+        if header.debit_id.is_some()
+            && header.debit_credit_account_id != header.settlement_credit_account_id
+        {
+            return Err(PersistenceError::DatabaseFatal(Some(
+                "wallet debit account differs from settlement".into(),
+            )));
+        }
+        let account_currency = header.account_currency_code.as_deref().ok_or_else(|| {
+            PersistenceError::DatabaseFatal(Some("wallet debit lacks account currency".into()))
+        })?;
+        if let Some(ledger_currency) = header.ledger_currency_code.as_deref() {
+            if ledger_currency != account_currency {
+                return Err(PersistenceError::DatabaseFatal(Some(
+                    "wallet debit account currency mismatch".into(),
+                )));
+            }
+        }
+        let mut allocated = 0_i64;
+        let mut components = Vec::new();
+        let mut known_usd = 0_i64;
+        let mut usd_known_count = 0_usize;
+        let mut fingerprint = Sha256::new();
+        fingerprint.update(b"CYDER_USD_V3\0WALLET_DEBIT\0");
+        fingerprint.update(request_record_id.to_be_bytes());
+        fingerprint.update(header.pricing_at.to_be_bytes());
+        fingerprint.update(&header.cost_input_fingerprint);
+        fingerprint.update(&header.cost_canonical_sha256);
+        fingerprint.update(header.settlement_schema_version.to_be_bytes());
+        fingerprint.update(header.settlement_api_key_id.to_be_bytes());
+        hash_usd_optional_i64(&mut fingerprint, header.settlement_credit_account_id);
+        hash_usd_optional_text(&mut fingerprint, Some(&header.settlement_status));
+        fingerprint.update(header.settlement_created_at.to_be_bytes());
+        hash_usd_optional_text(&mut fingerprint, Some(account_currency));
+        hash_usd_optional_i64(&mut fingerprint, header.settled_amount_picos);
+        fingerprint.update([u8::from(header.unknown_exposure_added)]);
+        hash_usd_optional_text(&mut fingerprint, header.failure_reason.as_deref());
+        fingerprint.update(actual_debit.to_be_bytes());
+        hash_usd_optional_i64(&mut fingerprint, header.debit_id);
+        hash_usd_optional_i64(&mut fingerprint, header.debit_amount_picos);
+        hash_usd_optional_i64(&mut fingerprint, header.debit_credit_account_id);
+        hash_usd_optional_i64(&mut fingerprint, header.debit_created_at);
+        for row in rows {
+            fingerprint.update(row.component_ordinal.to_be_bytes());
+            hash_usd_optional_text(&mut fingerprint, row.source_currency_code.as_deref());
+            hash_usd_optional_i64(&mut fingerprint, row.source_amount_picos);
+            hash_usd_optional_text(&mut fingerprint, row.fx_kind.as_deref());
+            hash_usd_optional_i64(&mut fingerprint, row.fx_rate_fact_id);
+            hash_usd_optional_i64(&mut fingerprint, row.fx_numerator);
+            hash_usd_optional_i64(&mut fingerprint, row.fx_denominator);
+            hash_usd_optional_text(&mut fingerprint, row.account_currency_code.as_deref());
+            hash_usd_optional_i64(&mut fingerprint, row.converted_amount_picos);
+            hash_usd_optional_text(&mut fingerprint, row.issue_code.as_deref());
+            let Some(amount) = row.converted_amount_picos else {
+                continue;
+            };
+            if amount < 0 || row.account_currency_code.as_deref() != Some(account_currency) {
+                return Err(PersistenceError::DatabaseFatal(Some(
+                    "invalid wallet settlement component".into(),
+                )));
+            }
+            allocated = allocated.checked_add(amount).ok_or_else(|| {
+                PersistenceError::DatabaseFatal(Some(
+                    "wallet settlement allocation overflow".into(),
+                ))
+            })?;
+            let mut fx_rate_fact_id = None;
+            let mut fx_numerator = None;
+            let mut fx_denominator = None;
+            let usd_amount_picos = if account_currency == "USD" {
+                fx_numerator = Some(1);
+                fx_denominator = Some(1);
+                Some(amount)
+            } else if amount == 0 {
+                Some(0)
+            } else {
+                let source = cyder_domain::cost::rate_card::CurrencyCode::parse(account_currency)
+                    .map_err(|_| {
+                    PersistenceError::DatabaseFatal(Some("invalid wallet account currency".into()))
+                })?;
+                let usd =
+                    cyder_domain::cost::rate_card::CurrencyCode::parse("USD").map_err(|_| {
+                        PersistenceError::DatabaseFatal(Some("invalid USD currency".into()))
+                    })?;
+                match FxRateRepository::resolve(database, source, usd, header.pricing_at).await {
+                    Ok(snapshot) => {
+                        fx_rate_fact_id = Some(snapshot.fact_id);
+                        fx_numerator = Some(snapshot.ratio.numerator());
+                        fx_denominator = Some(snapshot.ratio.denominator());
+                        Some(snapshot.convert_picos(amount).map_err(|_| {
+                            PersistenceError::InternalServerError(Some(
+                                "wallet USD conversion overflow".into(),
+                            ))
+                        })?)
+                    }
+                    Err(
+                        FxRateRepositoryError::PairMissing { .. }
+                        | FxRateRepositoryError::GlobalRateMissing { .. },
+                    ) => None,
+                    Err(error) => {
+                        return Err(PersistenceError::InternalServerError(Some(format!(
+                            "wallet USD FX resolution failed: {error}"
+                        ))));
+                    }
+                }
+            };
+            fingerprint.update(fx_rate_fact_id.unwrap_or_default().to_be_bytes());
+            fingerprint.update(fx_numerator.unwrap_or_default().to_be_bytes());
+            fingerprint.update(fx_denominator.unwrap_or_default().to_be_bytes());
+            if let Some(usd) = usd_amount_picos {
+                known_usd = known_usd.checked_add(usd).ok_or_else(|| {
+                    PersistenceError::InternalServerError(Some("wallet USD sum overflow".into()))
+                })?;
+                usd_known_count += 1;
+            }
+            components.push(UsdComponentInputV2 {
+                component_ordinal: row.component_ordinal,
+                source_currency_code: Some(account_currency.to_owned()),
+                source_amount_picos: Some(amount),
+                fx_rate_fact_id,
+                fx_numerator,
+                fx_denominator,
+                usd_amount_picos,
+                missing_reason: usd_amount_picos
+                    .is_none()
+                    .then(|| "USD_FX_UNAVAILABLE".into()),
+            });
+        }
+        if allocated != actual_debit {
+            return Err(PersistenceError::DatabaseFatal(Some(
+                "wallet debit component sum mismatch".into(),
+            )));
+        }
+        let source_coverage = if usd_known_count == components.len() {
+            "COMPLETE"
+        } else if usd_known_count == 0 {
+            "UNAVAILABLE"
+        } else {
+            "PARTIAL"
+        };
+        let input_fingerprint = fingerprint.finalize().to_vec();
+        let canonical_sha256 = Sha256::digest(&input_fingerprint).to_vec();
+        let outcome = Self::persist_usd_projection_kind(
+            database,
+            UsdProjectionInputV2 {
+                request_record_id,
+                source_coverage: source_coverage.into(),
+                usd_amount_picos: (usd_known_count == components.len()).then_some(known_usd),
+                input_fingerprint,
+                canonical_sha256,
+                capture_source: "HOME_USAGE_SERVICE".into(),
+                created_at,
+                components,
+            },
+            "WALLET_DEBIT",
+            3,
+        )
+        .await?;
+        Ok(Some(outcome))
     }
 
     pub async fn persist_usd_projection(
         database: &DatabaseRuntime,
         input: UsdProjectionInputV2,
+    ) -> Result<MetricIngestOutcomeV2, PersistenceError> {
+        Self::persist_usd_projection_kind(database, input, "VALUATION", 2).await
+    }
+
+    async fn persist_usd_projection_kind(
+        database: &DatabaseRuntime,
+        input: UsdProjectionInputV2,
+        amount_kind: &'static str,
+        schema_version: i64,
     ) -> Result<MetricIngestOutcomeV2, PersistenceError> {
         if input.request_record_id <= 0
             || input
@@ -2182,19 +2742,27 @@ impl QueryV2Repository {
             )));
         }
         database.run_db(DatabaseWorkload::Background, move |connection| Box::pin(async move {
-            async_db_execute!(connection as conn, no_models, {
-                use diesel_async::AsyncConnection;
-                conn.transaction::<_, PersistenceError, _>(async move |conn| {
-                    let existing = diesel_async::RunQueryDsl::get_result::<FingerprintRow>(diesel::sql_query("SELECT input_fingerprint FROM cost_usd_fact WHERE request_record_id=$1").bind::<BigInt,_>(input.request_record_id), &mut *conn).await.optional().map_err(PersistenceError::from)?;
+            async_db_execute!(connection as conn, no_models, write_transaction(PersistenceError), async move |conn| {
+                    let existing = diesel_async::RunQueryDsl::get_result::<FingerprintRow>(diesel::sql_query("SELECT input_fingerprint FROM cost_usd_fact WHERE request_record_id=$1 AND amount_kind=$2").bind::<BigInt,_>(input.request_record_id).bind::<Text,_>(amount_kind), &mut *conn).await.optional().map_err(PersistenceError::from)?;
                     if let Some(existing) = existing {
                         return if existing.input_fingerprint == input.input_fingerprint { Ok(MetricIngestOutcomeV2::Existing) } else { Err(PersistenceError::DatabaseDup(Some("USD projection fingerprint conflict".into()))) };
                     }
-                    diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO cost_usd_fact(request_record_id,schema_version,source_coverage,usd_amount_picos,input_fingerprint,canonical_sha256,capture_source,created_at) VALUES($1,2,$2,$3,$4,$5,$6,$7)").bind::<BigInt,_>(input.request_record_id).bind::<Text,_>(&input.source_coverage).bind::<Nullable<BigInt>,_>(input.usd_amount_picos).bind::<Binary,_>(input.input_fingerprint).bind::<Binary,_>(input.canonical_sha256).bind::<Text,_>(&input.capture_source).bind::<BigInt,_>(input.created_at), &mut *conn).await.map_err(PersistenceError::from)?;
-                    for item in input.components {
-                        diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO cost_usd_component(request_record_id,component_ordinal,source_currency_code,source_amount_picos,fx_rate_fact_id,fx_numerator,fx_denominator,usd_amount_picos,missing_reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)").bind::<BigInt,_>(input.request_record_id).bind::<BigInt,_>(item.component_ordinal).bind::<Nullable<Text>,_>(item.source_currency_code).bind::<Nullable<BigInt>,_>(item.source_amount_picos).bind::<Nullable<BigInt>,_>(item.fx_rate_fact_id).bind::<Nullable<BigInt>,_>(item.fx_numerator).bind::<Nullable<BigInt>,_>(item.fx_denominator).bind::<Nullable<BigInt>,_>(item.usd_amount_picos).bind::<Nullable<Text>,_>(item.missing_reason), &mut *conn).await.map_err(PersistenceError::from)?;
+                    let inserted = diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO cost_usd_fact(request_record_id,schema_version,source_coverage,usd_amount_picos,input_fingerprint,canonical_sha256,capture_source,created_at,amount_kind) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(request_record_id,amount_kind) DO NOTHING").bind::<BigInt,_>(input.request_record_id).bind::<BigInt,_>(schema_version).bind::<Text,_>(&input.source_coverage).bind::<Nullable<BigInt>,_>(input.usd_amount_picos).bind::<Binary,_>(input.input_fingerprint.clone()).bind::<Binary,_>(input.canonical_sha256).bind::<Text,_>(&input.capture_source).bind::<BigInt,_>(input.created_at).bind::<Text,_>(amount_kind), &mut *conn).await.map_err(PersistenceError::from)?;
+                    if inserted == 0 {
+                        let existing = diesel_async::RunQueryDsl::get_result::<FingerprintRow>(diesel::sql_query("SELECT input_fingerprint FROM cost_usd_fact WHERE request_record_id=$1 AND amount_kind=$2").bind::<BigInt,_>(input.request_record_id).bind::<Text,_>(amount_kind), &mut *conn).await.map_err(PersistenceError::from)?;
+                        return if existing.input_fingerprint == input.input_fingerprint { Ok(MetricIngestOutcomeV2::Existing) } else { Err(PersistenceError::DatabaseDup(Some("USD projection fingerprint conflict".into()))) };
                     }
+                    for item in input.components {
+                        diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO cost_usd_component(request_record_id,component_ordinal,source_currency_code,source_amount_picos,fx_rate_fact_id,fx_numerator,fx_denominator,usd_amount_picos,missing_reason,amount_kind) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)").bind::<BigInt,_>(input.request_record_id).bind::<BigInt,_>(item.component_ordinal).bind::<Nullable<Text>,_>(item.source_currency_code).bind::<Nullable<BigInt>,_>(item.source_amount_picos).bind::<Nullable<BigInt>,_>(item.fx_rate_fact_id).bind::<Nullable<BigInt>,_>(item.fx_numerator).bind::<Nullable<BigInt>,_>(item.fx_denominator).bind::<Nullable<BigInt>,_>(item.usd_amount_picos).bind::<Nullable<Text>,_>(item.missing_reason).bind::<Text,_>(amount_kind), &mut *conn).await.map_err(PersistenceError::from)?;
+                    }
+                    let marker_kind = match amount_kind {
+                        "VALUATION" => "VALUATION_USD",
+                        "WALLET_DEBIT" => "WALLET_USD",
+                        _ => return Err(PersistenceError::DatabaseFatal(Some("invalid USD statistics kind".into()))),
+                    };
+                    diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO statistics_ingest_state(request_record_id,family,amount_kind,schema_epoch,source_fingerprint,status,ingested_at) VALUES($1,'MONEY',$2,1,$3,'PENDING',$4) ON CONFLICT(request_record_id,family,amount_kind,schema_epoch) DO NOTHING")
+                        .bind::<BigInt,_>(input.request_record_id).bind::<Text,_>(marker_kind).bind::<Binary,_>(&input.input_fingerprint).bind::<BigInt,_>(input.created_at), &mut *conn).await.map_err(PersistenceError::from)?;
                     Ok(MetricIngestOutcomeV2::Inserted)
-                }).await
             })
         })).await
     }
@@ -2207,7 +2775,7 @@ impl QueryV2Repository {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, no_models, {
                         let row = diesel_async::RunQueryDsl::get_result::<CursorRow>(
-                            diesel::sql_query("SELECT f.created_at AS received_at,f.request_record_id AS record_id FROM cost_fact f LEFT JOIN cost_usd_fact u ON u.request_record_id=f.request_record_id WHERE u.request_record_id IS NULL ORDER BY f.created_at DESC,f.request_record_id DESC LIMIT 1"),
+                            diesel::sql_query("SELECT f.created_at AS received_at,f.request_record_id AS record_id FROM cost_fact f LEFT JOIN cost_usd_fact v ON v.request_record_id=f.request_record_id AND v.amount_kind='VALUATION' LEFT JOIN cost_usd_fact w ON w.request_record_id=f.request_record_id AND w.amount_kind='WALLET_DEBIT' LEFT JOIN credit_settlement s ON s.request_record_id=f.request_record_id LEFT JOIN credit_transaction t ON t.request_record_id=f.request_record_id AND t.kind='COST_DEBIT' WHERE v.request_record_id IS NULL OR (w.request_record_id IS NULL AND (t.id IS NOT NULL OR (s.status='SETTLED' AND s.converted_amount_picos=0))) ORDER BY f.created_at DESC,f.request_record_id DESC LIMIT 1"),
                             &mut **conn,
                         )
                         .await
@@ -2369,7 +2937,7 @@ impl QueryV2Repository {
         }
         database.run_db(DatabaseWorkload::Background, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, {
-                let rows = diesel_async::RunQueryDsl::load::<BackfillRow>(diesel::sql_query("SELECT f.request_record_id,f.created_at AS cost_created_at FROM cost_fact f LEFT JOIN cost_usd_fact u ON u.request_record_id=f.request_record_id WHERE u.request_record_id IS NULL AND (f.created_at<$1 OR (f.created_at=$1 AND f.request_record_id<=$2)) AND ($3 IS NULL OR f.created_at>$3 OR (f.created_at=$3 AND f.request_record_id>$4)) ORDER BY f.created_at,f.request_record_id LIMIT $5").bind::<BigInt,_>(upper.created_at).bind::<BigInt,_>(upper.request_record_id).bind::<Nullable<BigInt>,_>(after.map(|v|v.created_at)).bind::<Nullable<BigInt>,_>(after.map(|v|v.request_record_id)).bind::<BigInt,_>(limit), &mut **conn).await.map_err(PersistenceError::from)?;
+                let rows = diesel_async::RunQueryDsl::load::<BackfillRow>(diesel::sql_query("SELECT f.request_record_id,f.created_at AS cost_created_at FROM cost_fact f LEFT JOIN cost_usd_fact v ON v.request_record_id=f.request_record_id AND v.amount_kind='VALUATION' LEFT JOIN cost_usd_fact w ON w.request_record_id=f.request_record_id AND w.amount_kind='WALLET_DEBIT' LEFT JOIN credit_settlement s ON s.request_record_id=f.request_record_id LEFT JOIN credit_transaction t ON t.request_record_id=f.request_record_id AND t.kind='COST_DEBIT' WHERE (v.request_record_id IS NULL OR (w.request_record_id IS NULL AND (t.id IS NOT NULL OR (s.status='SETTLED' AND s.converted_amount_picos=0)))) AND (f.created_at<$1 OR (f.created_at=$1 AND f.request_record_id<=$2)) AND ($3 IS NULL OR f.created_at>$3 OR (f.created_at=$3 AND f.request_record_id>$4)) ORDER BY f.created_at,f.request_record_id LIMIT $5").bind::<BigInt,_>(upper.created_at).bind::<BigInt,_>(upper.request_record_id).bind::<Nullable<BigInt>,_>(after.map(|v|v.created_at)).bind::<Nullable<BigInt>,_>(after.map(|v|v.request_record_id)).bind::<BigInt,_>(limit), &mut **conn).await.map_err(PersistenceError::from)?;
                 Ok(rows.into_iter().map(|row| UsdBackfillCandidateV2 { request_record_id: row.request_record_id, cost_created_at: row.cost_created_at }).collect())
             })
         })).await
@@ -2380,10 +2948,8 @@ impl QueryV2Repository {
         request_record_id: i64,
         ingested_at: i64,
     ) -> Result<MetricIngestOutcomeV2, PersistenceError> {
-        database.run_db(DatabaseWorkload::Background, move |connection| Box::pin(async move {
-            async_db_execute!(connection as conn, no_models, {
-                use diesel_async::AsyncConnection;
-                conn.transaction::<_, PersistenceError, _>(async move |conn| {
+        database.run_projection_db(move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, write_transaction(PersistenceError), async move |conn| {
                     let inserted = diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO metric_ingested_request_record(request_record_id,ingested_at) VALUES($1,$2) ON CONFLICT(request_record_id) DO NOTHING").bind::<BigInt,_>(request_record_id).bind::<BigInt,_>(ingested_at), &mut *conn).await.map_err(PersistenceError::from)?;
                     if inserted == 0 { return Ok(MetricIngestOutcomeV2::Existing); }
                     let source = diesel_async::RunQueryDsl::get_result::<ApiKeyTimeRow>(diesel::sql_query("SELECT api_key_id,received_at FROM request_record WHERE record_id=$1").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
@@ -2393,7 +2959,6 @@ impl QueryV2Repository {
                     }
                     diesel_async::RunQueryDsl::execute(diesel::sql_query("WITH wanted AS (SELECT $1 AS record_id) INSERT INTO metric_usage_rollup_minute(bucket_start_ms,scope_type,scope_id,measure,direction,modality,cache_kind,purpose,accounting_scope,known_quantity_sum,known_count,unknown_count,partial_fact_count,non_final_fact_count) SELECT $2,'GLOBAL','all',q.measure,q.direction,q.modality,q.cache_kind,q.purpose,q.observation_scope,CAST(SUM(CASE WHEN q.availability='KNOWN' THEN q.quantity ELSE 0 END) AS BIGINT),SUM(CASE WHEN q.availability='KNOWN' THEN 1 ELSE 0 END),SUM(CASE WHEN q.availability='UNKNOWN' THEN 1 ELSE 0 END),CASE WHEN u.completeness='PARTIAL' THEN 1 ELSE 0 END,CASE WHEN u.finality='NON_FINAL' THEN 1 ELSE 0 END FROM request_usage_quantity q JOIN wanted w ON w.record_id=q.request_record_id JOIN request_usage_fact u ON u.request_record_id=q.request_record_id GROUP BY q.measure,q.direction,q.modality,q.cache_kind,q.purpose,q.observation_scope,u.completeness,u.finality ON CONFLICT(bucket_start_ms,scope_type,scope_id,measure,direction,modality,cache_kind,purpose,accounting_scope) DO UPDATE SET known_quantity_sum=metric_usage_rollup_minute.known_quantity_sum+excluded.known_quantity_sum,known_count=metric_usage_rollup_minute.known_count+excluded.known_count,unknown_count=metric_usage_rollup_minute.unknown_count+excluded.unknown_count,partial_fact_count=metric_usage_rollup_minute.partial_fact_count+excluded.partial_fact_count,non_final_fact_count=metric_usage_rollup_minute.non_final_fact_count+excluded.non_final_fact_count").bind::<BigInt,_>(request_record_id).bind::<BigInt,_>(bucket), &mut *conn).await.map_err(PersistenceError::from)?;
                     Ok(MetricIngestOutcomeV2::Inserted)
-                }).await
             })
         })).await
     }
@@ -2504,13 +3069,23 @@ async fn load_quota_rows(
     ] {
         let rows = database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, {
-                diesel_async::RunQueryDsl::load::<QuotaRow>(
-                    diesel::sql_query("SELECT r.api_key_id,COUNT(*) AS request_count,CAST(COALESCE(SUM(u.known_token_lower_bound),0) AS BIGINT) AS known_token_lower_bound,COALESCE(SUM(CASE WHEN u.applicability='APPLICABLE' AND (u.completeness<>'COMPLETE' OR u.finality<>'FINAL') THEN 1 ELSE 0 END),0) AS token_usage_gap_count FROM request_record r JOIN request_usage_fact u ON u.request_record_id=r.record_id WHERE ($1 IS NULL OR r.api_key_id=$1) AND r.received_at+r.total_duration_ms >= $2 AND r.received_at+r.total_duration_ms < $3 GROUP BY r.api_key_id ORDER BY r.api_key_id")
-                        .bind::<Nullable<BigInt>,_>(api_key_id)
-                        .bind::<BigInt,_>(start)
-                        .bind::<BigInt,_>(end),
-                    &mut **conn,
-                ).await.map_err(PersistenceError::from)
+                const SELECT: &str = "SELECT r.api_key_id,COUNT(*) AS request_count,CAST(COALESCE(SUM(u.known_token_lower_bound),0) AS BIGINT) AS known_token_lower_bound,COALESCE(SUM(CASE WHEN u.applicability='APPLICABLE' AND (u.completeness<>'COMPLETE' OR u.finality<>'FINAL') THEN 1 ELSE 0 END),0) AS token_usage_gap_count FROM request_record r JOIN request_usage_fact u ON u.request_record_id=r.record_id";
+                if let Some(api_key_id) = api_key_id {
+                    diesel_async::RunQueryDsl::load::<QuotaRow>(
+                        diesel::sql_query(format!("{SELECT} WHERE r.api_key_id=$1 AND r.received_at+r.total_duration_ms >= $2 AND r.received_at+r.total_duration_ms < $3 GROUP BY r.api_key_id ORDER BY r.api_key_id"))
+                            .bind::<BigInt,_>(api_key_id)
+                            .bind::<BigInt,_>(start)
+                            .bind::<BigInt,_>(end),
+                        &mut **conn,
+                    ).await.map_err(PersistenceError::from)
+                } else {
+                    diesel_async::RunQueryDsl::load::<QuotaRow>(
+                        diesel::sql_query(format!("{SELECT} WHERE r.received_at+r.total_duration_ms >= $1 AND r.received_at+r.total_duration_ms < $2 GROUP BY r.api_key_id ORDER BY r.api_key_id"))
+                            .bind::<BigInt,_>(start)
+                            .bind::<BigInt,_>(end),
+                        &mut **conn,
+                    ).await.map_err(PersistenceError::from)
+                }
             })
         })).await?;
         for row in rows {
@@ -2589,6 +3164,10 @@ fn map_request_summary(row: RequestSummaryRow) -> RequestSummaryV2 {
             component_count: row.component_count,
             unknown_component_count: row.unknown_component_count,
             single_source_currency: row.single_source_currency,
+            known_source_amount_picos_exact: row
+                .known_source_amount_picos
+                .map(|amount| amount.to_string()),
+            usd_amount_picos_exact: row.usd_amount_picos.map(|amount| amount.to_string()),
             known_source_amount_picos: row.known_source_amount_picos,
             usd_amount_picos: row.usd_amount_picos,
         },

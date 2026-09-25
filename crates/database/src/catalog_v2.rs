@@ -4,6 +4,9 @@
 
 use std::collections::BTreeMap;
 
+mod accounting;
+pub use accounting::RetainedModelAccountingProfileVersion;
+
 use cyder_domain::{
     cost::rate_card::v2::{
         PricingAdjustmentV2, RateCardAggregateV2, RateCardCancellationPlanV2, RateCardRootV2,

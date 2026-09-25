@@ -1,7 +1,13 @@
 import type { RequestPatchVariantAggregate } from "./requestPatch";
 import type { ProviderSummaryItem } from "./providers";
 
-export type BillingMode = "FREE" | "METERED";
+export type AccountingMode =
+  | "VALUATION_ONLY"
+  | "WALLET_ONLY"
+  | "COST_ONLY"
+  | "WALLET_AND_COST";
+// Presentation only: this is never submitted as model configuration.
+export type WalletMode = "FREE" | "METERED";
 export type ModelBillingReadiness =
   | "FREE"
   | "METERED_READY"
@@ -46,7 +52,7 @@ export interface ModelBillingProfile {
   version_id: number;
   revision: number;
   scene: BillingScene;
-  mode: BillingMode;
+  accounting_mode: AccountingMode;
   rate_card_id: number | null;
 }
 
@@ -86,7 +92,7 @@ export type ModelItem = CapabilityModelView;
 
 export interface CreateModelBillingProfilePayload {
   scene: BillingScene;
-  mode: BillingMode;
+  accounting_mode: AccountingMode;
   rate_card_id: number | null;
 }
 

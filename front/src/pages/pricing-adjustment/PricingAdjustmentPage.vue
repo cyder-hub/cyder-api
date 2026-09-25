@@ -6,7 +6,7 @@ import { Loader2, Plus, Square, Trash2 } from "lucide-vue-next";
 
 import CrudPageLayout from "@/components/CrudPageLayout.vue";
 import PricingTabs from "@/components/pricing/PricingTabs.vue";
-import ProviderModelFilter from "@/pages/record/components/ProviderModelFilter.vue";
+import ProviderModelFilter from "@/components/ProviderModelFilter.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {

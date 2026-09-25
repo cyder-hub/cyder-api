@@ -719,14 +719,14 @@ fn submission_with_terminal_receipt(
     )
 }
 
-struct FixedPersister(Result<V17PersistOutcome, V17PersistenceError>);
+struct FixedPersister(Result<TerminalPersistOutcome, TerminalPersistenceError>);
 
 #[async_trait::async_trait]
 impl EvidencePersister for FixedPersister {
     async fn persist(
         &self,
         _input: &TerminalRequestInput,
-    ) -> Result<V17PersistOutcome, V17PersistenceError> {
+    ) -> Result<TerminalPersistOutcome, TerminalPersistenceError> {
         self.0.clone()
     }
 }
@@ -738,7 +738,7 @@ impl EvidencePersister for PanickingPersister {
     async fn persist(
         &self,
         _input: &TerminalRequestInput,
-    ) -> Result<V17PersistOutcome, V17PersistenceError> {
+    ) -> Result<TerminalPersistOutcome, TerminalPersistenceError> {
         panic!("scripted persistence panic")
     }
 }
@@ -765,16 +765,16 @@ impl EvidencePersister for CountingPersister {
     async fn persist(
         &self,
         input: &TerminalRequestInput,
-    ) -> Result<V17PersistOutcome, V17PersistenceError> {
+    ) -> Result<TerminalPersistOutcome, TerminalPersistenceError> {
         assert_eq!(input.schema_version(), 17);
         let attempt = self.attempts.fetch_add(1, Ordering::SeqCst);
         if self.fail_first && attempt == 0 {
-            return Err(V17PersistenceError {
+            return Err(TerminalPersistenceError {
                 category: EvidenceErrorCategory::Execution,
                 transient: true,
             });
         }
-        Ok(V17PersistOutcome::Inserted {
+        Ok(TerminalPersistOutcome::Inserted {
             request_record_id: input.record_id(),
             credit_account: None,
         })
@@ -828,13 +828,13 @@ async fn completion_receipt_distinguishes_existing_failure_and_worker_panic_with
     for (suffix, persister, expected) in [
         (
             "existing",
-            Arc::new(FixedPersister(Ok(V17PersistOutcome::AlreadyPersisted)))
+            Arc::new(FixedPersister(Ok(TerminalPersistOutcome::AlreadyPersisted)))
                 as Arc<dyn EvidencePersister>,
             RequestCompletionPersistence::AlreadyPersisted,
         ),
         (
             "failure",
-            Arc::new(FixedPersister(Err(V17PersistenceError {
+            Arc::new(FixedPersister(Err(TerminalPersistenceError {
                 category: EvidenceErrorCategory::Invariant,
                 transient: false,
             }))) as Arc<dyn EvidencePersister>,
@@ -926,7 +926,7 @@ async fn committed_upstream_failure_receipt_keeps_the_request_terminal_outcome()
     let writer = EvidenceWriter::with_test_dependencies(
         database.runtime(),
         EvidenceWriterConfig::default(),
-        Arc::new(FixedPersister(Ok(V17PersistOutcome::Inserted {
+        Arc::new(FixedPersister(Ok(TerminalPersistOutcome::Inserted {
             request_record_id: 1022,
             credit_account: None,
         }))),
@@ -958,7 +958,7 @@ async fn committed_upstream_failure_receipt_keeps_the_request_terminal_outcome()
 }
 
 #[tokio::test]
-async fn inserted_receipt_waits_for_owned_post_commit_cleanup_without_global_flush() {
+async fn inserted_receipt_follows_commit_while_owned_notification_still_drains() {
     let database = TestDatabase::new_sqlite_default("v17-completion-post-commit.sqlite").await;
     let started = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
@@ -969,7 +969,7 @@ async fn inserted_receipt_waits_for_owned_post_commit_cleanup_without_global_flu
     let writer = EvidenceWriter::with_test_dependencies_and_sink(
         database.runtime(),
         EvidenceWriterConfig::default(),
-        Arc::new(FixedPersister(Ok(V17PersistOutcome::Inserted {
+        Arc::new(FixedPersister(Ok(TerminalPersistOutcome::Inserted {
             request_record_id: 1023,
             credit_account: None,
         }))),
@@ -986,11 +986,100 @@ async fn inserted_receipt_waits_for_owned_post_commit_cleanup_without_global_flu
     let receipt_task = tokio::spawn(
         receiver.wait_until(tokio::time::Instant::now() + std::time::Duration::from_secs(2)),
     );
-    tokio::task::yield_now().await;
-    assert!(!receipt_task.is_finished());
-    release.notify_one();
     let receipt = receipt_task.await.unwrap().unwrap();
     assert_eq!(receipt.persistence, RequestCompletionPersistence::Inserted);
+    assert_eq!(writer.snapshot().notification_pending, 1);
+    release.notify_one();
+    assert!(writer.close_and_drain().await.completed);
+    database.runtime().close_and_drain().await;
+}
+
+#[tokio::test]
+async fn full_notification_queue_defers_only_the_observer_and_preserves_inserted_receipts() {
+    let database = TestDatabase::new_sqlite_default("v17-notification-queue-full.sqlite").await;
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let persister = Arc::new(CountingPersister {
+        attempts: AtomicUsize::new(0),
+        fail_first: false,
+    });
+    let writer = EvidenceWriter::with_test_dependencies_and_sink(
+        database.runtime(),
+        EvidenceWriterConfig {
+            queue_capacity: 1,
+            ..EvidenceWriterConfig::default()
+        },
+        persister.clone(),
+        Arc::new(TokioRetrySleeper),
+        Arc::new(BlockingPersistedSink {
+            started: Arc::clone(&started),
+            release: Arc::clone(&release),
+        }),
+    );
+    let first = writer.allocate_submission_sequence();
+    assert!(
+        writer
+            .admit_submission(EvidenceSubmission::new(
+                first,
+                terminal_input("12000000-0000-4000-8000-000000000031", 1031),
+            ))
+            .await
+            .accepted()
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(2), started.notified())
+        .await
+        .unwrap();
+
+    let second = writer.allocate_submission_sequence();
+    assert!(
+        writer
+            .admit_submission(EvidenceSubmission::new(
+                second,
+                terminal_input("12000000-0000-4000-8000-000000000032", 1032),
+            ))
+            .await
+            .accepted()
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while writer.snapshot().notification_pending != 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let third = writer.allocate_submission_sequence();
+    let (submission, receiver) = submission_with_receipt(
+        third,
+        terminal_input("12000000-0000-4000-8000-000000000033", 1033),
+    );
+    assert!(writer.admit_submission(submission).await.accepted());
+    let receipt = receiver
+        .wait_until(tokio::time::Instant::now() + std::time::Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert_eq!(receipt.persistence, RequestCompletionPersistence::Inserted);
+    assert_eq!(writer.snapshot().notification_deferred, 1);
+    assert_eq!(writer.snapshot().notification_pending, 2);
+    assert_eq!(persister.attempts.load(Ordering::SeqCst), 3);
+
+    release.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while writer.snapshot().notification_completed != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    release.notify_one();
+    let flush = tokio::time::timeout(std::time::Duration::from_secs(2), writer.flush())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(flush.inserted, 3);
+    assert_eq!(flush.notification_completed, 2);
+    assert_eq!(flush.notification_deferred, 1);
+    assert_eq!(flush.notification_failed, 0);
     assert!(writer.close_and_drain().await.completed);
     database.runtime().close_and_drain().await;
 }

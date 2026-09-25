@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import {
   buildRecordUsageCostView,
   recordUsageLabelKey,
-  totalCost,
 } from "../src/pages/record/composables/recordUsageCost.ts";
 
 const t = (key, params) =>
@@ -191,8 +190,7 @@ test("combined usage and cost view hides zero quantities and pairs Rate Card lin
     quantity,
   );
 
-  assert.equal(view.free, false);
-  assert.equal(view.total, "USD 4.902");
+  assert.equal(view.legacyUnvalued, false);
   assert.deepEqual(
     view.rows.map((row) => [row.labelKey, row.quantity, row.amount]),
     [
@@ -249,8 +247,7 @@ test("free requests keep usage rows without any price or total", () => {
     quantity,
   );
 
-  assert.equal(view.free, true);
-  assert.equal(view.total, null);
+  assert.equal(view.legacyUnvalued, true);
   assert.deepEqual(
     view.rows.map((row) => [row.labelKey, row.unitPrice, row.amount]),
     [
@@ -260,35 +257,17 @@ test("free requests keep usage rows without any price or total", () => {
   );
 });
 
-test("mixed-currency totals fall back to the USD projection", () => {
-  assert.equal(
-    totalCost(
-      record({
-        cost: {
-          rating_status: "RATED",
-          component_count: 2,
-          unknown_component_count: 0,
-          single_source_currency: null,
-          known_source_amount_picos: null,
-          usd_amount_picos: 7_500_000_000_000,
-        },
-      }),
-    ),
-    "USD 7.5",
-  );
-  assert.equal(
-    totalCost(
-      record({
-        cost: {
-          rating_status: "PARTIALLY_RATED",
-          component_count: 1,
-          unknown_component_count: 1,
-          single_source_currency: null,
-          known_source_amount_picos: null,
-          usd_amount_picos: null,
-        },
-      }),
-    ),
-    null,
-  );
+test("line prices and amounts use exact decimal strings beyond JavaScript safe integers", () => {
+  const view = buildRecordUsageCostView(record({
+    usage_quantities: [usageQuantity({ quantity: 1 })],
+    cost_components: [{ component_ordinal: 0, source_currency_code: "USD", rating_status: "RATED" }],
+    cost_lines: [costLine({
+      unit_amount_picos: 9_007_199_254_740_992,
+      unit_amount_picos_exact: "9007199254740993",
+      amount_picos: 9_007_199_254_740_992,
+      amount_picos_exact: "9007199254740993",
+    })],
+  }), t, quantity);
+  assert.equal(view.rows[0].amount, "USD 9007.199254740993");
+  assert.equal(view.rows[0].unitPrice, "USD 9007.199254740993 / 1,000,000 recordV2.tokensUnit");
 });

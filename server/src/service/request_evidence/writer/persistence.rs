@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum V17PersistOutcome {
+pub(super) enum TerminalPersistOutcome {
     Inserted {
         request_record_id: i64,
         credit_account: Option<CreditAccountSnapshot>,
@@ -11,12 +11,12 @@ pub(super) enum V17PersistOutcome {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct V17PersistenceError {
+pub(super) struct TerminalPersistenceError {
     pub(super) category: EvidenceErrorCategory,
     pub(super) transient: bool,
 }
 
-impl V17PersistenceError {
+impl TerminalPersistenceError {
     const fn category(self) -> EvidenceErrorCategory {
         self.category
     }
@@ -25,6 +25,7 @@ impl V17PersistenceError {
         self.transient
     }
 
+    #[cfg(test)]
     fn from_store(error: TerminalStoreV17Error) -> Self {
         match error {
             TerminalStoreV17Error::Persistence(error) => Self::from_persistence(error),
@@ -41,6 +42,7 @@ impl V17PersistenceError {
         }
     }
 
+    #[cfg(test)]
     fn from_store_v18(error: TerminalStoreV18Error) -> Self {
         match error {
             TerminalStoreV18Error::Persistence(error) => Self::from_persistence(error),
@@ -51,6 +53,22 @@ impl V17PersistenceError {
             TerminalStoreV18Error::IdempotencyConflict
             | TerminalStoreV18Error::InconsistentGraph
             | TerminalStoreV18Error::CreditConflict => Self {
+                category: EvidenceErrorCategory::Invariant,
+                transient: false,
+            },
+        }
+    }
+
+    fn from_store_v19(error: TerminalStoreV19Error) -> Self {
+        match error {
+            TerminalStoreV19Error::Persistence(error) => Self::from_persistence(error),
+            TerminalStoreV19Error::InvalidInput => Self {
+                category: EvidenceErrorCategory::Validation,
+                transient: false,
+            },
+            TerminalStoreV19Error::IdempotencyConflict
+            | TerminalStoreV19Error::InconsistentGraph
+            | TerminalStoreV19Error::CreditConflict => Self {
                 category: EvidenceErrorCategory::Invariant,
                 transient: false,
             },
@@ -114,7 +132,7 @@ pub(super) trait EvidencePersister: Send + Sync {
     async fn persist(
         &self,
         input: &TerminalRequestInput,
-    ) -> Result<V17PersistOutcome, V17PersistenceError>;
+    ) -> Result<TerminalPersistOutcome, TerminalPersistenceError>;
 }
 
 pub(super) struct RepositoryEvidencePersister {
@@ -126,8 +144,9 @@ impl EvidencePersister for RepositoryEvidencePersister {
     async fn persist(
         &self,
         input: &TerminalRequestInput,
-    ) -> Result<V17PersistOutcome, V17PersistenceError> {
+    ) -> Result<TerminalPersistOutcome, TerminalPersistenceError> {
         let outcome = match input {
+            #[cfg(test)]
             TerminalRequestInput::V17(value) => {
                 match TerminalStoreV17::persist(self.database.as_ref(), value.clone()).await {
                     Ok(cyder_database::terminal_v17::TerminalPersistOutcomeV17::Inserted) => {
@@ -137,11 +156,12 @@ impl EvidencePersister for RepositoryEvidencePersister {
                         Ok(false)
                     }
                     Err(TerminalStoreV17Error::IdempotencyConflict) => {
-                        return Ok(V17PersistOutcome::Conflict);
+                        return Ok(TerminalPersistOutcome::Conflict);
                     }
-                    Err(error) => Err(V17PersistenceError::from_store(error)),
+                    Err(error) => Err(TerminalPersistenceError::from_store(error)),
                 }
             }
+            #[cfg(test)]
             TerminalRequestInput::V18(value) => {
                 match TerminalStoreV18::persist(self.database.as_ref(), value.clone()).await {
                     Ok(cyder_database::terminal_v18::TerminalPersistOutcomeV18::Inserted) => {
@@ -151,9 +171,23 @@ impl EvidencePersister for RepositoryEvidencePersister {
                         Ok(false)
                     }
                     Err(TerminalStoreV18Error::IdempotencyConflict) => {
-                        return Ok(V17PersistOutcome::Conflict);
+                        return Ok(TerminalPersistOutcome::Conflict);
                     }
-                    Err(error) => Err(V17PersistenceError::from_store_v18(error)),
+                    Err(error) => Err(TerminalPersistenceError::from_store_v18(error)),
+                }
+            }
+            TerminalRequestInput::V19(value) => {
+                match TerminalStoreV19::persist(self.database.as_ref(), value.clone()).await {
+                    Ok(cyder_database::terminal_v19::TerminalPersistOutcomeV19::Inserted) => {
+                        Ok(true)
+                    }
+                    Ok(cyder_database::terminal_v19::TerminalPersistOutcomeV19::Existing) => {
+                        Ok(false)
+                    }
+                    Err(TerminalStoreV19Error::IdempotencyConflict) => {
+                        return Ok(TerminalPersistOutcome::Conflict);
+                    }
+                    Err(error) => Err(TerminalPersistenceError::from_store_v19(error)),
                 }
             }
         };
@@ -170,18 +204,18 @@ impl EvidencePersister for RepositoryEvidencePersister {
                         credit.credit_account_id,
                     )
                     .await
-                    .map_err(|_| V17PersistenceError {
+                    .map_err(|_| TerminalPersistenceError {
                         category: EvidenceErrorCategory::Invariant,
                         transient: false,
                     })?,
                     None => None,
                 };
-                Ok(V17PersistOutcome::Inserted {
+                Ok(TerminalPersistOutcome::Inserted {
                     request_record_id: input.record_id(),
                     credit_account,
                 })
             }
-            Ok(false) => Ok(V17PersistOutcome::AlreadyPersisted),
+            Ok(false) => Ok(TerminalPersistOutcome::AlreadyPersisted),
             Err(error) => Err(error),
         }
     }
@@ -243,7 +277,7 @@ pub(super) async fn process_submission(
         };
 
         match result {
-            Ok(V17PersistOutcome::Inserted {
+            Ok(TerminalPersistOutcome::Inserted {
                 request_record_id,
                 credit_account,
             }) => {
@@ -278,7 +312,7 @@ pub(super) async fn process_submission(
                 .await;
                 return;
             }
-            Ok(V17PersistOutcome::AlreadyPersisted) => {
+            Ok(TerminalPersistOutcome::AlreadyPersisted) => {
                 record_recoveries(&submission.shared, &transient_categories, attempt_count);
                 if let Some(lease) = submission.take_credit_lease() {
                     lease.release().await;
@@ -295,7 +329,7 @@ pub(super) async fn process_submission(
                 );
                 return;
             }
-            Ok(V17PersistOutcome::Conflict) => {
+            Ok(TerminalPersistOutcome::Conflict) => {
                 record_recoveries(&submission.shared, &transient_categories, attempt_count);
                 if let Some(lease) = submission.take_credit_lease() {
                     lease.release().await;

@@ -204,6 +204,28 @@ impl TestDatabase {
         .await
     }
 
+    /// Migration fixtures can open a deliberately older, explicitly installed
+    /// prefix without letting startup advance it before retained data is seeded.
+    pub async fn from_existing_postgres(database_url: &str) -> Self {
+        let runtime = Arc::new(
+            DatabaseRuntime::connect(
+                database_url,
+                DEFAULT_TEST_DATABASE_POOL_SIZE,
+                DatabaseIoConfig::default(),
+                Arc::clone(test_id_generator()),
+            )
+            .await
+            .expect("existing PostgreSQL test database should connect"),
+        );
+        Self {
+            inner: Arc::new(TestDatabaseInner {
+                _temp_dir: None,
+                db_url: database_url.to_owned(),
+                runtime,
+            }),
+        }
+    }
+
     pub fn runtime(&self) -> Arc<DatabaseRuntime> {
         Arc::clone(&self.inner.runtime)
     }

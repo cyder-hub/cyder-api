@@ -7,11 +7,12 @@ use crate::service::{
     app_state::create_test_app_state,
 };
 use cyder_database::TestDatabase;
+use cyder_domain::cost::accounting::AccountingMode;
 use cyder_domain::{
     channel::{
         ApiRequestContractId, DeploymentRootConfig, GenerationApiPolicy, KnownApiRootConfig,
     },
-    enums::{BillingMode, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement},
+    enums::{ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement},
     model::{BillingScene, ModelCapability, ModelCapabilitySet},
     request_patch::{RequestPatchApplicability, RequestPatchRuleInput, RequestPatchVariantInput},
 };
@@ -127,7 +128,7 @@ async fn r105_r109_manager_switch_preserves_models_credentials_patches_and_stale
             default_image_tool_model_id: None,
             billing_profiles: vec![CreateBillingProfileInput {
                 scene: BillingScene::Conversation,
-                mode: BillingMode::Free,
+                accounting_mode: AccountingMode::CostOnly,
                 rate_card_id: None,
             }],
         })

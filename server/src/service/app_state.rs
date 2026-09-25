@@ -656,6 +656,18 @@ pub(crate) async fn create_test_app_state(test_database: TestDatabase) -> Arc<Ap
 }
 
 #[cfg(test)]
+pub(crate) async fn create_test_app_state_with_artifact_workers(
+    test_database: TestDatabase,
+    worker_concurrency: usize,
+) -> Arc<AppState> {
+    let app_state = crate::service::bootstrap::TestAppStateBuilder::new(test_database)
+        .request_artifact_worker_concurrency(worker_concurrency)
+        .build()
+        .await;
+    create_configured_app_state(app_state).await
+}
+
+#[cfg(test)]
 pub(crate) async fn create_test_app_state_with_secret_encryption_key(
     test_database: TestDatabase,
     encryption_key: &str,

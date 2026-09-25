@@ -157,7 +157,7 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { RequestRecordListItem } from "@/services/types";
 import { formatDate, formatMilliseconds, getStatusBadgeVariant } from "../composables/recordFormat";
-import { formatPicoAmount } from "../composables/costPresentation";
+import { formatPicoAmount, formatPicoAmountString } from "../composables/costPresentation";
 import { buildRecordModelIdentity } from "../composables/recordModelIdentity";
 import {
   calculateRecordCacheRate,
@@ -213,13 +213,23 @@ const timingSummary = (record: RequestRecordListItem) =>
 const cost = (record: RequestRecordListItem) => {
   const summary = record.cost;
   if (!summary.rating_status) return t("common.notAvailable");
-  if (summary.single_source_currency && summary.known_source_amount_picos != null && summary.unknown_component_count === 0) {
-    return formatPicoAmount(summary.known_source_amount_picos, summary.single_source_currency) ?? t("common.notAvailable");
+  if (summary.rating_status === "FREE" || summary.rating_status === "NOT_BILLABLE") return t("recordV2.legacyUnvalued");
+  if (summary.single_source_currency && summary.known_source_amount_picos != null) {
+    const amount = formatPicoAmountString(summary.known_source_amount_picos_exact, summary.single_source_currency)
+      ?? formatPicoAmount(summary.known_source_amount_picos, summary.single_source_currency)
+      ?? t("common.notAvailable");
+    return summary.rating_status === "RATED" && summary.unknown_component_count === 0
+      ? amount
+      : t("recordV2.partialValuation", { amount });
   }
   if (summary.component_count > 1 && !summary.single_source_currency) {
     return summary.usd_amount_picos == null
       ? t("recordV2.mixedCurrencies")
-      : `${t("recordV2.mixedCurrencies")} · ${formatPicoAmount(summary.usd_amount_picos, "USD")}`;
+      : `${t("recordV2.mixedCurrencies")} · ${
+        summary.rating_status === "RATED" && summary.unknown_component_count === 0
+          ? formatPicoAmountString(summary.usd_amount_picos_exact, "USD") ?? formatPicoAmount(summary.usd_amount_picos, "USD")
+          : t("recordV2.partialValuation", { amount: formatPicoAmountString(summary.usd_amount_picos_exact, "USD") ?? formatPicoAmount(summary.usd_amount_picos, "USD") })
+      }`;
   }
   return enumLabel(summary.rating_status);
 };

@@ -4,8 +4,6 @@ import type {
   CostAnalysisReconciliationResult,
   CostAnalysisStatus,
   CostAnalysisUsdBackfillRun,
-  DashboardPeriodOverviewRequest,
-  DashboardPeriodOverviewResponse,
 } from "./types";
 
 export const getCostAnalysisStatus = (signal?: AbortSignal): Promise<CostAnalysisStatus> =>
@@ -26,9 +24,3 @@ export const getCostAnalysisUsdBackfillStatus = (
   signal?: AbortSignal,
 ): Promise<CostAnalysisUsdBackfillRun | null> =>
   request.get("/ai/manager/api/cost-analysis/usd-backfill", { signal });
-
-export const getDashboardPeriodOverview = (
-  payload: DashboardPeriodOverviewRequest,
-  signal?: AbortSignal,
-): Promise<DashboardPeriodOverviewResponse> =>
-  request.post("/ai/manager/api/cost-analysis/dashboard-period", payload, { signal });

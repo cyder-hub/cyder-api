@@ -86,6 +86,9 @@ const billing = (model: ModelSummaryItem) =>
                   )
                 }}
               </Badge>
+              <Badge v-if="billing(model).costPolicy !== 'NONE'" variant="outline" class="text-[11px]">
+                {{ t(`modelPage.table.costPolicy.${billing(model).costPolicy}`) }}
+              </Badge>
               <span
                 v-if="billing(model).rateCardNames.length"
                 class="max-w-40 truncate text-xs text-muted-foreground"

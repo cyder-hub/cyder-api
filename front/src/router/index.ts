@@ -31,6 +31,17 @@ const router = createRouter({
           },
         },
         {
+          path: "usage-statistics",
+          name: "UsageStatistics",
+          component: () => import("@/pages/usage-statistics/UsageStatisticsPage.vue"),
+          meta: {
+            titleKey: "usageStatistics.title",
+            navKey: "usageStatistics",
+            navGroup: "traffic",
+            operatorPriority: "primary",
+          },
+        },
+        {
           path: "api_key",
           name: "ApiKey",
           component: () => import("@/pages/api-key/ApiKeyPage.vue"),
@@ -125,7 +136,7 @@ const router = createRouter({
         {
           path: "cost",
           name: "Cost",
-          redirect: { name: "Dashboard", hash: "#cost" },
+          redirect: (to) => ({ name: "UsageStatistics", query: to.query }),
         },
         {
           path: "fx-rate",

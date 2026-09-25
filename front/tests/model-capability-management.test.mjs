@@ -58,7 +58,8 @@ test("model create and edit submit capability sets and stable default-tool IDs",
   assert.match(create, /capabilities: draft\.value\.capabilities/);
   assert.match(create, /default_image_tool_model_id/);
   assert.match(create, /billingScenesForCapabilities\(draft\.value\.capabilities\)/);
-  assert.match(create, /mode: "FREE", rate_card_id: null/);
+  assert.match(create, /mode: "COST_ONLY"/);
+  assert.match(create, /accounting_mode: policy\(scene\)\.mode/);
   assert.match(form, /MODEL_CAPABILITIES/);
   assert.match(form, /model\.provider_id === editingData\.value\.provider_id/);
   assert.match(form, /model\.capabilities\.includes\("HOSTED_IMAGE_TOOL"\)/);

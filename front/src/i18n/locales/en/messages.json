@@ -241,7 +241,7 @@
     }
   },
   "dashboard": {
-    "title": "Dashboard",
+    "title": "Home",
     "period": {
       "ranges": {
         "today": "Today",
@@ -549,6 +549,7 @@
   },
   "sidebar": {
     "dashboard": "Dashboard",
+    "usageStatistics": "Usage statistics",
     "model": "Model Library",
     "logicalModel": "Logical Models",
     "record": "Record",
@@ -991,7 +992,7 @@
       "apiKey": "API Key",
       "usage": "Usage",
       "cacheRate": "Cache rate",
-      "cost": "Spend",
+      "cost": "Valuation",
       "estimated": "Estimated",
       "free": "Free",
       "input": "Input",
@@ -2441,32 +2442,32 @@
     }
   },
   "modelBilling": {
-    "label": "Billing mode",
-    "statusAria": "Billing mode {mode}; readiness {readiness}",
+    "label": "Wallet policy",
+    "statusAria": "Wallet policy {mode}; readiness {readiness}",
     "readinessTitle": "Saved billing readiness",
     "serverOwnedHelp": "This status is returned by the server after reload. It is not inferred from the form draft.",
     "openRateCard": "Configure Rate Card",
-    "futureOnlyHelp": "Changing billing mode affects future requests only. Historical CostFacts and credit settlements remain unchanged.",
+    "futureOnlyHelp": "Changing the wallet or cost policy affects future requests only. Historical valuation and credit settlements remain unchanged.",
     "mode": {
-      "FREE": "FREE",
-      "METERED": "METERED"
+      "FREE": "No wallet debit",
+      "METERED": "Wallet debit"
     },
     "modeHelp": {
-      "FREE": "FREE requests do not require a Rate Card, FX, or credit admission.",
-      "METERED": "METERED can be saved before pricing is ready; unavailable prerequisites remain visible and requests fail before upstream dispatch."
+      "FREE": "Wallet admission is not required; a bound Rate Card can still value usage.",
+      "METERED": "Wallet debit can be saved before pricing is ready; unavailable prerequisites remain visible and requests fail before upstream dispatch."
     },
     "readiness": {
       "FREE": {
-        "label": "FREE",
-        "description": "The saved model is free. A Rate Card and FX are optional."
+        "label": "No wallet debit",
+        "description": "A Rate Card is optional for dispatch but can still value usage; cost attribution follows the saved policy."
       },
       "METERED_READY": {
-        "label": "Metered ready",
+        "label": "Wallet ready",
         "description": "A current Rate Card and global FX fact are available. Request-specific FX pairs and credit are still checked at dispatch."
       },
       "RATE_CARD_NOT_READY": {
         "label": "Rate Card not ready",
-        "description": "The saved METERED model has no effective current Rate Card. Bind or publish one before requests can run."
+        "description": "The saved wallet-debit scene has no effective current Rate Card. Bind or publish one before requests can run."
       },
       "FX_NOT_READY": {
         "label": "FX not ready",
@@ -2503,8 +2504,13 @@
       "kind": "Kind",
       "realModel": "Real Model",
       "billing": "Billing",
-      "billingFree": "Free",
-      "billingMetered": "Paid",
+      "billingFree": "No wallet debit",
+      "billingMetered": "Wallet debit",
+      "costPolicy": {
+        "INCLUDED": "Cost included",
+        "EXCLUDED": "Cost excluded",
+        "MIXED": "Mixed cost policy"
+      },
       "billingUnbound": "No Rate Card",
       "channel": "Channel",
       "capabilities": "Capabilities",
@@ -4271,11 +4277,19 @@
     "billingMode": "Billing mode",
     "free": "Free",
     "metered": "Metered",
-    "freeBindingHint": "FREE does not charge. A Rate Card binding may be retained for a later switch to METERED.",
+    "walletDebit": "Debit wallet",
+    "walletDebitHint": "Require a valid Rate Card and wallet before dispatch; debit only the settled amount.",
+    "includeCost": "Include in cost",
+    "includeCostHint": "Attribute valued usage to cost independently of wallet debits.",
+    "walletOn": "Wallet debit on",
+    "walletOff": "No wallet debit",
+    "costOn": "Cost included",
+    "costOff": "Cost excluded",
+    "freeBindingHint": "A bound Rate Card can value usage without debiting the wallet. Cost attribution is preserved independently.",
     "searchRateCard": "Search matching Rate Cards",
     "rateCard": "Rate Card",
     "unbound": "No Rate Card binding",
-    "effectiveVersionAutomatic": "Each request automatically uses the single currently effective Version. A METERED request is rejected when none is effective.",
+    "effectiveVersionAutomatic": "Each request automatically uses the single currently effective Version. Wallet-debit requests are rejected when none is effective.",
     "clearBinding": "Clear binding",
     "selectors": {
       "request": "Request count",
@@ -4291,7 +4305,7 @@
     },
     "errors": {
       "loadCards": "Unable to load matching Rate Cards.",
-      "meteredBinding": "METERED requires an explicit Rate Card.",
+      "meteredBinding": "Wallet debit requires an explicit Rate Card.",
       "saveScene": "Unable to save the billing scene.",
       "create": "Unable to create the Rate Card."
     },
@@ -4307,12 +4321,29 @@
     "diagnosticStep": "Case step",
     "apiKey": "API Key",
     "usage": "Usage evidence",
-    "usageAndCost": "Usage and cost",
+    "usageAndCost": "Usage and amounts",
     "costTotal": "Total cost",
     "freeRequest": "Free",
+    "valuationAmount": "Valuation",
+    "attributedCost": "Cost",
+    "walletDebit": "Wallet debit",
+    "noKnownValuation": "No known amount",
+    "noAttributedCost": "No cost attributed",
+    "noPersistedDebit": "No persisted debit",
+    "walletNotEnabled": "Wallet debit off",
+    "debitBreakdownUnavailable": "The ledger debit has no verified component breakdown.",
+    "partialAmount": "{count} components have unknown amounts; shown amounts are partial.",
+    "unclassifiedCost": "{count} historical components have unclassified cost attribution.",
+    "legacyUnvalued": "Legacy request: valuation not recorded",
+    "partialValuation": "Partial {amount}",
+    "componentAmounts": "Component amounts",
+    "costAttribution": {
+      "EXCLUDED": "Excluded",
+      "UNCLASSIFIED": "Unclassified"
+    },
     "usageItem": "Usage item",
     "rateCardPrice": "Rate Card price",
-    "lineAmount": "Line amount",
+    "lineAmount": "Valuation line",
     "tokensUnit": "Tokens",
     "imagesUnit": "images",
     "unknownQuantity": "Unknown quantity",
@@ -4421,6 +4452,128 @@
     "failed": "Failed",
     "finished": "Finished",
     "noBackfill": "No USD backfill run has been recorded."
+  },
+  "homeStats": {
+    "loading": "Loading today's gateway statistics…",
+    "loadFailed": "Statistics could not be refreshed",
+    "retry": "Retry",
+    "noValidData": "No valid data",
+    "noDataTime": "No projected data yet",
+    "dataUpdated": "Data updated: {value}",
+    "snapshotAt": "Snapshot: {value}",
+    "providers": "Providers",
+    "models": "Physical models",
+    "apiKeys": "API keys",
+    "cards": {
+      "requests": "Requests today",
+      "tokens": "Tokens today",
+      "money": "Amount today",
+      "cache": "Cache hit rate today"
+    },
+    "groups": {
+      "token": "Tokens",
+      "request": "Requests",
+      "money": "Amount",
+      "ttft": "Time to first token"
+    },
+    "states": {
+      "BUILDING": "Rebuilding statistics",
+      "LAGGING": "Projection is catching up",
+      "READY": "Statistics are current",
+      "UNKNOWN": "Amount unavailable",
+      "PARTIAL": "Partial amount",
+      "COMPLETE": "Complete"
+    },
+    "requests": "Requests",
+    "success": "Succeeded",
+    "failureIncludesCancelled": "Failed (including cancelled)",
+    "totalInput": "Total input",
+    "uncachedInput": "Uncached input",
+    "cacheRead": "Cache read",
+    "cacheWrite": "Cache write",
+    "output": "Output",
+    "knownUsd": "Known USD subtotal",
+    "sourceAmount": "Source amount",
+    "coverage": "Coverage",
+    "complete": "Complete",
+    "partial": "Partial",
+    "averageTtft": "Average TTFT",
+    "validSamples": "Valid samples",
+    "lifetimeRequests": "Retained history",
+    "lifetimeInput": "Historical input",
+    "lifetimeOutput": "Historical output",
+    "lifetimeCache": "Historical cache hit rate",
+    "moneyMetric": "Amount view",
+    "valuation": "Valuation",
+    "cost": "Cost",
+    "todayTrend": "Today · 5-minute trend",
+    "topFive": "Top 5 provider / model pairs",
+    "fastestTtft": "Fastest average TTFT · Top 5",
+    "deleted": "(deleted)"
+  },
+  "usageStatistics": {
+    "title": "Usage statistics",
+    "loading": "Loading usage statistics…",
+    "refreshing": "Updating previous snapshot",
+    "optionsFailed": "Could not load filter options",
+    "allEntities": "All",
+    "providerModel": "Provider / model",
+    "apiKey": "API key",
+    "search": "Search",
+    "searchProviders": "Search providers by name",
+    "searchModels": "Search models by name",
+    "searchApiKeys": "Search API keys by name",
+    "moreProviders": "More providers",
+    "moreModels": "More models",
+    "moreApiKeys": "More API keys",
+    "moreFilters": "More filters",
+    "trend": "Trend",
+    "combinationTop": "Top 10 provider / model pairs",
+    "apiKeyTop": "Top 10 API keys",
+    "totalTokens": "Known total tokens",
+    "cards": { "requests": "Requests", "tokens": "Tokens", "latency": "Average duration" },
+    "filters": { "protocol": "Protocol", "operation": "Operation", "wallet": "Wallet policy", "cost": "Cost attribution" },
+    "metrics": { "VALUATION": "Valuation", "COST": "Cost", "WALLET_DEBIT": "Wallet debit" },
+    "values": {
+      "OPENAI": "OpenAI", "RESPONSES": "Responses", "ANTHROPIC": "Anthropic", "GEMINI": "Gemini",
+      "CONVERSATION": "Conversation", "IMAGE_GENERATION": "Image generation", "IMAGE_EDIT": "Image edit",
+      "EMBEDDING": "Embedding", "RERANK": "Rerank", "COUNT_TOKENS": "Count tokens",
+      "DEBIT": "Debited", "NO_DEBIT": "Not debited",
+      "INCLUDED": "Included", "EXCLUDED": "Excluded", "UNCLASSIFIED": "Historical unclassified"
+    }
+  },
+  "statisticsTime": {
+    "title": "Statistics period",
+    "start": "Start",
+    "end": "End",
+    "startDate": "Start date",
+    "endDate": "End date",
+    "startTime": "Start time",
+    "endTime": "End time",
+    "pickStart": "Choose start date",
+    "pickEnd": "Choose end date",
+    "offset": "UTC offset",
+    "chooseOffset": "Choose the intended offset",
+    "apply": "Apply custom period",
+    "presets": {
+      "TODAY": "Today",
+      "YESTERDAY": "Yesterday",
+      "THIS_WEEK": "This week",
+      "LAST_SEVEN_DAYS": "Last 7 days",
+      "LAST_THIRTY_DAYS": "Last 30 days",
+      "THIS_MONTH": "This month",
+      "LAST_MONTH": "Last month"
+    },
+    "errors": {
+      "INVALID_LOCAL_DATETIME": "Enter a valid date and time.",
+      "NONEXISTENT_LOCAL_DATETIME": "This local time does not exist in the application timezone.",
+      "AMBIGUOUS_LOCAL_DATETIME": "Choose which UTC offset this time means.",
+      "INVALID_OFFSET": "Choose one of the valid UTC offsets.",
+      "FUTURE_END": "The end must not be in the future.",
+      "RANGE_TOO_LARGE": "The period exceeds the allowed range.",
+      "INVALID_BOUNDS": "The end must be after the start.",
+      "INVALID_TIMEZONE": "The application timezone is unavailable."
+    }
   },
   "dashboardV2": {
     "requests": "Requests today",

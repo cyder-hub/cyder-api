@@ -1,19 +1,36 @@
 <template>
   <section class="space-y-5" data-record-usage-cost>
-    <div
-      v-if="view.total"
-      class="flex flex-wrap items-baseline justify-between gap-2"
-      data-record-total-cost
-    >
-      <span class="text-xs text-muted-foreground">{{
-        t("recordV2.costTotal")
-      }}</span>
-      <span class="font-mono text-lg font-semibold">{{ view.total }}</span>
+    <div class="grid gap-3 sm:grid-cols-3" data-record-financial-summary>
+      <article class="rounded-lg border border-border p-3" data-record-valuation>
+        <h3 class="text-xs text-muted-foreground">{{ t("recordV2.valuationAmount") }}</h3>
+        <p v-for="amount in money.valuation.amounts" :key="amount.currency" class="mt-1 font-mono text-sm font-semibold">{{ amount.amount }}</p>
+        <p v-if="!money.valuation.amounts.length" class="mt-1 text-sm text-gray-500">{{ t("recordV2.noKnownValuation") }}</p>
+        <p v-if="money.valuation.unknownComponents" class="mt-1 text-xs text-amber-700">{{ t("recordV2.partialAmount", { count: money.valuation.unknownComponents }) }}</p>
+        <p v-if="money.valuationUsd.amount" class="mt-1 font-mono text-xs text-muted-foreground">{{ money.valuationUsd.amount }}</p>
+        <p v-if="money.valuationUsd.unknownComponents" class="mt-1 text-xs text-amber-700">{{ t("recordV2.partialAmount", { count: money.valuationUsd.unknownComponents }) }}</p>
+      </article>
+      <article class="rounded-lg border border-border p-3" data-record-attributed-cost>
+        <h3 class="text-xs text-muted-foreground">{{ t("recordV2.attributedCost") }}</h3>
+        <p v-for="amount in money.cost.amounts" :key="amount.currency" class="mt-1 font-mono text-sm font-semibold">{{ amount.amount }}</p>
+        <p v-if="!money.cost.amounts.length" class="mt-1 text-sm text-gray-500">{{ t(money.cost.applicableComponents ? "recordV2.noKnownValuation" : "recordV2.noAttributedCost") }}</p>
+        <p v-if="money.cost.unknownComponents" class="mt-1 text-xs text-amber-700">{{ t("recordV2.partialAmount", { count: money.cost.unknownComponents }) }}</p>
+        <p v-if="money.costUsd.amount" class="mt-1 font-mono text-xs text-muted-foreground">{{ money.costUsd.amount }}</p>
+        <p v-if="money.costUsd.unknownComponents" class="mt-1 text-xs text-amber-700">{{ t("recordV2.partialAmount", { count: money.costUsd.unknownComponents }) }}</p>
+        <p v-if="money.unclassifiedComponents" class="mt-1 text-xs text-amber-700">{{ t("recordV2.unclassifiedCost", { count: money.unclassifiedComponents }) }}</p>
+      </article>
+      <article class="rounded-lg border border-border p-3" data-record-wallet-debit>
+        <h3 class="text-xs text-muted-foreground">{{ t("recordV2.walletDebit") }}</h3>
+        <p v-if="money.walletDebit" class="mt-1 font-mono text-sm font-semibold">{{ money.walletDebit }}</p>
+        <p v-else class="mt-1 text-sm text-gray-500">{{ t("recordV2.noPersistedDebit") }}</p>
+        <p v-if="record.wallet_debit && !money.walletDebitBreakdownComplete" class="mt-1 text-xs text-amber-700">{{ t("recordV2.debitBreakdownUnavailable") }}</p>
+        <p v-if="money.walletUsd.amount" class="mt-1 font-mono text-xs text-muted-foreground">{{ money.walletUsd.amount }}</p>
+        <p v-if="money.walletUsd.unknownComponents" class="mt-1 text-xs text-amber-700">{{ t("recordV2.partialAmount", { count: money.walletUsd.unknownComponents }) }}</p>
+      </article>
     </div>
 
     <div v-if="notable" class="flex flex-wrap gap-2">
-      <Badge v-if="view.free" variant="outline">{{
-        t("recordV2.freeRequest")
+      <Badge v-if="view.legacyUnvalued" variant="outline">{{
+        t("recordV2.legacyUnvalued")
       }}</Badge>
       <Badge v-else-if="ratingStatus" variant="outline">{{
         label(ratingStatus)
@@ -25,6 +42,16 @@
           })
         }}
       </Badge>
+    </div>
+
+    <div v-if="money.components.length" class="space-y-2" data-record-component-money>
+      <h3 class="text-sm font-semibold">{{ t("recordV2.componentAmounts") }}</h3>
+      <div v-for="component in money.components" :key="component.ordinal" class="grid gap-2 rounded-lg border border-border p-3 text-xs sm:grid-cols-4">
+        <span class="font-medium">{{ componentRole(component.ordinal) }}</span>
+        <span>{{ t("recordV2.valuationAmount") }}: <span class="font-mono">{{ component.valuation ?? t("common.notAvailable") }}</span></span>
+        <span>{{ t("recordV2.attributedCost") }}: <span class="font-mono">{{ component.costAttribution === "INCLUDED" ? (component.valuation ?? t("common.notAvailable")) : t(`recordV2.costAttribution.${component.costAttribution}`) }}</span></span>
+        <span>{{ t("recordV2.walletDebit") }}: <span class="font-mono">{{ component.walletDebit ?? t(component.walletDebitEnabled ? "recordV2.noPersistedDebit" : "recordV2.walletNotEnabled") }}</span></span>
+      </div>
     </div>
 
     <div class="overflow-hidden rounded-lg border border-border">
@@ -162,20 +189,6 @@
       <span v-if="record.credit_settlement.credit_account_id" class="font-mono">
         #{{ record.credit_settlement.credit_account_id }}
       </span>
-      <span
-        v-if="
-          record.credit_settlement.converted_amount_picos != null &&
-          record.credit_settlement.account_currency_code
-        "
-        class="font-mono"
-      >
-        {{
-          formatPicoAmount(
-            record.credit_settlement.converted_amount_picos,
-            record.credit_settlement.account_currency_code,
-          )
-        }}
-      </span>
       <span v-if="record.credit_settlement.failure_reason" class="text-destructive">
         {{ label(record.credit_settlement.failure_reason) }}
       </span>
@@ -201,7 +214,7 @@ import {
 } from "@/components/ui/table";
 import type { RequestImageResult, RequestRecordDetail } from "@/services/types";
 import { formatNumberValue } from "@/utils/number";
-import { formatPicoAmount } from "../composables/costPresentation";
+import { requestFinancialPresentation } from "../composables/costPresentation";
 import { buildRecordUsageCostView } from "../composables/recordUsageCost";
 
 const props = defineProps<{ record: RequestRecordDetail }>();
@@ -215,6 +228,7 @@ const label = (value: string | null) => {
 const view = computed(() =>
   buildRecordUsageCostView(props.record, t, formatNumberValue),
 );
+const money = computed(() => requestFinancialPresentation(props.record));
 const ratingStatus = computed(() =>
   props.record.cost.rating_status === "RATED" ||
   props.record.cost.rating_status === "FREE"
@@ -223,7 +237,7 @@ const ratingStatus = computed(() =>
 );
 const notable = computed(
   () =>
-    view.value.free ||
+    view.value.legacyUnvalued ||
     ratingStatus.value !== null ||
     props.record.cost.unknown_component_count > 0,
 );

@@ -3,7 +3,7 @@ import type {
   RequestRecordDetail,
   RequestUsageQuantity,
 } from "@/services/types";
-import { formatPicoAmount } from "./costPresentation.ts";
+import { formatPicoAmount, formatPicoAmountString } from "./costPresentation.ts";
 
 export type RecordUsageLabelKey =
   | "requestCount"
@@ -34,9 +34,7 @@ export interface RecordUsageCostRow {
 
 export interface RecordUsageCostView {
   rows: RecordUsageCostRow[];
-  /** Paid total, already formatted; null when nothing is chargeable. */
-  total: string | null;
-  free: boolean;
+  legacyUnvalued: boolean;
 }
 
 type UsageKeyTuple = {
@@ -122,7 +120,7 @@ function perUnitText(
 
 /**
  * Joins the observed usage evidence with the priced Rate Card lines of a
- * request. Usage rows stay visible even when a component is free; the priced
+ * request. Usage rows stay visible when a retained component was unvalued; priced
  * columns stay empty in that case.
  */
 export function buildRecordUsageCostView(
@@ -200,12 +198,12 @@ export function buildRecordUsageCostView(
     );
   }
 
-  const free =
+  const legacyUnvalued =
     record.cost_components.length > 0 &&
     record.cost_components.every(
       (component) => component.rating_status === "FREE",
     );
-  return { rows, total: free ? null : totalCost(record), free };
+  return { rows, legacyUnvalued };
 }
 
 function buildRow(
@@ -223,38 +221,16 @@ function buildRow(
 ): RecordUsageCostRow {
   if (!line) return { ...base, unitPrice: null, amount: null };
   const currency = currencyByComponent.get(line.component_ordinal) ?? null;
-  const price = formatPicoAmount(line.unit_amount_picos, currency);
+  const price = formatPicoAmountString(line.unit_amount_picos_exact, currency)
+    ?? formatPicoAmount(line.unit_amount_picos, currency);
   return {
     ...base,
     unitPrice: price
       ? `${price} / ${perUnitText(t, line, formatQuantity)}`
       : null,
-    amount: formatPicoAmount(line.amount_picos, currency),
+    amount: formatPicoAmountString(line.amount_picos_exact, currency)
+      ?? formatPicoAmount(line.amount_picos, currency),
   };
-}
-
-/** Compact paid total; mixed source currencies fall back to the USD projection. */
-export function totalCost(record: RequestRecordDetail): string | null {
-  const summary = record.cost;
-  if (summary.single_source_currency && summary.known_source_amount_picos != null) {
-    return formatPicoAmount(
-      summary.known_source_amount_picos,
-      summary.single_source_currency,
-    );
-  }
-  if (summary.usd_amount_picos != null) {
-    return formatPicoAmount(summary.usd_amount_picos, "USD");
-  }
-  return null;
-}
-
-export function isFreeCostRecord(record: RequestRecordDetail): boolean {
-  return (
-    record.cost_components.length > 0 &&
-    record.cost_components.every(
-      (component) => component.rating_status === "FREE",
-    )
-  );
 }
 
 export function usageQuantitiesNeedingAttention(

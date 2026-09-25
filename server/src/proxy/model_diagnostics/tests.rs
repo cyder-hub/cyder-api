@@ -632,7 +632,8 @@ async fn non_stream_conversation_uses_the_exact_diagnostic_target_and_committed_
         receipt.cost.applicability,
         RequestCompletionCostApplicability::Applicable
     );
-    assert_eq!(receipt.cost.amount_picos.unwrap().get(), 0);
+    assert_eq!(receipt.cost.amount_picos, None);
+    assert_eq!(receipt.cost.unknown_component_count, 1);
     let requests = upstream.requests().await;
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].path, "/v1/chat/completions");

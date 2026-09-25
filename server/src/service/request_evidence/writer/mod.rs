@@ -20,6 +20,11 @@ use crate::{
 use cyder_database::{
     credit_account::CreditAccountSnapshot,
     runtime::{DatabaseBackendKind, DatabaseRuntime},
+    terminal_v19::{TerminalStoreV19, TerminalStoreV19Error},
+};
+
+#[cfg(test)]
+use cyder_database::{
     terminal_v17::{TerminalStoreV17, TerminalStoreV17Error},
     terminal_v18::{TerminalStoreV18, TerminalStoreV18Error},
 };
@@ -48,8 +53,8 @@ use input::TerminalRequestInput;
 #[cfg(test)]
 use persistence::retry_delay;
 use persistence::{
-    EvidencePersister, RepositoryEvidencePersister, RetrySleeper, TokioRetrySleeper,
-    V17PersistOutcome, V17PersistenceError, process_submission,
+    EvidencePersister, RepositoryEvidencePersister, RetrySleeper, TerminalPersistOutcome,
+    TerminalPersistenceError, TokioRetrySleeper, process_submission,
 };
 use sink::{
     NotificationOutcome, PostCommitNotification, dispatch_post_commit_notification,

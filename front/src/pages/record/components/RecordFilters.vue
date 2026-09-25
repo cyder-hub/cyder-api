@@ -126,7 +126,7 @@ import {
   RECORD_ERROR_CODES,
   formatRecordDatetimeLocalValue,
 } from "../composables/useRecordQuery";
-import ProviderModelFilter from "./ProviderModelFilter.vue";
+import ProviderModelFilter from "@/components/ProviderModelFilter.vue";
 
 const props = defineProps<{
   filters: RecordFilters;

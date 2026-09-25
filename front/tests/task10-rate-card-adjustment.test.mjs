@@ -413,8 +413,10 @@ test("frontend sends only current Rate Card and scene binding contracts", async 
   assert.match(modelService, /billing-profile\/\$\{scene\}/);
   assert.doesNotMatch(modelPanel, /rate_card_version_id|versionId|selectVersion/);
   assert.match(modelPanel, /effectiveVersionAutomatic/);
-  assert.match(modelPanel, /mode === "METERED"/);
-  assert.match(modelPanel, /FREE/);
+  assert.match(modelPanel, /requiresWallet\(draft.accountingMode\)/);
+  assert.match(modelPanel, /withWallet\(draft.accountingMode, enabled\)/);
+  assert.match(modelPanel, /withCost\(draft.accountingMode, enabled\)/);
+  assert.match(modelPanel, /<Switch/);
   assert.match(modelSheet, /ModelRateCardPanel/);
   assert.match(modelSheet, /@refresh="refreshRateCard"/);
   assert.match(edit, /createRateCardVersion/);

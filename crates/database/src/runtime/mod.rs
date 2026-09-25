@@ -33,6 +33,7 @@ const RUNTIME_CLOSED: u8 = 2;
 struct DatabaseRuntimeInner {
     id_generator: Arc<IdGenerator>,
     pool: RuntimePool,
+    projection_pool: Option<RuntimePool>,
     capacity: Arc<Semaphore>,
     waiters: Arc<Semaphore>,
     background_capacity: Arc<Semaphore>,
@@ -147,6 +148,25 @@ macro_rules! db_execute {
                     }};
                 }
                 $block
+            }
+        }
+    }};
+    ($connection:ident as $conn:ident, no_models, write_transaction($error:ty), $body:expr) => {{
+        match $connection {
+            $crate::runtime::RuntimeConnection::Postgres($conn) => {
+                #[allow(unused_imports)]
+                use diesel::prelude::*;
+                use diesel_async::AsyncConnection;
+                #[allow(unused_imports)]
+                use $crate::_postgres_schema::*;
+                $conn.transaction::<_, $error, _>($body).await
+            }
+            $crate::runtime::RuntimeConnection::Sqlite($conn) => {
+                #[allow(unused_imports)]
+                use diesel::prelude::*;
+                #[allow(unused_imports)]
+                use $crate::_sqlite_schema::*;
+                $conn.immediate_transaction::<_, $error, _>($body).await
             }
         }
     }};

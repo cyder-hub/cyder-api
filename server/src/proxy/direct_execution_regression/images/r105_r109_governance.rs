@@ -42,7 +42,7 @@ async fn r105_r109_governance_direct_logical_suffix_and_acl_preserve_one_target(
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{name}: {body}");
         fixture
-            .assert_v17(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+            .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
             .await;
         let expected_dispatches = if channel == ChannelType::Xai {
             let unsupported = fixture
@@ -83,7 +83,7 @@ async fn r105_r109_governance_direct_logical_suffix_and_acl_preserve_one_target(
             let (status, body) = consume(response).await;
             assert_eq!(status, StatusCode::OK, "{name}: {body}");
             fixture
-                .assert_v17(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+                .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
                 .await;
             assert_eq!(
                 upstream.requests().await[1].headers["x-r102-image-suffix"],
@@ -103,7 +103,7 @@ async fn r105_r109_governance_direct_logical_suffix_and_acl_preserve_one_target(
             .await;
         assert_eq!(consume(response).await.0, StatusCode::OK);
         fixture
-            .assert_v17(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+            .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
             .await;
         let (response, request_id) = fixture
             .post_json(
@@ -113,7 +113,7 @@ async fn r105_r109_governance_direct_logical_suffix_and_acl_preserve_one_target(
             .await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         fixture
-            .assert_v17(&request_id, "IMAGE_GENERATION", "ERROR", false)
+            .assert_v19(&request_id, "IMAGE_GENERATION", "ERROR", false)
             .await;
         assert_eq!(upstream.requests().await.len(), expected_dispatches);
         upstream.stop().await;
@@ -168,7 +168,7 @@ async fn r105_r109_xai_chat_suffix_uses_applicable_conversation_contract() {
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v17(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     assert_eq!(upstream.requests().await.len(), 1);
     assert_eq!(
@@ -241,7 +241,7 @@ async fn r105_r109_governance_disabled_expired_and_quota_keys_dispatch_zero_when
             .await;
         assert_eq!(consume(response).await.0, StatusCode::OK);
         fixture
-            .assert_v17(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+            .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
             .await;
         let (response, _) = fixture
             .post_json(
@@ -349,7 +349,7 @@ async fn r105_r109_governance_rpm_and_stream_concurrency_are_pre_dispatch() {
         .await;
     assert_eq!(consume(response).await.0, StatusCode::OK);
     fixture
-        .assert_v17(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let (response, _) = fixture
         .post_json(
@@ -402,7 +402,7 @@ async fn r105_r109_governance_rpm_and_stream_concurrency_are_pre_dispatch() {
     assert_eq!(upstream.requests().await.len(), 1);
     drop(first_response);
     fixture
-        .assert_v17(&first_id, "IMAGE_GENERATION", "CANCELLED", true)
+        .assert_v19(&first_id, "IMAGE_GENERATION", "CANCELLED", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -430,7 +430,7 @@ async fn r105_r109_upgrade_keeps_old_manager_key_and_diagnostic_selection_execut
         .filter(|path| path.is_dir())
         .collect::<Vec<_>>();
     dirs.sort();
-    assert_eq!(dirs.len(), 13);
+    assert_eq!(dirs.len(), 16);
     assert!(
         dirs[11]
             .file_name()
@@ -546,7 +546,7 @@ async fn r105_r109_upgrade_keeps_old_manager_key_and_diagnostic_selection_execut
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v17(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     assert_eq!(upstream.requests().await.len(), 1);
     #[derive(diesel::QueryableByName)]

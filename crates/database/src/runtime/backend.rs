@@ -131,6 +131,7 @@ pub(super) async fn build_sqlite_pool(
     pool_size: u32,
     connection_timeout: Duration,
     busy_timeout: Duration,
+    rebuildable_projection: bool,
 ) -> Result<SqlitePool, DatabaseRuntimeInitError> {
     let busy_timeout_ms = u64::try_from(busy_timeout.as_millis()).unwrap_or(u64::MAX);
     let mut manager_config = ManagerConfig::default();
@@ -145,6 +146,12 @@ pub(super) async fn build_sqlite_pool(
                 ))
                 .await
                 .map_err(|error| ConnectionError::BadConnection(error.to_string()))?;
+            if rebuildable_projection {
+                connection
+                    .batch_execute("PRAGMA synchronous = NORMAL;")
+                    .await
+                    .map_err(|error| ConnectionError::BadConnection(error.to_string()))?;
+            }
             Ok(connection)
         }
         .boxed()

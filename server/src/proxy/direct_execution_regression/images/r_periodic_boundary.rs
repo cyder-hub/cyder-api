@@ -1,7 +1,8 @@
 use super::*;
 use crate::proxy::cancellation::{DispatchPermissionTestHook, ProxyCancellationContext};
 use cyder_database::{
-    catalog_v2::CatalogV2Repository, pricing_schedule::PricingScheduleRepository,
+    catalog_v2::CatalogV2Repository, credit_account::CreditAccountRepository,
+    pricing_schedule::PricingScheduleRepository, terminal_v19::TerminalStoreV19,
 };
 use cyder_domain::cost::{
     pricing_schedule::{
@@ -155,8 +156,8 @@ pub(super) async fn install_periodic_card(fixture: &ImageRouterFixture) -> (i64,
             BillingScene::Conversation,
             UpdateBillingProfileInput {
                 expected_revision: 0,
-                draft: ModelBillingProfileDraft {
-                    mode: BillingMode::Metered,
+                draft: ModelAccountingProfileDraft {
+                    accounting_mode: AccountingMode::WalletAndCost,
                     rate_card_id: Some(card_id),
                 },
             },
@@ -184,13 +185,48 @@ async fn periodic_publication_reprices_waiting_send_but_not_inflight_stream() {
         &upstream.base_url,
     )
     .await;
-    let (schedule_id, old_version_id, _) = install_periodic_card(&fixture).await;
+    let (schedule_id, old_version_id, card_id) = install_periodic_card(&fixture).await;
+    let before =
+        CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
+            .await
+            .unwrap()
+            .unwrap();
     let body = json!({"model": fixture.requested_model(), "stream": true,
         "messages": [{"role": "user", "content": "hello"}]});
     let (inflight_response, inflight_id) = fixture
         .post_json("/openai/v1/chat/completions", body.clone())
         .await;
     assert_eq!(inflight_response.status(), StatusCode::OK);
+    let current = fixture
+        .app_state
+        .admin()
+        .model
+        .get_model_detail(fixture.physical_model_id)
+        .await
+        .unwrap();
+    let current_profile = current
+        .model
+        .billing_profiles
+        .iter()
+        .find(|profile| profile.scene == BillingScene::Conversation)
+        .unwrap();
+    fixture
+        .app_state
+        .admin()
+        .model
+        .update_billing_profile(
+            fixture.physical_model_id,
+            BillingScene::Conversation,
+            UpdateBillingProfileInput {
+                expected_revision: current_profile.revision,
+                draft: ModelAccountingProfileDraft {
+                    accounting_mode: AccountingMode::CostOnly,
+                    rate_card_id: Some(card_id),
+                },
+            },
+        )
+        .await
+        .unwrap();
 
     let hook = DispatchPermissionTestHook::default();
     let cancellation =
@@ -254,12 +290,12 @@ async fn periodic_publication_reprices_waiting_send_but_not_inflight_stream() {
         .to_owned();
     assert_eq!(consume(waiting_response).await.0, StatusCode::OK);
     assert_eq!(consume(inflight_response).await.0, StatusCode::OK);
-    for (request_id, version_id, amount, matched) in [
-        (&waiting_id, new_version_id, 20, false),
-        (&inflight_id, old_version_id, 30, true),
+    for (request_id, version_id, amount, matched, debited) in [
+        (&waiting_id, new_version_id, 20, false, false),
+        (&inflight_id, old_version_id, 30, true, true),
     ] {
         fixture
-            .assert_v17(request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v19(request_id, "CONVERSATION", "SUCCESS", true)
             .await;
         let request = QueryV2Repository::get_request(fixture.database(), request_id.to_string())
             .await
@@ -269,11 +305,29 @@ async fn periodic_publication_reprices_waiting_send_but_not_inflight_stream() {
                 .await
                 .unwrap();
         assert_eq!(components[0].source_amount_picos, Some(amount));
+        assert_eq!(components[0].wallet_debit_enabled, debited);
         let selected = components[0].schedule.as_ref().unwrap();
         assert_eq!(selected.version_id, version_id);
         assert_eq!(selected.matched, matched);
+        let graph = TerminalStoreV19::load_summary(fixture.database(), request_id.to_string())
+            .await
+            .unwrap();
+        assert_eq!(graph.debit_count, i64::from(debited));
     }
     assert_eq!(upstream.requests().await.len(), 2);
+    let after =
+        CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(
+        after.projection.available_amount_picos,
+        before.projection.available_amount_picos - 30
+    );
+    assert_eq!(
+        after.projection.consumed_amount_picos,
+        before.projection.consumed_amount_picos + 30
+    );
     fixture.close().await;
     upstream.stop().await;
 }

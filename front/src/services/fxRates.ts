@@ -9,8 +9,8 @@ import type {
   ManualFxRateResult,
 } from "./types";
 
-export function getCurrentFxRates(): Promise<FxCurrentRates> {
-  return request.get("/ai/manager/api/fx-rates/current");
+export function getCurrentFxRates(signal?: AbortSignal): Promise<FxCurrentRates> {
+  return request.get("/ai/manager/api/fx-rates/current", { signal });
 }
 
 export function getFxRateStatus(): Promise<FxRateStatus> {

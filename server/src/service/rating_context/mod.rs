@@ -1,6 +1,8 @@
-use crate::service::{cache::types::CacheModelRateCardBinding, catalog::CatalogService};
+use crate::service::catalog::CatalogService;
+
+pub(crate) mod accounting;
 use cyder_database::catalog_v2::CatalogV2Repository;
-use cyder_database::fx_rate::{FxRateRepository, FxRateRepositoryError};
+
 use cyder_domain::{
     cost::{
         rate_card::CurrencyCode,
@@ -9,228 +11,171 @@ use cyder_domain::{
             v3::{RateCardVersionAny, ValidatedPricingPayloadV3},
         },
         rating::{
-            v4::{FrozenFxConversionV2, FrozenPricingAdjustmentV2, FrozenRateCardV2},
-            v5::{
-                ComponentBillingContextV4, ComponentRatingContextV4, FrozenRateCardAny,
-                FrozenRateCardV3,
-            },
+            v4::{FrozenPricingAdjustmentV2, FrozenRateCardV2},
+            v5::{FrozenRateCardAny, FrozenRateCardV3},
         },
     },
-    enums::BillingMode,
     usage::v2::UsageComponentIdentity,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct RatingDispatchTarget {
-    pub(crate) identity: UsageComponentIdentity,
-    pub(crate) rate_card_binding: CacheModelRateCardBinding,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RatingContextFailureKind {
-    InvalidBindingSnapshot,
     MissingEffectiveRateCardVersion,
     RateCardStore,
-    RateCardSnapshotMissing,
     InvalidRateCardSnapshot,
     BillingSceneMismatch,
     PricingAdjustmentStore,
-    InvalidContextSnapshot,
-    FxUnavailable,
     ScheduleUnavailable,
     MissingEffectiveScheduleVersion,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct RatingContextResolution {
-    pub(crate) component: ComponentRatingContextV4,
-    pub(crate) valid_until: Option<i64>,
+#[derive(Clone, Copy, Debug)]
+struct ValuationPriceFailure {
+    kind: RatingContextFailureKind,
+    valid_until: Option<i64>,
 }
 
-pub(crate) async fn resolve_dispatch_rating_context(
+struct ValuationPriceResolution {
+    price: cyder_domain::cost::rating::v6::FrozenValuationPrice,
+    valid_until: Option<i64>,
+}
+
+async fn resolve_valuation_price(
     catalog: &CatalogService,
     database: &cyder_database::runtime::DatabaseRuntime,
-    target: RatingDispatchTarget,
-    account_currency: &CurrencyCode,
+    identity: &UsageComponentIdentity,
+    rate_card_id: i64,
     pricing_at: i64,
-) -> Result<RatingContextResolution, RatingContextFailureKind> {
-    let binding = target.rate_card_binding;
-    let mut schedule_valid_until = None;
-    let mut next_rate_version = None;
-    let mut next_adjustment = None;
-    let billing = match binding.billing_mode {
-        BillingMode::Free => ComponentBillingContextV4::Free {
-            retained_rate_card_id: None,
-            retained_rate_card_version_id: None,
-        },
-        BillingMode::Metered => {
-            let rate_card_id = binding
-                .rate_card_id
-                .ok_or(RatingContextFailureKind::InvalidBindingSnapshot)?;
-            let snapshot =
-                CatalogV2Repository::get_rate_card_for_pricing(database, rate_card_id, pricing_at)
-                    .await
-                    .map_err(|_| RatingContextFailureKind::RateCardStore)?;
-            if snapshot.root.scene != target.identity.scene {
-                return Err(RatingContextFailureKind::BillingSceneMismatch);
-            }
-            let version = snapshot
-                .effective_version
-                .as_ref()
-                .ok_or(RatingContextFailureKind::MissingEffectiveRateCardVersion)?;
-            next_rate_version = snapshot.next_effective_from;
-            let rate_card = match version {
-                RateCardVersionAny::V2(value) => {
-                    let pricing = ValidatedPricingPayloadV2::decode(
-                        snapshot.root.scene,
-                        &value.pricing_payload,
-                        value.payload_hash,
-                    )
-                    .map_err(|_| RatingContextFailureKind::InvalidRateCardSnapshot)?;
-                    FrozenRateCardAny::V2(
-                        FrozenRateCardV2::try_new(
-                            rate_card_id,
-                            value.id,
-                            value.version_no,
-                            value.effective_from,
-                            snapshot.root.currency_code.clone(),
-                            pricing,
-                            target.identity.scene,
-                        )
-                        .map_err(|_| RatingContextFailureKind::InvalidRateCardSnapshot)?,
-                    )
-                }
-                RateCardVersionAny::V3(value) => {
-                    let pricing = ValidatedPricingPayloadV3::decode(
-                        snapshot.root.scene,
-                        &value.pricing_payload,
-                        value.payload_hash,
-                    )
-                    .map_err(|_| RatingContextFailureKind::InvalidRateCardSnapshot)?;
-                    let schedule = if let Some(schedule_id) = pricing.schedule_id() {
-                        let (timeline, _) = catalog
-                            .get_pricing_schedule_timeline(schedule_id, pricing_at)
-                            .await
-                            .map_err(|_| RatingContextFailureKind::ScheduleUnavailable)?;
-                        schedule_valid_until = Some(
-                            timeline
-                                .next_safe_boundary(pricing_at)
-                                .map_err(|_| RatingContextFailureKind::ScheduleUnavailable)?,
-                        );
-                        Some(
-                            timeline
-                                .effective_version(pricing_at)
-                                .map_err(|_| {
-                                    RatingContextFailureKind::MissingEffectiveScheduleVersion
-                                })?
-                                .clone(),
-                        )
-                    } else {
-                        None
-                    };
-                    FrozenRateCardAny::V3(
-                        FrozenRateCardV3::try_new(
-                            rate_card_id,
-                            value.id,
-                            value.version_no,
-                            value.effective_from,
-                            snapshot.root.currency_code.clone(),
-                            pricing,
-                            schedule.as_ref(),
-                            target.identity.scene,
-                            pricing_at,
-                        )
-                        .map_err(|_| RatingContextFailureKind::InvalidRateCardSnapshot)?,
-                    )
-                }
-            };
-            let adjustments =
-                CatalogV2Repository::list_adjustments(database, Some(target.identity.model_id))
-                    .await
-                    .map_err(|_| RatingContextFailureKind::PricingAdjustmentStore)?;
-            next_adjustment = adjustments
-                .iter()
-                .flat_map(|value| [value.starts_at, value.stopped_at.unwrap_or(value.ends_at)])
-                .filter(|boundary| *boundary > pricing_at)
-                .min();
-            let adjustment = adjustments
-                .iter()
-                .find(|value| {
-                    value.starts_at <= pricing_at
-                        && pricing_at < value.stopped_at.unwrap_or(value.ends_at)
-                })
-                .map(|value| {
-                    FrozenPricingAdjustmentV2::try_new(value.id, value.model_id, value.factor_ppm)
-                        .map_err(|_| RatingContextFailureKind::PricingAdjustmentStore)
-                })
-                .transpose()?;
-            ComponentBillingContextV4::Metered {
-                rate_card: Some(rate_card),
-                adjustment,
-            }
-        }
-    };
-
-    let fx = match &billing {
-        ComponentBillingContextV4::Free { .. } => None,
-        ComponentBillingContextV4::Metered {
-            rate_card: Some(rate_card),
-            ..
-        } => {
-            let currency = match rate_card {
-                FrozenRateCardAny::V2(value) => &value.currency,
-                FrozenRateCardAny::V3(value) => value.currency(),
-            };
-            let fx = if currency == account_currency {
-                FrozenFxConversionV2::identity(account_currency.clone())
-            } else {
-                let snapshot = FxRateRepository::resolve(
-                    database,
-                    currency.clone(),
-                    account_currency.clone(),
-                    pricing_at,
-                )
+) -> Result<ValuationPriceResolution, ValuationPriceFailure> {
+    let mut valid_until = None;
+    let price = async {
+        let snapshot =
+            CatalogV2Repository::get_rate_card_for_pricing(database, rate_card_id, pricing_at)
                 .await
-                .map_err(map_fx_error)?;
-                FrozenFxConversionV2::rate(
-                    snapshot.fact_id,
-                    snapshot.source_currency,
-                    snapshot.account_currency,
-                    snapshot.ratio,
-                    snapshot.observed_at,
-                )
-                .map_err(|_| RatingContextFailureKind::FxUnavailable)?
-            };
-            Some(fx)
+                .map_err(|_| RatingContextFailureKind::RateCardStore)?;
+        if snapshot.root.scene != identity.scene {
+            return Err(RatingContextFailureKind::BillingSceneMismatch);
         }
-        ComponentBillingContextV4::Metered {
-            rate_card: None, ..
-        } => return Err(RatingContextFailureKind::RateCardSnapshotMissing),
-    };
-
-    let component = ComponentRatingContextV4 {
-        identity: target.identity,
-        billing,
-        fx,
-    };
-    Ok(RatingContextResolution {
-        component,
-        valid_until: next_rate_version
-            .into_iter()
-            .chain(next_adjustment)
-            .chain(schedule_valid_until)
-            .min(),
-    })
-}
-
-fn map_fx_error(_error: FxRateRepositoryError) -> RatingContextFailureKind {
-    RatingContextFailureKind::FxUnavailable
+        valid_until = snapshot.next_effective_from;
+        let version = snapshot
+            .effective_version
+            .as_ref()
+            .ok_or(RatingContextFailureKind::MissingEffectiveRateCardVersion)?;
+        let rate_card = match version {
+            RateCardVersionAny::V2(value) => {
+                let pricing = ValidatedPricingPayloadV2::decode(
+                    snapshot.root.scene,
+                    &value.pricing_payload,
+                    value.payload_hash,
+                )
+                .map_err(|_| RatingContextFailureKind::InvalidRateCardSnapshot)?;
+                FrozenRateCardAny::V2(
+                    FrozenRateCardV2::try_new(
+                        rate_card_id,
+                        value.id,
+                        value.version_no,
+                        value.effective_from,
+                        snapshot.root.currency_code.clone(),
+                        pricing,
+                        identity.scene,
+                    )
+                    .map_err(|_| RatingContextFailureKind::InvalidRateCardSnapshot)?,
+                )
+            }
+            RateCardVersionAny::V3(value) => {
+                let pricing = ValidatedPricingPayloadV3::decode(
+                    snapshot.root.scene,
+                    &value.pricing_payload,
+                    value.payload_hash,
+                )
+                .map_err(|_| RatingContextFailureKind::InvalidRateCardSnapshot)?;
+                let schedule = if let Some(schedule_id) = pricing.schedule_id() {
+                    let (timeline, _) = catalog
+                        .get_pricing_schedule_timeline(schedule_id, pricing_at)
+                        .await
+                        .map_err(|_| RatingContextFailureKind::ScheduleUnavailable)?;
+                    valid_until = valid_until
+                        .into_iter()
+                        .chain(
+                            timeline
+                                .versions
+                                .iter()
+                                .filter(|v| {
+                                    v.cancelled_at.is_none() && v.effective_from > pricing_at
+                                })
+                                .map(|v| v.effective_from),
+                        )
+                        .min();
+                    let version = timeline
+                        .effective_version(pricing_at)
+                        .map_err(|_| RatingContextFailureKind::MissingEffectiveScheduleVersion)?;
+                    let boundary = timeline
+                        .next_safe_boundary(pricing_at)
+                        .map_err(|_| RatingContextFailureKind::ScheduleUnavailable)?;
+                    valid_until = Some(valid_until.map_or(boundary, |at| at.min(boundary)));
+                    Some(version.clone())
+                } else {
+                    None
+                };
+                FrozenRateCardAny::V3(
+                    FrozenRateCardV3::try_new(
+                        rate_card_id,
+                        value.id,
+                        value.version_no,
+                        value.effective_from,
+                        snapshot.root.currency_code.clone(),
+                        pricing,
+                        schedule.as_ref(),
+                        identity.scene,
+                        pricing_at,
+                    )
+                    .map_err(|_| RatingContextFailureKind::InvalidRateCardSnapshot)?,
+                )
+            }
+        };
+        let adjustments = CatalogV2Repository::list_adjustments(database, Some(identity.model_id))
+            .await
+            .map_err(|_| RatingContextFailureKind::PricingAdjustmentStore)?;
+        let next_adjustment = adjustments
+            .iter()
+            .flat_map(|value| [value.starts_at, value.stopped_at.unwrap_or(value.ends_at)])
+            .filter(|boundary| *boundary > pricing_at)
+            .min();
+        valid_until = valid_until.into_iter().chain(next_adjustment).min();
+        let adjustment = adjustments
+            .iter()
+            .find(|value| {
+                value.starts_at <= pricing_at
+                    && pricing_at < value.stopped_at.unwrap_or(value.ends_at)
+            })
+            .map(|value| {
+                FrozenPricingAdjustmentV2::try_new(value.id, value.model_id, value.factor_ppm)
+                    .map_err(|_| RatingContextFailureKind::PricingAdjustmentStore)
+            })
+            .transpose()?;
+        Ok(cyder_domain::cost::rating::v6::FrozenValuationPrice {
+            rate_card,
+            adjustment,
+            dispatch_price_issues: vec![],
+        })
+    }
+    .await;
+    price
+        .map(|price| ValuationPriceResolution { price, valid_until })
+        .map_err(|kind| ValuationPriceFailure { kind, valid_until })
 }
 
 #[cfg(test)]
 mod tests {
+    use super::accounting::{
+        AccountingRatingDispatchTarget, resolve_dispatch_accounting_rating_context,
+    };
     use super::*;
     use cyder_database::TestDatabase;
+    use cyder_domain::cost::{
+        accounting::AccountingMode,
+        rating::v6::{FrozenAccountingProfileV1, FrozenComponentPricingV1},
+    };
     use cyder_domain::{
         cost::rate_card::{
             ChargeTrigger,
@@ -243,6 +188,8 @@ mod tests {
         model::BillingScene,
         usage::v2::UsageComponentRole,
     };
+    use std::time::Duration;
+    use tokio::time::Instant;
 
     #[test]
     fn missing_effective_card_or_schedule_is_fail_closed() {
@@ -322,7 +269,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let target = RatingDispatchTarget {
+        let target = AccountingRatingDispatchTarget {
             identity: UsageComponentIdentity::new(
                 1,
                 UsageComponentRole::Primary,
@@ -334,11 +281,12 @@ mod tests {
                 "upstream",
             )
             .unwrap(),
-            rate_card_binding: CacheModelRateCardBinding {
-                billing_scene: "CONVERSATION".into(),
+            profile: FrozenAccountingProfileV1 {
+                scene: BillingScene::Conversation,
+                model_id: 10,
                 profile_id: 30,
                 profile_version_id: 31,
-                billing_mode: BillingMode::Metered,
+                accounting_mode: AccountingMode::WalletAndCost,
                 rate_card_id: Some(200),
             },
         };
@@ -349,22 +297,20 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let before = resolve_dispatch_rating_context(
+        let before = resolve_dispatch_accounting_rating_context(
             &catalog,
             &runtime,
             target.clone(),
-            &CurrencyCode::parse("USD").unwrap(),
+            Some(&CurrencyCode::parse("USD").unwrap()),
             100,
+            Instant::now() + Duration::from_secs(1),
         )
         .await
         .unwrap();
-        assert!(matches!(
-            before.component.billing,
-            ComponentBillingContextV4::Metered {
-                adjustment: None,
-                ..
-            }
-        ));
+        let FrozenComponentPricingV1::Ready(price) = before.component.pricing else {
+            panic!("price must be ready")
+        };
+        assert!(price.adjustment.is_none());
         let previous_generation = catalog.pricing_generation();
         let _publication_guard = catalog.begin_pricing_write().await;
         CatalogV2Repository::insert_adjustment(
@@ -385,23 +331,20 @@ mod tests {
         .unwrap();
         drop(_publication_guard);
         assert!(catalog.pricing_generation() > previous_generation);
-        let after = resolve_dispatch_rating_context(
+        let after = resolve_dispatch_accounting_rating_context(
             &catalog,
             &runtime,
             target,
-            &CurrencyCode::parse("USD").unwrap(),
+            Some(&CurrencyCode::parse("USD").unwrap()),
             100,
+            Instant::now() + Duration::from_secs(1),
         )
         .await
         .unwrap();
-        let ComponentBillingContextV4::Metered {
-            adjustment: Some(adjustment),
-            ..
-        } = after.component.billing
-        else {
+        let FrozenComponentPricingV1::Ready(price) = after.component.pricing else {
             panic!("published adjustment must be selected");
         };
-        assert_eq!(adjustment.factor_ppm, 500_000);
+        assert_eq!(price.adjustment.unwrap().factor_ppm, 500_000);
         assert_eq!(after.valid_until, Some(200));
         runtime.close_and_drain().await;
     }

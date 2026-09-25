@@ -1,4 +1,4 @@
-import type { BillingMode, BillingScene, ModelBillingProfile } from "./models";
+import type { AccountingMode, BillingScene, ModelBillingProfile } from "./models";
 
 export type UsageMeasure = "TOKEN" | "IMAGE";
 export type UsageDirection = "INPUT" | "OUTPUT" | "TOTAL";
@@ -179,7 +179,7 @@ export interface RateCardVersionProjection {
 
 export interface UpdateModelBillingProfilePayload {
   expected_revision: number;
-  mode: BillingMode;
+  accounting_mode: AccountingMode;
   rate_card_id: number | null;
 }
 

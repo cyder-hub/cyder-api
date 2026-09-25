@@ -32,6 +32,9 @@ MIGRATIONS = [
     ("20260923100000", "2026-09-23-100000_diagnostic_template_v2"),
     ("20260923110000", "2026-09-23-110000_r105_r109_channels"),
     ("20260923120000", "2026-09-23-120000_periodic_pricing_transition"),
+    ("20260924120000", "2026-09-24-120000_home_usage_accounting"),
+    ("20260924130000", "2026-09-24-130000_usd_amount_kind"),
+    ("20260924140000", "2026-09-24-140000_statistics_rollups"),
 ]
 
 
@@ -64,9 +67,9 @@ def expected_layout() -> dict:
     value = json.loads(FIXTURE.read_text())
     assert value["schema_contract_version"] == 1
     assert value["baseline"] == MIGRATIONS[-1][1]
-    assert value["table_count"] == len(value["tables"]) == 77
+    assert value["table_count"] == len(value["tables"]) == 86
     widths = [table["column_count"] for table in value["tables"].values()]
-    assert value["column_count"] == sum(widths) == 740
+    assert value["column_count"] == sum(widths) == 893
     assert value["max_columns"] == max(widths) == 26
     assert max(widths) <= 32
     return value
@@ -122,6 +125,40 @@ def run_sqlite() -> int:
             check_layout(rows, "sqlite")
             assert not list(connection.execute("PRAGMA foreign_key_check"))
             cases += 1
+    with sqlite3.connect(":memory:") as connection:
+        connection.execute("PRAGMA foreign_keys=OFF")
+        connection.executescript(MARKER)
+        usd_kind_index = next(
+            index for index, (_, folder) in enumerate(MIGRATIONS)
+            if folder == "2026-09-24-130000_usd_amount_kind"
+        )
+        sqlite_apply(connection, 0, usd_kind_index)
+        connection.execute("PRAGMA foreign_keys=OFF")
+        connection.execute(
+            "INSERT INTO cost_usd_fact(request_record_id,schema_version,source_coverage,usd_amount_picos,input_fingerprint,canonical_sha256,capture_source,created_at) "
+            "VALUES(901,2,'COMPLETE',11,X'010203',X'040506','LEGACY',12)"
+        )
+        connection.execute(
+            "INSERT INTO cost_usd_component(request_record_id,component_ordinal,source_currency_code,source_amount_picos,fx_numerator,fx_denominator,usd_amount_picos) "
+            "VALUES(901,0,'USD',11,1,1,11)"
+        )
+        old_fact = connection.execute("SELECT * FROM cost_usd_fact").fetchone()
+        old_component = connection.execute("SELECT * FROM cost_usd_component").fetchone()
+        sqlite_apply(connection, usd_kind_index, usd_kind_index + 1)
+        assert connection.execute("SELECT * FROM cost_usd_fact").fetchone() == old_fact + ("VALUATION",)
+        assert connection.execute("SELECT * FROM cost_usd_component").fetchone() == old_component + ("VALUATION",)
+        connection.execute(
+            "INSERT INTO cost_usd_fact(request_record_id,schema_version,source_coverage,usd_amount_picos,input_fingerprint,canonical_sha256,capture_source,created_at,amount_kind) "
+            "VALUES(901,3,'COMPLETE',5,X'070809',X'0A0B0C','WALLET',13,'WALLET_DEBIT')"
+        )
+        assert connection.execute("SELECT COUNT(*) FROM cost_usd_fact WHERE request_record_id=901").fetchone()[0] == 2
+        try:
+            connection.execute("UPDATE cost_usd_fact SET usd_amount_picos=99 WHERE request_record_id=901")
+        except sqlite3.IntegrityError:
+            pass
+        else:
+            raise AssertionError("USD facts lost their immutability trigger")
+        cases += 1
     with sqlite3.connect(":memory:") as connection:
         connection.execute("PRAGMA foreign_keys=OFF")
         connection.executescript(MARKER)
@@ -433,8 +470,8 @@ def main() -> int:
         else run_postgres(args.postgres_url, args.postgres_container)
     )
     print(
-        f"schema-contract backend={args.backend} chain=R10.1,R10.3,R10.2,rate-card-root-binding,R10.6-R10.8,R10.4-R10.7,billing-profile-defaults,request-channel-snapshot-invariants,diagnostic-settings,request-diagnostic-context,diagnostic-template-v2,R10.5-R10.9,periodic-pricing "
-        f"tables=77 columns=740 max_columns=26 cases={count} status=passed"
+        f"schema-contract backend={args.backend} chain=R10.1,R10.3,R10.2,rate-card-root-binding,R10.6-R10.8,R10.4-R10.7,billing-profile-defaults,request-channel-snapshot-invariants,diagnostic-settings,request-diagnostic-context,diagnostic-template-v2,R10.5-R10.9,periodic-pricing,home-usage-accounting,usd-amount-kind,statistics-rollups "
+        f"tables=86 columns=893 max_columns=26 cases={count} status=passed"
     )
     return 0
 

@@ -667,89 +667,19 @@ fn rate_component(
             rate_card: Some(rate_card),
             adjustment,
         } => {
-            let basis_key = rate_card
-                .pricing
-                .tier_basis_at(pricing_at)
-                .map_err(map_selection_error)?;
-            let basis_quantity =
-                basis_key.and_then(|key| tier_basis_quantity(usage.quantities(), key));
-            if basis_key.is_some() && basis_quantity.is_none() {
-                issues.push(issue(
-                    context.identity.component_id,
-                    CostIssueCodeV4::TierBasisUnknown,
-                    basis_key.map(|key| PriceSelectorV2::Usage { key }),
-                ));
-            }
-            let mut lines = Vec::new();
-            for quantity in usage
-                .quantities()
-                .iter()
-                .filter(|quantity| quantity.accounting_role == UsageAccountingRole::Chargeable)
-            {
-                rate_quantity(
-                    context.identity.component_id,
-                    &rate_card.pricing,
-                    pricing_at,
-                    basis_quantity,
-                    quantity,
-                    usage.image_results(),
-                    &mut lines,
-                    &mut issues,
-                )?;
-            }
-            if context.identity.role == UsageComponentRole::Primary {
-                match rate_card.pricing.selected_items(pricing_at, basis_quantity) {
-                    Ok(items)
-                        if items
-                            .iter()
-                            .any(|item| item.selector == PriceSelectorV2::RequestCount) =>
-                    {
-                        rate_known_quantity(
-                            &rate_card.pricing,
-                            pricing_at,
-                            PriceSelectorV2::RequestCount,
-                            1,
-                            basis_quantity,
-                            None,
-                            None,
-                            &mut lines,
-                            &mut issues,
-                            context.identity.component_id,
-                        )?;
-                    }
-                    Ok(_) => {}
-                    Err(error) => push_selection_issue(
-                        &mut issues,
-                        context.identity.component_id,
-                        None,
-                        error,
-                    ),
-                }
-            }
-            if lines.len() > MAX_COST_LINES_V4 {
-                return Err(RatingV4Error::LineLimitExceeded);
-            }
-            let pre_adjustment = checked_line_sum(&lines);
-            let (pre_adjustment_amount_picos, adjusted_amount_picos, overflowed) =
-                match pre_adjustment {
-                    Ok(amount) => {
-                        let factor = adjustment
-                            .map(|value| value.factor_ppm)
-                            .unwrap_or(1_000_000);
-                        match apply_factor(amount, factor) {
-                            Ok(adjusted) => (Some(amount), Some(adjusted), false),
-                            Err(_) => (Some(amount), None, true),
-                        }
-                    }
-                    Err(_) => (None, None, true),
-                };
-            if overflowed {
-                issues.push(issue(
-                    context.identity.component_id,
-                    CostIssueCodeV4::Overflow,
-                    None,
-                ));
-            }
+            let ComponentPriceCalculation {
+                pre_adjustment_amount_picos,
+                adjusted_amount_picos,
+                lines,
+                mut issues,
+                overflowed,
+            } = calculate_component_price(
+                &context.identity,
+                usage,
+                pricing_at,
+                rate_card,
+                *adjustment,
+            )?;
             if context.fx.as_ref().is_some_and(|fx| !fx.is_resolved()) {
                 issues.push(issue(
                     context.identity.component_id,
@@ -784,6 +714,111 @@ fn rate_component(
             })
         }
     }
+}
+
+/// Pure valuation arithmetic shared with V6. It has no BillingMode, account
+/// currency or FX input; the retained V4 caller adds its historical FX issue
+/// only after this calculation returns.
+pub(super) struct ComponentPriceCalculation {
+    pub pre_adjustment_amount_picos: Option<i64>,
+    pub adjusted_amount_picos: Option<i64>,
+    pub lines: Vec<CostLineV4>,
+    pub issues: Vec<CostIssueV4>,
+    pub overflowed: bool,
+}
+
+pub(super) fn calculate_component_price(
+    identity: &UsageComponentIdentity,
+    usage: &crate::usage::v2::UsageComponent,
+    pricing_at: i64,
+    rate_card: &FrozenRateCardV2,
+    adjustment: Option<FrozenPricingAdjustmentV2>,
+) -> Result<ComponentPriceCalculation, RatingV4Error> {
+    let mut issues = Vec::new();
+    let basis_key = rate_card
+        .pricing
+        .tier_basis_at(pricing_at)
+        .map_err(map_selection_error)?;
+    let basis_quantity = basis_key.and_then(|key| tier_basis_quantity(usage.quantities(), key));
+    if basis_key.is_some() && basis_quantity.is_none() {
+        issues.push(issue(
+            identity.component_id,
+            CostIssueCodeV4::TierBasisUnknown,
+            basis_key.map(|key| PriceSelectorV2::Usage { key }),
+        ));
+    }
+    let mut lines = Vec::new();
+    for quantity in usage
+        .quantities()
+        .iter()
+        .filter(|quantity| quantity.accounting_role == UsageAccountingRole::Chargeable)
+    {
+        rate_quantity(
+            identity.component_id,
+            &rate_card.pricing,
+            pricing_at,
+            basis_quantity,
+            quantity,
+            usage.image_results(),
+            &mut lines,
+            &mut issues,
+        )?;
+    }
+    if identity.role == UsageComponentRole::Primary {
+        match rate_card.pricing.selected_items(pricing_at, basis_quantity) {
+            Ok(items)
+                if items
+                    .iter()
+                    .any(|item| item.selector == PriceSelectorV2::RequestCount) =>
+            {
+                rate_known_quantity(
+                    &rate_card.pricing,
+                    pricing_at,
+                    PriceSelectorV2::RequestCount,
+                    1,
+                    basis_quantity,
+                    None,
+                    None,
+                    &mut lines,
+                    &mut issues,
+                    identity.component_id,
+                )?;
+            }
+            Ok(_) => {}
+            Err(error) => push_selection_issue(&mut issues, identity.component_id, None, error),
+        }
+    }
+    if lines.len() > MAX_COST_LINES_V4 {
+        return Err(RatingV4Error::LineLimitExceeded);
+    }
+    let pre_adjustment = checked_line_sum(&lines);
+    let (pre_adjustment_amount_picos, adjusted_amount_picos, overflowed) = match pre_adjustment {
+        Ok(amount) => {
+            let factor = adjustment
+                .map(|value| value.factor_ppm)
+                .unwrap_or(1_000_000);
+            match apply_factor(amount, factor) {
+                Ok(adjusted) => (Some(amount), Some(adjusted), false),
+                Err(_) => (Some(amount), None, true),
+            }
+        }
+        Err(_) => (None, None, true),
+    };
+    if overflowed {
+        issues.push(issue(
+            identity.component_id,
+            CostIssueCodeV4::Overflow,
+            None,
+        ));
+    }
+    deduplicate_issues(&mut issues);
+    Ok(ComponentPriceCalculation {
+        pre_adjustment_amount_picos,
+        adjusted_amount_picos,
+        lines,
+        issues,
+        overflowed,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

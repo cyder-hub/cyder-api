@@ -2,13 +2,14 @@
 //! rating, Credit settlement and Artifact closure for the new operations.
 //!
 //! Every case enters through a public protocol surface, uses the real Router
-//! with a loopback mock upstream, and then reads the persisted V17 cost,
+//! with a loopback mock upstream, and then reads the persisted V19 cost,
 //! usage, settlement and Artifact facts. Platform `cost`/`cost_details` stay
 //! visible in the delivered body and never change an internal amount.
 
 use super::*;
 use cyder_database::credit_account::CreditAccountRepository;
 use cyder_database::request_artifact::RequestArtifactV4Repository;
+use cyder_database::statistics::StatisticsRepository;
 use cyder_domain::cost::rate_card::v2::{
     ImageSpecDimensionsV2, ImageSpecKeyV2, ImageSpecPriceRowV2, UnitPriceV2,
 };
@@ -109,8 +110,8 @@ async fn meter_scenes(
                 *scene,
                 UpdateBillingProfileInput {
                     expected_revision: 0,
-                    draft: ModelBillingProfileDraft {
-                        mode: BillingMode::Metered,
+                    draft: ModelAccountingProfileDraft {
+                        accounting_mode: AccountingMode::WalletAndCost,
                         rate_card_id: Some(card.id),
                     },
                 },
@@ -194,7 +195,7 @@ fn image_output_tokens() -> UsageQuantityKey {
 
 async fn settled_amount(fixture: &ImageRouterFixture, request_id: &str, operation: &str) -> i64 {
     fixture
-        .assert_v17(request_id, operation, "SUCCESS", true)
+        .assert_v19(request_id, operation, "SUCCESS", true)
         .await;
     let request = persisted_record(fixture, request_id).await;
     let issues = QueryV2Repository::load_cost_issues(fixture.database(), request.record_id)
@@ -334,6 +335,7 @@ async fn r104_r107_openrouter_token_and_image_operations_settle_exact_amounts() 
         ],
     )
     .await;
+    let start_ms = chrono::Utc::now().timestamp_millis() - 5_000;
     let before = CreditAccountRepository::load_by_api_key(
         fixture.app_state.database(),
         fixture.downstream_key_id,
@@ -529,6 +531,67 @@ async fn r104_r107_openrouter_token_and_image_operations_settle_exact_amounts() 
     );
     assert_eq!(after.projection.unknown_exposure_count, 0);
 
+    let pending = StatisticsRepository::pending_items(fixture.database(), 5_000)
+        .await
+        .unwrap();
+    if !pending.is_empty() {
+        let result = fixture.app_state.metrics().tick_statistics_worker().await;
+        assert_eq!(result.failed, 0);
+    }
+    let end_ms = chrono::Utc::now().timestamp_millis();
+    let tokens = fixture
+        .app_state
+        .admin()
+        .auth
+        .bootstrap("openrouter accounting statistics password")
+        .await
+        .unwrap();
+    let access = &tokens.access_token;
+    let all = super::accounting::manager_usage(
+        &fixture,
+        access,
+        start_ms,
+        end_ms,
+        "VALUATION",
+        json!({}),
+    )
+    .await;
+    assert_eq!(all["request"]["total_count"], 5);
+    assert_eq!(
+        all["money"]["totals"]["known_usd_picos"],
+        expected_total.to_string()
+    );
+    for (operation, amount) in [
+        ("CONVERSATION", 1_384),
+        ("EMBEDDING", 48),
+        ("RERANK", 600),
+        ("IMAGE_GENERATION", 20),
+        ("IMAGE_EDIT", 2_400),
+    ] {
+        let page = super::accounting::manager_usage(
+            &fixture,
+            access,
+            start_ms,
+            end_ms,
+            "WALLET_DEBIT",
+            json!({ "operation": operation }),
+        )
+        .await;
+        assert_eq!(page["request"]["total_count"], 1, "{operation}");
+        assert_eq!(
+            page["money"]["totals"]["known_usd_picos"],
+            amount.to_string(),
+            "{operation}"
+        );
+        if operation == "CONVERSATION" {
+            assert_eq!(page["token"]["uncached_input"]["known_sum"], "72");
+            assert_eq!(page["token"]["cache_read_input"]["known_sum"], "32");
+            assert_eq!(page["token"]["cache_write_input"]["known_sum"], "16");
+            assert_eq!(page["token"]["output"]["known_sum"], "64");
+            assert_eq!(page["token"]["total_known_lower_bound"], "184");
+        }
+    }
+
     upstream.stop().await;
     fixture.close().await;
 }
@@ -614,8 +677,8 @@ async fn meter_spec_table(fixture: &ImageRouterFixture, amount_picos: i64) {
             BillingScene::ImageGeneration,
             UpdateBillingProfileInput {
                 expected_revision: 0,
-                draft: ModelBillingProfileDraft {
-                    mode: BillingMode::Metered,
+                draft: ModelAccountingProfileDraft {
+                    accounting_mode: AccountingMode::WalletAndCost,
                     rate_card_id: Some(card.id),
                 },
             },
@@ -752,7 +815,7 @@ async fn r104_r107_openrouter_spec_table_needs_a_trusted_specification() {
         "an unpriceable image request must never reach the platform"
     );
     fixture
-        .assert_v17(&refused_id, "IMAGE_GENERATION", "ERROR", false)
+        .assert_v19(&refused_id, "IMAGE_GENERATION", "ERROR", false)
         .await;
     let refused = persisted_record(&fixture, &refused_id).await;
     let refused_costs =
@@ -797,7 +860,7 @@ async fn r104_r107_openrouter_spec_table_needs_a_trusted_specification() {
     assert_eq!(body["data"].as_array().unwrap().len(), 4);
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v17(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let request = persisted_record(&fixture, &request_id).await;
     // The declared token usage is priced, so the component is only partially
@@ -916,7 +979,7 @@ async fn r104_r107_openrouter_post_dispatch_failure_is_never_reported_as_free() 
     // The one dispatch really happened and produced real platform consumption.
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v17(&request_id, "IMAGE_GENERATION", "ERROR", true)
+        .assert_v19(&request_id, "IMAGE_GENERATION", "ERROR", true)
         .await;
     let request = persisted_record(&fixture, &request_id).await;
     assert!(request.error_code.is_some(), "{request:?}");
@@ -949,12 +1012,10 @@ async fn r104_r107_openrouter_post_dispatch_failure_is_never_reported_as_free() 
             .unwrap()
             .is_empty()
     );
-    // The undetermined consumption is recorded as unknown exposure: the
-    // request is never presented as free.
-    assert_eq!(
-        request.settlement_status.as_deref(),
-        Some("PARTIALLY_SETTLED")
-    );
+    // No priced line is known. V6 preserves unknown instead of the old zero
+    // subtotal, so V3 records an unsettled request with unknown exposure.
+    assert_eq!(request.settlement_status.as_deref(), Some("UNSETTLED"));
+    assert_eq!(request.cost.known_source_amount_picos, None);
     let after = CreditAccountRepository::load_by_api_key(
         fixture.app_state.database(),
         fixture.downstream_key_id,
@@ -1071,7 +1132,7 @@ async fn r104_r107_openrouter_original_bytes_and_url_only_references_stay_verbat
     // A URL-only reference is forwarded as the caller's own URL: the gateway
     // never downloads it and never rewrites it into bytes.
     router
-        .assert_v17(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_v19(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
     let requests = upstream.requests().await;
     assert_eq!(requests.len(), 1);

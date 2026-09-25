@@ -10,11 +10,13 @@ test("R10.2 Manager OpenAPI and frontend DTOs expose the same current image mana
   const rateDoc = read("docs/openapi/manager-rate-card.openapi.yaml");
   const recordDoc = read("docs/openapi/manager-request-record.openapi.yaml");
   const analysisDoc = read("docs/openapi/manager-cost-analysis.openapi.yaml");
+  const statisticsDoc = read("docs/openapi/manager-statistics.openapi.yaml");
   const creditDoc = read("docs/openapi/manager-credit-account.openapi.yaml");
   const logicalTypes = read("front/src/services/types/logicalModels.ts");
   const modelTypes = read("front/src/services/types/models.ts");
   const rateTypes = read("front/src/services/types/rateCards.ts");
   const recordTypes = read("front/src/services/types/records.ts");
+  const statisticsTypes = read("front/src/services/types/statistics.ts");
   const creditTypes = read("front/src/services/types/creditAccounts.ts");
 
   for (const document of [logicalDoc, rateDoc, recordDoc, analysisDoc, creditDoc]) {
@@ -73,10 +75,49 @@ test("R10.2 Manager OpenAPI and frontend DTOs expose the same current image mana
   assert.match(recordDoc, /diagnostics_schema_version: \{ type: integer, const: 17 \}/);
   assert.match(recordDoc, /artifact_schema_version: \{ type: integer, const: 4 \}/);
 
-  for (const route of ["status", "dashboard-period", "reconciliation/run", "usd-backfill"]) {
+  for (const field of [
+    "known_source_amount_picos_exact",
+    "usd_amount_picos_exact",
+    "valuation_amount_picos",
+    "valuation_applicable",
+    "wallet_debit_enabled",
+    "cost_attribution",
+    "wallet_debit",
+    "valuation_usd",
+    "wallet_usd",
+    "breakdown_complete",
+    "amount_kind",
+  ]) {
+    assert.match(recordDoc, new RegExp(`\\b${field}\\b`));
+    assert.match(recordTypes, new RegExp(`\\b${field}\\b`));
+  }
+
+  for (const route of ["context", "resolve-range", "home", "usage"]) {
+    assert.match(statisticsDoc, new RegExp(`statistics/${route}`));
+  }
+  for (const field of [
+    "snapshot_revision",
+    "snapshot_ms",
+    "data_updated_at",
+    "pending_projection_count",
+    "allowed_offsets_seconds",
+    "combination_ttft",
+    "api_key_count",
+    "known_usd_picos",
+    "wallet",
+    "cost",
+  ]) {
+    assert.match(statisticsDoc, new RegExp(`\\b${field}\\b`));
+    assert.match(statisticsTypes, new RegExp(`\\b${field}\\b`));
+  }
+  assert.match(statisticsDoc, /enum: \[VALUATION, COST, WALLET_DEBIT\]/);
+  assert.match(statisticsDoc, /enum: \[BUILDING, LAGGING, READY\]/);
+
+  for (const route of ["status", "reconciliation/run", "usd-backfill"]) {
     assert.match(analysisDoc, new RegExp(`cost-analysis/${route.replace("/", "\\/")}`));
   }
-  for (const field of ["usage_evidence", "original_costs", "token_cache_read", "provider_id", "api_key_id"]) {
+  assert.doesNotMatch(analysisDoc, /dashboard-period|DashboardPeriod/);
+  for (const field of ["projection_mode", "accepting_background_work", "scanned_count", "repaired"]) {
     assert.match(analysisDoc, new RegExp(`\\b${field}\\b`));
   }
   for (const field of ["unknown_exposure_count", "currency_code", "replenishment_plan"]) {

@@ -25,7 +25,7 @@ pub(crate) struct FrozenRequestEvidence {
     pub(crate) diagnostic_events: Vec<DiagnosticEventV5>,
     pub(crate) artifact_captures: Vec<ArtifactCaptureHandle>,
     pub(crate) credit_lease: Option<CreditRuntimeLease>,
-    pub(crate) dispatch_pricing: Option<cyder_domain::cost::preflight::FrozenDispatchPricingV4>,
+    pub(crate) dispatch_pricing: Option<cyder_domain::cost::preflight::FrozenDispatchPricingV5>,
     pub(crate) billing_profiles: Vec<cyder_database::terminal_v17::BillingProfileSnapshotV17>,
     pub(crate) diagnostic_context:
         Option<cyder_domain::model_diagnostics::DiagnosticRequestContext>,
@@ -39,6 +39,8 @@ impl FrozenRequestEvidence {
         process_metrics: &ProcessMetrics,
         shutdown: &CancellationToken,
     ) -> RequestEvidenceFinish {
+        #[cfg(test)]
+        let started = std::time::Instant::now();
         let FrozenRequestEvidence {
             request_id,
             request_record,
@@ -59,9 +61,11 @@ impl FrozenRequestEvidence {
             artifact_initial_manifests.push(manifest);
             artifact_ownership.extend(ownership);
         }
+        #[cfg(test)]
+        let capture_elapsed = started.elapsed();
 
         let sequence = writer.allocate_submission_sequence();
-        let input = match build_terminal_input_v18(
+        let input = match build_terminal_input_v19(
             writer.allocate_record_id(),
             request_record,
             usage_fact,
@@ -74,7 +78,7 @@ impl FrozenRequestEvidence {
             Err(reason) => {
                 crate::error_event!(
                     "persistence.request_record_freeze_failed",
-                    field = "v18_envelope",
+                    field = "v19_envelope",
                     reason = reason,
                 );
                 writer.complete_freeze_gap(
@@ -87,9 +91,9 @@ impl FrozenRequestEvidence {
             }
         };
         if let Some(completion) = completion.as_mut() {
-            completion.set_envelope_v18(&input.envelope);
+            completion.set_envelope_v19(&input.envelope);
         }
-        process_metrics.record_terminal_graph_v18(&input.envelope, &diagnostic_events);
+        process_metrics.record_terminal_graph_v19(&input.envelope, &diagnostic_events);
         let submission = EvidenceSubmission::with_resources(
             sequence,
             input,
@@ -98,26 +102,42 @@ impl FrozenRequestEvidence {
             completion,
         );
 
-        match writer.admit_submission(submission).await {
+        let finish = match writer.admit_submission(submission).await {
             EvidenceAdmissionResult::Accepted(_) => RequestEvidenceFinish::Submitted,
             EvidenceAdmissionResult::Gap { .. } => RequestEvidenceFinish::WriterRejected,
+        };
+        #[cfg(test)]
+        if started.elapsed() > std::time::Duration::from_millis(500) {
+            static LOGGED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            if LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 12 {
+                eprintln!(
+                    "statistics_finalizer_slow request={} capture_ms={} total_ms={}",
+                    request_id.as_str(),
+                    capture_elapsed.as_millis(),
+                    started.elapsed().as_millis()
+                );
+            }
         }
+        finish
     }
 }
 
-fn build_terminal_input_v18(
+fn build_terminal_input_v19(
     record_id: i64,
     record: RequestRecord,
     usage_fact: cyder_domain::usage::v2::RequestUsageFact,
-    dispatch_pricing: Option<cyder_domain::cost::preflight::FrozenDispatchPricingV4>,
+    dispatch_pricing: Option<cyder_domain::cost::preflight::FrozenDispatchPricingV5>,
     billing_profiles: Vec<cyder_database::terminal_v17::BillingProfileSnapshotV17>,
     artifact_initial_manifests: Vec<cyder_domain::request_evidence::ArtifactInitialManifestV4>,
     diagnostic_context: Option<cyder_domain::model_diagnostics::DiagnosticRequestContext>,
-) -> Result<cyder_database::terminal_v18::TerminalRequestInputV18, &'static str> {
-    use cyder_database::terminal_v18::{ChannelSnapshotInputV17, TerminalRequestInputV18};
+) -> Result<cyder_database::terminal_v19::TerminalRequestInputV19, &'static str> {
+    use cyder_database::terminal_v19::{ChannelSnapshotInputV17, TerminalRequestInputV19};
     use cyder_domain::{
-        cost::rating::v5::rate_cost_fact_v5,
-        credit::{AccountCurrency, settlement_v2::TerminalCreditSettlementDraftV2},
+        cost::rating::v6::rate_cost_fact_v6,
+        credit::{
+            AccountCurrency,
+            settlement_v3::{CreditSettlementAccountV3, TerminalCreditSettlementDraftV3},
+        },
         enums::{ActualResponseMode, ExecutionStage, RequestRecordStatus},
         request_evidence::{
             v17::{
@@ -125,7 +145,7 @@ fn build_terminal_input_v18(
                 EvidenceTerminalStageV17, EvidenceTerminalStatusV17, EvidenceTerminalV17,
                 ExecutionSnapshotV17, RequestRecordV17,
             },
-            v18::{EvidenceEnvelopeV18, EvidenceEnvelopeV18Input},
+            v19::{EvidenceEnvelopeV19, EvidenceEnvelopeV19Input},
         },
         usage::v2::{UsageFactCompleteness, UsageFactFinality},
     };
@@ -190,9 +210,9 @@ fn build_terminal_input_v18(
 
     let (usage_fact, rating_context, cost_fact, terminal_credit, execution, channel) = if dispatched
     {
-        let pricing = dispatch_pricing.ok_or("dispatched request is missing V4 pricing")?;
+        let pricing = dispatch_pricing.ok_or("dispatched request is missing V5 pricing")?;
         let usage = usage_fact;
-        let cost = rate_cost_fact_v5(&usage, &pricing.rating).map_err(|_| "V5 rating failed")?;
+        let cost = rate_cost_fact_v6(&usage, &pricing.rating).map_err(|_| "V6 rating failed")?;
         let credit = pricing
             .credit
             .as_ref()
@@ -207,20 +227,16 @@ fn build_terminal_input_v18(
                 })
             })
             .transpose()?;
-        let terminal_credit = match credit.as_ref() {
-            Some(credit) => Some(
-                TerminalCreditSettlementDraftV2::from_cost_fact(
-                    facts.api_key.id,
-                    credit.credit_account_id,
-                    credit.account_currency,
-                    cost.calculation_fact(),
-                    pricing.rating.calculation_context(),
-                )
-                .map_err(|_| "V2 credit settlement failed")?
-                .ok_or("metered request is missing terminal credit settlement")?,
-            ),
-            None => None,
-        };
+        let terminal_credit = TerminalCreditSettlementDraftV3::from_cost_fact(
+            &cost,
+            &pricing.rating,
+            credit.as_ref().map(|credit| CreditSettlementAccountV3 {
+                api_key_id: facts.api_key.id,
+                credit_account_id: credit.credit_account_id,
+                account_currency: credit.account_currency,
+            }),
+        )
+        .map_err(|_| "V3 credit settlement failed")?;
         let selected = facts
             .target
             .as_ref()
@@ -342,7 +358,7 @@ fn build_terminal_input_v18(
         push_diagnostic(EvidenceDiagnosticCodeV17::ArtifactCaptureFailed);
     }
 
-    let envelope = EvidenceEnvelopeV18::try_new(EvidenceEnvelopeV18Input {
+    let envelope = EvidenceEnvelopeV19::try_new(EvidenceEnvelopeV19Input {
         request_record,
         usage_fact,
         rating_context,
@@ -351,7 +367,7 @@ fn build_terminal_input_v18(
         diagnostics,
         artifact_initial_manifests,
     })
-    .map_err(|_| "invalid V18 evidence graph")?;
+    .map_err(|_| "invalid V19 evidence graph")?;
 
     let error = facts.outcome.error.as_ref();
     let requested_model_name = facts
@@ -377,7 +393,7 @@ fn build_terminal_input_v18(
             .map_err(|_| "invalid diagnostic request context")
         })
         .transpose()?;
-    Ok(TerminalRequestInputV18 {
+    Ok(TerminalRequestInputV19 {
         record_id,
         api_key_version_id: facts.api_key.version_id,
         api_key_credential_id: facts.api_key.credential_id,

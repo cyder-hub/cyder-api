@@ -52,7 +52,7 @@ const model = (id, publicName, capabilities, overrides = {}) => ({
       version_id: id * 1000 + index,
       revision: 1,
       scene,
-      mode: "FREE",
+      accounting_mode: "COST_ONLY",
       rate_card_id: null,
     })),
   channel_operations: operationsFor(capabilities),
@@ -69,7 +69,8 @@ const alternateModel = model(13, "image-alternate", ["IMAGE_GENERATION", "IMAGE_
 const extraModels = Array.from({ length: 21 }, (_, index) =>
   model(100 + index, `image-model-${String(index + 1).padStart(2, "0")}`, ["IMAGE_GENERATION"]),
 );
-const allModels = () => [primaryModel, toolModel, alternateModel, ...extraModels];
+const createdModels = [];
+const allModels = () => [primaryModel, toolModel, alternateModel, ...extraModels, ...createdModels];
 
 let logicalPrimary = {
   id: 41,
@@ -196,12 +197,14 @@ const recordItems = Array.from({ length: 24 }, (_, index) => recordItem(index));
 const recordDetail = {
   ...recordItems[0],
   cost: {
-    rating_status: "RATED",
-    component_count: 1,
-    unknown_component_count: 0,
-    single_source_currency: "EUR",
-    known_source_amount_picos: 4000000000000,
-    usd_amount_picos: 4000000000000,
+    rating_status: "PARTIALLY_RATED",
+    component_count: 2,
+    unknown_component_count: 1,
+    single_source_currency: null,
+    known_source_amount_picos: null,
+    known_source_amount_picos_exact: null,
+    usd_amount_picos: null,
+    usd_amount_picos_exact: null,
   },
   cost_lines: [
     {
@@ -217,7 +220,9 @@ const recordDetail = {
       quantity: 1,
       pricing_quantity: 1,
       unit_amount_picos: 4000000000000,
+      unit_amount_picos_exact: "4000000000000",
       amount_picos: 0,
+      amount_picos_exact: "0",
       unit_price_source: "RATE_CARD",
       image_result_id: null,
     },
@@ -279,7 +284,10 @@ const recordDetail = {
       rating_status: "RATED",
       source_currency_code: "EUR",
       source_amount_picos: 0,
+      valuation_amount_picos: "0",
       usd_amount_picos: 0,
+      wallet_debit_enabled: false,
+      cost_attribution: "INCLUDED",
     },
     {
       component_ordinal: 1,
@@ -289,7 +297,10 @@ const recordDetail = {
       rating_status: "PARTIALLY_RATED",
       source_currency_code: "CNY",
       source_amount_picos: 2_000_000_000_000,
+      valuation_amount_picos: "2000000000000",
       usd_amount_picos: null,
+      wallet_debit_enabled: true,
+      cost_attribution: "UNCLASSIFIED",
     },
   ],
   credit_settlement: {
@@ -318,11 +329,24 @@ const recordDetail = {
       },
     ],
   },
+  wallet_debit: null,
+  valuation_usd: {
+    amount_kind: "VALUATION",
+    schema_version: 3,
+    source_coverage: "PARTIAL",
+    usd_amount_picos: null,
+    components: [
+      { component_ordinal: 0, source_currency_code: "EUR", source_amount_picos: "0", usd_amount_picos: "0", missing_reason: null },
+      { component_ordinal: 1, source_currency_code: "CNY", source_amount_picos: "2000000000000", usd_amount_picos: null, missing_reason: "USD_FX_UNAVAILABLE" },
+    ],
+  },
+  wallet_usd: null,
   diagnostics: [{ ordinal: 0, code: "USAGE_OBSERVATION_DEGRADED", component_ordinal: 1, detail: "terminal usage missing" }],
 };
 
 const state = {
   modelUpdates: [],
+  modelCreates: [],
   billingProfileUpdates: [],
   logicalUpdates: [],
   rateCardListAttempts: 0,
@@ -367,6 +391,25 @@ const server = createServer(async (req, res) => {
   }
   if (path === "/ai/manager/api/provider/summary/list") return json(res, 200, [provider]);
   if (path === "/ai/manager/api/model/list") return json(res, 200, allModels());
+  if (path === "/ai/manager/api/model" && req.method === "POST") {
+    const body = await requestBody(req);
+    state.modelCreates.push(body);
+    const created = model(301, body.public_name, body.capabilities, {
+      ...body,
+      version_id: 1301,
+      revision: 0,
+      channel_operations: operationsFor(body.capabilities),
+      billing_profiles: body.billing_profiles.map((profile, index) => ({
+        ...profile,
+        id: 30100 + index,
+        version_id: 301000 + index,
+        revision: 0,
+      })),
+    });
+    createdModels.push(created);
+    return json(res, 200, created);
+  }
+  if (path === "/ai/manager/api/model/301" && req.method === "GET") return json(res, 200, modelDetail(createdModels[0]));
   if (path === "/ai/manager/api/model/11" && req.method === "GET") return json(res, 200, modelDetail(primaryModel));
   if (path === "/ai/manager/api/model/11" && req.method === "PUT") {
     const body = await requestBody(req);
@@ -782,37 +825,28 @@ try {
   } else {
     await navigate("model?edit=11");
     await waitFor("document.body?.innerText.includes('Edit Model') && Boolean(document.querySelector('#default-image-tool'))", "model capability editor");
-    assert.equal(await clickText("button", "Billing by scene"), true);
+    assert.equal(await evaluate(`(() => { const button = ${textNode("button", "Billing by scene")}; button?.focus(); return document.activeElement === button; })()`), true);
+    await pressKey("Enter", "Enter", 13);
     const conversationBillingArticle = `[...document.querySelectorAll('article')].find((node) => node.textContent?.includes('Conversation') && node.textContent?.includes('Save Changes'))`;
     await waitFor(
-      `(${conversationBillingArticle})?.querySelectorAll('[role=combobox]').length >= 2`,
-      "conversation billing controls",
+      `(${conversationBillingArticle})?.querySelectorAll('[role=switch]').length === 2 && (${conversationBillingArticle})?.querySelectorAll('[role=combobox]').length === 1`,
+      "independent wallet and cost controls",
     );
     assert.equal(
-      await evaluate(`(() => { const trigger = (${conversationBillingArticle})?.querySelectorAll('[role=combobox]')[0]; trigger?.focus(); return document.activeElement === trigger; })()`),
+      await evaluate(`(() => { const wallet = (${conversationBillingArticle})?.querySelector('#wallet-CONVERSATION'); const cost = (${conversationBillingArticle})?.querySelector('#cost-CONVERSATION'); if (wallet?.getAttribute('aria-checked') !== 'false' || cost?.getAttribute('aria-checked') !== 'true') return false; wallet.click(); return true; })()`),
+      true,
+    );
+    await waitFor(
+      `(${conversationBillingArticle})?.querySelector('#wallet-CONVERSATION')?.getAttribute('aria-checked') === 'true' && (${conversationBillingArticle})?.querySelector('#cost-CONVERSATION')?.getAttribute('aria-checked') === 'true'`,
+      "wallet toggle preserves cost inclusion",
+    );
+    assert.equal(
+      await evaluate(`(() => { const trigger = (${conversationBillingArticle})?.querySelector('[role=combobox]'); trigger?.focus(); return document.activeElement === trigger; })()`),
       true,
     );
     await pressKey("Enter", "Enter", 13);
     await waitFor(
-      "Boolean([...document.querySelectorAll('[role=option]')].find((node) => node.textContent?.includes('Metered')))",
-      "metered billing option",
-    );
-    assert.equal(
-      await evaluate(`(() => { const option = ${textNode("[role=option]", "Metered")}; option?.focus(); return document.activeElement === option; })()`),
-      true,
-    );
-    await pressKey("Enter", "Enter", 13);
-    await waitFor(
-      `(${conversationBillingArticle})?.querySelectorAll('[role=combobox]')[0]?.getAttribute('data-state') === 'closed' && !document.querySelector('[role=option]')`,
-      "closed billing mode selector",
-    );
-    assert.equal(
-      await evaluate(`(() => { const trigger = (${conversationBillingArticle})?.querySelectorAll('[role=combobox]')[1]; trigger?.focus(); return document.activeElement === trigger; })()`),
-      true,
-    );
-    await pressKey("Enter", "Enter", 13);
-    await waitFor(
-      `(${conversationBillingArticle})?.querySelectorAll('[role=combobox]')[1]?.getAttribute('data-state') === 'open'`,
+      `(${conversationBillingArticle})?.querySelector('[role=combobox]')?.getAttribute('data-state') === 'open'`,
       "open Rate Card selector",
     );
     await waitFor(
@@ -825,7 +859,7 @@ try {
     );
     await pressKey("Enter", "Enter", 13);
     await waitFor(
-      `(${conversationBillingArticle})?.querySelectorAll('[role=combobox]').length === 2 && (${conversationBillingArticle})?.querySelectorAll('[role=combobox]')[1]?.getAttribute('data-state') === 'closed' && !document.querySelector('[role=option]') && (${conversationBillingArticle})?.textContent?.includes('automatically uses the single currently effective Version')`,
+      `(${conversationBillingArticle})?.querySelectorAll('[role=combobox]').length === 1 && (${conversationBillingArticle})?.querySelector('[role=combobox]')?.getAttribute('data-state') === 'closed' && !document.querySelector('[role=option]') && (${conversationBillingArticle})?.textContent?.includes('automatically uses the single currently effective Version')`,
       "Rate Card root selection with automatic effective Version",
     );
     assert.equal(
@@ -840,10 +874,60 @@ try {
       {
         scene: "CONVERSATION",
         expected_revision: 1,
-        mode: "METERED",
+        accounting_mode: "WALLET_AND_COST",
         rate_card_id: 302,
       },
     ]);
+    const searchBefore = state.rateCardListAttempts;
+    assert.equal(await evaluate(`(() => { const input = (${conversationBillingArticle})?.querySelector('input'); if (!input) return false; input.value = 'Conversation'; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true })); return true; })()`), true);
+    const searchDeadline = Date.now() + 3000;
+    while (state.rateCardListAttempts <= searchBefore && Date.now() < searchDeadline) await delay(25);
+    assert.ok(state.rateCardListAttempts > searchBefore, "Rate Card search must run");
+    await waitFor(
+      `(${conversationBillingArticle})?.querySelector('#wallet-CONVERSATION')?.getAttribute('aria-checked') === 'true' && (${conversationBillingArticle})?.querySelector('#cost-CONVERSATION')?.getAttribute('aria-checked') === 'true'`,
+      "Rate Card search preserves both policy switches",
+    );
+    for (const [wallet, cost, mode, revision] of [
+      [true, false, "WALLET_ONLY", 2],
+      [false, false, "VALUATION_ONLY", 3],
+      [false, true, "COST_ONLY", 4],
+    ]) {
+      for (const [id, enabled] of [["wallet-CONVERSATION", wallet], ["cost-CONVERSATION", cost]]) {
+        const current = await evaluate(`(${conversationBillingArticle})?.querySelector('#${id}')?.getAttribute('aria-checked')`);
+        if ((current === "true") !== enabled) {
+          assert.equal(await evaluate(`(() => { const toggle = (${conversationBillingArticle})?.querySelector('#${id}'); toggle?.click(); return Boolean(toggle); })()`), true);
+        }
+      }
+      await waitFor(
+        `(${conversationBillingArticle})?.querySelector('#wallet-CONVERSATION')?.getAttribute('aria-checked') === '${wallet}' && (${conversationBillingArticle})?.querySelector('#cost-CONVERSATION')?.getAttribute('aria-checked') === '${cost}'`,
+        `${mode} switch state`,
+      );
+      assert.equal(
+        await evaluate(`(() => { const button = [...((${conversationBillingArticle})?.querySelectorAll('button') ?? [])].find((node) => node.textContent?.includes('Save')); button?.click(); return Boolean(button); })()`),
+        true,
+      );
+      const deadline = Date.now() + 3000;
+      while (state.billingProfileUpdates.length < revision && Date.now() < deadline) await delay(25);
+      assert.equal(state.billingProfileUpdates.length, revision);
+      assert.deepEqual(state.billingProfileUpdates.at(-1), {
+        scene: "CONVERSATION",
+        expected_revision: revision,
+        accounting_mode: mode,
+        rate_card_id: 302,
+      });
+      await waitFor(
+        `(() => { const button = [...((${conversationBillingArticle})?.querySelectorAll('button') ?? [])].find((node) => node.textContent?.includes('Save')); return button && !button.disabled; })()`,
+        `${mode} saved and reloaded`,
+      );
+    }
+    await navigate("model?edit=11");
+    await waitFor("document.body?.innerText.includes('Edit Model') && Boolean(document.querySelector('#default-image-tool'))", "reloaded model capability editor");
+    assert.equal(await evaluate(`(() => { const button = ${textNode("button", "Billing by scene")}; button?.focus(); return document.activeElement === button; })()`), true);
+    await pressKey("Enter", "Enter", 13);
+    await waitFor(
+      `(${conversationBillingArticle})?.querySelector('#wallet-CONVERSATION')?.getAttribute('aria-checked') === 'false' && (${conversationBillingArticle})?.querySelector('#cost-CONVERSATION')?.getAttribute('aria-checked') === 'true'`,
+      "COST_ONLY survives page reload",
+    );
     await waitFor(
       `Boolean(${textNode("button", "Basic Information")})`,
       "model edit basic information tab",
@@ -911,6 +995,49 @@ try {
     await waitFor("document.querySelector('#default-image-tool')?.textContent?.includes('tool-image')", "model readback");
     assert.equal(await evaluate(`${textNode("label", "Image edit")}?.querySelector('[role=checkbox]')?.getAttribute('data-state')`), "checked");
 
+    await navigate("model");
+    await waitFor(`Boolean(${textNode("button", "Create model")})`, "model create action");
+    const createAction = textNode("button", "Create model");
+    const providerTrigger = `(${createAction})?.parentElement?.querySelector('[role=combobox]')`;
+    assert.equal(await mouseClick(providerTrigger), true);
+    await waitFor(`Boolean(${textNode("[role=option]", "Image Main")})`, "create provider option");
+    assert.equal(await mouseClick(textNode("[role=option]", "Image Main")), true);
+    await waitFor(`(${createAction})?.disabled === false`, "create model enabled for selected provider");
+    await waitFor("!document.querySelector('[role=option]')", "provider selector closed");
+    assert.equal(await evaluate(`(() => { const button = ${createAction}; button?.click(); return Boolean(button); })()`), true);
+    await waitFor("Boolean(document.querySelector('[data-create-accounting]'))", "create accounting controls");
+    assert.equal(await evaluate("(() => { const input = document.querySelector('#public_name'); if (!input) return false; input.value = 'accounting-created'; input.dispatchEvent(new Event('input', { bubbles: true })); return true; })()"), true);
+    assert.equal(await evaluate("(() => { const wallet = document.querySelector('#create-wallet-CONVERSATION'); const cost = document.querySelector('#create-cost-CONVERSATION'); if (wallet?.getAttribute('aria-checked') !== 'false' || cost?.getAttribute('aria-checked') !== 'true') return false; wallet.click(); cost.click(); return true; })()"), true);
+    await waitFor("document.querySelector('#create-wallet-CONVERSATION')?.getAttribute('aria-checked') === 'true' && document.querySelector('#create-cost-CONVERSATION')?.getAttribute('aria-checked') === 'false'", "WALLET_ONLY create switches");
+    assert.equal(await evaluate("(() => { const button = [...document.querySelectorAll('[role=dialog] button')].find((node) => node.textContent?.includes('Save')); button?.click(); return Boolean(button); })()"), true);
+    await waitFor("document.querySelector('[role=dialog] [role=alert]')?.textContent?.includes('Wallet debit requires an explicit Rate Card')", "wallet create requires a binding");
+    assert.equal(state.modelCreates.length, 0);
+    assert.equal(await evaluate("document.querySelector('#create-cost-CONVERSATION')?.getAttribute('aria-checked')"), "false");
+    const createCardTrigger = "document.querySelector('[data-create-accounting] article [role=combobox]')";
+    assert.equal(await evaluate(`(() => { const trigger = ${createCardTrigger}; trigger?.focus(); return document.activeElement === trigger; })()`), true);
+    await pressKey("Enter", "Enter", 13);
+    await waitFor(`Boolean(${textNode("[role=option]", "Conversation CNY")})`, "create Rate Card option");
+    assert.equal(await evaluate(`(() => { const option = ${textNode("[role=option]", "Conversation CNY")}; option?.focus(); return document.activeElement === option; })()`), true);
+    await pressKey("Enter", "Enter", 13);
+    await waitFor("!document.querySelector('[role=option]')", "create Rate Card selector closed");
+    assert.equal(
+      await evaluate("(() => { const button = [...document.querySelectorAll('[role=dialog] button')].find((node) => node.textContent?.includes('Save')); button?.click(); return Boolean(button); })()"),
+      true,
+      `create save control missing: ${await evaluate("document.body?.innerText ?? ''")} ${JSON.stringify(state.browserErrors)}`,
+    );
+    const createdDeadline = Date.now() + 3000;
+    while (state.modelCreates.length < 1 && Date.now() < createdDeadline) await delay(25);
+    assert.equal(state.modelCreates.length, 1);
+    assert.equal(state.modelCreates[0].public_name, "accounting-created");
+    assert.deepEqual(state.modelCreates[0].billing_profiles, [{
+      scene: "CONVERSATION", accounting_mode: "WALLET_ONLY", rate_card_id: 302,
+    }]);
+    await navigate("model?edit=301");
+    await waitFor("document.body?.innerText.includes('Edit Model') && Boolean(document.querySelector('#public_name'))", "created model readback");
+    assert.equal(await evaluate(`(() => { const button = ${textNode("button", "Billing by scene")}; button?.focus(); return document.activeElement === button; })()`), true);
+    await pressKey("Enter", "Enter", 13);
+    await waitFor("document.querySelector('#wallet-CONVERSATION')?.getAttribute('aria-checked') === 'true' && document.querySelector('#cost-CONVERSATION')?.getAttribute('aria-checked') === 'false'", "created WALLET_ONLY policy readback");
+
     await navigate("logical-model");
     await waitFor("Boolean(document.querySelector(\"[data-scroll-owner='table'] tbody tr\"))", "logical rows");
     assert.equal(
@@ -968,9 +1095,11 @@ try {
     await navigate("record?request_id=r102-browser-request&record_tab=overview");
     await waitFor("Boolean(document.querySelector('[data-record-usage-cost]'))", "record usage and cost detail");
     const recordText = await evaluate("document.body?.innerText ?? ''");
-    for (const expected of ["Total cost", "EUR 4.00", "EUR 0.00", "Partially settled", "Unknown quantity", "Terminal usage not observed", "1024×1024", "openai / high"]) {
+    for (const expected of ["Valuation", "Cost", "Wallet debit", "No persisted debit", "EUR 0.00", "CNY 2.00", "Unclassified", "Partially settled", "Unknown quantity", "Terminal usage not observed", "1024×1024", "Image specification · high"]) {
       assert.ok(recordText.includes(expected), `record detail should preserve ${expected}: ${recordText}`);
     }
+    const valuationCard = await evaluate("document.querySelector('[data-record-valuation]')?.innerText ?? ''");
+    assert.ok(valuationCard.includes("USD 0.00"), `valuation USD should render its own known subtotal: ${valuationCard}`);
     const recordRows = await evaluate(`([...document.querySelectorAll('[data-record-usage-cost] tbody tr')].map((row) => [...row.querySelectorAll('td')].map((cell) => cell.innerText.trim())))`);
     assert.equal(recordRows.length, 2, `record detail should list one row per observed usage selector: ${JSON.stringify(recordRows)}`);
     assert.equal(recordRows[0][1].startsWith("EUR 4.00 /"), true, `usage rows must show the Rate Card price: ${JSON.stringify(recordRows)}`);

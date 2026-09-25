@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import {
   Select,
   SelectContent,
@@ -17,7 +18,7 @@ import {
 import * as modelService from "@/services/models";
 import { getRateCardList } from "@/services/rateCards";
 import type {
-  BillingMode,
+  AccountingMode,
   BillingScene,
   ModelBillingProfile,
   ModelCapability,
@@ -25,6 +26,7 @@ import type {
 } from "@/services/types";
 import { toastController } from "@/services/uiFeedback";
 import { normalizeError } from "@/utils/error";
+import { includesCost, requiresWallet, withCost, withWallet } from "@/utils/accounting";
 import {
   billingScenesForCapabilities,
   compatibleRateCards,
@@ -40,7 +42,7 @@ const emit = defineEmits<{ refresh: [] }>();
 const router = useRouter();
 const { t } = useI18n();
 interface Draft {
-  mode: BillingMode;
+  accountingMode: AccountingMode;
   rateCardId: string;
   query: string;
   cards: RateCardDetail[];
@@ -55,7 +57,7 @@ function ensure(scene: BillingScene): Draft {
   const existing = drafts[scene];
   if (existing) return existing;
   return (drafts[scene] = {
-    mode: profile?.mode ?? "FREE",
+    accountingMode: profile?.accounting_mode ?? "COST_ONLY",
     rateCardId: profile?.rate_card_id ? String(profile.rate_card_id) : "NONE",
     query: "",
     cards: [],
@@ -112,11 +114,19 @@ function clear(scene: BillingScene): void {
   const draft = ensure(scene);
   draft.rateCardId = "NONE";
 }
+function setWallet(scene: BillingScene, enabled: boolean): void {
+  const draft = ensure(scene);
+  draft.accountingMode = withWallet(draft.accountingMode, enabled);
+}
+function setCost(scene: BillingScene, enabled: boolean): void {
+  const draft = ensure(scene);
+  draft.accountingMode = withCost(draft.accountingMode, enabled);
+}
 async function save(scene: BillingScene): Promise<void> {
   const draft = ensure(scene);
   const profile = profileForScene(props.billingProfiles, scene);
   const bound = draft.rateCardId !== "NONE";
-  if (draft.mode === "METERED" && !bound) {
+  if (requiresWallet(draft.accountingMode) && !bound) {
     draft.error = t("rateCardV2.errors.meteredBinding");
     return;
   }
@@ -125,7 +135,7 @@ async function save(scene: BillingScene): Promise<void> {
   try {
     await modelService.updateModelBillingProfile(props.modelId, scene, {
       expected_revision: profile?.revision ?? 0,
-      mode: draft.mode,
+      accounting_mode: draft.accountingMode,
       rate_card_id: bound ? Number(draft.rateCardId) : null,
     });
     toastController.success(t("rateCardV2.messages.sceneSaved"));
@@ -189,7 +199,8 @@ onMounted(() => {
             {{ $t(`modelCapabilities.items.${scene}.label`) }}
           </h3>
           <div class="mt-2 flex flex-wrap gap-2">
-            <Badge variant="outline">{{ ensure(scene).mode }}</Badge
+            <Badge variant="outline">{{ $t(requiresWallet(ensure(scene).accountingMode) ? "rateCardV2.walletOn" : "rateCardV2.walletOff") }}</Badge
+            ><Badge variant="outline">{{ $t(includesCost(ensure(scene).accountingMode) ? "rateCardV2.costOn" : "rateCardV2.costOff") }}</Badge
             ><Badge v-if="selectedCard(scene)" variant="outline">{{
               selectedCard(scene)?.currency_code
             }}</Badge>
@@ -210,23 +221,29 @@ onMounted(() => {
         >
       </div>
       <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div>
-          <Label>{{ $t("rateCardV2.billingMode") }}</Label
-          ><Select v-model="ensure(scene).mode"
-            ><SelectTrigger class="mt-1.5 w-full"><SelectValue /></SelectTrigger
-            ><SelectContent
-              ><SelectItem value="FREE">{{ $t("rateCardV2.free") }}</SelectItem
-              ><SelectItem value="METERED">{{
-                $t("rateCardV2.metered")
-              }}</SelectItem></SelectContent
-            ></Select
-          >
-          <p
-            v-if="ensure(scene).mode === 'FREE'"
-            class="mt-1 text-xs text-gray-500"
-          >
-            {{ $t("rateCardV2.freeBindingHint") }}
-          </p>
+        <div class="space-y-3 rounded-lg border border-gray-200 p-3" data-accounting-switches>
+          <div class="flex items-start justify-between gap-3">
+            <div class="space-y-1">
+              <Label :for="`wallet-${scene}`">{{ $t("rateCardV2.walletDebit") }}</Label>
+              <p class="text-xs leading-5 text-gray-500">{{ $t("rateCardV2.walletDebitHint") }}</p>
+            </div>
+            <Switch
+              :id="`wallet-${scene}`"
+              :model-value="requiresWallet(ensure(scene).accountingMode)"
+              @update:model-value="setWallet(scene, $event)"
+            />
+          </div>
+          <div class="flex items-start justify-between gap-3 border-t border-gray-100 pt-3">
+            <div class="space-y-1">
+              <Label :for="`cost-${scene}`">{{ $t("rateCardV2.includeCost") }}</Label>
+              <p class="text-xs leading-5 text-gray-500">{{ $t("rateCardV2.includeCostHint") }}</p>
+            </div>
+            <Switch
+              :id="`cost-${scene}`"
+              :model-value="includesCost(ensure(scene).accountingMode)"
+              @update:model-value="setCost(scene, $event)"
+            />
+          </div>
         </div>
         <div>
           <Label>{{ $t("rateCardV2.searchRateCard") }}</Label>

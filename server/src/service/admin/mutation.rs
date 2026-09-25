@@ -278,6 +278,18 @@ impl AdminMutationRunner {
         debug_assert!(scope.affects_models_catalog());
         let catalog = Arc::clone(&self.catalog);
         tokio::spawn(async move {
+            // Profile publication and dispatch share the pricing fence. Keep
+            // it through cache synchronization, including failed-write recovery.
+            let _pricing_fence = if matches!(
+                writer,
+                AdminModelsCatalogWriter::ModelCreate { .. }
+                    | AdminModelsCatalogWriter::Model { .. }
+                    | AdminModelsCatalogWriter::ModelRateCardGovernance { .. }
+            ) {
+                Some(catalog.begin_accounting_write().await)
+            } else {
+                None
+            };
             let fence = catalog.begin_models_catalog_mutation().await;
             let value = match operation.await {
                 Ok(value) => value,

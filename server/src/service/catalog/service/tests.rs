@@ -83,7 +83,7 @@ async fn models_catalog_reload_retains_current_billing_profiles() {
              INSERT INTO model_billing_profile(id,model_id,billing_scene,current_version_id,revision,created_at,updated_at)
              VALUES(30,10,'CONVERSATION',31,1,1,2);
              INSERT INTO model_billing_profile_version(id,profile_id,model_id,version_no,billing_mode,created_at)
-             VALUES(31,30,10,2,'FREE',2);
+             VALUES(31,30,10,2,'COST_ONLY',2);
              COMMIT;",
         )
         .await
@@ -104,7 +104,10 @@ async fn models_catalog_reload_retains_current_billing_profiles() {
         .expect("the current Conversation billing profile must survive catalog reload");
     assert_eq!(profile.profile_id, 30);
     assert_eq!(profile.profile_version_id, 31);
-    assert_eq!(profile.billing_mode, cyder_domain::enums::BillingMode::Free);
+    assert_eq!(
+        profile.accounting_mode,
+        cyder_domain::cost::accounting::AccountingMode::CostOnly
+    );
 
     database.runtime().close_and_drain().await;
 }
@@ -153,7 +156,8 @@ async fn redis_catalog_schema_prefix_isolated_restart_and_retired_namespace_cont
     };
     use bb8_redis::{RedisConnectionManager, bb8::Pool};
 
-    assert_eq!(CATALOG_CACHE_SCHEMA_PREFIX, "r10509:");
+    assert_eq!(CATALOG_CACHE_SCHEMA_PREFIX, "home_usage_accounting:");
+    assert!(RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&"r10509:"));
     assert!(RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&"r10407:"));
     assert!(
         RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&"r10608:"),

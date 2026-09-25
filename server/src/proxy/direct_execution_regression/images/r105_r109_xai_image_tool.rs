@@ -1,4 +1,5 @@
 use super::*;
+use cyder_database::statistics::StatisticsRepository;
 
 fn tool_capabilities() -> ModelCapabilitySet {
     ModelCapabilitySet::from_array([
@@ -43,7 +44,7 @@ async fn r105_r109_xai_image_tool_keeps_local_component_but_sends_no_tool_model(
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["output"][0]["type"], "image_generation_call");
         fixture
-            .assert_v17(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
         fixture.app_state.flush_request_records().await;
         let record = QueryV2Repository::get_request(fixture.database(), request_id)
@@ -329,7 +330,7 @@ async fn r105_r109_xai_image_tool_multiple_calls_and_no_call_have_distinct_facts
         })).await;
         assert_eq!(consume(response).await.0, StatusCode::OK);
         fixture
-            .assert_v17(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
         fixture.app_state.flush_request_records().await;
         let record = QueryV2Repository::get_request(fixture.database(), request_id)
@@ -413,7 +414,7 @@ async fn r105_r109_xai_image_tool_stream_deduplicates_final_and_records_failed_t
         String::from_utf8_lossy(&bytes)
     );
     fixture
-        .assert_v17(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     fixture.app_state.flush_request_records().await;
     let record = QueryV2Repository::get_request(fixture.database(), request_id)
@@ -475,7 +476,7 @@ async fn r105_r109_xai_image_tool_failed_stream_preserves_dispatch_without_final
     assert!(String::from_utf8_lossy(&bytes).contains("response.failed"));
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v17(&request_id, "CONVERSATION", "ERROR", true)
+        .assert_v19(&request_id, "CONVERSATION", "ERROR", true)
         .await;
     fixture.app_state.flush_request_records().await;
     let record = QueryV2Repository::get_request(fixture.database(), request_id)
@@ -506,6 +507,7 @@ async fn r105_r109_xai_image_tool_client_cancel_keeps_frozen_dispatch_identity()
     let tool_id = fixture
         .create_and_select_hosted_image_tool("local-image-binding")
         .await;
+    let start_ms = chrono::Utc::now().timestamp_millis() - 5_000;
     let (response, request_id) = fixture
         .post_json(
             "/openai/v1/responses",
@@ -518,7 +520,7 @@ async fn r105_r109_xai_image_tool_client_cancel_keeps_frozen_dispatch_identity()
     assert_eq!(response.status(), StatusCode::OK);
     drop(response);
     fixture
-        .assert_v17(&request_id, "CONVERSATION", "CANCELLED", true)
+        .assert_v19(&request_id, "CONVERSATION", "CANCELLED", true)
         .await;
     fixture.app_state.flush_request_records().await;
     let record = QueryV2Repository::get_request(fixture.database(), request_id)
@@ -530,6 +532,33 @@ async fn r105_r109_xai_image_tool_client_cancel_keeps_frozen_dispatch_identity()
     assert_eq!(components.len(), 2);
     assert_eq!(components[1].model_id, tool_id);
     assert_eq!(upstream.requests().await.len(), 1);
+    let pending = StatisticsRepository::pending_items(fixture.database(), 5_000)
+        .await
+        .unwrap();
+    if !pending.is_empty() {
+        let result = fixture.app_state.metrics().tick_statistics_worker().await;
+        assert_eq!(result.failed, 0);
+    }
+    let end_ms = chrono::Utc::now().timestamp_millis();
+    let tokens = fixture
+        .app_state
+        .admin()
+        .auth
+        .bootstrap("cancelled statistics password")
+        .await
+        .unwrap();
+    let page = super::accounting::manager_usage(
+        &fixture,
+        &tokens.access_token,
+        start_ms,
+        end_ms,
+        "VALUATION",
+        json!({}),
+    )
+    .await;
+    assert_eq!(page["request"]["total_count"], 1);
+    assert_eq!(page["request"]["cancelled_count"], 1);
+    assert_eq!(page["request"]["failure_count"], 1);
     upstream.stop().await;
     fixture.close().await;
 }
@@ -563,7 +592,7 @@ async fn r105_r109_xai_image_tool_unusable_final_payload_fails_after_one_dispatc
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v17(&request_id, "CONVERSATION", "ERROR", true)
+        .assert_v19(&request_id, "CONVERSATION", "ERROR", true)
         .await;
     fixture.app_state.flush_request_records().await;
     let record = QueryV2Repository::get_request(fixture.database(), request_id)

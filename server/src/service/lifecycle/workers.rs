@@ -191,11 +191,25 @@ fn spawn_metrics_reconciliation(lifecycle: &AppLifecycle, app_state: &Arc<AppSta
         async move {
             let mut interval =
                 tokio::time::interval(std::time::Duration::from_secs(interval_seconds));
+            let mut statistics_interval = tokio::time::interval(std::time::Duration::from_secs(1));
             loop {
-                tokio::select! {
+                let statistics_tick = tokio::select! {
                     biased;
                     () = cancellation.cancelled() => break,
-                    _ = interval.tick() => {}
+                    _ = interval.tick() => false,
+                    _ = statistics_interval.tick() => true,
+                };
+                if statistics_tick {
+                    let result = app_state.metrics().tick_statistics_worker().await;
+                    if result.failed > 0 {
+                        crate::warn_event!(
+                            "statistics.reconciliation_worker_tick_degraded",
+                            processed = result.processed,
+                            skipped = result.skipped,
+                            failed = result.failed,
+                        );
+                    }
+                    continue;
                 }
                 let result = app_state.metrics().tick_reconciliation_worker().await;
                 worker_reporter.report_tick_outcome(if result.failed == 0 {

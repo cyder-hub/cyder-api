@@ -34,7 +34,7 @@ impl DatabaseRuntime {
             + Send
             + 'static,
     {
-        self.run_domain(workload, operation)
+        self.run_domain(workload, false, operation)
             .await?
             .map_err(|error| error)
     }
@@ -67,7 +67,22 @@ impl DatabaseRuntime {
             + Send
             + 'static,
     {
-        self.run_domain(workload, operation).await?
+        self.run_domain(workload, false, operation).await?
+    }
+
+    /// Runs only projections that are replayable from retained source facts.
+    /// SQLite uses a separate WAL NORMAL pool; durable evidence stays on FULL.
+    pub(crate) async fn run_projection_db<R, F>(&self, operation: F) -> crate::DbResult<R>
+    where
+        R: Send + 'static,
+        F: for<'connection> FnOnce(
+                &'connection mut RuntimeConnection,
+            ) -> BoxFuture<'connection, crate::DbResult<R>>
+            + Send
+            + 'static,
+    {
+        self.run_domain(DatabaseWorkload::Background, true, operation)
+            .await?
     }
 
     pub(crate) async fn run_domain_error<R, E, F>(
@@ -84,7 +99,7 @@ impl DatabaseRuntime {
             + Send
             + 'static,
     {
-        self.run_domain(workload, operation)
+        self.run_domain(workload, false, operation)
             .await
             .map_err(E::from)?
     }
@@ -92,6 +107,7 @@ impl DatabaseRuntime {
     async fn run_domain<R, E, F>(
         &self,
         workload: DatabaseWorkload,
+        rebuildable_projection: bool,
         operation: F,
     ) -> Result<Result<R, E>, PersistenceError>
     where
@@ -107,7 +123,15 @@ impl DatabaseRuntime {
             return Err(PersistenceError::NestedOperation);
         }
         let admission = self.admit(workload).await?;
-        let acquire = self.inner.pool.get_owned();
+        let pool = if rebuildable_projection {
+            self.inner
+                .projection_pool
+                .as_ref()
+                .unwrap_or(&self.inner.pool)
+        } else {
+            &self.inner.pool
+        };
+        let acquire = pool.get_owned();
         let mut connection =
             match tokio::time::timeout(self.inner.queue_wait_timeout, acquire).await {
                 Ok(Ok(connection)) => connection,

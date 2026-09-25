@@ -28,6 +28,9 @@ pub(crate) const REQUEST_DIAGNOSTIC_CONTEXT_VERSION: &str = "20260922100000";
 pub(crate) const DIAGNOSTIC_TEMPLATE_V2_VERSION: &str = "20260923100000";
 pub(crate) const R105_R109_CHANNELS_VERSION: &str = "20260923110000";
 pub(crate) const PERIODIC_PRICING_VERSION: &str = "20260923120000";
+pub(crate) const HOME_USAGE_ACCOUNTING_VERSION: &str = "20260924120000";
+pub(crate) const USD_AMOUNT_KIND_VERSION: &str = "20260924130000";
+pub(crate) const STATISTICS_ROLLUPS_VERSION: &str = "20260924140000";
 pub(crate) const SQLITE_R102_MIGRATIONS: EmbeddedMigrations =
     embed_migrations!("migrations/sqlite_r102");
 pub(crate) const POSTGRES_R102_MIGRATIONS: EmbeddedMigrations =
@@ -64,6 +67,9 @@ enum MigrationState {
     RequestDiagnosticContext,
     DiagnosticTemplateV2,
     R105R109Channels,
+    PeriodicPricing,
+    HomeUsageAccounting,
+    UsdAmountKind,
     Current,
 }
 
@@ -77,7 +83,7 @@ impl fmt::Display for MigrationRegistrationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} database has an unknown or non-contiguous migration registration {:?}; expected an empty registration or a prefix of [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}]",
+            "{} database has an unknown or non-contiguous migration registration {:?}; expected an empty registration or a prefix of [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}]",
             self.backend,
             self.versions,
             R101_BASELINE_VERSION,
@@ -92,7 +98,10 @@ impl fmt::Display for MigrationRegistrationError {
             REQUEST_DIAGNOSTIC_CONTEXT_VERSION,
             DIAGNOSTIC_TEMPLATE_V2_VERSION,
             R105_R109_CHANNELS_VERSION,
-            PERIODIC_PRICING_VERSION
+            PERIODIC_PRICING_VERSION,
+            HOME_USAGE_ACCOUNTING_VERSION,
+            USD_AMOUNT_KIND_VERSION,
+            STATISTICS_ROLLUPS_VERSION
         )
     }
 }
@@ -103,159 +112,57 @@ fn classify_versions(
     backend: &'static str,
     versions: Vec<String>,
 ) -> MigrationBootstrapResult<MigrationState> {
-    let state = match versions.as_slice() {
-        [] => MigrationState::Empty,
-        [r101] if r101 == R101_BASELINE_VERSION => MigrationState::R101,
-        [r101, r103] if r101 == R101_BASELINE_VERSION && r103 == R103_POLICY_VERSION => {
-            MigrationState::R103
-        }
-        [r101, r103, r102]
-            if r101 == R101_BASELINE_VERSION
-                && r103 == R103_POLICY_VERSION
-                && r102 == R102_INCREMENT_VERSION =>
-        {
-            MigrationState::R102
-        }
-        [r101, r103, r102, binding]
-            if r101 == R101_BASELINE_VERSION
-                && r103 == R103_POLICY_VERSION
-                && r102 == R102_INCREMENT_VERSION
-                && binding == RATE_CARD_ROOT_BINDING_VERSION =>
-        {
-            MigrationState::RateCardRootBinding
-        }
-        [r101, r103, r102, binding, channels]
-            if r101 == R101_BASELINE_VERSION
-                && r103 == R103_POLICY_VERSION
-                && r102 == R102_INCREMENT_VERSION
-                && binding == RATE_CARD_ROOT_BINDING_VERSION
-                && channels == R106_R108_CHANNELS_VERSION =>
-        {
-            MigrationState::R106R108Channels
-        }
-        [r101, r103, r102, binding, channels, r10407]
-            if r101 == R101_BASELINE_VERSION
-                && r103 == R103_POLICY_VERSION
-                && r102 == R102_INCREMENT_VERSION
-                && binding == RATE_CARD_ROOT_BINDING_VERSION
-                && channels == R106_R108_CHANNELS_VERSION
-                && r10407 == R104_R107_CHANNELS_VERSION =>
-        {
-            MigrationState::R104R107Channels
-        }
-        [
-            r101,
-            r103,
-            r102,
-            binding,
-            channels,
-            r10407,
-            billing_defaults,
-        ] if r101 == R101_BASELINE_VERSION
-            && r103 == R103_POLICY_VERSION
-            && r102 == R102_INCREMENT_VERSION
-            && binding == RATE_CARD_ROOT_BINDING_VERSION
-            && channels == R106_R108_CHANNELS_VERSION
-            && r10407 == R104_R107_CHANNELS_VERSION
-            && billing_defaults == BILLING_PROFILE_DEFAULTS_VERSION =>
-        {
-            MigrationState::BillingProfileDefaults
-        }
-        [
-            r101,
-            r103,
-            r102,
-            binding,
-            channels,
-            r10407,
-            billing_defaults,
-            snapshot_invariants,
-        ] if r101 == R101_BASELINE_VERSION
-            && r103 == R103_POLICY_VERSION
-            && r102 == R102_INCREMENT_VERSION
-            && binding == RATE_CARD_ROOT_BINDING_VERSION
-            && channels == R106_R108_CHANNELS_VERSION
-            && r10407 == R104_R107_CHANNELS_VERSION
-            && billing_defaults == BILLING_PROFILE_DEFAULTS_VERSION
-            && snapshot_invariants == REQUEST_CHANNEL_SNAPSHOT_INVARIANTS_VERSION =>
-        {
-            MigrationState::RequestChannelSnapshotInvariants
-        }
-        [
-            r101,
-            r103,
-            r102,
-            binding,
-            channels,
-            r10407,
-            billing_defaults,
-            snapshot_invariants,
-            diagnostic_settings,
-        ] if r101 == R101_BASELINE_VERSION
-            && r103 == R103_POLICY_VERSION
-            && r102 == R102_INCREMENT_VERSION
-            && binding == RATE_CARD_ROOT_BINDING_VERSION
-            && channels == R106_R108_CHANNELS_VERSION
-            && r10407 == R104_R107_CHANNELS_VERSION
-            && billing_defaults == BILLING_PROFILE_DEFAULTS_VERSION
-            && snapshot_invariants == REQUEST_CHANNEL_SNAPSHOT_INVARIANTS_VERSION
-            && diagnostic_settings == DIAGNOSTIC_SETTINGS_VERSION =>
-        {
-            MigrationState::DiagnosticSettings
-        }
-        [
-            r101,
-            r103,
-            r102,
-            binding,
-            channels,
-            r10407,
-            billing_defaults,
-            snapshot_invariants,
-            diagnostic_settings,
-            diagnostic_context,
-        ] if r101 == R101_BASELINE_VERSION
-            && r103 == R103_POLICY_VERSION
-            && r102 == R102_INCREMENT_VERSION
-            && binding == RATE_CARD_ROOT_BINDING_VERSION
-            && channels == R106_R108_CHANNELS_VERSION
-            && r10407 == R104_R107_CHANNELS_VERSION
-            && billing_defaults == BILLING_PROFILE_DEFAULTS_VERSION
-            && snapshot_invariants == REQUEST_CHANNEL_SNAPSHOT_INVARIANTS_VERSION
-            && diagnostic_settings == DIAGNOSTIC_SETTINGS_VERSION
-            && diagnostic_context == REQUEST_DIAGNOSTIC_CONTEXT_VERSION =>
-        {
-            MigrationState::RequestDiagnosticContext
-        }
-        [prefix @ .., version]
-            if prefix.len() == 10
-                && version == DIAGNOSTIC_TEMPLATE_V2_VERSION
-                && classify_versions(backend, prefix.to_vec())?
-                    == MigrationState::RequestDiagnosticContext =>
-        {
-            MigrationState::DiagnosticTemplateV2
-        }
-        [prefix @ .., version]
-            if prefix.len() == 11
-                && version == R105_R109_CHANNELS_VERSION
-                && classify_versions(backend, prefix.to_vec())?
-                    == MigrationState::DiagnosticTemplateV2 =>
-        {
-            MigrationState::R105R109Channels
-        }
-        [prefix @ .., version]
-            if prefix.len() == 12
-                && version == PERIODIC_PRICING_VERSION
-                && classify_versions(backend, prefix.to_vec())?
-                    == MigrationState::R105R109Channels =>
-        {
-            MigrationState::Current
-        }
-        _ => {
-            return Err(Box::new(MigrationRegistrationError { backend, versions }));
-        }
-    };
-    Ok(state)
+    const CHAIN: &[(&str, MigrationState)] = &[
+        (R101_BASELINE_VERSION, MigrationState::R101),
+        (R103_POLICY_VERSION, MigrationState::R103),
+        (R102_INCREMENT_VERSION, MigrationState::R102),
+        (
+            RATE_CARD_ROOT_BINDING_VERSION,
+            MigrationState::RateCardRootBinding,
+        ),
+        (R106_R108_CHANNELS_VERSION, MigrationState::R106R108Channels),
+        (R104_R107_CHANNELS_VERSION, MigrationState::R104R107Channels),
+        (
+            BILLING_PROFILE_DEFAULTS_VERSION,
+            MigrationState::BillingProfileDefaults,
+        ),
+        (
+            REQUEST_CHANNEL_SNAPSHOT_INVARIANTS_VERSION,
+            MigrationState::RequestChannelSnapshotInvariants,
+        ),
+        (
+            DIAGNOSTIC_SETTINGS_VERSION,
+            MigrationState::DiagnosticSettings,
+        ),
+        (
+            REQUEST_DIAGNOSTIC_CONTEXT_VERSION,
+            MigrationState::RequestDiagnosticContext,
+        ),
+        (
+            DIAGNOSTIC_TEMPLATE_V2_VERSION,
+            MigrationState::DiagnosticTemplateV2,
+        ),
+        (R105_R109_CHANNELS_VERSION, MigrationState::R105R109Channels),
+        (PERIODIC_PRICING_VERSION, MigrationState::PeriodicPricing),
+        (
+            HOME_USAGE_ACCOUNTING_VERSION,
+            MigrationState::HomeUsageAccounting,
+        ),
+        (USD_AMOUNT_KIND_VERSION, MigrationState::UsdAmountKind),
+        (STATISTICS_ROLLUPS_VERSION, MigrationState::Current),
+    ];
+    if versions.len() > CHAIN.len()
+        || versions
+            .iter()
+            .zip(CHAIN)
+            .any(|(actual, (expected, _))| actual != expected)
+    {
+        return Err(Box::new(MigrationRegistrationError { backend, versions }));
+    }
+    Ok(versions
+        .len()
+        .checked_sub(1)
+        .map_or(MigrationState::Empty, |index| CHAIN[index].1))
 }
 
 fn sqlite_registered_versions(
@@ -536,6 +443,34 @@ mod tests {
                         DIAGNOSTIC_TEMPLATE_V2_VERSION,
                         R105_R109_CHANNELS_VERSION,
                         PERIODIC_PRICING_VERSION,
+                    ]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect()
+                )
+                .unwrap(),
+                MigrationState::PeriodicPricing
+            );
+            assert_eq!(
+                classify_versions(
+                    backend,
+                    [
+                        R101_BASELINE_VERSION,
+                        R103_POLICY_VERSION,
+                        R102_INCREMENT_VERSION,
+                        RATE_CARD_ROOT_BINDING_VERSION,
+                        R106_R108_CHANNELS_VERSION,
+                        R104_R107_CHANNELS_VERSION,
+                        BILLING_PROFILE_DEFAULTS_VERSION,
+                        REQUEST_CHANNEL_SNAPSHOT_INVARIANTS_VERSION,
+                        DIAGNOSTIC_SETTINGS_VERSION,
+                        REQUEST_DIAGNOSTIC_CONTEXT_VERSION,
+                        DIAGNOSTIC_TEMPLATE_V2_VERSION,
+                        R105_R109_CHANNELS_VERSION,
+                        PERIODIC_PRICING_VERSION,
+                        HOME_USAGE_ACCOUNTING_VERSION,
+                        USD_AMOUNT_KIND_VERSION,
+                        STATISTICS_ROLLUPS_VERSION,
                     ]
                     .into_iter()
                     .map(str::to_owned)

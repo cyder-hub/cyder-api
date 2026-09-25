@@ -60,6 +60,21 @@ CASES = [
 ]
 
 
+# The physical column retains old values for immutable history. New policies
+# support either binding state; strict wallet admission belongs to runtime.
+CASES += [
+    (f"accounting_{mode}_{binding}",
+     f"INSERT INTO model_billing_profile_version VALUES(5003,501,101,2,'{mode}',{binding},2);", True)
+    for mode in ("VALUATION_ONLY", "WALLET_ONLY", "COST_ONLY", "WALLET_AND_COST")
+    for binding in ("NULL", "402")
+]
+CASES += [
+    ("accounting_unknown", "INSERT INTO model_billing_profile_version VALUES(5003,501,101,2,'UNCLASSIFIED',402,2);", False),
+    ("accounting_scene_mismatch", "INSERT INTO model_billing_profile_version VALUES(5003,501,101,2,'COST_ONLY',401,2);", False),
+    ("accounting_immutable", "INSERT INTO model_billing_profile_version VALUES(5003,501,101,2,'COST_ONLY',402,2);UPDATE model_billing_profile_version SET billing_mode='WALLET_ONLY' WHERE id=5003;", False),
+]
+
+
 def periodic_graph(backend: str) -> str:
     digest = "decode(repeat('11',32),'hex')" if backend == "postgres" else "X'" + "11" * 32 + "'"
     return f"""

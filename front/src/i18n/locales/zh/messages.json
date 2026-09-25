@@ -241,7 +241,7 @@
     }
   },
   "dashboard": {
-    "title": "仪表盘",
+    "title": "首页",
     "period": {
       "ranges": {
         "today": "今天",
@@ -548,7 +548,8 @@
     "CNY": "人民币"
   },
   "sidebar": {
-    "dashboard": "仪表盘",
+    "dashboard": "首页",
+    "usageStatistics": "使用统计",
     "model": "模型库",
     "logicalModel": "逻辑模型",
     "record": "记录",
@@ -991,7 +992,7 @@
       "apiKey": "API Key",
       "usage": "用量",
       "cacheRate": "缓存率",
-      "cost": "消费金额",
+      "cost": "计价金额",
       "estimated": "预计",
       "free": "免费",
       "input": "输入",
@@ -2441,32 +2442,32 @@
     }
   },
   "modelBilling": {
-    "label": "计费模式",
-    "statusAria": "计费模式 {mode}；就绪状态 {readiness}",
+    "label": "钱包策略",
+    "statusAria": "钱包策略 {mode}；就绪状态 {readiness}",
     "readinessTitle": "已保存的计费就绪状态",
     "serverOwnedHelp": "此状态由服务端在重新加载后返回，不从表单草稿自行推断。",
     "openRateCard": "配置 Rate Card",
-    "futureOnlyHelp": "切换计费模式仅影响未来请求；历史 CostFact 与额度结算保持不变。",
+    "futureOnlyHelp": "切换钱包或成本策略仅影响未来请求；历史计价与额度结算保持不变。",
     "mode": {
-      "FREE": "FREE",
-      "METERED": "METERED"
+      "FREE": "不扣钱包",
+      "METERED": "扣减钱包"
     },
     "modeHelp": {
-      "FREE": "FREE 请求不要求 Rate Card、FX 或额度准入。",
-      "METERED": "价格未就绪时仍可保存 METERED；缺失前置条件会明确显示，请求会在上游发送前失败。"
+      "FREE": "不要求钱包准入；绑定的 Rate Card 仍可用于计价。",
+      "METERED": "价格未就绪时仍可保存扣钱包策略；缺失前置条件会明确显示，请求会在上游发送前失败。"
     },
     "readiness": {
       "FREE": {
-        "label": "FREE",
-        "description": "已保存模型为免费模式；Rate Card 与 FX 均为可选。"
+        "label": "不扣钱包",
+        "description": "派发不强制绑定费率卡，但已绑定的费率卡仍可计价；成本归属遵循已保存策略。"
       },
       "METERED_READY": {
-        "label": "计费已就绪",
+        "label": "钱包扣减就绪",
         "description": "当前 Rate Card 与全局 FX fact 已存在；请求仍会在发送时检查具体汇率对与额度。"
       },
       "RATE_CARD_NOT_READY": {
         "label": "Rate Card 未就绪",
-        "description": "已保存的 METERED 模型没有当前生效的 Rate Card；请求运行前需先绑定或发布。"
+        "description": "已保存的扣钱包场景没有当前生效的 Rate Card；请求运行前需先绑定或发布。"
       },
       "FX_NOT_READY": {
         "label": "FX 未就绪",
@@ -2503,8 +2504,13 @@
       "kind": "类型",
       "realModel": "真实模型",
       "billing": "计费",
-      "billingFree": "免费",
-      "billingMetered": "付费",
+      "billingFree": "不扣钱包",
+      "billingMetered": "扣减钱包",
+      "costPolicy": {
+        "INCLUDED": "计入成本",
+        "EXCLUDED": "不计成本",
+        "MIXED": "成本策略混合"
+      },
       "billingUnbound": "未绑定费率卡",
       "channel": "渠道类型",
       "capabilities": "能力",
@@ -4271,11 +4277,19 @@
     "billingMode": "计费模式",
     "free": "免费",
     "metered": "计费",
-    "freeBindingHint": "FREE 不会收费；可保留费率卡绑定，以便之后切换为 METERED。",
+    "walletDebit": "扣减钱包",
+    "walletDebitHint": "派发前要求有效费率卡与钱包条件，仅扣减实际结算金额。",
+    "includeCost": "计入成本",
+    "includeCostHint": "按计价金额归入成本，与是否扣减钱包分别控制。",
+    "walletOn": "扣减钱包",
+    "walletOff": "不扣钱包",
+    "costOn": "计入成本",
+    "costOff": "不计成本",
+    "freeBindingHint": "不扣减钱包时仍可按绑定费率卡计算计价金额；成本归属独立保存。",
     "searchRateCard": "搜索匹配费率卡",
     "rateCard": "费率卡",
     "unbound": "不绑定费率卡",
-    "effectiveVersionAutomatic": "请求执行时自动使用该费率卡唯一的当前生效版本；没有有效版本时，METERED 请求会被拒绝。",
+    "effectiveVersionAutomatic": "请求执行时自动使用该费率卡唯一的当前生效版本；没有有效版本时，扣减钱包的请求会被拒绝。",
     "clearBinding": "清除绑定",
     "selectors": {
       "request": "请求次数",
@@ -4291,7 +4305,7 @@
     },
     "errors": {
       "loadCards": "无法加载匹配的费率卡。",
-      "meteredBinding": "METERED 必须绑定费率卡。",
+      "meteredBinding": "扣减钱包必须绑定费率卡。",
       "saveScene": "无法保存计费场景。",
       "create": "无法创建费率卡。"
     },
@@ -4307,12 +4321,29 @@
     "diagnosticStep": "用例步骤",
     "apiKey": "API Key",
     "usage": "用量证据",
-    "usageAndCost": "用量与费用",
+    "usageAndCost": "用量与金额",
     "costTotal": "总费用",
     "freeRequest": "免费",
+    "valuationAmount": "计价金额",
+    "attributedCost": "成本",
+    "walletDebit": "钱包扣减",
+    "noKnownValuation": "暂无已知金额",
+    "noAttributedCost": "未计入成本",
+    "noPersistedDebit": "无已落库扣款",
+    "walletNotEnabled": "未启用钱包扣减",
+    "debitBreakdownUnavailable": "钱包流水扣款暂无可核验的组件分解。",
+    "partialAmount": "{count} 个组件金额未知，当前只显示已知小计。",
+    "unclassifiedCost": "{count} 个历史组件的成本归属未分类。",
+    "legacyUnvalued": "历史请求：未记录计价金额",
+    "partialValuation": "部分 {amount}",
+    "componentAmounts": "组件金额",
+    "costAttribution": {
+      "EXCLUDED": "不计入",
+      "UNCLASSIFIED": "未分类"
+    },
     "usageItem": "用量项",
     "rateCardPrice": "费率卡价格",
-    "lineAmount": "单项费用",
+    "lineAmount": "单项计价",
     "tokensUnit": "Tokens",
     "imagesUnit": "张图片",
     "unknownQuantity": "用量未知",
@@ -4421,6 +4452,128 @@
     "failed": "失败",
     "finished": "完成时间",
     "noBackfill": "尚无 USD 回填记录。"
+  },
+  "homeStats": {
+    "loading": "正在加载今日网关统计…",
+    "loadFailed": "统计数据刷新失败",
+    "retry": "重试",
+    "noValidData": "暂无有效数据",
+    "noDataTime": "尚无已投影数据",
+    "dataUpdated": "数据更新于：{value}",
+    "snapshotAt": "查询快照：{value}",
+    "providers": "渠道",
+    "models": "物理模型",
+    "apiKeys": "API KEY",
+    "cards": {
+      "requests": "今日请求",
+      "tokens": "今日 Token",
+      "money": "今日金额",
+      "cache": "今日缓存命中率"
+    },
+    "groups": {
+      "token": "Token",
+      "request": "请求次数",
+      "money": "金额",
+      "ttft": "首 Token 耗时"
+    },
+    "states": {
+      "BUILDING": "统计正在重建",
+      "LAGGING": "统计投影正在追赶",
+      "READY": "统计数据已同步",
+      "UNKNOWN": "金额未知",
+      "PARTIAL": "部分金额",
+      "COMPLETE": "完整"
+    },
+    "requests": "请求数",
+    "success": "成功",
+    "failureIncludesCancelled": "失败（含取消）",
+    "totalInput": "总输入",
+    "uncachedInput": "非缓存输入",
+    "cacheRead": "缓存读取",
+    "cacheWrite": "缓存写入",
+    "output": "输出",
+    "knownUsd": "已知 USD 小计",
+    "sourceAmount": "原币金额",
+    "coverage": "覆盖状态",
+    "complete": "完整",
+    "partial": "部分",
+    "averageTtft": "平均 TTFT",
+    "validSamples": "有效样本",
+    "lifetimeRequests": "保留历史请求",
+    "lifetimeInput": "历史输入",
+    "lifetimeOutput": "历史输出",
+    "lifetimeCache": "历史缓存命中率",
+    "moneyMetric": "金额口径",
+    "valuation": "计价金额",
+    "cost": "成本",
+    "todayTrend": "今日 · 5 分钟趋势",
+    "topFive": "渠道 / 模型组合 TOP5",
+    "fastestTtft": "平均 TTFT 最快 TOP5",
+    "deleted": "（已删除）"
+  },
+  "usageStatistics": {
+    "title": "使用统计",
+    "loading": "正在加载使用统计…",
+    "refreshing": "正在更新上一快照",
+    "optionsFailed": "无法加载筛选选项",
+    "allEntities": "全部",
+    "providerModel": "渠道 / 模型",
+    "apiKey": "API KEY",
+    "search": "搜索",
+    "searchProviders": "按名称搜索渠道",
+    "searchModels": "按名称搜索模型",
+    "searchApiKeys": "按名称搜索 API KEY",
+    "moreProviders": "更多渠道",
+    "moreModels": "更多模型",
+    "moreApiKeys": "更多 API KEY",
+    "moreFilters": "更多筛选",
+    "trend": "趋势",
+    "combinationTop": "渠道 / 模型 TOP10",
+    "apiKeyTop": "API KEY TOP10",
+    "totalTokens": "已知总 Token",
+    "cards": { "requests": "请求次数", "tokens": "Token 用量", "latency": "平均用时" },
+    "filters": { "protocol": "协议", "operation": "操作", "wallet": "钱包策略", "cost": "成本归属" },
+    "metrics": { "VALUATION": "计价金额", "COST": "成本", "WALLET_DEBIT": "钱包扣减" },
+    "values": {
+      "OPENAI": "OpenAI", "RESPONSES": "Responses", "ANTHROPIC": "Anthropic", "GEMINI": "Gemini",
+      "CONVERSATION": "对话", "IMAGE_GENERATION": "图片生成", "IMAGE_EDIT": "图片编辑",
+      "EMBEDDING": "Embedding", "RERANK": "Rerank", "COUNT_TOKENS": "Token 计数",
+      "DEBIT": "已扣款", "NO_DEBIT": "未扣款",
+      "INCLUDED": "计入", "EXCLUDED": "排除", "UNCLASSIFIED": "历史未分类"
+    }
+  },
+  "statisticsTime": {
+    "title": "统计时间范围",
+    "start": "开始时间",
+    "end": "结束时间",
+    "startDate": "开始日期",
+    "endDate": "结束日期",
+    "startTime": "开始时刻",
+    "endTime": "结束时刻",
+    "pickStart": "选择开始日期",
+    "pickEnd": "选择结束日期",
+    "offset": "UTC 偏移量",
+    "chooseOffset": "选择对应的 UTC 偏移量",
+    "apply": "应用自定义时间",
+    "presets": {
+      "TODAY": "今天",
+      "YESTERDAY": "昨天",
+      "THIS_WEEK": "本周",
+      "LAST_SEVEN_DAYS": "最近 7 天",
+      "LAST_THIRTY_DAYS": "最近 30 天",
+      "THIS_MONTH": "本月",
+      "LAST_MONTH": "上月"
+    },
+    "errors": {
+      "INVALID_LOCAL_DATETIME": "请输入有效的日期和时间。",
+      "NONEXISTENT_LOCAL_DATETIME": "该本地时间在应用时区中不存在。",
+      "AMBIGUOUS_LOCAL_DATETIME": "请选择此时间对应的 UTC 偏移量。",
+      "INVALID_OFFSET": "请选择有效的 UTC 偏移量。",
+      "FUTURE_END": "结束时间不能晚于当前时间。",
+      "RANGE_TOO_LARGE": "时间范围超过允许上限。",
+      "INVALID_BOUNDS": "结束时间必须晚于开始时间。",
+      "INVALID_TIMEZONE": "应用时区暂不可用。"
+    }
   },
   "dashboardV2": {
     "requests": "今日请求",

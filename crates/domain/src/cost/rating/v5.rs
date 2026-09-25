@@ -182,7 +182,7 @@ pub enum FrozenRateCardAny {
 }
 
 impl FrozenRateCardAny {
-    fn selected_v2_card(
+    pub(super) fn selected_v2_card(
         &self,
         scene: crate::model::BillingScene,
         pricing_at: i64,

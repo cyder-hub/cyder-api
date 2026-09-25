@@ -5,7 +5,7 @@ use cyder_transform::wire_usage::{WireFinality, WireUsageObservation};
 pub(crate) fn project_request_usage_v2(
     wire_usage: Option<&WireUsageObservation>,
     wire_usage_finality: WireFinality,
-    rating: &cyder_domain::cost::rating::v4::RatingContextV3,
+    identities: &[cyder_domain::usage::v2::UsageComponentIdentity],
     native_components: Vec<cyder_domain::usage::v2::UsageComponentObservation>,
     succeeded: bool,
     downstream_formed: bool,
@@ -21,11 +21,9 @@ pub(crate) fn project_request_usage_v2(
         WireDetail, WireEvidenceSource, WireMeter, WireUsageProfile, WireValue,
     };
     use std::collections::BTreeMap;
-    let identity = rating
-        .components()
+    let identity = identities
         .first()
-        .ok_or("rating context has no primary component")?
-        .identity
+        .ok_or("usage projection has no primary component")?
         .clone();
     let profile_for_scene = |scene| match scene {
         cyder_domain::model::BillingScene::Conversation => {
@@ -286,26 +284,22 @@ pub(crate) fn project_request_usage_v2(
     observation
         .add_component(component)
         .map_err(|_| "invalid V2 request usage")?;
-    for context in rating
-        .components()
+    for identity in identities
         .iter()
-        .filter(|context| context.identity.component_id != identity.component_id)
+        .filter(|candidate| candidate.component_id != identity.component_id)
     {
-        let component =
-            if let Some(mut native) = native_components.remove(&context.identity.component_id) {
-                if downstream_formed && succeeded {
-                    native.mark_final_images_downstream_materialized();
-                }
-                native
-            } else {
-                let mut missing = UsageComponentObservation::new(
-                    context.identity.clone(),
-                    profile_for_scene(context.identity.scene),
-                )
-                .map_err(|_| "invalid V2 usage component")?;
-                missing.observe_terminal();
-                missing
-            };
+        let component = if let Some(mut native) = native_components.remove(&identity.component_id) {
+            if downstream_formed && succeeded {
+                native.mark_final_images_downstream_materialized();
+            }
+            native
+        } else {
+            let mut missing =
+                UsageComponentObservation::new(identity.clone(), profile_for_scene(identity.scene))
+                    .map_err(|_| "invalid V2 usage component")?;
+            missing.observe_terminal();
+            missing
+        };
         observation
             .add_component(component)
             .map_err(|_| "invalid V2 request usage")?;
@@ -328,10 +322,6 @@ pub(crate) fn project_request_usage_v2(
 mod tests {
     use super::*;
     use cyder_domain::{
-        cost::{
-            rate_card::CurrencyCode,
-            rating::v4::{ComponentBillingContextV3, ComponentRatingContextV3, RatingContextV3},
-        },
         model::BillingScene,
         usage::v2::{
             IMAGE_OUTPUT_FINAL, TOKEN_INPUT_STANDARD, TOKEN_INPUT_TOTAL, UsageComponentIdentity,
@@ -345,31 +335,20 @@ mod tests {
         },
     };
 
-    fn rating(scene: BillingScene) -> RatingContextV3 {
-        let identity = UsageComponentIdentity::new(
-            1,
-            UsageComponentRole::Primary,
-            scene,
-            10,
-            20,
-            30,
-            "public",
-            "native",
-        )
-        .unwrap();
-        let currency = CurrencyCode::parse("USD").unwrap();
-        let component = ComponentRatingContextV3::try_new(
-            identity,
-            ComponentBillingContextV3::Free {
-                retained_rate_card_id: None,
-                retained_rate_card_version_id: None,
-            },
-            None,
-            &currency,
-            100,
-        )
-        .unwrap();
-        RatingContextV3::try_new("request-1", 100, currency, vec![component]).unwrap()
+    fn rating(scene: BillingScene) -> Vec<UsageComponentIdentity> {
+        vec![
+            UsageComponentIdentity::new(
+                1,
+                UsageComponentRole::Primary,
+                scene,
+                10,
+                20,
+                30,
+                "public",
+                "native",
+            )
+            .unwrap(),
+        ]
     }
 
     #[test]
@@ -573,7 +552,7 @@ mod tests {
         let response =
             NativeImagesResponse::parse(br#"{"created":1,"data":[{"b64_json":"AA=="}]}"#).unwrap();
         let native = observe_native_images_usage(
-            rating.components()[0].identity.clone(),
+            rating[0].clone(),
             UsageProducerProfileV2::OpenAiImages,
             &response,
             None,
@@ -602,9 +581,7 @@ mod tests {
         });
         let mut reducer = cyder_transform::gemini_images::GeminiNativeImageReducer::default();
         reducer.observe_chunk(&response).unwrap();
-        let native = reducer
-            .usage_observation(rating.components()[0].identity.clone())
-            .unwrap();
+        let native = reducer.usage_observation(rating[0].clone()).unwrap();
         let mut wire =
             WireUsageObservation::dispatched(WireUsageProfile::CliproxyapiGeminiConversation);
         wire.observe_meter(

@@ -74,3 +74,39 @@ path = "tests/periodic_pricing_repository.rs"
 [[test]]
 name = "legacy_schedule_check"
 path = "tests/legacy_schedule_check.rs"
+
+[[test]]
+name = "home_usage_accounting_baseline"
+path = "tests/home_usage_accounting_baseline.rs"
+
+[[test]]
+name = "accounting_migration"
+path = "tests/accounting_migration.rs"
+
+[[test]]
+name = "accounting_terminal"
+path = "tests/accounting_terminal.rs"
+
+[[test]]
+name = "usd_amount_kind_migration"
+path = "tests/usd_amount_kind_migration.rs"
+
+[[test]]
+name = "home_usage_accounting"
+path = "tests/home_usage_accounting.rs"
+
+[[test]]
+name = "statistics_recovery"
+path = "tests/statistics_recovery.rs"
+
+[[test]]
+name = "statistics_context"
+path = "tests/statistics_context.rs"
+
+[[test]]
+name = "statistics_snapshot"
+path = "tests/statistics_snapshot.rs"
+
+[[test]]
+name = "statistics_performance"
+path = "tests/statistics_performance.rs"

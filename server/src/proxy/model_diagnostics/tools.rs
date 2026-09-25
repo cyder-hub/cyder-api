@@ -1480,9 +1480,8 @@ mod tests {
             assert_eq!(summary.request_ids.len(), 2);
             assert_eq!(summary.request_statuses, [RequestRecordStatus::Success; 2]);
             assert_eq!(summary.component_count, 2);
-            assert_eq!(summary.unknown_cost_request_count, 0);
-            assert_eq!(summary.known_cost_totals.len(), 1);
-            assert_eq!(summary.known_cost_totals[0].1.get(), 0);
+            assert_eq!(summary.unknown_cost_request_count, 2);
+            assert!(summary.known_cost_totals.is_empty());
             let requests = upstream.requests().await;
             assert_eq!(requests.len(), 2);
             let second_wire: Value = serde_json::from_slice(&requests[1].body).unwrap();

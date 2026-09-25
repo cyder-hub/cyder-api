@@ -1002,7 +1002,8 @@ pub enum RateCardV2Error {
     Overflow,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum PriceSelectionError {
     #[error("pricing_at is invalid")]
     InvalidTimestamp,

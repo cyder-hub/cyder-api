@@ -2,7 +2,9 @@ use super::r_periodic_boundary::{install_periodic_card, profile, schedule_payloa
 use super::*;
 use cyder_database::{
     catalog_v2::CatalogV2Repository, pricing_schedule::PricingScheduleRepository,
+    statistics::StatisticsRepository, terminal_v19::TerminalStoreV19,
 };
+use cyder_domain::cost::accounting::CostAttribution;
 use cyder_domain::cost::rate_card::{
     CurrencyCode,
     v2::RateCardRootV2,
@@ -26,6 +28,12 @@ struct StoredEvidence {
     debit_amount_picos: i64,
 }
 
+#[derive(QueryableByName)]
+struct StoredFingerprint {
+    #[diesel(sql_type = Binary)]
+    fingerprint: Vec<u8>,
+}
+
 async fn assert_persisted_price(
     fixture: &ImageRouterFixture,
     request_id: &str,
@@ -38,7 +46,7 @@ async fn assert_persisted_price(
     matched: bool,
 ) -> Vec<u8> {
     fixture
-        .assert_v17(request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v19(request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     let record = QueryV2Repository::get_request(fixture.database(), request_id.to_owned())
         .await
@@ -195,8 +203,8 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
             BillingScene::Conversation,
             UpdateBillingProfileInput {
                 expected_revision: 0,
-                draft: ModelBillingProfileDraft {
-                    mode: BillingMode::Metered,
+                draft: ModelAccountingProfileDraft {
+                    accounting_mode: AccountingMode::WalletAndCost,
                     rate_card_id: Some(second_card_id),
                 },
             },
@@ -306,6 +314,7 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
         second_card_digest
     );
 
+    let mut last_prior_received_at = 0;
     for (index, (model_name, card_id, card_version_id, amount)) in [
         (
             fixture.requested_model(),
@@ -346,6 +355,10 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
         )
         .await;
         assert_ne!(fingerprint, fingerprints[index]);
+        let record = QueryV2Repository::get_request(fixture.database(), request_id)
+            .await
+            .unwrap();
+        last_prior_received_at = last_prior_received_at.max(record.received_at);
     }
     let legacy =
         CatalogV2Repository::check_legacy_schedules(runtime, chrono::Utc::now().timestamp_millis())
@@ -356,7 +369,136 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
     assert_eq!(legacy.version_count, 2);
     assert!(legacy.details.is_empty());
     assert!(legacy.configuration_transition_ready);
-    assert_eq!(upstream.requests().await.len(), 4);
+
+    let start_ms = last_prior_received_at + 1;
+    let mut connection = SqliteConnection::establish(fixture.database.database_url()).unwrap();
+    let mut mode_fingerprints = Vec::new();
+    for mode in AccountingMode::ALL {
+        let detail = fixture
+            .app_state
+            .admin()
+            .model
+            .get_model_detail(fixture.physical_model_id)
+            .await
+            .unwrap();
+        let current = detail
+            .model
+            .billing_profiles
+            .iter()
+            .find(|profile| profile.scene == BillingScene::Conversation)
+            .unwrap();
+        fixture
+            .app_state
+            .admin()
+            .model
+            .update_billing_profile(
+                fixture.physical_model_id,
+                BillingScene::Conversation,
+                UpdateBillingProfileInput {
+                    expected_revision: current.revision,
+                    draft: ModelAccountingProfileDraft {
+                        accounting_mode: mode,
+                        rate_card_id: Some(first_card_id),
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        let (response, request_id) = fixture.post_json(
+            "/openai/v1/chat/completions",
+            json!({"model":fixture.requested_model(),"messages":[{"role":"user","content":"mode check"}]}),
+        ).await;
+        let (status, body) = consume(response).await;
+        assert_eq!(status, StatusCode::OK, "{mode:?}: {body}");
+        fixture
+            .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
+            .await;
+        let record = QueryV2Repository::get_request(fixture.database(), request_id.clone())
+            .await
+            .unwrap();
+        let components =
+            QueryV2Repository::load_cost_components(fixture.database(), record.record_id)
+                .await
+                .unwrap();
+        assert_eq!(components.len(), 1);
+        assert_eq!(components[0].source_amount_picos, Some(20));
+        assert_eq!(components[0].rate_card_id, Some(first_card_id));
+        assert_eq!(
+            components[0].rate_card_version_id,
+            Some(first_card_version_id)
+        );
+        assert_eq!(components[0].rate_card_schema_version, Some(3));
+        let schedule = components[0].schedule.as_ref().unwrap();
+        assert_eq!(schedule.version_id, second_schedule_version_id);
+        assert_eq!(schedule.digest, second_schedule_digest);
+        assert!(!schedule.matched);
+        assert_eq!(components[0].wallet_debit_enabled, mode.requires_wallet());
+        assert_eq!(
+            components[0].cost_attribution,
+            if mode.includes_cost() {
+                CostAttribution::Included
+            } else {
+                CostAttribution::Excluded
+            }
+        );
+        let summary = TerminalStoreV19::load_summary(fixture.database(), request_id)
+            .await
+            .unwrap();
+        assert_eq!(summary.debit_count, i64::from(mode.requires_wallet()));
+        let stored = diesel::sql_query(
+            "SELECT input_fingerprint AS fingerprint FROM cost_fact WHERE request_record_id=?",
+        )
+        .bind::<BigInt, _>(record.record_id)
+        .get_result::<StoredFingerprint>(&mut connection)
+        .unwrap();
+        assert_ne!(stored.fingerprint, fingerprints[0]);
+        mode_fingerprints.push(stored.fingerprint);
+    }
+    for (index, fingerprint) in mode_fingerprints.iter().enumerate() {
+        assert!(
+            mode_fingerprints[..index]
+                .iter()
+                .all(|previous| previous != fingerprint)
+        );
+    }
+    assert_eq!(upstream.requests().await.len(), 8);
+    let pending = StatisticsRepository::pending_items(fixture.database(), 5_000)
+        .await
+        .unwrap();
+    if !pending.is_empty() {
+        let result = fixture.app_state.metrics().tick_statistics_worker().await;
+        assert_eq!(result.failed, 0);
+    }
+    let end_ms = chrono::Utc::now().timestamp_millis();
+    let tokens = fixture
+        .app_state
+        .admin()
+        .auth
+        .bootstrap("schedule accounting statistics password")
+        .await
+        .unwrap();
+    let page = super::accounting::manager_usage(
+        &fixture,
+        &tokens.access_token,
+        start_ms,
+        end_ms,
+        "VALUATION",
+        json!({}),
+    )
+    .await;
+    assert_eq!(page["request"]["total_count"], 4);
+    assert_eq!(page["money"]["totals"]["known_usd_picos"], "80");
+    let debit = super::accounting::manager_usage(
+        &fixture,
+        &tokens.access_token,
+        start_ms,
+        end_ms,
+        "WALLET_DEBIT",
+        json!({"wallet":"DEBIT"}),
+    )
+    .await;
+    assert_eq!(debit["request"]["total_count"], 2);
+    assert_eq!(debit["money"]["totals"]["known_usd_picos"], "40");
     fixture.close().await;
     upstream.stop().await;
 }

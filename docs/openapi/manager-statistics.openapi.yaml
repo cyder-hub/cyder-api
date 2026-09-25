@@ -1,0 +1,386 @@
+openapi: 3.1.0
+info:
+  title: Cyder Manager Home and Usage Statistics API
+  version: 1.0.0-home-usage
+  description: >-
+    Rebuildable request, token and three-measure money projections. All dates
+    use the server application's IANA timezone; range bounds are UTC milliseconds
+    in a half-open [start_ms,end_ms) interval. This is a Manager read API, not
+    an external provider invoice or ledger mutation API.
+x-cyder-default-cache-control: no-store
+servers:
+  - url: /
+security:
+  - managerAccessToken: []
+paths:
+  /ai/manager/api/statistics/context:
+    get:
+      operationId: getStatisticsContext
+      parameters:
+        - { name: entity_kind, in: query, schema: { $ref: '#/components/schemas/EntityKind' }, description: Defaults to PROVIDER. }
+        - { name: search, in: query, schema: { type: string, maxLength: 120 }, description: Defaults to empty. }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, maximum: 10000, default: 0 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+      responses:
+        '200': { $ref: '#/components/responses/ContextSuccess' }
+        default: { $ref: '#/components/responses/ManagerError' }
+  /ai/manager/api/statistics/resolve-range:
+    post:
+      operationId: resolveStatisticsRange
+      description: >-
+        Presets are resolved at each call. For a repeated local DST time, CUSTOM
+        returns allowed_offsets_seconds and requires an explicit matching offset;
+        nonexistent local times and future endpoints are rejected.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ResolveRequest' } } }
+      responses:
+        '200': { $ref: '#/components/responses/ResolveSuccess' }
+        '400': { $ref: '#/components/responses/RangeError' }
+        default: { $ref: '#/components/responses/ManagerError' }
+  /ai/manager/api/statistics/home:
+    post:
+      operationId: getHomeStatistics
+      description: >-
+        Unfiltered TODAY in the application timezone; five-minute display
+        buckets and top-five ranks. The only money choices are VALUATION and COST.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/HomeRequest' }, examples: { default: { value: { metric: VALUATION } } } } }
+      responses:
+        '200': { $ref: '#/components/responses/PageSuccess' }
+        '503': { $ref: '#/components/responses/CapacityError' }
+        default: { $ref: '#/components/responses/ManagerError' }
+  /ai/manager/api/statistics/usage:
+    post:
+      operationId: getUsageStatistics
+      description: >-
+        Exact bounded range, optional AND filters, server-selected display
+        granularity, top-ten ranks. Provider and model filters are exclusive.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/UsageRequest' }, examples: { filtered: { value: { range: { start_ms: 1756684800000, end_ms: 1756771200000 }, filters: { api_key_id: 12, wallet: DEBIT }, metric: WALLET_DEBIT } } } } }
+      responses:
+        '200': { $ref: '#/components/responses/PageSuccess' }
+        '400': { $ref: '#/components/responses/RangeError' }
+        '503': { $ref: '#/components/responses/CapacityError' }
+        default: { $ref: '#/components/responses/ManagerError' }
+components:
+  securitySchemes:
+    managerAccessToken: { type: http, scheme: bearer, bearerFormat: JWT }
+  headers:
+    NoStore: { schema: { type: string, const: no-store } }
+  responses:
+    ContextSuccess: { description: Context and bounded entity options, headers: { Cache-Control: { $ref: '#/components/headers/NoStore' } }, content: { application/json: { schema: { $ref: '#/components/schemas/ContextEnvelope' } } } }
+    ResolveSuccess: { description: Resolved UTC bounds and display granularity, headers: { Cache-Control: { $ref: '#/components/headers/NoStore' } }, content: { application/json: { schema: { $ref: '#/components/schemas/ResolveEnvelope' } } } }
+    PageSuccess: { description: One consistent statistics snapshot, headers: { Cache-Control: { $ref: '#/components/headers/NoStore' } }, content: { application/json: { schema: { $ref: '#/components/schemas/PageEnvelope' } } } }
+    RangeError: { description: Invalid local time or UTC range, content: { application/json: { schema: { $ref: '#/components/schemas/RangeErrorBody' } } } }
+    CapacityError: { description: Two statistics queries are already running, content: { application/json: { schema: { $ref: '#/components/schemas/CapacityErrorBody' } } } }
+    ManagerError: { description: Manager authentication, validation or service error, content: { application/json: { schema: { $ref: '#/components/schemas/ManagerErrorBody' } } } }
+  schemas:
+    Preset: { type: string, enum: [TODAY, YESTERDAY, THIS_WEEK, LAST_SEVEN_DAYS, LAST_THIRTY_DAYS, THIS_MONTH, LAST_MONTH] }
+    Granularity: { type: string, enum: [FIVE_MINUTE, HOUR, DAY, MONTH] }
+    MoneyMetric: { type: string, enum: [VALUATION, COST, WALLET_DEBIT] }
+    EntityKind: { type: string, enum: [PROVIDER, MODEL, API_KEY] }
+    Range:
+      type: object
+      additionalProperties: false
+      required: [start_ms, end_ms]
+      properties:
+        start_ms: { type: integer, format: int64, minimum: 0 }
+        end_ms: { type: integer, format: int64, minimum: 0 }
+    ResolveRequest:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [kind, preset]
+          properties: { kind: { const: PRESET }, preset: { $ref: '#/components/schemas/Preset' } }
+        - type: object
+          additionalProperties: false
+          required: [kind, start_local, end_local]
+          properties:
+            kind: { const: CUSTOM }
+            start_local: { type: string, description: 'YYYY-MM-DDTHH:MM:SS in application timezone' }
+            end_local: { type: string, description: 'YYYY-MM-DDTHH:MM:SS in application timezone' }
+            start_offset_seconds: { type: [integer, 'null'] }
+            end_offset_seconds: { type: [integer, 'null'] }
+    HomeRequest:
+      type: object
+      additionalProperties: false
+      properties: { metric: { type: string, enum: [VALUATION, COST], default: VALUATION } }
+    Filters:
+      type: object
+      additionalProperties: false
+      properties:
+        provider_id: { type: [integer, 'null'], format: int64, minimum: 1 }
+        model_id: { type: [integer, 'null'], format: int64, minimum: 1 }
+        api_key_id: { type: [integer, 'null'], format: int64, minimum: 1 }
+        protocol: { type: [string, 'null'], enum: [OPENAI, RESPONSES, ANTHROPIC, GEMINI, null] }
+        operation: { type: [string, 'null'], enum: [CONVERSATION, IMAGE_GENERATION, IMAGE_EDIT, EMBEDDING, RERANK, COUNT_TOKENS, null] }
+        wallet: { type: string, enum: [ALL, DEBIT, NO_DEBIT], default: ALL }
+        cost: { type: string, enum: [ALL, INCLUDED, EXCLUDED, UNCLASSIFIED], default: ALL }
+    UsageRequest:
+      type: object
+      additionalProperties: false
+      required: [range]
+      properties:
+        range: { $ref: '#/components/schemas/Range' }
+        filters: { $ref: '#/components/schemas/Filters' }
+        metric: { $ref: '#/components/schemas/MoneyMetric', default: VALUATION }
+    EntityOption:
+      type: object
+      additionalProperties: false
+      required: [id, name, deleted]
+      properties:
+        id: { type: integer, format: int64, minimum: 1 }
+        name: { type: string }
+        deleted: { type: boolean }
+        provider_id: { type: integer, format: int64, minimum: 1 }
+    Context:
+      type: object
+      additionalProperties: false
+      required: [timezone, server_time_ms, max_range_days, max_points, presets, granularities, entity_kind, options]
+      properties:
+        timezone: { type: string, description: Configured IANA timezone; UTC when unset. }
+        server_time_ms: { type: integer, format: int64 }
+        max_range_days: { type: integer, const: 1827 }
+        max_points: { type: integer, const: 1000 }
+        presets: { type: array, items: { $ref: '#/components/schemas/Preset' } }
+        granularities: { type: array, items: { $ref: '#/components/schemas/Granularity' } }
+        entity_kind: { $ref: '#/components/schemas/EntityKind' }
+        options:
+          type: object
+          additionalProperties: false
+          required: [items, next_offset]
+          properties:
+            items: { type: array, items: { $ref: '#/components/schemas/EntityOption' } }
+            next_offset: { type: [integer, 'null'], minimum: 0 }
+    ResolvedRange:
+      type: object
+      additionalProperties: false
+      required: [timezone, snapshot_ms, range, granularity, point_count]
+      properties:
+        timezone: { type: string }
+        snapshot_ms: { type: integer, format: int64 }
+        range: { $ref: '#/components/schemas/Range' }
+        granularity: { $ref: '#/components/schemas/Granularity' }
+        point_count: { type: integer, minimum: 1, maximum: 1000 }
+    SumCount:
+      type: object
+      additionalProperties: false
+      required: [sum, count]
+      properties: { sum: { type: string, pattern: '^-?[0-9]+$' }, count: { type: integer, minimum: 0 } }
+    RequestTotals:
+      type: object
+      additionalProperties: false
+      required: [total_count, success_count, error_count, cancelled_count, failure_count, duration_ms, ttft_ms]
+      properties:
+        total_count: { type: integer, minimum: 0 }
+        success_count: { type: integer, minimum: 0 }
+        error_count: { type: integer, minimum: 0 }
+        cancelled_count: { type: integer, minimum: 0 }
+        failure_count: { type: integer, minimum: 0 }
+        duration_ms: { $ref: '#/components/schemas/SumCount' }
+        ttft_ms: { $ref: '#/components/schemas/SumCount' }
+    KnownQuantity:
+      type: object
+      additionalProperties: false
+      required: [known_sum, known_samples, unknown_samples]
+      properties:
+        known_sum: { type: string, pattern: '^-?[0-9]+$' }
+        known_samples: { type: integer, minimum: 0 }
+        unknown_samples: { type: integer, minimum: 0 }
+    TokenTotals:
+      type: object
+      additionalProperties: false
+      required: [uncached_input, cache_write_input, cache_read_input, output, input_known_lower_bound, total_known_lower_bound, cache_ratio]
+      properties:
+        uncached_input: { $ref: '#/components/schemas/KnownQuantity' }
+        cache_write_input: { $ref: '#/components/schemas/KnownQuantity' }
+        cache_read_input: { $ref: '#/components/schemas/KnownQuantity' }
+        output: { $ref: '#/components/schemas/KnownQuantity' }
+        input_known_lower_bound: { type: string, pattern: '^[0-9]+$' }
+        total_known_lower_bound: { type: string, pattern: '^[0-9]+$' }
+        cache_ratio:
+          type: object
+          additionalProperties: false
+          required: [read_tokens, total_input_tokens, valid_components]
+          properties:
+            read_tokens: { type: string, pattern: '^[0-9]+$' }
+            total_input_tokens: { type: string, pattern: '^[0-9]+$' }
+            valid_components: { type: integer, minimum: 0 }
+    MoneyCurrency:
+      type: object
+      additionalProperties: false
+      required: [source_known_picos, usd_known_picos, source_known_count, usd_known_count, unknown_amount_count, missing_fx_count, unclassified_count, pending_projection_count]
+      properties:
+        source_known_picos: { type: string, pattern: '^-?[0-9]+$' }
+        usd_known_picos: { type: string, pattern: '^-?[0-9]+$' }
+        source_known_count: { type: integer, minimum: 0 }
+        usd_known_count: { type: integer, minimum: 0 }
+        unknown_amount_count: { type: integer, minimum: 0 }
+        missing_fx_count: { type: integer, minimum: 0 }
+        unclassified_count: { type: integer, minimum: 0 }
+        pending_projection_count: { type: integer, minimum: 0 }
+    MoneySummary:
+      type: object
+      additionalProperties: false
+      required: [by_currency, known_usd_picos, usd_value_picos, usd_known_count, unknown_amount_count, missing_fx_count, unclassified_count, pending_projection_count, complete]
+      properties:
+        by_currency: { type: object, additionalProperties: { $ref: '#/components/schemas/MoneyCurrency' } }
+        known_usd_picos: { type: string, pattern: '^-?[0-9]+$' }
+        usd_value_picos: { type: [string, 'null'], pattern: '^-?[0-9]+$' }
+        usd_known_count: { type: integer, minimum: 0 }
+        unknown_amount_count: { type: integer, minimum: 0 }
+        missing_fx_count: { type: integer, minimum: 0 }
+        unclassified_count: { type: integer, minimum: 0 }
+        pending_projection_count: { type: integer, minimum: 0 }
+        complete: { type: boolean }
+    Bucket:
+      type: object
+      additionalProperties: false
+      required: [start_ms, end_ms, local_start, utc_offset_seconds, partial_start, partial_end]
+      properties:
+        start_ms: { type: integer, format: int64 }
+        end_ms: { type: integer, format: int64 }
+        local_start: { type: string }
+        utc_offset_seconds: { type: integer }
+        partial_start: { type: boolean }
+        partial_end: { type: boolean }
+    RankIdentity:
+      type: object
+      required: [stable_id, provider_id, provider_name, name, deleted]
+      properties:
+        stable_id: { type: integer, format: int64 }
+        provider_id: { type: [integer, 'null'], format: int64 }
+        provider_name: { type: [string, 'null'] }
+        name: { type: string }
+        deleted: { type: boolean }
+    RequestRank:
+      allOf: [{ $ref: '#/components/schemas/RankIdentity' }, { type: object, required: [request], properties: { request: { $ref: '#/components/schemas/RequestTotals' } } }]
+    TokenRank:
+      allOf: [{ $ref: '#/components/schemas/RankIdentity' }, { type: object, required: [token], properties: { token: { $ref: '#/components/schemas/TokenTotals' } } }]
+    MoneyRank:
+      allOf:
+        - { $ref: '#/components/schemas/RankIdentity' }
+        - type: object
+          required: [coverage, money]
+          properties:
+            coverage:
+              type: object
+              required: [known_usd_picos, usd_known_count, unknown_amount_count, missing_fx_count, unclassified_count, pending_projection_count]
+              properties:
+                known_usd_picos: { type: string }
+                usd_known_count: { type: integer }
+                unknown_amount_count: { type: integer }
+                missing_fx_count: { type: integer }
+                unclassified_count: { type: integer }
+                pending_projection_count: { type: integer }
+            money: { $ref: '#/components/schemas/MoneySummary' }
+    Projection:
+      type: object
+      additionalProperties: false
+      required: [mode, rebuild_status, schema_epoch, pending_count, awaiting_usd_count, cursor_received_at, cursor_request_record_id, upper_received_at, upper_request_record_id, last_success_at, data_updated_at]
+      properties:
+        mode: { type: string, enum: [BUILDING, LAGGING, READY] }
+        rebuild_status: { type: string }
+        schema_epoch: { type: integer }
+        pending_count: { type: integer, minimum: 0 }
+        awaiting_usd_count: { type: integer, minimum: 0 }
+        cursor_received_at: { type: [integer, 'null'], format: int64 }
+        cursor_request_record_id: { type: [integer, 'null'], format: int64 }
+        upper_received_at: { type: [integer, 'null'], format: int64 }
+        upper_request_record_id: { type: [integer, 'null'], format: int64 }
+        last_success_at: { type: [integer, 'null'], format: int64 }
+        data_updated_at: { type: [integer, 'null'], format: int64 }
+    Page:
+      type: object
+      additionalProperties: false
+      required: [page, timezone, snapshot_ms, range, granularity, snapshot_revision, projection, resources, lifetime, request, token, money, trend, ranks]
+      properties:
+        page: { type: string, enum: [HOME, USAGE] }
+        timezone: { type: string }
+        snapshot_ms: { type: integer, format: int64 }
+        range: { $ref: '#/components/schemas/Range' }
+        granularity: { $ref: '#/components/schemas/Granularity' }
+        snapshot_revision: { type: string }
+        projection: { $ref: '#/components/schemas/Projection' }
+        resources:
+          type: object
+          required: [providers, models, api_keys]
+          properties: { providers: { type: integer }, models: { type: integer }, api_keys: { type: integer } }
+        lifetime:
+          type: object
+          required: [request_count, success_count, error_count, cancelled_count, uncached_input_sum, cache_write_input_sum, cache_read_input_sum, output_sum, cache_ratio_read_sum, cache_ratio_input_sum, cache_ratio_valid_count]
+          properties:
+            request_count: { type: integer }
+            success_count: { type: integer }
+            error_count: { type: integer }
+            cancelled_count: { type: integer }
+            uncached_input_sum: { type: string }
+            cache_write_input_sum: { type: string }
+            cache_read_input_sum: { type: string }
+            output_sum: { type: string }
+            cache_ratio_read_sum: { type: string }
+            cache_ratio_input_sum: { type: string }
+            cache_ratio_valid_count: { type: integer }
+        request: { $ref: '#/components/schemas/RequestTotals' }
+        token: { $ref: '#/components/schemas/TokenTotals' }
+        money:
+          type: object
+          required: [metric, totals]
+          properties: { metric: { $ref: '#/components/schemas/MoneyMetric' }, totals: { $ref: '#/components/schemas/MoneySummary' } }
+        trend:
+          type: array
+          maxItems: 1000
+          items:
+            type: object
+            required: [bucket, request, token, money]
+            properties:
+              bucket: { $ref: '#/components/schemas/Bucket' }
+              request: { $ref: '#/components/schemas/RequestTotals' }
+              token: { $ref: '#/components/schemas/TokenTotals' }
+              money: { $ref: '#/components/schemas/MoneySummary' }
+        ranks:
+          type: object
+          required: [request, token, money]
+          properties:
+            request:
+              type: object
+              required: [combination_count, combination_ttft, api_key_count]
+              properties:
+                combination_count: { type: array, items: { $ref: '#/components/schemas/RequestRank' } }
+                combination_ttft: { type: array, items: { $ref: '#/components/schemas/RequestRank' } }
+                api_key_count: { type: array, items: { $ref: '#/components/schemas/RequestRank' } }
+            token:
+              type: object
+              required: [combination, api_key]
+              properties:
+                combination: { type: array, items: { $ref: '#/components/schemas/TokenRank' } }
+                api_key: { type: array, items: { $ref: '#/components/schemas/TokenRank' } }
+            money:
+              type: object
+              required: [combination, api_key]
+              properties:
+                combination: { type: array, items: { $ref: '#/components/schemas/MoneyRank' } }
+                api_key: { type: array, items: { $ref: '#/components/schemas/MoneyRank' } }
+    ContextEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/Context' } } }
+    ResolveEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/ResolvedRange' } } }
+    PageEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/Page' } } }
+    RangeErrorBody:
+      type: object
+      required: [code, message, fields]
+      properties:
+        code: { const: 1001 }
+        message: { const: invalid statistics range }
+        fields:
+          type: array
+          items:
+            type: object
+            required: [field, reason]
+            properties:
+              field: { type: string }
+              reason: { type: string, enum: [INVALID_LOCAL_DATETIME, NONEXISTENT_LOCAL_DATETIME, AMBIGUOUS_LOCAL_DATETIME, INVALID_OFFSET, FUTURE_END, RANGE_TOO_LARGE, INVALID_BOUNDS, INVALID_TIMEZONE] }
+              allowed_offsets_seconds: { type: array, minItems: 2, maxItems: 2, items: { type: integer } }
+    CapacityErrorBody: { type: object, required: [code, message], properties: { code: { const: 1002 }, message: { const: statistics query capacity exceeded } } }
+    ManagerErrorBody: { type: object, required: [code, msg], properties: { code: { type: integer }, msg: { type: string } } }

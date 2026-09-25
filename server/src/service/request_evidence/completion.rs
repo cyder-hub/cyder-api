@@ -87,6 +87,56 @@ impl RequestCompletionCost {
         )
     }
 
+    fn from_envelope_v19(
+        envelope: &cyder_domain::request_evidence::v19::EvidenceEnvelopeV19,
+    ) -> Self {
+        use cyder_domain::cost::rating::v6::CostComponentStatusV6;
+        if envelope.request_record().execution.is_none() {
+            return Self::not_applicable();
+        }
+        let Some(cost) = envelope.cost_fact() else {
+            return Self::unknown();
+        };
+        let single_currency = match cost.original_currency_subtotals() {
+            [subtotal] => Some(subtotal),
+            _ => None,
+        };
+        let amount_picos = single_currency
+            .and_then(|subtotal| ExactPicos::try_new(i128::from(subtotal.amount_picos)).ok());
+        let unknown_component_count = u16::try_from(
+            cost.components()
+                .iter()
+                .filter(|component| component.adjusted_amount_picos.is_none())
+                .count(),
+        )
+        .unwrap_or(u16::MAX);
+        let incomplete_component_count = u16::try_from(
+            cost.components()
+                .iter()
+                .filter(|component| component.status != CostComponentStatusV6::Rated)
+                .count(),
+        )
+        .unwrap_or(u16::MAX);
+        Self {
+            applicability: RequestCompletionCostApplicability::Applicable,
+            currency: single_currency.map(|subtotal| subtotal.currency.clone()),
+            amount_picos,
+            completeness: if amount_picos.is_none() {
+                CostCompleteness::Unknown
+            } else if incomplete_component_count == 0 {
+                CostCompleteness::Complete
+            } else {
+                CostCompleteness::Partial
+            },
+            component_count: u16::try_from(cost.components().len()).unwrap_or(u16::MAX),
+            unknown_component_count,
+            incomplete_component_count,
+            settlement_status: envelope
+                .terminal_credit()
+                .map(|terminal| terminal.settlement.status),
+        }
+    }
+
     fn from_parts(
         dispatched: bool,
         currency: Option<cyder_domain::cost::rate_card::CurrencyCode>,
@@ -301,6 +351,16 @@ impl RequestCompletionNotifier {
 
     pub(super) fn set_envelope_v18(&mut self, envelope: &EvidenceEnvelopeV18) {
         self.cost = RequestCompletionCost::from_envelope_v18(envelope);
+        self.usage = RequestCompletionUsage::from_usage_fact(envelope.usage_fact());
+        self.fallback_reason = EvidenceGapReason::WorkerPanicked;
+        self.fallback_category = Some(EvidenceErrorCategory::Invariant);
+    }
+
+    pub(super) fn set_envelope_v19(
+        &mut self,
+        envelope: &cyder_domain::request_evidence::v19::EvidenceEnvelopeV19,
+    ) {
+        self.cost = RequestCompletionCost::from_envelope_v19(envelope);
         self.usage = RequestCompletionUsage::from_usage_fact(envelope.usage_fact());
         self.fallback_reason = EvidenceGapReason::WorkerPanicked;
         self.fallback_category = Some(EvidenceErrorCategory::Invariant);

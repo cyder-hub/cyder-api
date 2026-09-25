@@ -1,134 +1,109 @@
-# Request cost, settlement, and USD analysis
+# Request valuation, cost attribution, wallet debit, and USD facts
 
-The current request graph separates three monetary facts with different
-ownership:
+The current write path freezes `AccountingMode`, `RatingContext V5`,
+`CostFact V6`, `CreditSettlement V3`, and `EvidenceEnvelopeV19` for each new
+request. Retained V17/V18 evidence and CostFact V4/V5 remain readable with
+their original canonical digests, amounts, settlement and ledger rows; they
+are not rerated. Pricing V3 is the new Rate Card write format, while retained
+Pricing V2 remains executable, including inline periodic pricing.
 
-1. CostFact V5 rates new requests, including requests using retained V2 Rate
-   Cards, in each physical execution component's original currency. Historical
-   CostFact V4 remains readable without rerating.
-2. CreditSettlement V2 converts billable components into one credit account
-   currency for admission and debit.
-3. USD CostFact V2 provides an immutable analysis projection. It never changes
-   the account settlement.
+## Three different monetary measures
 
-All amounts are signed integer picos. FX uses positive integer numerator and
-denominator ratios with checked arithmetic and deterministic half-up rounding.
+| Measure | Source and meaning |
+| --- | --- |
+| `VALUATION` | Known rated execution-component amounts in their original currencies, regardless of wallet or cost policy. A missing price is unknown, never zero. |
+| `COST` | The subset of valuation attributed to cost (`INCLUDED`). This is an internal policy measure, **not** an observed provider invoice or actual external cost. |
+| `WALLET_DEBIT` | The `COST_DEBIT` credit ledger transaction actually posted to the API key's account currency. The request detail shows its account currency, exact picos, and component allocation only when the allocation reconciles to the ledger. |
 
-## CostFact V5 and retained V4
+Amounts are exact signed integer picos. Manager statistics and current Request
+Record detail expose large values as decimal strings; legacy numeric fields
+remain for compatibility and must not be used to reconstruct precision lost
+in JavaScript. Never add different source currencies together. A USD amount
+is a separate conversion with coverage, not a replacement for source facts.
 
-RatingContext V4 freezes the pricing instant, account currency, primary and
-optional hosted-tool component identities, billing profiles, Rate Card V2/V3
-versions, the selected V3 Pricing Schedule version when applicable, pricing
-adjustments, and component FX evidence. Dispatch admission
-fails before an upstream call when a potentially billable component lacks the
-known pricing or credit facts required for the request.
+`AccountingMode` is one domain enum displayed as two independent UI switches:
 
-Usage V2 supplies typed quantities and image-result specifications. Rating
-produces one CostFact V5 per new request with one row per execution component,
-bounded line items, explicit issues, original-currency subtotals, and one of:
+| Mode | Wallet debit | Cost attribution |
+| --- | --- | --- |
+| `VALUATION_ONLY` | No | `EXCLUDED` |
+| `WALLET_ONLY` | Yes | `EXCLUDED` |
+| `COST_ONLY` (new-model default) | No | `INCLUDED` |
+| `WALLET_AND_COST` | Yes | `INCLUDED` |
 
-- `RATED`
-- `PARTIALLY_RATED`
-- `UNRATED`
-- `RATING_FAILED`
-- `NOT_BILLABLE`
+An upgraded model receives a new configuration version: former `FREE` becomes
+`COST_ONLY`, former `METERED` becomes `WALLET_AND_COST`. Historical requests
+keep their original `FREE`/`METERED` facts. Their cost attribution is
+`UNCLASSIFIED`, because current policy cannot be inferred retroactively.
+Retained `FREE` stored zero is not a known valuation. A new
+`VALUATION_ONLY` request still rates known usage, while a missing price stays
+unknown. A wallet-enabled request requires the account and frozen conversion
+facts at admission; a cost-only request can run without a credit account.
 
-Each component independently records its role, scene, physical Model version,
-billing mode, rating status, source currency, adjusted amount, lines, and
-issues. V3 periodic components persist the selected schedule ID, version ID,
-digest and match result even when the default price was selected. Multiple
-original currencies are never summed under the first
-component's currency. Missing usage, image specification, price, tier basis, or
-FX remains unknown or partial and is not filled with zero.
+For example, if two components are valued at 5 USD and 2 USD, and only the
+first has wallet debit enabled, valuation is 7 USD and wallet debit is 5 USD
+when that exact debit is present in the ledger. If only the second is cost
+included, cost is 2 USD. These three totals cannot be substituted for each
+other. Partial or unavailable components remain visible in coverage counts.
 
-## CreditSettlement V2
+## Immutable evidence and USD kinds
 
-A metered request freezes one account-currency conversion for every billable
-component. Each settlement component records the source currency and amount,
-the identity or FX fact used, the converted account-currency amount when known,
-and a typed issue when conversion is incomplete.
+RatingContext V5 freezes the pricing instant, component identities, Rate Card
+versions, selected Pricing V3 Schedule version and digest when applicable,
+accounting policy, adjustments, and relevant FX evidence. The finalizer emits
+one CostFact V6 with original-currency component lines and issues; terminal
+writer commits the V19 graph and settlement atomically. A posted debit is
+idempotent by request settlement key and ledger uniqueness. Missing known
+usage, price, image specification or FX may produce partial or unknown
+coverage; it is not silently converted to zero.
 
-The terminal settlement is `SETTLED`, `PARTIALLY_SETTLED`, or `UNSETTLED`.
-Known converted components can be debited while the projection separately
-increments unknown exposure. The request settlement key and credit transaction
-uniqueness constraints make persistence retries idempotent; they do not add
-HTTP retry or fallback behavior. Free-only requests create no debit.
+Immutable USD V3 facts are keyed by `amount_kind`:
 
-## Immutable USD CostFact V2
+- `VALUATION` converts known original-currency component valuations at the
+  frozen pricing instant. Retained USD V2 facts remain the historical
+  valuation source where available.
+- `WALLET_DEBIT` converts the actual account-currency ledger debit. An
+  explicitly `SETTLED` zero may produce a known zero USD fact without a debit
+  row; otherwise a missing debit is not invented.
 
-Cost Analysis derives a separate USD fact from the persisted CostFact V4/V5. It
-converts every known component from its original currency to USD at the frozen
-pricing instant and stores:
+Each kind has independent source coverage (`COMPLETE`, `PARTIAL`, or
+`UNAVAILABLE`), component conversion evidence, fingerprint, and canonical
+digest. USD identity conversion needs no FX fact. Missing FX leaves a missing
+component without changing original CostFact, settlement, account balance, or
+admission outcome. `COST` is selected from the valuation components by frozen
+cost attribution; it is not a third USD fact kind. Historical `FREE` values
+do not turn into known USD valuation merely because a retained zero exists.
 
-- request identity and schema version;
-- source coverage and optional total USD picos;
-- one immutable component projection with source currency/amount, exact FX
-  fact and ratio when used, USD amount, or a missing reason;
-- an input fingerprint and canonical digest.
+Request Record detail exposes `valuation_usd`, `wallet_usd`,
+`cost_components[].valuation_amount_picos`, `valuation_applicable`,
+`wallet_debit_enabled`, `cost_attribution`, and a `wallet_debit` object read
+from the real ledger. See [Request Record OpenAPI](openapi/manager-request-record.openapi.yaml).
 
-USD identity conversion needs no FX fact. A missing rate yields an immutable
-missing component rather than changing the original cost, rejecting an
-otherwise admissible request, or altering the credit debit. The
-`cost_usd_fact` and component rows are append-only; an existing matching
-fingerprint is idempotent and a conflicting fingerprint is an integrity error.
+## Derived analysis, backfill, and recovery
 
-## Cost Analysis and bounded backfill
+Cost Analysis may rebuild derived columns and append missing immutable USD
+facts through bounded reconciliation or the existing
+`GET|POST /ai/manager/api/cost-analysis/usd-backfill` contract. Backfill uses
+a frozen upper boundary and durable keyset cursor; retrying cannot rewrite
+CostFact, FX evidence, settlement, ledger, RequestRecord, Usage, or Evidence.
+An existing matching fingerprint is idempotent; a conflict is an integrity
+error. See [Cost Analysis OpenAPI](openapi/manager-cost-analysis.openapi.yaml).
 
-Request rows are the cardinality driver for lists, statistics, and analysis.
-Component rows are reduced before joining, so a request with a hosted tool
-still counts exactly once. Request summaries expose an original-currency total
-only when all known components share one source currency. Mixed-currency
-requests keep their component values and may expose the independent USD total.
+The earlier R10.2 cutover rebuilt its owned cost/evidence/analysis graph and
+is a historical migration boundary; see [R10.2 operator cutover](r10.2-operator-cutover.md).
+The later shared Pricing Schedule migration retained its prior facts. The
+current dual-database registration has 16 ordered steps: step 14 adds the new
+accounting/evidence graph, step 15 adds USD amount kinds, and step 16 adds
+rebuildable statistics. These steps do not delete or reinterpret retained
+V17/V18 financial facts.
 
-Normal Evidence persistence asks Cost Analysis to build the request projection
-and USD fact. Reconciliation scans a bounded request range for missing derived
-analysis rows. The administrator may also start the bounded USD backfill from
-`POST /ai/manager/api/cost-analysis/usd-backfill`; status is available from
-`GET` on the same route. A run freezes its upper `(created_at, request_id)`
-boundary and advances a durable keyset cursor, so retries do not chase new
-traffic or duplicate facts.
+Before upgrading, preserve a complete, tested backup of the database and
+configuration. After new schema and V19/USD facts are written, an old binary
+cannot read the new active accounting configuration safely. Rollback means
+restoring the entire pre-upgrade backup, or stopping new traffic and using a
+separately validated migration boundary. There is no automatic database
+downgrade or cleanup of historical facts. Restoring only statistics rollups
+must never be used to alter the credit ledger.
 
-Backfill and reconciliation may append a missing USD fact or rebuild derived
-analysis columns. They never rerate CostFact V4/V5, replace FX evidence, change
-CreditSettlement V2, debit an account, or rewrite RequestRecord, Usage,
-Evidence, or Artifact facts. See
-[`docs/openapi/manager-cost-analysis.openapi.yaml`](openapi/manager-cost-analysis.openapi.yaml)
-for the management contract.
-
-## Schema and cutover boundary
-
-The ordered SQLite and PostgreSQL migration chains use R10.1 as their base,
-then apply the R10.3 and R10.2 increments. The R10.2 increment creates CostFact
-V4 component tables, CreditSettlement V2 component tables, immutable USD V2
-tables, and bounded backfill state. Empty, R10.1, R10.3, and current R10.2
-registration prefixes are supported. The R10.2 transition deliberately rebuilds
-prior cost, evidence, settlement, USD, and analysis rows rather than
-interpreting them as current facts. The later periodic-pricing increment is a
-different boundary: it adds V3 Pricing Schedules and V18/V5 evidence storage
-while retaining every R10.2 Rate Card, request, cost, settlement, debit and
-balance fact. See [Periodic pricing operations](periodic-pricing.md) for the
-new write contract and rollback limit.
-
-For the historical R10.2 cutover, preserve the old environment as a complete
-rollback unit and let startup apply all pending migrations transactionally.
-Old Request, Usage, Cost, settlement, USD, and analysis facts were removed as
-part of its owned rebuild; non-request Credit state remained. Follow
-[`docs/r10.2-operator-cutover.md`](r10.2-operator-cutover.md).
-
-## Verification
-
-The main local checks are:
-
-```text
-rtk cargo test --locked -p cyder-domain cost::
-rtk cargo test --locked -p cyder-database --test r102_query_v2
-rtk cargo test --locked -p cyder-api service::rating_context
-rtk cargo test --locked -p cyder-api service::cost_analysis
-rtk cargo test --locked -p cyder-api direct_execution_regression
-rtk proxy python3 scripts/schema_contract_check.py --backend sqlite
-rtk proxy python3 scripts/schema_contract_check.py --backend postgres
-```
-
-PostgreSQL checks require the protected loopback test database described by the
-test guard. They must never target an operator's development or production
-database.
+See [Home and usage accounting](home-usage-accounting.md) for statistics
+coverage, projection recovery, time boundaries, and measured finite-load
+behavior.

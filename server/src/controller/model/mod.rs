@@ -18,9 +18,9 @@ use crate::{
     utils::HttpResult,
 };
 use cyder_domain::{
-    enums::BillingMode,
+    cost::accounting::AccountingMode,
     model::{
-        BillingScene, CapabilityModelDraft, ModelBillingProfileDraft, ModelCapability,
+        BillingScene, CapabilityModelDraft, ModelAccountingProfileDraft, ModelCapability,
         ModelCapabilitySet,
     },
 };
@@ -33,7 +33,7 @@ fn default_true() -> bool {
 #[serde(deny_unknown_fields)]
 struct BillingProfilePayload {
     scene: BillingScene,
-    mode: BillingMode,
+    accounting_mode: AccountingMode,
     rate_card_id: Option<i64>,
 }
 
@@ -70,7 +70,7 @@ pub(super) struct UpdateModelRequest {
 #[serde(deny_unknown_fields)]
 struct UpdateBillingProfileRequest {
     expected_revision: i64,
-    mode: BillingMode,
+    accounting_mode: AccountingMode,
     rate_card_id: Option<i64>,
 }
 
@@ -113,7 +113,7 @@ async fn insert_model(
                 .into_iter()
                 .map(|profile| CreateBillingProfileInput {
                     scene: profile.scene,
-                    mode: profile.mode,
+                    accounting_mode: profile.accounting_mode,
                     rate_card_id: profile.rate_card_id,
                 })
                 .collect(),
@@ -182,8 +182,8 @@ async fn update_billing_profile(
                 scene,
                 UpdateBillingProfileInput {
                     expected_revision: request.expected_revision,
-                    draft: ModelBillingProfileDraft {
-                        mode: request.mode,
+                    draft: ModelAccountingProfileDraft {
+                        accounting_mode: request.accounting_mode,
                         rate_card_id: request.rate_card_id,
                     },
                 },

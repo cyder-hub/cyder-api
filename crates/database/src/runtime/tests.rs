@@ -7,7 +7,9 @@ use std::{
 };
 
 use diesel::{
-    Connection, QueryableByName, SqliteConnection, connection::SimpleConnection, sql_types::BigInt,
+    Connection, QueryableByName, SqliteConnection,
+    connection::SimpleConnection,
+    sql_types::{BigInt, Integer},
 };
 use diesel_async::{AsyncConnection, SimpleAsyncConnection};
 use tokio::sync::Notify;
@@ -21,6 +23,98 @@ use super::*;
 struct CountValue {
     #[diesel(sql_type = BigInt)]
     value: i64,
+}
+
+#[derive(QueryableByName)]
+struct SynchronousMode {
+    #[diesel(sql_type = Integer)]
+    synchronous: i32,
+}
+
+#[tokio::test]
+async fn rebuildable_projection_pool_keeps_durable_sqlite_pool_full() {
+    let database = TestDatabase::new_sqlite_default("runtime-projection-sync.sqlite").await;
+    let runtime = database.runtime();
+    let durable = runtime
+        .run_db(DatabaseWorkload::Foreground, |connection| {
+            Box::pin(async move {
+                db_execute!(connection as conn, no_models, {
+                    diesel_async::RunQueryDsl::get_result::<SynchronousMode>(
+                        diesel::sql_query("PRAGMA synchronous"),
+                        &mut **conn,
+                    )
+                    .await
+                    .map(|row| row.synchronous)
+                    .map_err(PersistenceError::from)
+                })
+            })
+        })
+        .await
+        .unwrap();
+    let projection = runtime
+        .run_projection_db(|connection| {
+            Box::pin(async move {
+                db_execute!(connection as conn, no_models, {
+                    diesel_async::RunQueryDsl::get_result::<SynchronousMode>(
+                        diesel::sql_query("PRAGMA synchronous"),
+                        &mut **conn,
+                    )
+                    .await
+                    .map(|row| row.synchronous)
+                    .map_err(PersistenceError::from)
+                })
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(durable, 2);
+    assert_eq!(projection, 1);
+    runtime.close_and_drain().await;
+}
+
+#[tokio::test]
+async fn in_memory_sqlite_projection_uses_the_same_database() {
+    let runtime = DatabaseRuntime::connect(
+        ":memory:",
+        1,
+        DatabaseIoConfig::default(),
+        Arc::clone(crate::test_support::test_id_generator()),
+    )
+    .await
+    .unwrap();
+    runtime
+        .run_db(DatabaseWorkload::Foreground, |connection| {
+            Box::pin(async move {
+                db_execute!(connection as conn, no_models, {
+                    diesel_async::RunQueryDsl::execute(
+                        diesel::sql_query("CREATE TABLE projection_probe(value BIGINT NOT NULL)"),
+                        &mut **conn,
+                    )
+                    .await
+                    .map_err(PersistenceError::from)
+                })
+            })
+        })
+        .await
+        .unwrap();
+    let table_count = runtime
+        .run_projection_db(|connection| {
+            Box::pin(async move {
+                db_execute!(connection as conn, no_models, {
+                    diesel_async::RunQueryDsl::get_result::<CountValue>(
+                        diesel::sql_query("SELECT COUNT(*) AS value FROM sqlite_master WHERE name='projection_probe'"),
+                        &mut **conn,
+                    )
+                    .await
+                    .map(|row| row.value)
+                    .map_err(PersistenceError::from)
+                })
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(table_count, 1);
+    runtime.close_and_drain().await;
 }
 
 #[derive(QueryableByName)]

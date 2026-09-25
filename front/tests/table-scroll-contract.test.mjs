@@ -108,9 +108,7 @@ test("embedded and multi-section tables keep one local scroll owner per semantic
     "src/pages/provider-edit/components/ProviderModelList.vue",
     "src/pages/fx-rate/components/FxFactList.vue",
   ];
-  const naturalTableFiles = [
-    "src/pages/dashboard/components/DashboardPeriodOverview.vue",
-  ];
+  const naturalTableFiles = [];
   const sources = await Promise.all(
     [...longTableFiles, ...naturalTableFiles].map(async (path) => [
       path,

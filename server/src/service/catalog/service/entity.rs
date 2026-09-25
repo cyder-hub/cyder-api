@@ -499,11 +499,11 @@ impl CatalogService {
     pub(super) async fn load_billing_profiles_by_model(
         &self,
     ) -> Result<
-        HashMap<i64, Vec<cyder_domain::model::VersionedModelBillingProfile>>,
+        HashMap<i64, Vec<cyder_domain::model::VersionedModelAccountingProfile>>,
         cyder_database::catalog_v2::CatalogV2PersistenceError,
     > {
         let mut by_model = HashMap::new();
-        for profile in CatalogV2Repository::list_billing_profiles(&self.database, None).await? {
+        for profile in CatalogV2Repository::list_accounting_profiles(&self.database, None).await? {
             by_model
                 .entry(profile.root.model_id)
                 .or_insert_with(Vec::new)

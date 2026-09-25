@@ -1,5 +1,8 @@
 //! Dispatch admission for a completely frozen multi-component price graph.
 
+mod v5;
+pub use v5::FrozenDispatchPricingV5;
+
 use std::collections::BTreeSet;
 
 use thiserror::Error;
@@ -19,7 +22,7 @@ use crate::{
     usage::v2::ImageSpec,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct KnownDispatchPriceFactV3 {
     pub component_id: u16,
     pub selector: PriceSelectorV2,
@@ -255,7 +258,7 @@ mod tests {
         .unwrap()
     }
 
-    fn card(scene: BillingScene, currency_code: &str, spec: bool) -> FrozenRateCardV2 {
+    pub(super) fn card(scene: BillingScene, currency_code: &str, spec: bool) -> FrozenRateCardV2 {
         let unit_price = if spec {
             UnitPriceV2::SpecTable {
                 pricing_quantity: 1,

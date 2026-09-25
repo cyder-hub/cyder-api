@@ -92,7 +92,7 @@ multi-step disconnects retain a valid terminal record. Case projection reports
 request transport status, diagnostic assertion, and Writer persistence as
 separate facts; billing is confirmed only for inserted/already-persisted
 receipts. The one-to-one `request_diagnostic_context` row is committed with
-the current V18 request graph, and normal request queries expose it as source
+the current V19 request graph, and normal request queries expose it as source
 `ADMIN_DIAGNOSTIC`. See [`model-diagnostics.md`](model-diagnostics.md).
 
 Business enums live only in `cyder-domain`; private local adapters in
@@ -186,11 +186,12 @@ rejected.
    remain physical.
 5. Authenticated registered operations accumulate terminal facts through the
    request evidence handle. The finalizer resolves Artifact captures and submits
-   exactly one sealed `EvidenceEnvelopeV18` graph to the bounded writer. V18
+   exactly one sealed `EvidenceEnvelopeV19` graph to the bounded writer. V19
    carries the selected primary and optional hosted-image-tool components,
-   Diagnostic V5 events, Usage V2, RatingContext V4, CostFact V5, Settlement V2,
+   Diagnostic V5 events, Usage V2, RatingContext V5, CostFact V6, Settlement V3,
    and four Artifact V4 manifests. Retained V17/CostFact V4 facts remain readable
-   with their original digests and settled amounts.
+   with their original digests and settled amounts; V18/CostFact V5 has the
+   same retained read boundary.
 6. `service/lifecycle` owns task registration, execution-state supervision,
    critical-fault notification, periodic workers, and the ordered drain of
    workers, analysis rebuilds, request cleanup, Artifact work, evidence
@@ -384,7 +385,7 @@ The public method/path declaration is `server/src/proxy/endpoint_contract.rs`;
 while the four downstream and upstream wire families remain unchanged. xAI
 hosted image tools freeze a local ACL/Rate Card Model identity without sending
 that tool Model upstream; New API owns its deployment root and native image
-output rules. Both run through the same current V18/Usage V2/Cost V5/Credit and
+output rules. Both run through the same current V19/Usage V2/Cost V6/Credit and
 retained-upgrade boundaries. See [xAI and New API](xai-newapi.md).
 
 ## Historical Transform diagnostics read boundary
@@ -507,12 +508,12 @@ SiliconFlow](cliproxyapi-siliconflow.md).
 
 ## Current evidence and cost boundary
 
-`EvidenceEnvelopeV18` is the current immutable write contract. It owns the
+`EvidenceEnvelopeV19` is the current immutable write contract. It owns the
 RequestRecord, every frozen execution component, Usage V2 quantities and image
-results, RatingContext V4, CostFact V5 components, CreditSettlement V2,
+results, RatingContext V5, CostFact V6 components, CreditSettlement V3,
 ordered Diagnostic Event V5 / Timeline V3, and up to four initial Artifact V4
-manifests. The V18 receipt and normalized relational graph commit atomically.
-The retained V17/CostFact V4 relational graph remains readable with its
+manifests. The V19 receipt and normalized relational graph commit atomically.
+The retained V17/V18 and CostFact V4/V5 relational graphs remain readable with their
 original version identities and digests; no historical fact is rerated.
 
 The USD ownership and operational rules are maintained in
@@ -523,6 +524,21 @@ USD valuation does not fail an otherwise admissible request, and historical
 backfill appends only a matching immutable `cost_usd_fact`. Cost Analysis may
 rebuild its derived USD columns, but it cannot rewrite RequestRecord, Evidence,
 CostFact, credit, or USD facts.
+
+`cyder-domain::statistics` owns time, filters and additive aggregate
+invariants; `cyder-database::statistics` owns nine rebuildable statistics
+tables, immutable-source reconciliation, bounded keyset rebuild and snapshot
+queries. Existing `MetricsService` and its fixed supervisor worker consume
+transactional pending markers after terminal and USD commits. The marker is
+durable, so a missed post-commit notification or restart does not lose work.
+The worker polls each second; PostgreSQL processes at most two markers in
+parallel, SQLite serially. The current-process Manager query cache is bounded
+to 128 keys, one-second TTL, two concurrent queries and a three-second query
+timeout. The rollups are read models and never own valuation, wallet debit or
+ledger state. SQLite may use a separate WAL `NORMAL` pool only for rebuildable
+projections; immutable Evidence and USD facts retain the primary durable pool.
+The statistics API returns `BUILDING`, `LAGGING` or `READY` with pending count,
+rebuild cursor and data-update time; see [Home and usage accounting](home-usage-accounting.md).
 
 Logical Model is a public-name and authorization aggregate, not a second
 execution, pricing, or metering layer. The current aggregate uses one target,
@@ -559,7 +575,7 @@ backfills, and publishes a trusted generation before new sends may proceed.
 `rating_context` captures the Rate Card and the effective schedule version at
 one `pricing_at`; `proxy/runtime/transport` rechecks the dispatch boundary.
 The Evidence Writer persists the selected schedule version and digest in
-`cost_component_schedule_ref` with CostFact V5 and CreditSettlement V2 in one
+`cost_component_schedule_ref` with CostFact V6 and CreditSettlement V3 in one
 transaction. An already dispatched stream retains its frozen selection.
 The read-only legacy schedule check scans every Rate Card version in one
 database snapshot; its configuration-ready result is not permission to delete
@@ -580,10 +596,10 @@ name, base identity, suffix, physical target, selected Channel API, and evaluate
 Patch plan. Logical ACL applies once to the family; Provider/Model ACL is not
 stacked onto it. A Registry miss never falls back to physical resolution, and a
 request never re-evaluates live Patch state after the plan is frozen. Responses
-retain the full public identity and Evidence V18 records both public and
+retain the full public identity and Evidence V19 records both public and
 physical facts.
 
-The RequestRecord preserves requested Logical identity as immutable request-time evidence: Logical ID/name/revision, exact requested name, namespace, variant, and suffix remain alongside the physical Provider, Model, and Channel API. Terminal persistence splits request identity from timing, outcome, visibility, and error facts through the one-to-one `request_record_detail`. Cost Analysis builds narrow request-once projections from the current graph, reconciles bounded missing rows, and appends immutable USD V2 facts without rerating or rewriting source evidence.
+The RequestRecord preserves requested Logical identity as immutable request-time evidence: Logical ID/name/revision, exact requested name, namespace, variant, and suffix remain alongside the physical Provider, Model, and Channel API. Terminal persistence splits request identity from timing, outcome, visibility, and error facts through the one-to-one `request_record_detail`. Cost Analysis builds narrow request-once projections from the current graph, reconciles bounded missing rows, and appends immutable USD V3 `VALUATION` and `WALLET_DEBIT` facts without rerating or rewriting source evidence. Retained USD V2 valuation facts remain readable.
 
 Retry/fallback and multi-target routing are outside this boundary.
 
@@ -592,7 +608,12 @@ Retry/fallback and multi-target routing are outside this boundary.
 generic `cyder_object_store::ObjectKey`; the transport crate neither derives nor
 interprets RequestRecord or Artifact semantics.
 
-Current writes use Usage V2, Rate Card V3, CostFact V5, Cost Analysis V2, and Credit Settlement V2. Retained Rate Card V2 and CostFact V4 facts keep their historical interpretation; none bridge or reinterpret the retired pre-R7 cost rows or DTOs.
+Current writes use Usage V2, Rate Card V3, CostFact V6, Cost Analysis V2,
+Credit Settlement V3 and Evidence V19. Retained Rate Card V2, Evidence V17/V18
+and CostFact V4/V5 facts keep their historical interpretation; none bridge or
+reinterpret the retired pre-R7 cost rows or DTOs. The new accounting policy,
+three monetary measures and statistics read model are described in
+[Home and usage accounting](home-usage-accounting.md).
 
 ## Approved structural exceptions
 

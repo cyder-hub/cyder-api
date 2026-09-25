@@ -1,6 +1,7 @@
 import type { Component } from "vue";
 import {
   BadgeDollarSign,
+  ChartNoAxesCombined,
   ClipboardList,
   KeyRound,
   LayoutDashboard,
@@ -37,6 +38,13 @@ export const navItems: NavItem[] = [
     navKey: "record",
     i18nKey: "sidebar.record",
     icon: ClipboardList,
+    section: "traffic",
+  },
+  {
+    path: "/usage-statistics",
+    navKey: "usageStatistics",
+    i18nKey: "sidebar.usageStatistics",
+    icon: ChartNoAxesCombined,
     section: "traffic",
   },
   {

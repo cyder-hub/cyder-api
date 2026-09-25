@@ -1,8 +1,13 @@
 openapi: 3.1.0
 info:
   title: Cyder Manager Cost Analysis API
-  version: 1.0.0-pre.11
-  description: Current R10.2 projection status, dashboard period overview, bounded reconciliation, and USD backfill contract.
+  version: 1.0.0-home-usage
+  description: >-
+    Current Cost Analysis V2 status, bounded reconciliation, and immutable USD
+    backfill contract. New USD V3 facts distinguish VALUATION and WALLET_DEBIT;
+    retained USD V2 is historical valuation. COST is selected from attribution,
+    not written as a third USD amount kind. These operations never change
+    CostFact, settlement, credit ledger or account balances.
 x-cyder-default-cache-control: no-store
 servers:
   - url: /
@@ -25,17 +30,6 @@ paths:
             schema: { $ref: "#/components/schemas/ReconciliationRequest" }
       responses:
         "200": { $ref: "#/components/responses/ReconciliationSuccess" }
-        default: { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/cost-analysis/dashboard-period:
-    post:
-      operationId: getDashboardPeriodOverview
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/DashboardPeriodRequest" }
-      responses:
-        "200": { $ref: "#/components/responses/DashboardPeriodSuccess" }
         default: { $ref: "#/components/responses/ManagerError" }
   /ai/manager/api/cost-analysis/usd-backfill:
     get:
@@ -62,12 +56,8 @@ components:
       description: Bounded reconciliation result.
       headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
       content: { application/json: { schema: { $ref: "#/components/schemas/ReconciliationEnvelope" } } }
-    DashboardPeriodSuccess:
-      description: Timezone-aware dashboard totals, trends, TOP5 rankings, and typed usage evidence.
-      headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
-      content: { application/json: { schema: { $ref: "#/components/schemas/DashboardPeriodEnvelope" } } }
     UsdBackfillSuccess:
-      description: Started and completed USD backfill run.
+      description: Started and completed bounded USD backfill run; missing amount kinds may be appended without rerating.
       headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
       content: { application/json: { schema: { $ref: "#/components/schemas/UsdBackfillEnvelope" } } }
     UsdBackfillNullableSuccess:
@@ -79,169 +69,6 @@ components:
       headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
       content: { application/json: { schema: { $ref: "#/components/schemas/ManagerError" } } }
   schemas:
-    DashboardPeriodRequest:
-      type: object
-      additionalProperties: false
-      required: [start_time, end_time, timezone, interval]
-      properties:
-        start_time: { type: integer, format: int64, minimum: 0 }
-        end_time: { type: integer, format: int64, minimum: 1 }
-        timezone: { type: string, minLength: 1 }
-        interval: { type: string, enum: [HOUR, DAY] }
-        provider_id: { type: integer, format: int64, minimum: 1 }
-        api_key_id: { type: integer, format: int64, minimum: 1 }
-    DashboardKnownUsage:
-      type: object
-      additionalProperties: false
-      required: [known_sum, known_count, unknown_count]
-      properties:
-        known_sum: { type: integer, format: int64, minimum: 0 }
-        known_count: { type: integer, format: int64, minimum: 0 }
-        unknown_count: { type: integer, format: int64, minimum: 0 }
-    DashboardUsageEvidence:
-      type: object
-      additionalProperties: false
-      required:
-        - token_uncached_input
-        - token_cache_write
-        - token_cache_read
-        - token_output
-        - request_count
-        - image_input_count
-        - image_output_count
-        - reasoning_output_tokens
-        - image_input_tokens
-        - image_output_tokens
-        - usage_fact_count
-        - usage_complete_count
-        - usage_partial_count
-        - usage_non_final_count
-      properties:
-        token_uncached_input: { $ref: "#/components/schemas/DashboardKnownUsage" }
-        token_cache_write: { $ref: "#/components/schemas/DashboardKnownUsage" }
-        token_cache_read: { $ref: "#/components/schemas/DashboardKnownUsage" }
-        token_output: { $ref: "#/components/schemas/DashboardKnownUsage" }
-        request_count: { $ref: "#/components/schemas/DashboardKnownUsage" }
-        image_input_count: { $ref: "#/components/schemas/DashboardKnownUsage" }
-        image_output_count: { $ref: "#/components/schemas/DashboardKnownUsage" }
-        reasoning_output_tokens: { $ref: "#/components/schemas/DashboardKnownUsage" }
-        image_input_tokens: { $ref: "#/components/schemas/DashboardKnownUsage" }
-        image_output_tokens: { $ref: "#/components/schemas/DashboardKnownUsage" }
-        usage_fact_count: { type: integer, format: int64, minimum: 0 }
-        usage_complete_count: { type: integer, format: int64, minimum: 0 }
-        usage_partial_count: { type: integer, format: int64, minimum: 0 }
-        usage_non_final_count: { type: integer, format: int64, minimum: 0 }
-    DashboardPeriodMoney:
-      type: object
-      additionalProperties: false
-      required: [currency_code, amount_picos, request_count]
-      properties:
-        currency_code: { type: string, minLength: 3, maxLength: 3 }
-        amount_picos: { type: string, pattern: "^[0-9]+$" }
-        request_count: { type: integer, format: int64, minimum: 0 }
-    DashboardPeriodBucket:
-      type: object
-      additionalProperties: false
-      required: [bucket_start_ms, bucket_end_ms, local_start, local_end, utc_offset_seconds, partial_start, partial_end]
-      properties:
-        bucket_start_ms: { type: integer, format: int64, minimum: 0 }
-        bucket_end_ms: { type: integer, format: int64, minimum: 1 }
-        local_start: { type: string }
-        local_end: { type: string }
-        utc_offset_seconds: { type: integer, format: int32 }
-        partial_start: { type: boolean }
-        partial_end: { type: boolean }
-    DashboardPeriodTrendPoint:
-      type: object
-      additionalProperties: false
-      required: [bucket, success_count, error_count, cancelled_count, token_uncached_input, token_cache_write, token_cache_read, token_output, original_costs]
-      properties:
-        bucket: { $ref: "#/components/schemas/DashboardPeriodBucket" }
-        success_count: { type: integer, format: int64, minimum: 0 }
-        error_count: { type: integer, format: int64, minimum: 0 }
-        cancelled_count: { type: integer, format: int64, minimum: 0 }
-        token_uncached_input: { type: integer, format: int64, minimum: 0 }
-        token_cache_write: { type: integer, format: int64, minimum: 0 }
-        token_cache_read: { type: integer, format: int64, minimum: 0 }
-        token_output: { type: integer, format: int64, minimum: 0 }
-        original_costs:
-          type: array
-          items: { $ref: "#/components/schemas/DashboardPeriodMoney" }
-    DashboardTopCostValue:
-      type: object
-      additionalProperties: false
-      required: [metric, original_costs]
-      properties:
-        metric: { type: string, const: COST }
-        original_costs:
-          type: array
-          items: { $ref: "#/components/schemas/DashboardPeriodMoney" }
-    DashboardTopRequestsValue:
-      type: object
-      additionalProperties: false
-      required: [metric, request_count]
-      properties:
-        metric: { type: string, const: REQUESTS }
-        request_count: { type: integer, format: int64, minimum: 0 }
-    DashboardTopTokensValue:
-      type: object
-      additionalProperties: false
-      required: [metric, token_count, request_count]
-      properties:
-        metric: { type: string, const: TOKENS }
-        token_count: { type: integer, format: int64, minimum: 0 }
-        request_count: { type: integer, format: int64, minimum: 0 }
-    DashboardPeriodTopRow:
-      type: object
-      additionalProperties: false
-      required: [provider_id, provider_name, model_id, model_name, value]
-      properties:
-        provider_id: { type: integer, format: int64, minimum: 1 }
-        provider_name: { type: string }
-        model_id: { type: integer, format: int64, minimum: 1 }
-        model_name: { type: string }
-        value:
-          oneOf:
-            - { $ref: "#/components/schemas/DashboardTopCostValue" }
-            - { $ref: "#/components/schemas/DashboardTopRequestsValue" }
-            - { $ref: "#/components/schemas/DashboardTopTokensValue" }
-          discriminator: { propertyName: metric }
-    DashboardPeriodOverview:
-      type: object
-      additionalProperties: false
-      required: [interval, totals, trend, top, usage_evidence]
-      properties:
-        interval: { type: string, enum: [HOUR, DAY] }
-        totals:
-          type: object
-          additionalProperties: false
-          required: [request_count, original_costs]
-          properties:
-            request_count: { type: integer, format: int64, minimum: 0 }
-            original_costs:
-              type: array
-              items: { $ref: "#/components/schemas/DashboardPeriodMoney" }
-        trend:
-          type: array
-          items: { $ref: "#/components/schemas/DashboardPeriodTrendPoint" }
-        top:
-          type: object
-          additionalProperties: false
-          required: [cost, requests, tokens]
-          properties:
-            cost:
-              type: array
-              maxItems: 5
-              items: { $ref: "#/components/schemas/DashboardPeriodTopRow" }
-            requests:
-              type: array
-              maxItems: 5
-              items: { $ref: "#/components/schemas/DashboardPeriodTopRow" }
-            tokens:
-              type: array
-              maxItems: 5
-              items: { $ref: "#/components/schemas/DashboardPeriodTopRow" }
-        usage_evidence: { $ref: "#/components/schemas/DashboardUsageEvidence" }
     CostAnalysisStatus:
       type: object
       additionalProperties: false
@@ -297,11 +124,6 @@ components:
       additionalProperties: false
       required: [code, data]
       properties: { code: { type: integer, const: 0 }, data: { $ref: "#/components/schemas/ReconciliationResult" } }
-    DashboardPeriodEnvelope:
-      type: object
-      additionalProperties: false
-      required: [code, data]
-      properties: { code: { type: integer, const: 0 }, data: { $ref: "#/components/schemas/DashboardPeriodOverview" } }
     UsdBackfillEnvelope:
       type: object
       additionalProperties: false

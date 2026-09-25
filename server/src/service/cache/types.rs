@@ -5,7 +5,8 @@ use bincode::{Decode, Encode};
 
 use cyder_database::request_patch::RequestPatchVariantAggregate;
 use cyder_domain::channel::{ChannelConfig, ChannelCredentialForm, ChannelType};
-use cyder_domain::enums::{Action, BillingMode, ProviderApiKeyMode, RuleScope};
+use cyder_domain::cost::accounting::AccountingMode;
+use cyder_domain::enums::{Action, ProviderApiKeyMode, RuleScope};
 use cyder_domain::logical_model::LogicalPublicNameEntry;
 use cyder_domain::request_patch::{CatalogRequestPatchRule, CatalogRequestPatchVariant};
 use serde::{Deserialize, Serialize, de};
@@ -49,7 +50,7 @@ pub struct CacheModelRateCardBinding {
     pub billing_scene: String,
     pub profile_id: i64,
     pub profile_version_id: i64,
-    pub billing_mode: BillingMode,
+    pub accounting_mode: AccountingMode,
     pub rate_card_id: Option<i64>,
 }
 
@@ -518,7 +519,7 @@ impl CacheModel {
 
     pub fn set_billing_profiles(
         &mut self,
-        profiles: impl IntoIterator<Item = cyder_domain::model::VersionedModelBillingProfile>,
+        profiles: impl IntoIterator<Item = cyder_domain::model::VersionedModelAccountingProfile>,
     ) {
         self.billing_profiles = profiles
             .into_iter()
@@ -526,7 +527,7 @@ impl CacheModel {
                 billing_scene: billing_scene_name(profile.root.scene).to_string(),
                 profile_id: profile.root.id,
                 profile_version_id: profile.current.id,
-                billing_mode: profile.current.mode,
+                accounting_mode: profile.current.accounting_mode,
                 rate_card_id: profile.current.rate_card_id,
             })
             .collect();
@@ -654,7 +655,7 @@ mod tests {
                 billing_scene: "CONVERSATION".to_string(),
                 profile_id: 4,
                 profile_version_id: 5,
-                billing_mode: cyder_domain::enums::BillingMode::Metered,
+                accounting_mode: cyder_domain::cost::accounting::AccountingMode::WalletAndCost,
                 rate_card_id: Some(6),
             }],
             is_enabled: true,

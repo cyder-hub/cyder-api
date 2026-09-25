@@ -38,8 +38,10 @@ pub mod request_artifact;
 pub mod request_patch;
 pub mod runtime;
 pub mod startup;
+pub mod statistics;
 pub mod terminal_v17;
 pub mod terminal_v18;
+pub mod terminal_v19;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod transform_diagnostics;

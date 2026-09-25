@@ -351,6 +351,46 @@ impl ProcessMetrics {
         );
     }
 
+    pub(crate) fn record_terminal_graph_v19(
+        &self,
+        envelope: &cyder_domain::request_evidence::v19::EvidenceEnvelopeV19,
+        diagnostic_events: &[DiagnosticEventV5],
+    ) {
+        let cost = envelope.cost_fact();
+        let no_wallet = cost.is_some_and(|fact| {
+            fact.components()
+                .iter()
+                .all(|component| !component.accounting_mode().requires_wallet())
+        });
+        self.record_best_effort(RecordingComponent::Usage, |inner| {
+            record_usage_fact_for_policy(inner, envelope.usage_fact(), no_wallet);
+        });
+        if let Some(cost) = cost {
+            self.record_best_effort(RecordingComponent::Cost, |inner| {
+                record_cost_parts(
+                    inner,
+                    cost.components()
+                        .iter()
+                        .any(|component| !component.accounting_mode().requires_wallet()),
+                    cost.components()
+                        .iter()
+                        .any(|component| component.accounting_mode().requires_wallet()),
+                    cost.status(),
+                    cost.original_currency_subtotals(),
+                );
+            });
+        }
+        self.record_diagnostic_metrics(
+            envelope.request_record().downstream_protocol,
+            envelope
+                .request_record()
+                .execution
+                .as_ref()
+                .map(|execution| execution.request_contract.wire_protocol()),
+            diagnostic_events,
+        );
+    }
+
     fn record_diagnostic_metrics(
         &self,
         downstream_protocol: DownstreamProtocol,
@@ -605,12 +645,21 @@ fn record_usage_fact_v2(
     fact: &RequestUsageFact,
     cost: Option<&CostFactV4>,
 ) {
-    let billability = if fact.applicability() == UsageFactApplicability::NotApplicable
-        || cost.is_some_and(|cost| {
-            cost.components()
-                .iter()
-                .all(|component| component.billing_mode == cyder_domain::enums::BillingMode::Free)
-        }) {
+    let no_wallet = cost.is_some_and(|cost| {
+        cost.components()
+            .iter()
+            .all(|component| component.billing_mode == cyder_domain::enums::BillingMode::Free)
+    });
+    record_usage_fact_for_policy(inner, fact, no_wallet);
+}
+
+fn record_usage_fact_for_policy(
+    inner: &ProcessMetricsInner,
+    fact: &RequestUsageFact,
+    no_wallet: bool,
+) {
+    let billability = if fact.applicability() == UsageFactApplicability::NotApplicable || no_wallet
+    {
         "not_billable"
     } else {
         "billable"
@@ -696,12 +745,28 @@ fn record_cost_fact_v4(inner: &ProcessMetricsInner, fact: &CostFactV4) {
         .components()
         .iter()
         .any(|component| component.billing_mode == cyder_domain::enums::BillingMode::Metered);
+    record_cost_parts(
+        inner,
+        any_free,
+        any_metered,
+        fact.status(),
+        fact.original_currency_subtotals(),
+    );
+}
+
+fn record_cost_parts(
+    inner: &ProcessMetricsInner,
+    any_free: bool,
+    any_metered: bool,
+    status: CostFactStatusV4,
+    subtotals: &[cyder_domain::cost::rating::v4::CurrencySubtotalV4],
+) {
     let billing_mode = match (any_free, any_metered) {
         (true, true) => "mixed",
         (false, true) => "metered",
         _ => "free",
     };
-    let rating_status = match fact.status() {
+    let rating_status = match status {
         CostFactStatusV4::Rated => "rated",
         CostFactStatusV4::PartiallyRated => "partially_rated",
         CostFactStatusV4::Unrated => "unrated",
@@ -717,12 +782,12 @@ fn record_cost_fact_v4(inner: &ProcessMetricsInner, fact: &CostFactV4) {
         1,
         RecordingComponent::Cost,
     );
-    let amount_kind = if fact.status() == CostFactStatusV4::Rated {
+    let amount_kind = if status == CostFactStatusV4::Rated {
         "calculated"
     } else {
         "known_subtotal"
     };
-    for subtotal in fact.original_currency_subtotals() {
+    for subtotal in subtotals {
         let Ok(amount_picos) = u64::try_from(subtotal.amount_picos) else {
             inner.record_failure_unchecked(
                 RecordingComponent::Cost,

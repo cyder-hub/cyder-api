@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Cyder Manager Request Record API
-  version: 1.0.0-r10.5-r10.9
-  description: Current RequestRecord query for retained V17 and newly written V18 evidence, diagnostics V3, image specification provenance, cost projection, and Artifact V4 contract.
+  version: 1.0.0-home-usage
+  description: Current RequestRecord query for retained V17/V18 and newly written V19 evidence, diagnostics V3, exact valuation and ledger debit, USD amount kinds, image specification provenance, and Artifact V4 contract.
 x-cyder-diagnostics-event-limit: 128
 servers:
   - url: /
@@ -25,7 +25,7 @@ paths:
     get:
       operationId: listRequestRecords
       description: >-
-        Lists request-cardinal projections from retained V17 and new V18 evidence. Supplying page, page_size, or snapshot_at selects
+        Lists request-cardinal projections from retained V17/V18 and new V19 evidence. Supplying page, page_size, or snapshot_at selects
         stable numbered pagination; the first numbered response returns snapshot_at and subsequent
         pages must reuse it. Current evidence filters require numbered pagination. Cursor and limit
         remain available only for the unfiltered compatibility query and cannot be combined with
@@ -172,17 +172,18 @@ components:
     RequestCostSummary:
       type: object
       additionalProperties: false
-      required: [rating_status, component_count, unknown_component_count, single_source_currency, known_source_amount_picos, usd_amount_picos]
+      required: [rating_status, component_count, unknown_component_count, single_source_currency, known_source_amount_picos, known_source_amount_picos_exact, usd_amount_picos, usd_amount_picos_exact]
       properties:
         rating_status: { type: [string, "null"] }
         component_count: { type: integer, format: int64, minimum: 0 }
         unknown_component_count: { type: integer, format: int64, minimum: 0 }
         single_source_currency: { type: [string, "null"] }
         known_source_amount_picos: { type: [integer, "null"], format: int64 }
+        known_source_amount_picos_exact: { type: [string, "null"], description: Exact decimal picos; prefer over the compatibility numeric field. }
         usd_amount_picos: { type: [integer, "null"], format: int64 }
+        usd_amount_picos_exact: { type: [string, "null"], description: Exact decimal picos; prefer over the compatibility numeric field. }
     RequestSummary:
       type: object
-      additionalProperties: false
       required: [record_id, request_id, api_key_id, api_key_name, operation, status, terminal_stage, visibility, error_code, requested_model_name, logical_model_name, physical_model_name, upstream_model_name, received_at, total_duration_ms, first_response_body_after_ms, first_token_after_ms, request_count, usage_completeness, usage_finality, known_input_tokens, known_cache_read_input_tokens, known_output_tokens, known_input_images, known_output_images, known_token_lower_bound, unknown_usage_count, settlement_status, diagnostic, cost]
       properties:
         record_id: { type: integer, format: int64, minimum: 1 }
@@ -216,6 +217,9 @@ components:
         diagnostic:
           anyOf: [{ $ref: "#/components/schemas/RequestDiagnosticOrigin" }, { type: "null" }]
         cost: { $ref: "#/components/schemas/RequestCostSummary" }
+    RequestSummaryListItem:
+      allOf: [{ $ref: "#/components/schemas/RequestSummary" }]
+      unevaluatedProperties: false
     RequestDiagnosticOrigin:
       type: object
       additionalProperties: false
@@ -270,7 +274,7 @@ components:
     CostComponent:
       type: object
       additionalProperties: false
-      required: [component_ordinal, component_role, provider_id, model_id, rating_status, source_currency_code, source_amount_picos, usd_amount_picos, rate_card_id, rate_card_version_id, rate_card_schema_version, price_profile, schedule]
+      required: [component_ordinal, component_role, provider_id, model_id, rating_status, source_currency_code, source_amount_picos, valuation_amount_picos, valuation_applicable, usd_amount_picos, wallet_debit_enabled, cost_attribution, rate_card_id, rate_card_version_id, rate_card_schema_version, price_profile, schedule]
       properties:
         component_ordinal: { type: integer, format: int64, minimum: 0 }
         component_role: { type: string }
@@ -279,7 +283,11 @@ components:
         rating_status: { type: string }
         source_currency_code: { type: [string, "null"] }
         source_amount_picos: { type: [integer, "null"], format: int64 }
+        valuation_amount_picos: { type: [string, "null"], description: Exact known valuation; historical FREE stored zero is null. }
+        valuation_applicable: { type: boolean }
         usd_amount_picos: { type: [integer, "null"], format: int64 }
+        wallet_debit_enabled: { type: boolean }
+        cost_attribution: { type: string, enum: [INCLUDED, EXCLUDED, UNCLASSIFIED] }
         rate_card_id: { type: [integer, "null"], format: int64 }
         rate_card_version_id: { type: [integer, "null"], format: int64 }
         rate_card_schema_version: { type: [integer, "null"], enum: [2, 3, null] }
@@ -339,6 +347,43 @@ components:
         unknown_exposure_added: { type: boolean }
         failure_reason: { type: [string, "null"] }
         components: { type: array, items: { $ref: "#/components/schemas/SettlementComponent" } }
+    WalletDebit:
+      type: object
+      additionalProperties: false
+      required: [account_currency_code, amount_picos, components, breakdown_complete]
+      properties:
+        account_currency_code: { type: string }
+        amount_picos: { type: string, description: Exact decimal picos of the posted COST_DEBIT ledger transaction. }
+        components:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [component_ordinal, amount_picos]
+            properties:
+              component_ordinal: { type: integer, format: int64, minimum: 0 }
+              amount_picos: { type: string }
+        breakdown_complete: { type: boolean, description: True only when component amounts reconcile to the ledger debit. }
+    UsdProjectionComponent:
+      type: object
+      additionalProperties: false
+      required: [component_ordinal, source_currency_code, source_amount_picos, usd_amount_picos, missing_reason]
+      properties:
+        component_ordinal: { type: integer, format: int64, minimum: 0 }
+        source_currency_code: { type: [string, "null"] }
+        source_amount_picos: { type: [string, "null"] }
+        usd_amount_picos: { type: [string, "null"] }
+        missing_reason: { type: [string, "null"] }
+    UsdProjection:
+      type: object
+      additionalProperties: false
+      required: [amount_kind, schema_version, source_coverage, usd_amount_picos, components]
+      properties:
+        amount_kind: { type: string, enum: [VALUATION, WALLET_DEBIT] }
+        schema_version: { type: integer, enum: [2, 3] }
+        source_coverage: { type: string, enum: [COMPLETE, PARTIAL, UNAVAILABLE] }
+        usd_amount_picos: { type: [string, "null"] }
+        components: { type: array, items: { $ref: "#/components/schemas/UsdProjectionComponent" } }
     Diagnostic:
       type: object
       additionalProperties: false
@@ -352,7 +397,7 @@ components:
       allOf:
         - { $ref: "#/components/schemas/RequestSummary" }
         - type: object
-          required: [usage_quantities, image_results, cost_components, cost_lines, credit_settlement, diagnostics]
+          required: [usage_quantities, image_results, cost_components, cost_lines, credit_settlement, wallet_debit, valuation_usd, wallet_usd, diagnostics]
           properties:
             usage_quantities: { type: array, items: { $ref: "#/components/schemas/UsageQuantity" } }
             image_results: { type: array, items: { $ref: "#/components/schemas/ImageResult" } }
@@ -360,13 +405,20 @@ components:
             cost_lines: { type: array, items: { $ref: "#/components/schemas/CostLine" } }
             credit_settlement:
               oneOf: [{ $ref: "#/components/schemas/CreditSettlement" }, { type: "null" }]
+            wallet_debit:
+              oneOf: [{ $ref: "#/components/schemas/WalletDebit" }, { type: "null" }]
+            valuation_usd:
+              oneOf: [{ $ref: "#/components/schemas/UsdProjection" }, { type: "null" }]
+            wallet_usd:
+              oneOf: [{ $ref: "#/components/schemas/UsdProjection" }, { type: "null" }]
             diagnostics: { type: array, items: { $ref: "#/components/schemas/Diagnostic" } }
+      unevaluatedProperties: false
     RequestRecordList:
       type: object
       additionalProperties: false
       required: [items, next_cursor, page, page_size, total, snapshot_at]
       properties:
-        items: { type: array, items: { $ref: "#/components/schemas/RequestSummary" } }
+        items: { type: array, items: { $ref: "#/components/schemas/RequestSummaryListItem" } }
         next_cursor: { type: [string, "null"] }
         page: { type: [integer, "null"], format: int64 }
         page_size: { type: [integer, "null"], format: int64 }
@@ -425,7 +477,7 @@ components:
       type: object
       required: [evidence_schema_version, lifecycle, accepting, degraded, queue_capacity, queue_depth, buffered_bytes, in_flight, gaps_by_reason]
       properties:
-        evidence_schema_version: { type: integer, const: 18 }
+        evidence_schema_version: { type: integer, const: 19 }
         lifecycle: { type: string, enum: [OPEN, DRAINING, CLOSED, FAILED] }
         accepting: { type: boolean }
         degraded: { type: boolean }

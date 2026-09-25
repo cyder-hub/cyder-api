@@ -1,0 +1,363 @@
+use super::*;
+use std::io::Write;
+
+use super::statistics_performance_fixture::{Backend, seed_history};
+use axum::{
+    extract::Query,
+    routing::{get, post},
+};
+use cyder_database::DatabaseIoConfig;
+use diesel::{
+    Connection, PgConnection, QueryableByName, RunQueryDsl, SqliteConnection,
+    sql_types::{BigInt, Text},
+};
+use serde::{Deserialize, Serialize};
+use tokio::sync::Notify;
+
+#[derive(Deserialize)]
+struct CommitQuery {
+    after: i64,
+}
+
+#[derive(QueryableByName, Serialize)]
+struct CommitRow {
+    #[diesel(sql_type = BigInt)]
+    record_id: i64,
+    #[diesel(sql_type = Text)]
+    request_id: String,
+    #[diesel(sql_type = BigInt)]
+    persisted_at: i64,
+    #[diesel(sql_type = BigInt)]
+    received_at: i64,
+    #[diesel(sql_type = BigInt)]
+    total_duration_ms: i64,
+}
+
+async fn committed_after(database: TestDatabase, backend: Backend, after: i64) -> Vec<CommitRow> {
+    let url = database.database_url().to_owned();
+    tokio::task::spawn_blocking(move || {
+        let query = format!(
+            "SELECT record_id,request_id,persisted_at,received_at,total_duration_ms FROM request_record WHERE record_id>{after} ORDER BY record_id LIMIT 10000"
+        );
+        match backend {
+            Backend::Sqlite => {
+                let mut conn = SqliteConnection::establish(&url).unwrap();
+                diesel::sql_query(query).load::<CommitRow>(&mut conn).unwrap()
+            }
+            Backend::Postgres => {
+                let mut conn = PgConnection::establish(&url).unwrap();
+                diesel::sql_query(query).load::<CommitRow>(&mut conn).unwrap()
+            }
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[derive(QueryableByName)]
+struct PendingRow {
+    #[diesel(sql_type = BigInt)]
+    pending_count: i64,
+}
+
+#[derive(Serialize)]
+struct LoadState {
+    pending_count: i64,
+    resident_kib: Option<u64>,
+    peak_resident_kib: Option<u64>,
+    worker: WorkerSample,
+    writer: WriterSample,
+    artifact: ArtifactSample,
+}
+
+#[derive(Serialize)]
+struct ArtifactSample {
+    queue_depth: usize,
+    in_flight: usize,
+    success_total: u64,
+    failure_total: u64,
+    active_stream_sessions: usize,
+}
+
+#[derive(Serialize)]
+struct WriterSample {
+    queue_depth: usize,
+    in_flight: usize,
+    enqueued: u64,
+    inserted: u64,
+    retry_attempts: u64,
+    notification_pending: usize,
+    notification_completed: u64,
+    notification_deferred: u64,
+    notification_failed: u64,
+    finalizations_active: usize,
+}
+
+#[derive(Clone, Copy, Default, Serialize)]
+struct WorkerSample {
+    duration_ms: u64,
+    processed: u64,
+    skipped: u64,
+    failed: u64,
+}
+
+async fn load_state(
+    database: TestDatabase,
+    backend: Backend,
+    worker: Arc<Mutex<WorkerSample>>,
+    app_state: Arc<AppState>,
+) -> LoadState {
+    let url = database.database_url().to_owned();
+    let pending_count = tokio::task::spawn_blocking(move || {
+        let query =
+            "SELECT COUNT(*) AS pending_count FROM statistics_ingest_state WHERE status='PENDING'";
+        match backend {
+            Backend::Sqlite => {
+                let mut conn = SqliteConnection::establish(&url).unwrap();
+                diesel::sql_query(query)
+                    .get_result::<PendingRow>(&mut conn)
+                    .unwrap()
+                    .pending_count
+            }
+            Backend::Postgres => {
+                let mut conn = PgConnection::establish(&url).unwrap();
+                diesel::sql_query(query)
+                    .get_result::<PendingRow>(&mut conn)
+                    .unwrap()
+                    .pending_count
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let memory = |label: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(label))
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|value| value.parse::<u64>().ok())
+    };
+    let snapshot = app_state.evidence_writer().snapshot();
+    let artifact = app_state.artifact_writer().runtime_snapshot();
+    LoadState {
+        pending_count,
+        resident_kib: memory("VmRSS:"),
+        peak_resident_kib: memory("VmHWM:"),
+        worker: *worker.lock().await,
+        writer: WriterSample {
+            queue_depth: snapshot.queue_depth,
+            in_flight: snapshot.in_flight,
+            enqueued: snapshot.enqueued,
+            inserted: snapshot.inserted,
+            retry_attempts: snapshot.retry_attempts,
+            notification_pending: snapshot.notification_pending,
+            notification_completed: snapshot.notification_completed,
+            notification_deferred: snapshot.notification_deferred,
+            notification_failed: snapshot.notification_failed,
+            finalizations_active: snapshot.finalizations_active,
+        },
+        artifact: ArtifactSample {
+            queue_depth: artifact.queue_depth,
+            in_flight: artifact.in_flight,
+            success_total: artifact.success_total,
+            failure_total: artifact.failure_total,
+            active_stream_sessions: artifact.active_stream_sessions,
+        },
+    }
+}
+
+async fn serve_load_fixture(backend: Backend) {
+    let count = std::env::var("CYDER_STATISTICS_PERF_COUNT")
+        .ok()
+        .map(|value| value.parse::<i64>().unwrap())
+        .unwrap_or(1_000_000);
+    let artifact_workers = std::env::var("CYDER_STATISTICS_LOAD_ARTIFACT_WORKERS")
+        .ok()
+        .map(|value| value.parse::<usize>().unwrap())
+        .unwrap_or(8);
+    let pool_size = std::env::var("CYDER_STATISTICS_LOAD_DB_POOL_SIZE")
+        .ok()
+        .map(|value| value.parse::<u32>().unwrap())
+        .unwrap_or(5);
+    let worker_interval_ms = std::env::var("CYDER_STATISTICS_LOAD_WORKER_INTERVAL_MS")
+        .ok()
+        .map(|value| value.parse::<u64>().unwrap())
+        .unwrap_or(1_000);
+    let database = match backend {
+        Backend::Sqlite => {
+            TestDatabase::new_sqlite(
+                "statistics-live-load.sqlite",
+                pool_size,
+                DatabaseIoConfig::default(),
+            )
+            .await
+        }
+        Backend::Postgres => {
+            let url =
+                std::env::var("CYDER_TEST_POSTGRES_URL").expect("dedicated PostgreSQL 17 URL");
+            TestDatabase::reset_dedicated_postgres17_schema(
+                &url,
+                "cyder_home_usage_accounting_test",
+                "postgres",
+            );
+            TestDatabase::new_postgres_with_config(&url, pool_size, DatabaseIoConfig::default())
+                .await
+        }
+    };
+    let upstream_body = json!({
+        "id":"load-chat","object":"chat.completion","created":1,
+        "model":"upstream-image-model",
+        "choices":[{"index":0,"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}],
+        "usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}
+    });
+    let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_url = format!("http://{}", upstream_listener.local_addr().unwrap());
+    let upstream_task = tokio::spawn(async move {
+        axum::serve(
+            upstream_listener,
+            axum::Router::new().fallback(any(move || {
+                let body = upstream_body.clone();
+                async move { axum::Json(body) }
+            })),
+        )
+        .await
+        .unwrap();
+    });
+    let fixture = ImageRouterFixture::new_with_database_for_conversation_api_with_artifact_workers(
+        database.clone(),
+        ChannelType::NewApi,
+        ChannelApiId::ChatCompletions,
+        &upstream_url,
+        artifact_workers,
+    )
+    .await;
+    seed_history(
+        &database,
+        backend,
+        count,
+        chrono::Utc::now().timestamp_millis(),
+    )
+    .await;
+    let metrics = Arc::clone(fixture.app_state.metrics());
+    let worker_last = Arc::new(Mutex::new(WorkerSample::default()));
+    let worker_last_write = Arc::clone(&worker_last);
+    let worker_stop = Arc::new(Notify::new());
+    let worker_stop_signal = Arc::clone(&worker_stop);
+    let worker = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_millis(worker_interval_ms));
+        loop {
+            tokio::select! {
+                _ = interval.tick() => {
+                    let started = Instant::now();
+                    let result = metrics.tick_statistics_worker().await;
+                    *worker_last_write.lock().await = WorkerSample {
+                        duration_ms: started.elapsed().as_millis() as u64,
+                        processed: result.processed,
+                        skipped: result.skipped,
+                        failed: result.failed,
+                    };
+                }
+                _ = worker_stop_signal.notified() => break,
+            }
+        }
+    });
+    let tokens = fixture
+        .app_state
+        .admin()
+        .auth
+        .bootstrap("statistics load manager password")
+        .await
+        .unwrap();
+    let identity = Arc::new(ClientIdentityResolver::new(&ClientIdentityConfig::default()));
+    let manager = crate::controller::create_manager_router_with_public_dir(
+        Arc::clone(&fixture.app_state),
+        Arc::clone(&identity),
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../front/dist"),
+    );
+    let proxy = create_proxy_router_for_app_state(identity, &fixture.app_state);
+    let shutdown = Arc::new(Notify::new());
+    let stop = Arc::clone(&shutdown);
+    let commits_database = database.clone();
+    let state_database = database.clone();
+    let worker_last_read = Arc::clone(&worker_last);
+    let state_app = Arc::clone(&fixture.app_state);
+    let app = axum::Router::new()
+        .nest("/ai", proxy.merge(manager))
+        .route(
+            "/load/commits",
+            get(move |Query(query): Query<CommitQuery>| {
+                let database = commits_database.clone();
+                async move { axum::Json(committed_after(database, backend, query.after).await) }
+            }),
+        )
+        .route(
+            "/load/state",
+            get(move || {
+                let database = state_database.clone();
+                let worker = Arc::clone(&worker_last_read);
+                let app_state = Arc::clone(&state_app);
+                async move { axum::Json(load_state(database, backend, worker, app_state).await) }
+            }),
+        )
+        .route(
+            "/load/shutdown",
+            post(move || {
+                let stop = Arc::clone(&stop);
+                async move {
+                    stop.notify_one();
+                    StatusCode::OK
+                }
+            }),
+        )
+        .with_state(Arc::clone(&fixture.app_state));
+    // TestAppStateBuilder pins its browser origin to this loopback address.
+    let listener = TcpListener::bind("127.0.0.1:29528").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    println!(
+        "STATISTICS_LOAD_READY={}",
+        json!({
+            "backend":match backend {Backend::Sqlite=>"sqlite",Backend::Postgres=>"postgres17"},
+            "base_url":format!("http://{address}"),
+            "proxy_key":fixture.downstream_key(),
+            "manager_token":tokens.access_token,
+            "manager_refresh_token":tokens.refresh_token,
+            "model":fixture.requested_model(),
+        "history_rows":count,
+        "artifact_worker_concurrency":artifact_workers,
+        "db_pool_size":pool_size,
+        })
+    );
+    std::io::stdout().flush().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            tokio::time::timeout(Duration::from_secs(900), shutdown.notified())
+                .await
+                .expect("statistics load driver must stop the server");
+        })
+        .await
+        .unwrap();
+    });
+    server.await.unwrap();
+    worker_stop.notify_one();
+    worker.await.unwrap();
+    fixture.close().await;
+    upstream_task.abort();
+    let _ = upstream_task.await;
+}
+
+#[tokio::test]
+#[ignore = "million-row SQLite 180-second live load, driven by scripts/statistics-load.mjs"]
+async fn sqlite_statistics_live_load_server() {
+    serve_load_fixture(Backend::Sqlite).await;
+}
+
+#[tokio::test]
+#[ignore = "guarded PostgreSQL 17 180-second live load, driven by scripts/statistics-load.mjs"]
+async fn postgres17_statistics_live_load_server() {
+    serve_load_fixture(Backend::Postgres).await;
+}

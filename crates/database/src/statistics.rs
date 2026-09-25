@@ -1,0 +1,439 @@
+//! Retained-fact statistics projections. Request participation is folded once
+//! per scope before any component usage or money contribution is applied.
+
+use std::collections::BTreeMap;
+
+use cyder_domain::{
+    cost::accounting::RetainedAccountingPolicy,
+    enums::DownstreamProtocol,
+    statistics::{CostFilter, PolicySignature, StatisticsFilters, WalletFilter},
+};
+use diesel::{
+    QueryableByName,
+    sql_types::{BigInt, Binary, Nullable, Text},
+};
+
+use crate::{
+    error::PersistenceError,
+    runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute},
+};
+
+mod money;
+mod options;
+mod read;
+mod recovery;
+mod snapshot;
+mod usage;
+pub use money::{StatisticsMoneyKind, StatisticsMoneyRollup, StatisticsMoneyTotals};
+pub use options::{StatisticsEntityKind, StatisticsEntityOption, StatisticsOptionsPage};
+pub use recovery::{StatisticsPendingItem, StatisticsProjectionStatus, StatisticsRebuildProgress};
+pub use snapshot::{
+    StatisticsBucketRange, StatisticsMoneyRank, StatisticsMoneyRankCoverage,
+    StatisticsMoneyRankLists, StatisticsRequestRank, StatisticsRequestRankLists,
+    StatisticsRequestSnapshot, StatisticsResourceCounts, StatisticsTokenRank,
+    StatisticsTokenRankLists,
+};
+pub use usage::StatisticsUsageRollup;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatisticsIngestOutcome {
+    Inserted,
+    Existing,
+    Pending,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StatisticsLifetime {
+    pub request_count: i64,
+    pub success_count: i64,
+    pub error_count: i64,
+    pub cancelled_count: i64,
+    pub uncached_input_sum: i64,
+    pub cache_write_input_sum: i64,
+    pub cache_read_input_sum: i64,
+    pub output_sum: i64,
+    pub cache_ratio_read_sum: i64,
+    pub cache_ratio_input_sum: i64,
+    pub cache_ratio_valid_count: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatisticsRequestRollup {
+    pub bucket_start_ms: i64,
+    pub scope_type: String,
+    pub scope_id: i64,
+    pub api_key_id: i64,
+    pub protocol: String,
+    pub operation: String,
+    pub policy_signature: i64,
+    pub request_count: i64,
+    pub success_count: i64,
+    pub error_count: i64,
+    pub cancelled_count: i64,
+    pub duration_sum_ms: i64,
+    pub duration_count: i64,
+    pub ttft_sum_ms: i64,
+    pub ttft_count: i64,
+    pub scope_label: String,
+}
+
+#[derive(QueryableByName)]
+struct RequestRollupRow {
+    #[diesel(sql_type = BigInt)]
+    bucket_start_ms: i64,
+    #[diesel(sql_type = Text)]
+    scope_type: String,
+    #[diesel(sql_type = BigInt)]
+    scope_id: i64,
+    #[diesel(sql_type = BigInt)]
+    api_key_id: i64,
+    #[diesel(sql_type = Text)]
+    protocol: String,
+    #[diesel(sql_type = Text)]
+    operation: String,
+    #[diesel(sql_type = BigInt)]
+    policy_signature: i64,
+    #[diesel(sql_type = BigInt)]
+    request_count: i64,
+    #[diesel(sql_type = BigInt)]
+    success_count: i64,
+    #[diesel(sql_type = BigInt)]
+    error_count: i64,
+    #[diesel(sql_type = BigInt)]
+    cancelled_count: i64,
+    #[diesel(sql_type = BigInt)]
+    duration_sum_ms: i64,
+    #[diesel(sql_type = BigInt)]
+    duration_count: i64,
+    #[diesel(sql_type = BigInt)]
+    ttft_sum_ms: i64,
+    #[diesel(sql_type = BigInt)]
+    ttft_count: i64,
+    #[diesel(sql_type = Text)]
+    scope_label: String,
+}
+
+impl From<RequestRollupRow> for StatisticsRequestRollup {
+    fn from(row: RequestRollupRow) -> Self {
+        Self {
+            bucket_start_ms: row.bucket_start_ms,
+            scope_type: row.scope_type,
+            scope_id: row.scope_id,
+            api_key_id: row.api_key_id,
+            protocol: row.protocol,
+            operation: row.operation,
+            policy_signature: row.policy_signature,
+            request_count: row.request_count,
+            success_count: row.success_count,
+            error_count: row.error_count,
+            cancelled_count: row.cancelled_count,
+            duration_sum_ms: row.duration_sum_ms,
+            duration_count: row.duration_count,
+            ttft_sum_ms: row.ttft_sum_ms,
+            ttft_count: row.ttft_count,
+            scope_label: row.scope_label,
+        }
+    }
+}
+
+#[derive(QueryableByName)]
+struct RequestSourceRow {
+    #[diesel(sql_type = BigInt)]
+    record_id: i64,
+    #[diesel(sql_type = BigInt)]
+    api_key_id: i64,
+    #[diesel(sql_type = Text)]
+    downstream_protocol: String,
+    #[diesel(sql_type = Text)]
+    operation: String,
+    #[diesel(sql_type = Text)]
+    status: String,
+    #[diesel(sql_type = BigInt)]
+    received_at: i64,
+    #[diesel(sql_type = BigInt)]
+    total_duration_ms: i64,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    first_token_after_ms: Option<i64>,
+    #[diesel(sql_type = Binary)]
+    evidence_content_sha256: Vec<u8>,
+}
+
+#[derive(QueryableByName)]
+struct ComponentPolicyRow {
+    #[diesel(sql_type = BigInt)]
+    component_ordinal: i64,
+    #[diesel(sql_type = BigInt)]
+    provider_id: i64,
+    #[diesel(sql_type = BigInt)]
+    model_id: i64,
+    #[diesel(sql_type = Text)]
+    provider_name: String,
+    #[diesel(sql_type = Text)]
+    model_name: String,
+    #[diesel(sql_type = Nullable<Text>)]
+    billing_mode: Option<String>,
+}
+
+#[derive(QueryableByName)]
+struct FingerprintRow {
+    #[diesel(sql_type = Binary)]
+    source_fingerprint: Vec<u8>,
+}
+
+#[derive(QueryableByName)]
+struct LifetimeRow {
+    #[diesel(sql_type = BigInt)]
+    request_count: i64,
+    #[diesel(sql_type = BigInt)]
+    success_count: i64,
+    #[diesel(sql_type = BigInt)]
+    error_count: i64,
+    #[diesel(sql_type = BigInt)]
+    cancelled_count: i64,
+    #[diesel(sql_type = BigInt)]
+    uncached_input_sum: i64,
+    #[diesel(sql_type = BigInt)]
+    cache_write_input_sum: i64,
+    #[diesel(sql_type = BigInt)]
+    cache_read_input_sum: i64,
+    #[diesel(sql_type = BigInt)]
+    output_sum: i64,
+    #[diesel(sql_type = BigInt)]
+    cache_ratio_read_sum: i64,
+    #[diesel(sql_type = BigInt)]
+    cache_ratio_input_sum: i64,
+    #[diesel(sql_type = BigInt)]
+    cache_ratio_valid_count: i64,
+}
+
+impl From<LifetimeRow> for StatisticsLifetime {
+    fn from(row: LifetimeRow) -> Self {
+        Self {
+            request_count: row.request_count,
+            success_count: row.success_count,
+            error_count: row.error_count,
+            cancelled_count: row.cancelled_count,
+            uncached_input_sum: row.uncached_input_sum,
+            cache_write_input_sum: row.cache_write_input_sum,
+            cache_read_input_sum: row.cache_read_input_sum,
+            output_sum: row.output_sum,
+            cache_ratio_read_sum: row.cache_ratio_read_sum,
+            cache_ratio_input_sum: row.cache_ratio_input_sum,
+            cache_ratio_valid_count: row.cache_ratio_valid_count,
+        }
+    }
+}
+
+pub struct StatisticsRepository;
+
+#[derive(Clone, Copy)]
+struct ReadScope {
+    scope_type: &'static str,
+    scope_id: i64,
+    api_key_id: Option<i64>,
+    protocol: Option<&'static str>,
+    operation: Option<&'static str>,
+    policy_mask: i64,
+}
+
+impl ReadScope {
+    fn new(filters: StatisticsFilters) -> Result<Self, PersistenceError> {
+        let filters = filters
+            .validate()
+            .map_err(|error| PersistenceError::ParamInvalid(Some(error.to_string())))?;
+        let (scope_type, scope_id) = if let Some(model_id) = filters.model_id {
+            ("MODEL", model_id)
+        } else if let Some(provider_id) = filters.provider_id {
+            ("PROVIDER", provider_id)
+        } else {
+            ("GLOBAL", 0)
+        };
+        let protocol = filters.protocol.map(|value| match value {
+            DownstreamProtocol::Openai => "OPENAI",
+            DownstreamProtocol::Responses => "RESPONSES",
+            DownstreamProtocol::Anthropic => "ANTHROPIC",
+            DownstreamProtocol::Gemini => "GEMINI",
+        });
+        let policy_mask = if filters.wallet == WalletFilter::All && filters.cost == CostFilter::All
+        {
+            0
+        } else {
+            i64::from(PolicySignature::matching_mask(filters.wallet, filters.cost))
+        };
+        Ok(Self {
+            scope_type,
+            scope_id,
+            api_key_id: filters.api_key_id,
+            protocol,
+            operation: filters.operation.map(|value| value.as_str()),
+            policy_mask,
+        })
+    }
+
+    fn policy_sql(&self) -> String {
+        const POLICIES: [&str; 6] = [
+            "'FREE'",
+            "'METERED'",
+            "'VALUATION_ONLY'",
+            "'WALLET_ONLY'",
+            "'COST_ONLY'",
+            "'WALLET_AND_COST'",
+        ];
+        if self.policy_mask == 0 {
+            return String::new();
+        }
+        let allowed = POLICIES
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, value)| (self.policy_mask & (1 << index) != 0).then_some(value))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(" AND policy IN ({allowed})")
+    }
+
+    fn api_key_index_sql(&self, table_alias: &str) -> String {
+        self.api_key_id
+            .map(|id| format!(" AND {table_alias}api_key_id={id}"))
+            .unwrap_or_default()
+    }
+}
+
+impl StatisticsRepository {
+    pub async fn request_rollups_filtered(
+        database: &DatabaseRuntime,
+        from_ms: i64,
+        to_ms: i64,
+        daily: bool,
+        filters: StatisticsFilters,
+    ) -> Result<Vec<StatisticsRequestRollup>, PersistenceError> {
+        if from_ms < 0 || to_ms <= from_ms {
+            return Err(PersistenceError::ParamInvalid(Some(
+                "invalid statistics request range".into(),
+            )));
+        }
+        let scope = ReadScope::new(filters)?;
+        let table = if daily {
+            "statistics_request_day"
+        } else {
+            "statistics_request_minute"
+        };
+        let key_sql = scope.api_key_index_sql("");
+        database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, {
+                let query = format!("SELECT bucket_start_ms,scope_type,scope_id,api_key_id,protocol,operation,policy_signature,request_count,success_count,error_count,cancelled_count,duration_sum_ms,duration_count,ttft_sum_ms,ttft_count,scope_label FROM {table} WHERE scope_type=$1 AND scope_id=$2 AND bucket_start_ms>=$3 AND bucket_start_ms<$4 AND ($5 IS NULL OR api_key_id=$5){key_sql} AND ($6 IS NULL OR protocol=$6) AND ($7 IS NULL OR operation=$7) AND ($8=0 OR (policy_signature & $8)<>0) ORDER BY bucket_start_ms,api_key_id,protocol,operation,policy_signature");
+                diesel_async::RunQueryDsl::load::<RequestRollupRow>(diesel::sql_query(query)
+                    .bind::<Text,_>(scope.scope_type).bind::<BigInt,_>(scope.scope_id)
+                    .bind::<BigInt,_>(from_ms).bind::<BigInt,_>(to_ms)
+                    .bind::<Nullable<BigInt>,_>(scope.api_key_id)
+                    .bind::<Nullable<Text>,_>(scope.protocol)
+                    .bind::<Nullable<Text>,_>(scope.operation)
+                    .bind::<BigInt,_>(scope.policy_mask), &mut **conn)
+                    .await.map(|rows| rows.into_iter().map(Into::into).collect()).map_err(PersistenceError::from)
+            })
+        })).await
+    }
+
+    pub async fn request_rollups(
+        database: &DatabaseRuntime,
+        from_ms: i64,
+        to_ms: i64,
+        daily: bool,
+    ) -> Result<Vec<StatisticsRequestRollup>, PersistenceError> {
+        if from_ms < 0 || to_ms <= from_ms {
+            return Err(PersistenceError::ParamInvalid(Some(
+                "invalid statistics request range".into(),
+            )));
+        }
+        let table = if daily {
+            "statistics_request_day"
+        } else {
+            "statistics_request_minute"
+        };
+        database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, {
+                let query = format!("SELECT bucket_start_ms,scope_type,scope_id,api_key_id,protocol,operation,policy_signature,request_count,success_count,error_count,cancelled_count,duration_sum_ms,duration_count,ttft_sum_ms,ttft_count,scope_label FROM {table} WHERE bucket_start_ms>=$1 AND bucket_start_ms<$2 ORDER BY bucket_start_ms,scope_type,scope_id,api_key_id,protocol,operation,policy_signature");
+                diesel_async::RunQueryDsl::load::<RequestRollupRow>(diesel::sql_query(query).bind::<BigInt,_>(from_ms).bind::<BigInt,_>(to_ms), &mut **conn)
+                    .await.map(|rows| rows.into_iter().map(Into::into).collect()).map_err(PersistenceError::from)
+            })
+        })).await
+    }
+    pub async fn lifetime(
+        database: &DatabaseRuntime,
+    ) -> Result<StatisticsLifetime, PersistenceError> {
+        database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, {
+                diesel_async::RunQueryDsl::get_result::<LifetimeRow>(diesel::sql_query("SELECT request_count,success_count,error_count,cancelled_count,uncached_input_sum,cache_write_input_sum,cache_read_input_sum,output_sum,cache_ratio_read_sum,cache_ratio_input_sum,cache_ratio_valid_count FROM statistics_lifetime WHERE id=1"), &mut **conn)
+                    .await.map(Into::into).map_err(PersistenceError::from)
+            })
+        })).await
+    }
+
+    pub async fn ingest_request_participation(
+        database: &DatabaseRuntime,
+        request_record_id: i64,
+        ingested_at: i64,
+    ) -> Result<StatisticsIngestOutcome, PersistenceError> {
+        if request_record_id <= 0 || ingested_at < 0 {
+            return Err(PersistenceError::ParamInvalid(Some(
+                "invalid statistics ingest identity".into(),
+            )));
+        }
+        database.run_projection_db(move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, write_transaction(PersistenceError), async move |conn| {
+                    let source = diesel_async::RunQueryDsl::get_result::<RequestSourceRow>(diesel::sql_query("SELECT record_id,api_key_id,downstream_protocol,operation,status,received_at,total_duration_ms,first_token_after_ms,evidence_content_sha256 FROM request_record WHERE record_id=$1").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
+                    if source.record_id != request_record_id || source.received_at < 0 || source.total_duration_ms < 0 || source.first_token_after_ms.is_some_and(|v| v < 0) {
+                        return Err(PersistenceError::DatabaseFatal(Some("invalid request timing for statistics".into())));
+                    }
+                    let claimed = diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE statistics_ingest_state SET status='INGESTED',ingested_at=$1 WHERE request_record_id=$2 AND family='REQUEST' AND amount_kind='NONE' AND schema_epoch=1 AND status='PENDING' AND source_fingerprint=$3").bind::<BigInt,_>(ingested_at).bind::<BigInt,_>(request_record_id).bind::<Binary,_>(&source.evidence_content_sha256), &mut *conn).await.map_err(PersistenceError::from)?;
+                    let inserted = if claimed > 0 { claimed } else {
+                        diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO statistics_ingest_state(request_record_id,family,amount_kind,schema_epoch,source_fingerprint,status,ingested_at) VALUES($1,'REQUEST','NONE',1,$2,'INGESTED',$3) ON CONFLICT(request_record_id,family,amount_kind,schema_epoch) DO NOTHING").bind::<BigInt,_>(request_record_id).bind::<Binary,_>(&source.evidence_content_sha256).bind::<BigInt,_>(ingested_at), &mut *conn).await.map_err(PersistenceError::from)?
+                    };
+                    if inserted == 0 {
+                        let existing = diesel_async::RunQueryDsl::get_result::<FingerprintRow>(diesel::sql_query("SELECT source_fingerprint FROM statistics_ingest_state WHERE request_record_id=$1 AND family='REQUEST' AND amount_kind='NONE' AND schema_epoch=1").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
+                        return if existing.source_fingerprint == source.evidence_content_sha256 { Ok(StatisticsIngestOutcome::Existing) }
+                            else { Err(PersistenceError::DatabaseDup(Some("statistics request source fingerprint conflict".into()))) };
+                    }
+                    let components = diesel_async::RunQueryDsl::load::<ComponentPolicyRow>(diesel::sql_query("SELECT e.component_ordinal,e.provider_id,e.model_id,pv.name AS provider_name,e.public_name AS model_name,c.billing_mode FROM request_execution_component e JOIN provider_version pv ON pv.id=e.provider_version_id LEFT JOIN cost_component c ON c.request_record_id=e.request_record_id AND c.component_ordinal=e.component_ordinal WHERE e.request_record_id=$1 ORDER BY e.component_ordinal").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
+                    let mut scopes: BTreeMap<(&'static str,i64),(String,PolicySignature)> = BTreeMap::new();
+                    scopes.insert(("GLOBAL",0),("All requests".into(),PolicySignature::default()));
+                    for component in components {
+                        if component.component_ordinal < 0 { return Err(PersistenceError::DatabaseFatal(Some("invalid component ordinal for statistics".into()))); }
+                        let policy = component.billing_mode.as_deref().map(RetainedAccountingPolicy::from_storage).transpose()
+                            .map_err(|_| PersistenceError::DatabaseFatal(Some("invalid retained statistics policy".into())))?;
+                        for (scope_type,scope_id,label) in [
+                            ("GLOBAL",0,"All requests".to_string()),
+                            ("PROVIDER",component.provider_id,component.provider_name),
+                            ("MODEL",component.model_id,component.model_name),
+                        ] {
+                            let entry = scopes.entry((scope_type,scope_id)).or_insert_with(|| (label,PolicySignature::default()));
+                            if let Some(policy) = policy { entry.1.add(policy); }
+                        }
+                    }
+                    let (success,error,cancelled) = match source.status.as_str() {
+                        "SUCCESS" => (1_i64,0_i64,0_i64),
+                        "ERROR" => (0,1,0),
+                        "CANCELLED" => (0,0,1),
+                        _ => return Err(PersistenceError::DatabaseFatal(Some("unknown terminal statistics status".into()))),
+                    };
+                    let minute = source.received_at - source.received_at.rem_euclid(60_000);
+                    let day = source.received_at - source.received_at.rem_euclid(86_400_000);
+                    for ((scope_type,scope_id),(label,signature)) in scopes {
+                        for (table,bucket) in [("statistics_request_minute",minute),("statistics_request_day",day)] {
+                            let query = format!("INSERT INTO {table}(bucket_start_ms,scope_type,scope_id,api_key_id,protocol,operation,policy_signature,request_count,success_count,error_count,cancelled_count,duration_sum_ms,duration_count,ttft_sum_ms,ttft_count,scope_label,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,1,$8,$9,$10,$11,1,$12,$13,$14,$15,$15) ON CONFLICT(bucket_start_ms,scope_type,scope_id,api_key_id,protocol,operation,policy_signature) DO UPDATE SET request_count={table}.request_count+excluded.request_count,success_count={table}.success_count+excluded.success_count,error_count={table}.error_count+excluded.error_count,cancelled_count={table}.cancelled_count+excluded.cancelled_count,duration_sum_ms={table}.duration_sum_ms+excluded.duration_sum_ms,duration_count={table}.duration_count+excluded.duration_count,ttft_sum_ms={table}.ttft_sum_ms+excluded.ttft_sum_ms,ttft_count={table}.ttft_count+excluded.ttft_count,updated_at=excluded.updated_at");
+                            diesel_async::RunQueryDsl::execute(diesel::sql_query(query)
+                                .bind::<BigInt,_>(bucket).bind::<Text,_>(scope_type).bind::<BigInt,_>(scope_id)
+                                .bind::<BigInt,_>(source.api_key_id).bind::<Text,_>(&source.downstream_protocol)
+                                .bind::<Text,_>(&source.operation).bind::<BigInt,_>(i64::from(signature.bits()))
+                                .bind::<BigInt,_>(success).bind::<BigInt,_>(error).bind::<BigInt,_>(cancelled)
+                                .bind::<BigInt,_>(source.total_duration_ms).bind::<BigInt,_>(source.first_token_after_ms.unwrap_or(0))
+                                .bind::<BigInt,_>(i64::from(source.first_token_after_ms.is_some())).bind::<Text,_>(&label)
+                                .bind::<BigInt,_>(ingested_at), &mut *conn).await.map_err(PersistenceError::from)?;
+                        }
+                    }
+                    diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE statistics_lifetime SET request_count=request_count+1,success_count=success_count+$1,error_count=error_count+$2,cancelled_count=cancelled_count+$3,updated_at=$4 WHERE id=1")
+                        .bind::<BigInt,_>(success).bind::<BigInt,_>(error).bind::<BigInt,_>(cancelled).bind::<BigInt,_>(ingested_at), &mut *conn).await.map_err(PersistenceError::from)?;
+                    Ok(StatisticsIngestOutcome::Inserted)
+                })
+        })).await
+    }
+}

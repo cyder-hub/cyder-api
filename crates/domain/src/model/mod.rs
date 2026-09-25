@@ -4,9 +4,11 @@ use std::collections::BTreeMap;
 
 use thiserror::Error;
 
+mod accounting;
 mod contracts;
 mod planner;
 
+pub use accounting::*;
 pub use contracts::*;
 pub use planner::*;
 

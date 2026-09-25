@@ -152,7 +152,7 @@ async fn periodic_pricing_postgres17_empty_retained_and_rollback() {
     reset(&url);
     drop(StartupDatabaseConnection::establish(&url, config.sqlite_busy_timeout()).unwrap());
     let mut conn = connection(&url);
-    assert_eq!(marker_count(&mut conn), 13);
+    assert_eq!(marker_count(&mut conn), 16);
     assert_eq!(table_count(&mut conn, "pricing_schedule"), 1);
     drop(conn);
 
@@ -192,7 +192,7 @@ async fn periodic_pricing_postgres17_empty_retained_and_rollback() {
     drop(conn);
     drop(StartupDatabaseConnection::establish(&url, config.sqlite_busy_timeout()).unwrap());
     let mut conn = connection(&url);
-    assert_eq!(marker_count(&mut conn), 13);
+    assert_eq!(marker_count(&mut conn), 16);
     assert_eq!(snapshot(&mut conn), before);
     drop(conn);
     let runtime = DatabaseRuntime::connect(&url, 5, config.clone(), Arc::new(IdGenerator::new(0)))

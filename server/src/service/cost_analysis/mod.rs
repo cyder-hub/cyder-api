@@ -19,11 +19,7 @@ use cyder_database::{
     runtime::DatabaseRuntime,
 };
 
-mod period_overview;
 pub mod time;
-pub use period_overview::{
-    DashboardPeriodInterval, DashboardPeriodOverviewRequest, DashboardPeriodOverviewResponse,
-};
 pub use time::{
     CostAnalysisBucket, CostAnalysisBucketGranularity, CostAnalysisInterval, CostAnalysisTimezone,
     CostAnalysisTimezoneError, LocalDateTimeResolution, resolve_effective_timezone,
@@ -246,7 +242,7 @@ impl CostAnalysisService {
             }
             for candidate in &rows {
                 run.scanned_count = run.scanned_count.saturating_add(1);
-                match QueryV2Repository::ensure_usd_projection(
+                match QueryV2Repository::ensure_missing_usd_projections(
                     &self.database,
                     candidate.request_record_id,
                     Utc::now().timestamp_millis().max(0),
@@ -325,13 +321,33 @@ async fn project_request(
     request_record_id: i64,
     projected_at: i64,
 ) -> Result<(), PersistenceError> {
+    #[cfg(test)]
+    let started = std::time::Instant::now();
     QueryV2Repository::rebuild_analysis_request(database, request_record_id, 1, projected_at)
         .await?;
-    match QueryV2Repository::ensure_usd_projection(database, request_record_id, projected_at).await
+    #[cfg(test)]
+    let rebuild_elapsed = started.elapsed();
+    let result =
+        match QueryV2Repository::ensure_usd_projection(database, request_record_id, projected_at)
+            .await
+        {
+            Ok(_) | Err(PersistenceError::NotFound(_)) => Ok(()),
+            Err(error) => Err(error),
+        };
+    #[cfg(test)]
     {
-        Ok(_) | Err(PersistenceError::NotFound(_)) => Ok(()),
-        Err(error) => Err(error),
+        static COMPLETED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let completed = COMPLETED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if completed % 100 == 0 {
+            eprintln!(
+                "cost_analysis_sample completed={} rebuild_ms={} total_ms={}",
+                completed,
+                rebuild_elapsed.as_millis(),
+                started.elapsed().as_millis(),
+            );
+        }
     }
+    result
 }
 
 #[async_trait::async_trait]
@@ -346,7 +362,20 @@ impl RequestRecordPersistedSink for CostAnalysisService {
             context.completed_at.max(0),
         )
         .await
-        .map_err(|_| RequestRecordPersistedSinkError::IngestFailed)?;
+        .map_err(|error| {
+            #[cfg(test)]
+            {
+                static LOGGED: std::sync::atomic::AtomicUsize =
+                    std::sync::atomic::AtomicUsize::new(0);
+                if LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 8 {
+                    eprintln!(
+                        "cost_analysis_projection_failure request_record_id={} error={error}",
+                        context.request_record_id
+                    );
+                }
+            }
+            RequestRecordPersistedSinkError::IngestFailed
+        })?;
         self.reconciliation_notify.notify_one();
         Ok(())
     }

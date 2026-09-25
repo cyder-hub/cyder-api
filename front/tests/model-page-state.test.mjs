@@ -62,13 +62,14 @@ test("model library billing view separates free models from bound Rate Cards", a
     buildModelBillingView(
       {
         billing_profiles: [
-          { scene: "CONVERSATION", mode: "FREE", rate_card_id: null },
+          { scene: "CONVERSATION", accounting_mode: "COST_ONLY", rate_card_id: null },
         ],
       },
       names,
     ),
     {
       mode: "FREE",
+      costPolicy: "INCLUDED",
       rateCardNames: [],
       bindings: [],
       unboundScenes: [],
@@ -79,15 +80,16 @@ test("model library billing view separates free models from bound Rate Cards", a
     buildModelBillingView(
       {
         billing_profiles: [
-          { scene: "CONVERSATION", mode: "METERED", rate_card_id: 301 },
-          { scene: "IMAGE_GENERATION", mode: "METERED", rate_card_id: 302 },
-          { scene: "EMBEDDING", mode: "METERED", rate_card_id: 301 },
+          { scene: "CONVERSATION", accounting_mode: "WALLET_AND_COST", rate_card_id: 301 },
+          { scene: "IMAGE_GENERATION", accounting_mode: "WALLET_AND_COST", rate_card_id: 302 },
+          { scene: "EMBEDDING", accounting_mode: "WALLET_AND_COST", rate_card_id: 301 },
         ],
       },
       names,
     ),
     {
       mode: "METERED",
+      costPolicy: "INCLUDED",
       rateCardNames: ["Conversation USD", "Image generation USD"],
       bindings: [
         { scene: "CONVERSATION", rateCardId: 301, name: "Conversation USD" },
@@ -106,14 +108,15 @@ test("model library billing view separates free models from bound Rate Cards", a
     buildModelBillingView(
       {
         billing_profiles: [
-          { scene: "CONVERSATION", mode: "METERED", rate_card_id: null },
-          { scene: "IMAGE_GENERATION", mode: "METERED", rate_card_id: 999 },
+          { scene: "CONVERSATION", accounting_mode: "WALLET_AND_COST", rate_card_id: null },
+          { scene: "IMAGE_GENERATION", accounting_mode: "WALLET_AND_COST", rate_card_id: 999 },
         ],
       },
       names,
     ),
     {
       mode: "METERED",
+      costPolicy: "INCLUDED",
       rateCardNames: ["#999"],
       bindings: [
         { scene: "IMAGE_GENERATION", rateCardId: 999, name: null },

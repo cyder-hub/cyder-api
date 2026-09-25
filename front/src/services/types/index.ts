@@ -16,3 +16,4 @@ export * from "./pricingSchedules";
 export * from "./pricingAdjustments";
 export * from "./costAnalysis";
 export * from "./modelDiagnostics";
+export * from "./statistics";

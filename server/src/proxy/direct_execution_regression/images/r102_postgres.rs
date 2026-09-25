@@ -33,8 +33,8 @@ async fn postgres_metered_image_dispatch_persists_one_v17_graph_and_one_debit() 
         .billing_profile(cyder_domain::model::BillingScene::ImageGeneration)
         .expect("PostgreSQL cached image-generation billing profile");
     assert_eq!(
-        cached_profile.billing_mode,
-        cyder_domain::enums::BillingMode::Metered
+        cached_profile.accounting_mode,
+        cyder_domain::cost::accounting::AccountingMode::WalletAndCost
     );
     let before = CreditAccountRepository::load_by_api_key(
         fixture.app_state.database(),
@@ -67,7 +67,7 @@ async fn postgres_metered_image_dispatch_persists_one_v17_graph_and_one_debit() 
     }
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v17(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
 
     let request = QueryV2Repository::get_request(fixture.app_state.database(), request_id.clone())

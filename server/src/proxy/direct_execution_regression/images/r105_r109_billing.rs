@@ -2,6 +2,7 @@ use super::*;
 use cyder_database::credit_account::CreditAccountRepository;
 use cyder_database::fx_rate::{FxManualObservationInput, FxRateRepository};
 use cyder_database::request_artifact::RequestArtifactV4Repository;
+use cyder_database::statistics::StatisticsRepository;
 use cyder_domain::cost::rate_card::CurrencyCode;
 use cyder_domain::cost::rate_card::v2::{
     ImageSpecDimensionsV2, ImageSpecKeyV2, ImageSpecPriceRowV2, SpecLabelV2,
@@ -44,7 +45,7 @@ async fn r105_r109_platform_money_never_changes_flat_image_rating_or_credit() {
             assert_eq!(status, StatusCode::OK, "{channel_name}: {body}");
             assert_eq!(body["cost"], platform_amount);
             fixture
-                .assert_v17(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+                .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
                 .await;
             let record = QueryV2Repository::get_request(fixture.database(), request_id)
                 .await
@@ -99,7 +100,7 @@ async fn r105_r109_host_and_tool_keep_separate_rated_components() {
         let upstream=MockUpstream::spawn(json!({
             "id":"resp-1","object":"response","created_at":1,"status":"completed","model":"upstream-image-model",
             "output":[{"id":"ig-1","type":"image_generation_call","status":"completed","result":PNG}],
-            "usage":{"input_tokens":3,"input_tokens_details":{"cached_tokens":0},"output_tokens":2,"total_tokens":5},
+            "usage":{"input_tokens":1,"input_tokens_details":{"cached_tokens":0},"output_tokens":2,"total_tokens":3},
             "cost_in_usd_ticks":123_456_789,"cost":999_999
         })).await;
         let fixture = ImageRouterFixture::new_for_conversation_api_with_capabilities(
@@ -119,15 +120,59 @@ async fn r105_r109_host_and_tool_keep_separate_rated_components() {
         fixture
             .make_model_scenes_metered(
                 fixture.physical_model_id,
-                &[(BillingScene::Conversation, TOKEN_INPUT_STANDARD, 2)],
+                &[(BillingScene::Conversation, TOKEN_INPUT_STANDARD, 5)],
             )
             .await;
         fixture
             .make_model_scenes_metered(
                 tool_id,
-                &[(BillingScene::HostedImageTool, IMAGE_OUTPUT_FINAL, 7)],
+                &[(BillingScene::HostedImageTool, IMAGE_OUTPUT_FINAL, 2)],
             )
             .await;
+        for (model_id, scene, mode) in [
+            (
+                fixture.physical_model_id,
+                BillingScene::Conversation,
+                AccountingMode::WalletOnly,
+            ),
+            (
+                tool_id,
+                BillingScene::HostedImageTool,
+                AccountingMode::CostOnly,
+            ),
+        ] {
+            let detail = fixture
+                .app_state
+                .admin()
+                .model
+                .get_model_detail(model_id)
+                .await
+                .unwrap();
+            let profile = detail
+                .model
+                .billing_profiles
+                .iter()
+                .find(|profile| profile.scene == scene)
+                .unwrap();
+            fixture
+                .app_state
+                .admin()
+                .model
+                .update_billing_profile(
+                    model_id,
+                    scene,
+                    UpdateBillingProfileInput {
+                        expected_revision: profile.revision,
+                        draft: ModelAccountingProfileDraft {
+                            accounting_mode: mode,
+                            rate_card_id: profile.rate_card_id,
+                        },
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        let start_ms = chrono::Utc::now().timestamp_millis() - 5_000;
         let before =
             CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
                 .await
@@ -137,7 +182,7 @@ async fn r105_r109_host_and_tool_keep_separate_rated_components() {
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{name}: {body}");
         fixture
-            .assert_v17(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
         let record = QueryV2Repository::get_request(fixture.database(), request_id)
             .await
@@ -147,7 +192,7 @@ async fn r105_r109_host_and_tool_keep_separate_rated_components() {
             Some("SETTLED"),
             "{record:?}"
         );
-        assert_eq!(record.cost.known_source_amount_picos, Some(13));
+        assert_eq!(record.cost.known_source_amount_picos, Some(7));
         let mut costs =
             QueryV2Repository::load_cost_components(fixture.database(), record.record_id)
                 .await
@@ -155,9 +200,19 @@ async fn r105_r109_host_and_tool_keep_separate_rated_components() {
         costs.sort_by_key(|component| component.component_ordinal);
         assert_eq!(costs.len(), 2);
         assert_eq!(costs[0].model_id, fixture.physical_model_id);
-        assert_eq!(costs[0].source_amount_picos, Some(6));
+        assert_eq!(costs[0].source_amount_picos, Some(5));
+        assert!(costs[0].wallet_debit_enabled);
+        assert_eq!(
+            costs[0].cost_attribution,
+            cyder_domain::cost::accounting::CostAttribution::Excluded
+        );
         assert_eq!(costs[1].model_id, tool_id);
-        assert_eq!(costs[1].source_amount_picos, Some(7));
+        assert_eq!(costs[1].source_amount_picos, Some(2));
+        assert!(!costs[1].wallet_debit_enabled);
+        assert_eq!(
+            costs[1].cost_attribution,
+            cyder_domain::cost::accounting::CostAttribution::Included
+        );
         let after =
             CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
                 .await
@@ -165,13 +220,102 @@ async fn r105_r109_host_and_tool_keep_separate_rated_components() {
                 .unwrap();
         assert_eq!(
             after.projection.available_amount_picos,
-            before.projection.available_amount_picos - 13
+            before.projection.available_amount_picos - 5
         );
         assert_eq!(
             after.projection.consumed_amount_picos,
-            before.projection.consumed_amount_picos + 13
+            before.projection.consumed_amount_picos + 5
         );
         assert_eq!(upstream.requests().await.len(), 1);
+        let pending = StatisticsRepository::pending_items(fixture.database(), 5_000)
+            .await
+            .unwrap();
+        if !pending.is_empty() {
+            let result = fixture.app_state.metrics().tick_statistics_worker().await;
+            assert_eq!(result.failed, 0);
+        }
+        let end_ms = chrono::Utc::now().timestamp_millis();
+        let tokens = fixture
+            .app_state
+            .admin()
+            .auth
+            .bootstrap("mixed component statistics password")
+            .await
+            .unwrap();
+        let access = &tokens.access_token;
+        let valuation = super::accounting::manager_usage(
+            &fixture,
+            access,
+            start_ms,
+            end_ms,
+            "VALUATION",
+            json!({}),
+        )
+        .await;
+        assert_eq!(valuation["request"]["total_count"], 1);
+        assert_eq!(valuation["money"]["totals"]["known_usd_picos"], "7");
+        assert_eq!(
+            valuation["ranks"]["request"]["combination_count"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(
+            valuation["ranks"]["request"]["combination_count"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["request"]["total_count"] == 1)
+        );
+        assert_eq!(
+            valuation["ranks"]["request"]["api_key_count"][0]["request"]["total_count"],
+            1
+        );
+        let provider = super::accounting::manager_usage(
+            &fixture,
+            access,
+            start_ms,
+            end_ms,
+            "VALUATION",
+            json!({"provider_id":fixture.provider_id}),
+        )
+        .await;
+        assert_eq!(provider["request"]["total_count"], 1);
+        assert_eq!(provider["money"]["totals"]["known_usd_picos"], "7");
+        let cost = super::accounting::manager_usage(
+            &fixture,
+            access,
+            start_ms,
+            end_ms,
+            "COST",
+            json!({"cost":"INCLUDED"}),
+        )
+        .await;
+        assert_eq!(cost["request"]["total_count"], 1);
+        assert_eq!(cost["money"]["totals"]["known_usd_picos"], "2");
+        let tool = super::accounting::manager_usage(
+            &fixture,
+            access,
+            start_ms,
+            end_ms,
+            "VALUATION",
+            json!({"model_id":tool_id}),
+        )
+        .await;
+        assert_eq!(tool["request"]["total_count"], 1);
+        assert_eq!(tool["money"]["totals"]["known_usd_picos"], "2");
+        let wallet = super::accounting::manager_usage(
+            &fixture,
+            access,
+            start_ms,
+            end_ms,
+            "WALLET_DEBIT",
+            json!({"wallet":"DEBIT"}),
+        )
+        .await;
+        assert_eq!(wallet["request"]["total_count"], 1);
+        assert_eq!(wallet["money"]["totals"]["known_usd_picos"], "5");
         upstream.stop().await;
         fixture.close().await;
     }
@@ -272,8 +416,8 @@ async fn r105_r109_declared_image_tier_cannot_become_reported_terminal_price() {
                 BillingScene::ImageGeneration,
                 UpdateBillingProfileInput {
                     expected_revision: 0,
-                    draft: ModelBillingProfileDraft {
-                        mode: BillingMode::Metered,
+                    draft: ModelAccountingProfileDraft {
+                        accounting_mode: AccountingMode::WalletAndCost,
                         rate_card_id: Some(card.id),
                     },
                 },
@@ -305,7 +449,7 @@ async fn r105_r109_declared_image_tier_cannot_become_reported_terminal_price() {
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{name}: {body}");
         fixture
-            .assert_v17(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+            .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
             .await;
         let record = QueryV2Repository::get_request(fixture.database(), request_id)
             .await
@@ -395,7 +539,7 @@ async fn r105_r109_newapi_stream_prices_only_deduplicated_final_images() {
         .unwrap();
     assert!(String::from_utf8_lossy(&bytes).contains("image_generation.completed"));
     fixture
-        .assert_v17(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let record = QueryV2Repository::get_request(fixture.database(), request_id)
         .await
@@ -501,8 +645,8 @@ async fn r105_r109_newapi_image_rating_uses_frozen_fx_for_credit() {
             BillingScene::ImageGeneration,
             UpdateBillingProfileInput {
                 expected_revision: 0,
-                draft: ModelBillingProfileDraft {
-                    mode: BillingMode::Metered,
+                draft: ModelAccountingProfileDraft {
+                    accounting_mode: AccountingMode::WalletAndCost,
                     rate_card_id: Some(card.id),
                 },
             },
@@ -531,7 +675,7 @@ async fn r105_r109_newapi_image_rating_uses_frozen_fx_for_credit() {
         .await;
     assert_eq!(consume(response).await.0, StatusCode::OK);
     fixture
-        .assert_v17(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let record = QueryV2Repository::get_request(fixture.database(), request_id)
         .await
@@ -605,7 +749,7 @@ async fn r105_r109_post_dispatch_bad_image_is_unknown_exposure_not_free() {
             .await;
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
         fixture
-            .assert_v17(&request_id, "IMAGE_GENERATION", "ERROR", true)
+            .assert_v19(&request_id, "IMAGE_GENERATION", "ERROR", true)
             .await;
         let record = QueryV2Repository::get_request(fixture.database(), request_id)
             .await

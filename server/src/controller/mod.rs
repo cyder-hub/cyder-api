@@ -31,6 +31,7 @@ use rate_card::create_rate_card_router;
 use request_patch::create_request_patch_router;
 use request_record::create_request_record_router;
 use stat::routes as create_stat_router;
+use statistics::create_statistics_router;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -59,6 +60,7 @@ mod rate_card;
 mod request_patch;
 mod request_record;
 mod stat;
+mod statistics;
 mod system;
 
 pub(crate) use error::ManagerApiError;
@@ -100,7 +102,7 @@ pub fn create_manager_router(
     create_manager_router_with_public_dir(app_state, client_identity_resolver, "public")
 }
 
-fn create_manager_router_with_public_dir(
+pub(crate) fn create_manager_router_with_public_dir(
     app_state: Arc<AppState>,
     client_identity_resolver: Arc<ClientIdentityResolver>,
     public_dir: impl AsRef<Path>,
@@ -135,6 +137,7 @@ fn create_manager_router_with_public_dir(
             .merge(create_request_patch_router())
             .merge(create_metrics_router())
             .merge(create_stat_router())
+            .merge(create_statistics_router())
             .layer(middleware::from_fn_with_state(
                 app_state,
                 authorization_access_middleware,

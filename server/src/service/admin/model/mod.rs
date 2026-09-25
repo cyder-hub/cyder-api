@@ -6,12 +6,13 @@ use cyder_database::{
     request_patch::RequestPatchVariantRepository,
 };
 use cyder_domain::{
-    enums::{BillingMode, RequestOperation},
+    cost::accounting::AccountingMode,
+    enums::RequestOperation,
     model::{
         BillingScene, CapabilityContractError, CapabilityModelDraft, CapabilityModelRoot,
-        CapabilityModelVersion, ModelBillingProfileDraft, ModelBillingProfileRoot,
-        ModelBillingProfileVersion, ModelCapability, ModelCapabilitySet, VersionedCapabilityModel,
-        VersionedModelBillingProfile,
+        CapabilityModelVersion, ModelAccountingProfileDraft, ModelAccountingProfileVersion,
+        ModelBillingProfileRoot, ModelCapability, ModelCapabilitySet, VersionedCapabilityModel,
+        VersionedModelAccountingProfile,
     },
 };
 use serde::Serialize;
@@ -49,7 +50,7 @@ pub enum ModelAdminError {
 #[derive(Debug, Clone)]
 pub struct CreateBillingProfileInput {
     pub scene: BillingScene,
-    pub mode: BillingMode,
+    pub accounting_mode: AccountingMode,
     pub rate_card_id: Option<i64>,
 }
 
@@ -74,7 +75,7 @@ pub struct UpdateModelInput {
 #[derive(Debug, Clone)]
 pub struct UpdateBillingProfileInput {
     pub expected_revision: i64,
-    pub draft: ModelBillingProfileDraft,
+    pub draft: ModelAccountingProfileDraft,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -83,18 +84,18 @@ pub struct BillingProfileView {
     pub version_id: i64,
     pub revision: i64,
     pub scene: BillingScene,
-    pub mode: BillingMode,
+    pub accounting_mode: AccountingMode,
     pub rate_card_id: Option<i64>,
 }
 
-impl From<&VersionedModelBillingProfile> for BillingProfileView {
-    fn from(value: &VersionedModelBillingProfile) -> Self {
+impl From<&VersionedModelAccountingProfile> for BillingProfileView {
+    fn from(value: &VersionedModelAccountingProfile) -> Self {
         Self {
             id: value.root.id,
             version_id: value.current.id,
             revision: value.root.revision,
             scene: value.root.scene,
-            mode: value.current.mode,
+            accounting_mode: value.current.accounting_mode,
             rate_card_id: value.current.rate_card_id,
         }
     }
@@ -191,7 +192,7 @@ impl ModelAdminService {
                 .filter(|scene| !configured_scenes.contains(scene))
                 .map(|scene| CreateBillingProfileInput {
                     scene,
-                    mode: BillingMode::Free,
+                    accounting_mode: AccountingMode::CostOnly,
                     rate_card_id: None,
                 }),
         );
@@ -200,7 +201,7 @@ impl ModelAdminService {
             .map(|input| {
                 let id = database.id_generator().generate_id();
                 let version_id = database.id_generator().generate_id();
-                VersionedModelBillingProfile {
+                VersionedModelAccountingProfile {
                     root: ModelBillingProfileRoot {
                         id,
                         model_id,
@@ -210,12 +211,12 @@ impl ModelAdminService {
                         created_at: now,
                         updated_at: now,
                     },
-                    current: ModelBillingProfileVersion {
+                    current: ModelAccountingProfileVersion {
                         id: version_id,
                         profile_id: id,
                         model_id,
                         version_no: 1,
-                        mode: input.mode,
+                        accounting_mode: input.accounting_mode,
                         rate_card_id: input.rate_card_id,
                         created_at: now,
                     },
@@ -230,7 +231,7 @@ impl ModelAdminService {
                     provider_id: input.provider_id,
                 },
                 async move {
-                    CatalogV2Repository::insert_model_with_billing_profiles(
+                    CatalogV2Repository::insert_model_with_accounting_profiles(
                         &database, aggregate, profiles,
                     )
                     .await?;
@@ -246,8 +247,8 @@ impl ModelAdminService {
     pub async fn list_models(&self) -> Result<Vec<CapabilityModelView>, ModelAdminError> {
         let database = self.mutation_runner.database();
         let models = CatalogV2Repository::list_models(&database, false).await?;
-        let profiles = CatalogV2Repository::list_billing_profiles(&database, None).await?;
-        let mut grouped = BTreeMap::<i64, Vec<VersionedModelBillingProfile>>::new();
+        let profiles = CatalogV2Repository::list_accounting_profiles(&database, None).await?;
+        let mut grouped = BTreeMap::<i64, Vec<VersionedModelAccountingProfile>>::new();
         for profile in profiles {
             grouped
                 .entry(profile.root.model_id)
@@ -281,7 +282,7 @@ impl ModelAdminService {
         let database = self.mutation_runner.database();
         let model = CatalogV2Repository::get_model(&database, model_id).await?;
         let profiles =
-            CatalogV2Repository::list_billing_profiles(&database, Some(model_id)).await?;
+            CatalogV2Repository::list_accounting_profiles(&database, Some(model_id)).await?;
         let request_patch_variants =
             RequestPatchVariantRepository::list_by_provider(&database, model.root.provider_id)
                 .await
@@ -328,7 +329,7 @@ impl ModelAdminService {
         };
         self.validate_default_tool(&projected).await?;
         let mut profiles =
-            CatalogV2Repository::list_billing_profiles(&database, Some(model_id)).await?;
+            CatalogV2Repository::list_accounting_profiles(&database, Some(model_id)).await?;
         let configured_scenes = profiles
             .iter()
             .map(|profile| profile.root.scene)
@@ -341,7 +342,7 @@ impl ModelAdminService {
             .map(|scene| {
                 let id = database.id_generator().generate_id();
                 let version_id = database.id_generator().generate_id();
-                VersionedModelBillingProfile {
+                VersionedModelAccountingProfile {
                     root: ModelBillingProfileRoot {
                         id,
                         model_id,
@@ -351,12 +352,12 @@ impl ModelAdminService {
                         created_at: now,
                         updated_at: now,
                     },
-                    current: ModelBillingProfileVersion {
+                    current: ModelAccountingProfileVersion {
                         id: version_id,
                         profile_id: id,
                         model_id,
                         version_no: 1,
-                        mode: BillingMode::Free,
+                        accounting_mode: AccountingMode::CostOnly,
                         rate_card_id: None,
                         created_at: now,
                     },
@@ -370,7 +371,7 @@ impl ModelAdminService {
             .run_write(
                 AdminModelsCatalogWriter::Model { model_id },
                 async move {
-                    CatalogV2Repository::commit_model_with_billing_profiles(
+                    CatalogV2Repository::commit_model_with_accounting_profiles(
                         &database,
                         model_id,
                         plan,
@@ -395,7 +396,7 @@ impl ModelAdminService {
     ) -> Result<BillingProfileView, ModelAdminError> {
         let database = self.mutation_runner.database();
         CatalogV2Repository::get_model(&database, model_id).await?;
-        let existing = CatalogV2Repository::list_billing_profiles(&database, Some(model_id))
+        let existing = CatalogV2Repository::list_accounting_profiles(&database, Some(model_id))
             .await?
             .into_iter()
             .find(|profile| profile.root.scene == scene);
@@ -409,12 +410,12 @@ impl ModelAdminService {
                     input.draft,
                 )?;
                 let projected = match &plan {
-                    cyder_domain::model::ModelBillingProfileMutationPlan::Noop => existing,
-                    cyder_domain::model::ModelBillingProfileMutationPlan::AppendVersion {
+                    cyder_domain::model::ModelAccountingProfileMutationPlan::Noop => existing,
+                    cyder_domain::model::ModelAccountingProfileMutationPlan::AppendVersion {
                         new_revision,
                         version,
                         ..
-                    } => VersionedModelBillingProfile {
+                    } => VersionedModelAccountingProfile {
                         root: ModelBillingProfileRoot {
                             current_version_id: version.id,
                             revision: *new_revision,
@@ -429,7 +430,7 @@ impl ModelAdminService {
             None if input.expected_revision == 0 => {
                 let id = database.id_generator().generate_id();
                 let version_id = database.id_generator().generate_id();
-                let profile = VersionedModelBillingProfile {
+                let profile = VersionedModelAccountingProfile {
                     root: ModelBillingProfileRoot {
                         id,
                         model_id,
@@ -439,12 +440,12 @@ impl ModelAdminService {
                         created_at: now,
                         updated_at: now,
                     },
-                    current: ModelBillingProfileVersion {
+                    current: ModelAccountingProfileVersion {
                         id: version_id,
                         profile_id: id,
                         model_id,
                         version_no: 1,
-                        mode: input.draft.mode,
+                        accounting_mode: input.draft.accounting_mode,
                         rate_card_id: input.draft.rate_card_id,
                         created_at: now,
                     },
@@ -462,11 +463,11 @@ impl ModelAdminService {
                 async move {
                     match plan {
                         Some(plan) => {
-                            CatalogV2Repository::commit_billing_profile(&database, plan, now)
+                            CatalogV2Repository::commit_accounting_profile(&database, plan, now)
                                 .await?;
                         }
                         None => {
-                            CatalogV2Repository::insert_billing_profile(&database, projected)
+                            CatalogV2Repository::insert_accounting_profile(&database, projected)
                                 .await?;
                         }
                     }
@@ -529,7 +530,7 @@ impl ModelAdminService {
     async fn project_model(
         &self,
         aggregate: VersionedCapabilityModel,
-        profiles: Vec<VersionedModelBillingProfile>,
+        profiles: Vec<VersionedModelAccountingProfile>,
     ) -> Result<CapabilityModelView, ModelAdminError> {
         let database = self.mutation_runner.database();
         let provider = ProviderVersionedRepository::get(&database, aggregate.root.provider_id)

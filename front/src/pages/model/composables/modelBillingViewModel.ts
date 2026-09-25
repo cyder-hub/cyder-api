@@ -1,9 +1,9 @@
 import type {
-  BillingMode,
+  WalletMode,
   ModelBillingReadiness,
 } from "@/services/types";
 
-export const MODEL_BILLING_MODES: readonly BillingMode[] = ["FREE", "METERED"];
+export const MODEL_BILLING_MODES: readonly WalletMode[] = ["FREE", "METERED"];
 
 export interface ModelBillingReadinessView {
   labelKey: string;

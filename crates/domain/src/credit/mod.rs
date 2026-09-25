@@ -7,6 +7,7 @@ mod money;
 mod plan;
 mod schedule;
 pub mod settlement_v2;
+pub mod settlement_v3;
 
 use std::{fmt, str::FromStr};
 

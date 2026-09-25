@@ -92,7 +92,9 @@ export interface RequestCostSummary {
   unknown_component_count: number;
   single_source_currency: string | null;
   known_source_amount_picos: number | null;
+  known_source_amount_picos_exact: string | null;
   usd_amount_picos: number | null;
+  usd_amount_picos_exact: string | null;
 }
 
 export interface RequestDiagnosticOrigin {
@@ -159,6 +161,9 @@ export interface RequestRecordDetail extends RequestRecordListItem {
   cost_components: RequestCostComponent[];
   cost_lines: RequestCostLine[];
   credit_settlement: RequestCreditSettlement | null;
+  wallet_debit: RequestWalletDebit | null;
+  valuation_usd?: RequestUsdProjection | null;
+  wallet_usd?: RequestUsdProjection | null;
   diagnostics: RequestDiagnostic[];
 }
 
@@ -214,7 +219,9 @@ export interface RequestCostLine {
   quantity: number;
   pricing_quantity: number;
   unit_amount_picos: number;
+  unit_amount_picos_exact: string;
   amount_picos: number;
+  amount_picos_exact: string;
   unit_price_source: string;
   image_result_id: string | null;
 }
@@ -227,7 +234,37 @@ export interface RequestCostComponent {
   rating_status: string;
   source_currency_code: string | null;
   source_amount_picos: number | null;
+  valuation_amount_picos: string | null;
+  valuation_applicable?: boolean;
   usd_amount_picos: number | null;
+  wallet_debit_enabled: boolean;
+  cost_attribution: "INCLUDED" | "EXCLUDED" | "UNCLASSIFIED";
+  rate_card_id: number | null;
+  rate_card_version_id: number | null;
+  rate_card_schema_version: number | null;
+  price_profile: string | null;
+  schedule: { schedule_id: number; version_id: number; digest: string; matched: boolean } | null;
+}
+
+export interface RequestWalletDebit {
+  account_currency_code: string;
+  amount_picos: string;
+  components: { component_ordinal: number; amount_picos: string }[];
+  breakdown_complete: boolean;
+}
+
+export interface RequestUsdProjection {
+  amount_kind: "VALUATION" | "WALLET_DEBIT";
+  schema_version: number;
+  source_coverage: "COMPLETE" | "PARTIAL" | "UNAVAILABLE";
+  usd_amount_picos: string | null;
+  components: {
+    component_ordinal: number;
+    source_currency_code: string | null;
+    source_amount_picos: string | null;
+    usd_amount_picos: string | null;
+    missing_reason: string | null;
+  }[];
 }
 
 export interface RequestCreditSettlementComponent {

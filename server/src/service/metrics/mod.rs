@@ -1,5 +1,7 @@
 pub(crate) mod process;
+pub(crate) mod query_cache;
 pub mod service;
+pub(crate) mod statistics;
 pub mod types;
 pub use service::MetricsService;
 

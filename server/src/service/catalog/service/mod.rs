@@ -45,9 +45,10 @@ mod timeline;
 mod trust;
 
 type CacheRepo<T> = Arc<dyn DynCacheRepo<T>>;
-const CATALOG_CACHE_SCHEMA_PREFIX: &str = "r10509:";
+const CATALOG_CACHE_SCHEMA_PREFIX: &str = "home_usage_accounting:";
 const RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES: &[&str] = &[
-    "r10407:", "r10608:", "r102:", "r103:", "r101:", "r99:", "r53:", "r52:", "r51:", "r315:",
+    "r10509:", "r10407:", "r10608:", "r102:", "r103:", "r101:", "r99:", "r53:", "r52:", "r51:",
+    "r315:",
 ];
 type ProviderApiKeysInvalidationHook = Arc<
     dyn Fn(i64) -> Pin<Box<dyn Future<Output = Result<(), AppStoreError>> + Send + 'static>>
@@ -245,6 +246,8 @@ pub struct CatalogService {
     pricing_schedule_write_locks: tokio::sync::Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
     pricing_publication_gate: Arc<tokio::sync::RwLock<()>>,
     pricing_generation: Arc<std::sync::atomic::AtomicU64>,
+    accounting_generation: Arc<std::sync::atomic::AtomicU64>,
+    accounting_publication_gate: Arc<tokio::sync::RwLock<()>>,
     #[cfg(test)]
     pricing_schedule_load_gate: tokio::sync::Mutex<Option<Arc<pricing_schedule::ScheduleLoadGate>>>,
     api_key_cache: CacheRepo<CacheApiKey>,
@@ -371,6 +374,8 @@ impl CatalogService {
             pricing_schedule_write_locks: tokio::sync::Mutex::new(HashMap::new()),
             pricing_publication_gate: Arc::new(tokio::sync::RwLock::new(())),
             pricing_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            accounting_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            accounting_publication_gate: Arc::new(tokio::sync::RwLock::new(())),
             #[cfg(test)]
             pricing_schedule_load_gate: tokio::sync::Mutex::new(None),
             api_key_cache: repositories.api_key,

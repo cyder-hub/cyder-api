@@ -500,6 +500,11 @@ impl TestAppStateBuilder {
         self
     }
 
+    pub(crate) fn request_artifact_worker_concurrency(mut self, workers: usize) -> Self {
+        self.inner.config.request_artifact.worker_concurrency = workers;
+        self
+    }
+
     pub(crate) fn prometheus_config(mut self, config: crate::config::PrometheusConfig) -> Self {
         self.inner.config.prometheus = config;
         self

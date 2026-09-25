@@ -12,40 +12,32 @@ import {
 const ROOT = new URL("../", import.meta.url);
 const read = (path) => readFile(new URL(path, ROOT), "utf8");
 
-test("dashboard period view retains the historical controls, metrics, charts, rankings, and evidence", async () => {
-  const [page, period, service, types] = await Promise.all([
+test("dashboard home uses one statistics response for four simultaneous groups and keeps current FX separate", async () => {
+  const [page, home, group, fx, service, types] = await Promise.all([
     read("src/pages/dashboard/DashboardPage.vue"),
-    read("src/pages/dashboard/components/DashboardPeriodOverview.vue"),
-    read("src/services/costAnalysis.ts"),
-    read("src/services/types/costAnalysis.ts"),
+    read("src/pages/dashboard/components/DashboardHomeOverview.vue"),
+    read("src/pages/dashboard/components/HomeChartGroup.vue"),
+    read("src/pages/dashboard/components/DashboardFxRates.vue"),
+    read("src/services/statistics.ts"),
+    read("src/services/types/statistics.ts"),
   ]);
-
-  assert.match(page, /DashboardPeriodOverview/);
-  assert.match(page, /DashboardFxRates/);
-  for (const value of ["today", "yesterday", "last7", "last30", "month", "previousMonth"]) {
-    assert.match(period, new RegExp(value));
-  }
-  assert.match(period, /provider_id/);
-  assert.match(period, /api_key_id/);
-  assert.match(period, /requestCount/);
-  assert.match(period, /spendRows/);
-  assert.match(period, /cacheRate/);
-  for (const marker of [
-    "data-dashboard-period-cost-chart",
-    "data-dashboard-period-request-chart",
-    "data-dashboard-period-token-chart",
-    "data-dashboard-usage-evidence",
-  ]) {
-    assert.match(period, new RegExp(marker));
-  }
-  assert.match(period, /top\.cost/);
-  assert.match(period, /top\.requests/);
-  assert.match(period, /top\.tokens/);
-  assert.match(period, /token_cache_write/);
-  assert.match(period, /reasoning_output_tokens/);
-  assert.match(service, /cost-analysis\/dashboard-period/);
-  assert.match(types, /interface DashboardPeriodOverviewResponse/);
-  assert.match(types, /usage_evidence: DashboardUsageEvidence/);
+  assert.match(page, /DashboardHomeOverview/);
+  assert.doesNotMatch(page, /DashboardPeriodOverview/);
+  assert.match(home, /useStatisticsQuery\("HOME"\)/);
+  assert.match(home, /data-home-resources/);
+  assert.match(home, /data-home-cards/);
+  assert.match(home, /data-home-chart-groups/);
+  assert.match(home, /\["token", "request", "money", "ttft"\]/);
+  assert.match(home, /DashboardFxRates/);
+  assert.match(group, /data-home-group/);
+  assert.match(group, /combination_ttft/);
+  assert.match(group, /combination_count/);
+  assert.match(group, /ranks\.money\.combination/);
+  assert.match(fx, /60_000/);
+  assert.match(fx, /visibilitychange/);
+  assert.match(service, /const BASE = "\/ai\/manager\/api\/statistics"/);
+  assert.match(service, /request\.post\(`\$\{BASE\}\/home`/);
+  assert.match(types, /interface StatisticsPage/);
 });
 
 test("request rows expose API usage quantities and latency evidence", () => {

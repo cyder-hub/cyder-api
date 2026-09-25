@@ -111,7 +111,8 @@ test("FX history is available from Settings while services and stale guards rema
   for (const route of ["status", "current", "facts", "manual", "automatic-source", "refresh"]) {
     assert.match(service, new RegExp(`fx-rates/${route}`));
   }
-  assert.match(service, /getCurrentFxRates\(\): Promise<FxCurrentRates>/);
+  assert.match(service, /getCurrentFxRates\(signal\?: AbortSignal\): Promise<FxCurrentRates>/);
+  assert.match(service, /fx-rates\/current", \{ signal \}/);
   assert.match(await readSource("src/services/types/fxRates.ts"), /interface FxCurrentRates/);
   assert.match(service, /cursor_observed_at/);
   assert.match(service, /getFxRateFact\(id: number\)/);

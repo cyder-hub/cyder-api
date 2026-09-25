@@ -448,13 +448,26 @@ pub(in crate::proxy) async fn execute_request(
         }
         None => Vec::new(),
     };
-    let billing_target = crate::service::billing_context::BillingDispatchTarget {
+    let components = std::iter::once((primary_identity, primary_profile))
+        .chain(additional_components)
+        .map(|(identity, profile)| {
+            crate::service::rating_context::accounting::AccountingRatingDispatchTarget {
+                profile: cyder_domain::cost::rating::v6::FrozenAccountingProfileV1 {
+                    profile_id: profile.profile_id,
+                    profile_version_id: profile.profile_version_id,
+                    model_id: identity.model_id,
+                    scene: identity.scene,
+                    accounting_mode: profile.accounting_mode,
+                    rate_card_id: profile.rate_card_id,
+                },
+                identity,
+            }
+        })
+        .collect();
+    let billing_target = crate::service::billing_context::accounting::AccountingDispatchTarget {
         request_id: evidence_context.request_id.as_str().to_owned(),
         api_key_id: api_key.id,
-        channel_api: target.frozen_channel_api,
-        primary: primary_identity,
-        primary_profile,
-        additional_components,
+        components,
         known_price_facts: materialized.known_price_facts.clone(),
     };
 
@@ -470,6 +483,7 @@ pub(in crate::proxy) async fn execute_request(
         request_lease,
         materialized.response_mode,
         materialized.usage_profile,
+        target.frozen_channel_api.api(),
         billing_target,
         materialized.input_image_count,
         request_context.response_visibility.clone(),

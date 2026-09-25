@@ -66,7 +66,7 @@ async fn siliconflow_generation_maps_native_fields_and_projects_url_response() {
         assert!(wire.get(absent).is_none(), "{absent}: {wire}");
     }
     fixture
-        .assert_v17(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
 
     upstream.stop().await;

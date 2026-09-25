@@ -1,4 +1,5 @@
-import type { BillingMode, ModelSummaryItem } from "@/services/types";
+import type { WalletMode, ModelSummaryItem } from "@/services/types";
+import { includesCost, requiresWallet } from "../../../utils/accounting.ts";
 
 export interface ModelRateCardBinding {
   scene: string;
@@ -8,8 +9,9 @@ export interface ModelRateCardBinding {
 }
 
 export interface ModelBillingView {
-  /** METERED as soon as one scene charges; FREE only when every scene is free. */
-  mode: BillingMode;
+  /** Existing internal wallet summary for list badges. */
+  mode: WalletMode;
+  costPolicy: "INCLUDED" | "EXCLUDED" | "MIXED" | "NONE";
   /** Distinct bound Rate Card names, in billing-profile order. */
   rateCardNames: string[];
   /** Every bound Rate Card, including scenes that share one card. */
@@ -18,13 +20,14 @@ export interface ModelBillingView {
   unboundScenes: string[];
 }
 
-type BillingModel = Pick<ModelSummaryItem, "billing_profiles">;
+type WalletModel = Pick<ModelSummaryItem, "billing_profiles">;
 
 export function buildModelBillingView(
-  model: BillingModel,
+  model: WalletModel,
   rateCardNameById: Map<number, string>,
 ): ModelBillingView {
   const profiles = model.billing_profiles ?? [];
+  const includedCount = profiles.filter((profile) => includesCost(profile.accounting_mode)).length;
   const bindings = profiles.flatMap((profile) =>
     profile.rate_card_id == null
       ? []
@@ -37,9 +40,16 @@ export function buildModelBillingView(
         ],
   );
   return {
-    mode: profiles.some((profile) => profile.mode === "METERED")
+    mode: profiles.some((profile) => requiresWallet(profile.accounting_mode))
       ? "METERED"
       : "FREE",
+    costPolicy: profiles.length === 0
+      ? "NONE"
+      : includedCount === profiles.length
+        ? "INCLUDED"
+        : includedCount === 0
+          ? "EXCLUDED"
+          : "MIXED",
     rateCardNames: [
       ...new Set(
         bindings.map(
@@ -50,7 +60,7 @@ export function buildModelBillingView(
     bindings,
     unboundScenes: profiles
       .filter(
-        (profile) => profile.mode === "METERED" && profile.rate_card_id == null,
+        (profile) => requiresWallet(profile.accounting_mode) && profile.rate_card_id == null,
       )
       .map((profile) => profile.scene),
   };

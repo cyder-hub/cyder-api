@@ -306,7 +306,7 @@ async fn complete_pre_transition_prefix_reopens_with_retained_evidence() {
         .get_result::<CountRow>(&mut connection)
         .unwrap()
         .count;
-    assert_eq!(count, 13);
+    assert_eq!(count, 16);
     assert_eq!(retained_snapshot(&mut connection), before);
     let count =
         diesel::sql_query("SELECT COUNT(*) AS count FROM rate_card_version WHERE rate_card_id=100")

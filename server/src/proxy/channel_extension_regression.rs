@@ -274,7 +274,7 @@ async fn r104_r107_all_104_declared_channel_conversation_cells_cross_the_real_ro
                     "persisted status for {channel:?}/{api_id:?}/{protocol:?}/stream={stream}: {summary:?}"
                 );
                 fixture
-                    .assert_v17(&request_id, "CONVERSATION", "SUCCESS", true)
+                    .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
                     .await;
                 cells += 1;
             }
@@ -386,7 +386,7 @@ async fn r104_r107_openrouter_policy_and_hosted_controls_are_refused_with_zero_u
         assert_ne!(status, StatusCode::OK, "{body}");
         // The refused request is recorded without any upstream call.
         fixture
-            .assert_v17(&request_id, "CONVERSATION", "ERROR", false)
+            .assert_v19(&request_id, "CONVERSATION", "ERROR", false)
             .await;
     }
     assert!(
@@ -420,7 +420,7 @@ async fn r104_r107_openrouter_policy_and_hosted_controls_are_refused_with_zero_u
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v17(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     let requests = upstream.requests().await;
     assert_eq!(requests.len(), 1);
@@ -461,7 +461,7 @@ async fn patched_default_failure_is_persisted_without_api_reselection_or_retry()
     assert_eq!(requests[0].path, "/v1/chat/completions");
     assert_eq!(requests[0].headers["x-cyder-matrix-patch"], "applied");
     fixture
-        .assert_v17(&request_id, "CONVERSATION", "ERROR", true)
+        .assert_v19(&request_id, "CONVERSATION", "ERROR", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -492,7 +492,7 @@ async fn postgres_new_channel_router_persists_one_v17_graph() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v17(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -549,7 +549,7 @@ async fn r104_r107_zen_single_entry_instances_never_dispatch_a_disabled_entry() 
                         "{enabled:?}/{protocol:?}/stream={stream} must use the enabled entry"
                     );
                     fixture
-                        .assert_v17(&request_id, "CONVERSATION", "SUCCESS", true)
+                        .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
                         .await;
                     served += 1;
                 } else {
@@ -592,7 +592,7 @@ async fn r104_r107_zen_upstream_entry_error_is_reported_once_without_reselection
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     fixture
-        .assert_v17(&request_id, "CONVERSATION", "ERROR", true)
+        .assert_v19(&request_id, "CONVERSATION", "ERROR", true)
         .await;
     assert_eq!(
         upstream.requests().await.len(),
@@ -632,7 +632,7 @@ async fn r104_r107_http_200_error_envelopes_persist_as_application_failures() {
         assert_eq!(body["error"]["code"], 429);
         assert_eq!(upstream.requests().await.len(), 1);
         fixture
-            .assert_v17(&request_id, "CONVERSATION", "ERROR", true)
+            .assert_v19(&request_id, "CONVERSATION", "ERROR", true)
             .await;
         upstream.stop().await;
         fixture.close().await;
@@ -728,7 +728,7 @@ async fn r104_r107_zen_cost_frames_never_become_output_usage_or_failure() {
     let summary = fixture.request_summary(&request_id).await;
     assert_eq!(summary.status, "SUCCESS", "{summary:?}");
     fixture
-        .assert_v17(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -791,7 +791,7 @@ async fn r104_r107_openrouter_and_zen_persist_their_own_usage_ownership() {
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{channel:?}/{api_id:?}: {body}");
         fixture
-            .assert_v17(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
         let record = QueryV2Repository::get_request(
             fixture.database(),
@@ -920,7 +920,7 @@ async fn r104_r107_openrouter_images_materialize_to_one_json_route() {
     assert!(wire.get("input_references").is_none());
     assert!(wire.get("mask").is_none());
     fixture
-        .assert_v17(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
 
     // A pixel size is authoritative and travels alone.
@@ -967,7 +967,7 @@ async fn r104_r107_openrouter_images_materialize_to_one_json_route() {
         "https://images.example.invalid/source-photo.jpg"
     );
     fixture
-        .assert_v17(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_v19(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
 
     // Multipart edit: inline bytes become one data URL without any extra call.
@@ -1015,7 +1015,7 @@ async fn r104_r107_openrouter_images_materialize_to_one_json_route() {
         "data:image/png;base64,Zmlyc3QtYnl0ZXM="
     );
     fixture
-        .assert_v17(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_v19(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
 
     upstream.stop().await;
@@ -1091,7 +1091,7 @@ async fn r104_r107_openrouter_images_deliver_every_real_format_with_their_own_us
     assert_eq!(delivered["usage"]["cost"], 0.031);
 
     fixture
-        .assert_v17(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let record = QueryV2Repository::get_request(fixture.database(), request_id.clone())
         .await
@@ -1180,7 +1180,7 @@ async fn r104_r107_openrouter_images_undeliverable_output_keeps_execution_facts(
     let requests = upstream.requests().await;
     assert_eq!(requests.len(), 1);
     fixture
-        .assert_v17(&request_id, "IMAGE_GENERATION", "ERROR", true)
+        .assert_v19(&request_id, "IMAGE_GENERATION", "ERROR", true)
         .await;
     // The failure is a downstream-delivery fact, not a pre-dispatch refusal.
     let record = cyder_database::query_v2::QueryV2Repository::get_request(
@@ -1292,7 +1292,7 @@ async fn r104_r107_openrouter_chat_native_image_output_crosses_the_real_router_o
         "https://images.example.invalid/generated-2.png"
     );
     fixture
-        .assert_v17(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     // One main component carries the image output; no hosted-tool component is
     // invented for a native chat image.
@@ -1440,7 +1440,7 @@ async fn r104_r107_openrouter_chat_image_output_is_refused_before_dispatch_when_
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v17(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     fixture.close().await;
     upstream.stop().await;
@@ -1494,7 +1494,7 @@ async fn r104_r107_zen_publishes_conversation_only_and_refuses_independent_image
         "OpenCode Zen must not receive an image dispatch"
     );
     fixture
-        .assert_v17(&request_id, "IMAGE_GENERATION", "ERROR", false)
+        .assert_v19(&request_id, "IMAGE_GENERATION", "ERROR", false)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -1553,7 +1553,7 @@ async fn r104_r107_openrouter_images_stream_delivers_formats_and_counts_each_fac
     assert_eq!(completed[2]["media_type"], "image/svg+xml");
 
     fixture
-        .assert_v17(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let record = QueryV2Repository::get_request(fixture.database(), request_id.clone())
         .await
@@ -1646,7 +1646,7 @@ async fn r104_r107_openrouter_buffered_json_for_stream_becomes_one_terminal_sse(
     assert_eq!(events[1]["usage"]["completion_tokens"], 512);
 
     fixture
-        .assert_v17(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let record = QueryV2Repository::get_request(fixture.database(), request_id.clone())
         .await
@@ -1736,7 +1736,7 @@ async fn r104_r107_openrouter_images_stream_error_keeps_execution_facts() {
     let requests = upstream.requests().await;
     assert_eq!(requests.len(), 1);
     fixture
-        .assert_v17(&request_id, "IMAGE_GENERATION", "ERROR", true)
+        .assert_v19(&request_id, "IMAGE_GENERATION", "ERROR", true)
         .await;
     let record = QueryV2Repository::get_request(fixture.database(), request_id.clone())
         .await
@@ -1786,7 +1786,7 @@ async fn r104_r107_openrouter_invalid_image_stream_payload_is_terminal_failure()
     assert!(!delivered.contains("not-base64"), "{delivered}");
     assert!(!delivered.contains("data: [DONE]"), "{delivered}");
     fixture
-        .assert_v17(&request_id, "IMAGE_GENERATION", "ERROR", true)
+        .assert_v19(&request_id, "IMAGE_GENERATION", "ERROR", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -1839,7 +1839,8 @@ async fn model_update_materializes_new_free_billing_scene_before_catalog_reload(
         .expect("model update with a new billing scene");
     assert_eq!(updated.billing_profiles.len(), 2);
     assert!(updated.billing_profiles.iter().all(|profile| {
-        profile.mode == cyder_domain::enums::BillingMode::Free && profile.rate_card_id.is_none()
+        profile.accounting_mode == cyder_domain::cost::accounting::AccountingMode::CostOnly
+            && profile.rate_card_id.is_none()
     }));
     fixture.app_state().catalog().clear_cache().await;
     fixture.app_state().catalog().reload().await;
@@ -1852,7 +1853,7 @@ async fn model_update_materializes_new_free_billing_scene_before_catalog_reload(
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v17(&request_id, "EMBEDDING", "SUCCESS", true)
+        .assert_v19(&request_id, "EMBEDDING", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -2120,7 +2121,7 @@ async fn r104_r107_migrated_api_key_governance_reaches_the_new_channel_exactly_o
     );
 
     fixture
-        .assert_v17(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     let request = QueryV2Repository::get_request(fixture.database(), request_id.clone())
         .await

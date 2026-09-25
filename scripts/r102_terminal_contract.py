@@ -1,4 +1,4 @@
-"""R10.2 V17 terminal graph and exactly-once credit SQL contract."""
+"""Retained V17/V18 and current V19 terminal and credit SQL contracts."""
 from __future__ import annotations
 
 import argparse
@@ -111,6 +111,40 @@ def periodic_setup(backend: str, include_ref: bool = False) -> str:
     return schema.ddl(backend) + catalog.graph(backend) + catalog.periodic_graph(backend) + auth_graph(backend) + periodic_request_graph(backend, include_ref)
 
 
+def accounting_request_graph(backend: str, mode: str, *, wallet: bool | None = None) -> str:
+    sql = periodic_request_graph(backend, True)
+    sql = sql.replace("'METERED'", f"'{mode}'").replace(",10,18,", ",10,19,")
+    sql = sql.replace("INSERT INTO cost_fact VALUES(901,5,", "INSERT INTO cost_fact VALUES(901,6,")
+    sql = sql.replace("INSERT INTO credit_settlement VALUES(901,2,", "INSERT INTO credit_settlement VALUES(901,3,")
+    if wallet is None:
+        wallet = mode in ("WALLET_ONLY", "WALLET_AND_COST")
+    return sql if wallet else sql[:sql.index("INSERT INTO credit_settlement")]
+
+
+def accounting_terminal_cases(backend: str) -> list[tuple[str, str, bool]]:
+    cases = [(mode, accounting_request_graph(backend, mode), True)
+             for mode in ("VALUATION_ONLY", "WALLET_ONLY", "COST_ONLY", "WALLET_AND_COST")]
+    non_wallet = accounting_request_graph(backend, "COST_ONLY")
+    wallet = accounting_request_graph(backend, "WALLET_ONLY")
+    cases += [
+        ("policy_mismatch", non_wallet.replace("'RATED','COST_ONLY'", "'RATED','VALUATION_ONLY'"), False),
+        ("evidence_cost_version_mismatch", non_wallet.replace(",10,19,", ",10,18,"), False),
+        ("settlement_version_mismatch", wallet.replace("credit_settlement VALUES(901,3,", "credit_settlement VALUES(901,2,"), False),
+        ("non_wallet_debit", accounting_request_graph(backend, "COST_ONLY", wallet=True), False),
+        ("immutable_v19_request", non_wallet + "UPDATE request_record SET received_at=9 WHERE record_id=901;", False),
+        ("immutable_v6_cost", non_wallet + "DELETE FROM cost_fact WHERE request_record_id=901;", False),
+        ("immutable_v3_settlement", wallet + "UPDATE credit_settlement SET converted_amount_picos=61 WHERE request_record_id=901;", False),
+    ]
+    return cases
+
+
+def accounting_setup(backend: str) -> str:
+    # Give this synthetic SQL fixture a consistent source/account currency;
+    # real canonical/rating/receipt behavior is tested by accounting_terminal.
+    return (schema.ddl(backend) + catalog.graph(backend).replace("'USD'", "'CNY'")
+            + catalog.periodic_graph(backend).replace("'USD'", "'CNY'") + auth_graph(backend))
+
+
 def run_sqlite() -> int:
     with sqlite3.connect(":memory:") as connection:
         connection.execute("PRAGMA foreign_keys=ON")
@@ -157,7 +191,23 @@ def run_sqlite() -> int:
             else:
                 raise AssertionError(f"{name}: invalid schedule fact accepted")
             assert not list(connection.execute("PRAGMA foreign_key_check")), name
-    return 10 + len(cases)
+    accounting_cases = accounting_terminal_cases("sqlite")
+    for name, statement, valid in accounting_cases:
+        with sqlite3.connect(":memory:") as connection:
+            connection.execute("PRAGMA foreign_keys=ON")
+            connection.executescript("BEGIN;" + accounting_setup("sqlite") + "COMMIT;")
+            try:
+                connection.executescript("BEGIN;" + statement + "COMMIT;")
+            except sqlite3.IntegrityError:
+                connection.rollback()
+                assert not valid, f"{name}: valid V19 graph rejected"
+            else:
+                assert valid, f"{name}: invalid V19 graph accepted"
+                expected_debit = 60 if name in ("WALLET_ONLY", "WALLET_AND_COST") else 0
+                assert connection.execute("SELECT consumed_amount_picos FROM credit_balance_projection").fetchone()[0] == expected_debit
+                assert connection.execute("SELECT COUNT(*) FROM cost_component_schedule_ref").fetchone()[0] == 1
+            assert not list(connection.execute("PRAGMA foreign_key_check")), name
+    return 10 + len(cases) + len(accounting_cases)
 
 
 def run_postgres(url: str | None, container: str) -> int:
@@ -180,7 +230,16 @@ def run_postgres(url: str | None, container: str) -> int:
             pg.owned(periodic_setup("postgres", include_ref) + statement + "SET CONSTRAINTS ALL IMMEDIATE;", False)
         except AssertionError as error:
             raise AssertionError(f"{name}: {error}") from error
-    return 9 + len(cases)
+    accounting_cases = accounting_terminal_cases("postgres")
+    for name, statement, valid in accounting_cases:
+        try:
+            result = pg.owned(accounting_setup("postgres") + statement + "SET CONSTRAINTS ALL IMMEDIATE;SELECT consumed_amount_picos||':'||(SELECT COUNT(*) FROM cost_component_schedule_ref) FROM credit_balance_projection;", valid)
+            if valid:
+                expected_debit = 60 if name in ("WALLET_ONLY", "WALLET_AND_COST") else 0
+                assert result == f"{expected_debit}:1", name
+        except AssertionError as error:
+            raise AssertionError(f"{name}: {error}") from error
+    return 9 + len(cases) + len(accounting_cases)
 
 
 def main()->int:

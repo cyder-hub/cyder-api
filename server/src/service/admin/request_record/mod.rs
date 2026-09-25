@@ -7,7 +7,7 @@ use cyder_database::{
         QueryV2Repository, RequestCostComponentV2, RequestCostLineV2, RequestCreditSettlementV2,
         RequestCursorV2, RequestDiagnosticV2, RequestImageResultV2, RequestListFiltersV2,
         RequestNumberedPageV2, RequestPageV2, RequestReadBoundaryV2, RequestSummaryV2,
-        RequestUsageQuantityV2,
+        RequestUsageQuantityV2, RequestUsdProjectionV3, RequestWalletDebitV1,
     },
     request_artifact::{PersistedRequestArtifactV4, RequestArtifactV4Repository},
     runtime::DatabaseRuntime,
@@ -209,6 +209,9 @@ pub(crate) struct RequestRecordDetailView {
     cost_components: Vec<RequestCostComponentV2>,
     cost_lines: Vec<RequestCostLineV2>,
     credit_settlement: Option<RequestCreditSettlementV2>,
+    wallet_debit: Option<RequestWalletDebitV1>,
+    valuation_usd: Option<RequestUsdProjectionV3>,
+    wallet_usd: Option<RequestUsdProjectionV3>,
     diagnostics: Vec<RequestDiagnosticV2>,
 }
 
@@ -329,6 +332,9 @@ impl RequestRecordReadService {
             cost_components,
             cost_lines,
             credit_settlement,
+            wallet_debit,
+            valuation_usd,
+            wallet_usd,
             diagnostics,
         ) = tokio::try_join!(
             QueryV2Repository::load_usage_quantities(&self.database, request.record_id),
@@ -336,6 +342,13 @@ impl RequestRecordReadService {
             QueryV2Repository::load_cost_components(&self.database, request.record_id),
             QueryV2Repository::load_cost_lines(&self.database, request.record_id),
             QueryV2Repository::load_credit_settlement(&self.database, request.record_id),
+            QueryV2Repository::load_wallet_debit(&self.database, request.record_id),
+            QueryV2Repository::load_usd_projection(&self.database, request.record_id, "VALUATION"),
+            QueryV2Repository::load_usd_projection(
+                &self.database,
+                request.record_id,
+                "WALLET_DEBIT"
+            ),
             QueryV2Repository::load_diagnostics(&self.database, request.record_id),
         )?;
         Ok(RequestRecordDetailView {
@@ -345,6 +358,9 @@ impl RequestRecordReadService {
             cost_components,
             cost_lines,
             credit_settlement,
+            wallet_debit,
+            valuation_usd,
+            wallet_usd,
             diagnostics,
         })
     }

@@ -52,6 +52,18 @@ pub(crate) struct PricingWriteFence {
     _guard: tokio::sync::OwnedRwLockWriteGuard<()>,
 }
 
+pub(crate) struct AccountingWriteFence {
+    generation: Arc<std::sync::atomic::AtomicU64>,
+    _pricing: PricingWriteFence,
+    _guard: tokio::sync::OwnedRwLockWriteGuard<()>,
+}
+
+impl Drop for AccountingWriteFence {
+    fn drop(&mut self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
 impl Drop for PricingWriteFence {
     fn drop(&mut self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
@@ -65,6 +77,29 @@ pub(super) struct ScheduleLoadGate {
 }
 
 impl CatalogService {
+    pub(crate) fn accounting_generation(&self) -> u64 {
+        self.accounting_generation.load(Ordering::Acquire)
+    }
+
+    pub(crate) async fn begin_accounting_write(&self) -> AccountingWriteFence {
+        let guard = Arc::clone(&self.accounting_publication_gate)
+            .write_owned()
+            .await;
+        let pricing = self.begin_pricing_write().await;
+        self.accounting_generation.fetch_add(1, Ordering::AcqRel);
+        AccountingWriteFence {
+            generation: Arc::clone(&self.accounting_generation),
+            _pricing: pricing,
+            _guard: guard,
+        }
+    }
+
+    pub(crate) async fn lock_accounting_dispatch(&self) -> tokio::sync::OwnedRwLockReadGuard<()> {
+        Arc::clone(&self.accounting_publication_gate)
+            .read_owned()
+            .await
+    }
+
     pub fn pricing_generation(&self) -> u64 {
         self.pricing_generation.load(Ordering::Acquire)
     }

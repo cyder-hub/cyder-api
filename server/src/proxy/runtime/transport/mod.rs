@@ -49,14 +49,14 @@ use {
     crate::service::{
         app_state::AppState,
         billing_context::{
-            BillingContextResolution, BillingDispatchTarget, BillingPreflightFailure,
-            BillingPreflightFailureKind, resolve_dispatch_billing_context,
+            BillingPreflightFailure, BillingPreflightFailureKind,
+            accounting::{AccountingDispatchTarget, resolve_current_accounting_context},
         },
         request_evidence::RequestEvidenceHandle,
         upstream_response::normalize_content_type,
     },
     cyder_domain::cost::picos_to_json_safe_micros,
-    cyder_domain::enums::{BillingMode, DownstreamProtocol, UpstreamProtocol},
+    cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol},
     cyder_transform::wire_usage::WireUsageProfile,
 };
 
@@ -169,37 +169,26 @@ fn lookup_deadline_error(
     error
 }
 
-async fn resolve_billing_context_before_dispatch<F>(
+/// Accounting resolution owns the bounded valuation budget and can return an
+/// unavailable price for non-wallet components. This outer guard always owns
+/// hard proxy deadlines/cancellation, regardless of component policy.
+async fn resolve_accounting_context_before_dispatch<T, F>(
     cancellation: &ProxyCancellationContext,
     deadline: ProxySendDeadline,
-    billing_context_deadline: Instant,
     resolution: F,
-) -> Result<BillingContextResolution, BillingLookupError>
+) -> Result<T, BillingLookupError>
 where
-    F: std::future::Future<Output = Result<BillingContextResolution, BillingPreflightFailure>>,
+    F: std::future::Future<Output = Result<T, BillingPreflightFailure>>,
 {
-    let bounded_deadline = billing_context_deadline
-        .min(deadline.request_send_deadline)
-        .min(deadline.total_deadline);
-    let bounded_sleep = tokio::time::sleep_until(bounded_deadline);
-    tokio::pin!(bounded_sleep);
+    let hard_deadline = deadline.request_send_deadline.min(deadline.total_deadline);
     tokio::pin!(resolution);
     tokio::select! {
         biased;
         _ = cancellation.cancelled() => Err(BillingLookupError::Proxy(cancellation.cancellation_error(
-            ExecutionStage::Connect,
-            ResponseVisibility::NotVisible,
+            ExecutionStage::Connect, ResponseVisibility::NotVisible,
         ).await)),
-        _ = &mut bounded_sleep => {
-            if deadline.timeout_phase_at(Instant::now()).is_some() {
-                Err(BillingLookupError::Proxy(lookup_deadline_error(cancellation, deadline)))
-            } else {
-                Err(BillingLookupError::Preflight(BillingPreflightFailure::new(
-                    BillingPreflightFailureKind::LookupTimeout,
-                )))
-            }
-        },
-        resolution = &mut resolution => resolution.map_err(BillingLookupError::Preflight),
+        _ = tokio::time::sleep_until(hard_deadline) => Err(BillingLookupError::Proxy(lookup_deadline_error(cancellation, deadline))),
+        result = &mut resolution => result.map_err(BillingLookupError::Preflight),
     }
 }
 
@@ -331,11 +320,11 @@ pub(in crate::proxy) async fn send_materialized_request(
     api_key_request_lease: ApiKeyRequestLeaseFinalizer,
     response_mode: ProxyResponseMode,
     usage_profile: WireUsageProfile,
-    billing_target: BillingDispatchTarget,
+    channel_api: cyder_domain::channel::ChannelApiIdentity,
+    billing_target: AccountingDispatchTarget,
     input_image_count: i64,
     response_visibility: ResponseVisibilityTracker,
 ) -> Result<ProxyRequestOutcome, ProxyRequestFailure> {
-    let channel_api = billing_target.channel_api.api();
     cancellation.set_stage(ExecutionStage::Connect);
     let coordinator = cancellation.coordinator();
     let mut api_key_request_lease = api_key_request_lease.with_coordinator(coordinator.clone());
@@ -408,11 +397,15 @@ pub(in crate::proxy) async fn send_materialized_request(
         .min(send_deadline.total_deadline);
     let pricing_at = Utc::now().timestamp_millis().max(0);
     let evidence = evidence_context.lock().await.evidence.clone();
-    let mut billing_resolution = match resolve_billing_context_before_dispatch(
+    let mut billing_resolution = match resolve_accounting_context_before_dispatch(
         &cancellation,
         send_deadline,
-        billing_context_deadline,
-        resolve_dispatch_billing_context(&app_state, billing_target.clone(), pricing_at),
+        resolve_current_accounting_context(
+            &app_state,
+            billing_target.clone(),
+            pricing_at,
+            billing_context_deadline,
+        ),
     )
     .await
     {
@@ -441,7 +434,7 @@ pub(in crate::proxy) async fn send_materialized_request(
         .rating
         .components()
         .iter()
-        .all(|component| component.billing.mode() == BillingMode::Free)
+        .all(|component| !component.accounting_mode().requires_wallet())
     {
         record_billing_diagnostic(&evidence, BillingDiagnosticReasonV1::ModelFree);
     }
@@ -476,10 +469,17 @@ pub(in crate::proxy) async fn send_materialized_request(
                 let _dispatch_permission = cancellation
                     .acquire_dispatch_permission()
                     .map_err(DispatchStartError::Permission)?;
+                let billing_profiles = dispatch_pricing.rating.components().iter().map(|component| {
+                    cyder_database::terminal_v17::BillingProfileSnapshotV17 {
+                        component_id: component.identity.component_id,
+                        profile_id: component.profile.profile_id,
+                        profile_version_id: component.profile.profile_version_id,
+                    }
+                }).collect();
                 let evidence_started = evidence
                     .begin_dispatch_evidence(
                         dispatch_pricing,
-                        dispatch.billing_profiles,
+                        billing_profiles,
                         usage_profile,
                         input_image_count,
                         billing_resolution.take_credit_lease(),
@@ -553,14 +553,14 @@ pub(in crate::proxy) async fn send_materialized_request(
                 }
                 billing_boundary_reloads += 1;
                 billing_resolution.release_credit_lease().await;
-                billing_resolution = match resolve_billing_context_before_dispatch(
+                billing_resolution = match resolve_accounting_context_before_dispatch(
                     &cancellation,
                     send_deadline,
-                    billing_context_deadline,
-                    resolve_dispatch_billing_context(
+                    resolve_current_accounting_context(
                         &app_state,
                         billing_target.clone(),
                         pricing_at,
+                        billing_context_deadline,
                     ),
                 )
                 .await
@@ -741,14 +741,12 @@ mod tests {
 
     use super::{
         BillingLookupError, ProxySendDeadline, billing_diagnostic_reason,
-        billing_preflight_proxy_error, is_sse_response, resolve_billing_context_before_dispatch,
+        billing_preflight_proxy_error, is_sse_response, resolve_accounting_context_before_dispatch,
     };
     use {
         crate::proxy::{ProxyErrorCode, TimeoutPhase, cancellation::ProxyCancellationContext},
         crate::service::{
-            billing_context::{
-                BillingContextResolution, BillingPreflightFailure, BillingPreflightFailureKind,
-            },
+            billing_context::{BillingPreflightFailure, BillingPreflightFailureKind},
             runtime::credit::{CreditRuntimeFacts, CreditRuntimeRevision, CreditRuntimeSnapshot},
         },
         cyder_domain::credit::AccountCurrency,
@@ -901,11 +899,16 @@ mod tests {
     async fn stalled_metered_billing_lookup_fails_closed_within_its_bound() {
         let cancellation = ProxyCancellationContext::new();
         let now = Instant::now();
-        let error = match resolve_billing_context_before_dispatch(
+        let error = match resolve_accounting_context_before_dispatch(
             &cancellation,
             ProxySendDeadline::new(now, Duration::from_secs(60), Duration::from_secs(300)),
-            now + Duration::from_secs(1),
-            pending::<Result<BillingContextResolution, BillingPreflightFailure>>(),
+            async {
+                tokio::time::timeout(Duration::from_secs(1), pending::<()>())
+                    .await
+                    .map_err(|_| {
+                        BillingPreflightFailure::new(BillingPreflightFailureKind::LookupTimeout)
+                    })
+            },
         )
         .await
         {
@@ -924,11 +927,10 @@ mod tests {
     async fn proxy_request_deadline_stops_rating_lookup_before_dispatch() {
         let cancellation = ProxyCancellationContext::new();
         let now = Instant::now();
-        let error = match resolve_billing_context_before_dispatch(
+        let error = match resolve_accounting_context_before_dispatch(
             &cancellation,
             ProxySendDeadline::new(now, Duration::from_millis(500), Duration::from_secs(5)),
-            now + Duration::from_millis(500),
-            pending::<Result<BillingContextResolution, BillingPreflightFailure>>(),
+            pending::<Result<(), BillingPreflightFailure>>(),
         )
         .await
         {
@@ -946,11 +948,10 @@ mod tests {
         let cancellation = ProxyCancellationContext::new();
         cancellation.cancel_now("client disconnected during rating lookup");
         let now = Instant::now();
-        let error = match resolve_billing_context_before_dispatch(
+        let error = match resolve_accounting_context_before_dispatch(
             &cancellation,
             ProxySendDeadline::new(now, Duration::from_secs(60), Duration::from_secs(300)),
-            now + Duration::from_secs(1),
-            pending::<Result<BillingContextResolution, BillingPreflightFailure>>(),
+            pending::<Result<(), BillingPreflightFailure>>(),
         )
         .await
         {
@@ -959,6 +960,64 @@ mod tests {
             Err(BillingLookupError::Preflight(_)) => panic!("expected cancellation"),
         };
 
+        assert_eq!(error.code(), ProxyErrorCode::ClientCancelledError);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn accounting_non_wallet_lookup_timeout_can_finish_before_hard_deadline() {
+        let cancellation = ProxyCancellationContext::new();
+        let now = Instant::now();
+        let result = resolve_accounting_context_before_dispatch(
+            &cancellation,
+            ProxySendDeadline::new(now, Duration::from_secs(2), Duration::from_secs(5)),
+            async {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                Ok::<_, BillingPreflightFailure>(
+                    cyder_domain::cost::rating::v6::PricingUnavailableReason::LookupTimeout,
+                )
+            },
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Ok(cyder_domain::cost::rating::v6::PricingUnavailableReason::LookupTimeout)
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn accounting_hard_deadline_never_degrades_into_an_unavailable_price() {
+        let cancellation = ProxyCancellationContext::new();
+        let now = Instant::now();
+        let result = resolve_accounting_context_before_dispatch(
+            &cancellation,
+            ProxySendDeadline::new(now, Duration::from_millis(500), Duration::from_secs(5)),
+            pending::<Result<(), BillingPreflightFailure>>(),
+        )
+        .await;
+        let Err(BillingLookupError::Proxy(error)) = result else {
+            panic!("hard deadline must terminate the request");
+        };
+        assert_eq!(error.code(), ProxyErrorCode::UpstreamTimeoutError);
+        assert_eq!(error.timeout_phase(), Some(TimeoutPhase::RequestSend));
+    }
+
+    #[tokio::test]
+    async fn accounting_cancellation_wins_even_if_price_resolution_is_ready() {
+        let cancellation = ProxyCancellationContext::new();
+        cancellation.cancel_now("cancel accounting before dispatch");
+        let result = resolve_accounting_context_before_dispatch(
+            &cancellation,
+            ProxySendDeadline::new(
+                Instant::now(),
+                Duration::from_secs(2),
+                Duration::from_secs(5),
+            ),
+            async { Ok::<_, BillingPreflightFailure>(()) },
+        )
+        .await;
+        let Err(BillingLookupError::Proxy(error)) = result else {
+            panic!("cancelled request cannot dispatch");
+        };
         assert_eq!(error.code(), ProxyErrorCode::ClientCancelledError);
     }
 }

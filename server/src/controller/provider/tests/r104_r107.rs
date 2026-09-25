@@ -5,6 +5,7 @@
 //! Provider version/revision, the surviving Models, credentials and request
 //! patches, and how many upstream calls a save and a check actually make.
 
+use cyder_domain::cost::accounting::AccountingMode;
 use std::sync::Arc;
 
 use axum::{
@@ -24,8 +25,8 @@ use cyder_domain::{
         ApiRequestContractId, ChannelApiId, ChannelConfig, ChannelType, GenerationApiPolicy,
         KnownApiRootConfig, OpenRouterOptions, OpenrouterChannelConfig,
     },
-    enums::{BillingMode, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement},
-    model::{BillingScene, ModelBillingProfileDraft, ModelCapability, ModelCapabilitySet},
+    enums::{ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement},
+    model::{BillingScene, ModelAccountingProfileDraft, ModelCapability, ModelCapabilitySet},
     request_patch::{RequestPatchRuleInput, RequestPatchVariantInput},
 };
 use serde_json::{Value, json};
@@ -333,7 +334,7 @@ async fn r104_r107_provider_save_never_probes_the_platform_and_switch_keeps_mode
             default_image_tool_model_id: None,
             billing_profiles: vec![CreateBillingProfileInput {
                 scene: BillingScene::Conversation,
-                mode: BillingMode::Free,
+                accounting_mode: AccountingMode::CostOnly,
                 rate_card_id: None,
             }],
         })
@@ -679,7 +680,7 @@ async fn r104_r107_saved_provider_check_uses_saved_model_and_credential_exactly_
             default_image_tool_model_id: None,
             billing_profiles: vec![CreateBillingProfileInput {
                 scene: BillingScene::Conversation,
-                mode: BillingMode::Free,
+                accounting_mode: AccountingMode::CostOnly,
                 rate_card_id: None,
             }],
         })

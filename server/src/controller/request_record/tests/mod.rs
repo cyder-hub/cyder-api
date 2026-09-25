@@ -13,7 +13,7 @@ fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
     .expect("manager RequestRecord OpenAPI should parse");
     assert_eq!(
         document["info"]["version"].as_str(),
-        Some("1.0.0-r10.5-r10.9")
+        Some("1.0.0-home-usage")
     );
     for path in [
         "/ai/manager/api/request-evidence/runtime",
@@ -70,7 +70,7 @@ fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
     assert_eq!(
         schemas["RequestEvidenceRuntime"]["properties"]["evidence_schema_version"]["const"]
             .as_u64(),
-        Some(18)
+        Some(19)
     );
     for field in [
         "rate_card_id",
@@ -183,28 +183,20 @@ fn current_manager_openapi_local_references_are_closed() {
 }
 
 #[test]
-fn dashboard_period_openapi_exposes_current_evidence_contract() {
+fn cost_analysis_openapi_retains_operational_contract_without_period_view() {
     let document: serde_yaml::Value = serde_yaml::from_str(include_str!(
         "../../../../../docs/openapi/manager-cost-analysis.openapi.yaml"
     ))
     .expect("manager Cost Analysis OpenAPI should parse");
-    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.11"));
+    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-home-usage"));
+    assert!(document["paths"]["/ai/manager/api/cost-analysis/dashboard-period"].is_null());
+    assert!(document["paths"]["/ai/manager/api/cost-analysis/status"]["get"].is_mapping());
     assert!(
-        document["paths"]["/ai/manager/api/cost-analysis/dashboard-period"]["post"].is_mapping()
+        document["paths"]["/ai/manager/api/cost-analysis/reconciliation/run"]["post"].is_mapping()
     );
+    assert!(document["paths"]["/ai/manager/api/cost-analysis/usd-backfill"]["post"].is_mapping());
     let schemas = &document["components"]["schemas"];
-    for field in [
-        "token_uncached_input",
-        "token_cache_write",
-        "token_cache_read",
-        "token_output",
-        "request_count",
-    ] {
-        assert!(schemas["DashboardUsageEvidence"]["properties"][field].is_mapping());
-    }
-    assert_eq!(
-        schemas["DashboardPeriodOverview"]["properties"]["top"]["properties"]["cost"]["maxItems"]
-            .as_u64(),
-        Some(5)
-    );
+    assert!(schemas["DashboardPeriodOverview"].is_null());
+    assert!(schemas["ReconciliationResult"].is_mapping());
+    assert!(schemas["UsdBackfillRun"].is_mapping());
 }

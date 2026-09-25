@@ -31,8 +31,8 @@ test("V17 request projection expands typed component evidence without legacy DTO
   assert.match(cost, /record\.cost_lines/);
   assert.match(cost, /line\.unit_amount_picos/);
   assert.match(cost, /line\.amount_picos/);
-  assert.match(cost, /summary\.known_source_amount_picos/);
-  assert.match(cost, /summary\.usd_amount_picos/);
+  assert.match(cost, /line\.unit_amount_picos_exact/);
+  assert.match(cost, /line\.amount_picos_exact/);
   assert.match(cost, /rating_status === "FREE"/);
   assert.doesNotMatch(cost, /reduce\(|amount_picos\s*\+/);
   assert.match(usage, /record\.image_results/);
@@ -41,6 +41,9 @@ test("V17 request projection expands typed component evidence without legacy DTO
   assert.match(usage, /recordV2\.delivery/);
   assert.match(usage, /recordV2\.unknownComponents/);
   assert.match(usage, /record\.credit_settlement/);
+  assert.match(usage, /data-record-valuation/);
+  assert.match(usage, /data-record-attributed-cost/);
+  assert.match(usage, /data-record-wallet-debit/);
   assert.doesNotMatch(usage, /<img\b|https?:\/\//i);
   assert.match(table, /single_source_currency/);
   assert.match(table, /mixedCurrencies/);
@@ -78,15 +81,16 @@ test("request list stays request-cardinal with current filters, stable numbered 
   assert.doesNotMatch(table, /component_ordinal.*v-for/s);
 });
 
-test("cost operations use only current status, dashboard, reconciliation, and USD backfill endpoints", async () => {
+test("cost operations retain status, reconciliation, and USD backfill endpoints", async () => {
   const [service, page, types] = await Promise.all([
     read("src/services/costAnalysis.ts"),
     read("src/pages/cost/CostPage.vue"),
     read("src/services/types/costAnalysis.ts"),
   ]);
-  for (const endpoint of ["/status", "/dashboard-period", "/reconciliation/run", "/usd-backfill"]) {
+  for (const endpoint of ["/status", "/reconciliation/run", "/usd-backfill"]) {
     assert.match(service, new RegExp(endpoint.replace("/", "\\/")));
   }
+  assert.doesNotMatch(service, /dashboard-period/);
   for (const retired of ["/query", "/facets", "/period-summary", "/requests", "/export", "/rebuild", "/preview"]) {
     assert.doesNotMatch(service, new RegExp(retired.replace("/", "\\/")));
   }
@@ -97,26 +101,21 @@ test("cost operations use only current status, dashboard, reconciliation, and US
   assert.doesNotMatch(types, /ModelKind|model_kind|local_cost|calculated_amount_picos/);
 });
 
-test("Dashboard restores the historical period operations on current typed evidence", async () => {
-  const [dashboard, period, costTypes, runtimeTypes, runtime] = await Promise.all([
+test("Dashboard uses the unified statistics home while provider runtime remains available", async () => {
+  const [dashboard, home, group, statisticsService, runtimeTypes, runtime] = await Promise.all([
     read("src/pages/dashboard/DashboardPage.vue"),
-    read("src/pages/dashboard/components/DashboardPeriodOverview.vue"),
-    read("src/services/types/costAnalysis.ts"),
+    read("src/pages/dashboard/components/DashboardHomeOverview.vue"),
+    read("src/pages/dashboard/components/HomeChartGroup.vue"),
+    read("src/services/statistics.ts"),
     read("src/services/types/providerRuntime.ts"),
     read("src/pages/provider-runtime/ProviderRuntimePage.vue"),
   ]);
-  assert.match(dashboard, /DashboardPeriodOverview/);
-  assert.match(dashboard, /DashboardFxRates/);
-  for (const contract of ["provider_id", "api_key_id", "original_costs", "usage_evidence"]) {
-    assert.match(costTypes, new RegExp(contract));
-  }
-  assert.match(period, /data-dashboard-period-cost-chart/);
-  assert.match(period, /data-dashboard-period-request-chart/);
-  assert.match(period, /data-dashboard-period-token-chart/);
-  assert.match(period, /data-dashboard-usage-evidence/);
-  assert.match(period, /top\.cost/);
-  assert.match(period, /top\.requests/);
-  assert.match(period, /top\.tokens/);
+  assert.match(dashboard, /DashboardHomeOverview/);
+  assert.doesNotMatch(dashboard, /DashboardPeriodOverview/);
+  assert.match(home, /DashboardFxRates/);
+  assert.match(home, /data-home-chart-groups/);
+  assert.match(group, /combination_ttft/);
+  assert.match(statisticsService, /getHomeStatistics/);
   assert.match(runtimeTypes, /cancelled_count/);
   assert.match(runtime, /item\.cancelled_count/);
   assert.doesNotMatch(runtimeTypes, /UsageAggregate|runtime_level|channel_api/);

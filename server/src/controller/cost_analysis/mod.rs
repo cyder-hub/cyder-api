@@ -13,8 +13,7 @@ use crate::{
     service::{
         app_state::{AppState, StateRouter, create_state_router},
         cost_analysis::{
-            CostAnalysisError, CostAnalysisReconciliationResult, CostAnalysisStatus,
-            DashboardPeriodOverviewRequest, DashboardPeriodOverviewResponse, UsdBackfillRunV2,
+            CostAnalysisReconciliationResult, CostAnalysisStatus, UsdBackfillRunV2,
             UsdBackfillStartError,
         },
     },
@@ -59,31 +58,6 @@ async fn reconcile(
         .map_err(|_| ManagerApiError::DatabaseFatal(None))
 }
 
-async fn dashboard_period(
-    State(app_state): State<Arc<AppState>>,
-    payload: Result<Json<DashboardPeriodOverviewRequest>, JsonRejection>,
-) -> Result<HttpResult<DashboardPeriodOverviewResponse>, ManagerApiError> {
-    let Json(payload) = payload.map_err(|error| {
-        ManagerApiError::ParamInvalid(Some(format!("invalid JSON body: {error}")))
-    })?;
-    app_state
-        .cost_analysis()
-        .dashboard_period_overview(payload)
-        .await
-        .map(HttpResult::new)
-        .map_err(|error| match error {
-            CostAnalysisError::InvalidRequest(message) => {
-                ManagerApiError::ParamInvalid(Some(message))
-            }
-            CostAnalysisError::QueryScopeTooLarge => ManagerApiError::ParamInvalid(Some(
-                "dashboard period contains too many buckets".into(),
-            )),
-            CostAnalysisError::Storage | CostAnalysisError::ProjectionIntegrity => {
-                ManagerApiError::DatabaseFatal(None)
-            }
-        })
-}
-
 async fn usd_backfill_start(
     State(app_state): State<Arc<AppState>>,
 ) -> Result<HttpResult<UsdBackfillRunV2>, ManagerApiError> {
@@ -116,7 +90,6 @@ pub(super) fn create_cost_analysis_router() -> StateRouter {
         "/cost-analysis",
         create_state_router()
             .route("/status", get(status))
-            .route("/dashboard-period", post(dashboard_period))
             .route("/reconciliation/run", post(reconcile))
             .route(
                 "/usd-backfill",
@@ -124,4 +97,52 @@ pub(super) fn create_cost_analysis_router() -> StateRouter {
             )
             .method_not_allowed_fallback(|| async { StatusCode::NOT_FOUND }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::service::app_state::create_test_app_state;
+    use axum::{body::Body, http::Request};
+    use cyder_database::TestDatabase;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn retired_dashboard_period_route_is_closed_while_operations_remain() {
+        let database =
+            TestDatabase::new_sqlite_default("cost-analysis-retired-period.sqlite").await;
+        let app_state = create_test_app_state(database).await;
+        let router = create_cost_analysis_router().with_state(app_state);
+        let retired = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/cost-analysis/dashboard-period")
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(retired.status(), StatusCode::NOT_FOUND);
+        for (method, path) in [
+            ("GET", "/cost-analysis/status"),
+            ("POST", "/cost-analysis/reconciliation/run"),
+            ("GET", "/cost-analysis/usd-backfill"),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_ne!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+    }
 }

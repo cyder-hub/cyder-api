@@ -1,8 +1,8 @@
 {
   "schema_contract_version": 1,
-  "baseline": "2026-09-23-120000_periodic_pricing_transition",
-  "table_count": 77,
-  "column_count": 740,
+  "baseline": "2026-09-24-140000_statistics_rollups",
+  "table_count": 86,
+  "column_count": 893,
   "max_columns": 26,
   "tables": {
     "api_key": {
@@ -238,7 +238,7 @@
       ]
     },
     "cost_usd_component": {
-      "column_count": 9,
+      "column_count": 10,
       "columns": [
         "request_record_id",
         "component_ordinal",
@@ -248,11 +248,12 @@
         "fx_numerator",
         "fx_denominator",
         "usd_amount_picos",
-        "missing_reason"
+        "missing_reason",
+        "amount_kind"
       ]
     },
     "cost_usd_fact": {
-      "column_count": 8,
+      "column_count": 9,
       "columns": [
         "request_record_id",
         "schema_version",
@@ -261,7 +262,8 @@
         "input_fingerprint",
         "canonical_sha256",
         "capture_source",
-        "created_at"
+        "created_at",
+        "amount_kind"
       ]
     },
     "credit_account": {
@@ -1128,6 +1130,202 @@
         "quantity",
         "source",
         "unknown_reason"
+      ]
+    },
+    "statistics_ingest_state": {
+      "column_count": 7,
+      "columns": [
+        "request_record_id",
+        "family",
+        "amount_kind",
+        "schema_epoch",
+        "source_fingerprint",
+        "status",
+        "ingested_at"
+      ]
+    },
+    "statistics_lifetime": {
+      "column_count": 13,
+      "columns": [
+        "id",
+        "request_count",
+        "success_count",
+        "error_count",
+        "cancelled_count",
+        "uncached_input_sum",
+        "cache_write_input_sum",
+        "cache_read_input_sum",
+        "output_sum",
+        "cache_ratio_read_sum",
+        "cache_ratio_input_sum",
+        "cache_ratio_valid_count",
+        "updated_at"
+      ]
+    },
+    "statistics_money_day": {
+      "column_count": 19,
+      "columns": [
+        "bucket_start_ms",
+        "scope_type",
+        "scope_id",
+        "api_key_id",
+        "protocol",
+        "operation",
+        "policy",
+        "amount_kind",
+        "source_currency_code",
+        "source_known_picos",
+        "usd_known_picos",
+        "source_known_count",
+        "usd_known_count",
+        "unknown_amount_count",
+        "missing_fx_count",
+        "unclassified_count",
+        "pending_projection_count",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "statistics_money_minute": {
+      "column_count": 19,
+      "columns": [
+        "bucket_start_ms",
+        "scope_type",
+        "scope_id",
+        "api_key_id",
+        "protocol",
+        "operation",
+        "policy",
+        "amount_kind",
+        "source_currency_code",
+        "source_known_picos",
+        "usd_known_picos",
+        "source_known_count",
+        "usd_known_count",
+        "unknown_amount_count",
+        "missing_fx_count",
+        "unclassified_count",
+        "pending_projection_count",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "statistics_rebuild_state": {
+      "column_count": 9,
+      "columns": [
+        "id",
+        "schema_epoch",
+        "status",
+        "upper_received_at",
+        "upper_request_record_id",
+        "cursor_received_at",
+        "cursor_request_record_id",
+        "last_success_at",
+        "updated_at"
+      ]
+    },
+    "statistics_request_day": {
+      "column_count": 18,
+      "columns": [
+        "bucket_start_ms",
+        "scope_type",
+        "scope_id",
+        "api_key_id",
+        "protocol",
+        "operation",
+        "policy_signature",
+        "request_count",
+        "success_count",
+        "error_count",
+        "cancelled_count",
+        "duration_sum_ms",
+        "duration_count",
+        "ttft_sum_ms",
+        "ttft_count",
+        "scope_label",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "statistics_request_minute": {
+      "column_count": 18,
+      "columns": [
+        "bucket_start_ms",
+        "scope_type",
+        "scope_id",
+        "api_key_id",
+        "protocol",
+        "operation",
+        "policy_signature",
+        "request_count",
+        "success_count",
+        "error_count",
+        "cancelled_count",
+        "duration_sum_ms",
+        "duration_count",
+        "ttft_sum_ms",
+        "ttft_count",
+        "scope_label",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "statistics_usage_day": {
+      "column_count": 24,
+      "columns": [
+        "bucket_start_ms",
+        "scope_type",
+        "scope_id",
+        "api_key_id",
+        "protocol",
+        "operation",
+        "policy",
+        "uncached_sum",
+        "uncached_known_count",
+        "uncached_unknown_count",
+        "cache_write_sum",
+        "cache_write_known_count",
+        "cache_write_unknown_count",
+        "cache_read_sum",
+        "cache_read_known_count",
+        "cache_read_unknown_count",
+        "output_sum",
+        "output_known_count",
+        "output_unknown_count",
+        "cache_ratio_read_sum",
+        "cache_ratio_input_sum",
+        "cache_ratio_valid_count",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "statistics_usage_minute": {
+      "column_count": 24,
+      "columns": [
+        "bucket_start_ms",
+        "scope_type",
+        "scope_id",
+        "api_key_id",
+        "protocol",
+        "operation",
+        "policy",
+        "uncached_sum",
+        "uncached_known_count",
+        "uncached_unknown_count",
+        "cache_write_sum",
+        "cache_write_known_count",
+        "cache_write_unknown_count",
+        "cache_read_sum",
+        "cache_read_known_count",
+        "cache_read_unknown_count",
+        "output_sum",
+        "output_known_count",
+        "output_unknown_count",
+        "cache_ratio_read_sum",
+        "cache_ratio_input_sum",
+        "cache_ratio_valid_count",
+        "created_at",
+        "updated_at"
       ]
     }
   }

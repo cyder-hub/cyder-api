@@ -297,6 +297,7 @@ pub(super) const fn proxy_error_code(value: Option<ProxyErrorCode>) -> &'static 
 
 pub(super) const fn governance_dimension(value: GovernanceDimensionV1) -> &'static str {
     match value {
+        GovernanceDimensionV1::UserEnabled => "user_enabled",
         GovernanceDimensionV1::Rpm => "rpm",
         GovernanceDimensionV1::Concurrency => "concurrency",
         GovernanceDimensionV1::DailyRequests => "daily_requests",

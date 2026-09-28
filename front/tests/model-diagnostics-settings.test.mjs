@@ -6,17 +6,19 @@ const ROOT = new URL("../", import.meta.url);
 const read = (path) => readFile(new URL(path, ROOT), "utf8");
 
 test("model diagnostic settings use the shared authenticated API with cancellation and revision", async () => {
-  const [service, types, apiKeys] = await Promise.all([
+  const [service, types, users, section] = await Promise.all([
     read("src/services/modelDiagnostics.ts"),
     read("src/services/types/modelDiagnostics.ts"),
-    read("src/services/apiKeys.ts"),
+    read("src/services/users.ts"),
+    read("src/pages/settings/components/SettingsModelDiagnosticsSection.vue"),
   ]);
   assert.match(service, /request\.get\(SETTINGS_URL, \{ signal \}\)/);
   assert.match(service, /request\.put\(SETTINGS_URL, payload, \{ signal \}\)/);
   assert.match(types, /expected_revision: number/);
   assert.match(types, /default_api_key_id: number \| null/);
   assert.doesNotMatch(types, /api_key_hash|api_key:\s*string|secret/);
-  assert.match(apiKeys, /getApiKeyList\(signal\?: AbortSignal\)/);
+  assert.match(users, /collectUserKeyOptions\(/);
+  assert.match(section, /listUserKeyOptions\(controller\.signal\)/);
 });
 
 test("Settings exposes one masked API Key selector and an explicit conflict rebase", async () => {

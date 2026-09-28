@@ -3,6 +3,7 @@
 diesel::table! {
     api_key (id) {
         id -> Int8,
+        user_id -> Int8,
         current_version_id -> Int8,
         current_name -> Text,
         description -> Nullable<Text>,
@@ -26,17 +27,6 @@ diesel::table! {
         secret_key_fingerprint -> Nullable<Text>,
         created_at -> Int8,
         revoked_at -> Nullable<Int8>,
-    }
-}
-
-diesel::table! {
-    api_key_quota_rollup (api_key_id, window_kind, window_start) {
-        api_key_id -> Int8,
-        window_kind -> Text,
-        window_start -> Int8,
-        request_count -> Int8,
-        known_token_lower_bound -> Int8,
-        token_usage_gap_count -> Int8,
     }
 }
 
@@ -251,7 +241,7 @@ diesel::table! {
 diesel::table! {
     credit_account (id) {
         id -> Int8,
-        api_key_id -> Int8,
+        user_id -> Int8,
         currency_code -> Text,
         status -> Text,
         revision -> Int8,
@@ -297,6 +287,8 @@ diesel::table! {
         balance_before_picos -> Int8,
         granted_amount_picos -> Int8,
         created_at -> Int8,
+        execution_reason -> Text,
+        executed_at -> Int8,
     }
 }
 
@@ -941,6 +933,8 @@ diesel::table! {
         record_id -> Int8,
         request_id -> Text,
         client_request_id -> Nullable<Text>,
+        user_id -> Int8,
+        username_snapshot -> Nullable<Text>,
         api_key_id -> Int8,
         api_key_version_id -> Int8,
         api_key_credential_id -> Int8,
@@ -1323,8 +1317,22 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    users (id) {
+        id -> Int8,
+        username -> Text,
+        nickname -> Text,
+        is_enabled -> Bool,
+        rate_limit_rpm -> Nullable<Int4>,
+        max_concurrent_requests -> Nullable<Int4>,
+        revision -> Int8,
+        created_at -> Int8,
+        updated_at -> Int8,
+    }
+}
+
 diesel::joinable!(api_key_credential -> api_key (api_key_id));
-diesel::joinable!(api_key_quota_rollup -> api_key (api_key_id));
+diesel::joinable!(api_key -> users (user_id));
 diesel::joinable!(api_key_version_acl_rule -> api_key_version (api_key_version_id));
 diesel::joinable!(api_key_version_acl_rule -> logical_model (logical_model_id));
 diesel::joinable!(api_key_version_acl_rule -> model (model_id));
@@ -1333,7 +1341,7 @@ diesel::joinable!(cost_analysis_component_projection -> cost_analysis_request_pr
 diesel::joinable!(cost_analysis_request_projection -> request_record (request_record_id));
 diesel::joinable!(cost_fact -> request_record (request_record_id));
 diesel::joinable!(cost_usd_fact -> cost_fact (request_record_id));
-diesel::joinable!(credit_account -> api_key (api_key_id));
+diesel::joinable!(credit_account -> users (user_id));
 diesel::joinable!(credit_adjustment_receipt -> credit_account (credit_account_id));
 diesel::joinable!(credit_balance_projection -> credit_account (credit_account_id));
 diesel::joinable!(credit_replenishment_cycle -> credit_account (credit_account_id));
@@ -1375,7 +1383,6 @@ diesel::joinable!(request_usage_fact -> request_record (request_record_id));
 diesel::allow_tables_to_appear_in_same_query!(
     api_key,
     api_key_credential,
-    api_key_quota_rollup,
     api_key_version,
     api_key_version_acl_rule,
     cost_analysis_component_projection,
@@ -1459,4 +1466,5 @@ diesel::allow_tables_to_appear_in_same_query!(
     statistics_lifetime,
     statistics_ingest_state,
     statistics_rebuild_state,
+    users,
 );

@@ -102,6 +102,7 @@ async fn auth_http_logout_all_revokes_current_and_other_sessions() {
 async fn auth_http_sensitive_storage_failures_preserve_or_delete_browser_state_by_contract() {
     let test_db_context =
         TestDatabase::new_sqlite_default("controller-auth-sensitive-storage-failures.sqlite").await;
+    assert!(user_transition::apply(&test_db_context, false).unwrap());
 
     (async {
         let app_state = create_test_app_state(test_db_context.clone()).await;
@@ -564,6 +565,7 @@ async fn auth_http_login_rate_limit_uses_client_identity_from_trusted_proxy() {
 #[tokio::test]
 async fn manager_router_access_guard_enforces_the_in_memory_credential_epoch() {
     let test_db_context = TestDatabase::new_sqlite_default("manager-access-guard.sqlite").await;
+    assert!(user_transition::apply(&test_db_context, false).unwrap());
 
     (async {
         let app_state = create_test_app_state(test_db_context.clone()).await;

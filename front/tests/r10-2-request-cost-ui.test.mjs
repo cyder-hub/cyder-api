@@ -48,7 +48,7 @@ test("V17 request projection expands typed component evidence without legacy DTO
   assert.match(table, /single_source_currency/);
   assert.match(table, /mixedCurrencies/);
   assert.match(table, /unknown_component_count === 0/);
-  assert.match(table, /record\.api_key_name/);
+  assert.match(table, /record\.user_name/);
   assert.match(table, /known_cache_read_input_tokens/);
   assert.match(table, /usageSummary\(record\)/);
   assert.match(table, /timingSummary\(record\)/);
@@ -65,7 +65,7 @@ test("request list stays request-cardinal with current filters, stable numbered 
   ]);
   assert.match(service, /buildRecordListQuery/);
   assert.match(query, /request_id: filters\.request_id/);
-  for (const current of ["page_size", "snapshot_at", "provider_id", "model_id", "api_key_id", "transform_outcome"]) {
+  for (const current of ["page_size", "snapshot_at", "provider_id", "model_id", "user_id", "transform_outcome"]) {
     assert.match(query, new RegExp(current));
   }
   assert.match(list, /acceptNumberedPage/);

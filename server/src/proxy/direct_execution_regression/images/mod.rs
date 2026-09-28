@@ -95,6 +95,8 @@ mod r108_siliconflow_images;
 mod r108_siliconflow_utility;
 mod r_periodic_boundary;
 mod statistics_load;
+#[path = "../user_foundation.rs"]
+mod user_foundation;
 mod statistics_performance_fixture {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -379,9 +381,58 @@ pub(in crate::proxy) struct ImageRouterFixture {
     app_state: Arc<AppState>,
     downstream_key: String,
     downstream_key_id: i64,
+    downstream_user_id: i64,
     provider_id: i64,
     physical_model_id: i64,
     requested_model: String,
+}
+
+#[path = "../../../../../crates/database/tests/fixtures/user_foundation_transition/mod.rs"]
+#[allow(dead_code)]
+mod user_transition;
+
+/// Projects the User wallet into the historical assertion shape used by the
+/// proxy regression fixtures. The lookup itself follows the current Key→User
+/// relation and never reads the retired account owner column.
+async fn user_wallet_for_key(
+    database: &cyder_database::runtime::DatabaseRuntime,
+    key_id: i64,
+) -> Result<
+    Option<cyder_database::credit_account::CreditAccountSnapshot>,
+    cyder_database::user::UserRepositoryError,
+> {
+    use cyder_database::{
+        credit_account::{CreditAccountSnapshot, CreditProjectionSnapshot},
+        user::{UserKeyRepository, UserRepository},
+    };
+    let key = UserKeyRepository::get_by_id(database, key_id).await?;
+    let Some(account) = UserRepository::get_by_account_id(database, key.account_id).await? else {
+        return Ok(None);
+    };
+    let unknown_exposure_count = u64::try_from(account.unknown_exposure_count).map_err(|_| {
+        cyder_database::user::UserRepositoryError::InvalidKey(
+            "negative wallet exposure count".into(),
+        )
+    })?;
+    Ok(Some(CreditAccountSnapshot {
+        id: account.account_id,
+        api_key_id: key_id,
+        currency: account.currency,
+        status: account.account_status,
+        revision: account.account_revision,
+        created_at: account.account_updated_at,
+        updated_at: account.account_updated_at,
+        closed_at: (account.account_status == cyder_domain::enums::CreditAccountStatus::Closed)
+            .then_some(account.account_updated_at),
+        projection: CreditProjectionSnapshot {
+            credit_account_id: account.account_id,
+            revision: account.balance_revision,
+            available_amount_picos: account.available_amount_picos,
+            consumed_amount_picos: account.consumed_amount_picos,
+            unknown_exposure_count,
+            updated_at: account.balance_updated_at,
+        },
+    }))
 }
 
 impl ImageRouterFixture {
@@ -462,8 +513,122 @@ impl ImageRouterFixture {
         self.downstream_key_id
     }
 
+    pub(in crate::proxy) fn downstream_user_id(&self) -> i64 {
+        self.downstream_user_id
+    }
+
     pub(in crate::proxy) fn downstream_key(&self) -> &str {
         &self.downstream_key
+    }
+
+    pub(in crate::proxy) async fn issue_user_key(
+        &self,
+        name: &str,
+    ) -> crate::service::admin::user::UserKeyIssued {
+        use crate::service::admin::user::CreateUserKeyRequest;
+
+        self.app_state
+            .admin()
+            .user
+            .issue_key(
+                self.downstream_user_id,
+                CreateUserKeyRequest {
+                    name: name.to_owned(),
+                    description: None,
+                    default_action: Action::Allow,
+                    is_enabled: true,
+                    expires_at: None,
+                    acl_rules: Vec::new(),
+                },
+            )
+            .await
+            .expect("fixture should issue another Key under the User")
+    }
+
+    pub(in crate::proxy) async fn update_user_key_metadata(
+        &self,
+        payload: UpdateApiKeyMetadataPayload,
+    ) -> Result<(), String> {
+        use crate::service::admin::user::{UpdateUserKeyRequest, UpdateUserRequest};
+        use cyder_database::user::UserKeyRepository;
+
+        if payload.quota_daily_requests.is_some()
+            || payload.quota_daily_tokens.is_some()
+            || payload.quota_monthly_tokens.is_some()
+        {
+            return Err("retired Key quota fields cannot be updated".into());
+        }
+        let key = UserKeyRepository::get_by_id(self.database(), self.downstream_key_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        let admin = &self.app_state.admin().user;
+        if payload.rate_limit_rpm.is_some() || payload.max_concurrent_requests.is_some() {
+            let user = admin
+                .get_user(key.user_id)
+                .await
+                .map_err(|error| error.to_string())?;
+            admin
+                .update_user(
+                    key.user_id,
+                    UpdateUserRequest {
+                        expected_revision: user.revision,
+                        nickname: user.nickname,
+                        is_enabled: user.is_enabled,
+                        rate_limit_rpm: payload.rate_limit_rpm.unwrap_or(user.rate_limit_rpm),
+                        max_concurrent_requests: payload
+                            .max_concurrent_requests
+                            .unwrap_or(user.max_concurrent_requests),
+                    },
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        let current = admin
+            .get_key_detail(key.user_id, key.id)
+            .await
+            .map_err(|error| error.to_string())?;
+        let acl_rules = payload.acl_rules.unwrap_or_else(|| {
+            current
+                .acl_rules
+                .into_iter()
+                .map(|rule| ApiKeyAclRuleInput {
+                    id: None,
+                    effect: rule.effect,
+                    scope: rule.scope,
+                    provider_id: rule.provider_id,
+                    model_id: rule.model_id,
+                    logical_model_id: rule.logical_model_id,
+                    priority: rule.priority,
+                    is_enabled: Some(rule.is_enabled),
+                    description: rule.description,
+                })
+                .collect()
+        });
+        admin
+            .update_key(
+                key.user_id,
+                key.id,
+                UpdateUserKeyRequest {
+                    expected_revision: key.revision,
+                    name: payload.name.unwrap_or(key.name),
+                    description: payload.description.unwrap_or(key.description),
+                    default_action: payload.default_action.unwrap_or_else(|| {
+                        match key.default_action.as_str() {
+                            "ALLOW" => Action::Allow,
+                            "DENY" => Action::Deny,
+                            other => panic!("invalid fixture Key default action: {other}"),
+                        }
+                    }),
+                    is_enabled: payload.is_enabled.unwrap_or(key.is_enabled),
+                    expires_at: payload.expires_at.unwrap_or(key.expires_at),
+                    acl_rules,
+                },
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        self.app_state.catalog().clear_cache().await;
+        self.app_state.catalog().reload().await;
+        Ok(())
     }
 
     pub(in crate::proxy) async fn new(
@@ -489,6 +654,7 @@ impl ImageRouterFixture {
             capabilities,
             None,
             None,
+            None,
         )
         .await
     }
@@ -506,6 +672,7 @@ impl ImageRouterFixture {
             base_url,
             ModelCapabilitySet::from_array([ModelCapability::Conversation]),
             Some(api_id),
+            None,
             None,
         )
         .await
@@ -538,6 +705,7 @@ impl ImageRouterFixture {
             ModelCapabilitySet::from_array([ModelCapability::Conversation]),
             Some(api_id),
             None,
+            None,
         )
         .await
     }
@@ -556,6 +724,26 @@ impl ImageRouterFixture {
             ModelCapabilitySet::from_array([ModelCapability::Conversation]),
             Some(api_id),
             Some(worker_concurrency),
+            None,
+        )
+        .await
+    }
+
+    async fn new_for_statistics_live_load(
+        database: TestDatabase,
+        base_url: &str,
+        worker_concurrency: usize,
+        backend: statistics_performance_fixture::Backend,
+        history_count: i64,
+    ) -> Self {
+        Self::new_with_database_and_default_api(
+            database,
+            ChannelType::NewApi,
+            base_url,
+            ModelCapabilitySet::from_array([ModelCapability::Conversation]),
+            Some(ChannelApiId::ChatCompletions),
+            Some(worker_concurrency),
+            Some((backend, history_count)),
         )
         .await
     }
@@ -575,6 +763,7 @@ impl ImageRouterFixture {
             capabilities,
             Some(api_id),
             None,
+            None,
         )
         .await
     }
@@ -586,6 +775,7 @@ impl ImageRouterFixture {
         capabilities: ModelCapabilitySet,
         default_api: Option<ChannelApiId>,
         artifact_workers: Option<usize>,
+        source_history: Option<(statistics_performance_fixture::Backend, i64)>,
     ) -> Self {
         let app_state = if let Some(worker_concurrency) = artifact_workers {
             create_test_app_state_with_artifact_workers(database.clone(), worker_concurrency).await
@@ -693,6 +883,20 @@ impl ImageRouterFixture {
         )
         .await
         .expect("downstream key create");
+        if let Some((backend, history_count)) = source_history {
+            statistics_load::seed_source_history(&database, backend, history_count).await;
+        }
+        assert!(
+            user_transition::apply(&database, false)
+                .expect("User migration should apply to the fixture")
+        );
+        let downstream_user_id = cyder_database::user::UserKeyRepository::get_by_id(
+            database.runtime().as_ref(),
+            key.detail.id,
+        )
+        .await
+        .expect("migrated Key should have one User")
+        .user_id;
         app_state.catalog().clear_cache().await;
         app_state.catalog().reload().await;
         app_state
@@ -710,6 +914,7 @@ impl ImageRouterFixture {
             app_state,
             downstream_key: key.reveal.api_key,
             downstream_key_id: key.detail.id,
+            downstream_user_id,
             provider_id,
             physical_model_id: model.id,
             requested_model,
@@ -840,67 +1045,43 @@ impl ImageRouterFixture {
     }
 
     async fn allow_primary_but_deny_hosted_tool(&self) {
-        let key = ApiKeyRepository::get_by_id(self.app_state.database(), self.downstream_key_id)
-            .await
-            .expect("image key reload");
-        self.app_state
-            .admin()
-            .api_key
-            .update_api_key(
-                self.downstream_key_id,
-                UpdateApiKeyMetadataPayload {
-                    expected_revision: key.revision,
-                    default_action: Some(Action::Deny),
-                    acl_rules: Some(vec![ApiKeyAclRuleInput {
-                        id: None,
-                        effect: Action::Allow,
-                        scope: RuleScope::Model,
-                        provider_id: None,
-                        model_id: Some(self.physical_model_id),
-                        logical_model_id: None,
-                        priority: 1,
-                        is_enabled: Some(true),
-                        description: Some("primary only; hosted tool denied".to_owned()),
-                    }]),
-                    ..Default::default()
-                },
-            )
-            .await
-            .expect("hosted tool ACL update");
-        self.app_state.catalog().clear_cache().await;
-        self.app_state.catalog().reload().await;
+        self.update_user_key_metadata(UpdateApiKeyMetadataPayload {
+            default_action: Some(Action::Deny),
+            acl_rules: Some(vec![ApiKeyAclRuleInput {
+                id: None,
+                effect: Action::Allow,
+                scope: RuleScope::Model,
+                provider_id: None,
+                model_id: Some(self.physical_model_id),
+                logical_model_id: None,
+                priority: 1,
+                is_enabled: Some(true),
+                description: Some("primary only; hosted tool denied".to_owned()),
+            }]),
+            ..Default::default()
+        })
+        .await
+        .expect("hosted tool ACL update");
     }
 
     async fn allow_only_logical(&self, logical_model_id: i64) {
-        let key = ApiKeyRepository::get_by_id(self.app_state.database(), self.downstream_key_id)
-            .await
-            .expect("image key reload");
-        self.app_state
-            .admin()
-            .api_key
-            .update_api_key(
-                self.downstream_key_id,
-                UpdateApiKeyMetadataPayload {
-                    expected_revision: key.revision,
-                    default_action: Some(Action::Deny),
-                    acl_rules: Some(vec![ApiKeyAclRuleInput {
-                        id: None,
-                        effect: Action::Allow,
-                        scope: RuleScope::LogicalModel,
-                        provider_id: None,
-                        model_id: None,
-                        logical_model_id: Some(logical_model_id),
-                        priority: 1,
-                        is_enabled: Some(true),
-                        description: Some("R10.2 logical-only image ACL".to_owned()),
-                    }]),
-                    ..Default::default()
-                },
-            )
-            .await
-            .expect("logical-only image ACL update");
-        self.app_state.catalog().clear_cache().await;
-        self.app_state.catalog().reload().await;
+        self.update_user_key_metadata(UpdateApiKeyMetadataPayload {
+            default_action: Some(Action::Deny),
+            acl_rules: Some(vec![ApiKeyAclRuleInput {
+                id: None,
+                effect: Action::Allow,
+                scope: RuleScope::LogicalModel,
+                provider_id: None,
+                model_id: None,
+                logical_model_id: Some(logical_model_id),
+                priority: 1,
+                is_enabled: Some(true),
+                description: Some("R10.2 logical-only image ACL".to_owned()),
+            }]),
+            ..Default::default()
+        })
+        .await
+        .expect("logical-only image ACL update");
     }
 
     async fn select_generation_suffix(&mut self, suffix: &str) {
@@ -1243,7 +1424,7 @@ impl ImageRouterFixture {
             .await
     }
 
-    pub(in crate::proxy) async fn assert_v19(
+    pub(in crate::proxy) async fn assert_v20(
         &self,
         request_id: &str,
         operation: &str,
@@ -1262,7 +1443,7 @@ impl ImageRouterFixture {
                     let _ = error;
                 }
                 Err(error) => panic!(
-                    "V19 request {request_id} was not persisted after flush: {error:?}; writer={:?}",
+                    "V20 request {request_id} was not persisted after flush: {error:?}; writer={:?}",
                     self.app_state.evidence_writer().snapshot(),
                 ),
             }
@@ -1273,7 +1454,7 @@ impl ImageRouterFixture {
         )
         .await
         .unwrap();
-        assert_eq!(graph.evidence_schema_version, 19);
+        assert_eq!(graph.evidence_schema_version, 20);
         assert_eq!(graph.cost_schema_version, dispatched.then_some(6));
         assert!(
             graph
@@ -1518,7 +1699,7 @@ async fn native_openai_generation_dispatches_once_and_persists_v17() {
     assert_eq!(wire["model"], "upstream-image-model");
     assert_eq!(wire["prompt"], "draw a gateway");
     fixture
-        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -1591,7 +1772,7 @@ async fn cliproxyapi_generation_preserves_owned_extensions_and_truthful_output_c
     assert_eq!(wire["opaque_text_extension"], "keep-native");
     assert_eq!(wire["response_format"], "url");
     fixture
-        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -1638,7 +1819,7 @@ async fn cliproxyapi_json_edit_forwards_external_and_data_urls_without_fetching(
         Some("data:image/png;base64,TUFTSw==")
     );
     fixture
-        .assert_v19(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_v20(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -1689,7 +1870,7 @@ async fn cliproxyapi_multipart_edit_binds_images_mask_and_text_extension_once() 
         assert!(wire.contains(expected), "missing {expected} in {wire}");
     }
     fixture
-        .assert_v19(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_v20(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -1732,7 +1913,7 @@ async fn cliproxyapi_image_stream_forwards_preview_and_completed_but_counts_one_
     );
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -1768,7 +1949,7 @@ async fn non_cli_image_channels_reject_candidate_extensions_before_dispatch() {
             "{channel:?} must reject before dispatch"
         );
         fixture
-            .assert_v19(&request_id, "IMAGE_GENERATION", "ERROR", false)
+            .assert_v20(&request_id, "IMAGE_GENERATION", "ERROR", false)
             .await;
         fixture.close().await;
     }
@@ -1816,7 +1997,7 @@ async fn native_multipart_edit_preserves_attachment_and_dispatches_once() {
             .starts_with("multipart/form-data; boundary=")
     );
     fixture
-        .assert_v19(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_v20(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
     assert_eq!(
         read_artifact_identity(
@@ -1874,7 +2055,7 @@ async fn native_unversioned_generation_and_versioned_json_edit_aliases_dispatch_
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].path, "/v1/images/generations");
     generation
-        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     generation_upstream.stop().await;
     generation.close().await;
@@ -1908,7 +2089,7 @@ async fn native_unversioned_generation_and_versioned_json_edit_aliases_dispatch_
         wire.pointer("/image/0").and_then(Value::as_str),
         Some("data:image/png;base64,UE5H")
     );
-    edit.assert_v19(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+    edit.assert_v20(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
     edit_upstream.stop().await;
     edit.close().await;
@@ -1951,7 +2132,7 @@ async fn gemini_bridge_generation_maps_once_and_persists_v17() {
         Some("bridge this")
     );
     fixture
-        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -1987,7 +2168,7 @@ async fn gemini_compatible_bridge_uses_the_same_single_dispatch_contract() {
         PROVIDER_SECRET
     );
     fixture
-        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -2023,7 +2204,7 @@ async fn vertex_bridge_uses_cached_oauth_and_single_generate_content_dispatch() 
         "Bearer r102-vertex-token"
     );
     fixture
-        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -2056,7 +2237,7 @@ async fn logical_image_execution_uses_its_independent_acl_and_single_physical_ta
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
 
     let (response, denied_request_id) = fixture
@@ -2072,7 +2253,7 @@ async fn logical_image_execution_uses_its_independent_acl_and_single_physical_ta
         "physical ACL denial must make zero additional business calls"
     );
     fixture
-        .assert_v19(&denied_request_id, "IMAGE_GENERATION", "ERROR", false)
+        .assert_v20(&denied_request_id, "IMAGE_GENERATION", "ERROR", false)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -2101,7 +2282,7 @@ async fn image_generation_suffix_applies_the_images_contract_before_one_dispatch
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].headers["x-r102-image-suffix"], "applied");
     fixture
-        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -2138,7 +2319,7 @@ async fn gemini_bridge_stream_rejects_before_dispatch_and_persists_v17() {
             "{channel:?} pre-dispatch rejection must make zero business calls"
         );
         fixture
-            .assert_v19(&request_id, "IMAGE_GENERATION", "ERROR", false)
+            .assert_v20(&request_id, "IMAGE_GENERATION", "ERROR", false)
             .await;
         fixture.close().await;
     }
@@ -2178,7 +2359,7 @@ async fn channels_without_independent_images_reject_without_fallback_or_dispatch
             "{channel:?} must not fall back to another API"
         );
         fixture
-            .assert_v19(&request_id, "IMAGE_GENERATION", "ERROR", false)
+            .assert_v20(&request_id, "IMAGE_GENERATION", "ERROR", false)
             .await;
         fixture.close().await;
     }

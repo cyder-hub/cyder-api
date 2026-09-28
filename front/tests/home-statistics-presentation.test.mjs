@@ -1,7 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 
 import { buildHomeMetrics } from "../src/pages/dashboard/composables/homePresentation.ts";
+
+test("home resource display uses User roots rather than Key count", async () => {
+  const source = await readFile(new URL("../src/pages/dashboard/components/DashboardHomeOverview.vue", import.meta.url), "utf8");
+  assert.match(source, /data\.resources\.users/);
+  assert.match(source, /data\.resources\.enabled_users/);
+  assert.doesNotMatch(source, /data\.resources\.api_keys/);
+});
 
 const quantity = (known_sum, known_samples = 1, unknown_samples = 0) => ({
   known_sum, known_samples, unknown_samples,

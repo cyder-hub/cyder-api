@@ -111,7 +111,7 @@ The domain crate owns matching and version invariants; database repositories
 own relational storage and the single-snapshot legacy scan; the admin service
 owns publication; the runtime Catalog owns the mutation fence and trusted
 generation; the proxy owns pre-send revalidation; the Evidence Writer owns
-atomic V19/CostFact V6, schedule-reference and CreditSettlement V3 persistence.
+atomic V20/CostFact V6, schedule-reference and CreditSettlement V3 persistence.
 No complete schedule JSON is copied into each card or request. The database
 increment adds eight relational tables to both SQLite and PostgreSQL while
 preserving the prior twelve-step data prefix.
@@ -119,9 +119,10 @@ preserving the prior twelve-step data prefix.
 Configuration is startup-only, but schedule and Rate Card publication are
 Manager operations that take effect at their published times. The shared
 schedule migration is retained history; current accounting/evidence writes
-use V19/V6/Settlement V3 without retiring the Pricing V2 execution path or
+use V20/V6/Settlement V3 without retiring the Pricing V2 execution path or
 changing the read-only legacy schedule check. After the new schema or facts
-have been written, an old binary is not a supported rollback target. Restore
-the complete pre-upgrade backup, or stop new traffic and use a separately
-validated migration boundary; do not point an old binary at the upgraded
+have been written, an old binary is not a supported rollback target. Before
+new traffic, restore the complete pre-upgrade set to roll back; after new
+traffic, stop admission and use a separately validated repair that preserves
+all new request and ledger facts. Do not point an old binary at the upgraded
 database. There is no automatic downgrade or historical-table cleanup.

@@ -59,6 +59,9 @@ function moneySummary(metric) {
 function identity(stable_id, name, deleted = false) {
   return { stable_id, provider_id: 7, provider_name: "Provider Seven", name, deleted };
 }
+function userIdentity(stable_id, name, deleted = false) {
+  return { stable_id, provider_id: null, provider_name: null, name, deleted };
+}
 function pageFor(page, metric, range = fixedRange) {
   const request = requestTotals();
   const token = tokenTotals();
@@ -70,16 +73,16 @@ function pageFor(page, metric, range = fixedRange) {
     utc_offset_seconds: 28_800, partial_start: index === 0, partial_end: index === 1,
   });
   const requestRank = { ...identity(11, "Physical Model"), request };
-  const keyRequestRank = { ...identity(91, "Old API Key", true), request };
+  const userRequestRank = { ...userIdentity(91, "Old User", true), request };
   const tokenRank = { ...identity(11, "Physical Model"), token };
-  const keyTokenRank = { ...identity(91, "Old API Key", true), token };
+  const userTokenRank = { ...userIdentity(91, "Old User", true), token };
   const coverage = {
     known_usd_picos: money.known_usd_picos, usd_known_count: money.usd_known_count,
     unknown_amount_count: money.unknown_amount_count, missing_fx_count: money.missing_fx_count,
     unclassified_count: 0, pending_projection_count: 0,
   };
   const moneyRank = { ...identity(11, "Physical Model"), coverage, money };
-  const keyMoneyRank = { ...identity(91, "Old API Key", true), coverage, money };
+  const userMoneyRank = { ...userIdentity(91, "Old User", true), coverage, money };
   return {
     page, timezone: appTimezone, snapshot_ms: now, range, granularity: "FIVE_MINUTE",
     snapshot_revision: `mock-${metric}-${state.projectionMode}-${state.partial}`,
@@ -90,7 +93,7 @@ function pageFor(page, metric, range = fixedRange) {
       upper_received_at: null, upper_request_record_id: null,
       last_success_at: now, data_updated_at: now,
     },
-    resources: { providers: 2, models: 3, api_keys: 4 },
+    resources: { providers: 2, models: 3, users: 2, enabled_users: 1 },
     lifetime: {
       request_count: 20, success_count: 18, error_count: 1, cancelled_count: 1,
       uncached_input_sum: "50", cache_write_input_sum: "200", cache_read_input_sum: "250",
@@ -102,10 +105,10 @@ function pageFor(page, metric, range = fixedRange) {
     ranks: {
       request: {
         combination_count: [requestRank], combination_ttft: [requestRank],
-        api_key_count: [keyRequestRank],
+        user_count: [userRequestRank],
       },
-      token: { combination: [tokenRank], api_key: [keyTokenRank] },
-      money: { combination: [moneyRank], api_key: [keyMoneyRank] },
+      token: { combination: [tokenRank], user: [userTokenRank] },
+      money: { combination: [moneyRank], user: [userMoneyRank] },
     },
   };
 }
@@ -130,7 +133,7 @@ const server = createServer(async (req, res) => {
     const options = {
       PROVIDER: [{ id: 7, name: "Provider Seven", deleted: false }],
       MODEL: [{ id: 11, name: "Physical Model", provider_id: 7, deleted: false }],
-      API_KEY: [{ id: 91, name: "Old API Key", deleted: true }],
+      USER: [{ id: 91, name: "Old User", deleted: true }],
     };
     return sendJson(res, 200, {
       timezone: appTimezone, server_time_ms: now, max_range_days: 366,
@@ -326,10 +329,17 @@ try {
   assert.equal(await evaluate("document.querySelectorAll('[data-usage-card]').length"), 3);
   assert.equal(await evaluate("document.querySelectorAll('[data-usage-rank]').length"), 6);
   assert.equal(await evaluate("document.body.innerText.includes('Asia/Shanghai')"), true);
-  assert.equal(await evaluate("document.body.innerText.includes('Old API Key')"), true);
+  assert.equal(await evaluate("document.body.innerText.includes('Old User')"), true);
   assert.equal(await evaluate("document.querySelector('[data-usage-group=money]').innerText.includes('USD 123.456789012345')"), true);
   assert.deepEqual(state.usage[0].range, fixedRange, "server range is authoritative in browser timezone");
   assert.equal(state.usage[0].metric, "VALUATION");
+  assert.equal(await select("#usage-user", "91"), true);
+  await waitFor("location.search.includes('st_user=91')", "User filter URL");
+  for (let n = 0; n < 40 && state.usage.at(-1)?.filters?.user_id !== 91; n++) await delay(50);
+  assert.equal(state.usage.at(-1).filters.user_id, 91);
+  assert.equal(await evaluate("location.search.includes('st_api_key')"), false);
+  assert.equal(await select("#usage-user", "ALL"), true);
+  await waitFor("!location.search.includes('st_user=')", "cleared User filter URL");
   await fits("usage desktop");
   await capture("usage-desktop.png");
 
@@ -443,7 +453,7 @@ try {
   await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   await waitFor("document.querySelector('[data-usage-group=money]').innerText.includes('USD 5.00')", "touch cost selection");
   assert.equal(await evaluate("getComputedStyle(document.querySelector('[data-usage-rank] li span')).textOverflow"), "ellipsis");
-  assert.equal(await evaluate("[...document.querySelectorAll('[data-usage-rank] li span[title]')].some(node => node.title.includes('Old API Key'))"), true);
+  assert.equal(await evaluate("[...document.querySelectorAll('[data-usage-rank] li span[title]')].some(node => node.title.includes('Old User'))"), true);
   await navigate("dashboard", 390, 844, true);
   await waitFor("document.querySelectorAll('[data-home-group]').length === 4", "mobile home groups");
   const mobileHome = await fits("home 390px");

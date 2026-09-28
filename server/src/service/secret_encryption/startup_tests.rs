@@ -843,10 +843,10 @@ fn main_prepares_state_and_rotates_secrets_before_binding_or_serving() {
         .find("let http_report = http_server::run(")
         .expect("main must serve the existing axum router through the owned HTTP runtime");
 
+    assert!(id_generator < startup_connection);
     assert!(startup_connection < rotation);
     assert!(rotation < startup_drop);
-    assert!(startup_drop < id_generator);
-    assert!(id_generator < runtime);
+    assert!(startup_drop < runtime);
     assert!(runtime < readiness);
     assert!(readiness < app_state);
     assert!(app_state < supervised_start);

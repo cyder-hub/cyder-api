@@ -43,7 +43,7 @@ impl CreditReplenishmentRepository {
                                 "timezone transition precedes the replenishment aggregate",
                             ));
                         }
-                        if account.status != CreditAccountStatus::Open {
+                        if account.status != "OPEN" {
                             if plan.enabled || plan.next_scheduled_at.is_some() {
                                 plan.revision = plan.revision.checked_add(1).ok_or(
                                     CreditReplenishmentRepositoryError::Validation(

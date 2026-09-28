@@ -4,11 +4,14 @@ use crate::service::catalog::CatalogService;
 use crate::service::cost_analysis::CostAnalysisTimezone;
 use crate::service::fx_rate::FxRateService;
 use crate::service::runtime::credit::{CreditRuntimeService, MemoryCreditRuntimeStore};
+use crate::service::runtime::user_governance::UserGovernanceService;
 use crate::service::secret_encryption::SecretEncryptionService;
 
+#[cfg(test)]
 use self::api_key::ApiKeyAdminService;
 use self::auth::ManagerAuthService;
 use self::cost_fact::CostFactAdminService;
+#[cfg(test)]
 use self::credit_account::CreditAccountAdminService;
 use self::fx_rate::FxRateAdminService;
 use self::logical_model::LogicalModelAdminService;
@@ -21,7 +24,9 @@ use self::rate_card::RateCardAdminService;
 use self::request_patch::RequestPatchAdminService;
 use self::request_record::RequestRecordReadService;
 use self::transform_diagnostics::TransformDiagnosticsAdminService;
+use self::user::UserAdminService;
 
+#[cfg(test)]
 pub mod api_key;
 pub mod auth;
 pub mod cost_fact;
@@ -38,6 +43,7 @@ pub mod rate_card;
 pub mod request_patch;
 pub mod request_record;
 pub mod transform_diagnostics;
+pub mod user;
 
 async fn await_cancellation_safe<T, F>(future: F) -> Result<T, tokio::task::JoinError>
 where
@@ -55,8 +61,11 @@ pub struct AdminServices {
     pub provider: Arc<ProviderAdminService>,
     pub cost_fact: Arc<CostFactAdminService>,
     pub fx_rate: Arc<FxRateAdminService>,
+    #[cfg(test)]
     pub credit_account: Arc<CreditAccountAdminService>,
+    #[cfg(test)]
     pub api_key: Arc<ApiKeyAdminService>,
+    pub user: Arc<UserAdminService>,
     pub logical_model: Arc<LogicalModelAdminService>,
     pub model: Arc<ModelAdminService>,
     pub model_diagnostics: Arc<ModelDiagnosticsAdminService>,
@@ -97,8 +106,28 @@ impl AdminServices {
         credit_runtime: Arc<CreditRuntimeService>,
     ) -> Self {
         let database = catalog.database();
-        let mutation_runner = Arc::new(AdminMutationRunner::new(catalog));
+        let user_governance = Arc::new(UserGovernanceService::new_memory(Arc::clone(&database)));
+        Self::new_with_runtimes(
+            catalog,
+            secret_encryption,
+            fx_rate,
+            timezone,
+            credit_runtime,
+            user_governance,
+        )
+        .await
+    }
 
+    pub async fn new_with_runtimes(
+        catalog: Arc<CatalogService>,
+        secret_encryption: Arc<SecretEncryptionService>,
+        fx_rate: Arc<FxRateService>,
+        timezone: CostAnalysisTimezone,
+        credit_runtime: Arc<CreditRuntimeService>,
+        user_governance: Arc<UserGovernanceService>,
+    ) -> Self {
+        let database = catalog.database();
+        let mutation_runner = Arc::new(AdminMutationRunner::new(Arc::clone(&catalog)));
         Self {
             auth: Arc::new(
                 ManagerAuthService::new(Arc::clone(&database), Arc::clone(&secret_encryption))
@@ -114,16 +143,26 @@ impl AdminServices {
                 fx_rate,
                 timezone,
             )),
+            #[cfg(test)]
             credit_account: Arc::new(CreditAccountAdminService::new(
                 Arc::clone(&mutation_runner),
                 timezone.timezone(),
                 Arc::clone(&credit_runtime),
             )),
+            #[cfg(test)]
             api_key: Arc::new(ApiKeyAdminService::new(
                 Arc::clone(&mutation_runner),
                 Arc::clone(&secret_encryption),
                 timezone.timezone(),
+                Arc::clone(&credit_runtime),
+            )),
+            user: Arc::new(UserAdminService::new(
+                Arc::clone(&database),
+                catalog,
+                user_governance,
                 credit_runtime,
+                Arc::clone(&secret_encryption),
+                timezone.timezone(),
             )),
             logical_model: Arc::new(LogicalModelAdminService::new(Arc::clone(&mutation_runner))),
             model: Arc::new(ModelAdminService::new(Arc::clone(&mutation_runner))),
@@ -228,6 +267,6 @@ mod tests {
             services.transform_diagnostics.database(),
             &catalog.database(),
         ));
-        assert_eq!(Arc::strong_count(&catalog), 2);
+        assert_eq!(Arc::strong_count(&catalog), 3);
     }
 }

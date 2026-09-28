@@ -474,7 +474,7 @@ impl StatisticsRepository {
     ) -> Result<TokenTotals, PersistenceError> {
         let plan = ReadPlan::new(from_ms, to_ms)?;
         let scope = ReadScope::new(filters)?;
-        let key_sql = scope.api_key_index_sql("r.");
+        let key_sql = scope.request_key_index_sql("r.");
         let mut totals = TokenTotals::default();
         for (start, end) in plan.edges {
             let key_sql = key_sql.clone();

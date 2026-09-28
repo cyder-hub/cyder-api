@@ -83,6 +83,12 @@ impl CatalogService {
         Ok(())
     }
 
+    pub async fn retire_api_key(&self, id: i64, old_hash: &str) -> Result<(), AppStoreError> {
+        self.invalidate_api_key_hash(old_hash).await?;
+        self.publish_availability_api_key_snapshot(id, None).await;
+        Ok(())
+    }
+
     pub async fn invalidate_api_key_id(&self, id: i64) -> Result<(), AppStoreError> {
         let snapshot =
             match cyder_database::api_key::ApiKeyRepository::get_by_id(&self.database, id).await {

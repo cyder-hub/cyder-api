@@ -1,17 +1,13 @@
 use std::time::Duration;
 
 use cyder_database::{
-    api_key::{
-        ApiKeyRepository, CreateApiKeyCreditAccountPayload, CreateApiKeyPayload,
-        UpdateApiKeyMetadataPayload,
-    },
+    api_key::UpdateApiKeyMetadataPayload,
     model_diagnostics::DiagnosticSettingsRepository,
     provider::ProviderApiKeyRepository,
     query_v2::{QueryV2Repository, RequestReadBoundaryV2},
 };
 use cyder_domain::{
     channel::{ChannelApiId, ChannelApiIdentity, ChannelType},
-    credit::AccountCurrency,
     enums::{Action, DownstreamProtocol, RequestRecordStatus},
     model::{ModelCapability, ModelCapabilitySet},
     model_diagnostics::{DiagnosticCaseId, DiagnosticEntryKind},
@@ -374,21 +370,11 @@ async fn consumer_key_disabled_after_prepare_fails_closed_without_upstream_dispa
         .authority()
         .verify(token, 1, chrono::Utc::now().timestamp())
         .unwrap();
-    let api_key = ApiKeyRepository::get_by_id(fixture.database(), fixture.downstream_key_id())
-        .await
-        .unwrap();
     fixture
-        .app_state()
-        .admin()
-        .api_key
-        .update_api_key(
-            api_key.id,
-            UpdateApiKeyMetadataPayload {
-                expected_revision: api_key.revision,
-                is_enabled: Some(false),
-                ..Default::default()
-            },
-        )
+        .update_user_key_metadata(UpdateApiKeyMetadataPayload {
+            is_enabled: Some(false),
+            ..Default::default()
+        })
         .await
         .unwrap();
     let result = crate::proxy::model_diagnostics::runner::execute_prepared_case(
@@ -454,28 +440,9 @@ async fn consumer_change_between_sequence_steps_rejects_the_second_dispatch() {
         DiagnosticCaseId::ConversationToolNonStreaming,
     )
     .await;
-    let mut replacement_credit =
-        CreateApiKeyCreditAccountPayload::zero_balance_for_test(AccountCurrency::Usd);
-    replacement_credit.opening_balance_micros = 1_000_000;
-    let replacement = ApiKeyRepository::create_test_aggregate(
-        fixture.database(),
-        &CreateApiKeyPayload {
-            name: "replacement diagnostic consumer".to_string(),
-            description: None,
-            default_action: Some(Action::Allow),
-            is_enabled: Some(true),
-            expires_at: None,
-            rate_limit_rpm: None,
-            max_concurrent_requests: None,
-            quota_daily_requests: None,
-            quota_daily_tokens: None,
-            quota_monthly_tokens: None,
-            acl_rules: None,
-            credit_account: replacement_credit,
-        },
-    )
-    .await
-    .unwrap();
+    let replacement = fixture
+        .issue_user_key("replacement-diagnostic-consumer")
+        .await;
     let entered = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
     let cancellation = DiagnosticRequestCancellation::with_test_gates(
@@ -497,7 +464,7 @@ async fn consumer_change_between_sequence_steps_rejects_the_second_dispatch() {
     DiagnosticSettingsRepository::update(
         fixture.database(),
         settings.revision,
-        Some(replacement.detail.id),
+        Some(replacement.key.id),
         1,
     )
     .await

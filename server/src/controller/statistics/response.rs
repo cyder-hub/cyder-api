@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 
 use cyder_database::statistics::{
     StatisticsMoneyRank, StatisticsMoneyTotals, StatisticsRequestRank, StatisticsRequestSnapshot,
-    StatisticsTokenRank,
+    StatisticsTokenRank, StatisticsUserMoneyRank, StatisticsUserRequestRank,
+    StatisticsUserTokenRank,
 };
 use cyder_domain::statistics::{
     KnownQuantity, RequestTotals, StatisticsGranularity, StatisticsRange, TokenTotals,
@@ -120,42 +121,100 @@ fn request_ranks(values: &[StatisticsRequestRank]) -> Result<Vec<Value>, String>
     values.iter().map(request_rank).collect()
 }
 
-fn token_rank(value: &StatisticsTokenRank) -> Result<Value, String> {
-    Ok(json!({
-        "stable_id": value.stable_id,
-        "provider_id": value.provider_id,
-        "provider_name": value.provider_name,
-        "name": value.name,
-        "deleted": value.deleted,
-        "token": tokens(value.tokens)?,
-    }))
-}
-
 fn token_ranks(values: &[StatisticsTokenRank]) -> Result<Vec<Value>, String> {
-    values.iter().map(token_rank).collect()
-}
-
-fn money_rank(value: &StatisticsMoneyRank) -> Result<Value, String> {
-    Ok(json!({
-        "stable_id": value.stable_id,
-        "provider_id": value.provider_id,
-        "provider_name": value.provider_name,
-        "name": value.name,
-        "deleted": value.deleted,
-        "coverage": {
-            "known_usd_picos": value.coverage.known_usd_picos.to_string(),
-            "usd_known_count": value.coverage.usd_known_count,
-            "unknown_amount_count": value.coverage.unknown_amount_count,
-            "missing_fx_count": value.coverage.missing_fx_count,
-            "unclassified_count": value.coverage.unclassified_count,
-            "pending_projection_count": value.coverage.pending_projection_count,
-        },
-        "money": money(&value.by_currency)?,
-    }))
+    values
+        .iter()
+        .map(|value| {
+            Ok(json!({
+                "stable_id": value.stable_id,
+                "provider_id": value.provider_id,
+                "provider_name": value.provider_name,
+                "name": value.name,
+                "deleted": value.deleted,
+                "token": tokens(value.tokens)?,
+            }))
+        })
+        .collect()
 }
 
 fn money_ranks(values: &[StatisticsMoneyRank]) -> Result<Vec<Value>, String> {
-    values.iter().map(money_rank).collect()
+    values
+        .iter()
+        .map(|value| {
+            Ok(json!({
+                "stable_id": value.stable_id,
+                "provider_id": value.provider_id,
+                "provider_name": value.provider_name,
+                "name": value.name,
+                "deleted": value.deleted,
+                "coverage": {
+                    "known_usd_picos": value.coverage.known_usd_picos.to_string(),
+                    "usd_known_count": value.coverage.usd_known_count,
+                    "unknown_amount_count": value.coverage.unknown_amount_count,
+                    "missing_fx_count": value.coverage.missing_fx_count,
+                    "unclassified_count": value.coverage.unclassified_count,
+                    "pending_projection_count": value.coverage.pending_projection_count,
+                },
+                "money": money(&value.by_currency)?,
+            }))
+        })
+        .collect()
+}
+
+fn user_request_ranks(values: &[StatisticsUserRequestRank]) -> Result<Vec<Value>, String> {
+    values
+        .iter()
+        .map(|value| {
+            Ok(json!({
+                "stable_id": value.user_id,
+                "provider_id": null,
+                "provider_name": null,
+                "name": value.nickname,
+                "deleted": !value.enabled,
+                "request": request(value.totals)?,
+            }))
+        })
+        .collect()
+}
+
+fn user_token_ranks(values: &[StatisticsUserTokenRank]) -> Result<Vec<Value>, String> {
+    values
+        .iter()
+        .map(|value| {
+            Ok(json!({
+                "stable_id": value.user_id,
+                "provider_id": null,
+                "provider_name": null,
+                "name": value.nickname,
+                "deleted": !value.enabled,
+                "token": tokens(value.tokens)?,
+            }))
+        })
+        .collect()
+}
+
+fn user_money_ranks(values: &[StatisticsUserMoneyRank]) -> Result<Vec<Value>, String> {
+    values
+        .iter()
+        .map(|value| {
+            Ok(json!({
+                "stable_id": value.user_id,
+                "provider_id": null,
+                "provider_name": null,
+                "name": value.nickname,
+                "deleted": !value.enabled,
+                "coverage": {
+                    "known_usd_picos": value.coverage.known_usd_picos.to_string(),
+                    "usd_known_count": value.coverage.usd_known_count,
+                    "unknown_amount_count": value.coverage.unknown_amount_count,
+                    "missing_fx_count": value.coverage.missing_fx_count,
+                    "unclassified_count": value.coverage.unclassified_count,
+                    "pending_projection_count": value.coverage.pending_projection_count,
+                },
+                "money": money(&value.by_currency)?,
+            }))
+        })
+        .collect()
 }
 
 pub(super) fn page(
@@ -168,6 +227,10 @@ pub(super) fn page(
     metric: &'static str,
     snapshot: &StatisticsRequestSnapshot,
 ) -> Result<Value, String> {
+    let user = snapshot
+        .user
+        .as_ref()
+        .ok_or("User statistics projection is unavailable")?;
     let trend = buckets
         .iter()
         .zip(&snapshot.request_trend)
@@ -212,7 +275,8 @@ pub(super) fn page(
         "resources": {
             "providers": snapshot.resources.providers,
             "models": snapshot.resources.models,
-            "api_keys": snapshot.resources.api_keys,
+            "users": user.resources.users,
+            "enabled_users": user.resources.enabled_users,
         },
         "lifetime": {
             "request_count": snapshot.lifetime.request_count,
@@ -235,15 +299,15 @@ pub(super) fn page(
             "request": {
                 "combination_count": request_ranks(&snapshot.request_ranks.combination_count)?,
                 "combination_ttft": request_ranks(&snapshot.request_ranks.combination_ttft)?,
-                "api_key_count": request_ranks(&snapshot.request_ranks.api_key_count)?,
+                "user_count": user_request_ranks(&user.ranks.request_count)?,
             },
             "token": {
                 "combination": token_ranks(&snapshot.token_ranks.combination)?,
-                "api_key": token_ranks(&snapshot.token_ranks.api_key)?,
+                "user": user_token_ranks(&user.ranks.token)?,
             },
             "money": {
                 "combination": money_ranks(&snapshot.money_ranks.combination)?,
-                "api_key": money_ranks(&snapshot.money_ranks.api_key)?,
+                "user": user_money_ranks(&user.ranks.money)?,
             },
         },
     }))

@@ -52,7 +52,7 @@ async fn assert_rated_settlement(
     measure: &str,
 ) {
     fixture
-        .assert_v19(request_id, operation, "SUCCESS", true)
+        .assert_v20(request_id, operation, "SUCCESS", true)
         .await;
     let request =
         QueryV2Repository::get_request(fixture.app_state.database(), request_id.to_owned())
@@ -117,13 +117,11 @@ async fn siliconflow_all_scenes_share_one_exact_v17_cost_and_credit_chain_per_di
             (BillingScene::ImageEdit, IMAGE_OUTPUT_FINAL, 600_000_000_000),
         ])
         .await;
-    let before = CreditAccountRepository::load_by_api_key(
-        fixture.app_state.database(),
-        fixture.downstream_key_id,
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let before =
+        super::user_wallet_for_key(fixture.app_state.database(), fixture.downstream_key_id)
+            .await
+            .unwrap()
+            .unwrap();
 
     let mut completed = Vec::new();
     for (path, body, operation, amount, quantity, measure) in [
@@ -183,13 +181,10 @@ async fn siliconflow_all_scenes_share_one_exact_v17_cost_and_credit_chain_per_di
         completed.push((request_id, operation, amount, quantity, measure));
     }
     assert_eq!(upstream.requests().await.len(), 6);
-    let after = CreditAccountRepository::load_by_api_key(
-        fixture.app_state.database(),
-        fixture.downstream_key_id,
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let after = super::user_wallet_for_key(fixture.app_state.database(), fixture.downstream_key_id)
+        .await
+        .unwrap()
+        .unwrap();
     let expected_total = completed.iter().map(|entry| entry.2).sum::<i64>();
     assert_eq!(expected_total, 1_200_000_000_680);
     assert_eq!(
@@ -251,13 +246,11 @@ async fn cliproxyapi_main_and_hosted_image_components_rate_and_debit_once() {
             &[(BillingScene::HostedImageTool, IMAGE_OUTPUT_FINAL, 7)],
         )
         .await;
-    let before = CreditAccountRepository::load_by_api_key(
-        fixture.app_state.database(),
-        fixture.downstream_key_id,
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let before =
+        super::user_wallet_for_key(fixture.app_state.database(), fixture.downstream_key_id)
+            .await
+            .unwrap()
+            .unwrap();
 
     let (response, request_id) = fixture
         .post_json(
@@ -273,7 +266,7 @@ async fn cliproxyapi_main_and_hosted_image_components_rate_and_debit_once() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     let request = QueryV2Repository::get_request(fixture.app_state.database(), request_id.clone())
         .await
@@ -294,13 +287,10 @@ async fn cliproxyapi_main_and_hosted_image_components_rate_and_debit_once() {
     assert_eq!(costs[0].source_amount_picos, Some(26));
     assert_eq!(costs[1].model_id, tool_id);
     assert_eq!(costs[1].source_amount_picos, Some(7));
-    let after = CreditAccountRepository::load_by_api_key(
-        fixture.app_state.database(),
-        fixture.downstream_key_id,
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let after = super::user_wallet_for_key(fixture.app_state.database(), fixture.downstream_key_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         after.projection.available_amount_picos,
         before.projection.available_amount_picos - 33

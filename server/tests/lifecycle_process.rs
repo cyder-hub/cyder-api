@@ -14,11 +14,16 @@ use std::{
 
 use cyder_database::{
     DatabaseIoConfig,
-    api_key::{ApiKeyRepository, CreateApiKeyCreditAccountPayload, CreateApiKeyPayload},
+    api_key::{ApiKeyIssuance, generate_api_key_secret},
     runtime::DatabaseRuntime,
     startup::StartupDatabaseConnection,
+    user::{CreateUserInput, CreateUserKeyInput, UserKeyRepository, UserRepository},
 };
-use cyder_domain::{credit::AccountCurrency, enums::Action, id::IdGenerator};
+use cyder_domain::{
+    credit::{AccountCurrency, ManagerAmountMicros},
+    enums::Action,
+    id::IdGenerator,
+};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_cyder-api");
 const TEST_JWT_SECRET: &str = "R93_PROCESS_JWT_SECRET_0123456789_ABCDEFGHIJ";
@@ -332,30 +337,39 @@ fn seed_api_key(database_path: &Path) -> String {
         )
         .await
         .expect("seed database runtime should connect");
-        let created = ApiKeyRepository::create_test_aggregate(
+        let user = UserRepository::create_with_account(
             &database,
-            &CreateApiKeyPayload {
-                name: "R9.3 process partial-body key".to_string(),
-                description: None,
-                default_action: Some(Action::Allow),
-                is_enabled: Some(true),
-                expires_at: None,
-                rate_limit_rpm: None,
-                max_concurrent_requests: None,
-                quota_daily_requests: None,
-                quota_daily_tokens: None,
-                quota_monthly_tokens: None,
-                acl_rules: None,
-                credit_account: CreateApiKeyCreditAccountPayload::zero_balance_for_test(
-                    AccountCurrency::Cny,
-                ),
+            CreateUserInput {
+                username: "process_partial_body_user".to_owned(),
+                nickname: "Process Partial Body User".to_owned(),
+                currency: AccountCurrency::Cny,
+                opening_balance: ManagerAmountMicros::try_new(0).unwrap(),
+                created_at: 1_700_000_000_000,
             },
         )
         .await
-        .expect("process API key should seed");
+        .expect("process User should seed");
+        let secret = generate_api_key_secret();
+        let issuance = ApiKeyIssuance::new(database.id_generator().generate_id(), &secret, None);
+        UserKeyRepository::issue(
+            &database,
+            CreateUserKeyInput {
+                user_id: user.user.id(),
+                name: "process-partial-body-key".to_owned(),
+                description: None,
+                default_action: Action::Allow,
+                is_enabled: true,
+                expires_at: None,
+                acl_rules: Vec::new(),
+                created_at: 1_700_000_000_000,
+            },
+            &issuance,
+        )
+        .await
+        .expect("process API Key should seed under its User");
         let report = database.close_and_drain().await;
         assert!(report.completed, "seed database should close cleanly");
-        created.reveal.api_key
+        secret
     })
 }
 

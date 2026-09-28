@@ -279,6 +279,7 @@ pub enum CostFilter {
 pub struct StatisticsFilters {
     pub provider_id: Option<i64>,
     pub model_id: Option<i64>,
+    pub user_id: Option<i64>,
     pub api_key_id: Option<i64>,
     pub protocol: Option<DownstreamProtocol>,
     pub operation: Option<RequestOperation>,
@@ -299,10 +300,15 @@ impl StatisticsFilters {
         if self.provider_id.is_some() && self.model_id.is_some() {
             return Err(StatisticsFilterError::EntityConflict);
         }
-        if [self.provider_id, self.model_id, self.api_key_id]
-            .into_iter()
-            .flatten()
-            .any(|id| id <= 0)
+        if [
+            self.provider_id,
+            self.model_id,
+            self.user_id,
+            self.api_key_id,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|id| id <= 0)
         {
             return Err(StatisticsFilterError::InvalidId);
         }
@@ -322,7 +328,21 @@ impl StatisticsFilters {
         protocol: DownstreamProtocol,
         operation: RequestOperation,
     ) -> bool {
-        self.api_key_id.is_none_or(|id| id == api_key_id)
+        self.user_id.is_none()
+            && self.api_key_id.is_none_or(|id| id == api_key_id)
+            && self.protocol.is_none_or(|value| value == protocol)
+            && self.operation.is_none_or(|value| value == operation)
+    }
+
+    pub fn matches_user_request(
+        self,
+        user_id: i64,
+        api_key_id: i64,
+        protocol: DownstreamProtocol,
+        operation: RequestOperation,
+    ) -> bool {
+        self.user_id.is_none_or(|id| id == user_id)
+            && self.api_key_id.is_none_or(|id| id == api_key_id)
             && self.protocol.is_none_or(|value| value == protocol)
             && self.operation.is_none_or(|value| value == operation)
     }
@@ -1060,12 +1080,50 @@ mod tests {
             .validate(),
             Err(StatisticsFilterError::InvalidId)
         );
+        assert_eq!(
+            StatisticsFilters {
+                user_id: Some(0),
+                ..Default::default()
+            }
+            .validate(),
+            Err(StatisticsFilterError::InvalidId)
+        );
         assert!(serde_json::from_str::<StatisticsFilters>(r#"{"status":"SUCCESS"}"#).is_err());
         assert!(serde_json::from_str::<StatisticsFilters>(r#"{"wallet":"CHARGE"}"#).is_err());
         let all: StatisticsFilters = serde_json::from_str("{}").unwrap();
         assert!(!all.has_component_filter());
         assert!(all.matches_request(
             1,
+            DownstreamProtocol::Openai,
+            RequestOperation::Conversation
+        ));
+        let owner = StatisticsFilters {
+            user_id: Some(7),
+            api_key_id: Some(8),
+            ..Default::default()
+        }
+        .validate()
+        .unwrap();
+        assert!(!owner.matches_request(
+            8,
+            DownstreamProtocol::Openai,
+            RequestOperation::Conversation
+        ));
+        assert!(owner.matches_user_request(
+            7,
+            8,
+            DownstreamProtocol::Openai,
+            RequestOperation::Conversation
+        ));
+        assert!(!owner.matches_user_request(
+            9,
+            8,
+            DownstreamProtocol::Openai,
+            RequestOperation::Conversation
+        ));
+        assert!(!owner.matches_user_request(
+            7,
+            9,
             DownstreamProtocol::Openai,
             RequestOperation::Conversation
         ));

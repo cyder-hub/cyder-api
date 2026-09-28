@@ -17,6 +17,7 @@ pub enum StatisticsEntityKind {
     Provider,
     Model,
     ApiKey,
+    User,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -56,6 +57,9 @@ fn option_sql(kind: StatisticsEntityKind) -> &'static str {
         }
         StatisticsEntityKind::ApiKey => {
             "WITH ids AS (SELECT id FROM api_key UNION SELECT api_key_id AS id FROM statistics_request_day WHERE scope_type='GLOBAL'), named AS (SELECT ids.id, COALESCE(a.current_name,(SELECT v.name FROM request_record r JOIN api_key_version v ON v.id=r.api_key_version_id WHERE r.api_key_id=ids.id ORDER BY r.received_at DESC,r.record_id DESC LIMIT 1),'API KEY #' || CAST(ids.id AS TEXT)) AS name, CAST(CASE WHEN a.id IS NULL OR a.deleted_at IS NOT NULL THEN 1 ELSE 0 END AS BIGINT) AS deleted,CAST(NULL AS BIGINT) AS provider_id FROM ids LEFT JOIN api_key a ON a.id=ids.id) SELECT id,name,deleted,provider_id FROM named WHERE LOWER(name) LIKE $1 ESCAPE '!' ORDER BY LOWER(name),id LIMIT $2 OFFSET $3"
+        }
+        StatisticsEntityKind::User => {
+            "SELECT id,nickname AS name,CAST(CASE WHEN is_enabled THEN 0 ELSE 1 END AS BIGINT) AS deleted,CAST(NULL AS BIGINT) AS provider_id FROM users WHERE LOWER(nickname) LIKE $1 ESCAPE '!' OR LOWER(username) LIKE $1 ESCAPE '!' ORDER BY LOWER(nickname),id LIMIT $2 OFFSET $3"
         }
     }
 }

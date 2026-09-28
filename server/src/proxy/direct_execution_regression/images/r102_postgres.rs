@@ -36,13 +36,11 @@ async fn postgres_metered_image_dispatch_persists_one_v17_graph_and_one_debit() 
         cached_profile.accounting_mode,
         cyder_domain::cost::accounting::AccountingMode::WalletAndCost
     );
-    let before = CreditAccountRepository::load_by_api_key(
-        fixture.app_state.database(),
-        fixture.downstream_key_id,
-    )
-    .await
-    .expect("credit account before dispatch")
-    .expect("transferred key owns a credit account");
+    let before =
+        super::user_wallet_for_key(fixture.app_state.database(), fixture.downstream_key_id)
+            .await
+            .expect("credit account before dispatch")
+            .expect("transferred key owns a credit account");
 
     let (response, request_id) = fixture
         .post_json(
@@ -67,7 +65,7 @@ async fn postgres_metered_image_dispatch_persists_one_v17_graph_and_one_debit() 
     }
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
 
     let request = QueryV2Repository::get_request(fixture.app_state.database(), request_id.clone())
@@ -83,13 +81,10 @@ async fn postgres_metered_image_dispatch_persists_one_v17_graph_and_one_debit() 
     assert_eq!(costs[0].source_currency_code.as_deref(), Some("USD"));
     assert_eq!(costs[0].source_amount_picos, Some(7));
 
-    let after = CreditAccountRepository::load_by_api_key(
-        fixture.app_state.database(),
-        fixture.downstream_key_id,
-    )
-    .await
-    .expect("credit account after dispatch")
-    .expect("key still owns a credit account");
+    let after = super::user_wallet_for_key(fixture.app_state.database(), fixture.downstream_key_id)
+        .await
+        .expect("credit account after dispatch")
+        .expect("key still owns a credit account");
     assert_eq!(
         after.projection.available_amount_picos,
         before.projection.available_amount_picos - 7

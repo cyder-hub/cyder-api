@@ -7,10 +7,6 @@ use axum::{
     routing::{get, post},
 };
 use cyder_database::DatabaseIoConfig;
-use diesel::{
-    Connection, PgConnection, QueryableByName, RunQueryDsl, SqliteConnection,
-    sql_types::{BigInt, Text},
-};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
@@ -19,45 +15,11 @@ struct CommitQuery {
     after: i64,
 }
 
-#[derive(QueryableByName, Serialize)]
-struct CommitRow {
-    #[diesel(sql_type = BigInt)]
-    record_id: i64,
-    #[diesel(sql_type = Text)]
-    request_id: String,
-    #[diesel(sql_type = BigInt)]
-    persisted_at: i64,
-    #[diesel(sql_type = BigInt)]
-    received_at: i64,
-    #[diesel(sql_type = BigInt)]
-    total_duration_ms: i64,
-}
-
-async fn committed_after(database: TestDatabase, backend: Backend, after: i64) -> Vec<CommitRow> {
-    let url = database.database_url().to_owned();
-    tokio::task::spawn_blocking(move || {
-        let query = format!(
-            "SELECT record_id,request_id,persisted_at,received_at,total_duration_ms FROM request_record WHERE record_id>{after} ORDER BY record_id LIMIT 10000"
-        );
-        match backend {
-            Backend::Sqlite => {
-                let mut conn = SqliteConnection::establish(&url).unwrap();
-                diesel::sql_query(query).load::<CommitRow>(&mut conn).unwrap()
-            }
-            Backend::Postgres => {
-                let mut conn = PgConnection::establish(&url).unwrap();
-                diesel::sql_query(query).load::<CommitRow>(&mut conn).unwrap()
-            }
-        }
-    })
-    .await
-    .unwrap()
-}
-
-#[derive(QueryableByName)]
-struct PendingRow {
-    #[diesel(sql_type = BigInt)]
-    pending_count: i64,
+async fn committed_after(
+    database: TestDatabase,
+    after: i64,
+) -> Vec<crate::persistence_fixture::CommittedRecord> {
+    crate::persistence_fixture::committed_records_after(database, after).await
 }
 
 #[derive(Serialize)]
@@ -103,33 +65,10 @@ struct WorkerSample {
 
 async fn load_state(
     database: TestDatabase,
-    backend: Backend,
     worker: Arc<Mutex<WorkerSample>>,
     app_state: Arc<AppState>,
 ) -> LoadState {
-    let url = database.database_url().to_owned();
-    let pending_count = tokio::task::spawn_blocking(move || {
-        let query =
-            "SELECT COUNT(*) AS pending_count FROM statistics_ingest_state WHERE status='PENDING'";
-        match backend {
-            Backend::Sqlite => {
-                let mut conn = SqliteConnection::establish(&url).unwrap();
-                diesel::sql_query(query)
-                    .get_result::<PendingRow>(&mut conn)
-                    .unwrap()
-                    .pending_count
-            }
-            Backend::Postgres => {
-                let mut conn = PgConnection::establish(&url).unwrap();
-                diesel::sql_query(query)
-                    .get_result::<PendingRow>(&mut conn)
-                    .unwrap()
-                    .pending_count
-            }
-        }
-    })
-    .await
-    .unwrap();
+    let pending_count = crate::persistence_fixture::pending_statistics_count(database).await;
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let memory = |label: &str| {
         status
@@ -167,6 +106,37 @@ async fn load_state(
     }
 }
 
+pub(super) async fn seed_source_history(database: &TestDatabase, backend: Backend, count: i64) {
+    seed_history(
+        database,
+        backend,
+        count,
+        chrono::Utc::now().timestamp_millis(),
+    )
+    .await;
+    let account_rows = match backend {
+        Backend::Sqlite => {
+            "WITH RECURSIVE seq(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM seq WHERE n<99)"
+        }
+        Backend::Postgres => "WITH seq AS (SELECT generate_series(0,99) AS n)",
+    };
+    let credential_hash = match backend {
+        Backend::Sqlite => "printf('%064x',id)",
+        Backend::Postgres => "lpad(to_hex(id),64,'0')",
+    };
+    database
+        .execute_batch(format!(
+            "UPDATE api_key SET current_name='perf_key_' || CAST(id-8000 AS TEXT) WHERE id BETWEEN 8000 AND 8099; \
+             UPDATE api_key_credential SET api_key_hash={credential_hash} WHERE api_key_id BETWEEN 8000 AND 8099; \
+             UPDATE provider SET deleted_at=1 WHERE id BETWEEN 1000 AND 1019; \
+             UPDATE model SET deleted_at=1 WHERE id BETWEEN 4000 AND 4099; \
+             {account_rows} INSERT INTO credit_account(id,api_key_id,currency_code,status,revision,created_at,updated_at) SELECT 12000+n,8000+n,'USD','OPEN',0,1,1 FROM seq; \
+             {account_rows} INSERT INTO credit_balance_projection(credit_account_id,revision,available_amount_picos,consumed_amount_picos,unknown_exposure_count,updated_at) SELECT 12000+n,0,0,0,0,1 FROM seq;"
+        ))
+        .await
+        .unwrap();
+}
+
 async fn serve_load_fixture(backend: Backend) {
     let count = std::env::var("CYDER_STATISTICS_PERF_COUNT")
         .ok()
@@ -198,7 +168,7 @@ async fn serve_load_fixture(backend: Backend) {
                 std::env::var("CYDER_TEST_POSTGRES_URL").expect("dedicated PostgreSQL 17 URL");
             TestDatabase::reset_dedicated_postgres17_schema(
                 &url,
-                "cyder_home_usage_accounting_test",
+                "cyder_user_foundation_test",
                 "postgres",
             );
             TestDatabase::new_postgres_with_config(&url, pool_size, DatabaseIoConfig::default())
@@ -224,21 +194,60 @@ async fn serve_load_fixture(backend: Backend) {
         .await
         .unwrap();
     });
-    let fixture = ImageRouterFixture::new_with_database_for_conversation_api_with_artifact_workers(
+    let fixture = ImageRouterFixture::new_for_statistics_live_load(
         database.clone(),
-        ChannelType::NewApi,
-        ChannelApiId::ChatCompletions,
         &upstream_url,
         artifact_workers,
-    )
-    .await;
-    seed_history(
-        &database,
         backend,
         count,
-        chrono::Utc::now().timestamp_millis(),
     )
     .await;
+    let same_user_key = fixture
+        .app_state
+        .admin()
+        .user
+        .issue_key(
+            fixture.downstream_user_id,
+            crate::service::admin::user::CreateUserKeyRequest {
+                name: "statistics load same User Key".into(),
+                description: None,
+                default_action: Action::Allow,
+                is_enabled: true,
+                expires_at: None,
+                acl_rules: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+    let other_user = fixture
+        .app_state
+        .admin()
+        .user
+        .create_user(crate::service::admin::user::CreateUserRequest {
+            username: "statistics_load_other".into(),
+            nickname: "Statistics load other".into(),
+            currency_code: cyder_domain::credit::AccountCurrency::Usd,
+            opening_balance_micros: 1_000_000,
+        })
+        .await
+        .unwrap();
+    let other_user_key = fixture
+        .app_state
+        .admin()
+        .user
+        .issue_key(
+            other_user.id,
+            crate::service::admin::user::CreateUserKeyRequest {
+                name: "statistics load other User Key".into(),
+                description: None,
+                default_action: Action::Allow,
+                is_enabled: true,
+                expires_at: None,
+                acl_rules: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
     let metrics = Arc::clone(fixture.app_state.metrics());
     let worker_last = Arc::new(Mutex::new(WorkerSample::default()));
     let worker_last_write = Arc::clone(&worker_last);
@@ -288,7 +297,7 @@ async fn serve_load_fixture(backend: Backend) {
             "/load/commits",
             get(move |Query(query): Query<CommitQuery>| {
                 let database = commits_database.clone();
-                async move { axum::Json(committed_after(database, backend, query.after).await) }
+                async move { axum::Json(committed_after(database, query.after).await) }
             }),
         )
         .route(
@@ -297,7 +306,7 @@ async fn serve_load_fixture(backend: Backend) {
                 let database = state_database.clone();
                 let worker = Arc::clone(&worker_last_read);
                 let app_state = Arc::clone(&state_app);
-                async move { axum::Json(load_state(database, backend, worker, app_state).await) }
+                async move { axum::Json(load_state(database, worker, app_state).await) }
             }),
         )
         .route(
@@ -320,6 +329,11 @@ async fn serve_load_fixture(backend: Backend) {
             "backend":match backend {Backend::Sqlite=>"sqlite",Backend::Postgres=>"postgres17"},
             "base_url":format!("http://{address}"),
             "proxy_key":fixture.downstream_key(),
+            "proxy_keys":[
+                {"secret":fixture.downstream_key(),"user_id":fixture.downstream_user_id,"key_id":fixture.downstream_key_id},
+                {"secret":same_user_key.api_key,"user_id":fixture.downstream_user_id,"key_id":same_user_key.key.id},
+                {"secret":other_user_key.api_key,"user_id":other_user.id,"key_id":other_user_key.key.id},
+            ],
             "manager_token":tokens.access_token,
             "manager_refresh_token":tokens.refresh_token,
             "model":fixture.requested_model(),

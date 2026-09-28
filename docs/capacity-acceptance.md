@@ -10,7 +10,7 @@ long-running soak.
 Run the current image resource suite:
 
 ```text
-rtk cargo test --locked -p cyder-api --lib \
+cargo test --locked -p cyder-api --lib \
   proxy::direct_execution_regression::images::r102_resources
 ```
 
@@ -24,7 +24,7 @@ The direct execution suite also covers cancellation, timeout, graceful
 shutdown, forced shutdown, buffer return, and single-dispatch evidence:
 
 ```text
-rtk cargo test --locked -p cyder-api --lib direct_execution_regression
+cargo test --locked -p cyder-api --lib direct_execution_regression
 ```
 
 ## PostgreSQL and schema checks
@@ -33,8 +33,8 @@ Use only a guarded, disposable loopback PostgreSQL 17 database selected by
 `CYDER_TEST_POSTGRES_URL`:
 
 ```text
-rtk proxy python3 scripts/schema_contract_check.py --backend postgres
-rtk cargo test --locked -p cyder-database --test r102_postgres \
+python3 scripts/schema_contract_check.py --backend postgres
+cargo test --locked -p cyder-database --test r102_postgres \
   -- --ignored --exact r102_postgres --nocapture
 ```
 
@@ -49,9 +49,9 @@ The fixed MinIO checks require the isolated loopback-only container and test
 environment used by CI:
 
 ```text
-rtk cargo test --locked -p cyder-object-store \
+cargo test --locked -p cyder-object-store \
   fixed_minio_object_store_conformance -- --ignored --nocapture
-rtk cargo test --locked -p cyder-api \
+cargo test --locked -p cyder-api \
   fixed_minio_artifact_end_to_end -- --ignored --nocapture
 ```
 
@@ -65,9 +65,9 @@ before deleting a container or directory.
 Build the production frontend before running the real Chrome entries:
 
 ```text
-rtk npm --prefix front run build
-rtk proxy node front/tests/browser/table-scroll-contract-smoke.mjs
-rtk proxy node front/tests/browser/r102-image-management-smoke.mjs
+npm --prefix front run build
+node front/tests/browser/table-scroll-contract-smoke.mjs
+node front/tests/browser/r102-image-management-smoke.mjs
 ```
 
 These checks use a temporary Chrome profile and local mock Manager API. They
@@ -76,7 +76,49 @@ Logical Model editing, image Rate Card specification rows, partial
 multi-currency request details, retries, and cancellation of an in-flight
 Artifact request. They do not call a real provider.
 
-## Home and usage statistics finite workload
+## Current User foundation finite workload
+
+The User rehearsal used the release-profile workload harness with 1,000,000
+retained V13 terminal requests over 90 days, then migrated that source to
+step 17. Two Keys belonged to User A and one to User B. Each backend ran a
+20-request/s unviewed baseline for 180 seconds and a 20-request/s visible
+home/usage page phase for 180 seconds, using a local mock upstream and Chrome.
+The dedicated PostgreSQL 17 database and SQLite file were disposable. The
+reports are `/tmp/cyder-user-foundation-statistics-sqlite.json` and
+`/tmp/cyder-user-foundation-statistics-postgres17.json`.
+
+| Current measure | SQLite | PostgreSQL 17 | Acceptance |
+| --- | ---: | ---: | ---: |
+| Proxy responses across both phases | 7,200/7,200 HTTP 200 | 7,200/7,200 HTTP 200 | No terminal failures |
+| User A/B filtered requests | 4,800/2,400 | 4,800/2,400 | Exact; wrong owner 0 |
+| Home API P95 | 2.85 ms | 2.85 ms | ≤1,000 ms |
+| Usage API P95 | 484.28 ms | 317.14 ms | ≤2,000 ms |
+| Commit-to-Chrome P95 / slowest | 5,019 / 5,400 ms | 4,980 / 5,931 ms | Every request ≤10,000 ms |
+| Proxy P95 baseline / visible | 3.31 / 3.55 ms | 167.94 / 6.75 ms | Visible phase adds ≤max(10%, 5 ms) |
+
+The PostgreSQL unviewed baseline had a higher proxy P95 than its visible
+phase; the measured result satisfies the added-latency limit, but does not
+establish that browser reads improve proxy latency. The harness checked
+terminal User attribution, filtered totals, Writer and projection state,
+resource samples, and Chrome visibility. It does not measure maximum
+throughput, real upstreams, production hardware or a cold full rebuild.
+Run the maintained harness with:
+
+```text
+cargo test --locked -p cyder-database --test statistics_performance -- --ignored --nocapture --test-threads=1
+node scripts/statistics-load.mjs --backend=sqlite --output=/tmp/cyder-user-foundation-statistics-sqlite.json
+CYDER_TEST_POSTGRES_URL=<dedicated-loopback-test-url> node scripts/statistics-load.mjs --backend=postgres17 --output=/tmp/cyder-user-foundation-statistics-postgres17.json
+```
+
+The three real-proxy User admission/wallet/cancellation cases live under
+`proxy::direct_execution_regression::images::user_foundation`. The four
+Redis 7 governance contracts use an isolated test database. Native SQLite
+backup/restore and PostgreSQL 17 dump/restore, including an actual old
+16-step binary rejection against the upgraded databases, are recorded in
+[User foundation](user-foundation.md) and
+[the Task 14 completion record](../task/user-foundation.md).
+
+## Historical home and usage statistics finite workload
 
 The [Task 19 report](../task/home-usage-accounting-evidence/task-19.md)
 records the independently accepted SQLite and PostgreSQL 17 runs, raw JSON,

@@ -1,21 +1,8 @@
 use super::*;
-use cyder_database::credit_account::CreditAccountRepository;
-use cyder_domain::credit::{CreditAdjustmentOperation, ManagerAmountMicros};
+use cyder_domain::credit::CreditAdjustmentOperation;
 
-async fn update_key(fixture: &ImageRouterFixture, mut payload: UpdateApiKeyMetadataPayload) {
-    let key = ApiKeyRepository::get_by_id(fixture.database(), fixture.downstream_key_id)
-        .await
-        .unwrap();
-    payload.expected_revision = key.revision;
-    fixture
-        .app_state
-        .admin()
-        .api_key
-        .update_api_key(fixture.downstream_key_id, payload)
-        .await
-        .unwrap();
-    fixture.app_state.catalog().clear_cache().await;
-    fixture.app_state.catalog().reload().await;
+async fn update_key(fixture: &ImageRouterFixture, payload: UpdateApiKeyMetadataPayload) {
+    fixture.update_user_key_metadata(payload).await.unwrap();
 }
 
 #[tokio::test]
@@ -42,7 +29,7 @@ async fn r105_r109_governance_direct_logical_suffix_and_acl_preserve_one_target(
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{name}: {body}");
         fixture
-            .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+            .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
             .await;
         let expected_dispatches = if channel == ChannelType::Xai {
             let unsupported = fixture
@@ -83,7 +70,7 @@ async fn r105_r109_governance_direct_logical_suffix_and_acl_preserve_one_target(
             let (status, body) = consume(response).await;
             assert_eq!(status, StatusCode::OK, "{name}: {body}");
             fixture
-                .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+                .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
                 .await;
             assert_eq!(
                 upstream.requests().await[1].headers["x-r102-image-suffix"],
@@ -103,7 +90,7 @@ async fn r105_r109_governance_direct_logical_suffix_and_acl_preserve_one_target(
             .await;
         assert_eq!(consume(response).await.0, StatusCode::OK);
         fixture
-            .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+            .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
             .await;
         let (response, request_id) = fixture
             .post_json(
@@ -113,7 +100,7 @@ async fn r105_r109_governance_direct_logical_suffix_and_acl_preserve_one_target(
             .await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         fixture
-            .assert_v19(&request_id, "IMAGE_GENERATION", "ERROR", false)
+            .assert_v20(&request_id, "IMAGE_GENERATION", "ERROR", false)
             .await;
         assert_eq!(upstream.requests().await.len(), expected_dispatches);
         upstream.stop().await;
@@ -168,7 +155,7 @@ async fn r105_r109_xai_chat_suffix_uses_applicable_conversation_contract() {
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     assert_eq!(upstream.requests().await.len(), 1);
     assert_eq!(
@@ -180,7 +167,7 @@ async fn r105_r109_xai_chat_suffix_uses_applicable_conversation_contract() {
 }
 
 #[tokio::test]
-async fn r105_r109_governance_disabled_expired_and_quota_keys_dispatch_zero_when_denied() {
+async fn r105_r109_governance_disabled_expired_and_user_rpm_dispatch_zero_when_denied() {
     for (channel, name) in [(ChannelType::Xai, "xai"), (ChannelType::NewApi, "newapi")] {
         let upstream = MockUpstream::spawn(
             json!({"created":1,"data":[{"url":"https://images.example.invalid/final.png"}]}),
@@ -228,7 +215,7 @@ async fn r105_r109_governance_disabled_expired_and_quota_keys_dispatch_zero_when
             &fixture,
             UpdateApiKeyMetadataPayload {
                 expires_at: Some(None),
-                quota_daily_requests: Some(Some(1)),
+                rate_limit_rpm: Some(Some(1)),
                 ..Default::default()
             },
         )
@@ -241,7 +228,7 @@ async fn r105_r109_governance_disabled_expired_and_quota_keys_dispatch_zero_when
             .await;
         assert_eq!(consume(response).await.0, StatusCode::OK);
         fixture
-            .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+            .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
             .await;
         let (response, _) = fixture
             .post_json(
@@ -272,42 +259,45 @@ async fn r105_r109_governance_zero_credit_and_duplicate_manager_receipt() {
     fixture
         .make_scenes_metered(&[(BillingScene::ImageGeneration, IMAGE_OUTPUT_FINAL, 7)])
         .await;
-    let account =
-        CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
-            .await
-            .unwrap()
-            .unwrap();
-    let operation_id = uuid::Uuid::new_v4();
-    let amount = ManagerAmountMicros::try_new(0).unwrap();
+    let account = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let key = cyder_database::user::UserKeyRepository::get_by_id(
+        fixture.database(),
+        fixture.downstream_key_id,
+    )
+    .await
+    .unwrap();
+    assert_eq!(account.id, key.account_id);
+    let operation_id = uuid::Uuid::new_v4().to_string();
+    let adjustment = || crate::service::admin::user::AdjustUserWalletRequest {
+        operation_id: operation_id.clone(),
+        operation: CreditAdjustmentOperation::SetTo,
+        amount_micros: 0,
+        reason: "test zero balance".into(),
+    };
     let first = fixture
         .app_state
         .admin()
-        .credit_account
-        .adjust(
-            account.id,
-            operation_id,
-            CreditAdjustmentOperation::SetTo,
-            amount,
-            "test zero balance".into(),
-        )
+        .user
+        .adjust_wallet(key.user_id, adjustment())
         .await
         .unwrap();
     assert!(first.created);
     let replay = fixture
         .app_state
         .admin()
-        .credit_account
-        .adjust(
-            account.id,
-            operation_id,
-            CreditAdjustmentOperation::SetTo,
-            amount,
-            "test zero balance".into(),
-        )
+        .user
+        .adjust_wallet(key.user_id, adjustment())
         .await
         .unwrap();
     assert!(!replay.created);
-    assert_eq!(first.receipt, replay.receipt);
+    assert_eq!(first.operation_id, replay.operation_id);
+    assert_eq!(
+        first.wallet.balance_revision,
+        replay.wallet.balance_revision
+    );
     let (response, _) = fixture
         .post_json(
             "/openai/v1/images/generations",
@@ -349,7 +339,7 @@ async fn r105_r109_governance_rpm_and_stream_concurrency_are_pre_dispatch() {
         .await;
     assert_eq!(consume(response).await.0, StatusCode::OK);
     fixture
-        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let (response, _) = fixture
         .post_json(
@@ -402,7 +392,7 @@ async fn r105_r109_governance_rpm_and_stream_concurrency_are_pre_dispatch() {
     assert_eq!(upstream.requests().await.len(), 1);
     drop(first_response);
     fixture
-        .assert_v19(&first_id, "IMAGE_GENERATION", "CANCELLED", true)
+        .assert_v20(&first_id, "IMAGE_GENERATION", "CANCELLED", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -414,7 +404,6 @@ async fn r105_r109_upgrade_keeps_old_manager_key_and_diagnostic_selection_execut
         Algorithm, Argon2, Params, Version,
         password_hash::{PasswordHasher, SaltString},
     };
-    use diesel::{Connection, RunQueryDsl, connection::SimpleConnection, sqlite::SqliteConnection};
 
     let temp_dir = tempfile::tempdir().unwrap();
     let db_url = temp_dir
@@ -424,20 +413,6 @@ async fn r105_r109_upgrade_keeps_old_manager_key_and_diagnostic_selection_execut
         .into_owned();
     let migrations = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../crates/database/migrations/sqlite_r102");
-    let mut dirs = std::fs::read_dir(migrations)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.is_dir())
-        .collect::<Vec<_>>();
-    dirs.sort();
-    assert_eq!(dirs.len(), 16);
-    assert!(
-        dirs[11]
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .contains("r105_r109")
-    );
     let old_key = "cy-r10509-retained-application-key";
     let key_hash = cyder_domain::api_key::hash_api_key(old_key);
     let salt = SaltString::encode_b64(b"old-manager-salt").unwrap();
@@ -448,43 +423,15 @@ async fn r105_r109_upgrade_keeps_old_manager_key_and_diagnostic_selection_execut
         .hash_password(password.as_bytes(), &salt)
         .unwrap()
         .to_string();
-    {
-        let mut conn = SqliteConnection::establish(&db_url).unwrap();
-        conn.batch_execute("PRAGMA foreign_keys=OFF;").unwrap();
-        let mut versions = Vec::new();
-        for dir in &dirs[..11] {
-            let sql = std::fs::read_to_string(dir.join("up.sql")).unwrap();
-            conn.batch_execute(&sql).unwrap();
-            let version = dir
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .split('_')
-                .next()
-                .unwrap()
-                .replace('-', "");
-            versions.push(version);
-        }
-        conn.batch_execute("CREATE TABLE __diesel_schema_migrations (version VARCHAR(50) PRIMARY KEY NOT NULL, run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP);").unwrap();
-        for version in versions {
-            conn.batch_execute(&format!(
-                "INSERT INTO __diesel_schema_migrations(version) VALUES('{version}');"
-            ))
-            .unwrap();
-        }
-        conn.batch_execute(&format!("BEGIN;
-            INSERT INTO api_key(id,current_version_id,current_name,revision,created_at,updated_at) VALUES(990001,990002,'retained gateway key',0,1000,1000);
-            INSERT INTO api_key_version(id,api_key_id,version_no,name,is_enabled,default_action,created_at) VALUES(990002,990001,1,'retained gateway key',1,'ALLOW',1000);
-            INSERT INTO api_key_credential(id,api_key_id,api_key_hash,key_prefix,key_last4,created_at) VALUES(990003,990001,'{key_hash}','cy-old','-key',1000);
-            INSERT INTO credit_account(id,api_key_id,currency_code,status,revision,created_at,updated_at) VALUES(990004,990001,'USD','OPEN',0,1000,1000);
-            INSERT INTO credit_balance_projection(credit_account_id,revision,available_amount_picos,consumed_amount_picos,unknown_exposure_count,updated_at) VALUES(990004,0,1000000000000,0,0,1000);
-            INSERT INTO manager_credential(singleton_id,password_verifier,credential_epoch,created_at,updated_at) VALUES(1,'{verifier}','00000000-0000-4000-8000-000000000777',1000,1000);
-            UPDATE diagnostic_settings SET default_api_key_id=990001,revision=1,updated_at=1000 WHERE id=1;
-            COMMIT;" )).unwrap();
-    }
+    crate::persistence_fixture::install_retained_r105_source(
+        &db_url,
+        &migrations,
+        &key_hash,
+        &verifier,
+    );
     let db_config = cyder_database::DatabaseIoConfig::default();
     drop(
-        cyder_database::startup::StartupDatabaseConnection::establish(
+        cyder_database::startup::StartupDatabaseConnection::establish_source_for_test(
             &db_url,
             db_config.sqlite_busy_timeout(),
         )
@@ -546,19 +493,15 @@ async fn r105_r109_upgrade_keeps_old_manager_key_and_diagnostic_selection_execut
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     assert_eq!(upstream.requests().await.len(), 1);
-    #[derive(diesel::QueryableByName)]
-    struct DiagnosticDefault {
-        #[diesel(sql_type=diesel::sql_types::BigInt)]
-        default_api_key_id: i64,
-    }
-    let mut conn = SqliteConnection::establish(fixture.database.database_url()).unwrap();
-    let row = diesel::sql_query("SELECT default_api_key_id FROM diagnostic_settings WHERE id=1")
-        .get_result::<DiagnosticDefault>(&mut conn)
-        .unwrap();
-    assert_eq!(row.default_api_key_id, 990001);
+    assert_eq!(
+        crate::persistence_fixture::sqlite_diagnostic_default_key_id(
+            fixture.database.database_url()
+        ),
+        990001
+    );
     upstream.stop().await;
     fixture.close().await;
 }

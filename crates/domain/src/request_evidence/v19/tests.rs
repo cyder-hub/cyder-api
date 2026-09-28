@@ -15,7 +15,7 @@ use crate::{
     },
 };
 
-fn input(primary: AccountingMode, tool: AccountingMode) -> EvidenceEnvelopeV19Input {
+pub(crate) fn input(primary: AccountingMode, tool: AccountingMode) -> EvidenceEnvelopeV19Input {
     let (usage, context) = fixture::mixed_context(primary, tool);
     let cost = rate_cost_fact_v6(&usage, &context).unwrap();
     let credit = context

@@ -55,7 +55,7 @@ async fn newapi_responses_hosted_tool_uses_local_binding_and_one_dispatch() {
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         fixture
-            .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
         assert_eq!(
             image_results(&fixture, &request_id)
@@ -395,7 +395,7 @@ async fn newapi_responses_stream_deduplicates_tool_final() {
         String::from_utf8_lossy(&bytes)
     );
     fixture
-        .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     assert_eq!(
         image_results(&fixture, &request_id)

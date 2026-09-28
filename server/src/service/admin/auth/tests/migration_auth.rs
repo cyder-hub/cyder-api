@@ -61,7 +61,7 @@ async fn r104_r107_migrated_manager_and_api_keys_complete_application_authentica
     );
 
     drop(
-        StartupDatabaseConnection::establish(&db_url, Duration::from_secs(5))
+        StartupDatabaseConnection::establish_source_for_test(&db_url, Duration::from_secs(5))
             .expect("R10.4-R10.7 migration should preserve the authentication fixture"),
     );
     let database =
@@ -216,7 +216,7 @@ async fn r106_r108_migrated_manager_and_api_keys_complete_application_authentica
     );
 
     drop(
-        StartupDatabaseConnection::establish(&db_url, Duration::from_secs(5))
+        StartupDatabaseConnection::establish_source_for_test(&db_url, Duration::from_secs(5))
             .expect("R10.6-R10.8 migration should preserve the authentication fixture"),
     );
     let database =

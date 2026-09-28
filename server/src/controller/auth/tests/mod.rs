@@ -248,18 +248,6 @@ fn manager_command_request(
         .expect("manager command request should build")
 }
 
-fn api_key_create_payload(name: &str) -> Value {
-    json!({
-        "name": name,
-        "default_action": "ALLOW",
-        "credit_account": {
-            "currency_code": "CNY",
-            "opening_balance_micros": 0,
-            "replenishment_plan": null
-        }
-    })
-}
-
 fn totp_code_at(manual_secret: &str, timestamp: i64) -> String {
     generate_manager_totp_code(&SensitiveSecret::new(manual_secret.to_string()), timestamp)
         .expect("test TOTP code should generate")
@@ -431,3 +419,6 @@ mod boundary;
 mod contract;
 mod governance;
 mod totp;
+#[path = "../../../../../crates/database/tests/fixtures/user_foundation_transition/mod.rs"]
+#[allow(dead_code)]
+mod user_transition;

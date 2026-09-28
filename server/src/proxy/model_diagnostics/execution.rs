@@ -496,6 +496,9 @@ async fn execute_diagnostic_request(
         consumer.api_key,
         acl_rules,
     ));
+    let user_identity = crate::proxy::auth::resolve_user_identity(&app_state, &api_key)
+        .await
+        .map_err(|_| DiagnosticConversationSetupError::ConsumerIdentityChanged)?;
     let resolved_target = resolve_diagnostic_execution_target(
         &app_state,
         DiagnosticExecutionTargetInput {
@@ -555,6 +558,7 @@ async fn execute_diagnostic_request(
                 key_prefix: api_key.key_prefix.clone(),
                 key_last4: api_key.key_last4.clone(),
             },
+            user_identity,
             client_ip: None,
             operation,
             downstream_protocol,

@@ -6,7 +6,6 @@ use crate::proxy::create_proxy_router_for_app_state;
 use crate::service::app_state::{AppState, StateRouter, create_state_router};
 use crate::utils::auth::authorization_access_middleware;
 use account_balance::create_account_balance_router;
-use api_key::create_api_key_management_router;
 use auth::create_auth_router;
 use axum::{
     body::Body,
@@ -16,7 +15,6 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use cost_analysis::create_cost_analysis_router;
-use credit_account::create_credit_account_router;
 use fx_rate::create_fx_rate_router;
 use logical_model::create_logical_model_router;
 use metrics::create_metrics_router;
@@ -37,15 +35,14 @@ use std::{
     sync::Arc,
 };
 use tower_http::services::{ServeDir, ServeFile};
+use user::create_user_router;
 
 mod auth;
 mod error;
 mod metrics;
 
 mod account_balance;
-mod api_key;
 mod cost_analysis;
-mod credit_account;
 mod fx_rate;
 mod logical_model;
 mod model;
@@ -62,6 +59,7 @@ mod request_record;
 mod stat;
 mod statistics;
 mod system;
+mod user;
 
 pub(crate) use error::ManagerApiError;
 pub(crate) use prometheus::create_prometheus_router;
@@ -122,7 +120,7 @@ pub(crate) fn create_manager_router_with_public_dir(
         create_state_router()
             .merge(create_request_record_router())
             .merge(create_cost_analysis_router())
-            .merge(create_credit_account_router())
+            .merge(create_user_router())
             .merge(create_fx_rate_router())
             .merge(create_provider_router())
             .merge(create_provider_runtime_router())
@@ -130,7 +128,6 @@ pub(crate) fn create_manager_router_with_public_dir(
             .merge(create_rate_card_router())
             .merge(create_pricing_schedule_router())
             .merge(create_pricing_adjustment_router())
-            .merge(create_api_key_management_router())
             .merge(create_logical_model_router())
             .merge(create_model_controller_router())
             .merge(create_model_diagnostics_router())

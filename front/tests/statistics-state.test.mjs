@@ -71,11 +71,13 @@ test("applied URL selection round-trips without browser timezone or draft values
       kind: "CUSTOM", start_local: "2026-11-01T01:30:00", end_local: "2026-11-01T02:00:00",
       start_offset_seconds: -14_400, end_offset_seconds: -18_000,
     },
-    filters: { model_id: 91, api_key_id: 7, protocol: "ANTHROPIC", wallet: "DEBIT", cost: "INCLUDED" },
+    filters: { model_id: 91, user_id: 7, protocol: "ANTHROPIC", wallet: "DEBIT", cost: "INCLUDED" },
     metric: "WALLET_DEBIT",
   };
   const encoded = encodeStatisticsSelection(selection, "USAGE").toString();
   assert.deepEqual(decodeStatisticsSelection(encoded, "USAGE"), selection);
+  assert.equal(encoded.includes("st_user=7"), true);
+  assert.equal(decodeStatisticsSelection("st_api_key=7", "USAGE").filters.user_id, undefined);
   assert.equal(encoded.includes("timezone"), false);
   const invalid = decodeStatisticsSelection("st_model=0&st_provider=2&st_metric=WALLET_DEBIT&st_preset=INVALID", "HOME");
   assert.equal(invalid.metric, "VALUATION");

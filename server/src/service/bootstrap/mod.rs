@@ -23,7 +23,7 @@ use crate::service::catalog::CatalogService;
 use crate::service::cost_analysis::{
     CostAnalysisService, CostAnalysisTimezone, CostAnalysisTimezoneError,
 };
-use crate::service::credit_replenishment::CreditReplenishmentService;
+use crate::service::credit_replenishment::UserCreditReplenishmentService;
 use crate::service::fx_rate::FxRateService;
 use crate::service::infra::AppInfra;
 use crate::service::lifecycle::{AppLifecycle, TaskId, TaskSupervisorError, WorkerPolicy};
@@ -281,14 +281,11 @@ impl AppStateBuilder {
         }
         let credit_runtime_sink: Arc<dyn RequestRecordPersistedSink> =
             runtime_backend.credit_runtime.clone();
-        let governance_sink: Arc<dyn RequestRecordPersistedSink> =
-            runtime_backend.api_key_governance.clone();
         let metrics_sink: Arc<dyn RequestRecordPersistedSink> = metrics.clone();
         let cost_analysis_sink: Arc<dyn RequestRecordPersistedSink> = cost_analysis.clone();
         let persisted_sink: Arc<dyn RequestRecordPersistedSink> =
             Arc::new(RequestRecordPersistedSinkFanout::new(vec![
                 credit_runtime_sink,
-                governance_sink,
                 metrics_sink,
                 cost_analysis_sink,
             ]));
@@ -348,18 +345,19 @@ impl AppStateBuilder {
                 .await
                 .expect("the direct auxiliary HTTP client must always be configured"),
         ));
-        let credit_replenishment = Arc::new(CreditReplenishmentService::new_with_credit_runtime(
+        let credit_replenishment = Arc::new(UserCreditReplenishmentService::new(
             Arc::clone(&database),
             cost_analysis_timezone.timezone(),
-            Arc::clone(&runtime_backend.credit_runtime),
+            runtime_backend.credit_runtime.clone(),
         ));
         let admin = Arc::new(
-            AdminServices::new_with_credit_runtime(
+            AdminServices::new_with_runtimes(
                 Arc::clone(&catalog),
                 Arc::clone(&secret_encryption),
                 Arc::clone(&fx_rate),
                 cost_analysis_timezone,
                 Arc::clone(&runtime_backend.credit_runtime),
+                Arc::clone(&runtime_backend.user_governance),
             )
             .await,
         );
@@ -368,7 +366,6 @@ impl AppStateBuilder {
             Arc::clone(&runtime_backend.provider_key_cursor_store),
         )
         .await;
-        lifecycle.register_task(TaskId::ApiKeyGovernanceReconciliation, true)?;
         lifecycle.register_task(TaskId::MetricsReconciliation, metrics.config().enabled)?;
         lifecycle.register_task(TaskId::CostAnalysisReconciliation, true)?;
         lifecycle.register_task(TaskId::FxRateRefresh, worker_policy.fx_rate)?;
@@ -412,7 +409,9 @@ impl AppStateBuilder {
         let runtime = RuntimeContext {
             credit_runtime: Arc::clone(&runtime_backend.credit_runtime),
             provider_key_selector,
+            #[cfg(test)]
             api_key_governance: Arc::clone(&runtime_backend.api_key_governance),
+            user_governance: Arc::clone(&runtime_backend.user_governance),
             backend_status: Arc::new(runtime_backend.status),
             backend_health: Arc::new(runtime_backend.health),
         };

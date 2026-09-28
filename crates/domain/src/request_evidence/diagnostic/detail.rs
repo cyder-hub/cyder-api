@@ -202,6 +202,7 @@ impl AclDecisionDetailV1 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum GovernanceDimensionV1 {
+    UserEnabled,
     Rpm,
     Concurrency,
     DailyRequests,
@@ -212,6 +213,7 @@ pub enum GovernanceDimensionV1 {
 impl GovernanceDimensionV1 {
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::UserEnabled => "USER_ENABLED",
             Self::Rpm => "RPM",
             Self::Concurrency => "CONCURRENCY",
             Self::DailyRequests => "DAILY_REQUESTS",

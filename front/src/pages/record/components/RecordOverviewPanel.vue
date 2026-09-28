@@ -16,7 +16,7 @@
         <dl class="mt-4 grid gap-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
           <Field :label="t('recordV2.requestId')" :value="record.request_id" mono />
           <Field :label="t('recordPage.table.model')" :value="record.requested_model_name" />
-          <Field :label="t('recordPage.table.apiKey')" :value="record.api_key_name" />
+          <Field :label="t('recordPage.table.user')" :value="record.user_name" />
           <Field :label="t('recordPage.table.time')" :value="formatDate(record.received_at)" />
           <Field :label="t('recordPage.detail.fields.totalDuration')" :value="formatMilliseconds(record.total_duration_ms)" mono />
           <Field v-if="record.first_response_body_after_ms != null" :label="t('recordV2.firstResponseBody')" :value="formatMilliseconds(record.first_response_body_after_ms)" mono />

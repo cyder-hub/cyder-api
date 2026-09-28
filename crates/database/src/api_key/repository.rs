@@ -95,6 +95,7 @@ impl ApiKeyRepository {
     /// Resolves an active verifier and its settled account balance through the
     /// dedicated single-statement read model. Revoked credentials have no hash
     /// and therefore resolve as absent under the existing identity rules.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn get_account_balance_snapshot_by_hash(
         database: &DatabaseRuntime,
         api_key_hash_value: &str,
@@ -211,6 +212,7 @@ impl ApiKeyRepository {
         ApiKeyAclRuleRepository::list_by_api_key_id(database, id_value).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn create_issued(
         database: &DatabaseRuntime,
         payload: &CreateApiKeyPayload,
@@ -412,6 +414,7 @@ impl ApiKeyRepository {
         Self::get_detail(database, issuance_id).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn update_metadata(
         database: &DatabaseRuntime,
         id_value: i64,
@@ -612,6 +615,7 @@ impl ApiKeyRepository {
         Self::get_detail(database, id_value).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn delete(database: &DatabaseRuntime, id_value: i64) -> DbResult<usize> {
         let existing = Self::get_by_id(database, id_value).await?;
         super::ApiKeyVersionedWriter::delete_and_close_account(
@@ -643,6 +647,7 @@ impl ApiKeyRepository {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn rotate_issued(
         database: &DatabaseRuntime,
         id_value: i64,
@@ -757,6 +762,7 @@ impl ApiKeyRepository {
         Self::get_by_id(database, id_value).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[cfg(any(test, feature = "test-support"))]
     pub async fn rotate_key(database: &DatabaseRuntime, id_value: i64) -> DbResult<ApiKeyReveal> {
         let secret = generate_api_key_secret();
@@ -1023,6 +1029,7 @@ async fn load_keys(database: &DatabaseRuntime, active_only: bool) -> DbResult<Ve
         .await
 }
 
+#[cfg(any(test, feature = "test-support"))]
 async fn load_credit_summary(
     database: &DatabaseRuntime,
     api_key_id: i64,
@@ -1036,4 +1043,71 @@ async fn load_credit_summary(
             })
         })
         .await
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+async fn load_credit_summary(
+    database: &DatabaseRuntime,
+    api_key_id: i64,
+) -> DbResult<ApiKeyCreditAccountSummary> {
+    let key = crate::user::UserKeyRepository::get_by_id(database, api_key_id)
+        .await
+        .map_err(|error| {
+            PersistenceError::InternalServerError(Some(format!(
+                "API Key {api_key_id} has no User owner: {error}"
+            )))
+        })?;
+    let account = crate::user::UserRepository::get(database, key.user_id)
+        .await
+        .map_err(|error| {
+            PersistenceError::InternalServerError(Some(format!(
+                "User {} has no wallet: {error}",
+                key.user_id
+            )))
+        })?;
+    let available_amount_micros =
+        picos_to_json_safe_micros(i128::from(account.available_amount_picos)).map_err(|error| {
+            PersistenceError::InternalServerError(Some(format!(
+                "User wallet balance cannot cross Manager JSON boundary: {error}"
+            )))
+        })?;
+    let consumed_amount_micros =
+        picos_to_json_safe_micros(i128::from(account.consumed_amount_picos)).map_err(|error| {
+            PersistenceError::InternalServerError(Some(format!(
+                "User wallet consumption cannot cross Manager JSON boundary: {error}"
+            )))
+        })?;
+    let plan =
+        crate::credit_replenishment::user::UserCreditReplenishmentRepository::load_by_account(
+            database,
+            account.account_id,
+        )
+        .await
+        .map_err(|error| {
+            PersistenceError::InternalServerError(Some(format!(
+                "User wallet plan is unavailable: {error}"
+            )))
+        })?;
+    Ok(ApiKeyCreditAccountSummary {
+        id: account.account_id,
+        currency_code: account.currency,
+        status: account.account_status,
+        revision: account.account_revision,
+        balance_revision: account.balance_revision,
+        available_amount_micros,
+        available_sub_micro_nonzero: account.available_amount_picos != 0
+            && available_amount_micros == 0,
+        consumed_amount_micros,
+        consumed_sub_micro_nonzero: account.consumed_amount_picos != 0
+            && consumed_amount_micros == 0,
+        is_negative: account.available_amount_picos < 0,
+        unknown_exposure_count: u64::try_from(account.unknown_exposure_count).map_err(|_| {
+            PersistenceError::InternalServerError(Some(
+                "User wallet unknown exposure is negative".to_owned(),
+            ))
+        })?,
+        in_flight_count: 0,
+        replenishment_plan_revision: plan.as_ref().map(|plan| plan.revision),
+        next_replenishment_at: plan.and_then(|plan| plan.next_scheduled_at),
+    })
 }

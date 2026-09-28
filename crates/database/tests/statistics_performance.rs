@@ -642,6 +642,200 @@ async fn run_fixture(backend: Backend) {
     database.runtime().close_and_drain().await;
 }
 
+async fn seed_user_read_ownership(database: &TestDatabase, backend: Backend) {
+    let users = backend.numbers(0, 19);
+    let generated = match backend {
+        Backend::Sqlite => "VIRTUAL",
+        Backend::Postgres => "STORED",
+    };
+    database.execute_batch(format!(r#"
+        CREATE TABLE users(id BIGINT PRIMARY KEY,nickname TEXT NOT NULL,is_enabled BOOLEAN NOT NULL);
+        {users} INSERT INTO users(id,nickname,is_enabled)
+            SELECT 12000+n,'Perf User '||CAST(n AS TEXT),TRUE FROM seq;
+        ALTER TABLE api_key ADD COLUMN user_id BIGINT GENERATED ALWAYS AS (12000+((id-8000)/5)) {generated};
+        CREATE INDEX idx_api_key_user ON api_key(user_id,id);
+        ALTER TABLE request_record ADD COLUMN user_id BIGINT GENERATED ALWAYS AS (12000+((api_key_id-8000)/5)) {generated};
+        CREATE INDEX idx_request_record_user_received_at ON request_record(user_id,received_at,record_id);
+    "#)).await.unwrap();
+}
+
+async fn run_user_fixture(backend: Backend) {
+    let count = std::env::var("CYDER_STATISTICS_PERF_COUNT")
+        .ok()
+        .map(|value| value.parse::<i64>().unwrap())
+        .unwrap_or(HISTORY_REQUESTS);
+    assert!((1_000..=HISTORY_REQUESTS).contains(&count));
+    let now = chrono::Utc::now().timestamp_millis();
+    let database = match backend {
+        Backend::Sqlite => {
+            TestDatabase::new_sqlite_default("statistics-user-performance.sqlite").await
+        }
+        Backend::Postgres => {
+            let url = std::env::var("CYDER_TEST_POSTGRES_URL").expect("dedicated PostgreSQL URL");
+            TestDatabase::reset_dedicated_postgres17_schema(
+                &url,
+                "cyder_user_foundation_test",
+                "postgres",
+            );
+            TestDatabase::new_postgres(&url).await
+        }
+    };
+    seed_history(&database, backend, count, now).await;
+    seed_user_read_ownership(&database, backend).await;
+    let start = now / DAY_MS * DAY_MS - 29 * DAY_MS;
+    let display_buckets = buckets(start, now, DAY_MS);
+    let filters = StatisticsFilters {
+        user_id: Some(12001),
+        ..Default::default()
+    };
+    let raw_query = format!(
+        "SELECT COUNT(*) FROM request_record r WHERE r.user_id=12001 AND r.received_at>={start} AND r.received_at<{now}"
+    );
+    let owner_query = "SELECT id FROM api_key WHERE user_id=12001";
+    let plans = match backend {
+        Backend::Sqlite => [
+            database.sqlite_query_plan(&raw_query),
+            database.sqlite_query_plan(owner_query),
+        ],
+        Backend::Postgres => {
+            let mut connection = PgConnection::establish(database.database_url()).unwrap();
+            [raw_query.as_str(), owner_query].map(|query| {
+                diesel::sql_query(format!("EXPLAIN {query}"))
+                    .load::<PgPlanRow>(&mut connection)
+                    .unwrap()
+                    .into_iter()
+                    .map(|row| row.plan)
+                    .collect()
+            })
+        }
+    };
+    println!(
+        "{{\"user_read_plans\":{}}}",
+        serde_json::to_string(&plans).unwrap()
+    );
+    if matches!(backend, Backend::Sqlite) {
+        assert!(
+            plans[0]
+                .iter()
+                .any(|step| step.contains("idx_request_record_user_received_at"))
+        );
+        assert!(
+            plans[1]
+                .iter()
+                .any(|step| step.contains("idx_api_key_user"))
+        );
+    }
+    for _ in 0..3 {
+        StatisticsRepository::request_user_snapshot(
+            &database,
+            start,
+            now,
+            filters,
+            MoneyMetric::Valuation,
+            display_buckets.clone(),
+            10,
+        )
+        .await
+        .unwrap();
+    }
+    let mut samples = Vec::new();
+    for _ in 0..20 {
+        let started = Instant::now();
+        let snapshot = StatisticsRepository::request_user_snapshot(
+            &database,
+            start,
+            now,
+            filters,
+            MoneyMetric::Valuation,
+            display_buckets.clone(),
+            10,
+        )
+        .await
+        .unwrap();
+        assert_eq!(snapshot.request_trend.len(), display_buckets.len());
+        assert_eq!(snapshot.user.as_ref().unwrap().resources.users, 20);
+        assert!(
+            snapshot
+                .user
+                .as_ref()
+                .unwrap()
+                .ranks
+                .request_count
+                .iter()
+                .all(|rank| rank.user_id == 12001)
+        );
+        samples.push(started.elapsed().as_millis() as u64);
+    }
+    samples.sort_unstable();
+    let p95 = samples[(samples.len() * 95).div_ceil(100) - 1];
+    println!(
+        "{{\"backend\":\"{}\",\"case\":\"user_filtered\",\"request_rows\":{count},\"p95_ms\":{p95},\"samples_ms\":{samples:?}}}",
+        match backend {
+            Backend::Sqlite => "sqlite",
+            Backend::Postgres => "postgres17",
+        }
+    );
+    if count == HISTORY_REQUESTS {
+        assert!(
+            p95 <= 2_000,
+            "User snapshot P95 exceeded accepted database budget: {p95}ms"
+        );
+    }
+    let mut global_samples = Vec::new();
+    for _ in 0..3 {
+        StatisticsRepository::request_user_snapshot(
+            &database,
+            start,
+            now,
+            StatisticsFilters::default(),
+            MoneyMetric::Valuation,
+            display_buckets.clone(),
+            10,
+        )
+        .await
+        .unwrap();
+    }
+    for _ in 0..20 {
+        let started = Instant::now();
+        let snapshot = StatisticsRepository::request_user_snapshot(
+            &database,
+            start,
+            now,
+            StatisticsFilters::default(),
+            MoneyMetric::Valuation,
+            display_buckets.clone(),
+            10,
+        )
+        .await
+        .unwrap();
+        assert_eq!(snapshot.request_trend.len(), display_buckets.len());
+        assert_eq!(snapshot.user.as_ref().unwrap().resources.users, 20);
+        if count == HISTORY_REQUESTS {
+            assert_eq!(
+                snapshot.user.as_ref().unwrap().ranks.request_count.len(),
+                10
+            );
+        }
+        global_samples.push(started.elapsed().as_millis() as u64);
+    }
+    global_samples.sort_unstable();
+    let global_p95 = global_samples[(global_samples.len() * 95).div_ceil(100) - 1];
+    println!(
+        "{{\"backend\":\"{}\",\"case\":\"user_global\",\"request_rows\":{count},\"p95_ms\":{global_p95},\"samples_ms\":{global_samples:?}}}",
+        match backend {
+            Backend::Sqlite => "sqlite",
+            Backend::Postgres => "postgres17",
+        }
+    );
+    if count == HISTORY_REQUESTS {
+        assert!(
+            global_p95 <= 2_000,
+            "global User snapshot P95 exceeded accepted database budget: {global_p95}ms"
+        );
+    }
+    database.runtime().close_and_drain().await;
+}
+
 #[tokio::test]
 #[ignore = "million-row SQLite capacity acceptance; run explicitly with --ignored --nocapture"]
 async fn sqlite_statistics_million_history_snapshot_budget() {
@@ -652,6 +846,18 @@ async fn sqlite_statistics_million_history_snapshot_budget() {
 #[ignore = "guarded PostgreSQL 17 million-row capacity acceptance; run explicitly"]
 async fn postgres17_statistics_million_history_snapshot_budget() {
     run_fixture(Backend::Postgres).await;
+}
+
+#[tokio::test]
+#[ignore = "million-row User statistics capacity acceptance; run explicitly"]
+async fn sqlite_user_statistics_million_history_snapshot_budget() {
+    run_user_fixture(Backend::Sqlite).await;
+}
+
+#[tokio::test]
+#[ignore = "dedicated PostgreSQL 17 million-row User statistics capacity acceptance"]
+async fn postgres17_user_statistics_million_history_snapshot_budget() {
+    run_user_fixture(Backend::Postgres).await;
 }
 
 async fn run_cold_rebuild_state(backend: Backend) {

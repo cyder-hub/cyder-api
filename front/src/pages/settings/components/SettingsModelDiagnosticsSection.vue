@@ -12,21 +12,19 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { getApiKeyList } from "@/services/apiKeys";
+import { listUserKeyOptions } from "@/services/users";
 import {
   getModelDiagnosticSettings,
   updateModelDiagnosticSettings,
 } from "@/services/modelDiagnostics";
-import type {
-  ApiKeyItem,
-  ModelDiagnosticSettings,
-} from "@/services/types";
+import type { ModelDiagnosticSettings } from "@/services/types";
+import type { UserKeyOption } from "@/services/types/users";
 import { toastController } from "@/services/uiFeedback";
 
 const NONE = "NONE";
 const { t } = useI18n();
 const settings = ref<ModelDiagnosticSettings | null>(null);
-const apiKeys = ref<ApiKeyItem[]>([]);
+const apiKeys = ref<UserKeyOption[]>([]);
 const selected = ref(NONE);
 const loading = ref(true);
 const saving = ref(false);
@@ -34,10 +32,12 @@ const error = ref<string | null>(null);
 const conflict = ref(false);
 let controller: AbortController | null = null;
 
-const isExpired = (key: ApiKeyItem) => key.expires_at != null && key.expires_at <= Date.now();
-const selectable = (key: ApiKeyItem) => key.is_enabled && !isExpired(key);
-const keyLabel = (key: Pick<ApiKeyItem, "name" | "key_prefix" | "key_last4">) =>
+const isExpired = (key: UserKeyOption["key"]) => key.expires_at != null && key.expires_at <= Date.now();
+const selectable = (option: UserKeyOption) => option.owner.is_enabled && option.key.is_enabled && !isExpired(option.key);
+const keyLabel = (key: { name: string; key_prefix: string; key_last4: string }) =>
   `${key.name} · ${key.key_prefix}••••${key.key_last4}`;
+const optionLabel = (option: UserKeyOption) =>
+  `${option.owner.nickname || option.owner.username} / ${keyLabel(option.key)}`;
 const dirty = computed(() => {
   if (!settings.value) return false;
   return selected.value !== String(settings.value.default_api_key_id ?? NONE);
@@ -70,12 +70,12 @@ async function load(preserveSelection?: string) {
   try {
     const [current, keys] = await Promise.all([
       getModelDiagnosticSettings(controller.signal),
-      getApiKeyList(controller.signal),
+      listUserKeyOptions(controller.signal),
     ]);
     settings.value = current;
     apiKeys.value = keys;
     const intended = preserveSelection && (
-      preserveSelection === NONE || keys.some((key) => String(key.id) === preserveSelection)
+      preserveSelection === NONE || keys.some((option) => String(option.key.id) === preserveSelection)
     ) ? preserveSelection : String(current.default_api_key_id ?? NONE);
     selected.value = intended;
   } catch (cause) {
@@ -147,12 +147,12 @@ onBeforeUnmount(() => controller?.abort());
             <SelectContent>
               <SelectItem :value="NONE">{{ t("settingsPage.modelDiagnostics.unconfigured") }}</SelectItem>
               <SelectItem
-                v-for="key in apiKeys"
-                :key="key.id"
-                :value="String(key.id)"
-                :disabled="!selectable(key)"
+                v-for="option in apiKeys"
+                :key="option.key.id"
+                :value="String(option.key.id)"
+                :disabled="!selectable(option)"
               >
-                {{ keyLabel(key) }}
+                {{ optionLabel(option) }}
               </SelectItem>
             </SelectContent>
           </Select>

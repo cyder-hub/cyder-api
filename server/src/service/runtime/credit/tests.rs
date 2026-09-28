@@ -7,19 +7,43 @@ use std::time::Duration;
 use async_trait::async_trait;
 
 use {
-    crate::service::app_state::create_test_app_state,
     crate::service::lifecycle::{TaskFailureCategory, TaskId, TaskState, TaskSupervisor},
     crate::service::request_evidence::{RequestRecordPersistedContext, RequestRecordPersistedSink},
     cyder_database::{
         TestDatabase,
-        api_key::{CreateApiKeyCreditAccountPayload, CreateApiKeyPayload, RequiredNullable},
         credit_account::{
             CreditAccountRepository, CreditAccountSnapshot, CreditProjectionSnapshot,
         },
+        user::{CreateUserInput, UserAccountSnapshot, UserRepository},
     },
-    cyder_domain::credit::AccountCurrency,
-    cyder_domain::enums::{Action, CreditAccountStatus},
+    cyder_domain::credit::{AccountCurrency, ManagerAmountMicros},
+    cyder_domain::enums::CreditAccountStatus,
 };
+
+#[path = "../../../../../crates/database/tests/fixtures/user_foundation_transition/mod.rs"]
+#[allow(dead_code)]
+mod transition;
+
+async fn candidate_user_account(
+    file_name: &str,
+    opening_balance_micros: i64,
+) -> (TestDatabase, UserAccountSnapshot) {
+    let database = TestDatabase::new_sqlite_default(file_name).await;
+    assert!(transition::apply(&database, false).unwrap());
+    let account = UserRepository::create_with_account(
+        database.runtime().as_ref(),
+        CreateUserInput {
+            username: "runtime_owner".into(),
+            nickname: "Runtime Owner".into(),
+            currency: AccountCurrency::Cny,
+            opening_balance: ManagerAmountMicros::try_new(opening_balance_micros).unwrap(),
+            created_at: 1_700_000_000_000,
+        },
+    )
+    .await
+    .unwrap();
+    (database, account)
+}
 
 use super::{
     CreditAdmissionError, CreditRuntimeAdmissionOutcome, CreditRuntimeFacts,
@@ -301,7 +325,7 @@ struct FakeSource {
 
 #[async_trait]
 impl CreditRuntimeSnapshotSource for FakeSource {
-    async fn load_account(&self, account_id: i64) -> Result<Option<CreditAccountSnapshot>, String> {
+    async fn load_account(&self, account_id: i64) -> Result<Option<CreditRuntimeFacts>, String> {
         if self.unavailable.load(Ordering::Acquire) {
             return Err("database unavailable".to_string());
         }
@@ -309,14 +333,14 @@ impl CreditRuntimeSnapshotSource for FakeSource {
             .accounts
             .iter()
             .find(|account| account.id == account_id)
-            .cloned())
+            .map(CreditRuntimeFacts::from_account))
     }
 
     async fn list_accounts(
         &self,
         after_account_id: Option<i64>,
         limit: usize,
-    ) -> Result<Vec<CreditAccountSnapshot>, String> {
+    ) -> Result<Vec<CreditRuntimeFacts>, String> {
         if self.unavailable.load(Ordering::Acquire) {
             return Err("database unavailable".to_string());
         }
@@ -325,7 +349,7 @@ impl CreditRuntimeSnapshotSource for FakeSource {
             .iter()
             .filter(|account| account.id > after_account_id.unwrap_or(0))
             .take(limit)
-            .cloned()
+            .map(CreditRuntimeFacts::from_account)
             .collect())
     }
 }
@@ -616,6 +640,7 @@ async fn persisted_credit_snapshot_replaces_projection_without_releasing_in_flig
             api_key_id: committed.api_key_id,
             completed_at: 2_000,
             credit_account: Some(committed.clone()),
+            user_account: None,
             final_error_stage: None,
             response_visibility: cyder_domain::enums::ResponseVisibility::HeadersCommitted,
         })
@@ -686,6 +711,7 @@ async fn post_commit_publish_failure_converges_without_releasing_or_mutating_cre
                 api_key_id: committed.api_key_id,
                 completed_at: 2_000,
                 credit_account: Some(committed.clone()),
+                user_account: None,
                 final_error_stage: None,
                 response_visibility: cyder_domain::enums::ResponseVisibility::HeadersCommitted,
             })
@@ -776,44 +802,20 @@ async fn recovered_primary_cannot_admit_an_older_positive_balance_than_fallback(
 
 #[tokio::test]
 async fn real_database_seeds_a_cache_miss_and_reconciliation_reads_authoritative_page() {
-    let database = TestDatabase::new_sqlite_default("r76-credit-runtime-db-seed.sqlite").await;
-    let app_state = create_test_app_state(database).await;
-    let created = app_state
-        .admin()
-        .api_key
-        .create_api_key(CreateApiKeyPayload {
-            name: "runtime-db-seed".to_string(),
-            description: None,
-            default_action: Some(Action::Allow),
-            is_enabled: Some(true),
-            expires_at: None,
-            rate_limit_rpm: None,
-            max_concurrent_requests: None,
-            quota_daily_requests: None,
-            quota_daily_tokens: None,
-            quota_monthly_tokens: None,
-            acl_rules: None,
-            credit_account: CreateApiKeyCreditAccountPayload {
-                currency_code: AccountCurrency::Cny,
-                opening_balance_micros: 1,
-                replenishment_plan: RequiredNullable(None),
-            },
-        })
-        .await
-        .unwrap();
+    let (database, account) = candidate_user_account("r102-credit-runtime-db-seed.sqlite", 1).await;
     let isolated = CreditRuntimeService::new(
-        Arc::clone(&app_state.database()),
+        database.runtime(),
         Arc::new(MemoryCreditRuntimeStore::default()),
     );
     assert!(
         isolated
-            .snapshot(created.detail.credit_account.id)
+            .snapshot(account.account_id)
             .await
             .unwrap()
             .is_none()
     );
     let lease = isolated
-        .admit(created.detail.credit_account.id)
+        .admit(account.account_id)
         .await
         .expect("DB facts must seed a runtime cache miss");
     lease.release().await;
@@ -824,36 +826,13 @@ async fn real_database_seeds_a_cache_miss_and_reconciliation_reads_authoritative
 
 #[tokio::test]
 async fn real_database_reconciliation_rebuilds_projection_before_runtime_publish() {
-    let database =
-        TestDatabase::new_sqlite_default("r76-credit-runtime-projection-rebuild.sqlite").await;
-    let app_state = create_test_app_state(database.clone()).await;
-    let created = app_state
-        .admin()
-        .api_key
-        .create_api_key(CreateApiKeyPayload {
-            name: "runtime-projection-rebuild".to_string(),
-            description: None,
-            default_action: Some(Action::Allow),
-            is_enabled: Some(true),
-            expires_at: None,
-            rate_limit_rpm: None,
-            max_concurrent_requests: None,
-            quota_daily_requests: None,
-            quota_daily_tokens: None,
-            quota_monthly_tokens: None,
-            acl_rules: None,
-            credit_account: CreateApiKeyCreditAccountPayload {
-                currency_code: AccountCurrency::Cny,
-                opening_balance_micros: 7,
-                replenishment_plan: RequiredNullable(None),
-            },
-        })
-        .await
-        .unwrap();
-    let expected = CreditAccountRepository::load(&database, created.detail.credit_account.id)
-        .await
-        .unwrap()
-        .unwrap();
+    let (database, expected) =
+        candidate_user_account("r102-credit-runtime-projection-rebuild.sqlite", 7).await;
+    let original_projection =
+        CreditAccountRepository::audit_user_projection(&database, expected.account_id)
+            .await
+            .unwrap()
+            .stored;
     database
         .execute_unbounded_fixture_batch(format!(
             "UPDATE credit_balance_projection
@@ -863,10 +842,11 @@ async fn real_database_reconciliation_rebuilds_projection_before_runtime_publish
                  unknown_exposure_count = 5,
                  updated_at = updated_at + 1
              WHERE credit_account_id = {}",
-            expected.id
+            expected.account_id
         ))
-        .await;
-    let corrupt = CreditAccountRepository::audit_projection(&database, expected.id)
+        .await
+        .unwrap();
+    let corrupt = CreditAccountRepository::audit_user_projection(&database, expected.account_id)
         .await
         .unwrap();
     assert!(!corrupt.consistent);
@@ -882,21 +862,25 @@ async fn real_database_reconciliation_rebuilds_projection_before_runtime_publish
     assert_eq!(result.repaired, 1);
     assert_eq!(result.failed, 0);
 
-    let repaired = CreditAccountRepository::audit_projection(&database, expected.id)
+    let repaired = CreditAccountRepository::audit_user_projection(&database, expected.account_id)
         .await
         .unwrap();
     assert!(repaired.consistent);
     assert_eq!(repaired.transaction_count, 1);
     assert_eq!(repaired.settlement_count, 0);
-    assert_eq!(repaired.stored, expected.projection);
-    let runtime = isolated.snapshot(expected.id).await.unwrap().unwrap();
+    assert_eq!(repaired.stored, original_projection);
+    let runtime = isolated
+        .snapshot(expected.account_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         runtime.facts.revision.projection,
-        expected.projection.revision
+        original_projection.revision
     );
     assert_eq!(
         runtime.facts.available_amount_picos,
-        expected.projection.available_amount_picos
+        original_projection.available_amount_picos
     );
     assert_eq!(runtime.facts.consumed_amount_picos, 0);
     assert_eq!(runtime.facts.unknown_exposure_count, 0);
@@ -905,44 +889,21 @@ async fn real_database_reconciliation_rebuilds_projection_before_runtime_publish
 
 #[tokio::test]
 async fn real_redis_connection_outage_uses_database_seeded_memory_fallback() {
-    let database = TestDatabase::new_sqlite_default("r76-credit-runtime-redis-outage.sqlite").await;
-    let app_state = create_test_app_state(database).await;
-    let created = app_state
-        .admin()
-        .api_key
-        .create_api_key(CreateApiKeyPayload {
-            name: "runtime-redis-outage".to_string(),
-            description: None,
-            default_action: Some(Action::Allow),
-            is_enabled: Some(true),
-            expires_at: None,
-            rate_limit_rpm: None,
-            max_concurrent_requests: None,
-            quota_daily_requests: None,
-            quota_daily_tokens: None,
-            quota_monthly_tokens: None,
-            acl_rules: None,
-            credit_account: CreateApiKeyCreditAccountPayload {
-                currency_code: AccountCurrency::Cny,
-                opening_balance_micros: 1,
-                replenishment_plan: RequiredNullable(None),
-            },
-        })
-        .await
-        .unwrap();
+    let (database, account) =
+        candidate_user_account("r102-credit-runtime-redis-outage.sqlite", 1).await;
     let manager = bb8_redis::RedisConnectionManager::new("redis://127.0.0.1:1").unwrap();
     let unavailable_pool = bb8::Pool::builder()
         .connection_timeout(Duration::from_millis(20))
         .build_unchecked(manager);
     let service = CreditRuntimeService::new(
-        Arc::clone(&app_state.database()),
+        database.runtime(),
         Arc::new(RedisCreditRuntimeStore::new(
             unavailable_pool,
             "cyder:test:outage:",
         )),
     );
     let lease = service
-        .admit(created.detail.credit_account.id)
+        .admit(account.account_id)
         .await
         .expect("Redis outage with DB available must admit through fallback");
     lease.release().await;

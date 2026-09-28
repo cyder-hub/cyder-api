@@ -63,9 +63,16 @@ const ready = new Promise((resolve, reject) => { readyResolve = resolve; readyRe
 let readiness = "";
 testProcess.stdout.on("data", (chunk) => {
   readiness += chunk.toString();
-  const match = readiness.match(/STATISTICS_LOAD_READY=(\{[^\r\n]+\})/);
-  if (match) {
-    readyResolve(JSON.parse(match[1]));
+  const marker = "STATISTICS_LOAD_READY=";
+  const start = readiness.indexOf(marker);
+  const end = start < 0 ? -1 : readiness.indexOf("\n", start);
+  if (end >= 0) {
+    const line = readiness.slice(start + marker.length, end).trim();
+    try {
+      readyResolve(JSON.parse(line));
+    } catch {
+      readyReject(new Error("load fixture emitted an invalid readiness line"));
+    }
     readiness = "";
   } else if (readiness.length > 16_000) {
     readiness = readiness.slice(-4_000);
@@ -207,14 +214,15 @@ async function run() {
   const proxyRequest = async (index) => {
     const started = performance.now();
     const launchedAt = Date.now();
+    const credential = fixture.proxy_keys[index % fixture.proxy_keys.length];
     const response = await fetch(`${base}/ai/openai/v1/chat/completions`, {
       method: "POST",
-      headers: { Authorization: `Bearer ${fixture.proxy_key}`, "Content-Type": "application/json" },
+      headers: { Authorization: `Bearer ${credential.secret}`, "Content-Type": "application/json" },
       body: JSON.stringify({ model: fixture.model, messages: [{ role: "user", content: `load ${index}` }] }),
       signal: AbortSignal.timeout(60_000),
     });
-    await response.arrayBuffer();
-    return { status: response.status, ms: performance.now() - started, requestId: response.headers.get("x-request-id"), launchedAt, at: Date.now() };
+    const responseBody = await response.text();
+    return { status: response.status, ms: performance.now() - started, requestId: response.headers.get("x-request-id"), userId: credential.user_id, keyId: credential.key_id, launchedAt, at: Date.now(), errorBody: response.status >= 400 ? responseBody.slice(0, 500) : undefined };
   };
   let chrome;
   let cdp;
@@ -270,13 +278,15 @@ async function run() {
         proxy_latency_histogram_ms: histogram(proxy.map((result) => result.ms).filter(Number.isFinite)),
         slow_proxy_samples: proxy.filter((result) => result.ms > 1_000).slice(0, 20)
           .map(({ status, ms, launchedAt, at }) => ({ status, ms, launchedAt, at })),
+        proxy_error_samples: proxy.filter((result) => result.status !== 200).slice(0, 5)
+          .map(({ status, errorBody }) => ({ status, errorBody })),
         launch_rate_by_second: Array.from({ length: seconds }, (_, second) =>
           proxy.filter((result) => result.launchedAt >= startedAt + second * 1000 && result.launchedAt < startedAt + (second + 1) * 1000).length),
         manager_home_p95_ms: p95(manager.home.filter((result) => result.status === 200).map((result) => result.ms)),
         manager_usage_p95_ms: p95(manager.usage.filter((result) => result.status === 200).map((result) => result.ms)),
         manager_home_statuses: manager.home.map((result) => result.status),
         manager_usage_statuses: manager.usage.map((result) => result.status),
-        responses: proxy.map((result) => ({ requestId: result.requestId, status: result.status, launchedAt: result.launchedAt, at: result.at })),
+        responses: proxy.map((result) => ({ requestId: result.requestId, status: result.status, userId: result.userId, keyId: result.keyId, launchedAt: result.launchedAt, at: result.at })),
       });
       states.push({ phase, at: Date.now(), ...await getState() });
       if (phase === "baseline") {
@@ -292,6 +302,26 @@ async function run() {
     const activeIds = new Set(active.responses.map((response) => response.requestId).filter(Boolean));
     const activeCommits = commits.filter((row) => activeIds.has(row.request_id))
       .sort((a, b) => a.persisted_at - b.persisted_at || a.record_id - b.record_id);
+    const expectedByRequest = new Map(phases.flatMap((phase) => phase.responses)
+      .map((response) => [response.requestId, response]));
+    const wrongOwnerCommits = commits.filter((row) => {
+      const expected = expectedByRequest.get(row.request_id);
+      return expected && row.user_id !== expected.userId;
+    });
+    const expectedUserCounts = new Map(fixture.proxy_keys.map((key) => [key.user_id, 0]));
+    for (const response of phases.flatMap((phase) => phase.responses)) {
+      expectedUserCounts.set(response.userId, expectedUserCounts.get(response.userId) + 1);
+    }
+    const userReadbacks = [];
+    for (const [userId, expectedCount] of expectedUserCounts) {
+      const now = Date.now();
+      const result = await post("/ai/manager/api/statistics/usage", {
+        range: { start_ms: now - 30 * 86_400_000, end_ms: now },
+        metric: "WALLET_DEBIT",
+        filters: { user_id: userId },
+      });
+      userReadbacks.push({ user_id: userId, expected_count: expectedCount, status: result.status, actual_count: result.data?.request?.total_count ?? null });
+    }
     const initialCount = visual[0]?.count ?? null;
     const freshness = activeCommits.map((row, index) => {
       const observed = visual.find((entry) => entry.count >= initialCount + index + 1);
@@ -313,13 +343,19 @@ async function run() {
       fanout_diagnostics: testTail.split("\n").filter((line) => line.includes("statistics_fanout_slow")).slice(-20),
       fanout_failures: testTail.split("\n").filter((line) => line.includes("statistics_fanout_failure")).slice(-30),
       cost_analysis_failures: testTail.split("\n").filter((line) => line.includes("cost_analysis_projection_failure")).slice(-10),
+      runtime_error_tail: testTail.split("\n").filter((line) => /error|ERROR/.test(line)).slice(-20),
       freshness: { total_commit_rows: commits.length, active_request_ids: activeIds.size, committed: activeCommits.length, observed: freshness.filter(Number.isFinite).length, p50_ms: p50(freshness.filter(Number.isFinite)), p95_ms: p95(freshness.filter(Number.isFinite)), max_ms: freshness.filter(Number.isFinite).length ? Math.max(...freshness.filter(Number.isFinite)) : null },
+      user_ownership: { wrong_commit_count: wrongOwnerCommits.length, readbacks: userReadbacks },
+      terminal_errors: commits.filter((row) => row.status !== "SUCCESS").slice(0, 20)
+        .map(({ status, error_code, error_summary, terminal_stage }) => ({ status, error_code, error_summary, terminal_stage })),
       proxy_regression: { baseline_p95_ms: baselineP95, visible_p95_ms: visibleP95, delta_ms: visibleP95 - baselineP95, allowed_ms: allowedRegression },
     };
     const failures = [];
     if (phases.some((phase) => phase.statuses[200] !== phase.sent)) failures.push("proxy request failure");
     if (activeIds.size !== active.sent) failures.push("proxy request IDs missing");
     if (activeCommits.length !== active.sent) failures.push("terminal commits missing");
+    if (wrongOwnerCommits.length) failures.push("terminal User attribution mismatch");
+    if (userReadbacks.some((row) => row.status !== 200 || Number(row.actual_count) !== row.expected_count)) failures.push("User statistics isolation mismatch");
     if (active.manager_home_statuses.some((status) => status !== 200) || !active.manager_home_statuses.length) failures.push("home API failure");
     if (active.manager_usage_statuses.some((status) => status !== 200) || !active.manager_usage_statuses.length) failures.push("usage API failure");
     if (active.manager_home_p95_ms > 1_000) failures.push("home P95 > 1s");

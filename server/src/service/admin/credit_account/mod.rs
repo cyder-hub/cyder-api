@@ -247,12 +247,14 @@ pub struct CreditAdjustmentResultView {
 }
 
 #[derive(Clone)]
+#[cfg(test)]
 pub struct CreditAccountAdminService {
     mutation_runner: Arc<AdminMutationRunner>,
     replenishment_timezone: chrono_tz::Tz,
     credit_runtime: Arc<CreditRuntimeService>,
 }
 
+#[cfg(test)]
 impl CreditAccountAdminService {
     pub(crate) fn new(
         mutation_runner: Arc<AdminMutationRunner>,
@@ -689,9 +691,9 @@ fn project_detail(
     })
 }
 
-fn project_plan(
+pub(crate) fn project_plan(
     plan: &CreditReplenishmentPlanSnapshot,
-) -> Result<CreditReplenishmentPlanView, CreditAccountAdminError> {
+) -> Result<CreditReplenishmentPlanView, MoneyOutputError> {
     let amount_micros = picos_to_json_safe_micros(i128::from(plan.latest_version.amount_picos))?;
     let cap_micros = plan
         .latest_version
@@ -748,13 +750,13 @@ fn project_transaction(
     })
 }
 
+#[cfg(test)]
 mod consumption;
 
+#[cfg(test)]
 pub use consumption::{
     CreditConsumptionAccountView, CreditConsumptionCoverage, CreditConsumptionInterval,
     CreditConsumptionQueryRequest, CreditConsumptionQueryResponse,
-    CreditConsumptionSettlementState, CreditConsumptionTrendPoint,
+    CreditConsumptionSettlementState, CreditConsumptionTrendPoint, UserConsumptionAccountView,
+    UserConsumptionQueryRequest, UserConsumptionQueryResponse,
 };
-
-#[cfg(test)]
-mod tests;

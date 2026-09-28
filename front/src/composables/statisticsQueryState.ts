@@ -101,10 +101,10 @@ export function decodeStatisticsSelection(search: string, page: StatisticsPageKi
   }
   const model_id = positiveId(params.get("st_model"));
   const provider_id = model_id ? undefined : positiveId(params.get("st_provider"));
-  const api_key_id = positiveId(params.get("st_api_key"));
+  const user_id = positiveId(params.get("st_user"));
   if (model_id) selection.filters.model_id = model_id;
   if (provider_id) selection.filters.provider_id = provider_id;
-  if (api_key_id) selection.filters.api_key_id = api_key_id;
+  if (user_id) selection.filters.user_id = user_id;
   const protocol = params.get("st_protocol");
   if (protocol && PROTOCOLS.includes(protocol as typeof PROTOCOLS[number])) {
     selection.filters.protocol = protocol as typeof PROTOCOLS[number];
@@ -139,7 +139,7 @@ export function encodeStatisticsSelection(selection: StatisticsSelection, page: 
   }
   const filters = selection.filters;
   for (const [key, value] of [
-    ["st_provider", filters.provider_id], ["st_model", filters.model_id], ["st_api_key", filters.api_key_id],
+    ["st_provider", filters.provider_id], ["st_model", filters.model_id], ["st_user", filters.user_id],
     ["st_protocol", filters.protocol], ["st_operation", filters.operation],
     ["st_wallet", filters.wallet], ["st_cost", filters.cost],
   ] as const) {

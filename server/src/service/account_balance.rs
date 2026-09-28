@@ -1,10 +1,14 @@
 use std::sync::Arc;
 
 use chrono::Utc;
-use cyder_database::{api_key::ApiKeyRepository, runtime::DatabaseRuntime};
+use cyder_database::{
+    runtime::DatabaseRuntime,
+    user::{UserKeyRepository, UserRepository},
+};
 use cyder_domain::{
-    api_key::{ApiKeyAuthenticationState, classify_api_key_authentication_snapshot, hash_api_key},
+    api_key::hash_api_key,
     credit::{AccountCurrency, format_picos_decimal},
+    enums::CreditAccountStatus,
 };
 
 use crate::service::app_state::AppState;
@@ -43,34 +47,27 @@ impl AccountBalanceService {
             .register_proxy_request()
             .map_err(|_| AccountBalanceError::ServiceUnavailable)?;
         let api_key_hash = hash_api_key(api_key_secret);
-        let snapshot =
-            ApiKeyRepository::get_account_balance_snapshot_by_hash(&self.database, &api_key_hash)
-                .await
-                .map_err(|_| AccountBalanceError::ServiceUnavailable)?
-                .ok_or(AccountBalanceError::InvalidApiKey)?;
-
-        match classify_api_key_authentication_snapshot(
-            &snapshot.name,
-            snapshot.is_enabled,
-            snapshot.expires_at,
-            snapshot.is_deleted,
-            Utc::now().timestamp_millis(),
-        ) {
-            ApiKeyAuthenticationState::Active => {}
-            ApiKeyAuthenticationState::Disabled { .. } => {
-                return Err(AccountBalanceError::ApiKeyDisabled);
-            }
-            ApiKeyAuthenticationState::Expired { .. } => {
-                return Err(AccountBalanceError::ApiKeyExpired);
-            }
-            ApiKeyAuthenticationState::InvalidOrDeleted => {
-                return Err(AccountBalanceError::InvalidApiKey);
-            }
+        let key = UserKeyRepository::get_by_hash(&self.database, &api_key_hash)
+            .await
+            .map_err(|_| AccountBalanceError::ServiceUnavailable)?
+            .ok_or(AccountBalanceError::InvalidApiKey)?;
+        if !key.is_enabled || !key.user_enabled {
+            return Err(AccountBalanceError::ApiKeyDisabled);
         }
-
-        let account = snapshot
-            .account
-            .ok_or(AccountBalanceError::AccountUnavailable)?;
+        if key
+            .expires_at
+            .is_some_and(|expires_at| expires_at <= Utc::now().timestamp_millis())
+        {
+            return Err(AccountBalanceError::ApiKeyExpired);
+        }
+        let account = UserRepository::get(&self.database, key.user_id)
+            .await
+            .map_err(|_| AccountBalanceError::AccountUnavailable)?;
+        if account.account_id != key.account_id
+            || account.account_status != CreditAccountStatus::Open
+        {
+            return Err(AccountBalanceError::AccountUnavailable);
+        }
         Ok(AccountBalanceView {
             balance: format_picos_decimal(account.available_amount_picos),
             currency: account.currency,

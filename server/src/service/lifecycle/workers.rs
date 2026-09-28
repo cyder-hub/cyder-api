@@ -13,7 +13,6 @@ pub(super) fn start(lifecycle: &Arc<AppLifecycle>, app_state: &Arc<AppState>) {
     }
     app_state.artifact_reconciler().start();
     spawn_catalog_memory_cache_cleanup(lifecycle, app_state);
-    spawn_api_key_governance_reconciliation(lifecycle, app_state);
     spawn_metrics_reconciliation(lifecycle, app_state);
     spawn_cost_analysis_reconciliation(lifecycle, app_state);
     spawn_manager_session_cleanup(lifecycle, app_state);
@@ -95,12 +94,7 @@ fn spawn_credit_replenishment(lifecycle: &AppLifecycle, app_state: &AppState) {
     let service = Arc::clone(app_state.credit_replenishment());
     let cancellation = lifecycle.registry.cancellation();
     let handle = reporter.spawn(async move {
-        crate::service::credit_replenishment::run_supervised_credit_replenishment_worker(
-            service,
-            cancellation,
-            worker_reporter,
-        )
-        .await;
+        service.run_supervised(cancellation, worker_reporter).await;
     });
     lifecycle.registry.push_supervised(handle);
 }
@@ -119,54 +113,6 @@ fn spawn_credit_runtime_reconciliation(lifecycle: &AppLifecycle, app_state: &App
             worker_reporter,
         )
         .await;
-    });
-    lifecycle.registry.push_supervised(handle);
-}
-
-fn spawn_api_key_governance_reconciliation(lifecycle: &AppLifecycle, app_state: &Arc<AppState>) {
-    let reporter = lifecycle
-        .task_reporter(TaskId::ApiKeyGovernanceReconciliation)
-        .expect("API Key Governance reconciliation must be registered before worker startup");
-    let worker_reporter = reporter.clone();
-    let app_state = Arc::clone(app_state);
-    let interval_seconds = app_state
-        .metrics()
-        .config()
-        .reconciliation_worker_interval_seconds
-        .max(1);
-    let cancellation = lifecycle.registry.cancellation();
-    let handle = reporter.spawn({
-        let app_state = Arc::clone(&app_state);
-        async move {
-            let mut interval =
-                tokio::time::interval(std::time::Duration::from_secs(interval_seconds));
-            loop {
-                tokio::select! {
-                    biased;
-                    () = cancellation.cancelled() => break,
-                    _ = interval.tick() => {}
-                }
-                match app_state
-                    .api_key_governance()
-                    .reconcile_current_rollups()
-                    .await
-                {
-                    Ok(reconciled) => {
-                        worker_reporter.report_tick_outcome(TaskTickOutcome::Succeeded);
-                        if reconciled > 0 {
-                            crate::debug_event!(
-                                "api_key_governance.rollup_reconciliation_completed",
-                                reconciled_api_keys = reconciled,
-                            );
-                        }
-                    }
-                    Err(_error) => {
-                        worker_reporter.report_tick_outcome(TaskTickOutcome::Failed);
-                        crate::warn_event!("api_key_governance.rollup_reconciliation_failed",)
-                    }
-                }
-            }
-        }
     });
     lifecycle.registry.push_supervised(handle);
 }

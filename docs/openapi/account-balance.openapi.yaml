@@ -3,14 +3,14 @@ info:
   title: Cyder downstream account balance API
   version: 1.0.0
   description: >-
-    Read-only view of the settled credit-account balance belonging to the
-    authenticated downstream API key. The configured application base_path is
+    Read-only view of the settled User wallet balance belonging to the
+    authenticated downstream API Key's User. The configured application base_path is
     prepended to the path below (default: /ai).
 paths:
   /account/balance:
     get:
       operationId: getOwnAccountBalance
-      summary: Read the authenticated API key's settled account balance
+      summary: Read the authenticated API Key's owning User wallet balance
       description: >-
         This operation does not consume generation quotas or concurrency,
         mutate the account, create evidence, settle costs, or include unposted
@@ -121,7 +121,7 @@ components:
           schema:
             $ref: '#/components/schemas/AccountBalanceError'
     ForbiddenApiKey:
-      description: The API key is disabled or expired.
+      description: The API Key or owning User is disabled, or the Key is expired.
       headers:
         Cache-Control:
           $ref: '#/components/headers/NoStore'

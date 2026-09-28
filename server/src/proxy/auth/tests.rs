@@ -22,6 +22,88 @@ use cyder_database::api_key::CreateApiKeyPayload;
 use cyder_domain::api_key::{ApiKey, ApiKeyGovernanceAdmissionError};
 use cyder_domain::enums::{Action, DownstreamProtocol, ExecutionStage};
 
+#[path = "../../../../crates/database/tests/fixtures/user_foundation_transition/mod.rs"]
+#[allow(dead_code)]
+mod user_transition;
+
+#[tokio::test]
+async fn user_foundation_auth_freezes_owner_and_rejects_disabled_user_with_warm_key_cache() {
+    use cyder_database::{
+        api_key::ApiKeyIssuance,
+        user::{CreateUserInput, CreateUserKeyInput, UserKeyRepository, UserRepository},
+    };
+    use cyder_domain::{
+        credit::{AccountCurrency, ManagerAmountMicros},
+        user::UserUpdateDraft,
+    };
+
+    let database = TestDatabase::new_sqlite_default("user-foundation-auth-owner.sqlite").await;
+    assert!(user_transition::apply(&database, false).unwrap());
+    let user = UserRepository::create_with_account(
+        database.runtime().as_ref(),
+        CreateUserInput {
+            username: "auth_owner".into(),
+            nickname: "Auth Owner".into(),
+            currency: AccountCurrency::Cny,
+            opening_balance: ManagerAmountMicros::try_new(1).unwrap(),
+            created_at: 1_700_000_000_000,
+        },
+    )
+    .await
+    .unwrap();
+    let secret = "cyder-user-foundation-auth-owner";
+    UserKeyRepository::issue(
+        database.runtime().as_ref(),
+        CreateUserKeyInput {
+            user_id: user.user.id(),
+            name: "auth-owner-key".into(),
+            description: None,
+            default_action: Action::Allow,
+            is_enabled: true,
+            expires_at: None,
+            acl_rules: Vec::new(),
+            created_at: 1_700_000_000_001,
+        },
+        &ApiKeyIssuance::new(
+            database.runtime().id_generator().generate_id(),
+            secret,
+            None,
+        ),
+    )
+    .await
+    .unwrap();
+    let app_state = create_test_app_state(database.clone()).await;
+    let accepted = check_system_api_key(&app_state, secret, ApiKeyPosition::AuthorizationHeader)
+        .await
+        .unwrap();
+    let identity = accepted
+        .user_identity
+        .expect("authenticated Key must freeze a User identity");
+    assert_eq!(identity.user_id(), user.user.id());
+    assert_eq!(identity.username().as_str(), "auth_owner");
+
+    UserRepository::update(
+        database.runtime().as_ref(),
+        user.user.id(),
+        0,
+        1_700_000_000_002,
+        UserUpdateDraft {
+            nickname: "Auth Owner".into(),
+            is_enabled: false,
+            rate_limit_rpm: None,
+            max_concurrent_requests: None,
+        },
+    )
+    .await
+    .unwrap();
+    let rejected = check_system_api_key(&app_state, secret, ApiKeyPosition::AuthorizationHeader)
+        .await
+        .err()
+        .expect("disabled User must fail despite a warm Key cache");
+    assert_eq!(rejected.code(), ProxyErrorCode::ApiKeyDisabledError);
+    database.runtime().close_and_drain().await;
+}
+
 fn governance_cache_api_key() -> CacheApiKey {
     CacheApiKey {
         id: 42,
@@ -60,6 +142,7 @@ async fn auth_events_attach_identity_and_emit_only_the_strict_typed_fields() {
             &ApiKeyCheckResult {
                 api_key: Arc::new(governance_cache_api_key()),
                 position: ApiKeyPosition::AuthorizationHeader,
+                user_identity: None,
             },
             &accepted_observation,
         );
@@ -590,13 +673,15 @@ async fn async_auth_cache_and_database_failure_contracts_are_stable() {
             .await
             .expect("api key table should become unavailable");
 
-        check_system_api_key(
+        let warm_error = check_system_api_key(
             &app_state,
             &active.reveal.api_key,
             ApiKeyPosition::AuthorizationHeader,
         )
         .await
-        .expect("warm active key must not be gated by database health");
+        .err()
+        .expect("User ownership must fail closed when the Key table is unavailable");
+        assert_eq!(warm_error.code(), ProxyErrorCode::ServerError);
 
         let unavailable_error = check_system_api_key(
             &app_state,

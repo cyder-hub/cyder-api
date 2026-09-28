@@ -19,6 +19,7 @@ use cyder_database::{
         CREDIT_RUNTIME_RECONCILIATION_PAGE_LIMIT, CreditAccountRepository, CreditAccountSnapshot,
     },
     runtime::DatabaseRuntime,
+    user::{UserAccountSnapshot, UserRepository},
 };
 
 use super::{
@@ -73,13 +74,13 @@ pub struct CreditRuntimeReconciliationResult {
 
 #[async_trait]
 pub trait CreditRuntimeSnapshotSource: Send + Sync {
-    async fn load_account(&self, account_id: i64) -> Result<Option<CreditAccountSnapshot>, String>;
+    async fn load_account(&self, account_id: i64) -> Result<Option<CreditRuntimeFacts>, String>;
 
     async fn list_accounts(
         &self,
         after_account_id: Option<i64>,
         limit: usize,
-    ) -> Result<Vec<CreditAccountSnapshot>, String>;
+    ) -> Result<Vec<CreditRuntimeFacts>, String>;
 }
 
 struct DatabaseCreditRuntimeSnapshotSource {
@@ -89,49 +90,52 @@ struct DatabaseCreditRuntimeSnapshotSource {
 impl DatabaseCreditRuntimeSnapshotSource {
     async fn verify_projection(
         &self,
-        account: CreditAccountSnapshot,
-    ) -> Result<CreditAccountSnapshot, String> {
-        let event = CreditAccountRepository::audit_projection(&self.database, account.id)
-            .await
-            .map_err(|error| error.to_string())?;
+        account: UserAccountSnapshot,
+    ) -> Result<CreditRuntimeFacts, String> {
+        let event =
+            CreditAccountRepository::audit_user_projection(&self.database, account.account_id)
+                .await
+                .map_err(|error| error.to_string())?;
         if event.consistent {
-            return Ok(account);
+            return CreditRuntimeFacts::from_user_account(&account)
+                .map_err(|error| error.to_string());
         }
-
         crate::warn_event!(
             "credit_runtime.projection_inconsistent",
-            credit_account_id = account.id,
+            credit_account_id = account.account_id,
             transaction_count = event.transaction_count,
             settlement_count = event.settlement_count,
         );
-        CreditAccountRepository::rebuild_projection(&self.database, account.id)
+        CreditAccountRepository::rebuild_user_projection(&self.database, account.account_id)
             .await
             .map_err(|error| error.to_string())?;
-        let verified = CreditAccountRepository::audit_projection(&self.database, account.id)
-            .await
-            .map_err(|error| error.to_string())?;
+        let verified =
+            CreditAccountRepository::audit_user_projection(&self.database, account.account_id)
+                .await
+                .map_err(|error| error.to_string())?;
         if !verified.consistent {
             return Err(format!(
-                "credit account {} projection remained inconsistent after rebuild",
-                account.id
+                "User Credit Account {} remained inconsistent after projection rebuild",
+                account.account_id
             ));
         }
-        CreditAccountRepository::load(&self.database, account.id)
+        let fresh = UserRepository::get_by_account_id(&self.database, account.account_id)
             .await
             .map_err(|error| error.to_string())?
             .ok_or_else(|| {
                 format!(
-                    "credit account {} disappeared after projection rebuild",
-                    account.id
+                    "User Credit Account {} disappeared after projection rebuild",
+                    account.account_id
                 )
-            })
+            })?;
+        CreditRuntimeFacts::from_user_account(&fresh).map_err(|error| error.to_string())
     }
 }
 
 #[async_trait]
 impl CreditRuntimeSnapshotSource for DatabaseCreditRuntimeSnapshotSource {
-    async fn load_account(&self, account_id: i64) -> Result<Option<CreditAccountSnapshot>, String> {
-        let account = CreditAccountRepository::load(&self.database, account_id)
+    async fn load_account(&self, account_id: i64) -> Result<Option<CreditRuntimeFacts>, String> {
+        let account = UserRepository::get_by_account_id(&self.database, account_id)
             .await
             .map_err(|error| error.to_string())?;
         match account {
@@ -144,14 +148,11 @@ impl CreditRuntimeSnapshotSource for DatabaseCreditRuntimeSnapshotSource {
         &self,
         after_account_id: Option<i64>,
         limit: usize,
-    ) -> Result<Vec<CreditAccountSnapshot>, String> {
-        let accounts = CreditAccountRepository::list_runtime_snapshots(
-            &self.database,
-            after_account_id,
-            limit,
-        )
-        .await
-        .map_err(|error| error.to_string())?;
+    ) -> Result<Vec<CreditRuntimeFacts>, String> {
+        let accounts =
+            UserRepository::list_account_snapshots_after(&self.database, after_account_id, limit)
+                .await
+                .map_err(|error| error.to_string())?;
         let mut verified = Vec::with_capacity(accounts.len());
         for account in accounts {
             verified.push(self.verify_projection(account).await?);
@@ -362,7 +363,7 @@ impl CreditRuntimeService {
             .await
             .map_err(CreditAdmissionError::StateUnavailable)?
             .ok_or(CreditAdmissionError::AccountNotFound)?;
-        let facts = CreditRuntimeFacts::from_account(&account);
+        let facts = account;
         store
             .replace_if_newer(facts, now_ms)
             .await
@@ -459,8 +460,23 @@ impl CreditRuntimeService {
         &self,
         account: &CreditAccountSnapshot,
     ) -> Result<CreditRuntimeReplaceOutcome, CreditRuntimeStoreError> {
+        self.publish_facts(CreditRuntimeFacts::from_account(account))
+            .await
+    }
+
+    pub async fn publish_user_snapshot(
+        &self,
+        account: &UserAccountSnapshot,
+    ) -> Result<CreditRuntimeReplaceOutcome, CreditRuntimeStoreError> {
+        self.publish_facts(CreditRuntimeFacts::from_user_account(account)?)
+            .await
+    }
+
+    async fn publish_facts(
+        &self,
+        facts: CreditRuntimeFacts,
+    ) -> Result<CreditRuntimeReplaceOutcome, CreditRuntimeStoreError> {
         let now_ms = Utc::now().timestamp_millis();
-        let facts = CreditRuntimeFacts::from_account(account);
         let fallback_result = self.fallback.replace_if_newer(facts.clone(), now_ms).await;
         match self.primary.replace_if_newer(facts, now_ms).await {
             Ok(outcome) => Ok(outcome),
@@ -490,7 +506,7 @@ impl CreditRuntimeService {
                     "credit account {account_id} disappeared before runtime publish"
                 ))
             })?;
-        self.publish_snapshot(&account).await
+        self.publish_facts(account).await
     }
 
     pub async fn in_flight_count(&self, account_id: i64) -> Result<u32, CreditRuntimeStoreError> {
@@ -538,7 +554,7 @@ impl CreditRuntimeService {
                     "credit account {account_id} disappeared before mutation admission"
                 )))
             })?;
-        let facts = CreditRuntimeFacts::from_account(&account);
+        let facts = account;
         self.primary.replace_if_newer(facts.clone(), now_ms).await?;
         self.fallback.replace_if_newer(facts, now_ms).await?;
 
@@ -653,7 +669,7 @@ impl CreditRuntimeService {
         let mut failed = 0_u16;
         let mut last_error = None;
         for account in &accounts {
-            match self.publish_snapshot(account).await {
+            match self.publish_facts(account.clone()).await {
                 Ok(
                     CreditRuntimeReplaceOutcome::Inserted | CreditRuntimeReplaceOutcome::Replaced,
                 ) => {
@@ -670,7 +686,7 @@ impl CreditRuntimeService {
             }
         }
         let next_cursor = if accounts.len() == CREDIT_RUNTIME_RECONCILIATION_PAGE_LIMIT {
-            accounts.last().map(|account| account.id)
+            accounts.last().map(|account| account.account_id)
         } else {
             None
         };
@@ -709,11 +725,14 @@ impl RequestRecordPersistedSink for CreditRuntimeService {
         &self,
         context: RequestRecordPersistedContext,
     ) -> Result<(), RequestRecordPersistedSinkError> {
-        let Some(account) = context.credit_account.as_ref() else {
+        let result = if let Some(account) = context.user_account.as_ref() {
+            self.publish_user_snapshot(account).await
+        } else if let Some(account) = context.credit_account.as_ref() {
+            self.publish_snapshot(account).await
+        } else {
             return Ok(());
         };
-        self.publish_snapshot(account)
-            .await
+        result
             .map(|_| ())
             .map_err(|_| RequestRecordPersistedSinkError::IngestFailed)
     }

@@ -21,8 +21,7 @@ use {
         CreditReplenishmentTerms, CreditScheduleError, cycle_containing, next_cycle,
     },
     cyder_domain::enums::{
-        CreditAccountStatus, CreditReplenishmentInterval, CreditReplenishmentMode,
-        CreditTransactionKind,
+        CreditReplenishmentInterval, CreditReplenishmentMode, CreditTransactionKind,
     },
 };
 
@@ -143,6 +142,8 @@ pub enum CreditReplenishmentRepositoryError {
     Amount(#[from] CreditAmountError),
     #[error(transparent)]
     Schedule(#[from] CreditScheduleError),
+    #[error(transparent)]
+    User(#[from] crate::user::UserRepositoryError),
     #[cfg(any(test, feature = "test-support"))]
     #[error("injected credit replenishment cycle failure")]
     InjectedFailure,
@@ -221,20 +222,18 @@ macro_rules! lock_account {
             .await
             .map_err(|source| db_error("lock CreditAccount for plan mutation", source))?;
         }
-        let account = diesel_async::RunQueryDsl::first::<CreditAccountRowDb>(
-            credit_account::table
-                .filter(credit_account::dsl::id.eq($account_id))
-                .select(CreditAccountRowDb::as_select()),
+        let account = diesel_async::RunQueryDsl::get_result::<AccountPlanLockRow>(
+            diesel::sql_query("SELECT id,status,created_at FROM credit_account WHERE id=$1")
+                .bind::<diesel::sql_types::BigInt, _>($account_id),
             &mut *$conn,
         )
         .await
         .optional()
         .map_err(|source| db_error("load CreditAccount for plan mutation", source))?
-        .map(|row| row.from_db())
         .ok_or(CreditReplenishmentRepositoryError::AccountNotFound(
             $account_id,
         ))?;
-        if account.status != CreditAccountStatus::Open {
+        if account.status != "OPEN" {
             return Err(CreditReplenishmentRepositoryError::AccountClosed(
                 $account_id,
             ));
@@ -287,6 +286,16 @@ pub struct CreditReplenishmentRepository;
 struct IdLockRow {
     #[diesel(sql_type = diesel::sql_types::BigInt)]
     id: i64,
+}
+
+#[derive(QueryableByName)]
+struct AccountPlanLockRow {
+    #[diesel(sql_type = diesel::sql_types::BigInt)]
+    id: i64,
+    #[diesel(sql_type = diesel::sql_types::Text)]
+    status: String,
+    #[diesel(sql_type = diesel::sql_types::BigInt)]
+    created_at: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -373,16 +382,14 @@ macro_rules! lock_account_row_for_cycle {
             .await
             .map_err(|source| db_error("lock CreditAccount for cycle", source))?;
         }
-        diesel_async::RunQueryDsl::first::<CreditAccountRowDb>(
-            credit_account::table
-                .filter(credit_account::dsl::id.eq($account_id))
-                .select(CreditAccountRowDb::as_select()),
+        diesel_async::RunQueryDsl::get_result::<AccountPlanLockRow>(
+            diesel::sql_query("SELECT id,status,created_at FROM credit_account WHERE id=$1")
+                .bind::<diesel::sql_types::BigInt, _>($account_id),
             &mut *$conn,
         )
         .await
         .optional()
         .map_err(|source| db_error("load CreditAccount for cycle", source))?
-        .map(|row| row.from_db())
         .ok_or(CreditReplenishmentRepositoryError::AccountNotFound(
             $account_id,
         ))?
@@ -516,6 +523,7 @@ mod mapping;
 mod plan;
 mod query;
 mod timezone;
+pub mod user;
 
 use mapping::*;
 

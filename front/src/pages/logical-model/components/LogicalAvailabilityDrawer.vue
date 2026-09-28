@@ -20,13 +20,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import type { ApiKeyItem, LogicalModelAvailabilityData } from "@/services/types";
+import type { LogicalModelAvailabilityData } from "@/services/types";
+import type { UserKeyOption } from "@/services/types/users";
 
 const props = defineProps<{
   open: boolean;
   apiKeyId: number | null;
-  apiKeys: ApiKeyItem[];
+  apiKeys: UserKeyOption[];
   apiKeysLoading: boolean;
+  apiKeysError: string | null;
   data: LogicalModelAvailabilityData | null;
   loading: boolean;
   stale: boolean;
@@ -35,6 +37,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: [];
   retry: [];
+  retryApiKeys: [];
   selectApiKey: [apiKeyId: number | null];
 }>();
 const isDesktop = useMediaQuery("(min-width: 768px)");
@@ -58,9 +61,13 @@ const selectedKey = computed({
             <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="NONE">{{ $t("logicalModelPage.availability.apiKeyNotEvaluated") }}</SelectItem>
-              <SelectItem v-for="apiKey in apiKeys" :key="apiKey.id" :value="String(apiKey.id)">{{ apiKey.name }}</SelectItem>
+              <SelectItem v-for="option in apiKeys" :key="option.key.id" :value="String(option.key.id)">{{ option.owner.nickname || option.owner.username }} / {{ option.key.name }} · {{ option.key.key_prefix }}••••{{ option.key.key_last4 }}</SelectItem>
             </SelectContent>
           </Select>
+          <div v-if="apiKeysError" class="flex items-center gap-2 text-sm text-red-700" role="alert">
+            <span>{{ apiKeysError }}</span>
+            <Button variant="ghost" size="sm" @click="emit('retryApiKeys')">{{ $t("common.retry") }}</Button>
+          </div>
         </div>
 
         <div v-if="loading" class="flex items-center justify-center py-12 text-gray-500">

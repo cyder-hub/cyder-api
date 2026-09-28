@@ -5,10 +5,8 @@ use crate::service::admin::{
     provider::BootstrapProviderCommand,
 };
 use base64::Engine;
-use cyder_database::api_key::{CreateApiKeyCreditAccountPayload, CreateApiKeyPayload};
 use cyder_domain::{
     channel::ApiRequestContractId,
-    credit::AccountCurrency,
     enums::{Action, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement},
     logical_model::capability::CapabilityLogicalModelDraft,
     model::LogicalCapabilityPolicy,
@@ -401,33 +399,13 @@ async fn downstream_api_directory_pages_visibility_tokens_and_facts() {
         assert_eq!(completed[0].field("downstream_http_status"), Some("404"));
     }
 
-    let different = ApiKeyRepository::create_test_aggregate(
-        fixture.database(),
-        &CreateApiKeyPayload {
-            name: "directory-other-key".into(),
-            description: None,
-            default_action: Some(Action::Allow),
-            is_enabled: Some(true),
-            expires_at: None,
-            rate_limit_rpm: None,
-            max_concurrent_requests: None,
-            quota_daily_requests: None,
-            quota_daily_tokens: None,
-            quota_monthly_tokens: None,
-            acl_rules: None,
-            credit_account: CreateApiKeyCreditAccountPayload::zero_balance_for_test(
-                AccountCurrency::Usd,
-            ),
-        },
-    )
-    .await
-    .unwrap();
+    let different = fixture.issue_user_key("directory-other-key").await;
     fixture.app_state().catalog().clear_cache().await;
     fixture.app_state().catalog().reload().await;
     let mut different_headers = HeaderMap::new();
     different_headers.insert(
         "x-goog-api-key",
-        HeaderValue::from_str(&different.reveal.api_key).unwrap(),
+        HeaderValue::from_str(&different.api_key).unwrap(),
     );
     let (different_response, different_id) = local_get(
         &fixture,

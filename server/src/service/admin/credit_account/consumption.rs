@@ -10,7 +10,7 @@ use {
     cyder_database::{
         credit_account::{
             CREDIT_CONSUMPTION_BATCH_SIZE, CreditAccountRepository, CreditConsumptionSettlement,
-            CreditConsumptionTransaction,
+            CreditConsumptionTransaction, USER_CONSUMPTION_BATCH_SIZE,
         },
         runtime::DatabaseWorkload,
     },
@@ -90,6 +90,36 @@ pub struct CreditConsumptionQueryResponse {
     pub items: Vec<CreditConsumptionAccountView>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UserConsumptionQueryRequest {
+    pub range: CostAnalysisTimeRange,
+    pub timezone: Option<String>,
+    pub interval: CreditConsumptionInterval,
+    pub user_ids: Vec<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct UserConsumptionAccountView {
+    pub user_id: i64,
+    pub credit_account_id: i64,
+    pub currency_code: AccountCurrency,
+    pub amount_picos: String,
+    pub debit_request_count: u64,
+    pub settlement_states: CreditConsumptionCoverage,
+    pub trend: Vec<CreditConsumptionTrendPoint>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct UserConsumptionQueryResponse {
+    pub range: CostAnalysisTimeRange,
+    pub effective_timezone: String,
+    pub interval: CreditConsumptionInterval,
+    pub items: Vec<UserConsumptionAccountView>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct CoverageAccumulator {
     settled_request_count: u64,
@@ -142,7 +172,7 @@ struct BucketAccumulator {
 
 #[derive(Clone, Debug)]
 struct AccountAccumulator {
-    api_key_id: i64,
+    owner_id: i64,
     credit_account_id: i64,
     currency_code: AccountCurrency,
     amount_picos: i128,
@@ -153,13 +183,15 @@ struct AccountAccumulator {
 
 impl AccountAccumulator {
     fn new(
-        account: &cyder_database::credit_account::CreditConsumptionAccount,
+        owner_id: i64,
+        credit_account_id: i64,
+        currency_code: AccountCurrency,
         buckets: &[CostAnalysisBucket],
     ) -> Self {
         Self {
-            api_key_id: account.api_key_id,
-            credit_account_id: account.credit_account_id,
-            currency_code: account.currency,
+            owner_id,
+            credit_account_id,
+            currency_code,
             amount_picos: 0,
             debit_request_count: 0,
             settlement_states: CoverageAccumulator::default(),
@@ -237,7 +269,7 @@ impl AccountAccumulator {
 
     fn finish(self) -> CreditConsumptionAccountView {
         CreditConsumptionAccountView {
-            api_key_id: self.api_key_id,
+            api_key_id: self.owner_id,
             credit_account_id: self.credit_account_id,
             currency_code: self.currency_code,
             amount_picos: self.amount_picos.to_string(),
@@ -255,9 +287,213 @@ impl AccountAccumulator {
                 .collect(),
         }
     }
+
+    fn finish_user(self) -> UserConsumptionAccountView {
+        let view = self.finish();
+        UserConsumptionAccountView {
+            user_id: view.api_key_id,
+            credit_account_id: view.credit_account_id,
+            currency_code: view.currency_code,
+            amount_picos: view.amount_picos,
+            debit_request_count: view.debit_request_count,
+            settlement_states: view.settlement_states,
+            trend: view.trend,
+        }
+    }
 }
 
 impl CreditAccountAdminService {
+    pub async fn query_user_consumption(
+        &self,
+        request: UserConsumptionQueryRequest,
+        server_timezone: CostAnalysisTimezone,
+    ) -> Result<UserConsumptionQueryResponse, CreditAccountAdminError> {
+        if request.user_ids.is_empty()
+            || request.user_ids.len() > 5_000
+            || request.user_ids.iter().any(|id| *id <= 0)
+            || request
+                .user_ids
+                .iter()
+                .copied()
+                .collect::<BTreeSet<_>>()
+                .len()
+                != request.user_ids.len()
+        {
+            return Err(CreditAccountAdminError::ConsumptionValidation(
+                "user_ids must contain 1 to 5000 distinct positive IDs".into(),
+            ));
+        }
+        let range =
+            CostAnalysisTimeRange::try_new(request.range.start_time, request.range.end_time)
+                .map_err(|error| {
+                    CreditAccountAdminError::ConsumptionValidation(error.to_string())
+                })?;
+        let timezone = resolve_effective_timezone(request.timezone.as_deref(), server_timezone)
+            .map_err(|error| CreditAccountAdminError::ConsumptionValidation(error.to_string()))?;
+        let interval = match request.interval {
+            CreditConsumptionInterval::Hour => CostAnalysisInterval::Hour,
+            CreditConsumptionInterval::Day => CostAnalysisInterval::Day,
+        };
+        let (_, buckets) = plan_cost_analysis_buckets(range, timezone, interval)
+            .map_err(|error| CreditAccountAdminError::ConsumptionValidation(error.to_string()))?;
+        let database = self.mutation_runner.database();
+        let mut accounts = BTreeMap::new();
+        let mut account_id_by_user = BTreeMap::new();
+        let mut settlements = Vec::new();
+        let mut transactions = Vec::new();
+        for users in request.user_ids.chunks(USER_CONSUMPTION_BATCH_SIZE) {
+            let batch = CreditAccountRepository::load_user_consumption_batch(
+                &database,
+                users,
+                range,
+                DatabaseWorkload::Foreground,
+            )
+            .await?;
+            for account in batch.accounts {
+                let currency = account
+                    .currency_code
+                    .parse::<AccountCurrency>()
+                    .map_err(|_| {
+                        CreditAccountAdminError::ConsumptionValidation(
+                            "invalid persisted User account currency".into(),
+                        )
+                    })?;
+                if account_id_by_user
+                    .insert(account.user_id, account.account_id)
+                    .is_some()
+                {
+                    return Err(CreditAccountAdminError::ConsumptionValidation(
+                        "User has multiple accounts".into(),
+                    ));
+                }
+                accounts.insert(
+                    account.account_id,
+                    AccountAccumulator::new(
+                        account.user_id,
+                        account.account_id,
+                        currency,
+                        &buckets,
+                    ),
+                );
+            }
+            for settlement in batch.settlements {
+                let status = match settlement.status.as_str() {
+                    "SETTLED" => CreditSettlementStatus::Settled,
+                    "PARTIALLY_SETTLED" => CreditSettlementStatus::PartiallySettled,
+                    "UNSETTLED" => CreditSettlementStatus::Unsettled,
+                    _ => {
+                        return Err(CreditAccountAdminError::ConsumptionValidation(
+                            "invalid persisted User settlement status".into(),
+                        ));
+                    }
+                };
+                let currency = settlement
+                    .currency_code
+                    .parse::<AccountCurrency>()
+                    .map_err(|_| {
+                        CreditAccountAdminError::ConsumptionValidation(
+                            "invalid persisted User settlement currency".into(),
+                        )
+                    })?;
+                if accounts
+                    .get(&settlement.account_id)
+                    .is_none_or(|account| account.currency_code != currency)
+                {
+                    return Err(CreditAccountAdminError::ConsumptionValidation(
+                        "User settlement currency disagrees with account".into(),
+                    ));
+                }
+                settlements.push(CreditConsumptionSettlement {
+                    api_key_id: settlement.api_key_id,
+                    credit_account_id: settlement.account_id,
+                    request_record_id: settlement.request_record_id,
+                    received_at: settlement.received_at,
+                    status,
+                    account_currency: currency,
+                    converted_amount_picos: settlement.converted_amount_picos,
+                });
+            }
+            for debit in batch.debits {
+                transactions.push(CreditConsumptionTransaction {
+                    api_key_id: debit.api_key_id,
+                    credit_account_id: debit.account_id,
+                    request_record_id: debit.request_record_id,
+                    received_at: debit.received_at,
+                    amount_picos: debit.amount_picos,
+                });
+            }
+        }
+        if account_id_by_user.len() != request.user_ids.len() {
+            return Err(CreditAccountAdminError::ConsumptionValidation(
+                "one or more Users have no account".into(),
+            ));
+        }
+        let mut transactions_by_request = BTreeMap::new();
+        for transaction in transactions {
+            if transactions_by_request
+                .insert(
+                    (transaction.credit_account_id, transaction.request_record_id),
+                    transaction,
+                )
+                .is_some()
+            {
+                return Err(CreditAccountAdminError::ConsumptionValidation(
+                    "request has multiple COST_DEBIT transactions".into(),
+                ));
+            }
+        }
+        for settlement in settlements {
+            let transaction = transactions_by_request
+                .remove(&(settlement.credit_account_id, settlement.request_record_id));
+            let (state, amount) = classify_settlement(&settlement, transaction.as_ref());
+            accounts
+                .get_mut(&settlement.credit_account_id)
+                .ok_or_else(|| {
+                    CreditAccountAdminError::ConsumptionValidation(
+                        "User settlement account missing".into(),
+                    )
+                })?
+                .apply(settlement.received_at, state, amount)?;
+        }
+        for transaction in transactions_by_request.into_values() {
+            accounts
+                .get_mut(&transaction.credit_account_id)
+                .ok_or_else(|| {
+                    CreditAccountAdminError::ConsumptionValidation(
+                        "User debit account missing".into(),
+                    )
+                })?
+                .apply(
+                    transaction.received_at,
+                    CreditConsumptionSettlementState::Unavailable,
+                    valid_debit_amount(transaction.amount_picos),
+                )?;
+        }
+        let items = request
+            .user_ids
+            .iter()
+            .map(|user_id| {
+                let account_id = account_id_by_user.get(user_id).ok_or_else(|| {
+                    CreditAccountAdminError::ConsumptionValidation("User account missing".into())
+                })?;
+                accounts
+                    .remove(account_id)
+                    .map(AccountAccumulator::finish_user)
+                    .ok_or_else(|| {
+                        CreditAccountAdminError::ConsumptionValidation(
+                            "User consumption accumulator missing".into(),
+                        )
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(UserConsumptionQueryResponse {
+            range,
+            effective_timezone: timezone.name().to_string(),
+            interval: request.interval,
+            items,
+        })
+    }
+
     pub async fn query_consumption(
         &self,
         request: CreditConsumptionQueryRequest,
@@ -342,7 +578,12 @@ impl CreditAccountAdminService {
             .map(|account| {
                 (
                     account.credit_account_id,
-                    AccountAccumulator::new(account, &buckets),
+                    AccountAccumulator::new(
+                        account.api_key_id,
+                        account.credit_account_id,
+                        account.currency,
+                        &buckets,
+                    ),
                 )
             })
             .collect::<BTreeMap<_, _>>();
@@ -546,7 +787,12 @@ mod tests {
             partial_start: false,
             partial_end: false,
         };
-        let mut accumulator = AccountAccumulator::new(&account, &[bucket]);
+        let mut accumulator = AccountAccumulator::new(
+            account.api_key_id,
+            account.credit_account_id,
+            account.currency,
+            &[bucket],
+        );
         accumulator
             .apply(10, CreditConsumptionSettlementState::Settled, Some(1))
             .unwrap();

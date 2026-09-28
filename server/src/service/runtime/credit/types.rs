@@ -4,12 +4,13 @@ use async_trait::async_trait;
 use serde::Serialize;
 use thiserror::Error;
 
+use cyder_database::user::UserAccountSnapshot;
 use {
     cyder_database::credit_account::CreditAccountSnapshot, cyder_domain::credit::AccountCurrency,
     cyder_domain::enums::CreditAccountStatus,
 };
 
-pub const CREDIT_RUNTIME_NAMESPACE: &str = "credit_balance:v1";
+pub const CREDIT_RUNTIME_NAMESPACE: &str = "credit_balance:v2";
 pub const CREDIT_RUNTIME_TRUST_WINDOW_MS: i64 = 5 * 60 * 1_000;
 pub const CREDIT_RUNTIME_KEY_TTL_SECONDS: u64 = 10 * 60;
 pub const CREDIT_RUNTIME_KEY_TTL_MS: i64 = 10 * 60 * 1_000;
@@ -27,7 +28,7 @@ pub struct CreditRuntimeRevision {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CreditRuntimeFacts {
     pub account_id: i64,
-    pub api_key_id: i64,
+    pub user_id: i64,
     pub currency: AccountCurrency,
     pub status: CreditAccountStatus,
     pub revision: CreditRuntimeRevision,
@@ -41,7 +42,7 @@ impl CreditRuntimeFacts {
     pub fn from_account(account: &CreditAccountSnapshot) -> Self {
         Self {
             account_id: account.id,
-            api_key_id: account.api_key_id,
+            user_id: account.api_key_id,
             currency: account.currency,
             status: account.status,
             revision: CreditRuntimeRevision {
@@ -55,9 +56,34 @@ impl CreditRuntimeFacts {
         }
     }
 
+    pub fn from_user_account(
+        account: &UserAccountSnapshot,
+    ) -> Result<Self, CreditRuntimeStoreError> {
+        let unknown_exposure_count =
+            u64::try_from(account.unknown_exposure_count).map_err(|_| {
+                CreditRuntimeStoreError::Integrity("negative User wallet unknown exposure".into())
+            })?;
+        let facts = Self {
+            account_id: account.account_id,
+            user_id: account.user.id(),
+            currency: account.currency,
+            status: account.account_status,
+            revision: CreditRuntimeRevision {
+                projection: account.balance_revision,
+                account: account.account_revision,
+            },
+            available_amount_picos: account.available_amount_picos,
+            consumed_amount_picos: account.consumed_amount_picos,
+            unknown_exposure_count,
+            updated_at: account.account_updated_at.max(account.balance_updated_at),
+        };
+        facts.validate()?;
+        Ok(facts)
+    }
+
     pub fn validate(&self) -> Result<(), CreditRuntimeStoreError> {
         if self.account_id <= 0
-            || self.api_key_id <= 0
+            || self.user_id <= 0
             || self.revision.projection < 0
             || self.revision.account < 0
             || self.consumed_amount_picos < 0

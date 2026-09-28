@@ -359,6 +359,7 @@ async fn auth_http_totp_disable_returns_disabled_access_and_clears_recovery_code
 async fn auth_http_password_reauth_contract_tracks_access_state() {
     let test_db_context =
         TestDatabase::new_sqlite_default("controller-auth-password-reauth.sqlite").await;
+    assert!(user_transition::apply(&test_db_context, false).unwrap());
     (async {
         let (app_state, now) = create_totp_test_app_state(test_db_context.clone()).await;
         let bootstrap = send(
@@ -403,9 +404,12 @@ async fn auth_http_password_reauth_contract_tracks_access_state() {
             &app_state,
             manager_command_request(
                 Method::POST,
-                "/manager/api/api_key",
+                "/manager/api/user",
                 &access,
-                Some(api_key_create_payload("password-reauth-api-key")),
+                Some(json!({
+                    "username":"password_reauth_user", "nickname":"Password Reauth User",
+                    "currency_code":"USD", "opening_balance_micros":0
+                })),
                 None,
             ),
         )
@@ -414,10 +418,17 @@ async fn auth_http_password_reauth_contract_tracks_access_state() {
         assert!(
             app_state
                 .admin()
-                .api_key
-                .list_api_keys()
+                .user
+                .search_users(cyder_database::user::UserSearch {
+                    name: Some("password_reauth_user".to_owned()),
+                    key_prefix: None,
+                    key_last4: None,
+                    limit: 10,
+                    offset: 0,
+                })
                 .await
                 .unwrap()
+                .items
                 .is_empty()
         );
 
@@ -464,9 +475,12 @@ async fn auth_http_password_reauth_contract_tracks_access_state() {
             &app_state,
             manager_command_request(
                 Method::POST,
-                "/manager/api/api_key",
+                "/manager/api/user",
                 &access,
-                Some(api_key_create_payload("password-reauth-api-key")),
+                Some(json!({
+                    "username":"password_reauth_user", "nickname":"Password Reauth User",
+                    "currency_code":"USD", "opening_balance_micros":0
+                })),
                 None,
             ),
         )

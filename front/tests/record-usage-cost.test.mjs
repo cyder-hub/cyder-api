@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 
 import {
   buildRecordUsageCostView,
@@ -9,6 +10,19 @@ import {
 const t = (key, params) =>
   params ? `${key}:${JSON.stringify(params)}` : key;
 const quantity = (value) => new Intl.NumberFormat("en-US").format(value);
+
+test("Record list and overview display User attribution while retaining Key diagnostics", async () => {
+  const root = new URL("../src/pages/record/", import.meta.url);
+  const [table, overview, diagnostics] = await Promise.all([
+    readFile(new URL("components/RecordTable.vue", root), "utf8"),
+    readFile(new URL("components/RecordOverviewPanel.vue", root), "utf8"),
+    readFile(new URL("components/RecordDiagnosticsPanel.vue", root), "utf8"),
+  ]);
+  assert.match(table, /record\.user_name/);
+  assert.match(overview, /record\.user_name/);
+  assert.doesNotMatch(table + overview, /record\.api_key_name/);
+  assert.ok(diagnostics.includes("diagnostic"));
+});
 
 const usageQuantity = (overrides) => ({
   component_ordinal: 0,

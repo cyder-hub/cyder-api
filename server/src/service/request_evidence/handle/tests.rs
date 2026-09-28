@@ -38,6 +38,7 @@ fn start(request_id: &str) -> RequestEvidenceStart {
             key_prefix: "cyder".into(),
             key_last4: "last".into(),
         },
+        user_identity: None,
         client_ip: Some("127.0.0.1".into()),
         operation: RequestOperation::Conversation,
         downstream_protocol: DownstreamProtocol::Openai,
@@ -47,6 +48,91 @@ fn start(request_id: &str) -> RequestEvidenceStart {
         received_at: 1,
         received_instant: Instant::now(),
     }
+}
+
+#[path = "../../../../../crates/database/tests/fixtures/user_foundation_transition/mod.rs"]
+#[allow(dead_code)]
+mod user_transition;
+
+#[tokio::test]
+async fn user_foundation_finalizer_persists_v20_user_identity_on_a_rejected_request() {
+    use cyder_database::{
+        api_key::ApiKeyIssuance,
+        terminal_v19::TerminalStoreV19,
+        user::{CreateUserInput, CreateUserKeyInput, UserKeyRepository, UserRepository},
+    };
+    use cyder_domain::{
+        credit::{AccountCurrency, ManagerAmountMicros},
+        user::UserIdentity,
+    };
+    let database = TestDatabase::new_sqlite_default("user-foundation-finalizer-v20.sqlite").await;
+    assert!(user_transition::apply(&database, false).unwrap());
+    let user = UserRepository::create_with_account(
+        database.runtime().as_ref(),
+        CreateUserInput {
+            username: "v20_owner".into(),
+            nickname: "V20 Owner".into(),
+            currency: AccountCurrency::Cny,
+            opening_balance: ManagerAmountMicros::try_new(1).unwrap(),
+            created_at: 1,
+        },
+    )
+    .await
+    .unwrap();
+    let key = UserKeyRepository::issue(
+        database.runtime().as_ref(),
+        CreateUserKeyInput {
+            user_id: user.user.id(),
+            name: "v20-owner-key".into(),
+            description: None,
+            default_action: cyder_domain::enums::Action::Allow,
+            is_enabled: true,
+            expires_at: None,
+            acl_rules: Vec::new(),
+            created_at: 2,
+        },
+        &ApiKeyIssuance::new(
+            database.runtime().id_generator().generate_id(),
+            "cyder-v20-owner",
+            None,
+        ),
+    )
+    .await
+    .unwrap();
+    let request_id = "13000000-0000-4000-8000-000000000020";
+    let mut input = start(request_id);
+    input.api_key.id = key.id;
+    input.api_key.version_id = key.current_version_id;
+    input.api_key.credential_id = key.credential_id;
+    input.user_identity = Some(UserIdentity::try_new(user.user.id(), "v20_owner").unwrap());
+    let writer = Arc::new(EvidenceWriter::new(database.runtime()));
+    let handle = RequestEvidenceHandle::try_new(Arc::clone(&writer), input).unwrap();
+    let error = ErrorFacts::try_new(
+        ProxyErrorCode::InvalidRequestError,
+        400,
+        None,
+        None,
+        "invalid request",
+    )
+    .unwrap();
+    assert_eq!(
+        handle
+            .finish_error_async(ExecutionStage::Parse, ResponseVisibility::NotVisible, error)
+            .await,
+        RequestEvidenceFinish::Submitted
+    );
+    let flush = writer.flush().await.unwrap();
+    assert_eq!(flush.inserted, 1);
+    assert_eq!(flush.gaps, 0);
+    let summary = TerminalStoreV19::load_summary(database.runtime().as_ref(), request_id.into())
+        .await
+        .unwrap();
+    assert_eq!(summary.evidence_schema_version, 20);
+    let owner =
+        crate::persistence_fixture::sqlite_request_owner(database.database_url(), request_id);
+    assert_eq!(owner, (user.user.id(), "v20_owner".to_owned()));
+    assert!(writer.close_and_drain().await.completed);
+    database.runtime().close_and_drain().await;
 }
 
 fn diagnostic_context(request_id: &str) -> DiagnosticRequestContext {

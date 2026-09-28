@@ -150,7 +150,10 @@ async fn periodic_pricing_postgres17_empty_retained_and_rollback() {
     let config = DatabaseIoConfig::default();
 
     reset(&url);
-    drop(StartupDatabaseConnection::establish(&url, config.sqlite_busy_timeout()).unwrap());
+    drop(
+        StartupDatabaseConnection::establish_source_for_test(&url, config.sqlite_busy_timeout())
+            .unwrap(),
+    );
     let mut conn = connection(&url);
     assert_eq!(marker_count(&mut conn), 16);
     assert_eq!(table_count(&mut conn, "pricing_schedule"), 1);
@@ -190,7 +193,10 @@ async fn periodic_pricing_postgres17_empty_retained_and_rollback() {
         (940, 60)
     );
     drop(conn);
-    drop(StartupDatabaseConnection::establish(&url, config.sqlite_busy_timeout()).unwrap());
+    drop(
+        StartupDatabaseConnection::establish_source_for_test(&url, config.sqlite_busy_timeout())
+            .unwrap(),
+    );
     let mut conn = connection(&url);
     assert_eq!(marker_count(&mut conn), 16);
     assert_eq!(snapshot(&mut conn), before);
@@ -241,7 +247,10 @@ async fn periodic_pricing_postgres17_empty_retained_and_rollback() {
     .unwrap();
     let before = snapshot(&mut conn);
     drop(conn);
-    assert!(StartupDatabaseConnection::establish(&url, config.sqlite_busy_timeout()).is_err());
+    assert!(
+        StartupDatabaseConnection::establish_source_for_test(&url, config.sqlite_busy_timeout())
+            .is_err()
+    );
     let mut conn = connection(&url);
     assert_eq!(marker_count(&mut conn), 12);
     assert_eq!(table_count(&mut conn, "pricing_schedule"), 0);

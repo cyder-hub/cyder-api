@@ -184,7 +184,7 @@ async fn fold_partial(
         return Ok(());
     }
     let scope = ReadScope::new(filters)?;
-    let key_sql = scope.api_key_index_sql("r.");
+    let key_sql = scope.request_key_index_sql("r.");
     let component_clause = " AND (($6='GLOBAL' AND $7=0 AND $8=0) OR EXISTS (SELECT 1 FROM request_execution_component e LEFT JOIN cost_component c ON c.request_record_id=e.request_record_id AND c.component_ordinal=e.component_ordinal WHERE e.request_record_id=r.record_id AND ($6<>'PROVIDER' OR e.provider_id=$7) AND ($6<>'MODEL' OR e.model_id=$7) AND ($8=0 OR ((CASE c.billing_mode WHEN 'FREE' THEN 1 WHEN 'METERED' THEN 2 WHEN 'VALUATION_ONLY' THEN 4 WHEN 'WALLET_ONLY' THEN 8 WHEN 'COST_ONLY' THEN 16 WHEN 'WALLET_AND_COST' THEN 32 ELSE 0 END) & $8)<>0)))";
     let rows = database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
         async_db_execute!(connection as conn, no_models, {

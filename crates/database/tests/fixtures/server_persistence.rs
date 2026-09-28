@@ -1,0 +1,200 @@
+//! Explicit database probes for cross-layer server regression tests.
+//! Test-only SQL and connection handling remain beside the database fixtures.
+
+use std::path::Path;
+
+use cyder_database::TestDatabase;
+use diesel::{
+    Connection, PgConnection, QueryableByName, RunQueryDsl, SqliteConnection,
+    connection::SimpleConnection,
+    sql_types::{BigInt, Binary, Nullable, Text},
+};
+use serde::Serialize;
+
+#[derive(QueryableByName)]
+struct I64Row {
+    #[diesel(sql_type = BigInt)]
+    value: i64,
+}
+
+#[derive(QueryableByName)]
+struct FingerprintRow {
+    #[diesel(sql_type = Binary)]
+    fingerprint: Vec<u8>,
+}
+
+#[derive(QueryableByName)]
+struct EvidenceRow {
+    #[diesel(sql_type = Binary)]
+    fingerprint: Vec<u8>,
+    #[diesel(sql_type = BigInt)]
+    debit_count: i64,
+    #[diesel(sql_type = BigInt)]
+    debit_amount_picos: i64,
+}
+
+#[derive(QueryableByName)]
+struct RequestOwnerRow {
+    #[diesel(sql_type = BigInt)]
+    user_id: i64,
+    #[diesel(sql_type = Text)]
+    username_snapshot: String,
+}
+
+#[derive(QueryableByName, Serialize)]
+pub struct CommittedRecord {
+    #[diesel(sql_type = BigInt)]
+    pub record_id: i64,
+    #[diesel(sql_type = Text)]
+    pub request_id: String,
+    #[diesel(sql_type = BigInt)]
+    pub user_id: i64,
+    #[diesel(sql_type = Text)]
+    pub status: String,
+    #[diesel(sql_type = Nullable<Text>)]
+    pub error_code: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    pub error_summary: Option<String>,
+    #[diesel(sql_type = Text)]
+    pub terminal_stage: String,
+    #[diesel(sql_type = BigInt)]
+    pub persisted_at: i64,
+    #[diesel(sql_type = BigInt)]
+    pub received_at: i64,
+    #[diesel(sql_type = BigInt)]
+    pub total_duration_ms: i64,
+}
+
+pub fn install_retained_r105_source(
+    db_url: &str,
+    migrations: &Path,
+    key_hash: &str,
+    verifier: &str,
+) {
+    let mut dirs = std::fs::read_dir(migrations)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
+        .collect::<Vec<_>>();
+    dirs.sort();
+    assert_eq!(dirs.len(), 17);
+    assert!(
+        dirs[11]
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .contains("r105_r109")
+    );
+    let mut conn = SqliteConnection::establish(db_url).unwrap();
+    conn.batch_execute("PRAGMA foreign_keys=OFF;").unwrap();
+    let mut versions = Vec::new();
+    for dir in &dirs[..11] {
+        let sql = std::fs::read_to_string(dir.join("up.sql")).unwrap();
+        conn.batch_execute(&sql).unwrap();
+        versions.push(
+            dir.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .split('_')
+                .next()
+                .unwrap()
+                .replace('-', ""),
+        );
+    }
+    conn.batch_execute("CREATE TABLE __diesel_schema_migrations (version VARCHAR(50) PRIMARY KEY NOT NULL, run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP);").unwrap();
+    for version in versions {
+        conn.batch_execute(&format!(
+            "INSERT INTO __diesel_schema_migrations(version) VALUES('{version}');"
+        ))
+        .unwrap();
+    }
+    conn.batch_execute(&format!("BEGIN;
+        INSERT INTO api_key(id,current_version_id,current_name,revision,created_at,updated_at) VALUES(990001,990002,'retained_gateway_key',0,1000,1000);
+        INSERT INTO api_key_version(id,api_key_id,version_no,name,is_enabled,default_action,created_at) VALUES(990002,990001,1,'retained_gateway_key',1,'ALLOW',1000);
+        INSERT INTO api_key_credential(id,api_key_id,api_key_hash,key_prefix,key_last4,created_at) VALUES(990003,990001,'{key_hash}','cy-old','-key',1000);
+        INSERT INTO credit_account(id,api_key_id,currency_code,status,revision,created_at,updated_at) VALUES(990004,990001,'USD','OPEN',0,1000,1000);
+        INSERT INTO credit_balance_projection(credit_account_id,revision,available_amount_picos,consumed_amount_picos,unknown_exposure_count,updated_at) VALUES(990004,0,1000000000000,0,0,1000);
+        INSERT INTO manager_credential(singleton_id,password_verifier,credential_epoch,created_at,updated_at) VALUES(1,'{verifier}','00000000-0000-4000-8000-000000000777',1000,1000);
+        UPDATE diagnostic_settings SET default_api_key_id=990001,revision=1,updated_at=1000 WHERE id=1;
+        COMMIT;" )).unwrap();
+}
+
+pub fn sqlite_diagnostic_default_key_id(db_url: &str) -> i64 {
+    let mut conn = SqliteConnection::establish(db_url).unwrap();
+    diesel::sql_query("SELECT default_api_key_id AS value FROM diagnostic_settings WHERE id=1")
+        .get_result::<I64Row>(&mut conn)
+        .unwrap()
+        .value
+}
+
+pub fn sqlite_cost_evidence(db_url: &str, record_id: i64) -> (Vec<u8>, i64, i64) {
+    let mut conn = SqliteConnection::establish(db_url).unwrap();
+    let row = diesel::sql_query("SELECT f.input_fingerprint AS fingerprint, (SELECT COUNT(*) FROM credit_transaction WHERE request_record_id=? AND kind='COST_DEBIT') AS debit_count, (SELECT amount_picos FROM credit_transaction WHERE request_record_id=? AND kind='COST_DEBIT') AS debit_amount_picos FROM cost_fact f WHERE f.request_record_id=?")
+        .bind::<BigInt, _>(record_id)
+        .bind::<BigInt, _>(record_id)
+        .bind::<BigInt, _>(record_id)
+        .get_result::<EvidenceRow>(&mut conn).unwrap();
+    (row.fingerprint, row.debit_count, row.debit_amount_picos)
+}
+
+pub fn sqlite_cost_fingerprint(db_url: &str, record_id: i64) -> Vec<u8> {
+    let mut conn = SqliteConnection::establish(db_url).unwrap();
+    diesel::sql_query(
+        "SELECT input_fingerprint AS fingerprint FROM cost_fact WHERE request_record_id=?",
+    )
+    .bind::<BigInt, _>(record_id)
+    .get_result::<FingerprintRow>(&mut conn)
+    .unwrap()
+    .fingerprint
+}
+
+pub fn sqlite_request_owner(db_url: &str, request_id: &str) -> (i64, String) {
+    let mut conn = SqliteConnection::establish(db_url).unwrap();
+    let row = diesel::sql_query(
+        "SELECT user_id,username_snapshot FROM request_record WHERE request_id=?",
+    )
+    .bind::<Text, _>(request_id)
+    .get_result::<RequestOwnerRow>(&mut conn)
+    .unwrap();
+    (row.user_id, row.username_snapshot)
+}
+
+pub async fn committed_records_after(database: TestDatabase, after: i64) -> Vec<CommittedRecord> {
+    tokio::task::spawn_blocking(move || {
+        let query = format!(
+            "SELECT r.record_id,r.request_id,r.user_id,r.status,r.error_code,d.error_summary,r.terminal_stage,r.persisted_at,r.received_at,r.total_duration_ms FROM request_record r LEFT JOIN request_record_detail d ON d.request_record_id=r.record_id WHERE r.record_id>{after} ORDER BY r.record_id LIMIT 10000"
+        );
+        let url = database.database_url();
+        if url.starts_with("postgres") {
+            let mut conn = PgConnection::establish(url).unwrap();
+            diesel::sql_query(query).load::<CommittedRecord>(&mut conn).unwrap()
+        } else {
+            let mut conn = SqliteConnection::establish(url).unwrap();
+            diesel::sql_query(query).load::<CommittedRecord>(&mut conn).unwrap()
+        }
+    })
+    .await
+    .unwrap()
+}
+
+pub async fn pending_statistics_count(database: TestDatabase) -> i64 {
+    tokio::task::spawn_blocking(move || {
+        let query = "SELECT COUNT(*) AS value FROM statistics_ingest_state WHERE status='PENDING'";
+        let url = database.database_url();
+        if url.starts_with("postgres") {
+            let mut conn = PgConnection::establish(url).unwrap();
+            diesel::sql_query(query)
+                .get_result::<I64Row>(&mut conn)
+                .unwrap()
+                .value
+        } else {
+            let mut conn = SqliteConnection::establish(url).unwrap();
+            diesel::sql_query(query)
+                .get_result::<I64Row>(&mut conn)
+                .unwrap()
+                .value
+        }
+    })
+    .await
+    .unwrap()
+}

@@ -195,7 +195,7 @@ fn image_output_tokens() -> UsageQuantityKey {
 
 async fn settled_amount(fixture: &ImageRouterFixture, request_id: &str, operation: &str) -> i64 {
     fixture
-        .assert_v19(request_id, operation, "SUCCESS", true)
+        .assert_v20(request_id, operation, "SUCCESS", true)
         .await;
     let request = persisted_record(fixture, request_id).await;
     let issues = QueryV2Repository::load_cost_issues(fixture.database(), request.record_id)
@@ -336,13 +336,11 @@ async fn r104_r107_openrouter_token_and_image_operations_settle_exact_amounts() 
     )
     .await;
     let start_ms = chrono::Utc::now().timestamp_millis() - 5_000;
-    let before = CreditAccountRepository::load_by_api_key(
-        fixture.app_state.database(),
-        fixture.downstream_key_id,
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let before =
+        super::user_wallet_for_key(fixture.app_state.database(), fixture.downstream_key_id)
+            .await
+            .unwrap()
+            .unwrap();
     let model = fixture.requested_model.clone();
 
     // 1. A Chat answer with cache read/write, contained reasoning tokens and two
@@ -513,13 +511,10 @@ async fn r104_r107_openrouter_token_and_image_operations_settle_exact_amounts() 
     );
 
     // The whole chain debits exactly the sum of the five rated components.
-    let after = CreditAccountRepository::load_by_api_key(
-        fixture.app_state.database(),
-        fixture.downstream_key_id,
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let after = super::user_wallet_for_key(fixture.app_state.database(), fixture.downstream_key_id)
+        .await
+        .unwrap()
+        .unwrap();
     let expected_total = 1_384 + 48 + 600 + 20 + 2_400;
     assert_eq!(
         after.projection.available_amount_picos,
@@ -719,13 +714,11 @@ async fn r104_r107_openrouter_svg_settles_flat_without_a_pixel_specification() {
         )],
     )
     .await;
-    let before = CreditAccountRepository::load_by_api_key(
-        fixture.app_state.database(),
-        fixture.downstream_key_id,
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let before =
+        super::user_wallet_for_key(fixture.app_state.database(), fixture.downstream_key_id)
+            .await
+            .unwrap()
+            .unwrap();
     let (response, request_id) = fixture
         .post_json(
             "/openai/v1/images/generations",
@@ -764,13 +757,10 @@ async fn r104_r107_openrouter_svg_settles_flat_without_a_pixel_specification() {
     );
     assert_eq!(results[0].resolution_value.as_deref(), Some("1K"));
     assert!(results[0].width.is_none() && results[0].height.is_none());
-    let after = CreditAccountRepository::load_by_api_key(
-        fixture.app_state.database(),
-        fixture.downstream_key_id,
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let after = super::user_wallet_for_key(fixture.app_state.database(), fixture.downstream_key_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         after.projection.available_amount_picos,
         before.projection.available_amount_picos - 7
@@ -792,13 +782,11 @@ async fn r104_r107_openrouter_spec_table_needs_a_trusted_specification() {
     )
     .await;
     meter_spec_table(&fixture, 9).await;
-    let before = CreditAccountRepository::load_by_api_key(
-        fixture.app_state.database(),
-        fixture.downstream_key_id,
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let before =
+        super::user_wallet_for_key(fixture.app_state.database(), fixture.downstream_key_id)
+            .await
+            .unwrap()
+            .unwrap();
 
     // 1. Without any declared specification the dispatch-time admission cannot
     //    select a price, so nothing is sent upstream and nothing is consumed.
@@ -815,7 +803,7 @@ async fn r104_r107_openrouter_spec_table_needs_a_trusted_specification() {
         "an unpriceable image request must never reach the platform"
     );
     fixture
-        .assert_v19(&refused_id, "IMAGE_GENERATION", "ERROR", false)
+        .assert_v20(&refused_id, "IMAGE_GENERATION", "ERROR", false)
         .await;
     let refused = persisted_record(&fixture, &refused_id).await;
     let refused_costs =
@@ -828,13 +816,11 @@ async fn r104_r107_openrouter_spec_table_needs_a_trusted_specification() {
             .all(|component| component.source_amount_picos.is_none()),
         "a request that never dispatched must not be charged: {refused_costs:?}"
     );
-    let after_refusal = CreditAccountRepository::load_by_api_key(
-        fixture.app_state.database(),
-        fixture.downstream_key_id,
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let after_refusal =
+        super::user_wallet_for_key(fixture.app_state.database(), fixture.downstream_key_id)
+            .await
+            .unwrap()
+            .unwrap();
     assert_eq!(
         after_refusal.projection.available_amount_picos,
         before.projection.available_amount_picos
@@ -860,7 +846,7 @@ async fn r104_r107_openrouter_spec_table_needs_a_trusted_specification() {
     assert_eq!(body["data"].as_array().unwrap().len(), 4);
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let request = persisted_record(&fixture, &request_id).await;
     // The declared token usage is priced, so the component is only partially
@@ -889,13 +875,10 @@ async fn r104_r107_openrouter_spec_table_needs_a_trusted_specification() {
     assert_eq!(components[0].usd_amount_picos, Some(0));
     // The undetermined amount is recorded as unknown exposure instead of a
     // fabricated zero.
-    let after = CreditAccountRepository::load_by_api_key(
-        fixture.app_state.database(),
-        fixture.downstream_key_id,
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let after = super::user_wallet_for_key(fixture.app_state.database(), fixture.downstream_key_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         after.projection.available_amount_picos,
         before.projection.available_amount_picos
@@ -961,13 +944,11 @@ async fn r104_r107_openrouter_post_dispatch_failure_is_never_reported_as_free() 
         )],
     )
     .await;
-    let before = CreditAccountRepository::load_by_api_key(
-        fixture.app_state.database(),
-        fixture.downstream_key_id,
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let before =
+        super::user_wallet_for_key(fixture.app_state.database(), fixture.downstream_key_id)
+            .await
+            .unwrap()
+            .unwrap();
     let (response, request_id) = fixture
         .post_json(
             "/openai/v1/images/generations",
@@ -979,7 +960,7 @@ async fn r104_r107_openrouter_post_dispatch_failure_is_never_reported_as_free() 
     // The one dispatch really happened and produced real platform consumption.
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v19(&request_id, "IMAGE_GENERATION", "ERROR", true)
+        .assert_v20(&request_id, "IMAGE_GENERATION", "ERROR", true)
         .await;
     let request = persisted_record(&fixture, &request_id).await;
     assert!(request.error_code.is_some(), "{request:?}");
@@ -1016,13 +997,10 @@ async fn r104_r107_openrouter_post_dispatch_failure_is_never_reported_as_free() 
     // subtotal, so V3 records an unsettled request with unknown exposure.
     assert_eq!(request.settlement_status.as_deref(), Some("UNSETTLED"));
     assert_eq!(request.cost.known_source_amount_picos, None);
-    let after = CreditAccountRepository::load_by_api_key(
-        fixture.app_state.database(),
-        fixture.downstream_key_id,
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let after = super::user_wallet_for_key(fixture.app_state.database(), fixture.downstream_key_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         after.projection.available_amount_picos,
         before.projection.available_amount_picos
@@ -1132,7 +1110,7 @@ async fn r104_r107_openrouter_original_bytes_and_url_only_references_stay_verbat
     // A URL-only reference is forwarded as the caller's own URL: the gateway
     // never downloads it and never rewrites it into bytes.
     router
-        .assert_v19(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_v20(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
     let requests = upstream.requests().await;
     assert_eq!(requests.len(), 1);

@@ -102,13 +102,13 @@ const identity = (row: { stable_id: number; provider_name: string | null; name: 
 });
 const partial = (coverage: { unknown_amount_count: number; missing_fx_count: number; unclassified_count: number; pending_projection_count: number }) =>
   coverage.unknown_amount_count > 0 || coverage.missing_fx_count > 0 || coverage.unclassified_count > 0 || coverage.pending_projection_count > 0;
-const rows = computed((): { combination: RankRow[]; apiKey: RankRow[] } => {
+const rows = computed((): { combination: RankRow[]; user: RankRow[] } => {
   const ranks = props.page.ranks;
   if (props.kind === "request") {
     const map = (row: typeof ranks.request.combination_count[number]): RankRow => ({
       ...identity(row), partial: false, display: integer(row.request.total_count), value: String(row.request.total_count),
     });
-    return { combination: ranks.request.combination_count.map(map), apiKey: ranks.request.api_key_count.map(map) };
+    return { combination: ranks.request.combination_count.map(map), user: ranks.request.user_count.map(map) };
   }
   if (props.kind === "token") {
     const map = (row: typeof ranks.token.combination[number]): RankRow => {
@@ -116,16 +116,16 @@ const rows = computed((): { combination: RankRow[]; apiKey: RankRow[] } => {
       const state = tokenValueState(token.total_known_lower_bound, [token.uncached_input, token.cache_write_input, token.cache_read_input, token.output]);
       return { ...identity(row), partial: state.partial, display: state.known === null ? unavailable() : integer(state.known), value: token.total_known_lower_bound };
     };
-    return { combination: ranks.token.combination.map(map), apiKey: ranks.token.api_key.map(map) };
+    return { combination: ranks.token.combination.map(map), user: ranks.token.user.map(map) };
   }
   const map = (row: typeof ranks.money.combination[number]): RankRow => ({
     ...identity(row), partial: partial(row.coverage), display: money(row.coverage.known_usd_picos), value: row.coverage.known_usd_picos,
   });
-  return { combination: ranks.money.combination.map(map), apiKey: ranks.money.api_key.map(map) };
+  return { combination: ranks.money.combination.map(map), user: ranks.money.user.map(map) };
 });
 const rankGroups = computed(() => [
   { key: "combination", title: t("usageStatistics.combinationTop"), rows: rows.value.combination },
-  { key: "apiKey", title: t("usageStatistics.apiKeyTop"), rows: rows.value.apiKey },
+  { key: "user", title: t("usageStatistics.userTop"), rows: rows.value.user },
 ]);
 function rankWidth(value: string, group: RankRow[]): string {
   const max = group.reduce((current, row) => BigInt(row.value) > current ? BigInt(row.value) : current, 0n);

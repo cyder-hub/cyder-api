@@ -274,7 +274,7 @@ async fn r104_r107_all_104_declared_channel_conversation_cells_cross_the_real_ro
                     "persisted status for {channel:?}/{api_id:?}/{protocol:?}/stream={stream}: {summary:?}"
                 );
                 fixture
-                    .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
+                    .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
                     .await;
                 cells += 1;
             }
@@ -386,7 +386,7 @@ async fn r104_r107_openrouter_policy_and_hosted_controls_are_refused_with_zero_u
         assert_ne!(status, StatusCode::OK, "{body}");
         // The refused request is recorded without any upstream call.
         fixture
-            .assert_v19(&request_id, "CONVERSATION", "ERROR", false)
+            .assert_v20(&request_id, "CONVERSATION", "ERROR", false)
             .await;
     }
     assert!(
@@ -420,7 +420,7 @@ async fn r104_r107_openrouter_policy_and_hosted_controls_are_refused_with_zero_u
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     let requests = upstream.requests().await;
     assert_eq!(requests.len(), 1);
@@ -461,7 +461,7 @@ async fn patched_default_failure_is_persisted_without_api_reselection_or_retry()
     assert_eq!(requests[0].path, "/v1/chat/completions");
     assert_eq!(requests[0].headers["x-cyder-matrix-patch"], "applied");
     fixture
-        .assert_v19(&request_id, "CONVERSATION", "ERROR", true)
+        .assert_v20(&request_id, "CONVERSATION", "ERROR", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -492,7 +492,7 @@ async fn postgres_new_channel_router_persists_one_v17_graph() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -549,7 +549,7 @@ async fn r104_r107_zen_single_entry_instances_never_dispatch_a_disabled_entry() 
                         "{enabled:?}/{protocol:?}/stream={stream} must use the enabled entry"
                     );
                     fixture
-                        .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
+                        .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
                         .await;
                     served += 1;
                 } else {
@@ -592,7 +592,7 @@ async fn r104_r107_zen_upstream_entry_error_is_reported_once_without_reselection
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     fixture
-        .assert_v19(&request_id, "CONVERSATION", "ERROR", true)
+        .assert_v20(&request_id, "CONVERSATION", "ERROR", true)
         .await;
     assert_eq!(
         upstream.requests().await.len(),
@@ -632,7 +632,7 @@ async fn r104_r107_http_200_error_envelopes_persist_as_application_failures() {
         assert_eq!(body["error"]["code"], 429);
         assert_eq!(upstream.requests().await.len(), 1);
         fixture
-            .assert_v19(&request_id, "CONVERSATION", "ERROR", true)
+            .assert_v20(&request_id, "CONVERSATION", "ERROR", true)
             .await;
         upstream.stop().await;
         fixture.close().await;
@@ -728,7 +728,7 @@ async fn r104_r107_zen_cost_frames_never_become_output_usage_or_failure() {
     let summary = fixture.request_summary(&request_id).await;
     assert_eq!(summary.status, "SUCCESS", "{summary:?}");
     fixture
-        .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -791,7 +791,7 @@ async fn r104_r107_openrouter_and_zen_persist_their_own_usage_ownership() {
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{channel:?}/{api_id:?}: {body}");
         fixture
-            .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
         let record = QueryV2Repository::get_request(
             fixture.database(),
@@ -920,7 +920,7 @@ async fn r104_r107_openrouter_images_materialize_to_one_json_route() {
     assert!(wire.get("input_references").is_none());
     assert!(wire.get("mask").is_none());
     fixture
-        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
 
     // A pixel size is authoritative and travels alone.
@@ -967,7 +967,7 @@ async fn r104_r107_openrouter_images_materialize_to_one_json_route() {
         "https://images.example.invalid/source-photo.jpg"
     );
     fixture
-        .assert_v19(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_v20(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
 
     // Multipart edit: inline bytes become one data URL without any extra call.
@@ -1015,7 +1015,7 @@ async fn r104_r107_openrouter_images_materialize_to_one_json_route() {
         "data:image/png;base64,Zmlyc3QtYnl0ZXM="
     );
     fixture
-        .assert_v19(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_v20(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
 
     upstream.stop().await;
@@ -1091,7 +1091,7 @@ async fn r104_r107_openrouter_images_deliver_every_real_format_with_their_own_us
     assert_eq!(delivered["usage"]["cost"], 0.031);
 
     fixture
-        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let record = QueryV2Repository::get_request(fixture.database(), request_id.clone())
         .await
@@ -1180,7 +1180,7 @@ async fn r104_r107_openrouter_images_undeliverable_output_keeps_execution_facts(
     let requests = upstream.requests().await;
     assert_eq!(requests.len(), 1);
     fixture
-        .assert_v19(&request_id, "IMAGE_GENERATION", "ERROR", true)
+        .assert_v20(&request_id, "IMAGE_GENERATION", "ERROR", true)
         .await;
     // The failure is a downstream-delivery fact, not a pre-dispatch refusal.
     let record = cyder_database::query_v2::QueryV2Repository::get_request(
@@ -1292,7 +1292,7 @@ async fn r104_r107_openrouter_chat_native_image_output_crosses_the_real_router_o
         "https://images.example.invalid/generated-2.png"
     );
     fixture
-        .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     // One main component carries the image output; no hosted-tool component is
     // invented for a native chat image.
@@ -1440,7 +1440,7 @@ async fn r104_r107_openrouter_chat_image_output_is_refused_before_dispatch_when_
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     fixture.close().await;
     upstream.stop().await;
@@ -1494,7 +1494,7 @@ async fn r104_r107_zen_publishes_conversation_only_and_refuses_independent_image
         "OpenCode Zen must not receive an image dispatch"
     );
     fixture
-        .assert_v19(&request_id, "IMAGE_GENERATION", "ERROR", false)
+        .assert_v20(&request_id, "IMAGE_GENERATION", "ERROR", false)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -1553,7 +1553,7 @@ async fn r104_r107_openrouter_images_stream_delivers_formats_and_counts_each_fac
     assert_eq!(completed[2]["media_type"], "image/svg+xml");
 
     fixture
-        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let record = QueryV2Repository::get_request(fixture.database(), request_id.clone())
         .await
@@ -1646,7 +1646,7 @@ async fn r104_r107_openrouter_buffered_json_for_stream_becomes_one_terminal_sse(
     assert_eq!(events[1]["usage"]["completion_tokens"], 512);
 
     fixture
-        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let record = QueryV2Repository::get_request(fixture.database(), request_id.clone())
         .await
@@ -1736,7 +1736,7 @@ async fn r104_r107_openrouter_images_stream_error_keeps_execution_facts() {
     let requests = upstream.requests().await;
     assert_eq!(requests.len(), 1);
     fixture
-        .assert_v19(&request_id, "IMAGE_GENERATION", "ERROR", true)
+        .assert_v20(&request_id, "IMAGE_GENERATION", "ERROR", true)
         .await;
     let record = QueryV2Repository::get_request(fixture.database(), request_id.clone())
         .await
@@ -1786,7 +1786,7 @@ async fn r104_r107_openrouter_invalid_image_stream_payload_is_terminal_failure()
     assert!(!delivered.contains("not-base64"), "{delivered}");
     assert!(!delivered.contains("data: [DONE]"), "{delivered}");
     fixture
-        .assert_v19(&request_id, "IMAGE_GENERATION", "ERROR", true)
+        .assert_v20(&request_id, "IMAGE_GENERATION", "ERROR", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -1853,7 +1853,7 @@ async fn model_update_materializes_new_free_billing_scene_before_catalog_reload(
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v19(&request_id, "EMBEDDING", "SUCCESS", true)
+        .assert_v20(&request_id, "EMBEDDING", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -1966,16 +1966,24 @@ const R104_R107_SQLITE_AUTH_DATA: &str = include_str!(concat!(
     "/../crates/database/tests/fixtures/r10_migration/sqlite_auth_data.sql"
 ));
 const R104_R107_PRE_MARKER: &str = "CREATE TABLE __diesel_schema_migrations (version VARCHAR(50) PRIMARY KEY NOT NULL, run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP);INSERT INTO __diesel_schema_migrations(version) VALUES('20260916090000'),('20260918090000'),('20260919090000'),('20260920090000'),('20260920100000');";
-/// A representative pre-upgrade database already carries the migrated key's
-/// credit account and projection; the authentication fixture omits them because
-/// it only freezes the Manager/key tables.
+/// A representative pre-upgrade database carries an account and projection for
+/// every historical Key. The authentication fixture only freezes Manager/Key
+/// tables, so this fixture adds the retained funded account and zero balances
+/// for the other roots before the User migration runs.
 const R104_R107_RETAINED_CREDIT: &str = "INSERT INTO credit_account(
     id,api_key_id,currency_code,status,revision,created_at,updated_at
 ) VALUES(73001,10101,'USD','OPEN',2,1000,2000);
 INSERT INTO credit_balance_projection(
     credit_account_id,revision,available_amount_picos,consumed_amount_picos,
     unknown_exposure_count,updated_at
-) VALUES(73001,2,5000000,2000000,1,2000);";
+) VALUES(73001,2,5000000,2000000,1,2000);
+INSERT INTO credit_account(
+    id,api_key_id,currency_code,status,revision,created_at,updated_at
+) SELECT 63000+id,id,'USD','OPEN',0,1000,1000 FROM api_key WHERE id<>10101;
+INSERT INTO credit_balance_projection(
+    credit_account_id,revision,available_amount_picos,consumed_amount_picos,
+    unknown_exposure_count,updated_at
+) SELECT id,0,0,0,0,1000 FROM credit_account WHERE id<>73001;";
 /// The frozen pre-upgrade API key from `sqlite_auth_data.sql`: active verifier,
 /// `default_action = DENY`, rate limits and quotas already configured.
 const MIGRATED_API_KEY_ID: i64 = 10101;
@@ -1983,17 +1991,14 @@ const MIGRATED_API_KEY_SECRET: &str = "r102-verifier-only-key";
 
 /// R10.4/R10.7 cross-layer acceptance: a database that already carries the
 /// frozen Manager/API-key/provider graph upgrades in place, the *migrated*
-/// downstream key keeps its own governance (DENY default, no ACL rule), and
+/// downstream key keeps its DENY default and no ACL rule, and
 /// once its ACL allows the model it reaches the new channel exactly once while
 /// the recorded evidence names the migrated key. Nothing is copied into an
 /// empty database to imitate an upgrade.
 #[tokio::test]
-async fn r104_r107_migrated_api_key_governance_reaches_the_new_channel_exactly_once() {
-    use crate::service::admin::api_key::ApiKeyAdminError;
-    use cyder_database::error::PersistenceError;
-    use cyder_database::{
-        DatabaseIoConfig, api_key::UpdateApiKeyMetadataPayload, query_v2::QueryV2Repository,
-    };
+async fn r104_r107_migrated_key_acl_reaches_the_new_channel_exactly_once() {
+    use crate::service::admin::user::UpdateUserKeyRequest;
+    use cyder_database::{DatabaseIoConfig, query_v2::QueryV2Repository, user::UserKeyRepository};
     use cyder_domain::api_key::ApiKeyAclRuleInput;
     use cyder_domain::enums::{Action, RuleScope};
     use std::time::Duration;
@@ -2018,11 +2023,11 @@ async fn r104_r107_migrated_api_key_governance_reaches_the_new_channel_exactly_o
         ],
     );
     drop(
-        cyder_database::startup::StartupDatabaseConnection::establish(
+        cyder_database::startup::StartupDatabaseConnection::establish_source_for_test(
             &db_url,
             Duration::from_secs(5),
         )
-        .expect("the sixth migration must upgrade the retained database in place"),
+        .expect("the source fixture must reach the exact sixteen-step baseline"),
     );
     let database = cyder_database::TestDatabase::from_existing_sqlite(
         temp_dir,
@@ -2058,21 +2063,30 @@ async fn r104_r107_migrated_api_key_governance_reaches_the_new_channel_exactly_o
         "a key denied by its own ACL must never reach the upstream"
     );
 
-    // Granting the migrated key an explicit model rule keeps the rest of its
-    // migrated governance (rate limits, quotas) untouched. SQLite writer
+    // Granting the migrated key an explicit model rule keeps its User policy
+    // untouched. SQLite writer
     // contention is retryable by contract, so the coordinated ACL mutation is
     // retried instead of turning transient contention into a failure.
     let mut acl_attempts = 0;
     loop {
+        let key = UserKeyRepository::get_by_id(fixture.database(), MIGRATED_API_KEY_ID)
+            .await
+            .expect("migrated Key should retain its User owner");
         let outcome = fixture
             .app_state()
             .admin()
-            .api_key
-            .update_api_key(
+            .user
+            .update_key(
+                key.user_id,
                 MIGRATED_API_KEY_ID,
-                UpdateApiKeyMetadataPayload {
-                    expected_revision: 0,
-                    acl_rules: Some(vec![ApiKeyAclRuleInput {
+                UpdateUserKeyRequest {
+                    expected_revision: key.revision,
+                    name: key.name,
+                    description: key.description,
+                    default_action: Action::Deny,
+                    is_enabled: key.is_enabled,
+                    expires_at: key.expires_at,
+                    acl_rules: vec![ApiKeyAclRuleInput {
                         id: None,
                         effect: Action::Allow,
                         scope: RuleScope::Model,
@@ -2082,16 +2096,13 @@ async fn r104_r107_migrated_api_key_governance_reaches_the_new_channel_exactly_o
                         priority: 1,
                         is_enabled: Some(true),
                         description: Some("R10.4/R10.7 migration retention".to_owned()),
-                    }]),
-                    ..Default::default()
+                    }],
                 },
             )
             .await;
         match outcome {
             Ok(_) => break,
-            Err(ApiKeyAdminError::Persistence(PersistenceError::SqliteBusy(_)))
-                if acl_attempts < 6 =>
-            {
+            Err(_) if acl_attempts < 6 => {
                 acl_attempts += 1;
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
@@ -2121,11 +2132,11 @@ async fn r104_r107_migrated_api_key_governance_reaches_the_new_channel_exactly_o
     );
 
     fixture
-        .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     let request = QueryV2Repository::get_request(fixture.database(), request_id.clone())
         .await
-        .expect("the migrated request must persist V17 evidence");
+        .expect("the migrated Key request must persist V20 evidence");
     assert_eq!(request.api_key_id, MIGRATED_API_KEY_ID);
     assert_eq!(request.request_count, 1);
 

@@ -31,7 +31,9 @@ pub use snapshot::{
     StatisticsBucketRange, StatisticsMoneyRank, StatisticsMoneyRankCoverage,
     StatisticsMoneyRankLists, StatisticsRequestRank, StatisticsRequestRankLists,
     StatisticsRequestSnapshot, StatisticsResourceCounts, StatisticsTokenRank,
-    StatisticsTokenRankLists,
+    StatisticsTokenRankLists, StatisticsUserMoneyRank, StatisticsUserRankLists,
+    StatisticsUserRequestRank, StatisticsUserResourceCounts, StatisticsUserTokenRank,
+    StatisticsUserView,
 };
 pub use usage::StatisticsUsageRollup;
 
@@ -230,6 +232,7 @@ pub struct StatisticsRepository;
 struct ReadScope {
     scope_type: &'static str,
     scope_id: i64,
+    user_id: Option<i64>,
     api_key_id: Option<i64>,
     protocol: Option<&'static str>,
     operation: Option<&'static str>,
@@ -263,6 +266,7 @@ impl ReadScope {
         Ok(Self {
             scope_type,
             scope_id,
+            user_id: filters.user_id,
             api_key_id: filters.api_key_id,
             protocol,
             operation: filters.operation.map(|value| value.as_str()),
@@ -292,9 +296,27 @@ impl ReadScope {
     }
 
     fn api_key_index_sql(&self, table_alias: &str) -> String {
-        self.api_key_id
+        let mut predicate = self
+            .api_key_id
             .map(|id| format!(" AND {table_alias}api_key_id={id}"))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if let Some(user_id) = self.user_id {
+            predicate.push_str(&format!(
+                " AND {table_alias}api_key_id IN (SELECT id FROM api_key WHERE user_id={user_id})"
+            ));
+        }
+        predicate
+    }
+
+    fn request_key_index_sql(&self, table_alias: &str) -> String {
+        let mut predicate = self
+            .api_key_id
+            .map(|id| format!(" AND {table_alias}api_key_id={id}"))
+            .unwrap_or_default();
+        if let Some(user_id) = self.user_id {
+            predicate.push_str(&format!(" AND {table_alias}user_id={user_id}"));
+        }
+        predicate
     }
 }
 

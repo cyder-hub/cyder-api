@@ -9,6 +9,7 @@ use crate::config::{CacheBackendType, FinalConfig, RuntimeStateBackendType};
 use crate::service::redis::{RedisPool, get_pool};
 use cyder_database::runtime::DatabaseRuntime;
 
+#[cfg(test)]
 use super::api_key_governance::{
     ApiKeyGovernanceService, MemoryApiKeyRuntimeStore, RedisApiKeyRuntimeStore,
 };
@@ -16,6 +17,7 @@ use super::credit::{CreditRuntimeService, MemoryCreditRuntimeStore, RedisCreditR
 use super::provider_key_selection::{
     MemoryProviderKeyCursorStore, ProviderKeyCursorStore, RedisProviderKeyCursorStore,
 };
+use super::user_governance::UserGovernanceService;
 #[derive(Debug, Error)]
 pub enum RuntimeStateBackendError {
     #[error("runtime state configuration error: {0}")]
@@ -114,7 +116,9 @@ impl RuntimeStateBackendStatus {
 }
 
 pub struct RuntimeStateBackendBundle {
+    #[cfg(test)]
     pub api_key_governance: Arc<ApiKeyGovernanceService>,
+    pub user_governance: Arc<UserGovernanceService>,
     pub credit_runtime: Arc<CreditRuntimeService>,
     pub provider_key_cursor_store: Arc<dyn ProviderKeyCursorStore>,
     pub health: RuntimeStateBackendHealth,
@@ -249,10 +253,12 @@ impl RuntimeStateBackendBundle {
         log_backend_selected(&status);
 
         Self {
+            #[cfg(test)]
             api_key_governance: Arc::new(ApiKeyGovernanceService::new(
                 Arc::clone(&database),
                 Arc::new(MemoryApiKeyRuntimeStore::default()),
             )),
+            user_governance: Arc::new(UserGovernanceService::new_memory(Arc::clone(&database))),
             credit_runtime: Arc::new(CreditRuntimeService::new(
                 database,
                 Arc::new(MemoryCreditRuntimeStore::default()),
@@ -289,12 +295,14 @@ impl RuntimeStateBackendBundle {
             last_checked_at: Utc::now().timestamp_millis(),
         };
 
+        #[cfg(test)]
         let api_key_runtime_store = RedisApiKeyRuntimeStore::new(
             pool.clone(),
             key_prefix.clone(),
             config.runtime_state.api_key_concurrency_lease_ttl(),
             state_ttl,
         );
+        #[cfg(test)]
         api_key_runtime_store
             .cutover_retired_v4_namespace()
             .await
@@ -302,9 +310,17 @@ impl RuntimeStateBackendBundle {
         log_backend_selected(&status);
 
         Ok(Self {
+            #[cfg(test)]
             api_key_governance: Arc::new(ApiKeyGovernanceService::new(
                 Arc::clone(&database),
                 Arc::new(api_key_runtime_store),
+            )),
+            user_governance: Arc::new(UserGovernanceService::new_redis(
+                Arc::clone(&database),
+                pool.clone(),
+                key_prefix.clone(),
+                config.runtime_state.api_key_concurrency_lease_ttl(),
+                state_ttl,
             )),
             credit_runtime: Arc::new(CreditRuntimeService::new(
                 database,

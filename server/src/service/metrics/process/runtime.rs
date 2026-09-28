@@ -1153,7 +1153,6 @@ mod tests {
                         task_id,
                         TaskId::RequestEvidencePostCommit
                             | TaskId::FxRateRefresh
-                            | TaskId::CreditReplenishment
                             | TaskId::CreditRuntimeReconciliation
                             | TaskId::ManagerSessionCleanup
                     ),
@@ -1178,10 +1177,10 @@ mod tests {
         cache.entered_run_body();
         cache.request_stop();
 
-        let governance = &reporters[TaskId::ApiKeyGovernanceReconciliation.index()];
-        governance.entered_run_body();
-        governance.request_stop();
-        governance.terminal_guard().report_stopped();
+        let cost_analysis = &reporters[TaskId::CostAnalysisReconciliation.index()];
+        cost_analysis.entered_run_body();
+        cost_analysis.request_stop();
+        cost_analysis.terminal_guard().report_stopped();
 
         let metrics = &reporters[TaskId::MetricsReconciliation.index()];
         metrics.entered_run_body();
@@ -1339,8 +1338,8 @@ mod tests {
             "cyder_api_supervised_task_state{task_id=\"request_artifact_writer\",policy=\"DEGRADABLE\",state=\"RUNNING\"} 1",
             "cyder_api_supervised_task_state{task_id=\"request_artifact_reconciler\",policy=\"DEGRADABLE\",state=\"DEGRADED\"} 1",
             "cyder_api_supervised_task_state{task_id=\"catalog_memory_cache_cleanup\",policy=\"DEGRADABLE\",state=\"STOPPING\"} 1",
-            "cyder_api_supervised_task_state{task_id=\"api_key_governance_reconciliation\",policy=\"DEGRADABLE\",state=\"STOPPED\"} 1",
-            "cyder_api_supervised_task_state{task_id=\"cost_analysis_reconciliation\",policy=\"DEGRADABLE\",state=\"STARTING\"} 1",
+            "cyder_api_supervised_task_state{task_id=\"cost_analysis_reconciliation\",policy=\"DEGRADABLE\",state=\"STOPPED\"} 1",
+            "cyder_api_supervised_task_state{task_id=\"credit_replenishment\",policy=\"DEGRADABLE\",state=\"STARTING\"} 1",
             "cyder_api_supervised_task_failures_total{task_id=\"request_evidence_persistence\",category=\"PANIC\"} 1",
             "cyder_api_supervised_task_failures_total{task_id=\"request_artifact_reconciler\",category=\"TICK_FAILED\"} 1",
             "cyder_api_supervised_task_failures_total{task_id=\"metrics_reconciliation\",category=\"TICK_FAILED\"} 1",
@@ -1374,7 +1373,7 @@ mod tests {
             body.lines()
                 .filter(|line| line.starts_with("cyder_api_supervised_task_state{"))
                 .count(),
-            12
+            11
         );
         assert!(!body.contains(
             "cyder_api_supervised_task_last_success_timestamp_seconds{task_id=\"request_evidence_post_commit\"}"
@@ -1392,7 +1391,7 @@ mod tests {
     }
 
     #[test]
-    fn supervised_task_maximum_snapshot_is_exactly_84_series_with_millisecond_conversion() {
+    fn supervised_task_maximum_snapshot_is_exactly_77_series_with_millisecond_conversion() {
         let mut evidence = EvidenceWriterSnapshot::default();
         evidence.last_success_at = Some(2_000);
         evidence.last_error_at = Some(3_000);
@@ -1411,13 +1410,13 @@ mod tests {
             .lines()
             .filter(|line| line.starts_with("cyder_api_supervised_task_") && !line.starts_with('#'))
             .collect::<Vec<_>>();
-        assert_eq!(task_series.len(), 84);
+        assert_eq!(task_series.len(), 77);
         assert_eq!(
             task_series
                 .iter()
                 .filter(|line| line.starts_with("cyder_api_supervised_task_state{"))
                 .count(),
-            12
+            11
         );
         assert!(body.contains(
             "cyder_api_supervised_task_last_success_timestamp_seconds{task_id=\"request_evidence_persistence\"} 2.0\n"

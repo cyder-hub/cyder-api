@@ -51,7 +51,7 @@ fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
         .filter_map(|parameter| parameter["name"].as_str())
         .collect::<std::collections::BTreeSet<_>>();
     for name in [
-        "api_key_id",
+        "user_id",
         "provider_id",
         "model_id",
         "status",
@@ -173,7 +173,9 @@ fn current_manager_openapi_local_references_are_closed() {
         include_str!("../../../../../docs/openapi/manager-logical-model.openapi.yaml"),
         include_str!("../../../../../docs/openapi/manager-rate-card.openapi.yaml"),
         include_str!("../../../../../docs/openapi/manager-cost-analysis.openapi.yaml"),
-        include_str!("../../../../../docs/openapi/manager-credit-account.openapi.yaml"),
+        include_str!("../../../../../docs/openapi/manager-user.openapi.yaml"),
+        include_str!("../../../../../docs/openapi/manager-statistics.openapi.yaml"),
+        include_str!("../../../../../docs/openapi/manager-system.openapi.yaml"),
     ] {
         let document: serde_yaml::Value = serde_yaml::from_str(source).unwrap();
         let mut count = 0;
@@ -188,7 +190,10 @@ fn cost_analysis_openapi_retains_operational_contract_without_period_view() {
         "../../../../../docs/openapi/manager-cost-analysis.openapi.yaml"
     ))
     .expect("manager Cost Analysis OpenAPI should parse");
-    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-home-usage"));
+    assert_eq!(
+        document["info"]["version"].as_str(),
+        Some("1.0.0-home-usage")
+    );
     assert!(document["paths"]["/ai/manager/api/cost-analysis/dashboard-period"].is_null());
     assert!(document["paths"]["/ai/manager/api/cost-analysis/status"]["get"].is_mapping());
     assert!(

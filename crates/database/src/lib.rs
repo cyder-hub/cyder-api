@@ -42,9 +42,11 @@ pub mod statistics;
 pub mod terminal_v17;
 pub mod terminal_v18;
 pub mod terminal_v19;
+pub mod terminal_v20;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod transform_diagnostics;
+pub mod user;
 #[cfg(any(test, feature = "test-support"))]
 pub use test_support::TestDatabase;
 
@@ -140,7 +142,13 @@ impl DatabaseInitError {
 
 impl StdError for DatabaseInitError {}
 
+#[cfg(not(any(test, feature = "test-support")))]
 pub(crate) use schema::postgres as _postgres_schema;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use schema::source_postgres as _postgres_schema;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use schema::source_sqlite as _sqlite_schema;
+#[cfg(not(any(test, feature = "test-support")))]
 pub(crate) use schema::sqlite as _sqlite_schema;
 
 macro_rules! db_object {
@@ -221,7 +229,10 @@ macro_rules! db_object_no_default {
 pub(crate) use db_object_no_default;
 
 pub(crate) use bootstrap::{
-    run_postgres_migrations, run_sqlite_migrations, validate_sqlite_schema,
+    run_postgres_migrations, run_postgres_migrations_with_generator,
+    run_postgres_source_migrations_for_test, run_sqlite_migrations,
+    run_sqlite_migrations_with_generator, run_sqlite_source_migrations_for_test,
+    validate_sqlite_schema,
 };
 
 pub(crate) fn ensure_sqlite_db_file(db_url: &str) -> Result<(), DatabaseInitError> {

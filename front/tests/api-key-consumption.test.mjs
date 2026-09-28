@@ -36,23 +36,14 @@ test("API key consumption keeps exact account-currency picos and fixed query bou
   );
 });
 
-test("API key UI reads the actual consumption endpoint and keeps compact period controls in detail", async () => {
-  const [list, table, drawer, panel, service] = await Promise.all([
-    readSource("src/pages/api-key/composables/useApiKeyList.ts"),
-    readSource("src/pages/api-key/components/ApiKeyTable.vue"),
-    readSource("src/pages/api-key/components/ApiKeyDetailDrawer.vue"),
-    readSource("src/pages/api-key/components/ApiKeyConsumptionPanel.vue"),
-    readSource("src/services/creditAccounts.ts"),
+test("active User Key management omits per-Key consumption panels", async () => {
+  const [router, detail, service] = await Promise.all([
+    readSource("src/router/index.ts"),
+    readSource("src/pages/user/UserDetailPage.vue"),
+    readSource("src/services/users.ts"),
   ]);
-
-  assert.match(list, /queryCreditAccountConsumption/);
-  assert.doesNotMatch(list, /queryCostAnalysis|known_cost_micros/);
-  assert.match(table, /amount_picos/);
-  assert.doesNotMatch(table, /known_cost_micros|amountMicros/);
-  assert.match(service, /credit-accounts\/consumption\/query/);
-  assert.match(drawer, /ApiKeyConsumptionPanel/);
-  assert.match(panel, /API_KEY_CONSUMPTION_PERIODS/);
-  assert.match(panel, /type="date"/);
-  assert.match(panel, /data-api-key-consumption-trend/);
-  assert.match(panel, /settlement_states/);
+  assert.match(router, /@\/pages\/user\/UserDetailPage\.vue/);
+  assert.match(detail, /listUserKeys/);
+  assert.doesNotMatch(detail, /ApiKeyConsumptionPanel|queryCreditAccountConsumption|api_key_ids/);
+  assert.doesNotMatch(service, /credit-accounts\/consumption\/query/);
 });

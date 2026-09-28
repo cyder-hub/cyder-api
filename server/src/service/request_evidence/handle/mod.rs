@@ -1,4 +1,5 @@
 use cyder_domain::request_evidence::ArtifactKindV4;
+use cyder_domain::user::UserIdentity;
 use std::{
     collections::BTreeMap,
     sync::{
@@ -41,6 +42,7 @@ pub(crate) struct RequestEvidenceStart {
     pub(crate) observation: Arc<crate::logging::RequestObservationContext>,
     pub(crate) client_request_id: Option<String>,
     pub(crate) api_key: ApiKeySnapshot,
+    pub(crate) user_identity: Option<UserIdentity>,
     pub(crate) client_ip: Option<String>,
     pub(crate) operation: RequestOperation,
     pub(crate) downstream_protocol: DownstreamProtocol,
@@ -81,6 +83,7 @@ struct RequestEvidenceDraft {
     request_id: RequestRecordId,
     client_request_id: Option<String>,
     api_key: ApiKeySnapshot,
+    user_identity: Option<UserIdentity>,
     client_ip: Option<String>,
     operation: RequestOperation,
     downstream_protocol: DownstreamProtocol,
@@ -242,6 +245,7 @@ impl RequestEvidenceHandle {
                     request_id,
                     client_request_id: start.client_request_id,
                     api_key: start.api_key,
+                    user_identity: start.user_identity,
                     client_ip: start.client_ip,
                     operation: start.operation,
                     downstream_protocol: start.downstream_protocol,
@@ -1260,6 +1264,7 @@ impl RequestEvidenceHandle {
         Ok(FrozenRequestEvidence {
             request_id,
             request_record: record,
+            user_identity: draft.user_identity,
             usage_fact,
             diagnostic_events,
             artifact_captures,

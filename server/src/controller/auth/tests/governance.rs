@@ -1,241 +1,231 @@
 use super::*;
 
 #[tokio::test]
-async fn secret_governance_grant_protects_api_key_commands_before_business_side_effects() {
-    let test_db_context =
-        TestDatabase::new_sqlite_default("controller-api-key-secret-governance-reauth.sqlite")
-            .await;
-    (async {
-        let (app_state, now) = create_totp_test_app_state(test_db_context.clone()).await;
-        let enrolled = enroll_totp_over_http(&app_state, now.load(Ordering::SeqCst) - 30).await;
-        now.fetch_add(SECRET_GOVERNANCE_REAUTH_TTL_SEC, Ordering::SeqCst);
-        let create_payload = api_key_create_payload("sensitive-api-key");
+async fn user_foundation_manager_route_requires_current_secret_governance_reauth() {
+    let database =
+        TestDatabase::new_sqlite_default("controller-user-secret-governance-reauth.sqlite").await;
+    let (state, now) = create_totp_test_app_state(database.clone()).await;
+    let enrolled = enroll_totp_over_http(&state, now.load(Ordering::SeqCst) - 30).await;
+    now.fetch_add(SECRET_GOVERNANCE_REAUTH_TTL_SEC, Ordering::SeqCst);
 
-        let missing = send_manager(
-            &app_state,
-            manager_command_request(
-                Method::POST,
-                "/manager/api/api_key",
-                &enrolled.access_token,
-                Some(create_payload.clone()),
-                None,
-            ),
-        )
-        .await;
-        assert_error(missing, StatusCode::FORBIDDEN, 1491).await;
-        assert!(
-            app_state
-                .admin()
-                .api_key
-                .list_api_keys()
-                .await
-                .unwrap()
-                .is_empty()
-        );
-
-        let ignored_business_header = send_manager(
-            &app_state,
-            manager_command_request(
-                Method::POST,
-                "/manager/api/api_key",
-                &enrolled.access_token,
-                Some(create_payload.clone()),
-                Some("000000"),
-            ),
-        )
-        .await;
-        assert_error(ignored_business_header, StatusCode::FORBIDDEN, 1491).await;
-        assert!(
-            app_state
-                .admin()
-                .api_key
-                .list_api_keys()
-                .await
-                .unwrap()
-                .is_empty()
-        );
-
-        let invalid_reauth = send(
-            &app_state,
-            cookie_request(
-                Method::POST,
-                "/auth/reauth",
-                &enrolled.cookie,
-                Some(&enrolled.access_token),
-                json!({ "method": "totp", "totp_code": "000000" }),
-            ),
-        )
-        .await;
-        assert_error(invalid_reauth, StatusCode::UNAUTHORIZED, 1472).await;
-
-        let reauth_code = totp_code_at(&enrolled.manual_secret, now.load(Ordering::SeqCst));
-        let reauthenticated = send(
-            &app_state,
-            cookie_request(
-                Method::POST,
-                "/auth/reauth",
-                &enrolled.cookie,
-                Some(&enrolled.access_token),
-                json!({ "method": "totp", "totp_code": reauth_code }),
-            ),
-        )
-        .await;
-        assert_eq!(reauthenticated.status(), StatusCode::OK);
-        let reauthenticated = response_json(reauthenticated).await;
-        assert_eq!(reauthenticated["data"]["scope"], "secret_governance");
-        assert_eq!(reauthenticated["data"]["method"], "totp");
-        assert_eq!(
-            reauthenticated["data"]["verified_until"].as_i64(),
-            Some(now.load(Ordering::SeqCst) + SECRET_GOVERNANCE_REAUTH_TTL_SEC)
-        );
-
-        let created = send_manager(
-            &app_state,
-            manager_command_request(
-                Method::POST,
-                "/manager/api/api_key",
-                &enrolled.access_token,
-                Some(create_payload),
-                None,
-            ),
-        )
-        .await;
-        assert_eq!(created.status(), StatusCode::OK);
-        assert_no_store(&created);
-        let created = response_json(created).await;
-        let api_key_id = created["data"]["detail"]["id"]
-            .as_i64()
-            .expect("created API key id should exist");
-        let api_key_revision = created["data"]["detail"]["revision"]
-            .as_i64()
-            .expect("created API key revision should exist");
-        let original_secret = created["data"]["reveal"]["api_key"]
-            .as_str()
-            .expect("one-time API key should exist")
-            .to_string();
-
-        let metadata_update_path = format!("/manager/api/api_key/{api_key_id}");
-        let metadata_update = send_manager(
-            &app_state,
-            manager_command_request(
-                Method::PUT,
-                &metadata_update_path,
-                &enrolled.access_token,
-                Some(json!({
-                    "expected_revision": api_key_revision,
-                    "name": "sensitive-api-key-updated"
-                })),
-                None,
-            ),
-        )
-        .await;
-        assert_eq!(
-            metadata_update.status(),
-            StatusCode::OK,
-            "API key metadata update must not require TOTP"
-        );
-        assert_no_store(&metadata_update);
-        let metadata_update = response_json(metadata_update).await;
-        assert!(
-            !metadata_update.to_string().contains(&original_secret),
-            "ordinary API key metadata output must not contain secret material"
-        );
-
-        let reveal_path = format!("/manager/api/api_key/{api_key_id}/reveal");
-        let missing_target = send_manager(
-            &app_state,
-            manager_command_request(
-                Method::POST,
-                "/manager/api/api_key/999999/reveal",
-                &enrolled.access_token,
-                None,
-                None,
-            ),
-        )
-        .await;
-        assert_eq!(missing_target.status(), StatusCode::NOT_FOUND);
-        assert_no_store(&missing_target);
-        let revealed = send_manager(
-            &app_state,
-            manager_command_request(
-                Method::POST,
-                &reveal_path,
-                &enrolled.access_token,
-                None,
-                None,
-            ),
-        )
-        .await;
-        assert_eq!(revealed.status(), StatusCode::OK);
-        assert_no_store(&revealed);
-        assert_eq!(
-            response_json(revealed).await["data"]["api_key"],
-            original_secret
-        );
-
-        let rotate_path = format!("/manager/api/api_key/{api_key_id}/rotate");
-        let rotated = send_manager(
-            &app_state,
-            manager_command_request(
-                Method::POST,
-                &rotate_path,
-                &enrolled.access_token,
-                None,
-                None,
-            ),
-        )
-        .await;
-        assert_eq!(rotated.status(), StatusCode::OK);
-        assert_no_store(&rotated);
-        let rotated_secret = response_json(rotated).await["data"]["api_key"]
-            .as_str()
-            .expect("rotated API key should exist")
-            .to_string();
-        assert_ne!(rotated_secret, original_secret);
-
-        let set_secret_path = format!("/manager/api/api_key/{api_key_id}/secret");
-        let explicit_secret = "existing-production-api-key";
-        let replaced = send_manager(
-            &app_state,
-            manager_command_request(
-                Method::POST,
-                &set_secret_path,
-                &enrolled.access_token,
-                Some(json!({ "api_key": explicit_secret })),
-                None,
-            ),
-        )
-        .await;
-        assert_eq!(replaced.status(), StatusCode::OK);
-        assert_no_store(&replaced);
-        assert_eq!(
-            response_json(replaced).await["data"]["api_key"],
-            explicit_secret
-        );
-
-        let delete_path = format!("/manager/api/api_key/{api_key_id}");
-        let deleted = send_manager(
-            &app_state,
-            manager_command_request(
-                Method::DELETE,
-                &delete_path,
-                &enrolled.access_token,
-                None,
-                None,
-            ),
-        )
-        .await;
-        assert_eq!(deleted.status(), StatusCode::OK);
-        assert!(
-            app_state
-                .admin()
-                .api_key
-                .get_api_key_detail(api_key_id)
-                .await
-                .is_err()
-        );
-    })
+    let expired = send_manager(
+        &state,
+        manager_command_request(
+            Method::POST,
+            "/manager/api/user",
+            &enrolled.access_token,
+            Some(json!({})),
+            None,
+        ),
+    )
     .await;
+    assert_error(expired, StatusCode::FORBIDDEN, 1491).await;
+
+    let code = totp_code_at(&enrolled.manual_secret, now.load(Ordering::SeqCst));
+    let reauthenticated = send(
+        &state,
+        cookie_request(
+            Method::POST,
+            "/auth/reauth",
+            &enrolled.cookie,
+            Some(&enrolled.access_token),
+            json!({"method":"totp","totp_code":code}),
+        ),
+    )
+    .await;
+    assert_eq!(reauthenticated.status(), StatusCode::OK);
+
+    let authorized = send_manager(
+        &state,
+        manager_command_request(
+            Method::POST,
+            "/manager/api/user",
+            &enrolled.access_token,
+            Some(json!({})),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(authorized.status(), StatusCode::BAD_REQUEST);
+
+    state.evidence_writer().close_and_drain().await;
+    database.runtime().close_and_drain().await;
+}
+
+#[tokio::test]
+async fn user_foundation_secret_grant_protects_user_key_issue_and_reveal() {
+    let database =
+        TestDatabase::new_sqlite_default("controller-user-key-secret-reauth.sqlite").await;
+    assert!(user_transition::apply(&database, false).unwrap());
+    let (state, now) = create_totp_test_app_state(database.clone()).await;
+    let enrolled = enroll_totp_over_http(&state, now.load(Ordering::SeqCst) - 30).await;
+    now.fetch_add(SECRET_GOVERNANCE_REAUTH_TTL_SEC, Ordering::SeqCst);
+
+    let create_user = || {
+        json!({
+            "username": "sensitive_user", "nickname": "Sensitive User",
+            "currency_code": "USD", "opening_balance_micros": 100
+        })
+    };
+    let expired = send_manager(
+        &state,
+        manager_command_request(
+            Method::POST,
+            "/manager/api/user",
+            &enrolled.access_token,
+            Some(create_user()),
+            None,
+        ),
+    )
+    .await;
+    assert_error(expired, StatusCode::FORBIDDEN, 1491).await;
+
+    let code = totp_code_at(&enrolled.manual_secret, now.load(Ordering::SeqCst));
+    let reauthenticated = send(
+        &state,
+        cookie_request(
+            Method::POST,
+            "/auth/reauth",
+            &enrolled.cookie,
+            Some(&enrolled.access_token),
+            json!({"method":"totp","totp_code":code}),
+        ),
+    )
+    .await;
+    assert_eq!(reauthenticated.status(), StatusCode::OK);
+    let created = send_manager(
+        &state,
+        manager_command_request(
+            Method::POST,
+            "/manager/api/user",
+            &enrolled.access_token,
+            Some(create_user()),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let user_id = response_json(created).await["data"]["id"].as_i64().unwrap();
+    let key_path = format!("/manager/api/user/{user_id}/keys");
+    let issue_key = || {
+        json!({
+            "name":"sensitive-user-key", "description":null,
+            "default_action":"ALLOW", "is_enabled":true,
+            "expires_at":null, "acl_rules":[]
+        })
+    };
+
+    now.fetch_add(SECRET_GOVERNANCE_REAUTH_TTL_SEC, Ordering::SeqCst);
+    let expired_issue = send_manager(
+        &state,
+        manager_command_request(
+            Method::POST,
+            &key_path,
+            &enrolled.access_token,
+            Some(issue_key()),
+            None,
+        ),
+    )
+    .await;
+    assert_error(expired_issue, StatusCode::FORBIDDEN, 1491).await;
+    let listed = send_manager(
+        &state,
+        manager_command_request(Method::GET, &key_path, &enrolled.access_token, None, None),
+    )
+    .await;
+    assert_eq!(
+        response_json(listed).await["data"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    let code = totp_code_at(&enrolled.manual_secret, now.load(Ordering::SeqCst));
+    let reauthenticated = send(
+        &state,
+        cookie_request(
+            Method::POST,
+            "/auth/reauth",
+            &enrolled.cookie,
+            Some(&enrolled.access_token),
+            json!({"method":"totp","totp_code":code}),
+        ),
+    )
+    .await;
+    assert_eq!(reauthenticated.status(), StatusCode::OK);
+    let issued = send_manager(
+        &state,
+        manager_command_request(
+            Method::POST,
+            &key_path,
+            &enrolled.access_token,
+            Some(issue_key()),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(issued.status(), StatusCode::OK);
+    let issued = response_json(issued).await;
+    let key_id = issued["data"]["key"]["id"].as_i64().unwrap();
+    let secret = issued["data"]["api_key"].as_str().unwrap();
+    assert!(secret.starts_with("cyder-"));
+
+    now.fetch_add(SECRET_GOVERNANCE_REAUTH_TTL_SEC, Ordering::SeqCst);
+    let reveal_path = format!("/manager/api/user/{user_id}/keys/{key_id}/reveal");
+    let expired_reveal = send_manager(
+        &state,
+        manager_command_request(
+            Method::POST,
+            &reveal_path,
+            &enrolled.access_token,
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_error(expired_reveal, StatusCode::FORBIDDEN, 1491).await;
+    let code = totp_code_at(&enrolled.manual_secret, now.load(Ordering::SeqCst));
+    let reauthenticated = send(
+        &state,
+        cookie_request(
+            Method::POST,
+            "/auth/reauth",
+            &enrolled.cookie,
+            Some(&enrolled.access_token),
+            json!({"method":"totp","totp_code":code}),
+        ),
+    )
+    .await;
+    assert_eq!(reauthenticated.status(), StatusCode::OK);
+    let revealed = send_manager(
+        &state,
+        manager_command_request(
+            Method::POST,
+            &reveal_path,
+            &enrolled.access_token,
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(revealed.status(), StatusCode::OK);
+    assert_eq!(response_json(revealed).await["data"]["api_key"], secret);
+
+    let retired = send_manager(
+        &state,
+        manager_command_request(
+            Method::POST,
+            "/manager/api/api_key",
+            &enrolled.access_token,
+            Some(json!({})),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(retired.status(), StatusCode::NOT_FOUND);
+    state.evidence_writer().close_and_drain().await;
+    database.runtime().close_and_drain().await;
 }
 
 #[tokio::test]
@@ -615,27 +605,50 @@ async fn password_rotation_and_logout_all_verify_totp_at_the_required_command_bo
 async fn sensitive_command_matrix_fails_closed_when_totp_is_unavailable() {
     let test_db_context =
         TestDatabase::new_sqlite_default("controller-sensitive-totp-unavailable.sqlite").await;
+    assert!(user_transition::apply(&test_db_context, false).unwrap());
     (async {
         let (app_state, now) = create_totp_test_app_state(test_db_context.clone()).await;
         let enrolled = enroll_totp_over_http(&app_state, now.load(Ordering::SeqCst) - 30).await;
         let create_code = totp_code_at(&enrolled.manual_secret, now.load(Ordering::SeqCst));
-        let created = send_manager(
+        let user = send_manager(
             &app_state,
             manager_command_request(
                 Method::POST,
-                "/manager/api/api_key",
+                "/manager/api/user",
                 &enrolled.access_token,
-                Some(api_key_create_payload("unavailable-api-key")),
+                Some(json!({
+                    "username":"unavailable_user", "nickname":"Unavailable User",
+                    "currency_code":"USD", "opening_balance_micros":0
+                })),
                 Some(&create_code),
             ),
         )
         .await;
+        assert_eq!(user.status(), StatusCode::OK);
+        let user_id = response_json(user).await["data"]["id"]
+            .as_i64()
+            .expect("User id should exist");
+        let key_path = format!("/manager/api/user/{user_id}/keys");
+        let created = send_manager(
+            &app_state,
+            manager_command_request(
+                Method::POST,
+                &key_path,
+                &enrolled.access_token,
+                Some(json!({
+                    "name":"unavailable-api-key", "description":null,
+                    "default_action":"ALLOW", "is_enabled":true,
+                    "expires_at":null, "acl_rules":[]
+                })),
+                Some(&create_code),
+            ),
+        ).await;
         assert_eq!(created.status(), StatusCode::OK);
         let created = response_json(created).await;
-        let api_key_id = created["data"]["detail"]["id"]
+        let api_key_id = created["data"]["key"]["id"]
             .as_i64()
             .expect("API key id should exist");
-        let api_key_secret = created["data"]["reveal"]["api_key"]
+        let api_key_secret = created["data"]["api_key"]
             .as_str()
             .expect("API key secret should exist")
             .to_string();
@@ -714,28 +727,40 @@ async fn sensitive_command_matrix_fails_closed_when_totp_is_unavailable() {
         let api_commands = [
             (
                 Method::POST,
-                "/manager/api/api_key".to_string(),
-                Some(api_key_create_payload("must-not-create")),
+                "/manager/api/user".to_string(),
+                Some(json!({
+                    "username":"must_not_create", "nickname":"Must Not Create",
+                    "currency_code":"USD", "opening_balance_micros":0
+                })),
             ),
             (
                 Method::POST,
-                format!("/manager/api/api_key/{api_key_id}/reveal"),
+                key_path.clone(),
+                Some(json!({
+                    "name":"must-not-create", "description":null,
+                    "default_action":"ALLOW", "is_enabled":true,
+                    "expires_at":null, "acl_rules":[]
+                })),
+            ),
+            (
+                Method::POST,
+                format!("{key_path}/{api_key_id}/reveal"),
                 None,
             ),
             (
                 Method::POST,
-                format!("/manager/api/api_key/{api_key_id}/rotate"),
-                None,
+                format!("{key_path}/{api_key_id}/rotate"),
+                Some(json!({"expected_revision":0})),
             ),
             (
                 Method::POST,
-                format!("/manager/api/api_key/{api_key_id}/secret"),
-                Some(json!({ "api_key": "must-not-replace" })),
+                format!("{key_path}/{api_key_id}/secret"),
+                Some(json!({ "expected_revision":0, "api_key": "must-not-replace" })),
             ),
             (
-                Method::DELETE,
-                format!("/manager/api/api_key/{api_key_id}"),
-                None,
+                Method::POST,
+                format!("{key_path}/{api_key_id}/revoke"),
+                Some(json!({"expected_revision":0})),
             ),
         ];
         for (method, path, payload) in api_commands {
@@ -753,21 +778,12 @@ async fn sensitive_command_matrix_fails_closed_when_totp_is_unavailable() {
             );
             assert_eq!(body["code"].as_u64(), Some(1479), "{method} {path}");
         }
+        assert_eq!(app_state.admin().user.list_keys(user_id, 10, 0).await.unwrap().items.len(), 1);
         assert_eq!(
             app_state
                 .admin()
-                .api_key
-                .list_api_keys()
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
-        assert_eq!(
-            app_state
-                .admin()
-                .api_key
-                .reveal_api_key(api_key_id)
+                .user
+                .reveal_key(user_id, api_key_id)
                 .await
                 .unwrap()
                 .api_key,

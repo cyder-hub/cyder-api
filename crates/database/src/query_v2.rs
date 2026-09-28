@@ -110,6 +110,7 @@ pub struct RequestListFiltersV2 {
     pub request_id: Option<String>,
     pub client_request_id: Option<String>,
     pub api_key_id: Option<i64>,
+    pub user_id: Option<i64>,
     pub provider_id: Option<i64>,
     pub model_id: Option<i64>,
     pub channel_type: Option<String>,
@@ -1802,6 +1803,7 @@ impl QueryV2Repository {
         }
         for (value, name) in [
             (filters.api_key_id, "api_key_id"),
+            (filters.user_id, "user_id"),
             (filters.provider_id, "provider_id"),
             (filters.model_id, "model_id"),
             (filters.provider_credential_id, "provider_credential_id"),
@@ -1871,14 +1873,15 @@ impl QueryV2Repository {
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, no_models, {
-                        let rows = diesel_async::RunQueryDsl::load::<RequestSummaryRow>(
-                            diesel::sql_query(r#"
+                        let user_filter = filters.user_id.map(|id| format!(" AND r.user_id={id}")).unwrap_or_default();
+                        let query = format!(r#"
                                 WITH filtered AS (
                                     SELECT r.record_id,COUNT(*) OVER() AS total_count
                                       FROM request_record r
                                      WHERE ($1 IS NULL OR r.request_id=$1)
                                        AND ($2 IS NULL OR r.client_request_id=$2)
                                        AND ($3 IS NULL OR r.api_key_id=$3)
+                                       {user_filter}
                                        AND ($4 IS NULL OR EXISTS (
                                            SELECT 1 FROM request_execution_component e
                                             WHERE e.request_record_id=r.record_id
@@ -2002,7 +2005,9 @@ impl QueryV2Repository {
                              LEFT JOIN cost_usd_fact usd ON usd.request_record_id=r.record_id AND usd.amount_kind='VALUATION'
                              LEFT JOIN request_diagnostic_context dc ON dc.request_record_id=r.record_id
                               ORDER BY r.received_at DESC,r.record_id DESC
-                            "#)
+                            "#);
+                        let rows = diesel_async::RunQueryDsl::load::<RequestSummaryRow>(
+                            diesel::sql_query(query)
                             .bind::<Nullable<Text>, _>(filters.request_id)
                             .bind::<Nullable<Text>, _>(filters.client_request_id)
                             .bind::<Nullable<BigInt>, _>(filters.api_key_id)

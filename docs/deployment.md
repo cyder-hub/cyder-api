@@ -379,7 +379,23 @@ domain. Preserve the browser's real Origin, keep Manager UI/API same-origin,
 and do not infer authorization from Host or forwarding headers. This repository
 does not provide or validate an Nginx/Caddy configuration.
 
-## R10.2 retained-data upgrade and rollback
+## Current User foundation upgrade
+
+The current paired SQLite/PostgreSQL chain has 17 ordered steps. User
+foundation is step 17 after the accounting, USD and statistics steps. Stop
+all proxy writers, take a native database backup and verify restoration to a
+separate instance before starting the new binary. Keep the selected YAML,
+Secret encryption keys, Artifact namespace, cache namespace and matching old
+binary/image with that backup. After migration, verify migrated Users and
+subordinate Keys, User wallet balances, Key-authenticated balance reads,
+User admission/settlement, Request Record attribution and User statistics
+before restoring traffic. An old 16-step binary rejects the upgraded
+migration marker. Before new traffic, rollback restores the full pre-upgrade
+set; after new traffic, stop admission and use a validated repair that
+preserves every new request and ledger fact. See [User foundation](user-foundation.md) for the current
+operator sequence and its SQLite/PostgreSQL rehearsal evidence.
+
+## Historical R10.2 retained-data upgrade and rollback
 
 R10.1 is the base migration, followed by the R10.3 and R10.2 increments. A new
 database runs the complete chain; an existing R10.1 or R10.3 database runs its

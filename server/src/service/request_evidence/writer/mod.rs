@@ -17,10 +17,14 @@ use crate::{
         runtime::credit::CreditRuntimeLease,
     },
 };
+#[cfg(test)]
+use cyder_database::terminal_v19::TerminalStoreV19;
 use cyder_database::{
     credit_account::CreditAccountSnapshot,
     runtime::{DatabaseBackendKind, DatabaseRuntime},
-    terminal_v19::{TerminalStoreV19, TerminalStoreV19Error},
+    terminal_v19::TerminalStoreV19Error,
+    terminal_v20::{TerminalStoreV20, TerminalStoreV20Error},
+    user::{UserAccountSnapshot, UserRepository},
 };
 
 #[cfg(test)]
@@ -49,7 +53,7 @@ mod tests;
 use admission::{AdmissionWaiterGuard, ByteReservation, PendingAdmission, SubmissionResources};
 use barrier::{BarrierTotals, FlushBarrierState};
 use dispatcher::{BufferedSubmission, SubmissionPhase, run_dispatcher, supervise_dispatcher};
-use input::TerminalRequestInput;
+pub(crate) use input::TerminalRequestInput;
 #[cfg(test)]
 use persistence::retry_delay;
 use persistence::{

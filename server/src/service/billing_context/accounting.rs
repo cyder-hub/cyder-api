@@ -11,7 +11,8 @@ use crate::service::{
     runtime::credit::CreditRuntimeLease,
 };
 use cyder_database::{
-    credit_account::CreditAccountRepository, credit_replenishment::CreditReplenishmentRepository,
+    credit_replenishment::user::UserCreditReplenishmentRepository,
+    user::{UserKeyRepository, UserRepository, UserRepositoryError},
 };
 use cyder_domain::cost::{
     preflight::{
@@ -419,20 +420,30 @@ async fn resolve_wallet_admission(
     app_state: &AppState,
     api_key_id: i64,
 ) -> Result<(FrozenCreditAdmissionV2, CreditRuntimeLease), BillingPreflightFailure> {
-    let account = CreditAccountRepository::load_by_api_key(&app_state.database(), api_key_id)
+    let key = UserKeyRepository::get_by_id(app_state.database(), api_key_id)
         .await
-        .map_err(|_| failure(BillingPreflightFailureKind::CreditUnavailable))?
-        .ok_or_else(|| failure(BillingPreflightFailureKind::CreditAccountMissing))?;
+        .map_err(|error| match error {
+            UserRepositoryError::NotFound(_) => {
+                failure(BillingPreflightFailureKind::CreditAccountMissing)
+            }
+            _ => failure(BillingPreflightFailureKind::CreditUnavailable),
+        })?;
+    let account = UserRepository::get(app_state.database(), key.user_id)
+        .await
+        .map_err(|_| failure(BillingPreflightFailureKind::CreditAccountMissing))?;
+    if account.account_id != key.account_id {
+        return Err(failure(BillingPreflightFailureKind::CreditIntegrity));
+    }
     let currency = CurrencyCode::parse(account.currency.as_str())
         .map_err(|_| failure(BillingPreflightFailureKind::CreditCurrencyMismatch))?;
-    let lease = match app_state.credit_runtime().admit(account.id).await {
+    let lease = match app_state.credit_runtime().admit(account.account_id).await {
         Ok(lease) => lease,
         Err(error) => {
             let mut failure = map_credit_failure(error);
             if failure.kind == BillingPreflightFailureKind::CreditBalanceExhausted {
-                failure.next_replenishment_at = CreditReplenishmentRepository::load_by_account(
+                failure.next_replenishment_at = UserCreditReplenishmentRepository::load_by_account(
                     &app_state.database(),
-                    account.id,
+                    account.account_id,
                 )
                 .await
                 .ok()
@@ -443,13 +454,13 @@ async fn resolve_wallet_admission(
         }
     };
     let snapshot = lease.snapshot();
-    if snapshot.facts.api_key_id != api_key_id {
+    if snapshot.facts.user_id != key.user_id || snapshot.facts.account_id != account.account_id {
         lease.release().await;
         return Err(failure(BillingPreflightFailureKind::CreditIntegrity));
     }
     let frozen = FrozenCreditAdmissionV2 {
         account_id: snapshot.facts.account_id,
-        api_key_id: snapshot.facts.api_key_id,
+        api_key_id,
         currency,
         status: snapshot.facts.status,
         revision: snapshot.facts.revision.projection,

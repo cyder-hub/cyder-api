@@ -106,34 +106,32 @@ components:
     SystemOverview:
       type: object
       additionalProperties: false
-      required: [providers_count, models_count, provider_credentials_count, runtime_state_backend, task_supervision]
+      required: [provider_count, enabled_provider_count, model_count, enabled_model_count, provider_credential_count, enabled_provider_credential_count, user_count, enabled_user_count, runtime_state_backend, task_supervision]
       properties:
-        providers_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        models_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        provider_credentials_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        provider_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        enabled_provider_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        model_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        enabled_model_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        provider_credential_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        enabled_provider_credential_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        user_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        enabled_user_count: { $ref: "#/components/schemas/NonNegativeCount" }
         runtime_state_backend: { $ref: "#/components/schemas/RuntimeStateBackend" }
         task_supervision: { $ref: "#/components/schemas/TaskSupervision" }
     SystemDashboard:
       type: object
       additionalProperties: false
-      required: [overview, today, runtime, runtime_state_backend, fx_rate, credit_replenishment, credit_runtime, operational_signals, top_providers, top_models, transform_diagnostics, task_supervision]
+      required: [overview, today, provider_runtime, runtime_state_backend, transform_diagnostics, task_supervision, generated_at]
       properties:
         overview: { $ref: "#/components/schemas/DashboardOverview" }
         today: { $ref: "#/components/schemas/DashboardToday" }
-        runtime: { $ref: "#/components/schemas/DashboardRuntime" }
+        provider_runtime:
+          type: array
+          items: { $ref: "#/components/schemas/ProviderRuntimeMetric" }
         runtime_state_backend: { $ref: "#/components/schemas/RuntimeStateBackend" }
-        fx_rate: { $ref: "#/components/schemas/DashboardFxRate" }
-        credit_replenishment: { $ref: "#/components/schemas/CreditReplenishment" }
-        credit_runtime: { $ref: "#/components/schemas/CreditRuntime" }
-        operational_signals: { $ref: "#/components/schemas/OperationalSignals" }
-        top_providers:
-          type: array
-          items: { $ref: "#/components/schemas/TopProvider" }
-        top_models:
-          type: array
-          items: { $ref: "#/components/schemas/TopModel" }
         transform_diagnostics: { $ref: "#/components/schemas/TransformDiagnostics" }
         task_supervision: { $ref: "#/components/schemas/TaskSupervision" }
+        generated_at: { $ref: "#/components/schemas/UtcMillis" }
     RuntimeStateBackend:
       type: object
       additionalProperties: false
@@ -152,7 +150,7 @@ components:
     DashboardOverview:
       type: object
       additionalProperties: false
-      required: [provider_count, enabled_provider_count, model_count, enabled_model_count, provider_credential_count, enabled_provider_credential_count, api_key_count, enabled_api_key_count]
+      required: [provider_count, enabled_provider_count, model_count, enabled_model_count, provider_credential_count, enabled_provider_credential_count, user_count, enabled_user_count]
       properties:
         provider_count: { $ref: "#/components/schemas/NonNegativeCount" }
         enabled_provider_count: { $ref: "#/components/schemas/NonNegativeCount" }
@@ -160,167 +158,29 @@ components:
         enabled_model_count: { $ref: "#/components/schemas/NonNegativeCount" }
         provider_credential_count: { $ref: "#/components/schemas/NonNegativeCount" }
         enabled_provider_credential_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        api_key_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        enabled_api_key_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        user_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        enabled_user_count: { $ref: "#/components/schemas/NonNegativeCount" }
     DashboardToday:
       type: object
       additionalProperties: false
-      required: [request_count, success_count, error_count, success_rate, usage, avg_time_to_first_response_body_ms, time_to_first_response_body_sample_count, avg_ttft_ms, ttft_sample_count, avg_total_latency_ms, total_latency_sample_count, active_provider_count, active_model_count, active_api_key_count]
+      required: [request_count, success_count, error_count, cancelled_count]
       properties:
         request_count: { $ref: "#/components/schemas/NonNegativeCount" }
         success_count: { $ref: "#/components/schemas/NonNegativeCount" }
         error_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        success_rate: { $ref: "#/components/schemas/NullableNumber" }
-        usage: { $ref: "#/components/schemas/UsageAggregate" }
-        avg_time_to_first_response_body_ms: { $ref: "#/components/schemas/NullableNumber" }
-        time_to_first_response_body_sample_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        avg_ttft_ms: { $ref: "#/components/schemas/NullableNumber" }
-        ttft_sample_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        avg_total_latency_ms: { $ref: "#/components/schemas/NullableNumber" }
-        total_latency_sample_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        active_provider_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        active_model_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        active_api_key_count: { $ref: "#/components/schemas/NonNegativeCount" }
-    DashboardRuntime:
+        cancelled_count: { $ref: "#/components/schemas/NonNegativeCount" }
+    ProviderRuntimeMetric:
       type: object
       additionalProperties: false
-      required: [window, generated_at, total_provider_count, enabled_provider_count, total_source_count, enabled_source_count, healthy_count, degraded_count, no_traffic_count]
-      properties:
-        window: { type: string, enum: [15m, 1h, 6h, 24h] }
-        generated_at: { $ref: "#/components/schemas/UtcMillis" }
-        total_provider_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        enabled_provider_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        total_source_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        enabled_source_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        healthy_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        degraded_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        no_traffic_count: { $ref: "#/components/schemas/NonNegativeCount" }
-    DashboardFxRate:
-      type: object
-      additionalProperties: false
-      required: [health, attention_required, automatic_enabled, latest_source, last_success_at, stale_age_ms, latest_fact_id, action_target]
-      properties:
-        health: { type: string, enum: [MISSING, HEALTHY, STALE, FETCH_FAILED, MANUAL_OVERRIDE, DISABLED] }
-        attention_required: { type: boolean }
-        automatic_enabled: { type: boolean }
-        latest_source: { type: [string, "null"], enum: [ecb, manual, null] }
-        last_success_at: { $ref: "#/components/schemas/NullableUtcMillis" }
-        stale_age_ms: { type: [integer, "null"], format: int64, minimum: 0 }
-        latest_fact_id: { type: [integer, "null"], format: int64, minimum: 1 }
-        action_target: { type: string, const: /fx-rate }
-    CreditReplenishment:
-      type: object
-      additionalProperties: false
-      required: [running, last_tick_at, last_success_at, last_error_code, last_due_plan_count, last_cycle_count, last_grant_transaction_count, last_zero_grant_cycle_count, last_failed_plan_count, last_backlogged_plan_count, last_timezone_version_count]
-      properties:
-        running: { type: boolean }
-        last_tick_at: { $ref: "#/components/schemas/NullableUtcMillis" }
-        last_success_at: { $ref: "#/components/schemas/NullableUtcMillis" }
-        last_error_code: { $ref: "#/components/schemas/NullableString" }
-        last_due_plan_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        last_cycle_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        last_grant_transaction_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        last_zero_grant_cycle_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        last_failed_plan_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        last_backlogged_plan_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        last_timezone_version_count: { $ref: "#/components/schemas/NonNegativeCount" }
-    CreditRuntime:
-      type: object
-      additionalProperties: false
-      required: [running, last_started_at, last_completed_at, last_repaired, last_failed, last_error]
-      properties:
-        running: { type: boolean }
-        last_started_at: { $ref: "#/components/schemas/NullableUtcMillis" }
-        last_completed_at: { $ref: "#/components/schemas/NullableUtcMillis" }
-        last_repaired: { $ref: "#/components/schemas/NonNegativeCount" }
-        last_failed: { $ref: "#/components/schemas/NonNegativeCount" }
-        last_error: { $ref: "#/components/schemas/NullableString" }
-    OperationalSignals:
-      type: object
-      additionalProperties: false
-      required: [degraded_providers, top_error_providers]
-      properties:
-        degraded_providers:
-          type: array
-          items: { $ref: "#/components/schemas/ProviderSignal" }
-        top_error_providers:
-          type: array
-          items: { $ref: "#/components/schemas/ProviderSignal" }
-    ProviderSignal:
-      type: object
-      additionalProperties: false
-      required: [provider_id, provider_key, provider_name, runtime_level, request_count, error_count, success_rate, avg_total_latency_ms, last_error_at, last_error_summary]
+      required: [provider_id, request_count, success_count, error_count, cancelled_count, last_request_at, last_error_at]
       properties:
         provider_id: { type: integer, format: int64, minimum: 1 }
-        provider_key: { type: string }
-        provider_name: { type: string }
-        runtime_level: { type: string, enum: [HEALTHY, DEGRADED, NO_TRAFFIC] }
         request_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        success_count: { $ref: "#/components/schemas/NonNegativeCount" }
         error_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        success_rate: { $ref: "#/components/schemas/NullableNumber" }
-        avg_total_latency_ms: { $ref: "#/components/schemas/NullableNumber" }
+        cancelled_count: { $ref: "#/components/schemas/NonNegativeCount" }
+        last_request_at: { $ref: "#/components/schemas/NullableUtcMillis" }
         last_error_at: { $ref: "#/components/schemas/NullableUtcMillis" }
-        last_error_summary: { $ref: "#/components/schemas/NullableString" }
-    TopProvider:
-      type: object
-      additionalProperties: false
-      required: [provider_id, provider_key, provider_name, request_count, success_count, error_count, usage, success_rate, avg_time_to_first_response_body_ms, time_to_first_response_body_sample_count, avg_ttft_ms, ttft_sample_count, avg_total_latency_ms, total_latency_sample_count]
-      properties:
-        provider_id: { type: integer, format: int64, minimum: 1 }
-        provider_key: { type: string }
-        provider_name: { type: string }
-        request_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        success_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        error_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        usage: { $ref: "#/components/schemas/UsageAggregate" }
-        success_rate: { $ref: "#/components/schemas/NullableNumber" }
-        avg_time_to_first_response_body_ms: { $ref: "#/components/schemas/NullableNumber" }
-        time_to_first_response_body_sample_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        avg_ttft_ms: { $ref: "#/components/schemas/NullableNumber" }
-        ttft_sample_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        avg_total_latency_ms: { $ref: "#/components/schemas/NullableNumber" }
-        total_latency_sample_count: { $ref: "#/components/schemas/NonNegativeCount" }
-    TopModel:
-      type: object
-      additionalProperties: false
-      required: [provider_id, provider_key, model_id, public_name, upstream_model_name, request_count, usage]
-      properties:
-        provider_id: { type: integer, format: int64, minimum: 1 }
-        provider_key: { type: string }
-        model_id: { type: integer, format: int64, minimum: 1 }
-        public_name: { type: string }
-        upstream_model_name: { $ref: "#/components/schemas/NullableString" }
-        request_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        usage: { $ref: "#/components/schemas/UsageAggregate" }
-    KnownUsage:
-      type: object
-      additionalProperties: false
-      required: [known_sum, known_count]
-      properties:
-        known_sum: { $ref: "#/components/schemas/NonNegativeCount" }
-        known_count: { $ref: "#/components/schemas/NonNegativeCount" }
-    UsageAggregate:
-      type: object
-      additionalProperties: false
-      required: [token_uncached_input, token_cache_write, token_cache_read, token_output, request_count, image_input_count, image_output_count, reasoning_output_tokens, image_input_tokens, image_output_tokens, usage_fact_count, usage_complete_count, usage_partial_count, usage_non_final_count, token_usage_gap_count, known_input_token_lower_bound, known_token_lower_bound]
-      properties:
-        token_uncached_input: { $ref: "#/components/schemas/KnownUsage" }
-        token_cache_write: { $ref: "#/components/schemas/KnownUsage" }
-        token_cache_read: { $ref: "#/components/schemas/KnownUsage" }
-        token_output: { $ref: "#/components/schemas/KnownUsage" }
-        request_count: { $ref: "#/components/schemas/KnownUsage" }
-        image_input_count: { $ref: "#/components/schemas/KnownUsage" }
-        image_output_count: { $ref: "#/components/schemas/KnownUsage" }
-        reasoning_output_tokens: { $ref: "#/components/schemas/KnownUsage" }
-        image_input_tokens: { $ref: "#/components/schemas/KnownUsage" }
-        image_output_tokens: { $ref: "#/components/schemas/KnownUsage" }
-        usage_fact_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        usage_complete_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        usage_partial_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        usage_non_final_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        token_usage_gap_count: { $ref: "#/components/schemas/NonNegativeCount" }
-        known_input_token_lower_bound: { $ref: "#/components/schemas/NonNegativeCount" }
-        known_token_lower_bound: { $ref: "#/components/schemas/NonNegativeCount" }
     TransformDiagnostics:
       type: object
       additionalProperties: false
@@ -368,15 +228,15 @@ components:
         summary: { $ref: "#/components/schemas/TaskSupervisionSummary" }
         tasks:
           type: array
-          minItems: 12
-          maxItems: 12
+          minItems: 11
+          maxItems: 11
           items: { $ref: "#/components/schemas/SupervisedTask" }
     TaskSupervisionSummary:
       type: object
       additionalProperties: false
       required: [total, disabled, running, degraded, failed, stopping, stopped]
       properties:
-        total: { type: integer, const: 12 }
+        total: { type: integer, const: 11 }
         disabled: { $ref: "#/components/schemas/NonNegativeCount" }
         running: { $ref: "#/components/schemas/NonNegativeCount" }
         degraded: { $ref: "#/components/schemas/NonNegativeCount" }
@@ -390,7 +250,7 @@ components:
       properties:
         task_id:
           type: string
-          enum: [request_evidence_persistence, request_evidence_post_commit, request_artifact_writer, request_artifact_reconciler, catalog_memory_cache_cleanup, api_key_governance_reconciliation, metrics_reconciliation, cost_analysis_reconciliation, fx_rate_refresh, credit_replenishment, credit_runtime_reconciliation, manager_session_cleanup]
+          enum: [request_evidence_persistence, request_evidence_post_commit, request_artifact_writer, request_artifact_reconciler, catalog_memory_cache_cleanup, metrics_reconciliation, cost_analysis_reconciliation, fx_rate_refresh, credit_replenishment, credit_runtime_reconciliation, manager_session_cleanup]
         policy: { type: string, enum: [CRITICAL, DEGRADABLE] }
         state: { type: string, enum: [DISABLED, STARTING, RUNNING, DEGRADED, FAILED, STOPPING, STOPPED] }
         started_at: { $ref: "#/components/schemas/NullableUtcMillis" }

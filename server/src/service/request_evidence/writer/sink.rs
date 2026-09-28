@@ -135,6 +135,7 @@ pub(crate) struct RequestRecordPersistedContext {
     pub(crate) api_key_id: i64,
     pub(crate) completed_at: i64,
     pub(crate) credit_account: Option<CreditAccountSnapshot>,
+    pub(crate) user_account: Option<UserAccountSnapshot>,
     #[cfg(test)]
     pub(crate) final_error_stage: Option<cyder_domain::enums::ExecutionStage>,
     #[cfg(test)]

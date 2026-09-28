@@ -73,11 +73,10 @@ async fn four_accounting_policies_keep_valuation_equal_and_debit_only_wallet_mod
     )
     .await;
     fixture.make_image_generation_metered(7).await;
-    let before =
-        CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
-            .await
-            .unwrap()
-            .unwrap();
+    let before = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
+        .await
+        .unwrap()
+        .unwrap();
     let start_ms = chrono::Utc::now().timestamp_millis() - 5_000;
     let mut debited = 0;
     for (index, mode) in AccountingMode::ALL.into_iter().enumerate() {
@@ -137,7 +136,7 @@ async fn four_accounting_policies_keep_valuation_equal_and_debit_only_wallet_mod
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{mode:?}: {body}");
         fixture
-            .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+            .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
             .await;
         let request = fixture.request_summary(&request_id).await;
         let costs = QueryV2Repository::load_cost_components(fixture.database(), request.record_id)
@@ -188,11 +187,10 @@ async fn four_accounting_policies_keep_valuation_equal_and_debit_only_wallet_mod
         if mode.requires_wallet() {
             debited += 7;
         }
-        let after =
-            CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
-                .await
-                .unwrap()
-                .unwrap();
+        let after = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(
             after.projection.available_amount_picos,
             before.projection.available_amount_picos - debited
@@ -233,7 +231,7 @@ async fn four_accounting_policies_keep_valuation_equal_and_debit_only_wallet_mod
         4
     );
     assert_eq!(
-        valuation["ranks"]["request"]["api_key_count"][0]["request"]["total_count"],
+        valuation["ranks"]["request"]["user_count"][0]["request"]["total_count"],
         4
     );
     let cost = manager_usage(&fixture, access, start_ms, end_ms, "COST", json!({})).await;
@@ -309,11 +307,10 @@ async fn adjusted_v2_rate_card_flows_through_wallet_cost_and_manager_statistics(
         u64::try_from(wait_ms).unwrap_or_default(),
     ))
     .await;
-    let before =
-        CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
-            .await
-            .unwrap()
-            .unwrap();
+    let before = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
+        .await
+        .unwrap()
+        .unwrap();
     let start_ms = chrono::Utc::now().timestamp_millis() - 5_000;
     let (response, request_id) = fixture
         .post_json(
@@ -324,7 +321,7 @@ async fn adjusted_v2_rate_card_flows_through_wallet_cost_and_manager_statistics(
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let record = fixture.request_summary(&request_id).await;
     let components = QueryV2Repository::load_cost_components(fixture.database(), record.record_id)
@@ -342,11 +339,10 @@ async fn adjusted_v2_rate_card_flows_through_wallet_cost_and_manager_statistics(
         .await
         .unwrap();
     assert_eq!(graph.debit_count, 1);
-    let after =
-        CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
-            .await
-            .unwrap()
-            .unwrap();
+    let after = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         after.projection.available_amount_picos,
         before.projection.available_amount_picos - 5
@@ -472,11 +468,10 @@ async fn retained_inline_v2_periodic_card_remains_executable_under_all_accountin
     fixture.app_state.catalog().clear_cache().await;
     fixture.app_state.catalog().reload().await;
     let start_ms = chrono::Utc::now().timestamp_millis() - 5_000;
-    let before =
-        CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
-            .await
-            .unwrap()
-            .unwrap();
+    let before = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
+        .await
+        .unwrap()
+        .unwrap();
     for (index, mode) in AccountingMode::ALL.into_iter().enumerate() {
         let detail = fixture
             .app_state
@@ -515,7 +510,7 @@ async fn retained_inline_v2_periodic_card_remains_executable_under_all_accountin
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{mode:?}: {body}");
         fixture
-            .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
         let record = fixture.request_summary(&request_id).await;
         let costs = QueryV2Repository::load_cost_components(fixture.database(), record.record_id)
@@ -545,11 +540,10 @@ async fn retained_inline_v2_periodic_card_remains_executable_under_all_accountin
         assert_eq!(summary.debit_count, i64::from(mode.requires_wallet()));
         assert_eq!(upstream.requests().await.len(), index + 1);
     }
-    let after =
-        CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
-            .await
-            .unwrap()
-            .unwrap();
+    let after = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         after.projection.available_amount_picos,
         before.projection.available_amount_picos - 40
@@ -600,11 +594,10 @@ async fn cost_only_without_rate_card_dispatches_and_keeps_amount_unknown() {
         image_capabilities(),
     )
     .await;
-    let before =
-        CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
-            .await
-            .unwrap()
-            .unwrap();
+    let before = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
+        .await
+        .unwrap()
+        .unwrap();
     let start_ms = chrono::Utc::now().timestamp_millis() - 5_000;
     let (response, request_id) = fixture
         .post_json(
@@ -615,7 +608,7 @@ async fn cost_only_without_rate_card_dispatches_and_keeps_amount_unknown() {
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let record = fixture.request_summary(&request_id).await;
     let components = QueryV2Repository::load_cost_components(fixture.database(), record.record_id)
@@ -629,11 +622,10 @@ async fn cost_only_without_rate_card_dispatches_and_keeps_amount_unknown() {
         components[0].cost_attribution,
         cyder_domain::cost::accounting::CostAttribution::Included
     );
-    let after =
-        CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
-            .await
-            .unwrap()
-            .unwrap();
+    let after = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         after.projection.available_amount_picos,
         before.projection.available_amount_picos
@@ -775,11 +767,10 @@ async fn wallet_only_without_effective_rate_card_rejects_before_upstream_dispatc
             .accounting_mode,
         AccountingMode::WalletOnly
     );
-    let before =
-        CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
-            .await
-            .unwrap()
-            .unwrap();
+    let before = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
+        .await
+        .unwrap()
+        .unwrap();
     let (response, request_id) = fixture
         .post_json(
             "/openai/images/generations",
@@ -789,17 +780,16 @@ async fn wallet_only_without_effective_rate_card_rejects_before_upstream_dispatc
     let (status, _) = consume(response).await;
     assert!(status.is_server_error(), "{status}");
     fixture
-        .assert_v19(&request_id, "IMAGE_GENERATION", "ERROR", false)
+        .assert_v20(&request_id, "IMAGE_GENERATION", "ERROR", false)
         .await;
     let record = fixture.request_summary(&request_id).await;
     assert_eq!(record.error_code.as_deref(), Some("service_unavailable"));
     assert_eq!(record.terminal_stage, "PRE_DISPATCH");
     assert!(upstream.requests().await.is_empty());
-    let after =
-        CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
-            .await
-            .unwrap()
-            .unwrap();
+    let after = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         after.projection.available_amount_picos,
         before.projection.available_amount_picos
@@ -813,7 +803,7 @@ async fn wallet_only_without_effective_rate_card_rejects_before_upstream_dispatc
 }
 
 #[tokio::test]
-async fn failed_statistics_sink_does_not_rollback_v19_evidence_or_wallet_debit() {
+async fn failed_statistics_sink_does_not_rollback_v20_evidence_or_wallet_debit() {
     let upstream = MockUpstream::spawn(json!({"created":1,"data":[{"b64_json":"AA=="}]})).await;
     let fixture = ImageRouterFixture::new(
         "accounting-sink-failure.sqlite",
@@ -827,11 +817,10 @@ async fn failed_statistics_sink_does_not_rollback_v19_evidence_or_wallet_debit()
         .app_state
         .test_persisted_sink()
         .install_observer(Arc::new(FailingStatisticsSink));
-    let before =
-        CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
-            .await
-            .unwrap()
-            .unwrap();
+    let before = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
+        .await
+        .unwrap()
+        .unwrap();
     let start_ms = chrono::Utc::now().timestamp_millis() - 5_000;
     let (response, request_id) = fixture
         .post_json(
@@ -842,7 +831,7 @@ async fn failed_statistics_sink_does_not_rollback_v19_evidence_or_wallet_debit()
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let graph = TerminalStoreV19::load_summary(fixture.database(), request_id)
         .await
@@ -854,13 +843,12 @@ async fn failed_statistics_sink_does_not_rollback_v19_evidence_or_wallet_debit()
             graph.settlement_schema_version,
             graph.debit_count
         ),
-        (19, Some(6), Some(3), 1)
+        (20, Some(6), Some(3), 1)
     );
-    let after =
-        CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
-            .await
-            .unwrap()
-            .unwrap();
+    let after = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         after.projection.available_amount_picos,
         before.projection.available_amount_picos - 7
@@ -902,11 +890,10 @@ async fn failed_statistics_sink_does_not_rollback_v19_evidence_or_wallet_debit()
     .await;
     assert_eq!(page["request"]["total_count"], 1);
     assert_eq!(page["money"]["totals"]["known_usd_picos"], "7");
-    let repaired =
-        CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
-            .await
-            .unwrap()
-            .unwrap();
+    let repaired = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         repaired.projection.available_amount_picos,
         after.projection.available_amount_picos

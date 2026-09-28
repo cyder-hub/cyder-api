@@ -110,3 +110,35 @@ path = "tests/statistics_snapshot.rs"
 [[test]]
 name = "statistics_performance"
 path = "tests/statistics_performance.rs"
+
+[[test]]
+name = "user_foundation_baseline"
+path = "tests/user_foundation_baseline.rs"
+
+[[test]]
+name = "user_foundation_migration"
+path = "tests/user_foundation_migration.rs"
+
+[[test]]
+name = "user_foundation_repository"
+path = "tests/user_foundation_repository.rs"
+
+[[test]]
+name = "user_foundation_terminal"
+path = "tests/user_foundation_terminal.rs"
+
+[[test]]
+name = "user_foundation_replenishment"
+path = "tests/user_foundation_replenishment.rs"
+
+[[test]]
+name = "user_foundation_statistics"
+path = "tests/user_foundation_statistics.rs"
+
+[[test]]
+name = "user_foundation_startup"
+path = "tests/user_foundation_startup.rs"
+
+[[test]]
+name = "user_foundation_schema"
+path = "tests/user_foundation_schema.rs"

@@ -1,11 +1,11 @@
 # Cyder API
 
-Cyder API is a single-admin LLM gateway built with Rust and Vue. It sits between downstream callers and upstream model providers, handling protocol translation, API key governance, runtime operations, and RequestRecord evidence.
+Cyder API is a single-admin LLM gateway built with Rust and Vue. It sits between downstream callers and upstream model providers, handling protocol translation, User and API Key governance, runtime operations, and RequestRecord evidence.
 
 The project is already suitable for:
 
 - self-hosted usage by one administrator
-- issuing multiple downstream API keys with governance limits
+- issuing multiple downstream API Keys under Users with shared governance limits
 - proxying multiple upstream providers behind a unified gateway
 - operating the system through a management console
 
@@ -25,7 +25,7 @@ If you are making roadmap decisions, prioritize:
 - gateway stability
 - routing and upstream resilience
 - observability and debugging
-- API key governance
+- User and API Key governance
 - usage visibility, rate-card governance, cost analysis, and credit operations
 
 Do not prioritize multi-tenant account systems unless explicitly required.
@@ -39,19 +39,19 @@ Current code already provides:
 - sixteen Provider Channel types, including CLIProxyAPI, SiliconFlow, OpenRouter, OpenCode Zen, xAI, and New API
 - Ollama deployments connect through an ordinary `OPENAI_COMPATIBLE` Provider Channel whose API root points at Ollama's OpenAI-compatible `/v1`; native Ollama endpoints are not a Cyder gateway contract
 - deep request/response transformation, including streaming, tool calls, reasoning, and multimodal content
-- provider, model, and downstream API key management
+- provider, model, downstream User, and subordinate API Key management
 - single-target Logical Model management with renameable base names, dynamically inherited suffix families, strict public-name uniqueness, independent API key ACL, four-protocol directory/execution, and one frozen physical target per request
-- API key governance: expiry, RPM, concurrency, and daily/monthly request and token quotas
-- immutable UsageFact evidence for supported billable operations
-- versioned Rate Cards, FX and promotion inputs, immutable CostFacts, cost analysis, and credit-account monetary governance
+- User governance: shared RPM, concurrency, wallet and replenishment; Key expiry, credential state and ACL
+- immutable UsageFact evidence for supported billable operations with current Evidence V20 User attribution
+- versioned Rate Cards, FX and promotion inputs, immutable CostFacts, cost analysis, and User-wallet monetary governance
 - provider runtime aggregation and operational status views
 - optional current-process Prometheus/OpenMetrics export at fixed root `/metrics`
 - minimal `/ai/health` liveness and Database/Evidence-aware `/ai/ready` readiness
 - an explicit unsupported tracing boundary that strips `traceparent`, `tracestate`, and `baggage` before upstream dispatch
 - request patch rules with inheritance, conflict detection, and runtime trace
 - request-level log persistence with status, timing, and token summaries
-- dashboard, provider runtime, record, and API key management pages
-- manual, session-only Provider balance queries plus a read-only downstream API Key account-balance endpoint
+- dashboard, provider runtime, Record, Usage Statistics, and User management pages
+- manual, session-only Provider balance queries plus a read-only Key-authenticated User wallet endpoint
 
 R7.1 deliberately removed the legacy Cost Catalog, pricing/rating/ledger
 runtime, monetary API-key budgets, request cost snapshots, Manager contracts,
@@ -235,12 +235,12 @@ configuration on the current Provider root and manually query every eligible
 Provider credential in one bounded batch. This configuration is current state,
 not ProviderVersion history; results remain only in the current browser
 session and are never persisted. Downstream callers can independently read
-their own settled credit-account balance at `GET
+their owning User's settled wallet balance at `GET
 {base_path}/account/balance` with their issued Bearer API key. That read does
 not consume generation governance or create request, usage, cost, credit, or
 Evidence facts.
 
-See [Provider and API Key balance queries](docs/provider-balance.md) for the
+See [Provider and User wallet balance queries](docs/provider-balance.md) for the
 five fields, restricted Decimal expression language, DeepSeek/OpenRouter/Cyder
 examples, concurrency and timeout semantics, exact-money rules, errors,
 Portable behavior, and migration rollback boundary.
@@ -276,7 +276,7 @@ A resolved request freezes the full public name, Logical identity, physical
 Provider and Model, selected Channel API, request contract, capability plan,
 credential identity, and evaluated Request Patch plan before dispatch. The
 runtime dispatches at most once. Responses keep the requested public identity,
-while immutable Evidence V17 records the actual primary and optional tool
+while immutable Evidence V20 records the owning User and the actual primary and optional tool
 components that executed.
 
 Availability Explain reads the same catalog snapshot and optional API-key ACL
@@ -329,11 +329,11 @@ semantics, and troubleshooting workflow are documented in the
 
 ### RequestRecord evidence and operations
 
-The current terminal schema uses an ordered twelve-step SQLite/PostgreSQL chain
-ending in the retained R10.5/R10.9 channel increment. A new database runs the
+The current terminal schema uses an ordered 17-step SQLite/PostgreSQL chain
+ending in User foundation. A new database runs the
 full chain; an existing database at any contiguous prefix runs its pending
-increments in one outer transaction. The R10.2 increment retains Manager authentication,
-all downstream API Keys and governance state, Provider/Model/Logical/Patch
+increments in one outer transaction. The historical R10.2 increment retained Manager authentication,
+all downstream API Keys and their then-current governance state, Provider/Model/Logical/Patch
 configuration, non-request Credit state, FX, and Provider credentials while
 rebuilding incompatible request, pricing, Usage, Cost, settlement,
 Artifact-metadata, metric, and analysis structures; see
@@ -345,9 +345,14 @@ empty replacement database. See [CLIProxyAPI and
 SiliconFlow](docs/cliproxyapi-siliconflow.md) and [OpenRouter and OpenCode
 Zen](docs/openrouter-opencode-zen.md).
 
-The R10.5/R10.9 increment adds xAI and New API under Rules V6 while retaining
+The historical R10.5/R10.9 increment added xAI and New API under Rules V6 while retaining
 existing business data and immutable historical context; see [xAI and New
 API](docs/xai-newapi.md).
+
+Step 17 migrates retained Keys to User ownership and one wallet per User;
+current User RPM/concurrency replaces Key quotas. An old 16-step binary
+rejects the upgraded database. See [User foundation](docs/user-foundation.md)
+for the current contract and backup/restore procedure.
 
 The six registered business operations are `CONVERSATION`,
 `IMAGE_GENERATION`, `IMAGE_EDIT`, `EMBEDDING`, `RERANK`, and `COUNT_TOKENS`.
@@ -355,10 +360,11 @@ Channel API definitions publish the complete operation set they implement.
 Local model-directory routes remain outside this billable Evidence boundary.
 
 Every authenticated registered operation freezes at most one terminal
-`EvidenceEnvelopeV17`. The normalized graph contains one immutable
-RequestRecord, the requested Logical identity when present, the selected
+`EvidenceEnvelopeV20`. The normalized graph contains the owning User ID/name
+and subordinate Key identity, one immutable RequestRecord, the requested
+Logical identity when present, the selected
 Channel API and frozen execution components, Usage V2 quantities and image
-results, RatingContext V3, CostFact V4 components, CreditSettlement V2,
+results, RatingContext V5, CostFact V6 components, CreditSettlement V3,
 ordered Diagnostic Event V5 / Timeline V3, and up to four Artifact V4
 manifests in
 `DownstreamRequest -> UpstreamRequest -> UpstreamResponse -> DownstreamResponse`
@@ -370,7 +376,7 @@ Provider response usage is decoded into transform-owned transient wire
 observations. The request owner projects those observations into typed Usage
 V2 before freezing the terminal graph. The supervised finalizer receives Usage
 V2 only, resolves the owning Artifact capture handles in canonical order, and
-submits the sealed V17 envelope to the bounded Evidence Writer.
+submits the sealed V20 envelope to the bounded Evidence Writer.
 
 RequestRecord and Diagnostic facts never store request or response bodies,
 headers, cookies, API keys, Provider credentials, tool/media payloads, raw
@@ -457,7 +463,7 @@ This is intentional pass-through diagnostics, not a claim that arbitrary Provide
 
 Gateway-owned failures—such as invalid Provider configuration, connect/request failures without an HTTP response, response-read failures, and downstream response construction failures—do not carry `upstream_error`. Their public message remains fixed. RequestRecord stores that same bounded public summary; more detailed operator diagnostics remain only in structured events and must not leak credentials, payloads, or raw Provider bodies.
 
-Every protocol error returns JSON, `X-Request-ID`, `Cache-Control: no-store`, and `X-Content-Type-Options: nosniff`. OpenAI, Responses, and Anthropic 401 responses also return `WWW-Authenticate: Bearer`; Gemini does not. Anthropic additionally returns `request-id`. `Retry-After` is emitted only from an exact local producer fact: resettable API Key limits use their next UTC bucket, and Provider Circuit uses its supplied remaining cooldown. Concurrency, ACL, half-open probe, and Provider HTTP errors without a local recovery fact omit it. Provider response Headers are not passed through by this contract.
+Every protocol error returns JSON, `X-Request-ID`, `Cache-Control: no-store`, and `X-Content-Type-Options: nosniff`. OpenAI, Responses, and Anthropic 401 responses also return `WWW-Authenticate: Bearer`; Gemini does not. Anthropic additionally returns `request-id`. `Retry-After` is emitted only from an exact local producer fact: resettable User RPM uses its next UTC bucket, and Provider Circuit uses its supplied remaining cooldown. Concurrency, ACL, half-open probe, and Provider HTTP errors without a local recovery fact omit it. Provider response Headers are not passed through by this contract.
 
 These envelopes apply only before response Headers are committed. R3.7 owns generic post-commit SSE resource termination, while protocol-specific stream completion remains with R3.14–R3.20; Cyder does not replace an in-progress stream with a new HTTP envelope. The terminal RequestRecord still explains whether headers or body bytes became visible. Ollama remains upstream-only, so unknown `/ai/ollama/*` paths use the ordinary application 404 without Proxy Request ID, CORS, security Headers, authentication, or RequestRecords.
 
@@ -695,7 +701,7 @@ detail or action URL after the version prefix; do not add another `models/`.
 
 The independent read-only account endpoint is `GET /ai/account/balance`. It is
 not nested under a protocol family and accepts only the caller's issued Bearer
-API key. See [Provider and API Key balance queries](docs/provider-balance.md).
+API key. See [Provider and User wallet balance queries](docs/provider-balance.md).
 
 The `/v1` routes are current aliases, not redirects or a permanent
 protocol-version claim. There is no

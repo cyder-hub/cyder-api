@@ -28,13 +28,10 @@ async fn r105_r109_platform_money_never_changes_flat_image_rating_or_credit() {
             fixture
                 .make_scenes_metered(&[(BillingScene::ImageGeneration, IMAGE_OUTPUT_FINAL, 7)])
                 .await;
-            let before = CreditAccountRepository::load_by_api_key(
-                fixture.database(),
-                fixture.downstream_key_id,
-            )
-            .await
-            .unwrap()
-            .unwrap();
+            let before = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
+                .await
+                .unwrap()
+                .unwrap();
             let (response, request_id) = fixture
                 .post_json(
                     "/openai/v1/images/generations",
@@ -45,7 +42,7 @@ async fn r105_r109_platform_money_never_changes_flat_image_rating_or_credit() {
             assert_eq!(status, StatusCode::OK, "{channel_name}: {body}");
             assert_eq!(body["cost"], platform_amount);
             fixture
-                .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+                .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
                 .await;
             let record = QueryV2Repository::get_request(fixture.database(), request_id)
                 .await
@@ -71,13 +68,10 @@ async fn r105_r109_platform_money_never_changes_flat_image_rating_or_credit() {
                     .unwrap();
             assert_eq!(costs.len(), 1);
             assert_eq!(costs[0].source_amount_picos, Some(7));
-            let after = CreditAccountRepository::load_by_api_key(
-                fixture.database(),
-                fixture.downstream_key_id,
-            )
-            .await
-            .unwrap()
-            .unwrap();
+            let after = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
+                .await
+                .unwrap()
+                .unwrap();
             assert_eq!(
                 after.projection.available_amount_picos,
                 before.projection.available_amount_picos - 7
@@ -173,16 +167,15 @@ async fn r105_r109_host_and_tool_keep_separate_rated_components() {
                 .unwrap();
         }
         let start_ms = chrono::Utc::now().timestamp_millis() - 5_000;
-        let before =
-            CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
-                .await
-                .unwrap()
-                .unwrap();
+        let before = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
+            .await
+            .unwrap()
+            .unwrap();
         let (response,request_id)=fixture.post_json("/openai/v1/responses",json!({"model":fixture.requested_model,"input":"draw","tools":[{"type":"image_generation"}]})).await;
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{name}: {body}");
         fixture
-            .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
         let record = QueryV2Repository::get_request(fixture.database(), request_id)
             .await
@@ -213,11 +206,10 @@ async fn r105_r109_host_and_tool_keep_separate_rated_components() {
             costs[1].cost_attribution,
             cyder_domain::cost::accounting::CostAttribution::Included
         );
-        let after =
-            CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
-                .await
-                .unwrap()
-                .unwrap();
+        let after = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(
             after.projection.available_amount_picos,
             before.projection.available_amount_picos - 5
@@ -269,7 +261,7 @@ async fn r105_r109_host_and_tool_keep_separate_rated_components() {
                 .all(|row| row["request"]["total_count"] == 1)
         );
         assert_eq!(
-            valuation["ranks"]["request"]["api_key_count"][0]["request"]["total_count"],
+            valuation["ranks"]["request"]["user_count"][0]["request"]["total_count"],
             1
         );
         let provider = super::accounting::manager_usage(
@@ -433,11 +425,10 @@ async fn r105_r109_declared_image_tier_cannot_become_reported_terminal_price() {
         .await;
         fixture.app_state.catalog().clear_cache().await;
         fixture.app_state.catalog().reload().await;
-        let before =
-            CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
-                .await
-                .unwrap()
-                .unwrap();
+        let before = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
+            .await
+            .unwrap()
+            .unwrap();
         let mut request = json!({"model":fixture.requested_model,"prompt":"draw","n":1});
         request
             .as_object_mut()
@@ -449,7 +440,7 @@ async fn r105_r109_declared_image_tier_cannot_become_reported_terminal_price() {
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{name}: {body}");
         fixture
-            .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+            .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
             .await;
         let record = QueryV2Repository::get_request(fixture.database(), request_id)
             .await
@@ -487,11 +478,10 @@ async fn r105_r109_declared_image_tier_cannot_become_reported_terminal_price() {
                 Some("REQUEST_DECLARED")
             );
         }
-        let after =
-            CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
-                .await
-                .unwrap()
-                .unwrap();
+        let after = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(
             after.projection.consumed_amount_picos,
             before.projection.consumed_amount_picos
@@ -522,11 +512,10 @@ async fn r105_r109_newapi_stream_prices_only_deduplicated_final_images() {
     fixture
         .make_scenes_metered(&[(BillingScene::ImageGeneration, IMAGE_OUTPUT_FINAL, 7)])
         .await;
-    let before =
-        CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
-            .await
-            .unwrap()
-            .unwrap();
+    let before = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
+        .await
+        .unwrap()
+        .unwrap();
     let (response, request_id) = fixture
         .post_json(
             "/openai/v1/images/generations",
@@ -539,7 +528,7 @@ async fn r105_r109_newapi_stream_prices_only_deduplicated_final_images() {
         .unwrap();
     assert!(String::from_utf8_lossy(&bytes).contains("image_generation.completed"));
     fixture
-        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let record = QueryV2Repository::get_request(fixture.database(), request_id)
         .await
@@ -560,11 +549,10 @@ async fn r105_r109_newapi_stream_prices_only_deduplicated_final_images() {
             .count(),
         2
     );
-    let after =
-        CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
-            .await
-            .unwrap()
-            .unwrap();
+    let after = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         after.projection.available_amount_picos,
         before.projection.available_amount_picos - 14
@@ -662,11 +650,10 @@ async fn r105_r109_newapi_image_rating_uses_frozen_fx_for_credit() {
     .await;
     fixture.app_state.catalog().clear_cache().await;
     fixture.app_state.catalog().reload().await;
-    let before =
-        CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
-            .await
-            .unwrap()
-            .unwrap();
+    let before = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
+        .await
+        .unwrap()
+        .unwrap();
     let (response, request_id) = fixture
         .post_json(
             "/openai/v1/images/generations",
@@ -675,7 +662,7 @@ async fn r105_r109_newapi_image_rating_uses_frozen_fx_for_credit() {
         .await;
     assert_eq!(consume(response).await.0, StatusCode::OK);
     fixture
-        .assert_v19(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let record = QueryV2Repository::get_request(fixture.database(), request_id)
         .await
@@ -687,11 +674,10 @@ async fn r105_r109_newapi_image_rating_uses_frozen_fx_for_credit() {
     );
     assert_eq!(record.cost.known_source_amount_picos, Some(7));
     assert_eq!(record.cost.usd_amount_picos, Some(14));
-    let after =
-        CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
-            .await
-            .unwrap()
-            .unwrap();
+    let after = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         after.projection.available_amount_picos,
         before.projection.available_amount_picos - 14
@@ -736,11 +722,10 @@ async fn r105_r109_post_dispatch_bad_image_is_unknown_exposure_not_free() {
         fixture
             .make_scenes_metered(&[(BillingScene::ImageGeneration, IMAGE_OUTPUT_FINAL, 7)])
             .await;
-        let before =
-            CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
-                .await
-                .unwrap()
-                .unwrap();
+        let before = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
+            .await
+            .unwrap()
+            .unwrap();
         let (response, request_id) = fixture
             .post_json(
                 "/openai/v1/images/generations",
@@ -749,7 +734,7 @@ async fn r105_r109_post_dispatch_bad_image_is_unknown_exposure_not_free() {
             .await;
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
         fixture
-            .assert_v19(&request_id, "IMAGE_GENERATION", "ERROR", true)
+            .assert_v20(&request_id, "IMAGE_GENERATION", "ERROR", true)
             .await;
         let record = QueryV2Repository::get_request(fixture.database(), request_id)
             .await
@@ -768,11 +753,10 @@ async fn r105_r109_post_dispatch_bad_image_is_unknown_exposure_not_free() {
             "{name}: {issues:?}"
         );
         assert_ne!(record.cost.known_source_amount_picos, Some(7));
-        let after =
-            CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
-                .await
-                .unwrap()
-                .unwrap();
+        let after = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(
             after.projection.available_amount_picos,
             before.projection.available_amount_picos

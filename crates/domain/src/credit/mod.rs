@@ -35,8 +35,8 @@ pub use plan::{
     CreditReplenishmentPlanValidationError, ValidatedCreditReplenishmentPlan,
 };
 pub use schedule::{
-    CreditCycleBoundary, CreditReplenishmentTerms, CreditScheduleError, cycle_containing,
-    next_cycle,
+    CreditCycleBoundary, CreditReplenishmentTerms, CreditScheduleError, UserDueCycleDecision,
+    cycle_containing, next_cycle, user_due_cycle_decision,
 };
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct CreditTransactionDraft {

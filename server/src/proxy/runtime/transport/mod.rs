@@ -762,7 +762,7 @@ mod tests {
             credit_snapshot: Some(CreditRuntimeSnapshot {
                 facts: CreditRuntimeFacts {
                     account_id: 1,
-                    api_key_id: 2,
+                    user_id: 2,
                     currency: AccountCurrency::Usd,
                     status: CreditAccountStatus::Open,
                     revision: CreditRuntimeRevision {

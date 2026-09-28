@@ -163,7 +163,9 @@ The remaining fact label values are closed: billability is
 `billable|not_billable`, completeness is `complete|partial`, finality is
 `final|non_final`, billing mode is `free|metered`, and rating status is
 `rated|partially_rated|unrated|rating_failed|not_billable`. Governance dimension
-is `rpm|concurrency|daily_requests|daily_tokens|monthly_tokens`; its current
+uses `rpm|concurrency` for current User admission. The diagnostic enum
+retains `daily_requests|daily_tokens|monthly_tokens` to decode historical
+evidence, but current requests do not emit those dimensions. Its current
 failure value is `runtime_state_unavailable`. Transform segment is
 `request|non_stream_response|stream_response`, and outcome is
 `passthrough|lossless|controlled_loss_minor|controlled_loss_major|explicit_reject|fatal_error|observation_degraded`.
@@ -183,7 +185,7 @@ shown final `_seconds` suffix.
 
 | Metric | Type | Labels or condition |
 | --- | --- | --- |
-| `supervised_task_state` | Gauge | `task_id,policy,state`; exactly one current state with value `1` for each of the 12 fixed tasks |
+| `supervised_task_state` | Gauge | `task_id,policy,state`; exactly one current state with value `1` for each of the 11 fixed tasks |
 | `supervised_task_last_success_timestamp_seconds` | Gauge | `task_id`; absent until a successful task tick is known |
 | `supervised_task_last_failure_timestamp_seconds` | Gauge | `task_id,category`; absent until a failure is known and exposes only the most recent category |
 | `supervised_task_failures_total` | Counter | `task_id,category`; absent while the corresponding in-process count is zero |
@@ -197,20 +199,19 @@ The `task_id` catalog is fixed in this exact order:
 | 3 | `request_artifact_writer` | `DEGRADABLE` |
 | 4 | `request_artifact_reconciler` | `DEGRADABLE` |
 | 5 | `catalog_memory_cache_cleanup` | `DEGRADABLE` |
-| 6 | `api_key_governance_reconciliation` | `DEGRADABLE` |
-| 7 | `metrics_reconciliation` | `DEGRADABLE` |
-| 8 | `cost_analysis_reconciliation` | `DEGRADABLE` |
-| 9 | `fx_rate_refresh` | `DEGRADABLE` |
-| 10 | `credit_replenishment` | `DEGRADABLE` |
-| 11 | `credit_runtime_reconciliation` | `DEGRADABLE` |
-| 12 | `manager_session_cleanup` | `DEGRADABLE` |
+| 6 | `metrics_reconciliation` | `DEGRADABLE` |
+| 7 | `cost_analysis_reconciliation` | `DEGRADABLE` |
+| 8 | `fx_rate_refresh` | `DEGRADABLE` |
+| 9 | `credit_replenishment` | `DEGRADABLE` |
+| 10 | `credit_runtime_reconciliation` | `DEGRADABLE` |
+| 11 | `manager_session_cleanup` | `DEGRADABLE` |
 
 `policy` is
 `CRITICAL|DEGRADABLE`; `state` is
 `DISABLED|STARTING|RUNNING|DEGRADED|FAILED|STOPPING|STOPPED`; and `category` is
 `TICK_FAILED|UNEXPECTED_RETURN|PANIC|JOIN_FAILED`. Millisecond timestamps are
-converted exactly to seconds. A scrape adds at most 84 supervised-task series:
-12 current states, 12 success times, 12 latest-failure times, and 48 category
+converted exactly to seconds. A scrape adds at most 77 supervised-task series:
+11 current states, 11 success times, 11 latest-failure times, and 44 category
 counters. It does not expose summary, `started_at`, restart counts, health,
 readiness, raw errors, panic payloads, Join errors, thread names, or task
 history.

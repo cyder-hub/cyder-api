@@ -34,15 +34,17 @@ use super::{
 mod ranks;
 use ranks::{
     ApiKeyRankNameRow, FrozenRankNameRow, ModelRankNameRow, RankAccumulator, RequestRankEdgeRow,
-    RequestRankRollupRow, accumulate_request_edge, accumulate_request_rollup, api_key_name_ids,
-    apply_current_names, apply_frozen_names, apply_money_names, apply_token_names,
-    finish_money_ranks, finish_request_ranks, finish_token_ranks, model_name_ids,
-    money_api_key_name_ids, money_model_name_ids, token_api_key_name_ids, token_model_name_ids,
+    RequestRankRollupRow, UserRankOwnerRow, accumulate_request_edge, accumulate_request_rollup,
+    api_key_name_ids, apply_current_names, apply_frozen_names, apply_money_names,
+    apply_token_names, finish_money_ranks, finish_request_ranks, finish_token_ranks,
+    finish_user_ranks, model_name_ids, money_api_key_name_ids, money_model_name_ids,
+    token_api_key_name_ids, token_model_name_ids,
 };
 pub use ranks::{
     StatisticsMoneyRank, StatisticsMoneyRankCoverage, StatisticsMoneyRankLists,
     StatisticsRequestRank, StatisticsRequestRankLists, StatisticsTokenRank,
-    StatisticsTokenRankLists,
+    StatisticsTokenRankLists, StatisticsUserMoneyRank, StatisticsUserRankLists,
+    StatisticsUserRequestRank, StatisticsUserTokenRank,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +52,18 @@ pub struct StatisticsResourceCounts {
     pub providers: i64,
     pub models: i64,
     pub api_keys: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StatisticsUserResourceCounts {
+    pub users: i64,
+    pub enabled_users: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatisticsUserView {
+    pub resources: StatisticsUserResourceCounts,
+    pub ranks: StatisticsUserRankLists,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +81,8 @@ pub struct StatisticsRequestSnapshot {
     pub request_ranks: StatisticsRequestRankLists,
     pub token_ranks: StatisticsTokenRankLists,
     pub money_ranks: StatisticsMoneyRankLists,
+    /// Present for the candidate User-owned statistics read contract.
+    pub user: Option<StatisticsUserView>,
     pub snapshot_revision: String,
 }
 
@@ -110,6 +126,14 @@ struct ResourceCountRow {
     models: i64,
     #[diesel(sql_type = BigInt)]
     api_keys: i64,
+}
+
+#[derive(QueryableByName)]
+struct UserResourceCountRow {
+    #[diesel(sql_type = BigInt)]
+    users: i64,
+    #[diesel(sql_type = BigInt)]
+    enabled_users: i64,
 }
 
 #[derive(QueryableByName)]
@@ -293,6 +317,51 @@ impl StatisticsRepository {
         buckets: Vec<StatisticsBucketRange>,
         rank_limit: usize,
     ) -> Result<StatisticsRequestSnapshot, PersistenceError> {
+        Self::request_snapshot_internal(
+            database,
+            from_ms,
+            to_ms,
+            filters,
+            money_metric,
+            buckets,
+            rank_limit,
+            false,
+        )
+        .await
+    }
+
+    pub async fn request_user_snapshot(
+        database: &DatabaseRuntime,
+        from_ms: i64,
+        to_ms: i64,
+        filters: StatisticsFilters,
+        money_metric: MoneyMetric,
+        buckets: Vec<StatisticsBucketRange>,
+        rank_limit: usize,
+    ) -> Result<StatisticsRequestSnapshot, PersistenceError> {
+        Self::request_snapshot_internal(
+            database,
+            from_ms,
+            to_ms,
+            filters,
+            money_metric,
+            buckets,
+            rank_limit,
+            true,
+        )
+        .await
+    }
+
+    async fn request_snapshot_internal(
+        database: &DatabaseRuntime,
+        from_ms: i64,
+        to_ms: i64,
+        filters: StatisticsFilters,
+        money_metric: MoneyMetric,
+        buckets: Vec<StatisticsBucketRange>,
+        rank_limit: usize,
+        include_users: bool,
+    ) -> Result<StatisticsRequestSnapshot, PersistenceError> {
         let plan = ReadPlan::new(from_ms, to_ms)?;
         if !(1..=10).contains(&rank_limit) {
             return Err(PersistenceError::ParamInvalid(Some(
@@ -323,6 +392,10 @@ impl StatisticsRepository {
                     let status = diesel_async::RunQueryDsl::get_result::<SnapshotStatusRow>(diesel::sql_query(STATUS_SQL), &mut *conn).await.map_err(PersistenceError::from)?;
                     let lifetime = diesel_async::RunQueryDsl::get_result::<LifetimeRow>(diesel::sql_query("SELECT request_count,success_count,error_count,cancelled_count,uncached_input_sum,cache_write_input_sum,cache_read_input_sum,output_sum,cache_ratio_read_sum,cache_ratio_input_sum,cache_ratio_valid_count FROM statistics_lifetime WHERE id=1"), &mut *conn).await.map_err(PersistenceError::from)?;
                     let resources = diesel_async::RunQueryDsl::get_result::<ResourceCountRow>(diesel::sql_query(RESOURCES_SQL), &mut *conn).await.map_err(PersistenceError::from)?;
+                    let user_resources = if include_users {
+                        let row = diesel_async::RunQueryDsl::get_result::<UserResourceCountRow>(diesel::sql_query("SELECT COUNT(*) AS users,COALESCE(SUM(CASE WHEN is_enabled THEN 1 ELSE 0 END),0) AS enabled_users FROM users"), &mut *conn).await.map_err(PersistenceError::from)?;
+                        Some(StatisticsUserResourceCounts { users: row.users, enabled_users: row.enabled_users })
+                    } else { None };
                     let snapshot_revision = format!("e{}:r{}:d{}",status.schema_epoch,status.rebuild_updated_at,status.data_updated_at.unwrap_or(0));
                     let projection = StatisticsProjectionStatus {
                         rebuild_status: status.status, schema_epoch: status.schema_epoch,
@@ -333,7 +406,7 @@ impl StatisticsRepository {
                     };
                     let mut requests = RequestTotals::default();
                     for (start,end) in plan.edges {
-                        let key_sql = scope.api_key_index_sql("r.");
+                        let key_sql = scope.request_key_index_sql("r.");
                         let query = format!("SELECT r.status,r.total_duration_ms,r.first_token_after_ms FROM request_record r WHERE r.received_at>=$1 AND r.received_at<$2 AND ($3 IS NULL OR r.api_key_id=$3){key_sql} AND ($4 IS NULL OR r.downstream_protocol=$4) AND ($5 IS NULL OR r.operation=$5){EDGE_COMPONENT_CLAUSE} ORDER BY r.received_at,r.record_id");
                         let rows = diesel_async::RunQueryDsl::load::<PartialRequestRow>(diesel::sql_query(query)
                             .bind::<BigInt,_>(start).bind::<BigInt,_>(end)
@@ -370,7 +443,7 @@ impl StatisticsRepository {
                     }
                     let mut usage = TokenTotals::default();
                     for (start,end) in usage_plan.edges {
-                        let key_sql = scope.api_key_index_sql("r.");
+                        let key_sql = scope.request_key_index_sql("r.");
                         let query = format!("SELECT q.request_record_id,q.component_ordinal,q.direction,q.cache_kind,q.availability,q.quantity FROM request_record r JOIN request_usage_quantity q ON q.request_record_id=r.record_id JOIN request_execution_component e ON e.request_record_id=q.request_record_id AND e.component_ordinal=q.component_ordinal LEFT JOIN cost_component c ON c.request_record_id=e.request_record_id AND c.component_ordinal=e.component_ordinal WHERE r.received_at>=$1 AND r.received_at<$2 AND ($3 IS NULL OR r.api_key_id=$3){key_sql} AND ($4 IS NULL OR r.downstream_protocol=$4) AND ($5 IS NULL OR r.operation=$5) AND ($6='GLOBAL' OR ($6='PROVIDER' AND e.provider_id=$7) OR ($6='MODEL' AND e.model_id=$7)) AND ($8=0 OR ((CASE c.billing_mode WHEN 'FREE' THEN 1 WHEN 'METERED' THEN 2 WHEN 'VALUATION_ONLY' THEN 4 WHEN 'WALLET_ONLY' THEN 8 WHEN 'COST_ONLY' THEN 16 WHEN 'WALLET_AND_COST' THEN 32 ELSE 0 END) & $8)<>0) AND q.measure='TOKEN' AND q.modality='TEXT' AND q.purpose='STANDARD' AND q.observation_scope='COMPONENT' AND q.accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') ORDER BY q.request_record_id,q.component_ordinal,q.quantity_ordinal");
                         let rows = diesel_async::RunQueryDsl::load::<PartialUsageLeafRow>(diesel::sql_query(query)
                             .bind::<BigInt,_>(start).bind::<BigInt,_>(end)
@@ -399,7 +472,7 @@ impl StatisticsRepository {
                     }
                     let mut money = BTreeMap::<String, StatisticsMoneyTotals>::new();
                     for (start,end) in money_plan.edges {
-                        let key_sql = scope.api_key_index_sql("r.");
+                        let key_sql = scope.request_key_index_sql("r.");
                         let select = if money_kind == StatisticsMoneyKind::WalletDebit {
                             "SELECT c.billing_mode,c.status,s.account_currency_code AS currency_code,s.converted_amount_picos AS source_amount_picos,u.usd_amount_picos,uf.request_record_id AS usd_fact_id,u.component_ordinal AS usd_component_ordinal FROM request_record r JOIN credit_settlement h ON h.request_record_id=r.record_id JOIN credit_settlement_component s ON s.request_record_id=r.record_id JOIN cost_component c ON c.request_record_id=s.request_record_id AND c.component_ordinal=s.component_ordinal JOIN request_execution_component e ON e.request_record_id=s.request_record_id AND e.component_ordinal=s.component_ordinal LEFT JOIN credit_transaction t ON t.request_record_id=r.record_id AND t.kind='COST_DEBIT' LEFT JOIN cost_usd_fact uf ON uf.request_record_id=r.record_id AND uf.amount_kind='WALLET_DEBIT' LEFT JOIN cost_usd_component u ON u.request_record_id=s.request_record_id AND u.component_ordinal=s.component_ordinal AND u.amount_kind='WALLET_DEBIT' WHERE s.converted_amount_picos IS NOT NULL AND (t.amount_picos<0 OR (h.status='SETTLED' AND h.converted_amount_picos=0))"
                         } else {
@@ -458,7 +531,7 @@ impl StatisticsRepository {
                         }
                         if !edge_segments.is_empty() {
                             let values = edge_segments.join(",");
-                            let key_sql = scope.api_key_index_sql("r.");
+                            let key_sql = scope.request_key_index_sql("r.");
                             let query = format!("WITH edges(bucket_index,start_ms,end_ms) AS (VALUES {values}) SELECT CAST(b.bucket_index AS BIGINT) AS bucket_index,r.status,r.total_duration_ms,r.first_token_after_ms FROM edges b JOIN request_record r ON r.received_at>=b.start_ms AND r.received_at<b.end_ms WHERE r.received_at>=$1 AND r.received_at<$2 AND ($3 IS NULL OR r.api_key_id=$3){key_sql} AND ($4 IS NULL OR r.downstream_protocol=$4) AND ($5 IS NULL OR r.operation=$5){EDGE_COMPONENT_CLAUSE} ORDER BY b.bucket_index,r.received_at,r.record_id");
                             let rows = diesel_async::RunQueryDsl::load::<TrendEdgeRow>(diesel::sql_query(query)
                                 .bind::<BigInt,_>(from_ms).bind::<BigInt,_>(to_ms)
@@ -511,7 +584,7 @@ impl StatisticsRepository {
                         }
                         if !edge_segments.is_empty() {
                             let values = edge_segments.join(",");
-                            let key_sql = scope.api_key_index_sql("r.");
+                            let key_sql = scope.request_key_index_sql("r.");
                             let query = format!("WITH edges(bucket_index,start_ms,end_ms) AS (VALUES {values}) SELECT CAST(b.bucket_index AS BIGINT) AS bucket_index,q.request_record_id,q.component_ordinal,q.direction,q.cache_kind,q.availability,q.quantity FROM edges b JOIN request_record r ON r.received_at>=b.start_ms AND r.received_at<b.end_ms JOIN request_usage_quantity q ON q.request_record_id=r.record_id JOIN request_execution_component e ON e.request_record_id=q.request_record_id AND e.component_ordinal=q.component_ordinal LEFT JOIN cost_component c ON c.request_record_id=e.request_record_id AND c.component_ordinal=e.component_ordinal WHERE r.received_at>=$1 AND r.received_at<$2 AND ($3 IS NULL OR r.api_key_id=$3){key_sql} AND ($4 IS NULL OR r.downstream_protocol=$4) AND ($5 IS NULL OR r.operation=$5) AND ($6='GLOBAL' OR ($6='PROVIDER' AND e.provider_id=$7) OR ($6='MODEL' AND e.model_id=$7)) AND ($8=0 OR ((CASE c.billing_mode WHEN 'FREE' THEN 1 WHEN 'METERED' THEN 2 WHEN 'VALUATION_ONLY' THEN 4 WHEN 'WALLET_ONLY' THEN 8 WHEN 'COST_ONLY' THEN 16 WHEN 'WALLET_AND_COST' THEN 32 ELSE 0 END) & $8)<>0) AND q.measure='TOKEN' AND q.modality='TEXT' AND q.purpose='STANDARD' AND q.observation_scope='COMPONENT' AND q.accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') ORDER BY b.bucket_index,q.request_record_id,q.component_ordinal,q.quantity_ordinal");
                             let rows = diesel_async::RunQueryDsl::load::<UsageTrendLeafRow>(diesel::sql_query(query)
                                 .bind::<BigInt,_>(from_ms).bind::<BigInt,_>(to_ms)
@@ -559,7 +632,7 @@ impl StatisticsRepository {
                         }
                         if !edge_segments.is_empty() {
                             let values = edge_segments.join(",");
-                            let key_sql = scope.api_key_index_sql("r.");
+                            let key_sql = scope.request_key_index_sql("r.");
                             let select = if money_kind == StatisticsMoneyKind::WalletDebit {
                                 format!("WITH edges(bucket_index,start_ms,end_ms) AS (VALUES {values}) SELECT CAST(b.bucket_index AS BIGINT) AS bucket_index,c.billing_mode,c.status,s.account_currency_code AS currency_code,s.converted_amount_picos AS source_amount_picos,u.usd_amount_picos,uf.request_record_id AS usd_fact_id,u.component_ordinal AS usd_component_ordinal FROM edges b JOIN request_record r ON r.received_at>=b.start_ms AND r.received_at<b.end_ms JOIN credit_settlement h ON h.request_record_id=r.record_id JOIN credit_settlement_component s ON s.request_record_id=r.record_id JOIN cost_component c ON c.request_record_id=s.request_record_id AND c.component_ordinal=s.component_ordinal JOIN request_execution_component e ON e.request_record_id=s.request_record_id AND e.component_ordinal=s.component_ordinal LEFT JOIN credit_transaction t ON t.request_record_id=r.record_id AND t.kind='COST_DEBIT' LEFT JOIN cost_usd_fact uf ON uf.request_record_id=r.record_id AND uf.amount_kind='WALLET_DEBIT' LEFT JOIN cost_usd_component u ON u.request_record_id=s.request_record_id AND u.component_ordinal=s.component_ordinal AND u.amount_kind='WALLET_DEBIT' WHERE s.converted_amount_picos IS NOT NULL AND (t.amount_picos<0 OR (h.status='SETTLED' AND h.converted_amount_picos=0))")
                             } else {
@@ -597,7 +670,8 @@ impl StatisticsRepository {
                     let mut api_key_rank_groups = BTreeMap::<i64,RankAccumulator>::new();
                     for (start,end,daily) in rank_plan.minutes.into_iter().map(|(start,end)| (start,end,false)).chain(rank_plan.day.into_iter().map(|(start,end)| (start,end,true))) {
                         let table = if daily { "statistics_request_day" } else { "statistics_request_minute" };
-                        let query = format!("SELECT r.scope_id AS group_id,MIN(r.scope_label) AS frozen_name,{RANK_SUM_FIELDS} FROM {table} r LEFT JOIN model m ON m.id=r.scope_id WHERE r.scope_type='MODEL' AND r.bucket_start_ms>=$1 AND r.bucket_start_ms<$2 AND ($3 IS NULL OR m.provider_id=$3) AND ($4 IS NULL OR r.scope_id=$4) AND ($5 IS NULL OR r.api_key_id=$5) AND ($6 IS NULL OR r.protocol=$6) AND ($7 IS NULL OR r.operation=$7) AND ($8=0 OR (r.policy_signature & $8)<>0) GROUP BY r.scope_id ORDER BY r.scope_id");
+                        let owner_sql = scope.api_key_index_sql("r.");
+                        let query = format!("SELECT r.scope_id AS group_id,MIN(r.scope_label) AS frozen_name,{RANK_SUM_FIELDS} FROM {table} r LEFT JOIN model m ON m.id=r.scope_id WHERE r.scope_type='MODEL' AND r.bucket_start_ms>=$1 AND r.bucket_start_ms<$2 AND ($3 IS NULL OR m.provider_id=$3) AND ($4 IS NULL OR r.scope_id=$4) AND ($5 IS NULL OR r.api_key_id=$5){owner_sql} AND ($6 IS NULL OR r.protocol=$6) AND ($7 IS NULL OR r.operation=$7) AND ($8=0 OR (r.policy_signature & $8)<>0) GROUP BY r.scope_id ORDER BY r.scope_id");
                         let rows = diesel_async::RunQueryDsl::load::<RequestRankRollupRow>(diesel::sql_query(query)
                             .bind::<BigInt,_>(start).bind::<BigInt,_>(end)
                             .bind::<Nullable<BigInt>,_>(filters.provider_id)
@@ -619,7 +693,8 @@ impl StatisticsRepository {
                         for row in rows { accumulate_request_rollup(&mut api_key_rank_groups,row)?; }
                     }
                     for (start,end) in rank_plan.edges {
-                        let query = "SELECT e.model_id AS group_id,MIN(e.public_name) AS frozen_name,r.status,r.total_duration_ms,r.first_token_after_ms FROM request_record r JOIN request_execution_component e ON e.request_record_id=r.record_id LEFT JOIN cost_component c ON c.request_record_id=e.request_record_id AND c.component_ordinal=e.component_ordinal WHERE r.received_at>=$1 AND r.received_at<$2 AND ($3 IS NULL OR e.provider_id=$3) AND ($4 IS NULL OR e.model_id=$4) AND ($5 IS NULL OR r.api_key_id=$5) AND ($6 IS NULL OR r.downstream_protocol=$6) AND ($7 IS NULL OR r.operation=$7) AND ($8=0 OR ((CASE c.billing_mode WHEN 'FREE' THEN 1 WHEN 'METERED' THEN 2 WHEN 'VALUATION_ONLY' THEN 4 WHEN 'WALLET_ONLY' THEN 8 WHEN 'COST_ONLY' THEN 16 WHEN 'WALLET_AND_COST' THEN 32 ELSE 0 END) & $8)<>0) GROUP BY e.model_id,r.record_id,r.status,r.total_duration_ms,r.first_token_after_ms ORDER BY e.model_id,r.record_id";
+                        let owner_sql = scope.request_key_index_sql("r.");
+                        let query = format!("SELECT e.model_id AS group_id,MIN(e.public_name) AS frozen_name,r.status,r.total_duration_ms,r.first_token_after_ms FROM request_record r JOIN request_execution_component e ON e.request_record_id=r.record_id LEFT JOIN cost_component c ON c.request_record_id=e.request_record_id AND c.component_ordinal=e.component_ordinal WHERE r.received_at>=$1 AND r.received_at<$2 AND ($3 IS NULL OR e.provider_id=$3) AND ($4 IS NULL OR e.model_id=$4) AND ($5 IS NULL OR r.api_key_id=$5){owner_sql} AND ($6 IS NULL OR r.downstream_protocol=$6) AND ($7 IS NULL OR r.operation=$7) AND ($8=0 OR ((CASE c.billing_mode WHEN 'FREE' THEN 1 WHEN 'METERED' THEN 2 WHEN 'VALUATION_ONLY' THEN 4 WHEN 'WALLET_ONLY' THEN 8 WHEN 'COST_ONLY' THEN 16 WHEN 'WALLET_AND_COST' THEN 32 ELSE 0 END) & $8)<>0) GROUP BY e.model_id,r.record_id,r.status,r.total_duration_ms,r.first_token_after_ms ORDER BY e.model_id,r.record_id");
                         let rows = diesel_async::RunQueryDsl::load::<RequestRankEdgeRow>(diesel::sql_query(query)
                             .bind::<BigInt,_>(start).bind::<BigInt,_>(end)
                             .bind::<Nullable<BigInt>,_>(filters.provider_id)
@@ -629,7 +704,7 @@ impl StatisticsRepository {
                             .bind::<Nullable<Text>,_>(scope.operation)
                             .bind::<BigInt,_>(scope.policy_mask), &mut *conn).await.map_err(PersistenceError::from)?;
                         for row in rows { accumulate_request_edge(&mut model_rank_groups,row)?; }
-                        let key_sql = scope.api_key_index_sql("r.");
+                        let key_sql = scope.request_key_index_sql("r.");
                         let query = format!("SELECT r.api_key_id AS group_id,'API KEY' AS frozen_name,r.status,r.total_duration_ms,r.first_token_after_ms FROM request_record r WHERE r.received_at>=$1 AND r.received_at<$2 AND ($3 IS NULL OR r.api_key_id=$3){key_sql} AND ($4 IS NULL OR r.downstream_protocol=$4) AND ($5 IS NULL OR r.operation=$5){EDGE_COMPONENT_CLAUSE} ORDER BY r.api_key_id,r.received_at,r.record_id");
                         let rows = diesel_async::RunQueryDsl::load::<RequestRankEdgeRow>(diesel::sql_query(query)
                             .bind::<BigInt,_>(start).bind::<BigInt,_>(end)
@@ -647,7 +722,8 @@ impl StatisticsRepository {
                         let table = if daily { "statistics_usage_day" } else { "statistics_usage_minute" };
                         let fields = USAGE_NUMERIC_COLUMNS.into_iter().map(|field| format!("COALESCE(CAST(SUM(r.{field}) AS BIGINT),0) AS {field}")).collect::<Vec<_>>().join(",");
                         let policy_sql = scope.policy_sql();
-                        let query = format!("SELECT CAST(r.scope_id AS BIGINT) AS bucket_index,{fields} FROM {table} r LEFT JOIN model m ON m.id=r.scope_id WHERE r.scope_type='MODEL' AND r.bucket_start_ms>=$1 AND r.bucket_start_ms<$2 AND ($3 IS NULL OR m.provider_id=$3) AND ($4 IS NULL OR r.scope_id=$4) AND ($5 IS NULL OR r.api_key_id=$5) AND ($6 IS NULL OR r.protocol=$6) AND ($7 IS NULL OR r.operation=$7){policy_sql} GROUP BY r.scope_id ORDER BY r.scope_id");
+                        let owner_sql = scope.api_key_index_sql("r.");
+                        let query = format!("SELECT CAST(r.scope_id AS BIGINT) AS bucket_index,{fields} FROM {table} r LEFT JOIN model m ON m.id=r.scope_id WHERE r.scope_type='MODEL' AND r.bucket_start_ms>=$1 AND r.bucket_start_ms<$2 AND ($3 IS NULL OR m.provider_id=$3) AND ($4 IS NULL OR r.scope_id=$4) AND ($5 IS NULL OR r.api_key_id=$5){owner_sql} AND ($6 IS NULL OR r.protocol=$6) AND ($7 IS NULL OR r.operation=$7){policy_sql} GROUP BY r.scope_id ORDER BY r.scope_id");
                         let rows = diesel_async::RunQueryDsl::load::<UsageTrendRow>(diesel::sql_query(query)
                             .bind::<BigInt,_>(start).bind::<BigInt,_>(end)
                             .bind::<Nullable<BigInt>,_>(filters.provider_id)
@@ -659,7 +735,7 @@ impl StatisticsRepository {
                             let (id,total)=usage_trend_totals(row)?;
                             token_model_groups.entry(id).or_default().merge(total).map_err(|error| PersistenceError::DatabaseFatal(Some(error.to_string())))?;
                         }
-                        let key_sql=scope.api_key_index_sql("r.");
+                        let key_sql = scope.api_key_index_sql("r.");
                         let query = format!("SELECT CAST(r.api_key_id AS BIGINT) AS bucket_index,{fields} FROM {table} r WHERE r.scope_type=$1 AND r.scope_id=$2 AND r.bucket_start_ms>=$3 AND r.bucket_start_ms<$4 AND ($5 IS NULL OR r.api_key_id=$5){key_sql} AND ($6 IS NULL OR r.protocol=$6) AND ($7 IS NULL OR r.operation=$7){policy_sql} GROUP BY r.api_key_id ORDER BY r.api_key_id");
                         let rows = diesel_async::RunQueryDsl::load::<UsageTrendRow>(diesel::sql_query(query)
                             .bind::<Text,_>(scope.scope_type).bind::<BigInt,_>(scope.scope_id)
@@ -673,7 +749,8 @@ impl StatisticsRepository {
                         }
                     }
                     for (start,end) in token_rank_plan.edges {
-                        let query = "SELECT CAST(e.model_id AS BIGINT) AS bucket_index,q.request_record_id,q.component_ordinal,q.direction,q.cache_kind,q.availability,q.quantity FROM request_record r JOIN request_usage_quantity q ON q.request_record_id=r.record_id JOIN request_execution_component e ON e.request_record_id=q.request_record_id AND e.component_ordinal=q.component_ordinal LEFT JOIN cost_component c ON c.request_record_id=e.request_record_id AND c.component_ordinal=e.component_ordinal WHERE r.received_at>=$1 AND r.received_at<$2 AND ($3 IS NULL OR e.provider_id=$3) AND ($4 IS NULL OR e.model_id=$4) AND ($5 IS NULL OR r.api_key_id=$5) AND ($6 IS NULL OR r.downstream_protocol=$6) AND ($7 IS NULL OR r.operation=$7) AND ($8=0 OR ((CASE c.billing_mode WHEN 'FREE' THEN 1 WHEN 'METERED' THEN 2 WHEN 'VALUATION_ONLY' THEN 4 WHEN 'WALLET_ONLY' THEN 8 WHEN 'COST_ONLY' THEN 16 WHEN 'WALLET_AND_COST' THEN 32 ELSE 0 END) & $8)<>0) AND q.measure='TOKEN' AND q.modality='TEXT' AND q.purpose='STANDARD' AND q.observation_scope='COMPONENT' AND q.accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') ORDER BY e.model_id,q.request_record_id,q.component_ordinal,q.quantity_ordinal";
+                        let owner_sql = scope.request_key_index_sql("r.");
+                        let query = format!("SELECT CAST(e.model_id AS BIGINT) AS bucket_index,q.request_record_id,q.component_ordinal,q.direction,q.cache_kind,q.availability,q.quantity FROM request_record r JOIN request_usage_quantity q ON q.request_record_id=r.record_id JOIN request_execution_component e ON e.request_record_id=q.request_record_id AND e.component_ordinal=q.component_ordinal LEFT JOIN cost_component c ON c.request_record_id=e.request_record_id AND c.component_ordinal=e.component_ordinal WHERE r.received_at>=$1 AND r.received_at<$2 AND ($3 IS NULL OR e.provider_id=$3) AND ($4 IS NULL OR e.model_id=$4) AND ($5 IS NULL OR r.api_key_id=$5){owner_sql} AND ($6 IS NULL OR r.downstream_protocol=$6) AND ($7 IS NULL OR r.operation=$7) AND ($8=0 OR ((CASE c.billing_mode WHEN 'FREE' THEN 1 WHEN 'METERED' THEN 2 WHEN 'VALUATION_ONLY' THEN 4 WHEN 'WALLET_ONLY' THEN 8 WHEN 'COST_ONLY' THEN 16 WHEN 'WALLET_AND_COST' THEN 32 ELSE 0 END) & $8)<>0) AND q.measure='TOKEN' AND q.modality='TEXT' AND q.purpose='STANDARD' AND q.observation_scope='COMPONENT' AND q.accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') ORDER BY e.model_id,q.request_record_id,q.component_ordinal,q.quantity_ordinal");
                         let rows = diesel_async::RunQueryDsl::load::<UsageTrendLeafRow>(diesel::sql_query(query)
                             .bind::<BigInt,_>(start).bind::<BigInt,_>(end)
                             .bind::<Nullable<BigInt>,_>(filters.provider_id)
@@ -685,7 +762,7 @@ impl StatisticsRepository {
                         for (id,total) in usage_trend_leaf_totals(rows)? {
                             token_model_groups.entry(id).or_default().merge(total).map_err(|error| PersistenceError::DatabaseFatal(Some(error.to_string())))?;
                         }
-                        let key_sql=scope.api_key_index_sql("r.");
+                        let key_sql=scope.request_key_index_sql("r.");
                         let query=format!("SELECT CAST(r.api_key_id AS BIGINT) AS bucket_index,q.request_record_id,q.component_ordinal,q.direction,q.cache_kind,q.availability,q.quantity FROM request_record r JOIN request_usage_quantity q ON q.request_record_id=r.record_id JOIN request_execution_component e ON e.request_record_id=q.request_record_id AND e.component_ordinal=q.component_ordinal LEFT JOIN cost_component c ON c.request_record_id=e.request_record_id AND c.component_ordinal=e.component_ordinal WHERE r.received_at>=$1 AND r.received_at<$2 AND ($3 IS NULL OR r.api_key_id=$3){key_sql} AND ($4 IS NULL OR r.downstream_protocol=$4) AND ($5 IS NULL OR r.operation=$5) AND ($6='GLOBAL' OR ($6='PROVIDER' AND e.provider_id=$7) OR ($6='MODEL' AND e.model_id=$7)) AND ($8=0 OR ((CASE c.billing_mode WHEN 'FREE' THEN 1 WHEN 'METERED' THEN 2 WHEN 'VALUATION_ONLY' THEN 4 WHEN 'WALLET_ONLY' THEN 8 WHEN 'COST_ONLY' THEN 16 WHEN 'WALLET_AND_COST' THEN 32 ELSE 0 END) & $8)<>0) AND q.measure='TOKEN' AND q.modality='TEXT' AND q.purpose='STANDARD' AND q.observation_scope='COMPONENT' AND q.accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') ORDER BY r.api_key_id,q.request_record_id,q.component_ordinal,q.quantity_ordinal");
                         let rows = diesel_async::RunQueryDsl::load::<UsageTrendLeafRow>(diesel::sql_query(query)
                             .bind::<BigInt,_>(start).bind::<BigInt,_>(end)
@@ -705,7 +782,8 @@ impl StatisticsRepository {
                         let table = if daily { "statistics_money_day" } else { "statistics_money_minute" };
                         let fields = MONEY_NUMERIC_COLUMNS.into_iter().map(|field| format!("r.{field}")).collect::<Vec<_>>().join(",");
                         let policy_sql = scope.policy_sql();
-                        let query = format!("SELECT CAST(r.scope_id AS BIGINT) AS bucket_index,r.policy,r.source_currency_code,{fields} FROM {table} r LEFT JOIN model m ON m.id=r.scope_id WHERE r.scope_type='MODEL' AND r.bucket_start_ms>=$1 AND r.bucket_start_ms<$2 AND ($3 IS NULL OR m.provider_id=$3) AND ($4 IS NULL OR r.scope_id=$4) AND ($5 IS NULL OR r.api_key_id=$5) AND ($6 IS NULL OR r.protocol=$6) AND ($7 IS NULL OR r.operation=$7) AND r.amount_kind=$8{policy_sql} ORDER BY r.scope_id,r.source_currency_code,r.policy");
+                        let owner_sql = scope.api_key_index_sql("r.");
+                        let query = format!("SELECT CAST(r.scope_id AS BIGINT) AS bucket_index,r.policy,r.source_currency_code,{fields} FROM {table} r LEFT JOIN model m ON m.id=r.scope_id WHERE r.scope_type='MODEL' AND r.bucket_start_ms>=$1 AND r.bucket_start_ms<$2 AND ($3 IS NULL OR m.provider_id=$3) AND ($4 IS NULL OR r.scope_id=$4) AND ($5 IS NULL OR r.api_key_id=$5){owner_sql} AND ($6 IS NULL OR r.protocol=$6) AND ($7 IS NULL OR r.operation=$7) AND r.amount_kind=$8{policy_sql} ORDER BY r.scope_id,r.source_currency_code,r.policy");
                         let rows = diesel_async::RunQueryDsl::load::<MoneyTrendRow>(diesel::sql_query(query)
                             .bind::<BigInt,_>(start).bind::<BigInt,_>(end)
                             .bind::<Nullable<BigInt>,_>(filters.provider_id)
@@ -718,7 +796,7 @@ impl StatisticsRepository {
                             let (id,currency,total)=money_trend_row_total(row,money_metric)?;
                             money_model_groups.entry(id).or_default().entry(currency).or_default().add(total)?;
                         }
-                        let key_sql=scope.api_key_index_sql("r.");
+                        let key_sql = scope.api_key_index_sql("r.");
                         let query = format!("SELECT CAST(r.api_key_id AS BIGINT) AS bucket_index,r.policy,r.source_currency_code,{fields} FROM {table} r WHERE r.scope_type=$1 AND r.scope_id=$2 AND r.bucket_start_ms>=$3 AND r.bucket_start_ms<$4 AND ($5 IS NULL OR r.api_key_id=$5){key_sql} AND ($6 IS NULL OR r.protocol=$6) AND ($7 IS NULL OR r.operation=$7) AND r.amount_kind=$8{policy_sql} ORDER BY r.api_key_id,r.source_currency_code,r.policy");
                         let rows = diesel_async::RunQueryDsl::load::<MoneyTrendRow>(diesel::sql_query(query)
                             .bind::<Text,_>(scope.scope_type).bind::<BigInt,_>(scope.scope_id)
@@ -738,7 +816,8 @@ impl StatisticsRepository {
                         } else {
                             "SELECT CAST(e.model_id AS BIGINT) AS bucket_index,c.billing_mode,c.status,c.currency_code,c.adjusted_subtotal_picos AS source_amount_picos,u.usd_amount_picos,uf.request_record_id AS usd_fact_id,u.component_ordinal AS usd_component_ordinal FROM request_record r JOIN cost_component c ON c.request_record_id=r.record_id JOIN request_execution_component e ON e.request_record_id=c.request_record_id AND e.component_ordinal=c.component_ordinal LEFT JOIN cost_usd_fact uf ON uf.request_record_id=r.record_id AND uf.amount_kind='VALUATION' LEFT JOIN cost_usd_component u ON u.request_record_id=c.request_record_id AND u.component_ordinal=c.component_ordinal AND u.amount_kind='VALUATION' WHERE 1=1"
                         };
-                        let query=format!("{select} AND r.received_at>=$1 AND r.received_at<$2 AND ($3 IS NULL OR e.provider_id=$3) AND ($4 IS NULL OR e.model_id=$4) AND ($5 IS NULL OR r.api_key_id=$5) AND ($6 IS NULL OR r.downstream_protocol=$6) AND ($7 IS NULL OR r.operation=$7) AND ($8=0 OR ((CASE c.billing_mode WHEN 'FREE' THEN 1 WHEN 'METERED' THEN 2 WHEN 'VALUATION_ONLY' THEN 4 WHEN 'WALLET_ONLY' THEN 8 WHEN 'COST_ONLY' THEN 16 WHEN 'WALLET_AND_COST' THEN 32 ELSE 0 END) & $8)<>0) ORDER BY e.model_id,r.received_at,r.record_id,e.component_ordinal");
+                        let owner_sql = scope.request_key_index_sql("r.");
+                        let query=format!("{select} AND r.received_at>=$1 AND r.received_at<$2 AND ($3 IS NULL OR e.provider_id=$3) AND ($4 IS NULL OR e.model_id=$4) AND ($5 IS NULL OR r.api_key_id=$5){owner_sql} AND ($6 IS NULL OR r.downstream_protocol=$6) AND ($7 IS NULL OR r.operation=$7) AND ($8=0 OR ((CASE c.billing_mode WHEN 'FREE' THEN 1 WHEN 'METERED' THEN 2 WHEN 'VALUATION_ONLY' THEN 4 WHEN 'WALLET_ONLY' THEN 8 WHEN 'COST_ONLY' THEN 16 WHEN 'WALLET_AND_COST' THEN 32 ELSE 0 END) & $8)<>0) ORDER BY e.model_id,r.received_at,r.record_id,e.component_ordinal");
                         let rows = diesel_async::RunQueryDsl::load::<MoneyTrendEdgeRow>(diesel::sql_query(query)
                             .bind::<BigInt,_>(start).bind::<BigInt,_>(end)
                             .bind::<Nullable<BigInt>,_>(filters.provider_id)
@@ -757,7 +836,7 @@ impl StatisticsRepository {
                         } else {
                             "SELECT CAST(r.api_key_id AS BIGINT) AS bucket_index,c.billing_mode,c.status,c.currency_code,c.adjusted_subtotal_picos AS source_amount_picos,u.usd_amount_picos,uf.request_record_id AS usd_fact_id,u.component_ordinal AS usd_component_ordinal FROM request_record r JOIN cost_component c ON c.request_record_id=r.record_id JOIN request_execution_component e ON e.request_record_id=c.request_record_id AND e.component_ordinal=c.component_ordinal LEFT JOIN cost_usd_fact uf ON uf.request_record_id=r.record_id AND uf.amount_kind='VALUATION' LEFT JOIN cost_usd_component u ON u.request_record_id=c.request_record_id AND u.component_ordinal=c.component_ordinal AND u.amount_kind='VALUATION' WHERE 1=1"
                         };
-                        let key_sql=scope.api_key_index_sql("r.");
+                        let key_sql=scope.request_key_index_sql("r.");
                         let query=format!("{select} AND r.received_at>=$1 AND r.received_at<$2 AND ($3 IS NULL OR r.api_key_id=$3){key_sql} AND ($4 IS NULL OR r.downstream_protocol=$4) AND ($5 IS NULL OR r.operation=$5) AND ($6='GLOBAL' OR ($6='PROVIDER' AND e.provider_id=$7) OR ($6='MODEL' AND e.model_id=$7)) AND ($8=0 OR ((CASE c.billing_mode WHEN 'FREE' THEN 1 WHEN 'METERED' THEN 2 WHEN 'VALUATION_ONLY' THEN 4 WHEN 'WALLET_ONLY' THEN 8 WHEN 'COST_ONLY' THEN 16 WHEN 'WALLET_AND_COST' THEN 32 ELSE 0 END) & $8)<>0) ORDER BY r.api_key_id,r.received_at,r.record_id,e.component_ordinal");
                         let rows = diesel_async::RunQueryDsl::load::<MoneyTrendEdgeRow>(diesel::sql_query(query)
                             .bind::<BigInt,_>(start).bind::<BigInt,_>(end)
@@ -772,6 +851,17 @@ impl StatisticsRepository {
                             }
                         }
                     }
+                    let user = if let Some(resources) = user_resources {
+                        let mut key_ids = api_key_rank_groups.keys().chain(token_key_groups.keys()).chain(money_key_groups.keys()).copied().collect::<Vec<_>>();
+                        key_ids.sort_unstable();key_ids.dedup();
+                        let mut owners = Vec::with_capacity(key_ids.len());
+                        for chunk in key_ids.chunks(500) {
+                            let ids = chunk.iter().map(ToString::to_string).collect::<Vec<_>>().join(",");
+                            let query = format!("SELECT k.id AS key_id,u.id AS user_id,u.nickname,CAST(CASE WHEN u.is_enabled THEN 1 ELSE 0 END AS BIGINT) AS enabled FROM api_key k JOIN users u ON u.id=k.user_id WHERE k.id IN ({ids})");
+                            owners.extend(diesel_async::RunQueryDsl::load::<UserRankOwnerRow>(diesel::sql_query(query), &mut *conn).await.map_err(PersistenceError::from)?);
+                        }
+                        Some(StatisticsUserView { resources, ranks: finish_user_ranks(&api_key_rank_groups,&token_key_groups,&money_key_groups,&owners,rank_limit)? })
+                    } else { None };
                     let mut money_ranks = finish_money_ranks(&money_model_groups,&money_key_groups,rank_limit)?;
                     let mut model_ids = model_name_ids(&request_ranks);
                     model_ids.extend(token_model_name_ids(&token_ranks));
@@ -821,6 +911,7 @@ impl StatisticsRepository {
                         request_ranks,
                         token_ranks,
                         money_ranks,
+                        user,
                         snapshot_revision,
                     })
                 }).await

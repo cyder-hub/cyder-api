@@ -71,6 +71,151 @@ pub struct StatisticsMoneyRankLists {
     pub api_key: Vec<StatisticsMoneyRank>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StatisticsUserRankLists {
+    pub request_count: Vec<StatisticsUserRequestRank>,
+    pub token: Vec<StatisticsUserTokenRank>,
+    pub money: Vec<StatisticsUserMoneyRank>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatisticsUserRequestRank {
+    pub user_id: i64,
+    pub nickname: String,
+    pub enabled: bool,
+    pub totals: RequestTotals,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatisticsUserTokenRank {
+    pub user_id: i64,
+    pub nickname: String,
+    pub enabled: bool,
+    pub tokens: TokenTotals,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatisticsUserMoneyRank {
+    pub user_id: i64,
+    pub nickname: String,
+    pub enabled: bool,
+    pub coverage: StatisticsMoneyRankCoverage,
+    pub by_currency: BTreeMap<String, StatisticsMoneyTotals>,
+}
+
+#[derive(QueryableByName)]
+pub(super) struct UserRankOwnerRow {
+    #[diesel(sql_type = BigInt)]
+    pub(super) key_id: i64,
+    #[diesel(sql_type = BigInt)]
+    pub(super) user_id: i64,
+    #[diesel(sql_type = Text)]
+    pub(super) nickname: String,
+    #[diesel(sql_type = BigInt)]
+    pub(super) enabled: i64,
+}
+
+pub(super) fn finish_user_ranks(
+    request_keys: &BTreeMap<i64, RankAccumulator>,
+    token_keys: &BTreeMap<i64, TokenTotals>,
+    money_keys: &BTreeMap<i64, BTreeMap<String, StatisticsMoneyTotals>>,
+    owners: &[UserRankOwnerRow],
+    limit: usize,
+) -> Result<StatisticsUserRankLists, PersistenceError> {
+    let mut owner_by_key = BTreeMap::new();
+    let mut names = BTreeMap::new();
+    for owner in owners {
+        if owner_by_key.insert(owner.key_id, owner.user_id).is_some() {
+            return Err(PersistenceError::DatabaseFatal(Some(
+                "duplicate statistics Key owner".into(),
+            )));
+        }
+        names.insert(owner.user_id, (owner.nickname.as_str(), owner.enabled != 0));
+    }
+    let owner = |key_id: i64| {
+        owner_by_key.get(&key_id).copied().ok_or_else(|| {
+            PersistenceError::DatabaseFatal(Some("statistics Key has no User owner".into()))
+        })
+    };
+    let mut requests = BTreeMap::<i64, RankAccumulator>::new();
+    for (&key_id, group) in request_keys {
+        requests
+            .entry(owner(key_id)?)
+            .or_default()
+            .totals
+            .merge(group.totals)
+            .map_err(|error| PersistenceError::DatabaseFatal(Some(error.to_string())))?;
+    }
+    let mut tokens = BTreeMap::<i64, TokenTotals>::new();
+    for (&key_id, &total) in token_keys {
+        tokens
+            .entry(owner(key_id)?)
+            .or_default()
+            .merge(total)
+            .map_err(|error| PersistenceError::DatabaseFatal(Some(error.to_string())))?;
+    }
+    let mut money = BTreeMap::<i64, BTreeMap<String, StatisticsMoneyTotals>>::new();
+    for (&key_id, currencies) in money_keys {
+        let user = money.entry(owner(key_id)?).or_default();
+        for (currency, &total) in currencies {
+            user.entry(currency.clone()).or_default().add(total)?;
+        }
+    }
+    let identity = |id: i64| {
+        names
+            .get(&id)
+            .map(|(name, enabled)| ((*name).to_owned(), *enabled))
+            .ok_or_else(|| {
+                PersistenceError::DatabaseFatal(Some("statistics User rank has no identity".into()))
+            })
+    };
+    let request_count = finish_request_ranks(&BTreeMap::new(), &requests, limit)?
+        .api_key_count
+        .into_iter()
+        .map(|rank| {
+            let (nickname, enabled) = identity(rank.stable_id)?;
+            Ok(StatisticsUserRequestRank {
+                user_id: rank.stable_id,
+                nickname,
+                enabled,
+                totals: rank.totals,
+            })
+        })
+        .collect::<Result<Vec<_>, PersistenceError>>()?;
+    let token = finish_token_ranks(&BTreeMap::new(), &tokens, limit)?
+        .api_key
+        .into_iter()
+        .map(|rank| {
+            let (nickname, enabled) = identity(rank.stable_id)?;
+            Ok(StatisticsUserTokenRank {
+                user_id: rank.stable_id,
+                nickname,
+                enabled,
+                tokens: rank.tokens,
+            })
+        })
+        .collect::<Result<Vec<_>, PersistenceError>>()?;
+    let money = finish_money_ranks(&BTreeMap::new(), &money, limit)?
+        .api_key
+        .into_iter()
+        .map(|rank| {
+            let (nickname, enabled) = identity(rank.stable_id)?;
+            Ok(StatisticsUserMoneyRank {
+                user_id: rank.stable_id,
+                nickname,
+                enabled,
+                coverage: rank.coverage,
+                by_currency: rank.by_currency,
+            })
+        })
+        .collect::<Result<Vec<_>, PersistenceError>>()?;
+    Ok(StatisticsUserRankLists {
+        request_count,
+        token,
+        money,
+    })
+}
+
 #[derive(Clone, QueryableByName)]
 pub(super) struct ModelRankNameRow {
     #[diesel(sql_type = BigInt)]

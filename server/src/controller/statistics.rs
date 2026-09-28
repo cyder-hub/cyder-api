@@ -12,12 +12,13 @@ use axum::{
 };
 use chrono::Utc;
 use cyder_database::statistics::{
-    StatisticsBucketRange, StatisticsEntityKind, StatisticsOptionsPage, StatisticsRepository,
+    StatisticsBucketRange, StatisticsEntityKind as DbStatisticsEntityKind, StatisticsOptionsPage,
+    StatisticsRepository,
 };
 use cyder_domain::statistics::{
-    MAX_STATISTICS_POINTS, MAX_STATISTICS_RANGE_DAYS, MoneyMetric, StatisticsFilters,
+    CostFilter, MAX_STATISTICS_POINTS, MAX_STATISTICS_RANGE_DAYS, MoneyMetric, StatisticsFilters,
     StatisticsGranularity, StatisticsPreset, StatisticsRange, StatisticsTimeError,
-    StatisticsTimezone, TimeField,
+    StatisticsTimezone, TimeField, WalletFilter,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -36,10 +37,28 @@ mod response;
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct ContextQuery {
-    entity_kind: Option<StatisticsEntityKind>,
+    entity_kind: Option<ManagerStatisticsEntityKind>,
     search: Option<String>,
     offset: Option<usize>,
     limit: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum ManagerStatisticsEntityKind {
+    Provider,
+    Model,
+    User,
+}
+
+impl From<ManagerStatisticsEntityKind> for DbStatisticsEntityKind {
+    fn from(value: ManagerStatisticsEntityKind) -> Self {
+        match value {
+            ManagerStatisticsEntityKind::Provider => Self::Provider,
+            ManagerStatisticsEntityKind::Model => Self::Model,
+            ManagerStatisticsEntityKind::User => Self::User,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -50,7 +69,7 @@ struct ContextResponse {
     max_points: usize,
     presets: [StatisticsPreset; 7],
     granularities: [StatisticsGranularity; 4],
-    entity_kind: StatisticsEntityKind,
+    entity_kind: ManagerStatisticsEntityKind,
     options: StatisticsOptionsPage,
 }
 
@@ -64,10 +83,10 @@ async fn context(
     let timezone = configured_timezone(&app_state)?;
     let entity_kind = payload
         .entity_kind
-        .unwrap_or(StatisticsEntityKind::Provider);
+        .unwrap_or(ManagerStatisticsEntityKind::Provider);
     let options = StatisticsRepository::entity_options(
         app_state.metrics().database(),
-        entity_kind,
+        entity_kind.into(),
         payload.search.unwrap_or_default(),
         payload.offset.unwrap_or(0),
         payload.limit.unwrap_or(50),
@@ -312,9 +331,36 @@ struct HomeRequest {
 struct UsageRequest {
     range: StatisticsRange,
     #[serde(default)]
-    filters: StatisticsFilters,
+    filters: ManagerStatisticsFilters,
     #[serde(default)]
     metric: UsageMoneyMetric,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ManagerStatisticsFilters {
+    provider_id: Option<i64>,
+    model_id: Option<i64>,
+    user_id: Option<i64>,
+    protocol: Option<cyder_domain::enums::DownstreamProtocol>,
+    operation: Option<cyder_domain::enums::RequestOperation>,
+    wallet: WalletFilter,
+    cost: CostFilter,
+}
+
+impl From<ManagerStatisticsFilters> for StatisticsFilters {
+    fn from(value: ManagerStatisticsFilters) -> Self {
+        Self {
+            provider_id: value.provider_id,
+            model_id: value.model_id,
+            user_id: value.user_id,
+            api_key_id: None,
+            protocol: value.protocol,
+            operation: value.operation,
+            wallet: value.wallet,
+            cost: value.cost,
+        }
+    }
 }
 
 async fn query_page(
@@ -346,7 +392,7 @@ async fn query_page(
     let metrics = Arc::clone(app_state.metrics());
     let value = metrics
         .cached_statistics(cache_key, || async {
-            let snapshot = StatisticsRepository::request_snapshot(
+            let snapshot = StatisticsRepository::request_user_snapshot(
                 metrics.database(),
                 range.start_ms,
                 range.end_ms,
@@ -433,8 +479,7 @@ async fn usage(
     let timezone = configured_timezone(&app_state).map_err(IntoResponse::into_response)?;
     let snapshot_ms = Utc::now().timestamp_millis().max(0);
     let range = payload.range.validate(snapshot_ms).map_err(invalid_range)?;
-    let filters = payload
-        .filters
+    let filters = StatisticsFilters::from(payload.filters)
         .validate()
         .map_err(|error| ManagerApiError::ParamInvalid(Some(error.to_string())).into_response())?;
     let cache_key = format!(
@@ -487,6 +532,16 @@ mod tests {
     use cyder_database::TestDatabase;
     use serde_json::{Value, json};
     use tower::ServiceExt;
+
+    fn upgrade_to_user_schema(database: &TestDatabase) {
+        drop(
+            cyder_database::startup::StartupDatabaseConnection::establish(
+                database.database_url(),
+                std::time::Duration::from_secs(5),
+            )
+            .expect("statistics fixture should migrate to User Schema"),
+        );
+    }
 
     async fn send_direct(
         app_state: &Arc<AppState>,
@@ -596,6 +651,7 @@ mod tests {
     #[tokio::test]
     async fn home_and_usage_http_return_one_exact_snapshot_and_reject_invalid_scope() {
         let database = TestDatabase::new_sqlite_default("statistics-pages-http.sqlite").await;
+        upgrade_to_user_schema(&database);
         let app_state = create_test_app_state(database.clone()).await;
         let (status, home) = send_direct(
             &app_state,
@@ -638,7 +694,7 @@ mod tests {
         assert_eq!(usage["data"]["money"]["metric"], "WALLET_DEBIT");
         assert_eq!(usage["data"]["granularity"], "FIVE_MINUTE");
         assert_eq!(usage["data"]["request"]["total_count"], 0);
-        assert_eq!(usage["data"]["ranks"]["money"]["api_key"], json!([]));
+        assert_eq!(usage["data"]["ranks"]["money"]["user"], json!([]));
         assert_eq!(
             usage["data"]["trend"].as_array().unwrap().len(),
             usage["data"]["trend"]
@@ -683,6 +739,8 @@ mod tests {
             fixture.to_owned()
         };
         database.execute_batch(fixture).await.unwrap();
+        database.execute_batch("INSERT INTO credit_account(id,api_key_id,currency_code,status,revision,created_at,updated_at) VALUES(500,50,'USD','OPEN',0,1,1); INSERT INTO credit_balance_projection(credit_account_id,revision,available_amount_picos,consumed_amount_picos,unknown_exposure_count,updated_at) VALUES(500,0,0,0,0,1);").await.unwrap();
+        upgrade_to_user_schema(database);
         for id in [1001, 1002, 1003] {
             StatisticsRepository::ingest_request_participation(database, id, 130_000 + id)
                 .await
@@ -737,6 +795,27 @@ mod tests {
                 .iter()
                 .all(|model| model["provider_id"] == 1)
         );
+        let (status, users) = send_direct(
+            &app_state,
+            Method::GET,
+            "/statistics/context?entity_kind=USER&limit=100",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{users}");
+        assert_eq!(
+            users["data"]["options"]["items"].as_array().unwrap().len(),
+            1
+        );
+        assert_eq!(users["data"]["options"]["items"][0]["name"], "operator-key");
+        let (status, _) = send_direct(
+            &app_state,
+            Method::GET,
+            "/statistics/context?entity_kind=API_KEY",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
         let range = json!({"start_ms":0,"end_ms":300_000});
         let (status, all) = send_direct(
             &app_state,
@@ -749,6 +828,8 @@ mod tests {
         assert_eq!(all["data"]["request"]["total_count"], 3);
         assert_eq!(all["data"]["token"]["total_known_lower_bound"], "10");
         assert_eq!(all["data"]["money"]["totals"]["known_usd_picos"], "300");
+        assert_eq!(all["data"]["resources"]["users"], 1);
+        assert_eq!(all["data"]["resources"]["enabled_users"], 1);
         assert_eq!(all["data"]["trend"][0]["request"], all["data"]["request"]);
         assert_eq!(all["data"]["trend"][0]["token"], all["data"]["token"]);
         assert_eq!(
@@ -756,8 +837,47 @@ mod tests {
             all["data"]["money"]["totals"]
         );
         assert_eq!(
-            all["data"]["ranks"]["request"]["api_key_count"][0]["request"]["total_count"],
+            all["data"]["ranks"]["request"]["user_count"][0]["request"]["total_count"],
             3
+        );
+        let user_id = users["data"]["options"]["items"][0]["id"].as_i64().unwrap();
+        let (status, user_usage) = send_direct(
+            &app_state,
+            Method::POST,
+            "/statistics/usage",
+            Some(json!({"range":range,"metric":"VALUATION","filters":{"user_id":user_id}})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{user_usage}");
+        assert_eq!(user_usage["data"]["request"]["total_count"], 3);
+        let (status, _) = send_direct(
+            &app_state,
+            Method::POST,
+            "/statistics/usage",
+            Some(json!({"range":range,"filters":{"api_key_id":50}})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let records = app_state
+            .admin()
+            .request_record
+            .list(
+                crate::service::admin::request_record::RequestRecordListInput {
+                    page: Some(1),
+                    page_size: Some(50),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let records = serde_json::to_value(records).unwrap();
+        assert_eq!(records["items"].as_array().unwrap().len(), 3);
+        assert!(
+            records["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item["user_id"] == user_id && item["user_name"] == "operator-key")
         );
         assert_eq!(
             all["data"]["ranks"]["money"]["combination"][0]["stable_id"],
@@ -827,6 +947,7 @@ mod tests {
     #[tokio::test]
     async fn statistics_manager_route_requires_existing_manager_auth() {
         let database = TestDatabase::new_sqlite_default("statistics-manager-auth.sqlite").await;
+        upgrade_to_user_schema(&database);
         let app_state = create_test_app_state(database.clone()).await;
         let tokens = app_state
             .admin()

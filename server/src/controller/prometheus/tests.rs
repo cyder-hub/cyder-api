@@ -550,7 +550,7 @@ async fn root_metrics_is_fixed_across_base_paths_and_disabled_mode_is_404() {
         assert!(metrics.ends_with("# EOF\n"));
         assert_eq!(
             sample_count(&metrics, "cyder_api_supervised_task_state"),
-            12
+            11
         );
         assert!(!metrics.contains("state=\"STARTING\""));
 

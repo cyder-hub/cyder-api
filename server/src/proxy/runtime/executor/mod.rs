@@ -307,7 +307,7 @@ pub(in crate::proxy) async fn execute_request(
             Err(error) => return fail_before_send(&app_state, evidence_context, error).await,
         };
     let mut request_lease =
-        ApiKeyRequestLeaseFinalizer::new(&app_state, request_lease, request_context.observation());
+        ApiKeyRequestLeaseFinalizer::new(request_lease, request_context.observation());
 
     let selected_provider_credential = target.selected_credential;
     let _ = request_context

@@ -9,7 +9,7 @@ export type StatisticsPreset =
 
 export type StatisticsGranularity = "FIVE_MINUTE" | "HOUR" | "DAY" | "MONTH";
 export type StatisticsMoneyMetric = "VALUATION" | "COST" | "WALLET_DEBIT";
-export type StatisticsEntityKind = "PROVIDER" | "MODEL" | "API_KEY";
+export type StatisticsEntityKind = "PROVIDER" | "MODEL" | "USER";
 export type StatisticsWalletFilter = "ALL" | "DEBIT" | "NO_DEBIT";
 export type StatisticsCostFilter = "ALL" | "INCLUDED" | "EXCLUDED" | "UNCLASSIFIED";
 
@@ -21,7 +21,7 @@ export interface StatisticsRange {
 export interface StatisticsFilters {
   provider_id?: number | null;
   model_id?: number | null;
-  api_key_id?: number | null;
+  user_id?: number | null;
   protocol?: DownstreamProtocol | null;
   operation?: RequestOperation | null;
   wallet?: StatisticsWalletFilter;
@@ -180,7 +180,7 @@ export interface StatisticsPage {
     last_success_at: number | null;
     data_updated_at: number | null;
   };
-  resources: { providers: number; models: number; api_keys: number };
+  resources: { providers: number; models: number; users: number; enabled_users: number };
   lifetime: {
     request_count: number;
     success_count: number;
@@ -207,10 +207,10 @@ export interface StatisticsPage {
     request: {
       combination_count: StatisticsRequestRank[];
       combination_ttft: StatisticsRequestRank[];
-      api_key_count: StatisticsRequestRank[];
+      user_count: StatisticsRequestRank[];
     };
-    token: { combination: StatisticsTokenRank[]; api_key: StatisticsTokenRank[] };
-    money: { combination: StatisticsMoneyRank[]; api_key: StatisticsMoneyRank[] };
+    token: { combination: StatisticsTokenRank[]; user: StatisticsTokenRank[] };
+    money: { combination: StatisticsMoneyRank[]; user: StatisticsMoneyRank[] };
   };
 }
 

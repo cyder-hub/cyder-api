@@ -7,9 +7,12 @@ use diesel::{
 };
 
 use crate::{
-    DatabaseInitError, DbType, ensure_sqlite_db_file, parse_db_type, run_postgres_migrations,
-    run_sqlite_migrations, validate_sqlite_schema,
+    DatabaseInitError, DbType, ensure_sqlite_db_file, parse_db_type,
+    run_postgres_migrations_with_generator, run_postgres_source_migrations_for_test,
+    run_sqlite_migrations_with_generator, run_sqlite_source_migrations_for_test,
+    validate_sqlite_schema,
 };
+use cyder_domain::id::IdGenerator;
 
 pub struct StartupDatabaseConnection {
     backend: StartupDatabaseBackend,
@@ -37,6 +40,14 @@ impl StartupDatabaseConnection {
         db_url: &str,
         sqlite_busy_timeout: Duration,
     ) -> Result<Self, DatabaseInitError> {
+        Self::establish_with_id_generator(db_url, sqlite_busy_timeout, &IdGenerator::new(0))
+    }
+
+    pub fn establish_with_id_generator(
+        db_url: &str,
+        sqlite_busy_timeout: Duration,
+        id_generator: &IdGenerator,
+    ) -> Result<Self, DatabaseInitError> {
         match parse_db_type(db_url) {
             DbType::Postgres => {
                 let mut connection = PgConnection::establish(db_url).map_err(|source| {
@@ -44,12 +55,12 @@ impl StartupDatabaseConnection {
                         source: source.to_string(),
                     }
                 })?;
-                run_postgres_migrations(&mut connection).map_err(|source| {
-                    DatabaseInitError::Migration {
+                run_postgres_migrations_with_generator(&mut connection, id_generator).map_err(
+                    |source| DatabaseInitError::Migration {
                         backend: "postgres",
                         source: source.to_string(),
-                    }
-                })?;
+                    },
+                )?;
                 Ok(Self {
                     backend: StartupDatabaseBackend::Postgres(connection),
                 })
@@ -71,7 +82,53 @@ impl StartupDatabaseConnection {
                         source: source.to_string(),
                     }
                 })?;
-                run_sqlite_migrations(&mut connection).map_err(|source| {
+                run_sqlite_migrations_with_generator(&mut connection, id_generator).map_err(
+                    |source| DatabaseInitError::Migration {
+                        backend: "sqlite",
+                        source: source.to_string(),
+                    },
+                )?;
+                configure_sqlite(&mut connection, &path, sqlite_busy_timeout)?;
+                verify_sqlite_foreign_keys(&mut connection, &path)?;
+                Ok(Self {
+                    backend: StartupDatabaseBackend::Sqlite(connection),
+                })
+            }
+        }
+    }
+
+    /// Source-schema fixture only. Production startup always uses `establish`.
+    pub fn establish_source_for_test(
+        db_url: &str,
+        sqlite_busy_timeout: Duration,
+    ) -> Result<Self, DatabaseInitError> {
+        match parse_db_type(db_url) {
+            DbType::Postgres => {
+                let mut connection = PgConnection::establish(db_url).map_err(|source| {
+                    DatabaseInitError::PostgresConnection {
+                        source: source.to_string(),
+                    }
+                })?;
+                run_postgres_source_migrations_for_test(&mut connection).map_err(|source| {
+                    DatabaseInitError::Migration {
+                        backend: "postgres",
+                        source: source.to_string(),
+                    }
+                })?;
+                Ok(Self {
+                    backend: StartupDatabaseBackend::Postgres(connection),
+                })
+            }
+            DbType::Sqlite => {
+                ensure_sqlite_db_file(db_url)?;
+                let path = PathBuf::from(db_url);
+                let mut connection = SqliteConnection::establish(db_url).map_err(|source| {
+                    DatabaseInitError::SqliteConnection {
+                        path: path.clone(),
+                        source: source.to_string(),
+                    }
+                })?;
+                run_sqlite_source_migrations_for_test(&mut connection).map_err(|source| {
                     DatabaseInitError::Migration {
                         backend: "sqlite",
                         source: source.to_string(),

@@ -42,15 +42,31 @@ const router = createRouter({
           },
         },
         {
-          path: "api_key",
-          name: "ApiKey",
-          component: () => import("@/pages/api-key/ApiKeyPage.vue"),
+          path: "user",
+          name: "User",
+          component: () => import("@/pages/user/UserPage.vue"),
           meta: {
-            titleKey: "apiKeyPage.title",
-            navKey: "apiKey",
+            titleKey: "userPage.title",
+            navKey: "user",
             navGroup: "resources",
             operatorPriority: "secondary",
           },
+        },
+        {
+          path: "user/:id",
+          name: "UserDetail",
+          component: () => import("@/pages/user/UserDetailPage.vue"),
+          meta: {
+            titleKey: "userPage.detail",
+            navKey: "userDetail",
+            parentNavKey: "user",
+            navGroup: "resources",
+            operatorPriority: "detail",
+          },
+        },
+        {
+          path: "api_key",
+          redirect: (to) => ({ name: "User", query: to.query }),
         },
         {
           path: "rate-card",

@@ -1,4 +1,5 @@
 use cyder_domain::request_evidence::{ApiKeySnapshot, ArtifactKindV4, normalize_url};
+use cyder_domain::user::UserIdentity;
 use std::{future::Future, sync::Arc};
 
 use axum::{body::Body, extract::Request, http::HeaderMap, response::Response};
@@ -406,7 +407,7 @@ impl OperationAdapter {
                 "proxy route metadata was initialized more than once",
             ));
         }
-        let api_key = self
+        let (api_key, user_identity) = self
             .authenticate(
                 &app_state,
                 &original_headers,
@@ -504,6 +505,7 @@ impl OperationAdapter {
                     key_prefix: api_key.key_prefix.clone(),
                     key_last4: api_key.key_last4.clone(),
                 },
+                user_identity,
                 client_ip: Some(client_ip_addr.clone()),
                 operation: route_metadata
                     .operation
@@ -600,7 +602,7 @@ impl OperationAdapter {
         headers: &HeaderMap,
         query_params: &ProxyQuery,
         request_context: &ProxyRequestContext,
-    ) -> Result<Arc<CacheApiKey>, ProxyError> {
+    ) -> Result<(Arc<CacheApiKey>, Option<UserIdentity>), ProxyError> {
         let observation = request_context.observation();
         let downstream_protocol = self.route_metadata.downstream_protocol;
         let result = match self.auth {
@@ -636,7 +638,7 @@ impl OperationAdapter {
             }
         }?;
 
-        Ok(result.api_key)
+        Ok((result.api_key, result.user_identity))
     }
 }
 

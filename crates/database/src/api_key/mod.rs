@@ -335,11 +335,11 @@ pub fn generate_api_key_secret() -> String {
 }
 
 pub struct ApiKeyIssuance {
-    id: i64,
-    api_key_hash: String,
-    key_prefix: String,
-    key_last4: String,
-    encrypted_secret: Option<StoredSecretEnvelope>,
+    pub(crate) id: i64,
+    pub(crate) api_key_hash: String,
+    pub(crate) key_prefix: String,
+    pub(crate) key_last4: String,
+    pub(crate) encrypted_secret: Option<StoredSecretEnvelope>,
 }
 
 impl ApiKeyIssuance {
@@ -493,6 +493,7 @@ macro_rules! api_key_credit_async_execute {
     }};
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn build_credit_account_summary(
     account: &CreditAccountRow,
     projection: &CreditBalanceProjectionRow,
@@ -557,6 +558,7 @@ fn build_credit_account_summary(
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
 macro_rules! load_credit_account_summary_async_in_tx {
     ($conn:ident, $api_key_id:expr) => {{
         let account = diesel_async::RunQueryDsl::first::<CreditAccountRowDb>(
@@ -775,9 +777,11 @@ fn build_detail(
 }
 
 mod repository;
+#[cfg(any(test, feature = "test-support"))]
 mod versioned_write;
 
 pub use repository::ApiKeyRepository;
+#[cfg(any(test, feature = "test-support"))]
 pub use versioned_write::{ApiKeyVersionedWriteError, ApiKeyVersionedWriter};
 
 #[cfg(test)]

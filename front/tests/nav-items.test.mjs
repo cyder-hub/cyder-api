@@ -34,7 +34,8 @@ test("navigation starts with Dashboard and uses operator workflow groups", () =>
   assert.equal(byPath.get("/provider")?.section, "resources");
   assert.equal(byPath.has("/model"), false);
   assert.equal(byPath.has("/logical-model"), false);
-  assert.equal(byPath.get("/api_key")?.section, "resources");
+  assert.equal(byPath.get("/user")?.section, "resources");
+  assert.equal(byPath.has("/api_key"), false);
   assert.equal(byPath.get("/rate-card")?.section, "governance");
   assert.equal(byPath.has("/system/portable"), false);
   assert.equal(byPath.has("/system/config"), false);

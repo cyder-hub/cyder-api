@@ -259,7 +259,7 @@ jobs:
     needs: detect-changes
     if: needs.detect-changes.outputs.run_migration_smoke == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: always
     services:
@@ -273,6 +273,19 @@ jobs:
           - 5432:5432
         options: >-
           --health-cmd "pg_isready -U cyder -d cyder_schema_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      user_foundation_postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: cyder_user_foundation_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: cyder_user_foundation_test
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cyder_user_foundation_test"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
@@ -320,6 +333,17 @@ jobs:
         run: >-
           python3 scripts/schema_contract_check.py --backend postgres
           --postgres-url postgres://cyder:cyder@127.0.0.1:5432/cyder_schema_test
+
+      - name: Run User foundation PostgreSQL 17 contracts
+        env:
+          CYDER_TEST_POSTGRES_URL: postgres://postgres:cyder_user_foundation_test@127.0.0.1:5433/cyder_user_foundation_test
+        run: |
+          cargo test --locked -p cyder-database --test user_foundation_migration postgres17_ -- --ignored --test-threads=1
+          cargo test --locked -p cyder-database --test user_foundation_repository postgres17_ -- --ignored --test-threads=1
+          cargo test --locked -p cyder-database --test user_foundation_terminal postgres17_ -- --ignored --test-threads=1
+          cargo test --locked -p cyder-database --test user_foundation_replenishment postgres17_ -- --ignored --test-threads=1
+          cargo test --locked -p cyder-database --test user_foundation_statistics postgres17_ -- --ignored --test-threads=1
+          cargo test --locked -p cyder-database --test user_foundation_startup postgres17_production_startup_migrates_latest_source_once -- --ignored --exact --test-threads=1
 
   s3-conformance:
     needs: detect-changes

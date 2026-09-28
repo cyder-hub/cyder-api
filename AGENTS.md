@@ -17,14 +17,14 @@ The codebase already has:
 - four upstream wire families: OpenAI, Responses, Anthropic, and Gemini
 - Ollama deployments are connected through the ordinary `OPENAI_COMPATIBLE` Source recipe; they do not add a fifth wire family or branded runtime path
 - deep protocol transformation, including streaming/tool/reasoning/multimodal paths
-- provider/model/api-key management
+- provider/model/User management, with API Keys issued beneath Users
 - single-target Logical Models with renameable public names, independent API-key ACL, four-protocol base-name directory/execution, and immutable Evidence V13 identity snapshots
-- API key governance with expiry, RPM, concurrency, request quotas, and token quotas
-- immutable UsageFact evidence for billable gateway operations
-- versioned Rate Cards, FX and Pricing Adjustment inputs, immutable CostFacts, cost analysis, and credit-account monetary governance
+- User governance with shared RPM/concurrency, a shared wallet and replenishment plan; Key expiry, credential state and ACL remain Key-scoped
+- immutable UsageFact evidence for billable gateway operations, with current Evidence V20 User attribution
+- versioned Rate Cards, FX and Pricing Adjustment inputs, immutable CostFacts, cost analysis, and User-wallet monetary governance
 - provider runtime aggregation and dashboard operational signals
 - optional current-process Prometheus/OpenMetrics export at fixed root `/metrics`, with dedicated optional Bearer auth, bounded scrape concurrency, hard Provider/Source series budgets, and no database history replay
-- fixed 12-task single-instance supervision with a bind-time startup barrier, critical Evidence shutdown/exit behavior, owner-preserving Writer drain/Join, and read-only Manager, Prometheus, and Dashboard projections
+- fixed 11-task single-instance supervision with a bind-time startup barrier, critical Evidence shutdown/exit behavior, owner-preserving Writer drain/Join, and read-only Manager, Prometheus, and Dashboard projections
 - bounded two-stage process shutdown with stop-accept, a linearized dispatch fence, request/stream grace and force cancellation, ordered persistence/worker/database drain, and an absolute global deadline
 - request patch rules with explain/conflict/runtime trace
 - request-level log persistence with status, timing, and token summaries
@@ -107,6 +107,7 @@ Good investments:
 - direct provider/model execution stability
 - observability and runtime operations
 - API key governance
+- User ownership, shared admission limits, wallet and replenishment governance
 - usage visibility, rate-card governance, cost analysis, and credit operations
 - manager authentication hardening
 - transform diagnostics with explicit evidence contracts
@@ -297,7 +298,7 @@ Current backend tests are broadly healthy.
 
 - Be conservative with existing behavior, especially proxy and logging paths.
 - Prefer best-practice end-state design over preserving already-known weak abstractions.
-- Do not keep expanding legacy API key compatibility semantics for new governance work; prefer the newer `api_key` aggregate direction.
-- Outside explicit database compatibility boundaries, business-layer naming should use `api_key` and must not expose new legacy API key DTO or UI fields.
+- User owns current admission limits and the wallet; API Keys are subordinate credentials with lifecycle and ACL.
+- Outside explicit historical database boundaries, use User ownership for business-layer governance and never expose the retired global Key wallet, request/token quotas or Manager API Key DTOs.
 - Use clear error handling and preserve operator-facing diagnostic value.
 - When in doubt, improve debuggability.

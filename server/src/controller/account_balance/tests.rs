@@ -9,32 +9,65 @@ use tower::ServiceExt;
 
 use super::*;
 use crate::{
-    config::ClientIdentityConfig, ingress::client_identity::ClientIdentityResolver,
-    service::app_state::create_test_app_state,
+    config::ClientIdentityConfig,
+    ingress::client_identity::ClientIdentityResolver,
+    service::{
+        admin::user::{CreateUserKeyRequest, CreateUserRequest, UserKeyIssued, UserView},
+        app_state::create_test_app_state,
+    },
 };
-use cyder_database::{
-    TestDatabase,
-    api_key::{ApiKeyRepository, CreateApiKeyCreditAccountPayload, CreateApiKeyPayload},
-};
+use cyder_database::TestDatabase;
 use cyder_domain::{credit::AccountCurrency, enums::Action};
 
-fn payload(name: &str, is_enabled: bool, expires_at: Option<i64>) -> CreateApiKeyPayload {
-    CreateApiKeyPayload {
-        name: name.to_string(),
-        description: None,
-        default_action: Some(Action::Allow),
-        is_enabled: Some(is_enabled),
-        expires_at,
-        rate_limit_rpm: None,
-        max_concurrent_requests: None,
-        quota_daily_requests: None,
-        quota_daily_tokens: None,
-        quota_monthly_tokens: None,
-        acl_rules: None,
-        credit_account: CreateApiKeyCreditAccountPayload::zero_balance_for_test(
-            AccountCurrency::Cny,
-        ),
-    }
+#[path = "../../../../crates/database/tests/fixtures/user_foundation_baseline/mod.rs"]
+#[allow(dead_code)]
+mod baseline;
+#[path = "../../../../crates/database/tests/fixtures/user_foundation_transition/mod.rs"]
+#[allow(dead_code)]
+mod transition;
+
+async fn candidate_state(file_name: &str) -> (TestDatabase, Arc<AppState>) {
+    let database = TestDatabase::new_sqlite_default(file_name).await;
+    baseline::seed(&database).await;
+    assert!(transition::apply(&database, false).unwrap());
+    let state = create_test_app_state(database.clone()).await;
+    (database, state)
+}
+
+async fn create_key(
+    state: &Arc<AppState>,
+    username: &str,
+    is_enabled: bool,
+    expires_at: Option<i64>,
+) -> (UserView, UserKeyIssued) {
+    let user = state
+        .admin()
+        .user
+        .create_user(CreateUserRequest {
+            username: username.into(),
+            nickname: username.into(),
+            currency_code: AccountCurrency::Cny,
+            opening_balance_micros: 0,
+        })
+        .await
+        .unwrap();
+    let key = state
+        .admin()
+        .user
+        .issue_key(
+            user.id,
+            CreateUserKeyRequest {
+                name: format!("{username}_key"),
+                description: None,
+                default_action: Action::Allow,
+                is_enabled,
+                expires_at,
+                acl_rules: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    (user, key)
 }
 
 fn request(path: &str, authorization: Option<&str>) -> Request<Body> {
@@ -88,13 +121,8 @@ async fn send_application(
 
 #[tokio::test]
 async fn exact_json_number_and_bearer_error_contract_are_no_store() {
-    let database = TestDatabase::new_sqlite_default("account-balance-http-exact.sqlite").await;
-    let created = ApiKeyRepository::create_test_aggregate(
-        database.runtime().as_ref(),
-        &payload("http-exact", true, None),
-    )
-    .await
-    .unwrap();
+    let (database, app_state) = candidate_state("account-balance-http-exact.sqlite").await;
+    let (user, key) = create_key(&app_state, "http_exact", true, None).await;
     database
         .execute_unbounded_fixture_batch(format!(
             "UPDATE credit_balance_projection
@@ -102,17 +130,14 @@ async fn exact_json_number_and_bearer_error_contract_are_no_store() {
                     available_amount_picos = 29050000000001,
                     updated_at = updated_at + 1
               WHERE credit_account_id = {}",
-            created.detail.credit_account.id
+            user.wallet.account_id
         ))
-        .await;
-    let app_state = create_test_app_state(database).await;
+        .await
+        .unwrap();
 
     let response = send_direct(
         &app_state,
-        request(
-            "/account/balance",
-            Some(&format!("Bearer {}", created.reveal.api_key)),
-        ),
+        request("/account/balance", Some(&format!("Bearer {}", key.api_key))),
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -143,7 +168,7 @@ async fn exact_json_number_and_bearer_error_contract_are_no_store() {
         &app_state,
         request(
             "/account/balance?account_id=1",
-            Some(&format!("Bearer {}", created.reveal.api_key)),
+            Some(&format!("Bearer {}", key.api_key)),
         ),
     )
     .await;
@@ -206,15 +231,9 @@ fn response_number_preserves_zero_negative_twelve_digits_and_integer_boundaries(
 
 #[tokio::test]
 async fn application_route_exists_only_at_the_configured_base_path() {
-    let database = TestDatabase::new_sqlite_default("account-balance-http-routes.sqlite").await;
-    let created = ApiKeyRepository::create_test_aggregate(
-        database.runtime().as_ref(),
-        &payload("http-routes", true, None),
-    )
-    .await
-    .unwrap();
-    let app_state = create_test_app_state(database).await;
-    let authorization = format!("Bearer {}", created.reveal.api_key);
+    let (_database, app_state) = candidate_state("account-balance-http-routes.sqlite").await;
+    let (_, key) = create_key(&app_state, "http_routes", true, None).await;
+    let authorization = format!("Bearer {}", key.api_key);
 
     for (base_path, path) in [
         ("/ai", "/ai/account/balance"),
@@ -249,46 +268,32 @@ async fn application_route_exists_only_at_the_configured_base_path() {
 
 #[tokio::test]
 async fn disabled_expired_account_and_service_failures_map_to_public_codes() {
-    let database = TestDatabase::new_sqlite_default("account-balance-http-errors.sqlite").await;
-    let disabled = ApiKeyRepository::create_test_aggregate(
-        database.runtime().as_ref(),
-        &payload("disabled", false, Some(1)),
-    )
-    .await
-    .unwrap();
-    let expired = ApiKeyRepository::create_test_aggregate(
-        database.runtime().as_ref(),
-        &payload("expired", true, Some(1)),
-    )
-    .await
-    .unwrap();
-    let unavailable = ApiKeyRepository::create_test_aggregate(
-        database.runtime().as_ref(),
-        &payload("unavailable", true, None),
-    )
-    .await
-    .unwrap();
+    let (database, app_state) = candidate_state("account-balance-http-errors.sqlite").await;
+    let (_, disabled) = create_key(&app_state, "http_disabled", false, Some(1)).await;
+    let (_, expired) = create_key(&app_state, "http_expired", true, Some(1)).await;
+    let (unavailable_user, unavailable) =
+        create_key(&app_state, "http_unavailable", true, None).await;
     database
         .execute_unbounded_fixture_batch(format!(
             "DELETE FROM credit_balance_projection WHERE credit_account_id = {}",
-            unavailable.detail.credit_account.id
+            unavailable_user.wallet.account_id
         ))
-        .await;
-    let app_state = create_test_app_state(database).await;
+        .await
+        .unwrap();
 
     for (secret, status, code) in [
         (
-            disabled.reveal.api_key.as_str(),
+            disabled.api_key.as_str(),
             StatusCode::FORBIDDEN,
             "API_KEY_DISABLED",
         ),
         (
-            expired.reveal.api_key.as_str(),
+            expired.api_key.as_str(),
             StatusCode::FORBIDDEN,
             "API_KEY_EXPIRED",
         ),
         (
-            unavailable.reveal.api_key.as_str(),
+            unavailable.api_key.as_str(),
             StatusCode::SERVICE_UNAVAILABLE,
             "ACCOUNT_UNAVAILABLE",
         ),

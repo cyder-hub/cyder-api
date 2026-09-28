@@ -10,7 +10,9 @@
           :provider-options="filterOptions.providers"
           :model-options="filterOptions.models"
           :logical-model-options="filterOptions.logicalModels"
-          :api-key-options="filterOptions.apiKeys"
+          :user-options="filterOptions.users"
+          :user-search="userSearch"
+          :more-users="userNextOffset !== null"
           :credential-options="filterOptions.credentials"
           @update-filter="updateDraftFilter"
           @select-filter="applyDiscreteFilters"
@@ -18,6 +20,9 @@
           @apply="applyFilters"
           @reset="resetFilters"
           @remove-filter="removeAppliedFilter"
+          @update-user-search="userSearch = $event"
+          @search-users="fetchUserOptions(true)"
+          @more-users="fetchUserOptions(false)"
         />
         <RecordTable
           :records="records"
@@ -80,7 +85,10 @@ import * as recordService from "@/services/records";
 import * as providerService from "@/services/providers";
 import * as modelService from "@/services/models";
 import * as logicalModelService from "@/services/logicalModels";
-import * as apiKeyService from "@/services/apiKeys";
+import { getStatisticsContext } from "@/services/statistics";
+import { getUser } from "@/services/users";
+import { toastController } from "@/services/uiFeedback";
+import { normalizeError } from "@/utils/error";
 import { downloadManagerArtifact } from "@/services/managerArtifactRuntime";
 import { useAuthStore } from "@/store/authStore";
 import RecordDetailDrawer from "./components/RecordDetailDrawer.vue";
@@ -129,19 +137,42 @@ const filterOptions = reactive({
   providers: [] as FilterOption[],
   models: [] as FilterOption[],
   logicalModels: [] as FilterOption[],
-  apiKeys: [] as FilterOption[],
+  users: [] as FilterOption[],
   credentials: [] as FilterOption[],
 });
+const userSearch = ref("");
+const userNextOffset = ref<number | null>(null);
+let userOptionRequest: AbortController | null = null;
+async function fetchUserOptions(reset: boolean) {
+  userOptionRequest?.abort();
+  const controller = new AbortController();
+  userOptionRequest = controller;
+  try {
+    const result = await getStatisticsContext({ entity_kind: "USER", search: userSearch.value.trim(), offset: reset ? 0 : userNextOffset.value ?? 0, limit: 100 }, controller.signal);
+    if (controller.signal.aborted) return;
+    const items = result.options.items.map((user) => ({ value: String(user.id), label: user.name }));
+    filterOptions.users = reset ? items : [...filterOptions.users, ...items];
+    userNextOffset.value = result.options.next_offset;
+    const selected = Number(parseRecordRouteState(route.query).filters.user_id);
+    if (selected > 0 && !filterOptions.users.some((option) => option.value === String(selected))) {
+      const selectedUser = await getUser(selected);
+      if (!controller.signal.aborted) filterOptions.users.unshift({ value: String(selected), label: selectedUser.nickname });
+    }
+  } catch (cause) {
+    if (!controller.signal.aborted) toastController.error(normalizeError(cause, t("recordPage.filter.usersLoadFailed")).message);
+  } finally {
+    if (userOptionRequest === controller) userOptionRequest = null;
+  }
+}
 
 const list = useRecordList(t, recordService);
 const { records, currentPage, pageSize, total, loading, loadingMore, error, loadFirst, loadPage, store } = list;
 
 const loadFilterOptions = async () => {
-  const [providers, models, logicalModels, apiKeys] = await Promise.allSettled([
+  const [providers, models, logicalModels] = await Promise.allSettled([
     providerService.getProviderDetailList(),
     modelService.getModelSummaryList(),
     logicalModelService.getLogicalModelList(),
-    apiKeyService.getApiKeyList(),
   ]);
   const providerItems = providers.status === "fulfilled" ? providers.value : [];
   filterOptions.providers = providerItems.map(({ provider }) => ({
@@ -157,10 +188,7 @@ const loadFilterOptions = async () => {
     value: String(logical.id),
     label: logical.public_name,
   }));
-  filterOptions.apiKeys = (apiKeys.status === "fulfilled" ? apiKeys.value : []).map((key) => ({
-    value: String(key.id),
-    label: `${key.name} · ${key.key_prefix}••••${key.key_last4}`,
-  }));
+  await fetchUserOptions(true);
   filterOptions.credentials = providerItems.flatMap(({ provider, provider_credentials: credentials }) =>
     credentials.map((credential) => ({
       value: String(credential.id),
@@ -369,6 +397,7 @@ onMounted(async () => {
   await restoreScroll();
 });
 onBeforeUnmount(() => {
+  userOptionRequest?.abort();
   payload.reset();
   payloadAnalysis.dispose();
   payloadOutput.dispose();

@@ -94,6 +94,29 @@ pub struct CreditCycleBoundary {
     pub scheduled_at_ms: i64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UserDueCycleDecision {
+    ExecuteCurrent,
+    SkipToNext,
+}
+
+/// A delayed worker may settle only the current top-up cycle. Fixed grants
+/// never replay an earlier calendar cycle or grant during startup recovery.
+pub fn user_due_cycle_decision(
+    mode: CreditReplenishmentMode,
+    scheduled_at_ms: i64,
+    current_cycle: &CreditCycleBoundary,
+    startup_recovery: bool,
+) -> UserDueCycleDecision {
+    if mode == CreditReplenishmentMode::FixedGrant
+        && (startup_recovery || scheduled_at_ms < current_cycle.scheduled_at_ms)
+    {
+        UserDueCycleDecision::SkipToNext
+    } else {
+        UserDueCycleDecision::ExecuteCurrent
+    }
+}
+
 pub fn cycle_containing(
     interval: CreditReplenishmentInterval,
     timezone: Tz,
@@ -375,6 +398,48 @@ mod tests {
         assert_eq!(
             december.scheduled_at_ms - november.scheduled_at_ms,
             721 * 60 * 60 * 1_000
+        );
+    }
+
+    #[test]
+    fn user_recovery_skips_fixed_grants_and_keeps_only_current_top_up() {
+        let boundary = cycle_containing(
+            CreditReplenishmentInterval::Daily,
+            chrono_tz::America::New_York,
+            Utc.with_ymd_and_hms(2026, 3, 9, 12, 0, 0).unwrap(),
+        )
+        .unwrap();
+        let yesterday = boundary.scheduled_at_ms - 23 * 60 * 60 * 1_000;
+        assert_eq!(
+            user_due_cycle_decision(
+                CreditReplenishmentMode::FixedGrant,
+                yesterday,
+                &boundary,
+                false
+            ),
+            UserDueCycleDecision::SkipToNext
+        );
+        assert_eq!(
+            user_due_cycle_decision(
+                CreditReplenishmentMode::FixedGrant,
+                boundary.scheduled_at_ms,
+                &boundary,
+                true
+            ),
+            UserDueCycleDecision::SkipToNext
+        );
+        assert_eq!(
+            user_due_cycle_decision(
+                CreditReplenishmentMode::FixedGrant,
+                boundary.scheduled_at_ms,
+                &boundary,
+                false
+            ),
+            UserDueCycleDecision::ExecuteCurrent
+        );
+        assert_eq!(
+            user_due_cycle_decision(CreditReplenishmentMode::TopUpTo, yesterday, &boundary, true),
+            UserDueCycleDecision::ExecuteCurrent
         );
     }
 }

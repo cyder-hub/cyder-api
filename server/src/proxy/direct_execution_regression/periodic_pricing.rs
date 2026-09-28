@@ -13,26 +13,6 @@ use cyder_domain::cost::rate_card::{
         ScheduledPricingV3, ValidatedPricingPayloadV3,
     },
 };
-use diesel::{
-    Connection, QueryableByName, RunQueryDsl, SqliteConnection,
-    sql_types::{BigInt, Binary},
-};
-
-#[derive(QueryableByName)]
-struct StoredEvidence {
-    #[diesel(sql_type = Binary)]
-    fingerprint: Vec<u8>,
-    #[diesel(sql_type = BigInt)]
-    debit_count: i64,
-    #[diesel(sql_type = BigInt)]
-    debit_amount_picos: i64,
-}
-
-#[derive(QueryableByName)]
-struct StoredFingerprint {
-    #[diesel(sql_type = Binary)]
-    fingerprint: Vec<u8>,
-}
 
 async fn assert_persisted_price(
     fixture: &ImageRouterFixture,
@@ -46,7 +26,7 @@ async fn assert_persisted_price(
     matched: bool,
 ) -> Vec<u8> {
     fixture
-        .assert_v19(request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v20(request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     let record = QueryV2Repository::get_request(fixture.database(), request_id.to_owned())
         .await
@@ -96,15 +76,14 @@ async fn assert_persisted_price(
         settlement.components[0].issue_code.as_deref(),
         Some("UNRATED_COMPONENT")
     );
-    let mut connection = SqliteConnection::establish(fixture.database.database_url()).unwrap();
-    let evidence = diesel::sql_query("SELECT f.input_fingerprint AS fingerprint, (SELECT COUNT(*) FROM credit_transaction WHERE request_record_id=? AND kind='COST_DEBIT') AS debit_count, (SELECT amount_picos FROM credit_transaction WHERE request_record_id=? AND kind='COST_DEBIT') AS debit_amount_picos FROM cost_fact f WHERE f.request_record_id=?")
-        .bind::<BigInt, _>(record.record_id)
-        .bind::<BigInt, _>(record.record_id)
-        .bind::<BigInt, _>(record.record_id)
-        .get_result::<StoredEvidence>(&mut connection).unwrap();
-    assert_eq!(evidence.debit_count, 1);
-    assert_eq!(evidence.debit_amount_picos, -amount_picos);
-    evidence.fingerprint
+    let (fingerprint, debit_count, debit_amount_picos) =
+        crate::persistence_fixture::sqlite_cost_evidence(
+            fixture.database.database_url(),
+            record.record_id,
+        );
+    assert_eq!(debit_count, 1);
+    assert_eq!(debit_amount_picos, -amount_picos);
+    fingerprint
 }
 
 #[tokio::test]
@@ -371,7 +350,6 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
     assert!(legacy.configuration_transition_ready);
 
     let start_ms = last_prior_received_at + 1;
-    let mut connection = SqliteConnection::establish(fixture.database.database_url()).unwrap();
     let mut mode_fingerprints = Vec::new();
     for mode in AccountingMode::ALL {
         let detail = fixture
@@ -411,7 +389,7 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{mode:?}: {body}");
         fixture
-            .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
         let record = QueryV2Repository::get_request(fixture.database(), request_id.clone())
             .await
@@ -445,14 +423,12 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
             .await
             .unwrap();
         assert_eq!(summary.debit_count, i64::from(mode.requires_wallet()));
-        let stored = diesel::sql_query(
-            "SELECT input_fingerprint AS fingerprint FROM cost_fact WHERE request_record_id=?",
-        )
-        .bind::<BigInt, _>(record.record_id)
-        .get_result::<StoredFingerprint>(&mut connection)
-        .unwrap();
-        assert_ne!(stored.fingerprint, fingerprints[0]);
-        mode_fingerprints.push(stored.fingerprint);
+        let stored = crate::persistence_fixture::sqlite_cost_fingerprint(
+            fixture.database.database_url(),
+            record.record_id,
+        );
+        assert_ne!(stored, fingerprints[0]);
+        mode_fingerprints.push(stored);
     }
     for (index, fingerprint) in mode_fingerprints.iter().enumerate() {
         assert!(

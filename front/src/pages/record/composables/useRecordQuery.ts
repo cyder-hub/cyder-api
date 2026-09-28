@@ -28,7 +28,7 @@ export const DEFAULT_RECORD_FILTERS: RecordFilters = {
   request_source: "ALL",
   request_id: "",
   client_request_id: "",
-  api_key_id: "",
+  user_id: "",
   provider_id: "",
   model_id: "",
   channel_type: "ALL",
@@ -138,7 +138,7 @@ const ROUTE_FILTER_KEYS: Record<keyof RecordFilters, string> = {
   request_source: "request_source",
   request_id: "filter_request_id",
   client_request_id: "client_request_id",
-  api_key_id: "api_key_id",
+  user_id: "user_id",
   provider_id: "provider_id",
   model_id: "model_id",
   channel_type: "channel_type",
@@ -235,7 +235,7 @@ export function parseRecordRouteState(query: LocationQuery): ParsedRecordRouteSt
       request_source: enumValue(text("request_source"), REQUEST_SOURCES),
       request_id: text("request_id").trim(),
       client_request_id: text("client_request_id").trim(),
-      api_key_id: positiveIntegerString(text("api_key_id")),
+      user_id: positiveIntegerString(text("user_id")),
       provider_id: positiveIntegerString(text("provider_id")),
       model_id: positiveIntegerString(text("model_id")),
       channel_type: enumValue(text("channel_type"), CHANNEL_TYPES),
@@ -312,7 +312,7 @@ export function buildRecordListParams(
     request_source: selected(filters.request_source),
     request_id: filters.request_id || undefined,
     client_request_id: filters.client_request_id || undefined,
-    api_key_id: numericParam(filters.api_key_id),
+    user_id: numericParam(filters.user_id),
     provider_id: numericParam(filters.provider_id),
     model_id: numericParam(filters.model_id),
     channel_type: selected(filters.channel_type),
@@ -355,6 +355,7 @@ export function mergeRecordFiltersIntoQuery(
   limit = DEFAULT_RECORD_LIMIT,
 ): LocationQueryRaw {
   const next: LocationQueryRaw = { ...current };
+  delete next.api_key_id;
   for (const key of RECORD_LIST_ROUTE_KEYS) delete next[key];
   for (const [filterKey, routeKey] of Object.entries(ROUTE_FILTER_KEYS) as Array<[keyof RecordFilters, string]>) {
     const value = filters[filterKey];
@@ -379,6 +380,7 @@ export const recordListRouteMatches = (
   cursor = "",
   limit = DEFAULT_RECORD_LIMIT,
 ) => {
+  if (query.api_key_id !== undefined) return false;
   const parsed = parseRecordRouteState(query);
   return recordFilterSignature(parsed.filters, parsed.cursor, parsed.limit) ===
     recordFilterSignature(filters, cursor, limit);

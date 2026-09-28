@@ -8,12 +8,15 @@
 
 use std::{error::Error, fmt};
 
+use cyder_domain::id::IdGenerator;
 use diesel::{
     Connection, PgConnection, QueryableByName, RunQueryDsl, SqliteConnection,
     connection::SimpleConnection,
     sql_types::{BigInt, Text},
 };
 use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
+
+mod user_foundation;
 
 const R101_BASELINE_VERSION: &str = "20260916090000";
 const R103_POLICY_VERSION: &str = "20260918090000";
@@ -31,6 +34,7 @@ pub(crate) const PERIODIC_PRICING_VERSION: &str = "20260923120000";
 pub(crate) const HOME_USAGE_ACCOUNTING_VERSION: &str = "20260924120000";
 pub(crate) const USD_AMOUNT_KIND_VERSION: &str = "20260924130000";
 pub(crate) const STATISTICS_ROLLUPS_VERSION: &str = "20260924140000";
+pub(crate) const USER_FOUNDATION_VERSION: &str = "20260926120000";
 pub(crate) const SQLITE_R102_MIGRATIONS: EmbeddedMigrations =
     embed_migrations!("migrations/sqlite_r102");
 pub(crate) const POSTGRES_R102_MIGRATIONS: EmbeddedMigrations =
@@ -70,6 +74,7 @@ enum MigrationState {
     PeriodicPricing,
     HomeUsageAccounting,
     UsdAmountKind,
+    SourceCurrent,
     Current,
 }
 
@@ -83,7 +88,7 @@ impl fmt::Display for MigrationRegistrationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} database has an unknown or non-contiguous migration registration {:?}; expected an empty registration or a prefix of [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}]",
+            "{} database has an unknown or non-contiguous migration registration {:?}; expected an empty registration or a prefix of [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}]",
             self.backend,
             self.versions,
             R101_BASELINE_VERSION,
@@ -101,7 +106,8 @@ impl fmt::Display for MigrationRegistrationError {
             PERIODIC_PRICING_VERSION,
             HOME_USAGE_ACCOUNTING_VERSION,
             USD_AMOUNT_KIND_VERSION,
-            STATISTICS_ROLLUPS_VERSION
+            STATISTICS_ROLLUPS_VERSION,
+            USER_FOUNDATION_VERSION
         )
     }
 }
@@ -149,7 +155,8 @@ fn classify_versions(
             MigrationState::HomeUsageAccounting,
         ),
         (USD_AMOUNT_KIND_VERSION, MigrationState::UsdAmountKind),
-        (STATISTICS_ROLLUPS_VERSION, MigrationState::Current),
+        (STATISTICS_ROLLUPS_VERSION, MigrationState::SourceCurrent),
+        (USER_FOUNDATION_VERSION, MigrationState::Current),
     ];
     if versions.len() > CHAIN.len()
         || versions
@@ -224,32 +231,139 @@ fn postgres_migration_state(
 pub(crate) fn validate_sqlite_schema(
     connection: &mut SqliteConnection,
 ) -> MigrationBootstrapResult {
-    sqlite_migration_state(connection)?;
+    require_supported_origin(sqlite_migration_state(connection)?)?;
     Ok(())
 }
 
 pub(crate) fn run_sqlite_migrations(connection: &mut SqliteConnection) -> MigrationBootstrapResult {
-    sqlite_migration_state(connection)?;
-    connection.batch_execute("PRAGMA foreign_keys = OFF;")?;
+    run_sqlite_migrations_with_generator(connection, &IdGenerator::new(0))
+}
+
+fn require_supported_origin(state: MigrationState) -> MigrationBootstrapResult {
+    if matches!(
+        state,
+        MigrationState::Empty | MigrationState::SourceCurrent | MigrationState::Current
+    ) {
+        Ok(())
+    } else {
+        Err(std::io::Error::other("User migration requires an empty database or the exact 16-step source registration ending at 20260924140000").into())
+    }
+}
+
+pub(crate) fn run_sqlite_migrations_with_generator(
+    connection: &mut SqliteConnection,
+    generator: &IdGenerator,
+) -> MigrationBootstrapResult {
+    let origin = sqlite_migration_state(connection)?;
+    require_supported_origin(origin)?;
+    if origin == MigrationState::SourceCurrent {
+        user_foundation::preflight_sqlite(connection)?;
+    }
+    connection.batch_execute("PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON;")?;
     let result = connection.transaction::<_, Box<dyn Error + Send + Sync>, _>(|tx| {
-        tx.run_pending_migrations(SQLITE_R102_MIGRATIONS)?;
+        let pending = tx.pending_migrations(SQLITE_R102_MIGRATIONS)?;
+        for migration in &pending {
+            if migration.name().version().to_string() != USER_FOUNDATION_VERSION {
+                tx.run_migration(migration.as_ref())?;
+            }
+        }
+        if sqlite_migration_state(tx)? == MigrationState::SourceCurrent {
+            let keys = user_foundation::preflight_sqlite(tx)?;
+            user_foundation::prepare_sqlite_map(tx, &keys, generator)?;
+            let migration = pending
+                .iter()
+                .find(|migration| migration.name().version().to_string() == USER_FOUNDATION_VERSION)
+                .ok_or_else(|| std::io::Error::other("User migration asset is missing"))?;
+            tx.run_migration(migration.as_ref())?;
+            user_foundation::audit_sqlite(tx, keys.len())?;
+            tx.batch_execute("DROP TABLE user_foundation_map;")?;
+        }
         if sqlite_migration_state(tx)? != MigrationState::Current {
             return Err("SQLite migrations did not reach the current registration".into());
         }
         validate_sqlite_foreign_keys(tx)
     });
-    let restore_foreign_keys = connection.batch_execute("PRAGMA foreign_keys = ON;");
+    let restore_foreign_keys =
+        connection.batch_execute("PRAGMA legacy_alter_table = OFF; PRAGMA foreign_keys = ON;");
     result?;
     restore_foreign_keys?;
     Ok(())
 }
 
 pub(crate) fn run_postgres_migrations(connection: &mut PgConnection) -> MigrationBootstrapResult {
-    postgres_migration_state(connection)?;
+    run_postgres_migrations_with_generator(connection, &IdGenerator::new(0))
+}
+
+pub(crate) fn run_postgres_migrations_with_generator(
+    connection: &mut PgConnection,
+    generator: &IdGenerator,
+) -> MigrationBootstrapResult {
+    let origin = postgres_migration_state(connection)?;
+    require_supported_origin(origin)?;
+    if origin == MigrationState::SourceCurrent {
+        user_foundation::preflight_postgres(connection)?;
+    }
     connection.transaction::<_, Box<dyn Error + Send + Sync>, _>(|tx| {
-        tx.run_pending_migrations(POSTGRES_R102_MIGRATIONS)?;
+        let pending = tx.pending_migrations(POSTGRES_R102_MIGRATIONS)?;
+        for migration in &pending {
+            if migration.name().version().to_string() != USER_FOUNDATION_VERSION {
+                tx.run_migration(migration.as_ref())?;
+            }
+        }
+        if postgres_migration_state(tx)? == MigrationState::SourceCurrent {
+            let keys = user_foundation::preflight_postgres(tx)?;
+            user_foundation::prepare_postgres_map(tx, &keys, generator)?;
+            let migration = pending
+                .iter()
+                .find(|migration| migration.name().version().to_string() == USER_FOUNDATION_VERSION)
+                .ok_or_else(|| std::io::Error::other("User migration asset is missing"))?;
+            tx.run_migration(migration.as_ref())?;
+            user_foundation::audit_postgres(tx, keys.len())?;
+        }
         if postgres_migration_state(tx)? != MigrationState::Current {
             return Err("PostgreSQL migrations did not reach the current registration".into());
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
+/// Keeps source-contract fixtures independent of the new production startup
+/// chain while the retired Key runtime tests are replaced.
+pub(crate) fn run_sqlite_source_migrations_for_test(
+    connection: &mut SqliteConnection,
+) -> MigrationBootstrapResult {
+    if sqlite_migration_state(connection)? == MigrationState::Current {
+        return Err("source-only migration runner refuses User Schema".into());
+    }
+    connection.batch_execute("PRAGMA foreign_keys = OFF;")?;
+    let result = connection.transaction::<_, Box<dyn Error + Send + Sync>, _>(|tx| {
+        let pending = tx.pending_migrations(SQLITE_R102_MIGRATIONS)?;
+        for migration in &pending {
+            if migration.name().version().to_string() != USER_FOUNDATION_VERSION {
+                tx.run_migration(migration.as_ref())?;
+            }
+        }
+        validate_sqlite_foreign_keys(tx)
+    });
+    let restore = connection.batch_execute("PRAGMA foreign_keys = ON;");
+    result?;
+    restore?;
+    Ok(())
+}
+
+pub(crate) fn run_postgres_source_migrations_for_test(
+    connection: &mut PgConnection,
+) -> MigrationBootstrapResult {
+    if postgres_migration_state(connection)? == MigrationState::Current {
+        return Err("source-only migration runner refuses User Schema".into());
+    }
+    connection.transaction::<_, Box<dyn Error + Send + Sync>, _>(|tx| {
+        let pending = tx.pending_migrations(POSTGRES_R102_MIGRATIONS)?;
+        for migration in &pending {
+            if migration.name().version().to_string() != USER_FOUNDATION_VERSION {
+                tx.run_migration(migration.as_ref())?;
+            }
         }
         Ok(())
     })?;
@@ -471,6 +585,35 @@ mod tests {
                         HOME_USAGE_ACCOUNTING_VERSION,
                         USD_AMOUNT_KIND_VERSION,
                         STATISTICS_ROLLUPS_VERSION,
+                    ]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect()
+                )
+                .unwrap(),
+                MigrationState::SourceCurrent
+            );
+            assert_eq!(
+                classify_versions(
+                    backend,
+                    [
+                        R101_BASELINE_VERSION,
+                        R103_POLICY_VERSION,
+                        R102_INCREMENT_VERSION,
+                        RATE_CARD_ROOT_BINDING_VERSION,
+                        R106_R108_CHANNELS_VERSION,
+                        R104_R107_CHANNELS_VERSION,
+                        BILLING_PROFILE_DEFAULTS_VERSION,
+                        REQUEST_CHANNEL_SNAPSHOT_INVARIANTS_VERSION,
+                        DIAGNOSTIC_SETTINGS_VERSION,
+                        REQUEST_DIAGNOSTIC_CONTEXT_VERSION,
+                        DIAGNOSTIC_TEMPLATE_V2_VERSION,
+                        R105_R109_CHANNELS_VERSION,
+                        PERIODIC_PRICING_VERSION,
+                        HOME_USAGE_ACCOUNTING_VERSION,
+                        USD_AMOUNT_KIND_VERSION,
+                        STATISTICS_ROLLUPS_VERSION,
+                        USER_FOUNDATION_VERSION,
                     ]
                     .into_iter()
                     .map(str::to_owned)

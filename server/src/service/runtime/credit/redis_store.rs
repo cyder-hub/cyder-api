@@ -50,7 +50,7 @@ if current_projection then
     end
     if ordering == 0 then
         if not same_field('account_id', ARGV[1])
-            or not same_field('api_key_id', ARGV[2])
+            or not same_field('user_id', ARGV[2])
             or not same_field('currency', ARGV[3])
             or not same_field('status', ARGV[4])
             or not same_field('available_amount_picos', ARGV[7])
@@ -72,7 +72,7 @@ end
 if outcome ~= 3 then
     redis.call('HSET', state_key,
         'account_id', ARGV[1],
-        'api_key_id', ARGV[2],
+        'user_id', ARGV[2],
         'currency', ARGV[3],
         'status', ARGV[4],
         'projection_revision', ARGV[5],
@@ -241,7 +241,7 @@ impl RedisCreditRuntimeStore {
         }
         let facts = CreditRuntimeFacts {
             account_id: parse_field(&fields, "account_id")?,
-            api_key_id: parse_field(&fields, "api_key_id")?,
+            user_id: parse_field(&fields, "user_id")?,
             currency,
             status: parse_status(fields.get("status").ok_or_else(|| {
                 CreditRuntimeStoreError::Integrity("missing Redis field status".to_string())
@@ -292,7 +292,7 @@ impl CreditRuntimeStore for RedisCreditRuntimeStore {
             .key(self.leases_key(facts.account_id))
             .key(self.index_key())
             .arg(facts.account_id)
-            .arg(facts.api_key_id)
+            .arg(facts.user_id)
             .arg(currency_name(facts.currency))
             .arg(status_name(facts.status))
             .arg(facts.revision.projection.to_string())

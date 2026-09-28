@@ -22,7 +22,7 @@ export interface RecordFilters {
   request_source: AllValue | "STANDARD" | "ADMIN_DIAGNOSTIC";
   request_id: string;
   client_request_id: string;
-  api_key_id: string;
+  user_id: string;
   provider_id: string;
   model_id: string;
   channel_type: AllValue | ChannelType;

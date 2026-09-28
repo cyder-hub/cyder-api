@@ -148,7 +148,7 @@ pub struct StatisticsMoneyTotals {
 }
 
 impl StatisticsMoneyTotals {
-    pub(super) fn add(&mut self, other: Self) -> Result<(), PersistenceError> {
+    pub fn add(&mut self, other: Self) -> Result<(), PersistenceError> {
         let mut next = *self;
         for (target, value) in [
             (&mut next.source_known_picos, other.source_known_picos),
@@ -776,7 +776,7 @@ impl StatisticsRepository {
     ) -> Result<BTreeMap<String, StatisticsMoneyTotals>, PersistenceError> {
         let plan = ReadPlan::new(from_ms, to_ms)?;
         let scope = ReadScope::new(filters)?;
-        let key_sql = scope.api_key_index_sql("r.");
+        let key_sql = scope.request_key_index_sql("r.");
         let kind = if metric == MoneyMetric::WalletDebit {
             StatisticsMoneyKind::WalletDebit
         } else {

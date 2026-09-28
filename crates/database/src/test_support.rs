@@ -121,8 +121,11 @@ impl TestDatabase {
             .to_string_lossy()
             .into_owned();
         drop(
-            StartupDatabaseConnection::establish(&db_url, config.sqlite_busy_timeout())
-                .expect("test startup database should establish"),
+            StartupDatabaseConnection::establish_source_for_test(
+                &db_url,
+                config.sqlite_busy_timeout(),
+            )
+            .expect("test startup database should establish"),
         );
         let runtime = Arc::new(
             DatabaseRuntime::connect(&db_url, pool_size, config, Arc::clone(test_id_generator()))
@@ -173,8 +176,11 @@ impl TestDatabase {
         config: DatabaseIoConfig,
     ) -> Self {
         drop(
-            StartupDatabaseConnection::establish(database_url, config.sqlite_busy_timeout())
-                .expect("test PostgreSQL startup database should establish"),
+            StartupDatabaseConnection::establish_source_for_test(
+                database_url,
+                config.sqlite_busy_timeout(),
+            )
+            .expect("test PostgreSQL startup database should establish"),
         );
         let runtime = Arc::new(
             DatabaseRuntime::connect(
@@ -271,7 +277,7 @@ impl TestDatabase {
     }
 
     pub fn startup_connection(&self) -> StartupDatabaseConnection {
-        StartupDatabaseConnection::establish(
+        StartupDatabaseConnection::establish_source_for_test(
             &self.inner.db_url,
             DatabaseIoConfig::default().sqlite_busy_timeout(),
         )

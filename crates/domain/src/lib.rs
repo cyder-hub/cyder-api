@@ -21,3 +21,4 @@ pub mod request_patch;
 pub mod statistics;
 pub mod transform_diagnostics;
 pub mod usage;
+pub mod user;

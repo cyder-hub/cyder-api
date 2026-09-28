@@ -186,11 +186,10 @@ async fn periodic_publication_reprices_waiting_send_but_not_inflight_stream() {
     )
     .await;
     let (schedule_id, old_version_id, card_id) = install_periodic_card(&fixture).await;
-    let before =
-        CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
-            .await
-            .unwrap()
-            .unwrap();
+    let before = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
+        .await
+        .unwrap()
+        .unwrap();
     let body = json!({"model": fixture.requested_model(), "stream": true,
         "messages": [{"role": "user", "content": "hello"}]});
     let (inflight_response, inflight_id) = fixture
@@ -295,7 +294,7 @@ async fn periodic_publication_reprices_waiting_send_but_not_inflight_stream() {
         (&inflight_id, old_version_id, 30, true, true),
     ] {
         fixture
-            .assert_v19(request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v20(request_id, "CONVERSATION", "SUCCESS", true)
             .await;
         let request = QueryV2Repository::get_request(fixture.database(), request_id.to_string())
             .await
@@ -315,11 +314,10 @@ async fn periodic_publication_reprices_waiting_send_but_not_inflight_stream() {
         assert_eq!(graph.debit_count, i64::from(debited));
     }
     assert_eq!(upstream.requests().await.len(), 2);
-    let after =
-        CreditAccountRepository::load_by_api_key(fixture.database(), fixture.downstream_key_id)
-            .await
-            .unwrap()
-            .unwrap();
+    let after = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         after.projection.available_amount_picos,
         before.projection.available_amount_picos - 30

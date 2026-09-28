@@ -424,7 +424,7 @@ fn sqlite_startup_upgrades_r103_prefix_and_preserves_complete_authentication_sta
     install_r103_sqlite_fixture(db_url);
 
     drop(
-        StartupDatabaseConnection::establish(db_url, Duration::from_secs(5))
+        StartupDatabaseConnection::establish_source_for_test(db_url, Duration::from_secs(5))
             .expect("R10.3 registration prefix should upgrade"),
     );
 
@@ -554,7 +554,7 @@ fn sqlite_startup_upgrades_r103_prefix_and_preserves_complete_authentication_sta
     drop(upgraded);
 
     drop(
-        StartupDatabaseConnection::establish(db_url, Duration::from_secs(5))
+        StartupDatabaseConnection::establish_source_for_test(db_url, Duration::from_secs(5))
             .expect("upgraded R10.2 database should restart without another migration"),
     );
 }
@@ -567,7 +567,7 @@ fn sqlite_startup_applies_r103_and_r102_increments_from_r101() {
     install_r101_sqlite_fixture(db_url);
 
     drop(
-        StartupDatabaseConnection::establish(db_url, Duration::from_secs(5))
+        StartupDatabaseConnection::establish_source_for_test(db_url, Duration::from_secs(5))
             .expect("R10.1 database should apply both pending increments"),
     );
 
@@ -697,7 +697,7 @@ fn sqlite_r106_r108_increment_preserves_current_rows_and_accepts_new_identities(
     drop(fixture);
 
     drop(
-        StartupDatabaseConnection::establish(db_url, Duration::from_secs(5))
+        StartupDatabaseConnection::establish_source_for_test(db_url, Duration::from_secs(5))
             .expect("current prefix should apply the channel increment"),
     );
     let mut upgraded = SqliteConnection::establish(db_url).expect("upgraded fixture should open");
@@ -757,7 +757,7 @@ fn sqlite_r106_r108_increment_preserves_current_rows_and_accepts_new_identities(
     );
     drop(upgraded);
     drop(
-        StartupDatabaseConnection::establish(db_url, Duration::from_secs(5))
+        StartupDatabaseConnection::establish_source_for_test(db_url, Duration::from_secs(5))
             .expect("terminal schema should restart without replay"),
     );
 }
@@ -1121,7 +1121,7 @@ fn sqlite_startup_runs_the_registered_chain_without_catalog_fingerprinting() {
             .get_result::<IntegerValue>(&mut fixture)
             .unwrap()
             .value,
-        16
+        17
     );
     assert_eq!(
         diesel::sql_query("SELECT value FROM unrelated_data WHERE id=1")
@@ -1198,7 +1198,7 @@ fn sqlite_r104_r107_increment_preserves_rules_v3_v4_and_accepts_v5_identities() 
     drop(fixture);
 
     drop(
-        StartupDatabaseConnection::establish(db_url, Duration::from_secs(5))
+        StartupDatabaseConnection::establish_source_for_test(db_url, Duration::from_secs(5))
             .expect("five-migration prefix should apply the R10.4/R10.7 increment"),
     );
     let mut upgraded = SqliteConnection::establish(db_url).expect("upgraded fixture should open");
@@ -1275,7 +1275,7 @@ fn sqlite_r104_r107_increment_preserves_rules_v3_v4_and_accepts_v5_identities() 
     );
     drop(upgraded);
     drop(
-        StartupDatabaseConnection::establish(db_url, Duration::from_secs(5))
+        StartupDatabaseConnection::establish_source_for_test(db_url, Duration::from_secs(5))
             .expect("terminal schema should restart without replay"),
     );
 }
@@ -1518,7 +1518,7 @@ fn sqlite_r105_r109_current_prefix_preserves_v2_diagnostics_and_v5_facts() {
     drop(fixture);
 
     drop(
-        StartupDatabaseConnection::establish(db_url, Duration::from_secs(5))
+        StartupDatabaseConnection::establish_source_for_test(db_url, Duration::from_secs(5))
             .expect("eleven-step SQLite prefix should upgrade with retained data"),
     );
     let mut upgraded = SqliteConnection::establish(db_url).unwrap();
@@ -1616,7 +1616,7 @@ fn sqlite_r105_r109_current_prefix_preserves_v2_diagnostics_and_v5_facts() {
     ).is_err(), "new channels must not accept Config V1");
     drop(upgraded);
     drop(
-        StartupDatabaseConnection::establish(db_url, Duration::from_secs(5))
+        StartupDatabaseConnection::establish_source_for_test(db_url, Duration::from_secs(5))
             .expect("current SQLite version should restart without rewriting retained facts"),
     );
 }
@@ -1640,7 +1640,7 @@ fn sqlite_r105_r109_increment_rolls_back_schema_registration_and_rows() {
     drop(fixture);
 
     assert!(matches!(
-        StartupDatabaseConnection::establish(db_url, Duration::from_secs(5)),
+        StartupDatabaseConnection::establish_source_for_test(db_url, Duration::from_secs(5)),
         Err(DatabaseInitError::Migration {
             backend: "sqlite",
             ..
@@ -1692,7 +1692,7 @@ fn postgres_r105_r109_current_prefix_preserves_v2_diagnostics_and_rolls_back_fai
     drop(fixture);
 
     drop(
-        StartupDatabaseConnection::establish(&db_url, Duration::from_secs(5))
+        StartupDatabaseConnection::establish_source_for_test(&db_url, Duration::from_secs(5))
             .expect("eleven-step PostgreSQL prefix should upgrade with retained data"),
     );
     let mut upgraded = PgConnection::establish(&db_url).unwrap();

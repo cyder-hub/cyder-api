@@ -192,9 +192,11 @@ async fn run_server() -> Result<ServeRunResult, DatabaseInitError> {
             log_level = &CONFIG.log_level,
         );
     }
-    let mut startup_database = StartupDatabaseConnection::establish(
+    let id_generator = Arc::new(cyder_domain::id::IdGenerator::new(CONFIG.id.worker_id));
+    let mut startup_database = StartupDatabaseConnection::establish_with_id_generator(
         &CONFIG.db_url,
         CONFIG.database_io.sqlite_busy_timeout(),
+        &id_generator,
     )?;
     let secret_preparation =
         prepare_secrets_before_startup(&CONFIG.secret_encryption, &mut startup_database)
@@ -245,7 +247,6 @@ async fn run_server() -> Result<ServeRunResult, DatabaseInitError> {
         }
     }
     drop(startup_database);
-    let id_generator = Arc::new(cyder_domain::id::IdGenerator::new(CONFIG.id.worker_id));
     install_process_id_generator(Arc::clone(&id_generator))
         .unwrap_or_else(|_| panic!("process ID generator was installed more than once"));
     let database = Arc::new(

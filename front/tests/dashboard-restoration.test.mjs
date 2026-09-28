@@ -25,6 +25,9 @@ test("dashboard home uses one statistics response for four simultaneous groups a
   assert.doesNotMatch(page, /DashboardPeriodOverview/);
   assert.match(home, /useStatisticsQuery\("HOME"\)/);
   assert.match(home, /data-home-resources/);
+  assert.match(home, /data\.resources\.users/);
+  assert.match(home, /data\.resources\.enabled_users/);
+  assert.doesNotMatch(home, /data\.resources\.api_keys/);
   assert.match(home, /data-home-cards/);
   assert.match(home, /data-home-chart-groups/);
   assert.match(home, /\["token", "request", "money", "ttft"\]/);

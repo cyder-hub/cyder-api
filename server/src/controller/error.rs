@@ -130,6 +130,7 @@ impl From<cyder_database::error::PersistenceError> for ManagerApiError {
     }
 }
 
+#[cfg(test)]
 impl From<crate::service::admin::api_key::ApiKeyAdminError> for ManagerApiError {
     fn from(error: crate::service::admin::api_key::ApiKeyAdminError) -> Self {
         use crate::service::admin::api_key::ApiKeyAdminError;
@@ -143,6 +144,108 @@ impl From<crate::service::admin::api_key::ApiKeyAdminError> for ManagerApiError 
             ApiKeyAdminError::RuntimeSync { id, updated_at, .. } => {
                 Self::RuntimeSyncFailed(ManagerRuntimeSyncResource::ApiKeyAcl { id, updated_at })
             }
+        }
+    }
+}
+
+impl From<crate::service::admin::user::UserAdminError> for ManagerApiError {
+    fn from(error: crate::service::admin::user::UserAdminError) -> Self {
+        use crate::service::admin::credit_account::{
+            CreditAccountAdminError, CreditAccountAdminFailure,
+        };
+        use crate::service::admin::user::UserAdminError;
+        use crate::service::runtime::user_governance::UserPolicyUpdateError;
+        use cyder_database::user::UserRepositoryError;
+        fn repository(error: UserRepositoryError) -> ManagerApiError {
+            match error {
+                UserRepositoryError::InvalidUser(error) => {
+                    ManagerApiError::ParamInvalid(Some(error.to_string()))
+                }
+                UserRepositoryError::InvalidAmount(error) => {
+                    ManagerApiError::ParamInvalid(Some(error.to_string()))
+                }
+                UserRepositoryError::InvalidLedger(error) => {
+                    ManagerApiError::ParamInvalid(Some(error.to_string()))
+                }
+                UserRepositoryError::AdjustmentConflict => ManagerApiError::DatabaseDup(Some(
+                    "wallet operation conflicts with current state".into(),
+                )),
+                UserRepositoryError::InvalidKey(message)
+                | UserRepositoryError::InvalidSearch(message) => {
+                    ManagerApiError::ParamInvalid(Some(message))
+                }
+                UserRepositoryError::UsernameConflict => {
+                    ManagerApiError::DatabaseDup(Some("username already exists".into()))
+                }
+                UserRepositoryError::KeyConflict => ManagerApiError::DatabaseDup(Some(
+                    "Key name or credential already exists".into(),
+                )),
+                UserRepositoryError::RevisionConflict => {
+                    ManagerApiError::DatabaseDup(Some("User or Key revision changed".into()))
+                }
+                UserRepositoryError::NotFound(id) => ManagerApiError::NotFound(Some(format!(
+                    "User or Key {id} was not found in this context"
+                ))),
+                UserRepositoryError::Inconsistent => {
+                    ManagerApiError::DatabaseFatal(Some("User aggregate is inconsistent".into()))
+                }
+                UserRepositoryError::Database(error) => {
+                    ManagerApiError::DatabaseFatal(Some(error.to_string()))
+                }
+                UserRepositoryError::Runtime(error) => error.into(),
+            }
+        }
+        fn replenishment(
+            error: cyder_database::credit_replenishment::CreditReplenishmentRepositoryError,
+        ) -> ManagerApiError {
+            match CreditAccountAdminError::Replenishment(error).failure() {
+                CreditAccountAdminFailure::Validation(message) => {
+                    ManagerApiError::ParamInvalid(Some(message))
+                }
+                CreditAccountAdminFailure::CursorNotFound => {
+                    ManagerApiError::NotFound(Some("plan cursor was not found".into()))
+                }
+                CreditAccountAdminFailure::Conflict(message) => {
+                    ManagerApiError::DatabaseDup(Some(message))
+                }
+                CreditAccountAdminFailure::NotFound(message) => {
+                    ManagerApiError::NotFound(Some(message))
+                }
+                CreditAccountAdminFailure::Unavailable => {
+                    ManagerApiError::StoreError(Some("plan runtime unavailable".into()))
+                }
+                CreditAccountAdminFailure::Internal => {
+                    ManagerApiError::DatabaseFatal(Some("plan aggregate is inconsistent".into()))
+                }
+            }
+        }
+        match error {
+            UserAdminError::Repository(error) => repository(error),
+            UserAdminError::Persistence(error) => error.into(),
+            UserAdminError::Replenishment(error) => replenishment(error),
+            UserAdminError::Policy(UserPolicyUpdateError::Repository(error)) => repository(error),
+            UserAdminError::Policy(UserPolicyUpdateError::Replenishment(error)) => {
+                replenishment(error)
+            }
+            UserAdminError::Policy(UserPolicyUpdateError::CommittedButUnpublished {
+                user_id,
+                revision,
+                cause,
+            }) => Self::StoreError(Some(format!(
+                "User {user_id} revision {revision} committed without runtime policy: {cause}"
+            ))),
+            UserAdminError::Money(error) => Self::DatabaseFatal(Some(error.to_string())),
+            UserAdminError::InvalidInput(message) => Self::ParamInvalid(Some(message)),
+            UserAdminError::MutationTask => {
+                Self::StoreError(Some("User mutation task failed".into()))
+            }
+            UserAdminError::CommittedButUnpublished { user_id, cause } => Self::StoreError(Some(
+                format!("User {user_id} committed without runtime policy: {cause}"),
+            )),
+            UserAdminError::SecretProtection => {
+                Self::InternalServerError(Some("API Key secret protection failed".into()))
+            }
+            UserAdminError::SecretUnavailable => Self::ApiKeySecretUnavailable,
         }
     }
 }

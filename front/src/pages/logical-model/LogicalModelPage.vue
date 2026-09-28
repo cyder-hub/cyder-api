@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { Boxes, Loader2, Plus, Search } from "lucide-vue-next";
 
 import CatalogViewTabs from "@/components/catalog/CatalogViewTabs.vue";
@@ -9,8 +9,9 @@ import { Input } from "@/components/ui/input";
 import { useAppI18n } from "@/i18n";
 import * as logicalModelService from "@/services/logicalModels";
 import { toastController } from "@/services/uiFeedback";
+import { listUserKeyOptions } from "@/services/users";
 import type { LogicalModelDetail } from "@/services/types";
-import { useApiKeyStore } from "@/store/apiKeyStore";
+import type { UserKeyOption } from "@/services/types/users";
 import LogicalAvailabilityDrawer from "./components/LogicalAvailabilityDrawer.vue";
 import LogicalModelCards from "./components/LogicalModelCards.vue";
 import LogicalModelFormDrawer from "./components/LogicalModelFormDrawer.vue";
@@ -27,7 +28,10 @@ import { useLogicalModelAvailability } from "./composables/useLogicalModelAvaila
 import { useLogicalModelList } from "./composables/useLogicalModelList";
 
 const { t } = useAppI18n();
-const apiKeyStore = useApiKeyStore();
+const apiKeys = ref<UserKeyOption[]>([]);
+const apiKeysLoading = ref(false);
+const apiKeysError = ref<string | null>(null);
+let apiKeysController: AbortController | null = null;
 const { logicalModelStore, query, pageState, loadList, loadTargets } = useLogicalModelList();
 const formOpen = ref(false);
 const formMode = ref<LogicalModelFormMode>("create");
@@ -41,13 +45,30 @@ const availability = useLogicalModelAvailability(() =>
   t("logicalModelPage.availability.loadFailed"),
 );
 
-watch(
-  availability.open,
-  (open) => {
-    if (open) void apiKeyStore.fetchApiKeys().catch(() => undefined);
-  },
-  { immediate: true },
-);
+function loadApiKeys(): void {
+  apiKeysController?.abort();
+  const controller = new AbortController();
+  apiKeysController = controller;
+  apiKeysLoading.value = true;
+  apiKeysError.value = null;
+  void listUserKeyOptions(controller.signal)
+    .then((options) => { if (!controller.signal.aborted) apiKeys.value = options; })
+    .catch(() => {
+      if (!controller.signal.aborted) {
+        apiKeys.value = [];
+        apiKeysError.value = t("logicalModelPage.availability.apiKeysLoadFailed");
+      }
+    })
+    .finally(() => { if (!controller.signal.aborted) apiKeysLoading.value = false; });
+}
+watch(availability.open, (open) => {
+  if (open) loadApiKeys();
+  else {
+    apiKeysController?.abort();
+    apiKeysLoading.value = false;
+  }
+}, { immediate: true });
+onBeforeUnmount(() => apiKeysController?.abort());
 
 function openCreate(): void {
   formMode.value = "create";
@@ -202,14 +223,16 @@ async function submitForm(): Promise<void> {
       <LogicalAvailabilityDrawer
         :open="availability.open.value"
         :api-key-id="availability.apiKeyId.value"
-        :api-keys="apiKeyStore.apiKeys"
-        :api-keys-loading="apiKeyStore.loading"
+        :api-keys="apiKeys"
+        :api-keys-loading="apiKeysLoading"
+        :api-keys-error="apiKeysError"
         :data="availability.data.value"
         :loading="availability.loading.value"
         :stale="availability.stale.value"
         :error="availability.error.value"
         @close="availability.closeDrawer"
         @retry="availability.load"
+        @retry-api-keys="loadApiKeys"
         @select-api-key="availability.selectApiKey"
       />
       <LogicalModelFormDrawer

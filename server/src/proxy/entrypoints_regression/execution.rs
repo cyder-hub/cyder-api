@@ -102,7 +102,7 @@ async fn downstream_api_execution_four_wires_match_explicit_and_aggregate_json()
                 "{path} must persist {protocol} identity"
             );
             fixture
-                .assert_v19(&request_id, "CONVERSATION", "SUCCESS", true)
+                .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
                 .await;
         }
         assert_eq!(bodies[0], bodies[1], "alias changed semantic JSON: {api:?}");
@@ -181,7 +181,7 @@ async fn downstream_api_execution_utility_and_image_aliases_keep_operation_and_f
             assert_eq!(response.status(), StatusCode::OK, "{path}");
             bodies.push(json_body(response).await);
             assert_eq!(upstream.requests().await.len(), call + 1);
-            fixture.assert_v19(&request_id, operation, "SUCCESS", true).await;
+            fixture.assert_v20(&request_id, operation, "SUCCESS", true).await;
         }
         assert_eq!(bodies[0], bodies[1], "alias changed utility/Image JSON: {operation}");
         let requests = upstream.requests().await;
@@ -225,7 +225,7 @@ async fn downstream_api_execution_multipart_edit_aliases_preserve_attachment_byt
         bodies.push(json_body(response).await);
         assert_eq!(upstream.requests().await.len(), call + 1);
         fixture
-            .assert_v19(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+            .assert_v20(&request_id, "IMAGE_EDIT", "SUCCESS", true)
             .await;
     }
     assert_eq!(bodies[0], bodies[1]);
@@ -350,15 +350,15 @@ async fn downstream_api_execution_aliases_share_rpm_and_acl_governance() {
     assert_eq!(
         fixture
             .app_state()
-            .api_key_governance()
-            .get_api_key_governance_snapshot(fixture.downstream_key_id())
+            .user_governance()
+            .snapshot(fixture.downstream_user_id())
             .await
             .unwrap()
-            .current_minute_request_count,
+            .minute_request_count,
         1
     );
     fixture
-        .assert_v19(&first_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v20(&first_id, "CONVERSATION", "SUCCESS", true)
         .await;
     let limited_summary = fixture.request_summary(&limited_id).await;
     assert_eq!(limited_summary.request_count, 1);
@@ -451,8 +451,8 @@ async fn downstream_api_execution_pending_stream_releases_shared_concurrency_and
         loop {
             let snapshot = fixture
                 .app_state()
-                .api_key_governance()
-                .get_api_key_governance_snapshot(fixture.downstream_key_id())
+                .user_governance()
+                .snapshot(fixture.downstream_user_id())
                 .await
                 .unwrap();
             if snapshot.current_concurrency == 0 {

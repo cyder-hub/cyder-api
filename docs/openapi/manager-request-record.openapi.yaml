@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Cyder Manager Request Record API
   version: 1.0.0-home-usage
-  description: Current RequestRecord query for retained V17/V18 and newly written V19 evidence, diagnostics V3, exact valuation and ledger debit, USD amount kinds, image specification provenance, and Artifact V4 contract.
+  description: Current RequestRecord query for retained V17–V19 and newly written V20 User-attributed evidence, diagnostics V3, exact valuation and ledger debit, USD amount kinds, image specification provenance, and Artifact V4 contract.
 x-cyder-diagnostics-event-limit: 128
 servers:
   - url: /
@@ -25,7 +25,7 @@ paths:
     get:
       operationId: listRequestRecords
       description: >-
-        Lists request-cardinal projections from retained V17/V18 and new V19 evidence. Supplying page, page_size, or snapshot_at selects
+        Lists request-cardinal projections from retained V17–V19 and new V20 evidence. Supplying page, page_size, or snapshot_at selects
         stable numbered pagination; the first numbered response returns snapshot_at and subsequent
         pages must reuse it. Current evidence filters require numbered pagination. Cursor and limit
         remain available only for the unfiltered compatibility query and cannot be combined with
@@ -34,7 +34,7 @@ paths:
         - { name: request_source, in: query, schema: { type: string, enum: [STANDARD, ADMIN_DIAGNOSTIC] } }
         - { name: request_id, in: query, schema: { type: string, format: uuid } }
         - { name: client_request_id, in: query, schema: { type: string } }
-        - { name: api_key_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
+        - { name: user_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
         - { name: provider_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
         - { name: model_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
         - { name: channel_type, in: query, schema: { type: string, enum: [OPENAI, ANTHROPIC, GEMINI, DEEPSEEK, CLINEPASS, CLIPROXYAPI, SILICONFLOW, VERTEX_AI, OPENAI_COMPATIBLE, RESPONSES_COMPATIBLE, ANTHROPIC_COMPATIBLE, GEMINI_COMPATIBLE, OPENROUTER, OPENCODE_ZEN, XAI, NEW_API] } }
@@ -184,12 +184,14 @@ components:
         usd_amount_picos_exact: { type: [string, "null"], description: Exact decimal picos; prefer over the compatibility numeric field. }
     RequestSummary:
       type: object
-      required: [record_id, request_id, api_key_id, api_key_name, operation, status, terminal_stage, visibility, error_code, requested_model_name, logical_model_name, physical_model_name, upstream_model_name, received_at, total_duration_ms, first_response_body_after_ms, first_token_after_ms, request_count, usage_completeness, usage_finality, known_input_tokens, known_cache_read_input_tokens, known_output_tokens, known_input_images, known_output_images, known_token_lower_bound, unknown_usage_count, settlement_status, diagnostic, cost]
+      required: [record_id, request_id, user_id, user_name, api_key_id, api_key_name, operation, status, terminal_stage, visibility, error_code, requested_model_name, logical_model_name, physical_model_name, upstream_model_name, received_at, total_duration_ms, first_response_body_after_ms, first_token_after_ms, request_count, usage_completeness, usage_finality, known_input_tokens, known_cache_read_input_tokens, known_output_tokens, known_input_images, known_output_images, known_token_lower_bound, unknown_usage_count, settlement_status, diagnostic, cost]
       properties:
         record_id: { type: integer, format: int64, minimum: 1 }
         request_id: { type: string, format: uuid }
         api_key_id: { type: integer, format: int64, minimum: 1 }
         api_key_name: { type: string, minLength: 1 }
+        user_id: { type: integer, format: int64, minimum: 1 }
+        user_name: { type: string, minLength: 1 }
         operation: { $ref: "#/components/schemas/RequestOperation" }
         status: { type: string, enum: [SUCCESS, ERROR, CANCELLED] }
         terminal_stage: { type: string }

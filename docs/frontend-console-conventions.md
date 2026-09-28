@@ -2,7 +2,7 @@
 
 The frontend is the single-administrator Cyder management console. It exists
 to help one operator inspect gateway health, request evidence, provider
-runtime, API key governance, cost, FX, credit, and manager session state.
+runtime, User/Key governance, cost, FX, User wallet, and manager session state.
 Pages should make those decisions quick to inspect and should keep the
 existing light neutral visual system.
 

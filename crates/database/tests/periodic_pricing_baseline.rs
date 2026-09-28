@@ -295,7 +295,7 @@ async fn complete_pre_transition_prefix_reopens_with_retained_evidence() {
     database.runtime().close_and_drain().await;
 
     drop(
-        StartupDatabaseConnection::establish(
+        StartupDatabaseConnection::establish_source_for_test(
             &db_url,
             DatabaseIoConfig::default().sqlite_busy_timeout(),
         )
@@ -346,7 +346,7 @@ async fn invalid_retained_digest_rolls_back_the_entire_periodic_increment() {
     database.runtime().close_and_drain().await;
 
     assert!(
-        StartupDatabaseConnection::establish(
+        StartupDatabaseConnection::establish_source_for_test(
             &db_url,
             DatabaseIoConfig::default().sqlite_busy_timeout()
         )

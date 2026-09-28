@@ -1,8 +1,8 @@
 # Request valuation, cost attribution, wallet debit, and USD facts
 
 The current write path freezes `AccountingMode`, `RatingContext V5`,
-`CostFact V6`, `CreditSettlement V3`, and `EvidenceEnvelopeV19` for each new
-request. Retained V17/V18 evidence and CostFact V4/V5 remain readable with
+`CostFact V6`, `CreditSettlement V3`, and `EvidenceEnvelopeV20` for each new
+request. Retained V17–V19 evidence and CostFact V4/V5 remain readable with
 their original canonical digests, amounts, settlement and ledger rows; they
 are not rerated. Pricing V3 is the new Rate Card write format, while retained
 Pricing V2 remains executable, including inline periodic pricing.
@@ -13,7 +13,7 @@ Pricing V2 remains executable, including inline periodic pricing.
 | --- | --- |
 | `VALUATION` | Known rated execution-component amounts in their original currencies, regardless of wallet or cost policy. A missing price is unknown, never zero. |
 | `COST` | The subset of valuation attributed to cost (`INCLUDED`). This is an internal policy measure, **not** an observed provider invoice or actual external cost. |
-| `WALLET_DEBIT` | The `COST_DEBIT` credit ledger transaction actually posted to the API key's account currency. The request detail shows its account currency, exact picos, and component allocation only when the allocation reconciles to the ledger. |
+| `WALLET_DEBIT` | The `COST_DEBIT` credit ledger transaction actually posted to the owning User wallet currency. The request detail shows its account currency, exact picos, and component allocation only when the allocation reconciles to the ledger. |
 
 Amounts are exact signed integer picos. Manager statistics and current Request
 Record detail expose large values as decimal strings; legacy numeric fields
@@ -36,8 +36,8 @@ keep their original `FREE`/`METERED` facts. Their cost attribution is
 `UNCLASSIFIED`, because current policy cannot be inferred retroactively.
 Retained `FREE` stored zero is not a known valuation. A new
 `VALUATION_ONLY` request still rates known usage, while a missing price stays
-unknown. A wallet-enabled request requires the account and frozen conversion
-facts at admission; a cost-only request can run without a credit account.
+unknown. A wallet-enabled request requires the User wallet and frozen
+conversion facts at admission; a cost-only request does not debit that wallet.
 
 For example, if two components are valued at 5 USD and 2 USD, and only the
 first has wallet debit enabled, valuation is 7 USD and wallet debit is 5 USD
@@ -51,7 +51,7 @@ RatingContext V5 freezes the pricing instant, component identities, Rate Card
 versions, selected Pricing V3 Schedule version and digest when applicable,
 accounting policy, adjustments, and relevant FX evidence. The finalizer emits
 one CostFact V6 with original-currency component lines and issues; terminal
-writer commits the V19 graph and settlement atomically. A posted debit is
+writer commits the V20 graph and settlement atomically. A posted debit is
 idempotent by request settlement key and ledger uniqueness. Missing known
 usage, price, image specification or FX may produce partial or unknown
 coverage; it is not silently converted to zero.
@@ -91,16 +91,17 @@ error. See [Cost Analysis OpenAPI](openapi/manager-cost-analysis.openapi.yaml).
 The earlier R10.2 cutover rebuilt its owned cost/evidence/analysis graph and
 is a historical migration boundary; see [R10.2 operator cutover](r10.2-operator-cutover.md).
 The later shared Pricing Schedule migration retained its prior facts. The
-current dual-database registration has 16 ordered steps: step 14 adds the new
+current dual-database registration has 17 ordered steps: step 14 adds the new
 accounting/evidence graph, step 15 adds USD amount kinds, and step 16 adds
-rebuildable statistics. These steps do not delete or reinterpret retained
-V17/V18 financial facts.
+rebuildable statistics; step 17 adds User ownership. These steps do not delete
+or reinterpret retained V17–V19 financial facts.
 
 Before upgrading, preserve a complete, tested backup of the database and
-configuration. After new schema and V19/USD facts are written, an old binary
-cannot read the new active accounting configuration safely. Rollback means
-restoring the entire pre-upgrade backup, or stopping new traffic and using a
-separately validated migration boundary. There is no automatic database
+configuration. After step 17 and V20 facts are written, a source-only binary
+rejects the database migration marker at startup. Before new traffic, rollback
+may restore the entire pre-upgrade set. After new traffic, stop admission and
+use a separately validated repair that preserves all new request and ledger
+facts; do not overwrite them with the old backup. There is no automatic database
 downgrade or cleanup of historical facts. Restoring only statistics rollups
 must never be used to alter the credit ledger.
 

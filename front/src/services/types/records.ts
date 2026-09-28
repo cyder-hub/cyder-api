@@ -112,6 +112,8 @@ export interface RequestRecordListItem {
   request_id: string;
   api_key_id: number;
   api_key_name: string;
+  user_id: number;
+  user_name: string;
   operation: RequestOperation;
   status: RequestRecordStatus;
   terminal_stage: string;
@@ -1005,7 +1007,7 @@ export interface RequestRecordListParams {
   request_source?: "STANDARD" | "ADMIN_DIAGNOSTIC";
   request_id?: string;
   client_request_id?: string;
-  api_key_id?: number;
+  user_id?: number;
   provider_id?: number;
   model_id?: number;
   channel_type?: ChannelType;

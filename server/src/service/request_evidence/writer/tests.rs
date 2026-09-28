@@ -3,6 +3,13 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+#[path = "../../../../../crates/database/tests/fixtures/user_foundation_baseline/mod.rs"]
+#[allow(dead_code)]
+mod user_foundation_baseline;
+#[path = "../../../../../crates/database/tests/fixtures/user_foundation_transition/mod.rs"]
+#[allow(dead_code)]
+mod user_foundation_transition;
+
 use cyder_database::{
     TestDatabase,
     catalog_v2::CatalogV2Repository,
@@ -10,6 +17,7 @@ use cyder_database::{
     pricing_schedule::PricingScheduleRepository,
     terminal_v17::{BillingProfileSnapshotV17, ChannelSnapshotInputV17, TerminalRequestInputV17},
     terminal_v18::TerminalRequestInputV18,
+    terminal_v20::TerminalRequestInputV20,
 };
 use cyder_domain::{
     channel::{
@@ -777,6 +785,7 @@ impl EvidencePersister for CountingPersister {
         Ok(TerminalPersistOutcome::Inserted {
             request_record_id: input.record_id(),
             credit_account: None,
+            user_account: None,
         })
     }
 }
@@ -929,6 +938,7 @@ async fn committed_upstream_failure_receipt_keeps_the_request_terminal_outcome()
         Arc::new(FixedPersister(Ok(TerminalPersistOutcome::Inserted {
             request_record_id: 1022,
             credit_account: None,
+            user_account: None,
         }))),
         Arc::new(TokioRetrySleeper),
     );
@@ -972,6 +982,7 @@ async fn inserted_receipt_follows_commit_while_owned_notification_still_drains()
         Arc::new(FixedPersister(Ok(TerminalPersistOutcome::Inserted {
             request_record_id: 1023,
             credit_account: None,
+            user_account: None,
         }))),
         Arc::new(TokioRetrySleeper),
         sink,
@@ -1526,4 +1537,82 @@ async fn model_diagnostics_context_bytes_are_reserved_by_writer_admission() {
         EvidenceAdmissionResult::Gap { .. }
     ));
     assert!(writer.close_and_drain().await.completed);
+}
+
+#[derive(Default)]
+struct UserAccountSink(std::sync::Mutex<Vec<RequestRecordPersistedContext>>);
+
+#[async_trait::async_trait]
+impl RequestRecordPersistedSink for UserAccountSink {
+    async fn on_request_record_persisted(
+        &self,
+        context: RequestRecordPersistedContext,
+    ) -> Result<(), RequestRecordPersistedSinkError> {
+        self.0.lock().unwrap().push(context);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn v20_writer_persists_once_and_notifies_the_user_wallet() {
+    use cyder_domain::request_evidence::{
+        v19::EvidenceEnvelopeV19Input,
+        v20::{EvidenceEnvelopeV20, EvidenceEnvelopeV20Input},
+    };
+
+    let database = TestDatabase::new_sqlite_default("v20-writer-user-wallet.sqlite").await;
+    let sources = user_foundation_baseline::seed(&database).await;
+    user_foundation_transition::v19::seed(&database, &sources).await;
+    assert!(user_foundation_transition::apply(&database, false).unwrap());
+    let profile = CatalogV2Repository::get_accounting_profile(&database, 42)
+        .await
+        .unwrap();
+    let source = sources
+        .iter()
+        .find(|source| source.record_id == 1004)
+        .unwrap();
+    let graph = user_foundation_transition::v19::input(source, &profile, 2002);
+    let owner = user_foundation_baseline::accounting::snapshot::rows(
+        &database,
+        "SELECT CAST(u.id AS TEXT)||':'||u.username AS value FROM users u JOIN api_key k ON k.user_id=u.id WHERE k.id=50",
+    );
+    let (owner_id, username) = owner[0].split_once(':').unwrap();
+    let owner_id = owner_id.parse::<i64>().unwrap();
+    let identity = cyder_domain::user::UserIdentity::try_new(owner_id, username).unwrap();
+    let source_envelope = &graph.envelope;
+    let envelope = EvidenceEnvelopeV20::try_new(EvidenceEnvelopeV20Input {
+        user_identity: identity.clone(),
+        graph: EvidenceEnvelopeV19Input {
+            request_record: source_envelope.request_record().clone(),
+            usage_fact: source_envelope.usage_fact().clone(),
+            rating_context: source_envelope.rating_context().cloned(),
+            cost_fact: source_envelope.cost_fact().cloned(),
+            terminal_credit: source_envelope.terminal_credit().cloned(),
+            diagnostics: source_envelope.diagnostics().to_vec(),
+            artifact_initial_manifests: source_envelope.artifact_initial_manifests().to_vec(),
+        },
+    })
+    .unwrap();
+    let input = TerminalRequestInputV20 { graph, envelope };
+    let sink = Arc::new(UserAccountSink::default());
+    let writer = EvidenceWriter::with_config_and_sink(
+        database.runtime(),
+        EvidenceWriterConfig::default(),
+        sink.clone(),
+    );
+    assert!(writer.admit_input(input.clone()).await.accepted());
+    assert_eq!(writer.flush().await.unwrap().inserted, 1);
+    assert!(writer.admit_input(input).await.accepted());
+    let replay = writer.flush().await.unwrap();
+    assert_eq!(replay.inserted, 1);
+    assert_eq!(replay.already_persisted, 1);
+    let contexts = sink.0.lock().unwrap();
+    assert_eq!(contexts.len(), 1);
+    assert!(contexts[0].credit_account.is_none());
+    let wallet = contexts[0].user_account.as_ref().unwrap();
+    assert_eq!(wallet.user.id(), owner_id);
+    assert_eq!(wallet.account_id, 70);
+    drop(contexts);
+    assert!(writer.close_and_drain().await.completed);
+    database.runtime().close_and_drain().await;
 }

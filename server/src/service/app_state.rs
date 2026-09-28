@@ -17,7 +17,7 @@ use crate::service::catalog::CatalogService;
 use crate::service::cost_analysis::{
     CostAnalysisService, CostAnalysisTimezone, UsdBackfillStartError,
 };
-use crate::service::credit_replenishment::CreditReplenishmentService;
+use crate::service::credit_replenishment::UserCreditReplenishmentService;
 use crate::service::fx_rate::FxRateService;
 use crate::service::image_admission::ImageGenerationAdmission;
 use crate::service::infra::AppInfra;
@@ -32,9 +32,11 @@ use crate::service::metrics::process::{ProcessMetrics, PrometheusExporter};
 use crate::service::model_diagnostics::ModelDiagnosticsRuntime;
 use crate::service::provider_balance::ProviderBalanceService;
 use crate::service::request_evidence::{EvidenceFinalizer, EvidenceWriter};
+#[cfg(test)]
+use crate::service::runtime::ApiKeyGovernanceService;
 use crate::service::runtime::{
-    ApiKeyGovernanceService, CreditRuntimeService, ProviderKeySelector, RuntimeStateBackendHealth,
-    RuntimeStateBackendOperatorStatus, RuntimeStateBackendStatus,
+    CreditRuntimeService, ProviderKeySelector, RuntimeStateBackendHealth,
+    RuntimeStateBackendOperatorStatus, RuntimeStateBackendStatus, UserGovernanceService,
 };
 use crate::service::secret_encryption::SecretEncryptionService;
 use cyder_database::runtime::DatabaseRuntime;
@@ -66,7 +68,7 @@ pub(super) struct ServiceContext {
     pub(super) infra: Arc<AppInfra>,
     pub(super) catalog: Arc<CatalogService>,
     pub(super) fx_rate: Arc<FxRateService>,
-    pub(super) credit_replenishment: Arc<CreditReplenishmentService>,
+    pub(super) credit_replenishment: Arc<UserCreditReplenishmentService>,
     pub(super) admin: Arc<AdminServices>,
     pub(super) metrics: Arc<MetricsService>,
     pub(super) cost_analysis: Arc<CostAnalysisService>,
@@ -80,7 +82,9 @@ pub(super) struct ServiceContext {
 pub(super) struct RuntimeContext {
     pub(super) credit_runtime: Arc<CreditRuntimeService>,
     pub(super) provider_key_selector: Arc<ProviderKeySelector>,
+    #[cfg(test)]
     pub(super) api_key_governance: Arc<ApiKeyGovernanceService>,
+    pub(super) user_governance: Arc<UserGovernanceService>,
     pub(super) backend_status: Arc<RuntimeStateBackendStatus>,
     pub(super) backend_health: Arc<RuntimeStateBackendHealth>,
 }
@@ -283,7 +287,7 @@ impl AppState {
         &self.services.fx_rate
     }
 
-    pub(crate) fn credit_replenishment(&self) -> &Arc<CreditReplenishmentService> {
+    pub(crate) fn credit_replenishment(&self) -> &Arc<UserCreditReplenishmentService> {
         &self.services.credit_replenishment
     }
 
@@ -299,8 +303,13 @@ impl AppState {
         &self.runtime.provider_key_selector
     }
 
+    #[cfg(test)]
     pub(crate) fn api_key_governance(&self) -> &Arc<ApiKeyGovernanceService> {
         &self.runtime.api_key_governance
+    }
+
+    pub(crate) fn user_governance(&self) -> &Arc<UserGovernanceService> {
+        &self.runtime.user_governance
     }
 
     pub(crate) fn metrics(&self) -> &Arc<MetricsService> {

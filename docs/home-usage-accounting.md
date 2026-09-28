@@ -5,7 +5,7 @@ through a rebuildable statistics projection. They show request, token and
 money measures for the whole gateway; downstream users continue to call the
 proxy with issued API keys. The dashboard has four operational groups:
 resource counts, historical request/token totals, today's request/token/money
-trend, and Provider/Model/API-key ranks. The Usage Statistics page offers the
+trend, and Provider/Model/User ranks. The Usage Statistics page offers the
 same request, token and money families with a resolved time range and filters;
 its three families contain nine charts. Request Record remains the place to
 inspect one request's source facts and ledger debit.
@@ -64,13 +64,13 @@ even when a range begins or ends inside a minute. The response includes
 each display bucket. The browser timezone never overrides the application
 timezone.
 
-Usage filters are one Provider **or** one physical Model, one API key, one
+Usage filters are one Provider **or** one physical Model, one User, one
 downstream protocol, one operation, wallet `ALL/DEBIT/NO_DEBIT` and cost
 `ALL/INCLUDED/EXCLUDED/UNCLASSIFIED`; different dimensions are ANDed. A
 request counts once after matching, while only its matching components
 contribute token and money values. The same request may appear in more than
 one Provider/Model combination rank, so combination counts must not be
-summed as a global count. API-key ranks count each request once. TTFT ranks
+summed as a global count. User ranks count each request once. TTFT ranks
 order the mean of known first-token times ascending; null samples do not
 become zero and no-sample entities are excluded. Rank labels use current
 names when available, otherwise frozen historical names and a deleted flag.
@@ -88,7 +88,7 @@ protection, not a general proxy throughput limit.
 
 ## Projection state and recovery
 
-Terminal Evidence V19 and each immutable USD kind add durable pending markers
+Terminal Evidence V20 and each immutable USD kind add durable pending markers
 in their own transactions. The existing Metrics supervisor worker consumes
 them after commit every second; no new supervisor task or in-request aggregate
 scan was added. The six minute/day request, token and money rollups plus
@@ -112,31 +112,31 @@ offer an administrator rebuild endpoint. Do not delete projection tables or
 manually adjust the ledger as a recovery shortcut. Escalate an integrity
 conflict in immutable facts rather than forcing a derived number to match.
 
-The new SQLite/PostgreSQL registration has 16 ordered steps: accounting,
+The SQLite/PostgreSQL registration has 17 ordered steps: accounting,
 USD amount kind and statistics are steps 14–16 after the retained Pricing
-Schedule step 13. New writes use RatingContext V5, CostFact V6, Settlement
-V3 and Evidence V19; retained V17/V18 and CostFact V4/V5 stay readable.
+Schedule step 13; User foundation is step 17. New writes use RatingContext V5,
+CostFact V6, Settlement V3 and Evidence V20; retained V17–V19 and CostFact
+V4/V5 stay readable.
 Pricing V3 remains the new Rate Card write path and Pricing V2 remains
 executable; the legacy schedule check is read-only. Take a complete database
 and config backup before migration. Once the new schema or facts exist, do
-not point an old two-mode binary at the database. Restore the full backup or
-stop new traffic and use a separately validated migration boundary. No
-automatic downgrade or old-fact cleanup is provided. See [Request cost and
+not point an old two-mode binary at the database. Restore the full pre-upgrade
+set only before new traffic; after new traffic, stop admission and use a
+separately validated repair that preserves the new request and ledger facts.
+No automatic downgrade or old-fact cleanup is provided. See [Request cost and
 USD](request-cost-usd.md) and [Periodic pricing](periodic-pricing.md).
 
 ## Finite-load acceptance
 
-The measured local workload used 1,000,000 retained terminal requests over
-90 days, 20 Providers, 100 Models and 100 API keys, with historical and new
-policies, multi-component and multi-currency samples. Under 20 new requests
-per second for 180 seconds and a visible Chrome page refreshing every five
-seconds, SQLite and PostgreSQL 17 stayed below the agreed one-second home
-and two-second usage API P95 limits. All 3,600 visible-stage requests per DB
-committed and reached the page; the slowest measured commit-to-Chrome delay
-was 5.36 seconds, below ten seconds. Projection backlog drained, and the
-proxy P95 increase was under 0.1 ms in both runs. The test used a mock
-upstream and a disposable database; it does not establish maximum throughput,
-real-provider cost or million-row cold rebuild duration. Environment,
-fixtures, query plans, failures and raw measurements are in the [Task 19
-report](../task/home-usage-accounting-evidence/task-19.md) and [capacity
-acceptance](capacity-acceptance.md).
+The current User workload used 1,000,000 retained terminal requests over 90
+days, 20 Providers, 100 Models, and three active Keys under two Users. Under
+20 new requests per second for two 180-second phases, SQLite and PostgreSQL 17
+each returned 7,200 successful proxy responses; User attribution was exact
+with no cross-owner rows. SQLite home/usage API P95 was 2.85/484.28 ms;
+PostgreSQL 17 was 2.85/317.14 ms. Chrome commit-to-visible P95 was
+5,019/4,980 ms, respectively, and the slowest was below six seconds. The
+test used a mock upstream and disposable databases; it does not establish
+maximum throughput or real-provider behavior. See [capacity
+acceptance](capacity-acceptance.md). The earlier [Task 19
+report](../task/home-usage-accounting-evidence/task-19.md) remains a
+historical Key-dimension baseline, not current User acceptance.

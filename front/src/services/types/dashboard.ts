@@ -7,7 +7,6 @@ export type SupervisedTaskId =
   | "request_artifact_writer"
   | "request_artifact_reconciler"
   | "catalog_memory_cache_cleanup"
-  | "api_key_governance_reconciliation"
   | "metrics_reconciliation"
   | "cost_analysis_reconciliation"
   | "fx_rate_refresh"
@@ -47,8 +46,8 @@ export interface DashboardOverviewStats {
   enabled_model_count: number;
   provider_credential_count: number;
   enabled_provider_credential_count: number;
-  api_key_count: number;
-  enabled_api_key_count: number;
+  user_count: number;
+  enabled_user_count: number;
 }
 export interface RequestStat {
   request_count: number;

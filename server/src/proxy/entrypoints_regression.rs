@@ -707,23 +707,8 @@ async fn downstream_api_models_local_list_detail_and_404_share_projection_withou
     upstream.stop().await;
 }
 
-async fn update_directory_key(
-    fixture: &ImageRouterFixture,
-    mut payload: UpdateApiKeyMetadataPayload,
-) {
-    let key = ApiKeyRepository::get_by_id(fixture.database(), fixture.downstream_key_id())
-        .await
-        .unwrap();
-    payload.expected_revision = key.revision;
-    fixture
-        .app_state()
-        .admin()
-        .api_key
-        .update_api_key(fixture.downstream_key_id(), payload)
-        .await
-        .unwrap();
-    fixture.app_state().catalog().clear_cache().await;
-    fixture.app_state().catalog().reload().await;
+async fn update_directory_key(fixture: &ImageRouterFixture, payload: UpdateApiKeyMetadataPayload) {
+    fixture.update_user_key_metadata(payload).await.unwrap();
 }
 
 #[tokio::test]
@@ -832,7 +817,7 @@ async fn downstream_api_models_auth_governance_and_hidden_detail_preserve_priori
 }
 
 #[tokio::test]
-async fn downstream_api_models_rate_limit_precedes_hidden_detail_without_upstream_dispatch() {
+async fn downstream_api_models_user_rpm_precedes_hidden_detail() {
     let upstream = MockUpstream::spawn(serde_json::json!({})).await;
     let fixture = ImageRouterFixture::new_for_default_conversation(
         "downstream-api-models-rate-limit.sqlite",
@@ -863,11 +848,11 @@ async fn downstream_api_models_rate_limit_precedes_hidden_detail_without_upstrea
     assert_eq!(
         fixture
             .app_state()
-            .api_key_governance()
-            .get_api_key_governance_snapshot(fixture.downstream_key_id())
+            .user_governance()
+            .snapshot(fixture.downstream_user_id())
             .await
             .unwrap()
-            .current_minute_request_count,
+            .minute_request_count,
         1
     );
     assert!(upstream.requests().await.is_empty());
@@ -876,7 +861,7 @@ async fn downstream_api_models_rate_limit_precedes_hidden_detail_without_upstrea
 }
 
 #[tokio::test]
-async fn downstream_api_models_cancellation_releases_the_directory_lease() {
+async fn downstream_api_models_cancellation_releases_the_user_lease() {
     use std::time::Duration;
 
     let upstream = MockUpstream::spawn(serde_json::json!({})).await;
@@ -921,8 +906,8 @@ async fn downstream_api_models_cancellation_releases_the_directory_lease() {
     assert_eq!(
         fixture
             .app_state()
-            .api_key_governance()
-            .get_api_key_governance_snapshot(fixture.downstream_key_id())
+            .user_governance()
+            .snapshot(fixture.downstream_user_id())
             .await
             .unwrap()
             .current_concurrency,
@@ -934,8 +919,8 @@ async fn downstream_api_models_cancellation_releases_the_directory_lease() {
         loop {
             let snapshot = fixture
                 .app_state()
-                .api_key_governance()
-                .get_api_key_governance_snapshot(fixture.downstream_key_id())
+                .user_governance()
+                .snapshot(fixture.downstream_user_id())
                 .await
                 .unwrap();
             if snapshot.current_concurrency == 0 {

@@ -124,6 +124,7 @@ pub(super) fn decode_projection(
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn decode_account(
     row: CreditAccountRow,
     projection: CreditBalanceProjectionRow,

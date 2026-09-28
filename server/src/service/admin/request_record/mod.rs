@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use chrono::Utc;
 use cyder_database::{
@@ -11,6 +11,7 @@ use cyder_database::{
     },
     request_artifact::{PersistedRequestArtifactV4, RequestArtifactV4Repository},
     runtime::DatabaseRuntime,
+    user::UserRepository,
 };
 use cyder_domain::{
     channel::{ChannelApiId, ChannelType},
@@ -67,7 +68,7 @@ pub struct RequestRecordListFiltersInput {
     pub request_source: Option<RequestRecordSourceFilter>,
     pub request_id: Option<String>,
     pub client_request_id: Option<String>,
-    pub api_key_id: Option<i64>,
+    pub user_id: Option<i64>,
     pub provider_id: Option<i64>,
     pub model_id: Option<i64>,
     pub channel_type: Option<ChannelType>,
@@ -122,7 +123,8 @@ impl RequestRecordListFiltersInput {
             }),
             request_id: self.request_id,
             client_request_id: self.client_request_id,
-            api_key_id: self.api_key_id,
+            api_key_id: None,
+            user_id: self.user_id,
             provider_id: self.provider_id,
             model_id: self.model_id,
             channel_type: self.channel_type.map(|value| value.as_str().to_string()),
@@ -192,7 +194,7 @@ pub struct RequestRecordListInput {
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub(crate) struct RequestRecordListView {
-    items: Vec<RequestSummaryV2>,
+    items: Vec<ManagerRequestSummary>,
     next_cursor: Option<String>,
     page: Option<i64>,
     page_size: Option<i64>,
@@ -201,9 +203,17 @@ pub(crate) struct RequestRecordListView {
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
-pub(crate) struct RequestRecordDetailView {
+struct ManagerRequestSummary {
     #[serde(flatten)]
     request: RequestSummaryV2,
+    user_id: i64,
+    user_name: String,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+pub(crate) struct RequestRecordDetailView {
+    #[serde(flatten)]
+    request: ManagerRequestSummary,
     usage_quantities: Vec<RequestUsageQuantityV2>,
     image_results: Vec<RequestImageResultV2>,
     cost_components: Vec<RequestCostComponentV2>,
@@ -229,6 +239,33 @@ pub struct RequestRecordReadService {
 impl RequestRecordReadService {
     pub(crate) fn new(database: Arc<DatabaseRuntime>) -> Self {
         Self { database }
+    }
+
+    async fn with_user_attribution(
+        &self,
+        items: Vec<RequestSummaryV2>,
+    ) -> Result<Vec<ManagerRequestSummary>, RequestRecordReadError> {
+        let ids = items.iter().map(|item| item.record_id).collect::<Vec<_>>();
+        let attributions = UserRepository::request_attributions(&self.database, &ids).await?;
+        let mut by_record = attributions
+            .into_iter()
+            .map(|item| (item.record_id, item))
+            .collect::<HashMap<_, _>>();
+        items
+            .into_iter()
+            .map(|request| {
+                let user = by_record.remove(&request.record_id).ok_or_else(|| {
+                    RequestRecordReadError::Persistence(PersistenceError::DatabaseFatal(Some(
+                        format!("request {} has no User attribution", request.record_id),
+                    )))
+                })?;
+                Ok(ManagerRequestSummary {
+                    request,
+                    user_id: user.user_id,
+                    user_name: user.nickname,
+                })
+            })
+            .collect()
     }
 
     pub(crate) async fn list(
@@ -265,7 +302,7 @@ impl RequestRecordReadService {
             )
             .await?;
             return Ok(RequestRecordListView {
-                items,
+                items: self.with_user_attribution(items).await?,
                 next_cursor: None,
                 page: Some(page),
                 page_size: Some(page_size),
@@ -281,7 +318,7 @@ impl RequestRecordReadService {
             let item = QueryV2Repository::get_request(&self.database, request_id).await?;
             return Ok(RequestRecordListView {
                 snapshot_at: Some(item.received_at),
-                items: vec![item],
+                items: self.with_user_attribution(vec![item]).await?,
                 next_cursor: None,
                 page: None,
                 page_size: None,
@@ -314,7 +351,7 @@ impl RequestRecordReadService {
         Ok(RequestRecordListView {
             snapshot_at: Some(cutoff.received_at),
             next_cursor: next.map(format_cursor),
-            items,
+            items: self.with_user_attribution(items).await?,
             page: None,
             page_size: None,
             total: None,
@@ -351,8 +388,9 @@ impl RequestRecordReadService {
             ),
             QueryV2Repository::load_diagnostics(&self.database, request.record_id),
         )?;
+        let mut projected = self.with_user_attribution(vec![request]).await?;
         Ok(RequestRecordDetailView {
-            request,
+            request: projected.remove(0),
             usage_quantities,
             image_results,
             cost_components,

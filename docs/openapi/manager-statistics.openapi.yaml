@@ -59,7 +59,7 @@ paths:
         granularity, top-ten ranks. Provider and model filters are exclusive.
       requestBody:
         required: true
-        content: { application/json: { schema: { $ref: '#/components/schemas/UsageRequest' }, examples: { filtered: { value: { range: { start_ms: 1756684800000, end_ms: 1756771200000 }, filters: { api_key_id: 12, wallet: DEBIT }, metric: WALLET_DEBIT } } } } }
+        content: { application/json: { schema: { $ref: '#/components/schemas/UsageRequest' }, examples: { filtered: { value: { range: { start_ms: 1756684800000, end_ms: 1756771200000 }, filters: { user_id: 12, wallet: DEBIT }, metric: WALLET_DEBIT } } } } }
       responses:
         '200': { $ref: '#/components/responses/PageSuccess' }
         '400': { $ref: '#/components/responses/RangeError' }
@@ -81,7 +81,7 @@ components:
     Preset: { type: string, enum: [TODAY, YESTERDAY, THIS_WEEK, LAST_SEVEN_DAYS, LAST_THIRTY_DAYS, THIS_MONTH, LAST_MONTH] }
     Granularity: { type: string, enum: [FIVE_MINUTE, HOUR, DAY, MONTH] }
     MoneyMetric: { type: string, enum: [VALUATION, COST, WALLET_DEBIT] }
-    EntityKind: { type: string, enum: [PROVIDER, MODEL, API_KEY] }
+    EntityKind: { type: string, enum: [PROVIDER, MODEL, USER] }
     Range:
       type: object
       additionalProperties: false
@@ -114,7 +114,7 @@ components:
       properties:
         provider_id: { type: [integer, 'null'], format: int64, minimum: 1 }
         model_id: { type: [integer, 'null'], format: int64, minimum: 1 }
-        api_key_id: { type: [integer, 'null'], format: int64, minimum: 1 }
+        user_id: { type: [integer, 'null'], format: int64, minimum: 1 }
         protocol: { type: [string, 'null'], enum: [OPENAI, RESPONSES, ANTHROPIC, GEMINI, null] }
         operation: { type: [string, 'null'], enum: [CONVERSATION, IMAGE_GENERATION, IMAGE_EDIT, EMBEDDING, RERANK, COUNT_TOKENS, null] }
         wallet: { type: string, enum: [ALL, DEBIT, NO_DEBIT], default: ALL }
@@ -307,8 +307,8 @@ components:
         projection: { $ref: '#/components/schemas/Projection' }
         resources:
           type: object
-          required: [providers, models, api_keys]
-          properties: { providers: { type: integer }, models: { type: integer }, api_keys: { type: integer } }
+          required: [providers, models, users, enabled_users]
+          properties: { providers: { type: integer }, models: { type: integer }, users: { type: integer }, enabled_users: { type: integer } }
         lifetime:
           type: object
           required: [request_count, success_count, error_count, cancelled_count, uncached_input_sum, cache_write_input_sum, cache_read_input_sum, output_sum, cache_ratio_read_sum, cache_ratio_input_sum, cache_ratio_valid_count]
@@ -347,23 +347,23 @@ components:
           properties:
             request:
               type: object
-              required: [combination_count, combination_ttft, api_key_count]
+              required: [combination_count, combination_ttft, user_count]
               properties:
                 combination_count: { type: array, items: { $ref: '#/components/schemas/RequestRank' } }
                 combination_ttft: { type: array, items: { $ref: '#/components/schemas/RequestRank' } }
-                api_key_count: { type: array, items: { $ref: '#/components/schemas/RequestRank' } }
+                user_count: { type: array, items: { $ref: '#/components/schemas/RequestRank' } }
             token:
               type: object
-              required: [combination, api_key]
+              required: [combination, user]
               properties:
                 combination: { type: array, items: { $ref: '#/components/schemas/TokenRank' } }
-                api_key: { type: array, items: { $ref: '#/components/schemas/TokenRank' } }
+                user: { type: array, items: { $ref: '#/components/schemas/TokenRank' } }
             money:
               type: object
-              required: [combination, api_key]
+              required: [combination, user]
               properties:
                 combination: { type: array, items: { $ref: '#/components/schemas/MoneyRank' } }
-                api_key: { type: array, items: { $ref: '#/components/schemas/MoneyRank' } }
+                user: { type: array, items: { $ref: '#/components/schemas/MoneyRank' } }
     ContextEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/Context' } } }
     ResolveEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/ResolvedRange' } } }
     PageEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/Page' } } }

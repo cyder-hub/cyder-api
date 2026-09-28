@@ -9,10 +9,10 @@
         @select="$emit('selectFilter', $event)"
       />
       <FilterSelect
-        :label="t('recordPage.filter.apiKeyIdLabel')"
-        :model-value="filters.api_key_id || 'ALL'"
-        :options="withAll(apiKeyOptions)"
-        @update:model-value="select('api_key_id', $event === 'ALL' ? '' : $event)"
+        :label="t('recordPage.filter.userIdLabel')"
+        :model-value="filters.user_id || 'ALL'"
+        :options="withAll(userOptions)"
+        @update:model-value="select('user_id', $event === 'ALL' ? '' : $event)"
       />
       <FilterSelect
         :label="t('recordPage.filter.statusLabel')"
@@ -32,6 +32,11 @@
         :options="withAll(logicalModelOptions)"
         @update:model-value="select('logical_model_id', $event === 'ALL' ? '' : $event)"
       />
+    </div>
+    <div class="mt-2 flex flex-wrap items-center gap-2">
+      <Input :model-value="userSearch" class="w-full sm:w-64" :aria-label="t('recordPage.filter.searchUsers')" :placeholder="t('recordPage.filter.searchUsers')" @update:model-value="$emit('updateUserSearch', String($event))" @keydown.enter="$emit('searchUsers')" />
+      <Button variant="outline" size="sm" @click="$emit('searchUsers')">{{ t('recordPage.filter.searchUsers') }}</Button>
+      <Button v-if="moreUsers" variant="ghost" size="sm" @click="$emit('moreUsers')">{{ t('recordPage.filter.moreUsers') }}</Button>
     </div>
 
     <div class="mt-3 flex flex-wrap items-center justify-between gap-3">
@@ -135,7 +140,9 @@ const props = defineProps<{
   providerOptions: FilterOption[];
   modelOptions: FilterOption[];
   logicalModelOptions: FilterOption[];
-  apiKeyOptions: FilterOption[];
+  userOptions: FilterOption[];
+  userSearch: string;
+  moreUsers: boolean;
   credentialOptions: FilterOption[];
 }>();
 const emit = defineEmits<{
@@ -145,6 +152,9 @@ const emit = defineEmits<{
   apply: [];
   reset: [];
   removeFilter: [key: keyof RecordFilters];
+  updateUserSearch: [value: string];
+  searchUsers: [];
+  moreUsers: [];
 }>();
 
 const { t, te } = useI18n();
@@ -201,7 +211,7 @@ const optionSets = computed<Record<string, FilterOption[]>>(() => ({
   provider_id: withAll(props.providerOptions),
   model_id: withAll(props.modelOptions),
   logical_model_id: withAll(props.logicalModelOptions),
-  api_key_id: withAll(props.apiKeyOptions),
+  user_id: withAll(props.userOptions),
   channel_type: channelTypeOptions.value,
   api_id: channelApiOptions.value,
   provider_credential_id: withAll(props.credentialOptions),
@@ -215,7 +225,7 @@ const optionSets = computed<Record<string, FilterOption[]>>(() => ({
 }));
 const FILTER_LABEL_KEYS: Record<keyof RecordFilters, string> = {
   request_source: "requestSourceLabel",
-  request_id: "requestIdLabel", client_request_id: "clientRequestIdLabel", api_key_id: "apiKeyIdLabel",
+  request_id: "requestIdLabel", client_request_id: "clientRequestIdLabel", user_id: "userIdLabel",
   provider_id: "providerIdLabel", model_id: "modelIdLabel", channel_type: "channelTypeLabel",
   api_id: "apiIdLabel", provider_credential_id: "providerCredentialIdLabel", logical_model_id: "logicalModelIdLabel",
   requested_model_namespace: "requestedNamespaceLabel", requested_model_variant: "requestedVariantLabel",

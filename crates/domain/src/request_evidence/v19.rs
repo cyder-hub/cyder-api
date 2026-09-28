@@ -323,4 +323,4 @@ impl<'a> From<&'a EvidenceEnvelopeV19Input> for CanonicalEnvelopeV19<'a> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

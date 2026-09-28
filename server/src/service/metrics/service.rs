@@ -447,6 +447,7 @@ mod statistics_recovery_tests {
             api_key_id: 50,
             completed_at: 120010,
             credit_account: None,
+            user_account: None,
             final_error_stage: None,
             response_visibility: ResponseVisibility::Unknown,
         };

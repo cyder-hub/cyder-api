@@ -24,6 +24,14 @@ struct SettlementProjectionRowV2 {
     created_at: i64,
 }
 
+#[derive(Clone, Debug, QueryableByName)]
+struct UserProjectionAccountRow {
+    #[diesel(sql_type = BigInt)]
+    id: i64,
+    #[diesel(sql_type = BigInt)]
+    created_at: i64,
+}
+
 fn settlement_status(value: &str) -> Result<CreditSettlementStatus, CreditAccountRepositoryError> {
     match value {
         "SETTLED" => Ok(CreditSettlementStatus::Settled),
@@ -34,18 +42,19 @@ fn settlement_status(value: &str) -> Result<CreditSettlementStatus, CreditAccoun
 }
 
 fn replay_projection(
-    account: &CreditAccountRow,
+    account_id: i64,
+    account_created_at: i64,
     transactions: &[CreditTransactionRow],
     receipts: &[CreditAdjustmentReceiptRow],
     settlements: &[SettlementProjectionRowV2],
 ) -> Result<CreditBalanceProjectionRow, CreditAccountRepositoryError> {
-    let mut updated_at = account.created_at;
+    let mut updated_at = account_created_at;
     let mut transaction_by_operation = HashMap::with_capacity(receipts.len());
     let mut transaction_by_request = HashMap::with_capacity(settlements.len());
     let mut entries = Vec::with_capacity(transactions.len());
     let mut previous_key = None;
     for transaction in transactions {
-        if transaction.credit_account_id != account.id {
+        if transaction.credit_account_id != account_id {
             return Err(integrity(
                 "CreditTransaction does not belong to projection account",
             ));
@@ -80,7 +89,7 @@ fn replay_projection(
     let mut receipt_by_operation = HashMap::with_capacity(receipts.len());
     for row in receipts {
         let receipt = decode_receipt(row.clone())?;
-        if receipt.credit_account_id != account.id
+        if receipt.credit_account_id != account_id
             || receipt_by_operation
                 .insert(receipt.operation_id.clone(), receipt.clone())
                 .is_some()
@@ -163,7 +172,7 @@ fn replay_projection(
 
     let rebuilt = rebuild_credit_balance(&entries, &settlement_entries)?;
     Ok(CreditBalanceProjectionRow {
-        credit_account_id: account.id,
+        credit_account_id: account_id,
         revision: rebuilt.revision,
         available_amount_picos: rebuilt.available_amount_picos,
         consumed_amount_picos: rebuilt.consumed_amount_picos,
@@ -174,6 +183,109 @@ fn replay_projection(
 }
 
 impl CreditAccountRepository {
+    /// Audits a User-owned wallet without reading the retired Key owner column.
+    pub async fn audit_user_projection(
+        database: &DatabaseRuntime,
+        account_id: i64,
+    ) -> Result<CreditProjectionAudit, CreditAccountRepositoryError> {
+        validate_positive_id(account_id, "account_id must be positive")?;
+        database.run_domain_error(DatabaseWorkload::Background, move |connection| Box::pin(async move {
+            credit_snapshot_transaction!(connection as conn, {
+                let account = diesel_async::RunQueryDsl::get_result::<UserProjectionAccountRow>(
+                    diesel::sql_query("SELECT id,created_at FROM credit_account WHERE id=$1 AND user_id IS NOT NULL")
+                        .bind::<BigInt,_>(account_id), &mut *conn,
+                ).await.optional().map_err(|source| db_error("audit User CreditAccount", source))?
+                    .ok_or(CreditAccountRepositoryError::AccountNotFound(account_id))?;
+                let transactions = diesel_async::RunQueryDsl::load::<CreditTransactionRowDb>(
+                    credit_transaction::table
+                        .filter(credit_transaction::dsl::credit_account_id.eq(account_id))
+                        .order((credit_transaction::dsl::created_at.asc(),credit_transaction::dsl::id.asc()))
+                        .select(CreditTransactionRowDb::as_select()), &mut *conn,
+                ).await.map_err(|source| db_error("audit User CreditTransactions", source))?
+                    .into_iter().map(|row| row.from_db()).collect::<Vec<_>>();
+                let receipts = diesel_async::RunQueryDsl::load::<CreditAdjustmentReceiptRowDb>(
+                    credit_adjustment_receipt::table
+                        .filter(credit_adjustment_receipt::dsl::credit_account_id.eq(account_id))
+                        .select(CreditAdjustmentReceiptRowDb::as_select()), &mut *conn,
+                ).await.map_err(|source| db_error("audit User CreditAdjustmentReceipts", source))?
+                    .into_iter().map(|row| row.from_db()).collect::<Vec<_>>();
+                let settlements = diesel_async::RunQueryDsl::load::<SettlementProjectionRowV2>(
+                    diesel::sql_query("SELECT request_record_id,status,converted_amount_picos,unknown_exposure_added,created_at FROM credit_settlement WHERE credit_account_id=$1 ORDER BY created_at,request_record_id")
+                        .bind::<BigInt,_>(account_id), &mut *conn,
+                ).await.map_err(|source| db_error("audit User CreditSettlements", source))?;
+                let stored_row = diesel_async::RunQueryDsl::first::<CreditBalanceProjectionRowDb>(
+                    credit_balance_projection::table
+                        .filter(credit_balance_projection::dsl::credit_account_id.eq(account_id))
+                        .select(CreditBalanceProjectionRowDb::as_select()), &mut *conn,
+                ).await.optional().map_err(|source| db_error("audit User CreditBalanceProjection", source))?
+                    .map(|row| row.from_db())
+                    .ok_or_else(|| integrity("User CreditAccount is missing its projection"))?;
+                let expected_row = replay_projection(account.id, account.created_at, &transactions, &receipts, &settlements)?;
+                let consistent = projection_rows_equal(&stored_row,&expected_row);
+                Ok(CreditProjectionAudit {
+                    stored: decode_projection(stored_row)?,
+                    expected: decode_projection(expected_row)?,
+                    transaction_count: transactions.len(),
+                    settlement_count: settlements.len(),
+                    consistent,
+                })
+            })
+        })).await
+    }
+
+    pub async fn rebuild_user_projection(
+        database: &DatabaseRuntime,
+        account_id: i64,
+    ) -> Result<CreditProjectionAudit, CreditAccountRepositoryError> {
+        validate_positive_id(account_id, "account_id must be positive")?;
+        let backend = database.backend();
+        database.run_domain_error(DatabaseWorkload::Background, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, {
+                use diesel_async::AsyncConnection;
+                conn.transaction(async move |conn| {
+                    acquire_scope_lock!(conn, backend, advisory_key(ACCOUNT_LOCK_NAMESPACE, account_id));
+                    let account_query = if backend == DatabaseBackendKind::Postgres {
+                        "SELECT id,created_at FROM credit_account WHERE id=$1 AND user_id IS NOT NULL FOR UPDATE"
+                    } else {
+                        "SELECT id,created_at FROM credit_account WHERE id=$1 AND user_id IS NOT NULL"
+                    };
+                    let account = diesel_async::RunQueryDsl::get_result::<UserProjectionAccountRow>(
+                        diesel::sql_query(account_query).bind::<BigInt,_>(account_id), &mut *conn,
+                    ).await.optional().map_err(|source| db_error("rebuild User CreditAccount", source))?
+                        .ok_or(CreditAccountRepositoryError::AccountNotFound(account_id))?;
+                    let stored_row = load_locked_projection_row!(conn, backend, account_id);
+                    let transactions = diesel_async::RunQueryDsl::load::<CreditTransactionRowDb>(
+                        credit_transaction::table
+                            .filter(credit_transaction::dsl::credit_account_id.eq(account_id))
+                            .order((credit_transaction::dsl::created_at.asc(),credit_transaction::dsl::id.asc()))
+                            .select(CreditTransactionRowDb::as_select()), &mut *conn,
+                    ).await.map_err(|source| db_error("rebuild User CreditTransactions", source))?
+                        .into_iter().map(|row| row.from_db()).collect::<Vec<_>>();
+                    let receipts = diesel_async::RunQueryDsl::load::<CreditAdjustmentReceiptRowDb>(
+                        credit_adjustment_receipt::table
+                            .filter(credit_adjustment_receipt::dsl::credit_account_id.eq(account_id))
+                            .select(CreditAdjustmentReceiptRowDb::as_select()), &mut *conn,
+                    ).await.map_err(|source| db_error("rebuild User CreditAdjustmentReceipts", source))?
+                        .into_iter().map(|row| row.from_db()).collect::<Vec<_>>();
+                    let settlements = diesel_async::RunQueryDsl::load::<SettlementProjectionRowV2>(
+                        diesel::sql_query("SELECT request_record_id,status,converted_amount_picos,unknown_exposure_added,created_at FROM credit_settlement WHERE credit_account_id=$1 ORDER BY created_at,request_record_id")
+                            .bind::<BigInt,_>(account_id), &mut *conn,
+                    ).await.map_err(|source| db_error("rebuild User CreditSettlements", source))?;
+                    let rebuilt_row = replay_projection(account.id, account.created_at, &transactions, &receipts, &settlements)?;
+                    let was_consistent = projection_rows_equal(&stored_row, &rebuilt_row);
+                    replace_projection!(conn, &rebuilt_row);
+                    Ok(CreditProjectionAudit {
+                        stored: decode_projection(stored_row)?,
+                        expected: decode_projection(rebuilt_row)?,
+                        transaction_count: transactions.len(),
+                        settlement_count: settlements.len(),
+                        consistent: was_consistent,
+                    })
+                }).await
+            })
+        })).await
+    }
+
     pub async fn audit_projection(
         database: &DatabaseRuntime,
         account_id: i64,
@@ -249,8 +361,7 @@ impl CreditAccountRepository {
                             .map_err(|source| db_error("audit CreditBalanceProjection", source))?
                             .map(|row| row.from_db())
                             .ok_or_else(|| integrity("CreditAccount is missing its projection"))?;
-                        let expected_row =
-                            replay_projection(&account, &transactions, &receipts, &settlements)?;
+                        let expected_row = replay_projection(account.id, account.created_at, &transactions, &receipts, &settlements)?;
                         let consistent = projection_rows_equal(&stored_row, &expected_row);
                         Ok(CreditProjectionAudit {
                             stored: decode_projection(stored_row)?,
@@ -340,7 +451,8 @@ impl CreditAccountRepository {
                             .await
                             .map_err(|source| db_error("rebuild CreditSettlements", source))?;
                             let rebuilt_row = replay_projection(
-                                &account,
+                                account.id,
+                                account.created_at,
                                 &transactions,
                                 &receipts,
                                 &settlements,
@@ -401,8 +513,14 @@ mod tests {
             created_at: 2,
         };
 
-        let projection = replay_projection(&account, &[transaction], &[], &[settlement])
-            .expect("partial settlement is a valid known debit plus unknown exposure");
+        let projection = replay_projection(
+            account.id,
+            account.created_at,
+            &[transaction],
+            &[],
+            &[settlement],
+        )
+        .expect("partial settlement is a valid known debit plus unknown exposure");
         assert_eq!(projection.revision, 1);
         assert_eq!(projection.available_amount_picos, -28);
         assert_eq!(projection.consumed_amount_picos, 28);

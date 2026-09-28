@@ -175,6 +175,9 @@ const recordItem = (index) => ({
   record_id: 500 + index,
   request_id: index === 0 ? "r102-browser-request" : `r102-browser-request-${index}`,
   api_key_id: 91,
+  api_key_name: "image-key",
+  user_id: 11,
+  user_name: "Image User",
   operation: "IMAGE_GENERATION",
   status: "SUCCESS",
   terminal_stage: "downstream_send",
@@ -356,6 +359,7 @@ const state = {
   artifactAborted: false,
   browserErrors: [],
   browserRequests: [],
+  recordQueries: [],
 };
 
 const mime = new Map([
@@ -481,7 +485,13 @@ const server = createServer(async (req, res) => {
     return json(res, 200, rateCards);
   }
   if (path === "/ai/manager/api/rate-card/301") return json(res, 200, primaryRateCard);
+  if (path === "/ai/manager/api/statistics/context") return json(res, 200, {
+    timezone: "UTC", server_time_ms: now, max_range_days: 366, max_points: 1000,
+    presets: [], granularities: [], entity_kind: "USER",
+    options: { items: [{ id: 11, name: "Image User", deleted: false }], next_offset: null },
+  });
   if (path === "/ai/manager/api/request-records") {
+    state.recordQueries.push(url.searchParams.toString());
     return json(res, 200, {
       items: recordItems,
       next_cursor: null,
@@ -789,6 +799,16 @@ try {
     );
     const recordTableText = await evaluate(
       "document.querySelector(\"[data-scroll-owner='table'] tbody\")?.innerText ?? ''",
+    );
+    assert.equal(recordTableText.includes("Image User"), true, "Record rows show User attribution");
+    await navigate("record?user_id=11", 1440, 900, false);
+    await waitFor(
+      "document.querySelectorAll(\"[data-scroll-owner='table'] tbody tr\").length >= 2",
+      "User-filtered record rows",
+    );
+    assert.ok(
+      state.recordQueries.some((query) => new URLSearchParams(query).get("user_id") === "11"),
+      `Record User route must reach the Manager filter: ${JSON.stringify(state.recordQueries)}`,
     );
     assert.equal(
       recordTableText.includes("r102-browser-request"),

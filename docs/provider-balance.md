@@ -1,6 +1,6 @@
 # Provider 与 API Key 余额查询
 
-Cyder 提供两条相互独立的余额能力：管理员在 Provider 页面手工批量查询外部上游余额；下游调用方用自己的 Cyder API Key 读取本平台已入账的信用账户余额。两者都是只读即时视图，不参与生成路由，也不保存查询结果。
+Cyder 提供两条相互独立的余额能力：管理员在 Provider 页面手工批量查询外部上游余额；下游调用方用自己的 Cyder API Key 读取该 Key 所属 User 的已入账钱包余额。两者都是只读即时视图，不参与生成路由，也不保存查询结果。
 
 ## Provider 外部余额查询
 
@@ -124,7 +124,7 @@ OpenRouter 官方 Credits 接口是 `GET https://openrouter.ai/api/v1/credits`�
 
 一个 Cyder 实例也可以作为另一个实例的只读余额上游：将完整 URL 配为 `https://gateway.example{base_path}/account/balance`，使用 `BEARER_API_KEY`，把 B 实例发行的下游 API Key 保存为 A 的普通 Provider Credential，并使用 `num("/balance")`。显示币种仍由 A 手工配置，必须与 B 返回账户币种保持一致；Channel 不参与这条调用。
 
-## 本平台 API Key 自助余额
+## 本平台 User 钱包自助余额
 
 下游调用方使用自己的当前 API Key：
 
@@ -151,10 +151,10 @@ Authorization: Bearer cyder-...
 | --- | --- | --- |
 | 400 | `INVALID_REQUEST` | 带有非空 query 参数 |
 | 401 | `INVALID_API_KEY` | Bearer 缺失/畸形，Key 未知、已删除或 credential 已撤销 |
-| 403 | `API_KEY_DISABLED` / `API_KEY_EXPIRED` | 当前 Key 停用或过期 |
+| 403 | `API_KEY_DISABLED` / `API_KEY_EXPIRED` | 当前 Key 或所属 User 停用，或 Key 过期 |
 | 503 | `ACCOUNT_UNAVAILABLE` / `SERVICE_UNAVAILABLE` | 账户/投影缺失，或进程正在关闭/数据库不可用 |
 
-所有响应都带 `Cache-Control: no-store`，401 另带 `WWW-Authenticate: Bearer`。该读取使用当前 credential hash、Key 生命周期和账户/投影的一条 SQL snapshot；它不经过生成 ACL、RPM、并发或请求/token 配额，不创建 RequestRecord、UsageFact、CostFact、信用流水或 Evidence，也不修改账户。它只显示已经进入持久投影的 available balance，不包含尚未生成或尚未入账的实时费用。
+所有响应都带 `Cache-Control: no-store`，401 另带 `WWW-Authenticate: Bearer`。该读取使用当前 credential hash、Key/User 启用状态、Key 过期状态与 User 钱包投影的持久快照；它不经过生成 ACL 或 User RPM/并发准入，不创建 RequestRecord、UsageFact、CostFact、信用流水或 Evidence，也不修改钱包。它只显示已经入账的 available balance，不包含尚未生成或尚未入账的实时费用。不存在独立的 Key 钱包。
 
 ## R10.2 切换与回退
 

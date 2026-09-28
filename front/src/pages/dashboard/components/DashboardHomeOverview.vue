@@ -124,7 +124,8 @@ const groups = ["token", "request", "money", "ttft"] as const;
         <div v-for="item in [
           { key: 'providers', label: t('homeStats.providers'), value: data.resources.providers },
           { key: 'models', label: t('homeStats.models'), value: data.resources.models },
-          { key: 'api_keys', label: t('homeStats.apiKeys'), value: data.resources.api_keys },
+          { key: 'users', label: t('homeStats.users'), value: data.resources.users },
+          { key: 'enabled_users', label: t('homeStats.enabledUsers'), value: data.resources.enabled_users },
         ]" :key="item.key" class="min-w-0">
           <p class="text-xs text-muted-foreground">{{ item.label }}</p>
           <p class="mt-1 text-xl font-semibold tabular-nums">{{ integer(item.value) }}</p>

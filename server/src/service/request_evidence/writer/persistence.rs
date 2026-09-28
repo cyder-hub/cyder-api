@@ -5,6 +5,7 @@ pub(super) enum TerminalPersistOutcome {
     Inserted {
         request_record_id: i64,
         credit_account: Option<CreditAccountSnapshot>,
+        user_account: Option<UserAccountSnapshot>,
     },
     AlreadyPersisted,
     Conflict,
@@ -72,6 +73,23 @@ impl TerminalPersistenceError {
                 category: EvidenceErrorCategory::Invariant,
                 transient: false,
             },
+        }
+    }
+
+    fn from_store_v20(error: TerminalStoreV20Error) -> Self {
+        match error {
+            TerminalStoreV20Error::Persistence(error) => Self::from_persistence(error),
+            TerminalStoreV20Error::Graph(error) => Self::from_store_v19(error),
+            TerminalStoreV20Error::InvalidInput => Self {
+                category: EvidenceErrorCategory::Validation,
+                transient: false,
+            },
+            TerminalStoreV20Error::OwnerMismatch | TerminalStoreV20Error::IdempotencyConflict => {
+                Self {
+                    category: EvidenceErrorCategory::Invariant,
+                    transient: false,
+                }
+            }
         }
     }
 
@@ -176,6 +194,7 @@ impl EvidencePersister for RepositoryEvidencePersister {
                     Err(error) => Err(TerminalPersistenceError::from_store_v18(error)),
                 }
             }
+            #[cfg(test)]
             TerminalRequestInput::V19(value) => {
                 match TerminalStoreV19::persist(self.database.as_ref(), value.clone()).await {
                     Ok(cyder_database::terminal_v19::TerminalPersistOutcomeV19::Inserted) => {
@@ -190,9 +209,42 @@ impl EvidencePersister for RepositoryEvidencePersister {
                     Err(error) => Err(TerminalPersistenceError::from_store_v19(error)),
                 }
             }
+            TerminalRequestInput::V20(value) => {
+                match TerminalStoreV20::persist(self.database.as_ref(), value.clone()).await {
+                    Ok(cyder_database::terminal_v20::TerminalPersistOutcomeV20::Inserted) => {
+                        Ok(true)
+                    }
+                    Ok(cyder_database::terminal_v20::TerminalPersistOutcomeV20::Existing) => {
+                        Ok(false)
+                    }
+                    Err(TerminalStoreV20Error::IdempotencyConflict) => {
+                        return Ok(TerminalPersistOutcome::Conflict);
+                    }
+                    Err(error) => Err(TerminalPersistenceError::from_store_v20(error)),
+                }
+            }
         };
         match outcome {
             Ok(true) => {
+                if let TerminalRequestInput::V20(value) = input {
+                    let user_account = UserRepository::get(
+                        self.database.as_ref(),
+                        value.envelope.user_identity().user_id(),
+                    )
+                    .await
+                    .map_err(|_| TerminalPersistenceError {
+                        category: EvidenceErrorCategory::Invariant,
+                        transient: false,
+                    })?;
+                    return Ok(TerminalPersistOutcome::Inserted {
+                        request_record_id: input.record_id(),
+                        credit_account: None,
+                        user_account: Some(user_account),
+                    });
+                }
+                #[cfg(not(test))]
+                unreachable!("V20 is the only production terminal input");
+                #[cfg(test)]
                 let credit_account = match input
                     .request_record()
                     .execution
@@ -210,9 +262,11 @@ impl EvidencePersister for RepositoryEvidencePersister {
                     })?,
                     None => None,
                 };
+                #[cfg(test)]
                 Ok(TerminalPersistOutcome::Inserted {
                     request_record_id: input.record_id(),
                     credit_account,
+                    user_account: None,
                 })
             }
             Ok(false) => Ok(TerminalPersistOutcome::AlreadyPersisted),
@@ -280,6 +334,7 @@ pub(super) async fn process_submission(
             Ok(TerminalPersistOutcome::Inserted {
                 request_record_id,
                 credit_account,
+                user_account,
             }) => {
                 record_recoveries(&submission.shared, &transient_categories, attempt_count);
                 let credit_lease = submission.take_credit_lease();
@@ -292,6 +347,7 @@ pub(super) async fn process_submission(
                         .received_at()
                         .saturating_add(input.total_duration_ms()),
                     credit_account,
+                    user_account,
                     #[cfg(test)]
                     final_error_stage: None,
                     #[cfg(test)]

@@ -14,5 +14,5 @@ VALUES(33,32,12,1,'FREE',NULL,1),(41,40,20,1,'METERED',600,1),(43,42,22,1,'METER
 INSERT INTO fx_rate_observation(id,kind,observed_at,server_local_date,idempotency_sha256,manual_reason)
 VALUES(80,'MANUAL',1790035200000,'2026-09-22',X'8080808080808080808080808080808080808080808080808080808080808080','fixture only');
 INSERT INTO fx_rate_fact(id,observation_id,ordinal,base_currency,quote_currency,rate_numerator,rate_denominator,derivation,effective_at)
-VALUES(81,80,0,'EUR','USD',2,1,'MANUAL',1790035200000);
+VALUES(81,80,0,'EUR','USD',2,1,'DIRECT',1790035200000);
 COMMIT;

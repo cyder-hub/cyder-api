@@ -12,6 +12,9 @@ use cyder_domain::{
 use std::time::Duration;
 
 mod boundary;
+#[path = "../../../../../crates/database/tests/fixtures/user_foundation_transition/mod.rs"]
+#[allow(dead_code)]
+mod user_transition;
 
 fn dispatch(mode: AccountingMode, binding: Option<i64>) -> AccountingDispatchTarget {
     AccountingDispatchTarget {
@@ -23,7 +26,8 @@ fn dispatch(mode: AccountingMode, binding: Option<i64>) -> AccountingDispatchTar
 }
 
 async fn account(db: &TestDatabase, status: &str, balance: i64) {
-    db.execute_batch(format!("BEGIN; INSERT INTO api_key(id,current_version_id,current_name,revision,created_at,updated_at) VALUES(2,3,'accounting',0,1,1); INSERT INTO api_key_version(id,api_key_id,version_no,name,is_enabled,default_action,created_at) VALUES(3,2,1,'accounting',TRUE,'ALLOW',1); INSERT INTO credit_account(id,api_key_id,currency_code,status,revision,created_at,updated_at,closed_at) VALUES(4,2,'USD','{status}',0,1,1,CASE WHEN '{status}'='CLOSED' THEN 1 ELSE NULL END); INSERT INTO credit_balance_projection(credit_account_id,revision,available_amount_picos,consumed_amount_picos,unknown_exposure_count,updated_at) VALUES(4,0,{balance},0,0,1); INSERT INTO credit_transaction(id,credit_account_id,kind,amount_picos,created_at) SELECT 5,4,'OPENING_GRANT',{balance},1 WHERE {balance}>0; COMMIT;")).await.unwrap();
+    let hash = cyder_domain::api_key::hash_api_key("cyder-accounting-test");
+    db.execute_batch(format!("BEGIN; INSERT INTO api_key(id,current_version_id,current_name,revision,created_at,updated_at) VALUES(2,3,'accounting',0,1,1); INSERT INTO api_key_version(id,api_key_id,version_no,name,is_enabled,default_action,created_at) VALUES(3,2,1,'accounting',TRUE,'ALLOW',1); INSERT INTO api_key_credential(id,api_key_id,api_key_hash,key_prefix,key_last4,created_at) VALUES(6,2,'{hash}','cyder-acc','test',1); INSERT INTO credit_account(id,api_key_id,currency_code,status,revision,created_at,updated_at,closed_at) VALUES(4,2,'USD','{status}',0,1,1,CASE WHEN '{status}'='CLOSED' THEN 1 ELSE NULL END); INSERT INTO credit_balance_projection(credit_account_id,revision,available_amount_picos,consumed_amount_picos,unknown_exposure_count,updated_at) VALUES(4,0,{balance},0,0,1); INSERT INTO credit_transaction(id,credit_account_id,kind,amount_picos,created_at) SELECT 5,4,'OPENING_GRANT',{balance},1 WHERE {balance}>0; COMMIT;")).await.unwrap();
 }
 
 #[tokio::test]
@@ -42,6 +46,7 @@ async fn non_wallet_modes_never_depend_on_missing_empty_closed_or_unavailable_wa
         if case == 2 {
             account(&db, "CLOSED", 100).await;
         }
+        assert!(user_transition::apply(&db, false).unwrap());
         let state = create_test_app_state(db.clone()).await;
         if case == 3 {
             db.execute_batch("DROP TABLE credit_account").await.unwrap();
@@ -77,6 +82,7 @@ async fn mixed_wallet_and_unpriced_tool_keeps_the_wallet_lease_and_releases_on_p
     let db = TestDatabase::new_sqlite_default("accounting-mixed-admission.sqlite").await;
     card(&db, "USD", 20).await;
     account(&db, "OPEN", 100).await;
+    assert!(user_transition::apply(&db, false).unwrap());
     let state = create_test_app_state(db.clone()).await;
     let mut request = dispatch(AccountingMode::WalletOnly, Some(100));
     let mut tool = target(AccountingMode::CostOnly, None);

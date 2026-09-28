@@ -5,6 +5,8 @@ use cyder_domain::request_evidence::{
 use std::{sync::Arc, time::Duration};
 
 use axum::http::HeaderMap;
+use cyder_database::{api_key::ApiKeyRepository, user::UserKeyRepository};
+use cyder_domain::user::{UserGovernanceAdmissionError, UserIdentity, UserKeyOwnership};
 use reqwest::header::AUTHORIZATION;
 
 use super::request_query::ProxyQuery;
@@ -15,16 +17,18 @@ use {
         app_state::{AppState, AppStoreError},
         cache::types::{CacheApiKey, CacheModel, CacheProvider},
         request_evidence::RequestEvidenceHandle,
+        runtime::user_governance::UserRequestLeaseGuard,
     },
     crate::utils::acl::{ACL_EVALUATOR, AclDecision},
     cyder_domain::api_key::{
         ApiKeyAuthenticationState, ApiKeyGovernanceAdmissionError, ApiKeyRequestLease,
+        classify_api_key_authentication, hash_api_key,
     },
     cyder_domain::enums::DownstreamProtocol,
 };
 
 #[cfg(test)]
-use cyder_domain::api_key::{ApiKey, classify_api_key_authentication};
+use cyder_domain::api_key::ApiKey;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ApiKeyPosition {
@@ -48,6 +52,7 @@ impl ApiKeyPosition {
 pub(crate) struct ApiKeyCheckResult {
     pub api_key: Arc<CacheApiKey>,
     pub position: ApiKeyPosition,
+    pub user_identity: Option<UserIdentity>,
 }
 
 fn log_auth_request_accepted(
@@ -213,32 +218,153 @@ pub(crate) fn evaluate_access_control(
 pub async fn admit_api_key_request(
     app_state: &Arc<AppState>,
     api_key: &CacheApiKey,
-) -> Result<Option<ApiKeyRequestLease>, ProxyError> {
+) -> Result<UserRequestLeaseGuard, ProxyError> {
+    let ownership = authenticated_user_ownership(app_state, api_key).await?;
     app_state
-        .api_key_governance()
-        .try_begin_api_key_request(api_key)
+        .user_governance()
+        .begin_guard(ownership)
         .await
-        .map_err(|error| api_key_governance_error_to_proxy_error(api_key, error))
+        .map_err(|error| user_governance_error_to_proxy_error(api_key, error))
 }
 
 pub(super) async fn admit_api_key_request_with_evidence(
     app_state: &Arc<AppState>,
     api_key: &CacheApiKey,
     evidence: &RequestEvidenceHandle,
-) -> Result<Option<ApiKeyRequestLease>, ProxyError> {
-    match app_state
-        .api_key_governance()
-        .try_begin_api_key_request(api_key)
-        .await
-    {
+) -> Result<UserRequestLeaseGuard, ProxyError> {
+    let ownership = authenticated_user_ownership(app_state, api_key).await?;
+    match app_state.user_governance().begin_guard(ownership).await {
         Ok(guard) => {
             record_governance_diagnostic(evidence, DiagnosticDetailV5::GovernanceAdmitted);
             Ok(guard)
         }
         Err(error) => {
-            record_governance_diagnostic(evidence, governance_diagnostic_detail(&error));
-            Err(api_key_governance_error_to_proxy_error(api_key, error))
+            record_governance_diagnostic(evidence, user_governance_diagnostic_detail(&error));
+            Err(user_governance_error_to_proxy_error(api_key, error))
         }
+    }
+}
+
+async fn authenticated_user_ownership(
+    app_state: &Arc<AppState>,
+    api_key: &CacheApiKey,
+) -> Result<UserKeyOwnership, ProxyError> {
+    let current = UserKeyRepository::get_by_hash(app_state.database(), &api_key.api_key_hash)
+        .await
+        .map_err(|error| {
+            internal_error(
+                ExecutionStage::Authentication,
+                format!("failed to resolve Key owner: {error}"),
+            )
+        })?
+        .filter(|current| current.id == api_key.id)
+        .ok_or_else(|| {
+            authentication_error(
+                ProxyErrorCode::AuthenticationError,
+                "API key credential is no longer active",
+            )
+        })?;
+    let now = chrono::Utc::now().timestamp_millis();
+    if !current.is_enabled {
+        return Err(authentication_error(
+            ProxyErrorCode::ApiKeyDisabledError,
+            format!("API key '{}' is disabled", current.name),
+        ));
+    }
+    if current
+        .expires_at
+        .is_some_and(|expires_at| expires_at <= now)
+    {
+        return Err(authentication_error(
+            ProxyErrorCode::ApiKeyExpiredError,
+            format!("API key '{}' has expired", current.name),
+        ));
+    }
+    UserKeyOwnership::try_new(current.user_id, current.id).map_err(|error| {
+        internal_error(
+            ExecutionStage::Authentication,
+            format!("invalid Key ownership: {error}"),
+        )
+    })
+}
+
+fn user_governance_diagnostic_detail(error: &UserGovernanceAdmissionError) -> DiagnosticDetailV5 {
+    let rejected = match error {
+        UserGovernanceAdmissionError::Disabled => GovernanceRejectedDetailV1 {
+            dimension: GovernanceDimensionV1::UserEnabled,
+            limit: 1,
+            observed: 0,
+            retry_after_ms: None,
+        },
+        UserGovernanceAdmissionError::RateLimited {
+            limit,
+            current,
+            retry_after,
+        } => GovernanceRejectedDetailV1 {
+            dimension: GovernanceDimensionV1::Rpm,
+            limit: i64::from(*limit),
+            observed: i64::from(*current),
+            retry_after_ms: Some(duration_millis_saturated(*retry_after)),
+        },
+        UserGovernanceAdmissionError::ConcurrencyLimited { limit, current } => {
+            GovernanceRejectedDetailV1 {
+                dimension: GovernanceDimensionV1::Concurrency,
+                limit: i64::from(*limit),
+                observed: i64::from(*current),
+                retry_after_ms: None,
+            }
+        }
+        UserGovernanceAdmissionError::PolicyStale { .. }
+        | UserGovernanceAdmissionError::Internal(_) => {
+            return DiagnosticDetailV5::GovernanceFailed(GovernanceFailedDetailV1 {
+                failure: GovernanceFailureKindV1::RuntimeStateUnavailable,
+            });
+        }
+    };
+    DiagnosticDetailV5::GovernanceRejected(rejected)
+}
+
+fn user_governance_error_to_proxy_error(
+    api_key: &CacheApiKey,
+    error: UserGovernanceAdmissionError,
+) -> ProxyError {
+    match error {
+        UserGovernanceAdmissionError::Disabled => governance_error(
+            ProxyErrorCode::ApiKeyDisabledError,
+            "API key owner is disabled",
+        ),
+        UserGovernanceAdmissionError::PolicyStale {
+            expected_revision,
+            cached_revision,
+        } => internal_error(
+            ExecutionStage::Governance,
+            format!(
+                "User policy revision {expected_revision} is unpublished (cached {cached_revision:?})"
+            ),
+        ),
+        UserGovernanceAdmissionError::RateLimited {
+            limit,
+            current,
+            retry_after,
+        } => governance_error_with_retry_after(
+            ProxyErrorCode::RateLimitError,
+            format!(
+                "User owning API key '{}' exceeded rate_limit_rpm={limit} (current_window_requests={current})",
+                api_key.name
+            ),
+            retry_after,
+        ),
+        UserGovernanceAdmissionError::ConcurrencyLimited { limit, current } => governance_error(
+            ProxyErrorCode::ConcurrencyLimitError,
+            format!(
+                "User owning API key '{}' exceeded max_concurrent_requests={limit} (current={current})",
+                api_key.name
+            ),
+        ),
+        UserGovernanceAdmissionError::Internal(message) => internal_error(
+            ExecutionStage::Governance,
+            format!("User governance state unavailable: {message}"),
+        ),
     }
 }
 
@@ -478,7 +604,14 @@ pub(crate) async fn check_system_api_key(
     position: ApiKeyPosition,
 ) -> Result<ApiKeyCheckResult, ProxyError> {
     match app_state.catalog().get_api_key(key_str).await {
-        Ok(Some(api_key)) => Ok(ApiKeyCheckResult { api_key, position }),
+        Ok(Some(api_key)) => {
+            let user_identity = resolve_user_identity(app_state, &api_key).await?;
+            Ok(ApiKeyCheckResult {
+                api_key,
+                position,
+                user_identity,
+            })
+        }
         Ok(None) => classify_missing_active_api_key(app_state, key_str).await,
         Err(AppStoreError::LockError(e)) => {
             crate::error_event!("auth.app_state_lock_error");
@@ -497,14 +630,71 @@ pub(crate) async fn check_system_api_key(
     }
 }
 
+pub(crate) async fn resolve_user_identity(
+    app_state: &AppState,
+    api_key: &CacheApiKey,
+) -> Result<Option<UserIdentity>, ProxyError> {
+    let key =
+        match UserKeyRepository::get_by_hash(app_state.database(), &api_key.api_key_hash).await {
+            Ok(key) => key,
+            Err(error) => {
+                // Source-Schema fixtures still exercise historical V19 behavior.
+                // The production binary has no branch that accepts a missing User table.
+                #[cfg(test)]
+                if error.to_string().contains("no such table: users")
+                    || error
+                        .to_string()
+                        .contains("relation \"users\" does not exist")
+                {
+                    return Ok(None);
+                }
+                return Err(internal_error(
+                    ExecutionStage::Authentication,
+                    format!("failed to resolve authenticated User: {error}"),
+                ));
+            }
+        };
+    let key = key.filter(|key| key.id == api_key.id).ok_or_else(|| {
+        authentication_error(
+            ProxyErrorCode::AuthenticationError,
+            "API key credential is no longer active",
+        )
+    })?;
+    if !key.user_enabled || !key.is_enabled {
+        return Err(authentication_error(
+            ProxyErrorCode::ApiKeyDisabledError,
+            "API key or its owner is disabled",
+        ));
+    }
+    if key
+        .expires_at
+        .is_some_and(|expires_at| expires_at <= chrono::Utc::now().timestamp_millis())
+    {
+        return Err(authentication_error(
+            ProxyErrorCode::ApiKeyExpiredError,
+            "API key has expired",
+        ));
+    }
+    let identity = UserIdentity::try_new(key.user_id, key.username).map_err(|error| {
+        internal_error(
+            ExecutionStage::Authentication,
+            format!("invalid User identity: {error}"),
+        )
+    })?;
+    Ok(Some(identity))
+}
+
 async fn classify_missing_active_api_key(
     app_state: &AppState,
     key_str: &str,
 ) -> Result<ApiKeyCheckResult, ProxyError> {
-    let state = app_state
-        .api_key_governance()
-        .classify_api_key_secret(key_str)
+    let state = ApiKeyRepository::get_by_hash(app_state.database(), &hash_api_key(key_str))
         .await
+        .map(|key| {
+            key.map_or(ApiKeyAuthenticationState::InvalidOrDeleted, |key| {
+                classify_api_key_authentication(&key, chrono::Utc::now().timestamp_millis())
+            })
+        })
         .map_err(|err| {
             crate::error_event!("auth.database_classification_error");
             internal_error(

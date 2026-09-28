@@ -3,10 +3,17 @@ import assert from "node:assert/strict";
 import { createPinia, setActivePinia } from "pinia";
 
 import { useRequestRecordStore } from "../src/store/requestRecordStore.ts";
-import { DEFAULT_RECORD_FILTERS } from "../src/pages/record/composables/useRecordQuery.ts";
+import { DEFAULT_RECORD_FILTERS, mergeRecordFiltersIntoQuery, parseRecordRouteState, recordListRouteMatches } from "../src/pages/record/composables/useRecordQuery.ts";
 import { useRecordList } from "../src/pages/record/composables/useRecordList.ts";
 
 const item = (request_id) => ({ identity: { request_id } });
+
+test("legacy Key route state cannot become a User filter", () => {
+  assert.equal(parseRecordRouteState({ api_key_id: "91" }).filters.user_id, "");
+  assert.equal(parseRecordRouteState({ user_id: "11", api_key_id: "91" }).filters.user_id, "11");
+  assert.equal(recordListRouteMatches({ api_key_id: "91" }, DEFAULT_RECORD_FILTERS), false);
+  assert.equal(mergeRecordFiltersIntoQuery({ api_key_id: "91" }, DEFAULT_RECORD_FILTERS).api_key_id, undefined);
+});
 
 test("RequestRecord store accepts stable numbered pages and retains scroll", () => {
   setActivePinia(createPinia());
@@ -70,23 +77,23 @@ test("numbered page navigation reuses the server snapshot and active filters", a
       };
     },
   });
-  const filters = { ...DEFAULT_RECORD_FILTERS, status: "ERROR", api_key_id: "9" };
+  const filters = { ...DEFAULT_RECORD_FILTERS, status: "ERROR", user_id: "9" };
 
   await list.loadFirst(filters, "", 50);
   await list.loadPage(2);
 
   assert.equal(calls.length, 2);
   assert.deepEqual(
-    calls.map(({ page, page_size, snapshot_at, status, api_key_id }) => ({
+    calls.map(({ page, page_size, snapshot_at, status, user_id }) => ({
       page,
       page_size,
       snapshot_at,
       status,
-      api_key_id,
+      user_id,
     })),
     [
-      { page: 1, page_size: 50, snapshot_at: undefined, status: "ERROR", api_key_id: 9 },
-      { page: 2, page_size: 50, snapshot_at: 5678, status: "ERROR", api_key_id: 9 },
+      { page: 1, page_size: 50, snapshot_at: undefined, status: "ERROR", user_id: 9 },
+      { page: 2, page_size: 50, snapshot_at: 5678, status: "ERROR", user_id: 9 },
     ],
   );
   assert.equal(list.currentPage.value, 2);

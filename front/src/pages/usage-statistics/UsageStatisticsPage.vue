@@ -25,12 +25,12 @@ const { t, locale } = useI18n();
 const query = useStatisticsQuery("USAGE");
 const data = computed(() => query.state.value.data);
 const filters = computed(() => query.state.value.applied.filters);
-const kinds: StatisticsEntityKind[] = ["PROVIDER", "MODEL", "API_KEY"];
-const options = reactive<Record<StatisticsEntityKind, StatisticsEntityOption[]>>({ PROVIDER: [], MODEL: [], API_KEY: [] });
-const nextOffsets = reactive<Record<StatisticsEntityKind, number | null>>({ PROVIDER: null, MODEL: null, API_KEY: null });
-const searches = reactive<Record<StatisticsEntityKind, string>>({ PROVIDER: "", MODEL: "", API_KEY: "" });
-const optionErrors = reactive<Record<StatisticsEntityKind, string>>({ PROVIDER: "", MODEL: "", API_KEY: "" });
-const optionLoading = reactive<Record<StatisticsEntityKind, boolean>>({ PROVIDER: false, MODEL: false, API_KEY: false });
+const kinds: StatisticsEntityKind[] = ["PROVIDER", "MODEL", "USER"];
+const options = reactive<Record<StatisticsEntityKind, StatisticsEntityOption[]>>({ PROVIDER: [], MODEL: [], USER: [] });
+const nextOffsets = reactive<Record<StatisticsEntityKind, number | null>>({ PROVIDER: null, MODEL: null, USER: null });
+const searches = reactive<Record<StatisticsEntityKind, string>>({ PROVIDER: "", MODEL: "", USER: "" });
+const optionErrors = reactive<Record<StatisticsEntityKind, string>>({ PROVIDER: "", MODEL: "", USER: "" });
+const optionLoading = reactive<Record<StatisticsEntityKind, boolean>>({ PROVIDER: false, MODEL: false, USER: false });
 const optionRequests = new Map<StatisticsEntityKind, AbortController>();
 const showMore = ref(false);
 let mounted = true;
@@ -70,12 +70,12 @@ const providerOptions = computed(() => withSelected("PROVIDER", filters.value.pr
   .map((option) => ({ value: String(option.id), label: option.name, deleted: option.deleted })));
 const modelOptions = computed(() => withSelected("MODEL", filters.value.model_id)
   .map((option) => ({ value: String(option.id), label: option.name, providerId: option.provider_id == null ? undefined : String(option.provider_id), deleted: option.deleted })));
-const keyOptions = computed(() => withSelected("API_KEY", filters.value.api_key_id));
+const userOptions = computed(() => withSelected("USER", filters.value.user_id));
 function setEntity(value: { provider_id: string; model_id: string }) {
   query.setFilters({ provider_id: value.provider_id ? Number(value.provider_id) : undefined, model_id: value.model_id ? Number(value.model_id) : undefined });
 }
 function setFilter<K extends keyof StatisticsFilters>(key: K, value: string) {
-  const numeric = key === "api_key_id";
+  const numeric = key === "user_id";
   query.setFilters({ [key]: value === "ALL" ? undefined : numeric ? Number(value) : value });
 }
 const integer = (value: string | number) => formatIntegerString(String(value), locale.value) ?? t("homeStats.noValidData");
@@ -159,17 +159,17 @@ function rangeLabel(page: StatisticsPage): string {
           </div>
         </div>
         <div class="min-w-0 space-y-1">
-          <label class="block text-xs font-medium text-muted-foreground" for="usage-api-key">{{ t('usageStatistics.apiKey') }}</label>
-          <NativeSelect id="usage-api-key" class="w-full" :model-value="String(filters.api_key_id ?? 'ALL')" @update:model-value="setFilter('api_key_id', String($event))">
+          <label class="block text-xs font-medium text-muted-foreground" for="usage-user">{{ t('usageStatistics.user') }}</label>
+          <NativeSelect id="usage-user" class="w-full" :model-value="String(filters.user_id ?? 'ALL')" @update:model-value="setFilter('user_id', String($event))">
             <NativeSelectOption value="ALL">{{ t('usageStatistics.allEntities') }}</NativeSelectOption>
-            <NativeSelectOption v-for="option in keyOptions" :key="option.id" :value="String(option.id)">{{ option.name }}{{ option.deleted ? ` ${t('homeStats.deleted')}` : '' }}</NativeSelectOption>
+            <NativeSelectOption v-for="option in userOptions" :key="option.id" :value="String(option.id)">{{ option.name }}{{ option.deleted ? ` ${t('homeStats.deleted')}` : '' }}</NativeSelectOption>
           </NativeSelect>
           <div class="flex gap-1">
-            <Input v-model="searches.API_KEY" class="min-w-0" :placeholder="t('usageStatistics.searchApiKeys')" :aria-label="t('usageStatistics.searchApiKeys')" @keydown.enter="fetchOptions('API_KEY', true)" />
-            <Button variant="outline" size="sm" @click="fetchOptions('API_KEY', true)">{{ t('usageStatistics.search') }}</Button>
+            <Input v-model="searches.USER" class="min-w-0" :placeholder="t('usageStatistics.searchUsers')" :aria-label="t('usageStatistics.searchUsers')" @keydown.enter="fetchOptions('USER', true)" />
+            <Button variant="outline" size="sm" @click="fetchOptions('USER', true)">{{ t('usageStatistics.search') }}</Button>
           </div>
-          <p v-if="optionErrors.API_KEY" role="alert" class="text-xs text-red-700">{{ optionErrors.API_KEY }}</p>
-          <Button v-if="nextOffsets.API_KEY !== null" variant="ghost" size="sm" :disabled="optionLoading.API_KEY" @click="fetchOptions('API_KEY', false)">{{ t('usageStatistics.moreApiKeys') }}</Button>
+          <p v-if="optionErrors.USER" role="alert" class="text-xs text-red-700">{{ optionErrors.USER }}</p>
+          <Button v-if="nextOffsets.USER !== null" variant="ghost" size="sm" :disabled="optionLoading.USER" @click="fetchOptions('USER', false)">{{ t('usageStatistics.moreUsers') }}</Button>
         </div>
       </div>
       <Button variant="ghost" size="sm" :aria-expanded="showMore" aria-controls="usage-more-filters" @click="showMore = !showMore">{{ t('usageStatistics.moreFilters') }}</Button>

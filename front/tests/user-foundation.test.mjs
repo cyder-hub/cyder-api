@@ -1,0 +1,47 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import {
+  USERNAME_PATTERN, USER_PAGE_SIZE, buildUserUpdate,
+  parseOptionalPositiveInteger, userSearchParams,
+} from "../src/pages/user/userState.ts";
+
+const read = (path) => readFile(new URL(path, import.meta.url), "utf8");
+
+test("username follows the exact immutable User grammar", () => {
+  for (const value of ["a", "user_01", "x".repeat(64)]) assert.equal(USERNAME_PATTERN.test(value), true);
+  for (const value of ["", "User", " user", "user ", "u.ser", "界", "x".repeat(65)]) assert.equal(USERNAME_PATTERN.test(value), false);
+  assert.deepEqual(buildUserUpdate({ revision: 8, nickname: "Ops", isEnabled: false, rpm: "", concurrency: "5" }), {
+    expected_revision: 8, nickname: "Ops", is_enabled: false, rate_limit_rpm: null, max_concurrent_requests: 5,
+  });
+});
+
+test("blank limits are unlimited while zero and malformed values are rejected", () => {
+  assert.equal(parseOptionalPositiveInteger(""), null);
+  assert.equal(parseOptionalPositiveInteger("1"), 1);
+  for (const value of ["0", "-1", " 1", "1 ", "1.5", "1e3", "2147483648"]) assert.throws(() => parseOptionalPositiveInteger(value));
+});
+
+test("search uses server pagination and never converts Key search to a User ID", () => {
+  assert.deepEqual(userSearchParams("name", "alice", 2), { name: "alice", limit: USER_PAGE_SIZE, offset: 2 * USER_PAGE_SIZE });
+  assert.deepEqual(userSearchParams("prefix", " cyder ", 0), { key_prefix: "cyder", limit: USER_PAGE_SIZE, offset: 0 });
+  assert.deepEqual(userSearchParams("last4", "1234", 1), { key_last4: "1234", limit: USER_PAGE_SIZE, offset: USER_PAGE_SIZE });
+});
+
+test("current User management surfaces use owner-scoped endpoints and omit Key consumption", async () => {
+  const [service, page, detail, keyDialog, router] = await Promise.all([
+    read("../src/services/users.ts"), read("../src/pages/user/UserPage.vue"), read("../src/pages/user/UserDetailPage.vue"),
+    read("../src/pages/user/UserKeyDialog.vue"), read("../src/router/index.ts"),
+  ]);
+  assert.match(service, /\$\{keyPath\(userId, keyId\)\}\/revoke/);
+  assert.match(service, /runWithSecretGovernanceReauth/);
+  assert.match(service, /_skipAuthRetry: true/);
+  assert.match(service, /\/keys\/\$\{keyId\}\/owner/);
+  assert.match(page, /getUserKeyOwner/);
+  assert.match(detail, /newCreditOperationId/);
+  assert.match(detail, /onBeforeRouteLeave/);
+  assert.match(detail, /getUserPlan/);
+  assert.match(detail, /UserKeyDialog/);
+  assert.doesNotMatch(detail + keyDialog, /apiKeyConsumption|ApiKeyConsumptionPanel|quota_daily|quota_monthly|KeyRuntimeSnapshot/);
+  assert.match(router, /path: "api_key",\s*redirect: \(to\) => \(\{ name: "User", query: to.query \}\)/);
+});

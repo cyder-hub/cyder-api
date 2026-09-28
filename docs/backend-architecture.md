@@ -92,7 +92,7 @@ multi-step disconnects retain a valid terminal record. Case projection reports
 request transport status, diagnostic assertion, and Writer persistence as
 separate facts; billing is confirmed only for inserted/already-persisted
 receipts. The one-to-one `request_diagnostic_context` row is committed with
-the current V19 request graph, and normal request queries expose it as source
+the current V20 request graph, and normal request queries expose it as source
 `ADMIN_DIAGNOSTIC`. See [`model-diagnostics.md`](model-diagnostics.md).
 
 Business enums live only in `cyder-domain`; private local adapters in
@@ -105,10 +105,10 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 
 | Path | Owner and responsibility |
 | --- | --- |
-| `crates/domain/src` | `cyder-domain`: API key, auth, provider/model, single-target Logical Model and its pure public-name Registry/impact contracts, request patch, Usage, cost/rating, FX, credit, Request Evidence, and shared ID contracts |
+| `crates/domain/src` | `cyder-domain`: User ownership/governance, subordinate API Key, auth, provider/model, single-target Logical Model and its pure public-name Registry/impact contracts, request patch, Usage, cost/rating, FX, credit, Request Evidence, and shared ID contracts |
 | `crates/database/src` | `cyder-database`: SQLite/PostgreSQL repositories, connection-scoped public-name state loading/final-state validation, private Diesel enum adapters/schema, atomic evidence persistence, immutable USD CostFact/backfill storage, runtime admission, and startup DB access |
 | `crates/database/src/query_v2.rs` | Current request, component Usage/Cost, settlement, USD projection and bounded backfill read/write projections over the current graph |
-| `crates/database/migrations` | One ordered thirteen-step SQLite/PostgreSQL chain: the prior twelve R10.1–R10.5/R10.9 steps followed by the periodic-pricing increment; startup accepts only contiguous migration registrations and applies all pending versions in one outer transaction |
+| `crates/database/migrations` | One ordered 17-step SQLite/PostgreSQL chain, with User foundation at step 17 after accounting/USD/statistics steps 14–16; startup accepts only contiguous registrations and applies all pending versions transactionally |
 | `crates/database/tests` | Terminal schema, repository, capacity and dedicated PostgreSQL integration contracts; PostgreSQL cases require the explicit test database |
 | `crates/transform/src` | `cyder-transform`: four-protocol request/response/stream transforms, unified IR, diagnostics, and transform quality contracts |
 | `crates/transform/src/bin`, `crates/transform/benches` | Transform quality gate and development-only benchmark; neither depends back on `cyder-api` |
@@ -116,13 +116,13 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `server/src/config` | One `ConfigSpec`, typed defaults, deterministic YAML/environment merge and provenance, pure validation, redacted reports, reference rendering, path resolution, and serve-only path preparation; it never persists a default config snapshot |
 | `server/src/cli.rs`, `server/src/main.rs` | Fixed single-binary command grammar and synchronous offline dispatch before logging/Tokio/global config; `main.rs` alone continues into serve composition |
 | `server/src/logging.rs`, `server/src/logging/contract.rs` | Line-oriented structured event formatting, request observation scope, monotonic typed identities, strict Proxy event schemas, level dispatch, and the exactly-once request completion latch; not a persistence or production subscription layer |
-| `server/src/service/admin` | Current Manager use cases for Provider/Channel, capability Models, single-target Logical Models, Request Patch, API-key governance, Pricing Schedules, Rate Cards, FX and credit; controllers should call these services instead of assembling repository workflows |
+| `server/src/service/admin` | Current Manager use cases for User/Key/wallet/plan, Provider/Channel, capability Models, single-target Logical Models, Request Patch, Pricing Schedules, Rate Cards and FX; controllers should call these services instead of assembling repository workflows |
 | `server/src/service/bootstrap` | `AppState` construction and dependency wiring |
-| `server/src/service/provider_balance`, `server/src/service/account_balance` | Shared bounded current-Provider balance orchestration and independent downstream API Key account snapshot read; neither owns generation routing, historical evidence, balance-result persistence, or a background worker |
-| `server/src/service/lifecycle` | Fixed 12-task single-instance Supervisor, bind-time startup barrier, critical-fault signal, process shutdown phase/cause/deadline owner, Proxy request registry and dispatch fence, periodic-worker registry, and ordered owner-preserving shutdown |
+| `server/src/service/provider_balance`, `server/src/service/account_balance` | Shared bounded current-Provider balance orchestration and Key-authenticated owning-User wallet snapshot read; neither owns generation routing, historical evidence, balance-result persistence, or a background worker |
+| `server/src/service/lifecycle` | Fixed 11-task single-instance Supervisor, bind-time startup barrier, critical-fault signal, process shutdown phase/cause/deadline owner, Proxy request registry and dispatch fence, periodic-worker registry, and ordered owner-preserving shutdown |
 | `server/src/service/http_server.rs` | Project-owned Hyper/Hyper-util accept and connection runtime; stops accept at draining, requests per-connection graceful close, and aborts/reaps remaining connections at force cancellation |
 | `server/src/service/metrics` | Two explicit metrics domains: `MetricsService` owns persistent historical rollups/read models, while `metrics/process` owns the per-AppState current-process Prometheus Registry, typed recorders, bounded entity collectors, runtime snapshot projection, and exporter |
-| `server/src/service/runtime` | Provider-key selection, API-key governance, credit admission/settlement runtime, and memory/Redis adapters |
+| `server/src/service/runtime` | Provider-key selection, Key lifecycle/ACL, User RPM/concurrency governance and wallet admission/settlement runtime, and memory/Redis adapters |
 | `server/src/service/request_evidence` | Per-request evidence handle/finalizer and the sole bounded persistence writer |
 | `server/src/service/artifact` | Request Artifact codec, business-key-to-`ObjectKey` adapter, capture/read workers, evidence, reconciliation policy, error projection, and lifecycle |
 | `server/src/service/catalog` | One trusted Provider/Channel/Model/Logical public-name and pricing runtime catalog, Memory/Redis cache adapters, current `r10407:` schema publication with retired-prefix cleanup, and fail-closed whole-Catalog, pricing publication, plus API Key ACL mutation fences |
@@ -137,14 +137,13 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `server/src/controller` | Manager/System HTTP DTOs, extraction, authorization, response mapping, minimal liveness/readiness, the fixed root Prometheus machine endpoint, the base-path account-balance route, and the real-wire Provider Channel Check adapter |
 | `server/src/controller/portable_config` | Temporary authenticated `503 PORTABLE_CONFIG_UNAVAILABLE` boundary on the five original paths; no input extraction, package DTO, KDF, database orchestration, or restart latch |
 
-The terminal relational schema contains 77 business tables and 740 columns on
-both SQLite and PostgreSQL. Every table has at most 26 columns, and Diesel uses
-only its default `32-column-tables` support. Root/Version/Credential ownership,
-typed immutable Evidence, and narrow rebuildable projections replace the
-retired wide tables. Startup treats R10.1 as the base and R10.3, R10.2,
-R10.6/R10.8, R10.4/R10.7, R10.5/R10.9, and periodic pricing as normal increments; an empty registration or any
-contiguous prefix is valid, while unknown or non-contiguous registrations are
-rejected.
+The current relational schema is reached by the 17-step chain on SQLite and
+PostgreSQL. Root/Version/Credential ownership, typed immutable Evidence, and
+narrow rebuildable projections replace retired wide tables. An empty
+registration or any contiguous prefix is valid; unknown or non-contiguous
+registrations are rejected. A source-only binary also rejects the step-17
+marker before opening a write transaction. See [User foundation](user-foundation.md)
+for the maintenance and restore boundary.
 
 ## Runtime entry points
 
@@ -186,11 +185,11 @@ rejected.
    remain physical.
 5. Authenticated registered operations accumulate terminal facts through the
    request evidence handle. The finalizer resolves Artifact captures and submits
-   exactly one sealed `EvidenceEnvelopeV19` graph to the bounded writer. V19
+   exactly one sealed `EvidenceEnvelopeV20` graph to the bounded writer. V20
    carries the selected primary and optional hosted-image-tool components,
    Diagnostic V5 events, Usage V2, RatingContext V5, CostFact V6, Settlement V3,
    and four Artifact V4 manifests. Retained V17/CostFact V4 facts remain readable
-   with their original digests and settled amounts; V18/CostFact V5 has the
+   with their original digests and settled amounts; V18/V19/CostFact V5 have the
    same retained read boundary.
 6. `service/lifecycle` owns task registration, execution-state supervision,
    critical-fault notification, periodic workers, and the ordered drain of
@@ -222,13 +221,12 @@ model, or multi-instance coordination protocol.
 | 3 | `request_artifact_writer` | `DEGRADABLE` |
 | 4 | `request_artifact_reconciler` | `DEGRADABLE` |
 | 5 | `catalog_memory_cache_cleanup` | `DEGRADABLE` |
-| 6 | `api_key_governance_reconciliation` | `DEGRADABLE` |
-| 7 | `metrics_reconciliation` | `DEGRADABLE` |
-| 8 | `cost_analysis_reconciliation` | `DEGRADABLE` |
-| 9 | `fx_rate_refresh` | `DEGRADABLE` |
-| 10 | `credit_replenishment` | `DEGRADABLE` |
-| 11 | `credit_runtime_reconciliation` | `DEGRADABLE` |
-| 12 | `manager_session_cleanup` | `DEGRADABLE` |
+| 6 | `metrics_reconciliation` | `DEGRADABLE` |
+| 7 | `cost_analysis_reconciliation` | `DEGRADABLE` |
+| 8 | `fx_rate_refresh` | `DEGRADABLE` |
+| 9 | `credit_replenishment` | `DEGRADABLE` |
+| 10 | `credit_runtime_reconciliation` | `DEGRADABLE` |
+| 11 | `manager_session_cleanup` | `DEGRADABLE` |
 
 The Supervisor owns registration, the closed execution state/failure category,
 monotonic timestamps and counters, terminal detection, and the critical-fault
@@ -282,7 +280,7 @@ cause wins: a pre-commit gateway shutdown projects the protocol-native 503
 `gateway_shutdown_error`, while a committed stream keeps its HTTP status and
 records shutdown interruption without overwriting an earlier client cancel,
 timeout, upstream failure, or success. Usage, Cost, Credit, Artifact, response
-visibility, upstream outcome, API-key/concurrency leases, and the unique
+visibility, upstream outcome, User concurrency leases, and the unique
 RequestRecord continue to be finalized by their existing owners.
 
 Persistence shutdown is owner-driven and deadline-clamped in this order:
@@ -327,7 +325,7 @@ governance, and Transform facts before asynchronous writer admission. Custom
 collectors synchronously whitelist Evidence Writer, Artifact Writer, Database
 Runtime, and the fixed Task Supervisor snapshot fields; a scrape does not run
 a readiness probe, backend health check, or database history query. The four
-Supervisor families have a hard ceiling of 84 additional series.
+Supervisor families have a hard ceiling of 77 additional series.
 
 `GET /metrics` is disabled by default. When enabled it shares the main listener
 at the fixed root path and optionally requires a dedicated Bearer secret from
@@ -385,7 +383,7 @@ The public method/path declaration is `server/src/proxy/endpoint_contract.rs`;
 while the four downstream and upstream wire families remain unchanged. xAI
 hosted image tools freeze a local ACL/Rate Card Model identity without sending
 that tool Model upstream; New API owns its deployment root and native image
-output rules. Both run through the same current V19/Usage V2/Cost V6/Credit and
+output rules. Both run through the same current V20/Usage V2/Cost V6/Credit and
 retained-upgrade boundaries. See [xAI and New API](xai-newapi.md).
 
 ## Historical Transform diagnostics read boundary
@@ -440,11 +438,11 @@ Provider root configuration—Channel planning and generation request patches do
 not participate.
 
 The separate downstream `GET {base_path}/account/balance` path hashes the
-presented current API Key and loads its current lifecycle plus account and
-projection in one SQL snapshot. It uses the existing lifecycle dispatch fence,
-but deliberately bypasses generation ACL, admission,
-quota, routing, evidence, cost, settlement, and request logging. It cannot read
-another account and performs no mutation.
+presented current API Key and loads its current lifecycle plus owning User
+wallet and projection in one SQL snapshot. It uses the existing lifecycle
+dispatch fence but bypasses generation ACL, User RPM/concurrency admission,
+routing, evidence, cost, settlement, and request logging. It cannot read
+another User wallet and performs no mutation.
 
 Both paths are request-driven, non-streaming, and `no-store`. They add no
 supervised task, poller, retry/fallback path, Prometheus history, database result
@@ -508,12 +506,13 @@ SiliconFlow](cliproxyapi-siliconflow.md).
 
 ## Current evidence and cost boundary
 
-`EvidenceEnvelopeV19` is the current immutable write contract. It owns the
+`EvidenceEnvelopeV20` is the current immutable write contract. It freezes
+the authenticated User ID and username alongside the subordinate Key. It owns the
 RequestRecord, every frozen execution component, Usage V2 quantities and image
 results, RatingContext V5, CostFact V6 components, CreditSettlement V3,
 ordered Diagnostic Event V5 / Timeline V3, and up to four initial Artifact V4
-manifests. The V19 receipt and normalized relational graph commit atomically.
-The retained V17/V18 and CostFact V4/V5 relational graphs remain readable with their
+manifests. The V20 receipt and normalized relational graph commit atomically.
+The retained V17–V19 and CostFact V4/V5 relational graphs remain readable with their
 original version identities and digests; no historical fact is rerated.
 
 The USD ownership and operational rules are maintained in
@@ -596,7 +595,7 @@ name, base identity, suffix, physical target, selected Channel API, and evaluate
 Patch plan. Logical ACL applies once to the family; Provider/Model ACL is not
 stacked onto it. A Registry miss never falls back to physical resolution, and a
 request never re-evaluates live Patch state after the plan is frozen. Responses
-retain the full public identity and Evidence V19 records both public and
+retain the full public identity and Evidence V20 records both public and
 physical facts.
 
 The RequestRecord preserves requested Logical identity as immutable request-time evidence: Logical ID/name/revision, exact requested name, namespace, variant, and suffix remain alongside the physical Provider, Model, and Channel API. Terminal persistence splits request identity from timing, outcome, visibility, and error facts through the one-to-one `request_record_detail`. Cost Analysis builds narrow request-once projections from the current graph, reconciles bounded missing rows, and appends immutable USD V3 `VALUATION` and `WALLET_DEBIT` facts without rerating or rewriting source evidence. Retained USD V2 valuation facts remain readable.
@@ -609,7 +608,7 @@ generic `cyder_object_store::ObjectKey`; the transport crate neither derives nor
 interprets RequestRecord or Artifact semantics.
 
 Current writes use Usage V2, Rate Card V3, CostFact V6, Cost Analysis V2,
-Credit Settlement V3 and Evidence V19. Retained Rate Card V2, Evidence V17/V18
+Credit Settlement V3 and Evidence V20. Retained Rate Card V2, Evidence V17–V19
 and CostFact V4/V5 facts keep their historical interpretation; none bridge or
 reinterpret the retired pre-R7 cost rows or DTOs. The new accounting policy,
 three monetary measures and statistics read model are described in

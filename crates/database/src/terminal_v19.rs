@@ -17,6 +17,7 @@ use cyder_domain::{
         v19::EvidenceEnvelopeV19,
     },
     usage::v2::{ImageSpecSource, UsageQuantityValue},
+    user::UserIdentity,
 };
 use diesel::{
     OptionalExtension, QueryableByName,
@@ -124,11 +125,11 @@ impl From<diesel::result::Error> for TerminalStoreV19Error {
 }
 
 #[derive(QueryableByName)]
-struct DigestRow {
+pub(crate) struct DigestRow {
     #[diesel(sql_type = Binary)]
-    evidence_content_sha256: Vec<u8>,
+    pub(crate) evidence_content_sha256: Vec<u8>,
     #[diesel(sql_type = Nullable<Binary>)]
-    diagnostic_context_sha256: Option<Vec<u8>>,
+    pub(crate) diagnostic_context_sha256: Option<Vec<u8>>,
 }
 
 #[derive(QueryableByName)]
@@ -198,7 +199,8 @@ impl TerminalStoreV19 {
                                     Err(TerminalStoreV19Error::IdempotencyConflict)
                                 };
                             }
-                            insert_terminal_graph(conn, &input, &digest, transaction_id).await?;
+                            insert_terminal_graph(conn, &input, &digest, transaction_id, None)
+                                .await?;
                             Ok(TerminalPersistOutcomeV19::Inserted)
                         }
                     )
@@ -220,7 +222,7 @@ impl TerminalStoreV19 {
     }
 }
 
-fn validate_input(input: &TerminalRequestInputV19) -> Result<(), TerminalStoreV19Error> {
+pub(crate) fn validate_input(input: &TerminalRequestInputV19) -> Result<(), TerminalStoreV19Error> {
     if input.record_id <= 0
         || input.api_key_version_id <= 0
         || input.api_key_credential_id <= 0
@@ -314,7 +316,7 @@ impl TerminalRequestInputV19 {
     }
 }
 
-async fn load_existing_digest<C>(
+pub(crate) async fn load_existing_digest<C>(
     conn: &mut C,
     request_id: &str,
 ) -> Result<Option<DigestRow>, TerminalStoreV19Error>
@@ -345,11 +347,12 @@ where
     .map_err(Into::into)
 }
 
-async fn insert_terminal_graph<C>(
+pub(crate) async fn insert_terminal_graph<C>(
     conn: &mut C,
     input: &TerminalRequestInputV19,
     digest: &[u8],
     transaction_id: Option<i64>,
+    user_identity: Option<&UserIdentity>,
 ) -> Result<(), TerminalStoreV19Error>
 where
     C: diesel_async::AsyncConnection + Send,
@@ -380,12 +383,23 @@ where
         EvidenceTerminalStageV17::Upstream | EvidenceTerminalStageV17::Transform => "UPSTREAM",
         EvidenceTerminalStageV17::DownstreamDelivery => "DOWNSTREAM_DELIVERY",
     };
-    diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO request_record(record_id,request_id,client_request_id,api_key_id,api_key_version_id,api_key_credential_id,logical_model_id,logical_model_version_id,operation,downstream_protocol,requested_model_name,requested_model_namespace,requested_model_variant,status,terminal_stage,visibility,error_code,received_at,persisted_at,total_duration_ms,upstream_request_sent_after_ms,first_response_body_after_ms,first_token_after_ms,evidence_schema_version,evidence_content_sha256,canonical_request_sha256) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,19,$24,$24)")
-        .bind::<BigInt,_>(input.record_id).bind::<Text,_>(request_id).bind::<Nullable<Text>,_>(input.client_request_id.as_deref()).bind::<BigInt,_>(record.api_key_id).bind::<BigInt,_>(input.api_key_version_id).bind::<BigInt,_>(input.api_key_credential_id)
-        .bind::<Nullable<BigInt>,_>(input.logical_model_id).bind::<Nullable<BigInt>,_>(input.logical_model_version_id).bind::<Text,_>(enum_text(&record.operation)?).bind::<Text,_>(enum_text(&record.downstream_protocol)?)
-        .bind::<Text,_>(&input.requested_model_name).bind::<Text,_>(&input.requested_model_namespace).bind::<Text,_>(&input.requested_model_variant).bind::<Text,_>(status).bind::<Text,_>(terminal_stage).bind::<Text,_>(&input.visibility)
-        .bind::<Nullable<Text>,_>(input.error_code.as_deref()).bind::<BigInt,_>(input.received_at).bind::<BigInt,_>(input.persisted_at).bind::<BigInt,_>(input.total_duration_ms)
-        .bind::<Nullable<BigInt>,_>(input.upstream_request_sent_after_ms).bind::<Nullable<BigInt>,_>(input.first_response_body_after_ms).bind::<Nullable<BigInt>,_>(input.first_token_after_ms).bind::<Binary,_>(digest.to_vec()), &mut *conn).await.map_err(PersistenceError::from)?;
+    if let Some(identity) = user_identity {
+        diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO request_record(record_id,request_id,client_request_id,user_id,username_snapshot,api_key_id,api_key_version_id,api_key_credential_id,logical_model_id,logical_model_version_id,operation,downstream_protocol,requested_model_name,requested_model_namespace,requested_model_variant,status,terminal_stage,visibility,error_code,received_at,persisted_at,total_duration_ms,upstream_request_sent_after_ms,first_response_body_after_ms,first_token_after_ms,evidence_schema_version,evidence_content_sha256,canonical_request_sha256) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,20,$26,$26)")
+            .bind::<BigInt,_>(input.record_id).bind::<Text,_>(request_id).bind::<Nullable<Text>,_>(input.client_request_id.as_deref())
+            .bind::<BigInt,_>(identity.user_id()).bind::<Text,_>(identity.username().as_str())
+            .bind::<BigInt,_>(record.api_key_id).bind::<BigInt,_>(input.api_key_version_id).bind::<BigInt,_>(input.api_key_credential_id)
+            .bind::<Nullable<BigInt>,_>(input.logical_model_id).bind::<Nullable<BigInt>,_>(input.logical_model_version_id).bind::<Text,_>(enum_text(&record.operation)?).bind::<Text,_>(enum_text(&record.downstream_protocol)?)
+            .bind::<Text,_>(&input.requested_model_name).bind::<Text,_>(&input.requested_model_namespace).bind::<Text,_>(&input.requested_model_variant).bind::<Text,_>(status).bind::<Text,_>(terminal_stage).bind::<Text,_>(&input.visibility)
+            .bind::<Nullable<Text>,_>(input.error_code.as_deref()).bind::<BigInt,_>(input.received_at).bind::<BigInt,_>(input.persisted_at).bind::<BigInt,_>(input.total_duration_ms)
+            .bind::<Nullable<BigInt>,_>(input.upstream_request_sent_after_ms).bind::<Nullable<BigInt>,_>(input.first_response_body_after_ms).bind::<Nullable<BigInt>,_>(input.first_token_after_ms).bind::<Binary,_>(digest.to_vec()), &mut *conn).await.map_err(PersistenceError::from)?;
+    } else {
+        diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO request_record(record_id,request_id,client_request_id,api_key_id,api_key_version_id,api_key_credential_id,logical_model_id,logical_model_version_id,operation,downstream_protocol,requested_model_name,requested_model_namespace,requested_model_variant,status,terminal_stage,visibility,error_code,received_at,persisted_at,total_duration_ms,upstream_request_sent_after_ms,first_response_body_after_ms,first_token_after_ms,evidence_schema_version,evidence_content_sha256,canonical_request_sha256) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,19,$24,$24)")
+            .bind::<BigInt,_>(input.record_id).bind::<Text,_>(request_id).bind::<Nullable<Text>,_>(input.client_request_id.as_deref()).bind::<BigInt,_>(record.api_key_id).bind::<BigInt,_>(input.api_key_version_id).bind::<BigInt,_>(input.api_key_credential_id)
+            .bind::<Nullable<BigInt>,_>(input.logical_model_id).bind::<Nullable<BigInt>,_>(input.logical_model_version_id).bind::<Text,_>(enum_text(&record.operation)?).bind::<Text,_>(enum_text(&record.downstream_protocol)?)
+            .bind::<Text,_>(&input.requested_model_name).bind::<Text,_>(&input.requested_model_namespace).bind::<Text,_>(&input.requested_model_variant).bind::<Text,_>(status).bind::<Text,_>(terminal_stage).bind::<Text,_>(&input.visibility)
+            .bind::<Nullable<Text>,_>(input.error_code.as_deref()).bind::<BigInt,_>(input.received_at).bind::<BigInt,_>(input.persisted_at).bind::<BigInt,_>(input.total_duration_ms)
+            .bind::<Nullable<BigInt>,_>(input.upstream_request_sent_after_ms).bind::<Nullable<BigInt>,_>(input.first_response_body_after_ms).bind::<Nullable<BigInt>,_>(input.first_token_after_ms).bind::<Binary,_>(digest.to_vec()), &mut *conn).await.map_err(PersistenceError::from)?;
+    }
     insert_diagnostic_context(conn, input).await?;
     insert_detail_and_channel(conn, input).await?;
     insert_execution_and_usage(conn, input).await?;
@@ -850,7 +864,7 @@ fn enum_text<T: serde::Serialize>(value: &T) -> Result<String, TerminalStoreV19E
         _ => Err(TerminalStoreV19Error::InvalidInput),
     }
 }
-fn decode_digest(value: &str) -> Result<Vec<u8>, TerminalStoreV19Error> {
+pub(crate) fn decode_digest(value: &str) -> Result<Vec<u8>, TerminalStoreV19Error> {
     if value.len() != 64 {
         return Err(TerminalStoreV19Error::InvalidInput);
     };

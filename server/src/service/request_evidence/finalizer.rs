@@ -21,6 +21,7 @@ use super::{
 pub(crate) struct FrozenRequestEvidence {
     pub(crate) request_id: RequestRecordId,
     pub(crate) request_record: RequestRecord,
+    pub(crate) user_identity: Option<cyder_domain::user::UserIdentity>,
     pub(crate) usage_fact: cyder_domain::usage::v2::RequestUsageFact,
     pub(crate) diagnostic_events: Vec<DiagnosticEventV5>,
     pub(crate) artifact_captures: Vec<ArtifactCaptureHandle>,
@@ -44,6 +45,7 @@ impl FrozenRequestEvidence {
         let FrozenRequestEvidence {
             request_id,
             request_record,
+            user_identity,
             usage_fact,
             diagnostic_events,
             artifact_captures,
@@ -94,6 +96,46 @@ impl FrozenRequestEvidence {
             completion.set_envelope_v19(&input.envelope);
         }
         process_metrics.record_terminal_graph_v19(&input.envelope, &diagnostic_events);
+        let input = match user_identity {
+            Some(identity) => match build_terminal_input_v20(input, identity) {
+                Ok(value) => super::writer::TerminalRequestInput::from(value),
+                Err(reason) => {
+                    crate::error_event!(
+                        "persistence.request_record_freeze_failed",
+                        field = "v20_envelope",
+                        reason = reason,
+                    );
+                    writer.complete_freeze_gap(
+                        sequence,
+                        &request_id,
+                        EvidenceGapReason::FreezeInvalid,
+                        EvidenceErrorCategory::Validation,
+                    );
+                    return RequestEvidenceFinish::InvalidSnapshot;
+                }
+            },
+            None => {
+                #[cfg(test)]
+                {
+                    super::writer::TerminalRequestInput::from(input)
+                }
+                #[cfg(not(test))]
+                {
+                    crate::error_event!(
+                        "persistence.request_record_freeze_failed",
+                        field = "user_identity",
+                        reason = "authenticated User identity missing",
+                    );
+                    writer.complete_freeze_gap(
+                        sequence,
+                        &request_id,
+                        EvidenceGapReason::FreezeInvalid,
+                        EvidenceErrorCategory::Validation,
+                    );
+                    return RequestEvidenceFinish::InvalidSnapshot;
+                }
+            }
+        };
         let submission = EvidenceSubmission::with_resources(
             sequence,
             input,
@@ -120,6 +162,31 @@ impl FrozenRequestEvidence {
         }
         finish
     }
+}
+
+fn build_terminal_input_v20(
+    graph: cyder_database::terminal_v19::TerminalRequestInputV19,
+    user_identity: cyder_domain::user::UserIdentity,
+) -> Result<cyder_database::terminal_v20::TerminalRequestInputV20, &'static str> {
+    use cyder_domain::request_evidence::{
+        v19::EvidenceEnvelopeV19Input,
+        v20::{EvidenceEnvelopeV20, EvidenceEnvelopeV20Input},
+    };
+    let source = &graph.envelope;
+    let envelope = EvidenceEnvelopeV20::try_new(EvidenceEnvelopeV20Input {
+        user_identity,
+        graph: EvidenceEnvelopeV19Input {
+            request_record: source.request_record().clone(),
+            usage_fact: source.usage_fact().clone(),
+            rating_context: source.rating_context().cloned(),
+            cost_fact: source.cost_fact().cloned(),
+            terminal_credit: source.terminal_credit().cloned(),
+            diagnostics: source.diagnostics().to_vec(),
+            artifact_initial_manifests: source.artifact_initial_manifests().to_vec(),
+        },
+    })
+    .map_err(|_| "invalid V20 evidence graph")?;
+    Ok(cyder_database::terminal_v20::TerminalRequestInputV20 { graph, envelope })
 }
 
 fn build_terminal_input_v19(

@@ -9,7 +9,7 @@ use std::{
 
 use tokio::sync::{Notify, watch};
 
-pub(crate) const TASK_COUNT: usize = 12;
+pub(crate) const TASK_COUNT: usize = 11;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TaskPolicy {
@@ -146,7 +146,6 @@ define_task_catalog! {
     RequestArtifactWriter => ("request_artifact_writer", Degradable),
     RequestArtifactReconciler => ("request_artifact_reconciler", Degradable),
     CatalogMemoryCacheCleanup => ("catalog_memory_cache_cleanup", Degradable),
-    ApiKeyGovernanceReconciliation => ("api_key_governance_reconciliation", Degradable),
     MetricsReconciliation => ("metrics_reconciliation", Degradable),
     CostAnalysisReconciliation => ("cost_analysis_reconciliation", Degradable),
     FxRateRefresh => ("fx_rate_refresh", Degradable),
@@ -1062,7 +1061,6 @@ mod tests {
             ("request_artifact_writer", "DEGRADABLE"),
             ("request_artifact_reconciler", "DEGRADABLE"),
             ("catalog_memory_cache_cleanup", "DEGRADABLE"),
-            ("api_key_governance_reconciliation", "DEGRADABLE"),
             ("metrics_reconciliation", "DEGRADABLE"),
             ("cost_analysis_reconciliation", "DEGRADABLE"),
             ("fx_rate_refresh", "DEGRADABLE"),
@@ -1202,7 +1200,6 @@ mod tests {
             TaskState::Stopping,
             TaskState::Stopped,
             TaskState::Stopped,
-            TaskState::Stopped,
         ];
         for (task_id, state) in TaskId::ALL.into_iter().zip(states) {
             catalog.task_mut(task_id).set_state(state);
@@ -1215,7 +1212,7 @@ mod tests {
         assert_eq!(summary.degraded, 2);
         assert_eq!(summary.failed, 2);
         assert_eq!(summary.stopping, 2);
-        assert_eq!(summary.stopped, 3);
+        assert_eq!(summary.stopped, 2);
         assert_eq!(summary.classified(), TASK_COUNT);
     }
 
@@ -1340,9 +1337,9 @@ mod tests {
     fn concurrent_normal_return_and_stop_are_linearized_without_deadlock_or_reclassification() {
         let supervisor = TaskSupervisor::with_clock(Arc::new(TestClock::new(102)));
         let reporters = register_all(&supervisor, |task_id| {
-            task_id == TaskId::ApiKeyGovernanceReconciliation
+            task_id == TaskId::CreditRuntimeReconciliation
         });
-        let reporter = &reporters[TaskId::ApiKeyGovernanceReconciliation.index()];
+        let reporter = &reporters[TaskId::CreditRuntimeReconciliation.index()];
         assert!(reporter.entered_run_body());
         let terminal_guard = reporter.terminal_guard();
         let start = Arc::new(Barrier::new(3));
@@ -1370,7 +1367,7 @@ mod tests {
             !supervisor.request_stop(),
             "repeated stop must be idempotent"
         );
-        let task = supervisor.snapshot().tasks[TaskId::ApiKeyGovernanceReconciliation.index()];
+        let task = supervisor.snapshot().tasks[TaskId::CreditRuntimeReconciliation.index()];
         match task.state {
             TaskState::Stopped => {
                 assert_eq!(task.failure_category, None);
@@ -1568,11 +1565,11 @@ mod tests {
     async fn aborted_registry_owned_future_is_join_failed_and_never_restarted() {
         let supervisor = TaskSupervisor::with_clock(Arc::new(TestClock::new(30)));
         let reporters = register_all(&supervisor, |task_id| {
-            task_id == TaskId::ApiKeyGovernanceReconciliation
+            task_id == TaskId::CreditRuntimeReconciliation
         });
         supervisor.seal().expect("catalog should seal");
         let handle =
-            reporters[TaskId::ApiKeyGovernanceReconciliation.index()].spawn(std::future::pending());
+            reporters[TaskId::CreditRuntimeReconciliation.index()].spawn(std::future::pending());
 
         supervisor
             .wait_for_startup()
@@ -1580,7 +1577,7 @@ mod tests {
             .expect("run body should satisfy the barrier");
         handle.abort();
         handle.join().await;
-        let task = supervisor.snapshot().tasks[TaskId::ApiKeyGovernanceReconciliation.index()];
+        let task = supervisor.snapshot().tasks[TaskId::CreditRuntimeReconciliation.index()];
         assert_eq!(task.state, TaskState::Degraded);
         assert_eq!(task.failure_category, Some(TaskFailureCategory::JoinFailed));
         assert_eq!(task.failure_counts.get(TaskFailureCategory::JoinFailed), 1);
@@ -1641,7 +1638,6 @@ mod tests {
     fn every_periodic_worker_tick_can_degrade_recover_and_preserve_fx_neutral_state() {
         let task_ids = [
             TaskId::CatalogMemoryCacheCleanup,
-            TaskId::ApiKeyGovernanceReconciliation,
             TaskId::MetricsReconciliation,
             TaskId::CostAnalysisReconciliation,
             TaskId::FxRateRefresh,
@@ -1684,7 +1680,6 @@ mod tests {
     async fn every_registry_owned_periodic_id_classifies_early_return_panic_and_abort_once() {
         let task_ids = [
             TaskId::CatalogMemoryCacheCleanup,
-            TaskId::ApiKeyGovernanceReconciliation,
             TaskId::MetricsReconciliation,
             TaskId::CostAnalysisReconciliation,
             TaskId::FxRateRefresh,

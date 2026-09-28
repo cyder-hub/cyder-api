@@ -3,7 +3,7 @@ import {
   BadgeDollarSign,
   ChartNoAxesCombined,
   ClipboardList,
-  KeyRound,
+  UsersRound,
   LayoutDashboard,
   Server,
 } from "lucide-vue-next";
@@ -55,10 +55,10 @@ export const navItems: NavItem[] = [
     section: "resources",
   },
   {
-    path: "/api_key",
-    navKey: "apiKey",
-    i18nKey: "sidebar.apiKey",
-    icon: KeyRound,
+    path: "/user",
+    navKey: "user",
+    i18nKey: "userPage.title",
+    icon: UsersRound,
     section: "resources",
   },
   {

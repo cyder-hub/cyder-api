@@ -18,6 +18,8 @@ import uuid
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "crates/database/tests/fixtures/r102_schema/layout.json"
 MARKER = "CREATE TABLE __diesel_schema_migrations (version VARCHAR(50) PRIMARY KEY NOT NULL, run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP);"
+# Frozen sixteen-step source contract. The User upgrade needs a generated
+# Key→User map and is exercised through startup tests, not this raw DDL helper.
 MIGRATIONS = [
     ("20260916090000", "2026-09-16-090000_r101_channel_baseline"),
     ("20260918090000", "2026-09-18-090000_r103_channel_policy"),
@@ -52,10 +54,15 @@ def ddl(backend: str) -> str:
 def validate_migration_files(backend: str) -> None:
     root = ROOT / "crates/database/migrations" / f"{backend}_r102"
     actual = sorted(path.name for path in root.iterdir() if path.is_dir())
-    assert actual == [folder for _, folder in MIGRATIONS]
+    assert actual == [folder for _, folder in MIGRATIONS] + [
+        "2026-09-26-120000_user_foundation"
+    ]
     for index, (_, folder) in enumerate(MIGRATIONS):
         assert (root / folder / "up.sql").is_file()
         assert (root / folder / "down.sql").is_file() is (index < 2)
+    user_tail = root / "2026-09-26-120000_user_foundation"
+    assert (user_tail / "up.sql").is_file()
+    assert not (user_tail / "down.sql").exists()
 
 
 def classify(versions: list[str]) -> int | None:
@@ -336,6 +343,7 @@ class Postgres:
                 "/cyder_schema_test",
                 "/cyder_r102_schema",
                 "/cyder_r105_r109_test",
+                "/cyder_user_foundation_test",
             )
             assert not parsed.query and not parsed.fragment
             if shutil.which("psql"):

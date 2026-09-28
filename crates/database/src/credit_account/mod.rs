@@ -415,17 +415,26 @@ macro_rules! credit_snapshot_transaction {
     }};
 }
 
+#[cfg(any(test, feature = "test-support"))]
 mod account;
+#[cfg(any(test, feature = "test-support"))]
 mod adjustment;
+#[cfg(any(test, feature = "test-support"))]
 mod consumption;
 mod mapping;
 mod projection;
+mod user_consumption;
 
 use mapping::*;
 
+#[cfg(any(test, feature = "test-support"))]
 pub use consumption::{
     CREDIT_CONSUMPTION_BATCH_SIZE, CreditConsumptionAccount, CreditConsumptionBatch,
     CreditConsumptionSettlement, CreditConsumptionTransaction,
+};
+pub use user_consumption::{
+    USER_CONSUMPTION_BATCH_SIZE, UserConsumptionAccount, UserConsumptionBatch,
+    UserConsumptionDebit, UserConsumptionSettlement,
 };
 
 #[cfg(test)]

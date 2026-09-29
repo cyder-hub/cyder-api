@@ -113,35 +113,38 @@ async fn models_catalog_reload_retains_current_billing_profiles() {
 }
 
 #[tokio::test]
-async fn api_key_acl_fences_fail_closed_and_acquire_in_stable_hash_order() {
+async fn api_key_snapshot_fences_fail_closed_and_acquire_in_stable_hash_order() {
     let database =
-        cyder_database::TestDatabase::new_sqlite_default("r10608-acl-fence.sqlite").await;
+        cyder_database::TestDatabase::new_sqlite_default("key-snapshot-fence.sqlite").await;
     let catalog = CatalogService::new(database.runtime(), true).await;
     let fences = catalog
-        .begin_api_key_acl_mutations(vec![
-            ApiKeyAclMutationTarget {
+        .begin_api_key_snapshot_mutations(vec![
+            ApiKeySnapshotMutationTarget {
                 api_key_id: 20,
                 api_key_hash: "hash-b".into(),
             },
-            ApiKeyAclMutationTarget {
+            ApiKeySnapshotMutationTarget {
                 api_key_id: 10,
                 api_key_hash: "hash-a".into(),
             },
         ])
         .await
         .unwrap();
-    assert_eq!(catalog.drain_api_key_acl_fence_order_for_test(), [10, 20]);
+    assert_eq!(
+        catalog.drain_api_key_snapshot_fence_order_for_test(),
+        [10, 20]
+    );
     for hash in ["hash-a", "hash-b"] {
         let error = catalog
-            .ensure_api_key_acl_trusted(hash)
+            .ensure_api_key_snapshot_trusted(hash)
             .await
-            .expect_err("an active ACL mutation must fail closed");
+            .expect_err("an active Key snapshot mutation must fail closed");
         assert!(error.to_string().contains("mutation_in_progress"));
     }
-    catalog.finish_api_key_acl_mutations_noop(fences).await;
+    catalog.finish_api_key_snapshot_mutations_noop(fences).await;
     for hash in ["hash-a", "hash-b"] {
         catalog
-            .ensure_api_key_acl_trusted(hash)
+            .ensure_api_key_snapshot_trusted(hash)
             .await
             .expect("a released no-op fence restores the prior trusted state");
     }
@@ -156,7 +159,8 @@ async fn redis_catalog_schema_prefix_isolated_restart_and_retired_namespace_cont
     };
     use bb8_redis::{RedisConnectionManager, bb8::Pool};
 
-    assert_eq!(CATALOG_CACHE_SCHEMA_PREFIX, "home_usage_accounting:");
+    assert_eq!(CATALOG_CACHE_SCHEMA_PREFIX, "user_group_access:");
+    assert!(RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&"home_usage_accounting:"));
     assert!(RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&"r10509:"));
     assert!(RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&"r10407:"));
     assert!(

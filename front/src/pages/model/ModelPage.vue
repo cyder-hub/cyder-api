@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { RouteName } from "@/router/route-names";
 import { onBeforeUnmount, ref, watch } from "vue";
 import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
 import { ArrowLeftRight, Loader2, Plus, Search } from "lucide-vue-next";
@@ -63,7 +64,7 @@ const {
 void providerStore.fetchProviders().catch(() => undefined);
 
 const openModel = (id: number) => {
-  void router.push({ name: "Model", query: { ...route.query, edit: String(id) } });
+  void router.push({ name: RouteName.Model, query: { ...route.query, edit: String(id) } });
 };
 
 const beforeUnload = (event: BeforeUnloadEvent) => {
@@ -95,7 +96,7 @@ watch(editorOpen, (open) => {
   if (open || route.query.edit === undefined) return;
   const query = { ...route.query };
   delete query.edit;
-  void router.replace({ name: "Model", query });
+  void router.replace({ name: RouteName.Model, query });
 });
 
 </script>

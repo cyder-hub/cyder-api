@@ -88,6 +88,11 @@ pub enum UserRepositoryError {
     InvalidKey(String),
     #[error("API Key name or credential already exists")]
     KeyConflict,
+    #[error("User Key limit exceeded: {active_key_roots} active roots, limit {max_keys_per_user}")]
+    KeyLimitExceeded {
+        active_key_roots: i64,
+        max_keys_per_user: i32,
+    },
     #[error("invalid User search: {0}")]
     InvalidSearch(String),
     #[error("stored User or Credit Account is inconsistent")]

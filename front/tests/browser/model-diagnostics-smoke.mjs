@@ -98,7 +98,7 @@ const server = createServer(async (req, res) => {
   if (path === "/api/admin/provider/7/detail") return json(res, 200, { provider, models, provider_credentials: credentials, request_patch_variants: [] });
   if (path === "/api/admin/model/list") return json(res, 200, models);
   if (path === "/api/admin/user") return json(res, 200, { items: [{ id: 11, username: "diagnostics", nickname: "Diagnostics", role: "user", has_password: true, credential_revision: 1, is_enabled: true, wallet: { currency_code: "USD", available_amount_micros: 1_000_000 } }], total: 1 });
-  if (path === "/api/admin/user/11/keys") return json(res, 200, { items: [{ ...consumerKeys[0], user_id: 11, credential_id: 311, default_action: "ALLOW", can_reveal: false }], total: 1 });
+  if (path === "/api/admin/user/11/keys") return json(res, 200, { items: [{ ...consumerKeys[0], user_id: 11, credential_id: 311, can_reveal: false }], total: 1 });
   if (path === "/api/admin/model-diagnostics/settings" && req.method === "GET") return json(res, 200, state.settings);
   if (path === "/api/admin/model-diagnostics/settings" && req.method === "PUT") {
     const body = await readBody(req);

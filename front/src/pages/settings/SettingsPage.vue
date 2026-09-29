@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { RouteName } from "@/router/route-names";
 import { nextTick, onMounted, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
@@ -11,6 +12,7 @@ import PortableConfigSettingsSection from "./components/PortableConfigSettingsSe
 import SettingsCostAnalysisSection from "./components/SettingsCostAnalysisSection.vue";
 import SettingsFxSection from "./components/SettingsFxSection.vue";
 import SettingsModelDiagnosticsSection from "./components/SettingsModelDiagnosticsSection.vue";
+import SettingsUserKeyPolicySection from "./components/SettingsUserKeyPolicySection.vue";
 
 const { t } = useI18n();
 const route = useRoute();
@@ -18,7 +20,7 @@ const router = useRouter();
 
 async function revealSection() {
   await nextTick();
-  if (!["#security", "#model-diagnostics", "#cost-analysis", "#fx-rate", "#portable-config"].includes(route.hash)) return;
+  if (!["#security", "#model-diagnostics", "#user-key-policy", "#cost-analysis", "#fx-rate", "#portable-config"].includes(route.hash)) return;
   document.querySelector(route.hash)?.scrollIntoView({ block: "start" });
 }
 
@@ -29,7 +31,7 @@ onMounted(revealSection);
 <template>
   <div class="flex h-full flex-col overflow-hidden">
     <header class="flex h-16 shrink-0 items-center gap-3 border-b border-border px-4 sm:px-6">
-      <Button variant="ghost" size="icon-sm" :aria-label="t('settingsPage.back')" @click="router.push({ name: 'Dashboard' })">
+      <Button variant="ghost" size="icon-sm" :aria-label="t('settingsPage.back')" @click="router.push({ name: RouteName.Dashboard })">
         <ArrowLeft />
       </Button>
       <h1 class="text-lg font-semibold tracking-tight">{{ t("settingsPage.title") }}</h1>
@@ -40,6 +42,7 @@ onMounted(revealSection);
       <div class="mx-auto flex w-full max-w-4xl flex-col gap-10 px-4 py-6 sm:px-6 sm:py-10">
         <SecurityPage />
         <SettingsModelDiagnosticsSection />
+        <SettingsUserKeyPolicySection />
         <SettingsCostAnalysisSection />
         <SettingsFxSection />
         <PortableConfigSettingsSection />

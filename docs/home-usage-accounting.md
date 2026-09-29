@@ -10,6 +10,15 @@ same request, token and money families with a resolved time range and filters;
 its three families contain nine charts. Request Record remains the place to
 inspect one request's source facts and ledger debit.
 
+Ordinary Users have a separate personal Home at `/app/account`. Its
+`GET /api/me/overview` and `GET /api/me/statistics/home` reads bind ownership
+to the live browser session and return only that User's wallet, admission
+limits, Key capacity, authorized model counts, application-timezone today,
+lifetime totals, and today's five-minute trend. The self statistics endpoint
+does not accept range or owner parameters and does not expose gateway-wide
+ranks, global queue counts, or another User's data. It uses the existing
+statistics projection and adds no worker. See [User console](user-console.md).
+
 ## Configure and interpret accounting
 
 Each new physical Model has one `accounting_mode`; the edit UI presents it as
@@ -32,6 +41,10 @@ that row. USD valuation and wallet conversion are separate immutable facts
 with `amount_kind` and coverage. An unavailable price, unknown usage, missing
 FX, pending projection or historical `UNCLASSIFIED` component remains visible
 as coverage; it is not shown as zero or silently added across currencies.
+The personal Home follows the same distinction: actual wallet debits are in
+the User wallet currency, and known totals remain lower bounds when usage,
+valuation, settlement or the projection is incomplete. The UI labels unknown
+quantities and freshness instead of treating them as free or zero.
 
 For a two-component request valued at USD 5 and USD 2, with only the first
 component debited and only the second cost included, the three measures are
@@ -112,9 +125,10 @@ offer an administrator rebuild endpoint. Do not delete projection tables or
 manually adjust the ledger as a recovery shortcut. Escalate an integrity
 conflict in immutable facts rather than forcing a derived number to match.
 
-The SQLite/PostgreSQL registration has 17 ordered steps: accounting,
+The SQLite/PostgreSQL registration has 19 ordered steps: accounting,
 USD amount kind and statistics are steps 14–16 after the retained Pricing
-Schedule step 13; User foundation is step 17. New writes use RatingContext V5,
+Schedule step 13; User foundation is step 17, login step 18, and User
+console/Groups/Key policy step 19. New writes use RatingContext V5,
 CostFact V6, Settlement V3 and Evidence V20; retained V17–V19 and CostFact
 V4/V5 stay readable.
 Pricing V3 remains the new Rate Card write path and Pricing V2 remains

@@ -48,7 +48,7 @@ test("model library keeps quick and advanced diagnostics on the list page", asyn
   assert.match(page, /useLibraryModelDiagnostics/);
   assert.match(page, /<ProviderDiagnosticDialog/);
   assert.match(page, /<ProviderQuickDiagnosticDialog/);
-  assert.doesNotMatch(page, /name: "ProviderEdit"/);
+  assert.doesNotMatch(page, /name: RouteName.ProviderEdit/);
   assert.match(table, /<DiagnosticStatusButton/);
   assert.match(cards, /<DiagnosticStatusButton/);
 });

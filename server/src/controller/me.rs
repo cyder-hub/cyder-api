@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::{
     Json,
-    extract::{DefaultBodyLimit, State, rejection::JsonRejection},
+    extract::{DefaultBodyLimit, OriginalUri, State, rejection::JsonRejection},
     http::HeaderMap,
     middleware,
     response::{IntoResponse, Response},
@@ -12,7 +12,8 @@ use serde::Deserialize;
 
 use crate::{
     controller::web_auth::{
-        authenticated_response, bearer, body, browser_boundary, no_store, parse_uuid, session_error,
+        authenticated_response, bearer, body, browser_boundary, invalid_request, no_store,
+        parse_uuid, self_subject, session_error,
     },
     service::{
         app_state::{AppState, StateRouter, create_state_router},
@@ -20,6 +21,11 @@ use crate::{
     },
     utils::HttpResult,
 };
+
+mod home;
+mod keys;
+mod models;
+mod records;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,15 +36,19 @@ struct ChangePasswordRequest {
     approval_ticket: Option<String>,
 }
 
-async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let access = match bearer(&headers) {
-        Ok(access) => access,
+async fn me(
+    State(state): State<Arc<AppState>>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+) -> Response {
+    if uri.query().is_some() {
+        return invalid_request();
+    }
+    let subject = match self_subject(&state, &headers).await {
+        Ok(subject) => subject,
         Err(response) => return response,
     };
-    match state.auth().me(access).await {
-        Ok(subject) => no_store(HttpResult::new(subject).into_response()),
-        Err(error_value) => session_error(error_value),
-    }
+    no_store(HttpResult::new(subject.view()).into_response())
 }
 
 async fn change_password(
@@ -90,7 +100,17 @@ async fn change_password(
 pub(crate) fn create_me_router(state: Arc<AppState>) -> StateRouter {
     create_state_router()
         .route("/me", get(me))
+        .route("/me/overview", get(home::overview))
+        .route("/me/statistics/home", get(home::statistics))
         .route("/me/password", post(change_password))
+        .route("/me/keys", get(keys::list).post(keys::issue))
+        .route("/me/keys/{key_id}/rotate", post(keys::rotate))
+        .route("/me/keys/{key_id}/revoke", post(keys::revoke))
+        .route("/me/models", get(models::list))
+        .route("/me/models/{model_id}/prices", get(models::prices))
+        .route("/me/request-records", get(records::list))
+        .route("/me/request-records/filters", get(records::options))
+        .route("/me/request-records/{request_id}", get(records::detail))
         .layer(DefaultBodyLimit::max(4096))
         .layer(middleware::from_fn_with_state(state, browser_boundary))
 }
@@ -105,12 +125,37 @@ mod contract_tests {
         .unwrap();
         assert_eq!(document["openapi"].as_str(), Some("3.1.0"));
         assert!(document["paths"]["/api/me"]["get"].is_mapping());
+        assert!(document["paths"]["/api/me/overview"]["get"].is_mapping());
+        assert!(document["paths"]["/api/me/statistics/home"]["get"].is_mapping());
         assert!(document["paths"]["/api/me/password"]["post"].is_mapping());
+        assert!(document["paths"]["/api/me/keys"]["get"].is_mapping());
+        assert!(document["paths"]["/api/me/keys"]["post"].is_mapping());
+        assert!(document["paths"]["/api/me/keys/{key_id}/rotate"]["post"].is_mapping());
+        assert!(document["paths"]["/api/me/keys/{key_id}/revoke"]["post"].is_mapping());
+        assert!(document["paths"]["/api/me/models"]["get"].is_mapping());
+        assert!(document["paths"]["/api/me/models/{model_id}/prices"]["get"].is_mapping());
+        assert!(document["paths"]["/api/me/request-records"]["get"].is_mapping());
+        assert!(document["paths"]["/api/me/request-records/filters"]["get"].is_mapping());
+        assert!(document["paths"]["/api/me/request-records/{request_id}"]["get"].is_mapping());
         assert_eq!(
             document["components"]["schemas"]["ChangePasswordRequest"]["additionalProperties"]
                 .as_bool(),
             Some(false)
         );
         assert!(document["paths"]["/ai/manager/api/me"].is_null());
+        for field in [
+            "user_id",
+            "owner",
+            "role",
+            "api_key",
+            "is_enabled",
+            "acl_rules",
+        ] {
+            assert!(
+                document["components"]["schemas"]["CreateOwnKey"]["properties"][field].is_null(),
+                "self Key creation must not accept {field}"
+            );
+        }
+        assert!(document["components"]["schemas"]["Key"]["properties"]["api_key"].is_null());
     }
 }

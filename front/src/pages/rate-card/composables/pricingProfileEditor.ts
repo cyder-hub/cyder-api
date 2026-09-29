@@ -27,12 +27,24 @@ export type UnitPriceMode = "FLAT" | "SPEC_TABLE";
 export type DaySelectorKind = DaySelector["kind"];
 
 export interface SelectorOption {
-  id: string;
+  id: PriceSelectorId;
   selector: PriceSelector;
   scenes: BillingScene[];
   specTableAllowed: boolean;
   operatorSelectable?: boolean;
 }
+
+export type PriceSelectorId =
+  | "request"
+  | "token_input_uncached"
+  | "token_input_cache_read"
+  | "token_input_cache_write"
+  | "token_input_aggregate"
+  | "token_output"
+  | "token_reasoning"
+  | "image_reference"
+  | "image_mask"
+  | "image_final";
 
 const key = (
   measure: UsageQuantityKey["measure"],
@@ -264,13 +276,19 @@ export function selectorOptionsForScene(scene: BillingScene): SelectorOption[] {
   );
 }
 
-export function selectorId(selector: PriceSelector): string {
-  const encoded = JSON.stringify(selector);
-  return (
-    PRICE_SELECTOR_OPTIONS.find(
-      (option) => JSON.stringify(option.selector) === encoded,
-    )?.id ?? ""
-  );
+export function selectorId(selector: PriceSelector): PriceSelectorId | "" {
+  if (selector.kind === "REQUEST_COUNT") return "request";
+  return PRICE_SELECTOR_OPTIONS.find((option) => {
+    if (option.selector.kind !== "USAGE") return false;
+    const expected = option.selector.key;
+    const actual = selector.key;
+    return expected.measure === actual.measure
+      && expected.direction === actual.direction
+      && expected.modality === actual.modality
+      && expected.cache === actual.cache
+      && expected.purpose === actual.purpose
+      && expected.scope === actual.scope;
+  })?.id ?? "";
 }
 
 function blankSpecRow(): EditableSpecRow {

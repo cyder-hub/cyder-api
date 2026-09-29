@@ -19,7 +19,6 @@ use cyder_database::{
 };
 use cyder_domain::{
     credit::settlement_v3::{CreditSettlementAccountV3, TerminalCreditSettlementDraftV3},
-    enums::Action,
     request_evidence::{
         v17::{EvidenceTerminalStageV17, EvidenceTerminalStatusV17},
         v19::{EvidenceEnvelopeV19, EvidenceEnvelopeV19Input},
@@ -77,6 +76,7 @@ async fn assert_terminal_v20(database: &TestDatabase) {
     let old_v19 = transition::v19::seed(database, &sources).await;
     let old_digest = old_v19.envelope.content_digest().to_owned();
     assert!(transition::apply(database, false).unwrap());
+    transition::install_key_policy_for_test(database, 100).await;
     assert_eq!(
         TerminalStoreV19::persist(database, old_v19.clone())
             .await
@@ -263,10 +263,8 @@ async fn assert_terminal_v20(database: &TestDatabase) {
             user_id: caller.user_id(),
             name: "shared_wallet_child".into(),
             description: None,
-            default_action: Action::Allow,
             is_enabled: true,
             expires_at: None,
-            acl_rules: vec![],
             created_at: 1,
         },
         &issuance,

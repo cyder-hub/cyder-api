@@ -156,7 +156,7 @@ async fn r104_r107_openrouter_embeddings_dispatch_the_text_contract_through_logi
             json!({"model": direct_name, "input": "denied"}),
         )
         .await;
-    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert_eq!(denied.status(), StatusCode::BAD_REQUEST);
     assert_eq!(upstream.requests().await.len(), 1);
 
     upstream.stop().await;

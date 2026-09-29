@@ -100,6 +100,7 @@ pub enum CreateFailurePoint {
     AfterWallet,
     AfterLedger,
     AfterProjection,
+    AfterDefaultMembership,
 }
 
 #[derive(Debug, Error)]
@@ -162,6 +163,12 @@ struct CredentialRow {
 struct CountRow {
     #[diesel(sql_type = BigInt)]
     value: i64,
+}
+
+#[derive(QueryableByName)]
+struct DefaultGroupRow {
+    #[diesel(sql_type = Nullable<BigInt>)]
+    group_id: Option<i64>,
 }
 
 #[derive(QueryableByName)]
@@ -341,6 +348,17 @@ impl UserAuthRepository {
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, no_models, write_transaction(UserAuthRepositoryError), async move |conn| {
+                        // The policy row is the common transaction fence for
+                        // User creation and every group/default mutation.
+                        let locked = diesel_async::RunQueryDsl::execute(
+                            diesel::sql_query("UPDATE user_model_access_policy SET updated_at=updated_at WHERE id=1"),
+                            &mut *conn,
+                        ).await?;
+                        if locked != 1 { return Err(UserAuthRepositoryError::Inconsistent); }
+                        let default_group_id = diesel_async::RunQueryDsl::get_result::<DefaultGroupRow>(
+                            diesel::sql_query("SELECT g.id AS group_id FROM user_model_access_policy p LEFT JOIN user_group g ON g.id=p.default_group_id AND g.is_enabled=TRUE AND g.deleted_at IS NULL WHERE p.id=1"),
+                            &mut *conn,
+                        ).await?.group_id;
                         diesel_async::RunQueryDsl::execute(
                             diesel::sql_query("INSERT INTO users(id,username,nickname,is_enabled,rate_limit_rpm,max_concurrent_requests,revision,created_at,updated_at,role,password_verifier,credential_epoch,credential_revision,credential_created_at,credential_updated_at) VALUES($1,$2,$3,TRUE,NULL,NULL,0,$4,$4,'user',$5,$6,1,$7,$7)")
                                 .bind::<BigInt,_>(state.id)
@@ -382,6 +400,23 @@ impl UserAuthRepository {
                             &mut *conn,
                         ).await?;
                         if failure == CreateFailurePoint::AfterProjection { return Err(UserAuthRepositoryError::InjectedFailure("projection")); }
+                        if let Some(group_id) = default_group_id {
+                            diesel_async::RunQueryDsl::execute(
+                                diesel::sql_query("INSERT INTO user_group_member(user_id,group_id,created_at) VALUES($1,$2,$3)")
+                                    .bind::<BigInt,_>(state.id)
+                                    .bind::<BigInt,_>(group_id)
+                                    .bind::<BigInt,_>(state.created_at),
+                                &mut *conn,
+                            ).await?;
+                            diesel_async::RunQueryDsl::execute(
+                                diesel::sql_query("UPDATE user_model_access_policy SET access_revision=access_revision+1,updated_at=$1 WHERE id=1")
+                                    .bind::<BigInt,_>(state.created_at),
+                                &mut *conn,
+                            ).await?;
+                            if failure == CreateFailurePoint::AfterDefaultMembership {
+                                return Err(UserAuthRepositoryError::InjectedFailure("default membership"));
+                            }
+                        }
                         Ok(CreatedAuthenticatedUser { user_id, account_id, credential_revision: credential.credential_revision() })
                     })
                 })

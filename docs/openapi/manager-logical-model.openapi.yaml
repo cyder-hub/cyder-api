@@ -86,7 +86,7 @@ paths:
         - { name: api_key_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
       responses:
         "200":
-          description: Static capability and optional API Key ACL evaluation.
+          description: Static capability and optional API Key owner User-group access evaluation.
           headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
           content:
             application/json:
@@ -210,12 +210,12 @@ components:
     LogicalModelAvailability:
       type: object
       additionalProperties: false
-      required: [logical_model, api_key_id, api_key_active, acl_allowed]
+      required: [logical_model, api_key_id, api_key_active, group_access_allowed]
       properties:
         logical_model: { $ref: "#/components/schemas/LogicalModel" }
         api_key_id: { type: [integer, "null"], format: int64, minimum: 1 }
         api_key_active: { type: [boolean, "null"] }
-        acl_allowed: { type: [boolean, "null"] }
+        group_access_allowed: { type: [boolean, "null"], description: Whether the Key owner's effective User groups allow both Logical and physical target layers. }
     LogicalModelEnvelope:
       type: object
       additionalProperties: false

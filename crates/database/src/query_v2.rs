@@ -4,6 +4,12 @@
 //! before they are joined to a request so a request with hosted tools still
 //! contributes exactly one request to pagination and statistics.
 
+mod self_records;
+pub use self_records::{
+    UserRequestFilterOptionV1, UserRequestFilterOptionsV1, UserRequestFiltersV1, UserRequestPageV1,
+    UserRequestRawV1, UserRequestReadCursorV1,
+};
+
 use std::collections::BTreeMap;
 
 use cyder_domain::canonical::ContentDigest;

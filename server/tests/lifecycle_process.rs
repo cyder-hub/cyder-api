@@ -22,7 +22,6 @@ use cyder_database::{
 };
 use cyder_domain::{
     credit::{AccountCurrency, ManagerAmountMicros},
-    enums::Action,
     id::IdGenerator,
 };
 
@@ -362,10 +361,8 @@ fn seed_api_key(database_path: &Path) -> String {
                 user_id: user.user_id,
                 name: "process-partial-body-key".to_owned(),
                 description: None,
-                default_action: Action::Allow,
                 is_enabled: true,
                 expires_at: None,
-                acl_rules: Vec::new(),
                 created_at: 1_700_000_000_000,
             },
             &issuance,

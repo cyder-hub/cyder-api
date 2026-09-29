@@ -166,7 +166,7 @@ components:
     Plan: { description: Plan, content: { application/json: { schema: { $ref: '#/components/schemas/PlanEnvelope' } } } }
     OwnerId: { description: Owning User ID, content: { application/json: { schema: { $ref: '#/components/schemas/OwnerIdEnvelope' } } } }
     KeyPage: { description: Keys under one User, content: { application/json: { schema: { $ref: '#/components/schemas/KeyPageEnvelope' } } } }
-    KeyDetail: { description: Key and ACL, content: { application/json: { schema: { $ref: '#/components/schemas/KeyDetailEnvelope' } } } }
+    KeyDetail: { description: Key detail, content: { application/json: { schema: { $ref: '#/components/schemas/KeyDetailEnvelope' } } } }
     IssuedKey: { description: Key with plaintext secret, content: { application/json: { schema: { $ref: '#/components/schemas/IssuedKeyEnvelope' } } } }
     Empty: { description: Revoked, content: { application/json: { schema: { $ref: '#/components/schemas/EmptyEnvelope' } } } }
     Error: { description: Manager authentication, validation, conflict, missing aggregate or runtime failure, content: { application/json: { schema: { $ref: '#/components/schemas/ManagerError' } } } }
@@ -245,26 +245,22 @@ components:
     CreateKey:
       type: object
       additionalProperties: false
-      required: [name, default_action, is_enabled]
+      required: [name, is_enabled]
       properties:
         name: { type: string }
         description: { type: [string, 'null'] }
-        default_action: { type: string, enum: [ALLOW, DENY] }
         is_enabled: { type: boolean }
         expires_at: { type: [integer, 'null'], format: int64 }
-        acl_rules: { type: array, items: { $ref: '#/components/schemas/AclRuleInput' }, default: [] }
     UpdateKey:
       type: object
       additionalProperties: false
-      required: [expected_revision, name, default_action, is_enabled, acl_rules]
+      required: [expected_revision, name, is_enabled]
       properties:
         expected_revision: { type: integer, format: int64 }
         name: { type: string }
         description: { type: [string, 'null'] }
-        default_action: { type: string, enum: [ALLOW, DENY] }
         is_enabled: { type: boolean }
         expires_at: { type: [integer, 'null'], format: int64 }
-        acl_rules: { type: array, items: { $ref: '#/components/schemas/AclRuleInput' } }
     SetSecret:
       type: object
       additionalProperties: false
@@ -272,21 +268,6 @@ components:
       properties:
         expected_revision: { type: integer, format: int64 }
         api_key: { type: string, writeOnly: true }
-    AclRuleInput:
-      type: object
-      required: [effect, target_kind, rule_order]
-      properties:
-        effect: { type: string, enum: [ALLOW, DENY] }
-        target_kind: { type: string, enum: [PROVIDER, MODEL, LOGICAL_MODEL] }
-        provider_id: { type: [integer, 'null'], format: int64 }
-        model_id: { type: [integer, 'null'], format: int64 }
-        logical_model_id: { type: [integer, 'null'], format: int64 }
-        rule_order: { type: integer, format: int32 }
-        is_enabled: { type: [boolean, 'null'] }
-        note: { type: [string, 'null'] }
-    AclRule:
-      allOf: [{ $ref: '#/components/schemas/AclRuleInput' }]
-      description: Persisted rule; is_enabled is boolean.
     Wallet:
       type: object
       required: [account_id, currency_code, status, revision, balance_revision, available_amount_micros, available_sub_micro_nonzero, consumed_amount_micros, consumed_sub_micro_nonzero, unknown_exposure_count, is_negative]
@@ -358,13 +339,12 @@ components:
         updated_at: { type: integer, format: int64 }
     Key:
       type: object
-      required: [id, user_id, name, description, default_action, revision, credential_id, key_prefix, key_last4, is_enabled, expires_at, can_reveal]
+      required: [id, user_id, name, description, revision, credential_id, key_prefix, key_last4, is_enabled, expires_at, can_reveal]
       properties:
         id: { type: integer, format: int64 }
         user_id: { type: integer, format: int64 }
         name: { type: string }
         description: { type: [string, 'null'] }
-        default_action: { type: string, enum: [ALLOW, DENY] }
         revision: { type: integer, format: int64 }
         credential_id: { type: integer, format: int64 }
         key_prefix: { type: string }
@@ -380,10 +360,9 @@ components:
         total: { type: integer, format: int64 }
     KeyDetail:
       type: object
-      required: [key, acl_rules]
+      required: [key]
       properties:
         key: { $ref: '#/components/schemas/Key' }
-        acl_rules: { type: array, items: { $ref: '#/components/schemas/AclRule' } }
     IssuedKey:
       type: object
       required: [key, api_key]

@@ -45,9 +45,19 @@ mod timeline;
 mod trust;
 
 type CacheRepo<T> = Arc<dyn DynCacheRepo<T>>;
-const CATALOG_CACHE_SCHEMA_PREFIX: &str = "home_usage_accounting:";
+const CATALOG_CACHE_SCHEMA_PREFIX: &str = "user_group_access:";
 const RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES: &[&str] = &[
-    "r10509:", "r10407:", "r10608:", "r102:", "r103:", "r101:", "r99:", "r53:", "r52:", "r51:",
+    "home_usage_accounting:",
+    "r10509:",
+    "r10407:",
+    "r10608:",
+    "r102:",
+    "r103:",
+    "r101:",
+    "r99:",
+    "r53:",
+    "r52:",
+    "r51:",
     "r315:",
 ];
 type ProviderApiKeysInvalidationHook = Arc<
@@ -133,7 +143,7 @@ impl ModelsCatalogCommittedResource {
 }
 
 #[derive(Clone, Debug)]
-enum ApiKeyAclRuntimeState {
+enum ApiKeySnapshotRuntimeState {
     Mutating {
         api_key_id: i64,
     },
@@ -187,25 +197,25 @@ pub(crate) struct PreparedModelsCatalogCommit {
     error: Option<CatalogSyncError>,
 }
 
-pub(crate) struct ApiKeyAclMutationFence {
+pub(crate) struct ApiKeySnapshotMutationFence {
     api_key_id: i64,
     api_key_hash: String,
-    previous_state: Option<ApiKeyAclRuntimeState>,
+    previous_state: Option<ApiKeySnapshotRuntimeState>,
     guard: tokio::sync::OwnedMutexGuard<()>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ApiKeyAclMutationTarget {
+pub(crate) struct ApiKeySnapshotMutationTarget {
     pub api_key_id: i64,
     pub api_key_hash: String,
 }
 
-pub(crate) struct ApiKeyAclMutationFenceSet {
-    fences: Vec<ApiKeyAclMutationFence>,
+pub(crate) struct ApiKeySnapshotMutationFenceSet {
+    fences: Vec<ApiKeySnapshotMutationFence>,
 }
 
 #[derive(Debug)]
-pub(crate) struct ApiKeyAclSyncFailure {
+pub(crate) struct ApiKeySnapshotSyncFailure {
     pub api_key_id: i64,
     pub error: CatalogSyncError,
 }
@@ -268,13 +278,15 @@ pub struct CatalogService {
     provider_api_key_refresh_lock: tokio::sync::Mutex<()>,
     models_catalog_runtime_state: tokio::sync::RwLock<ModelsCatalogRuntimeState>,
     models_catalog_refresh_lock: Arc<tokio::sync::Mutex<()>>,
-    lifecycle_acl_coordination_lock: Arc<tokio::sync::Mutex<()>>,
-    api_key_acl_runtime_states: tokio::sync::RwLock<HashMap<String, ApiKeyAclRuntimeState>>,
-    api_key_acl_refresh_locks: tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    lifecycle_key_coordination_lock: Arc<tokio::sync::Mutex<()>>,
+    api_key_snapshot_runtime_states:
+        tokio::sync::RwLock<HashMap<String, ApiKeySnapshotRuntimeState>>,
+    api_key_snapshot_refresh_locks:
+        tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     availability_api_key_catalog_runtime_state:
         tokio::sync::RwLock<AvailabilityApiKeyCatalogRuntimeState>,
     #[cfg(test)]
-    api_key_acl_fence_order: std::sync::Mutex<Vec<i64>>,
+    api_key_snapshot_fence_order: std::sync::Mutex<Vec<i64>>,
 }
 
 impl CatalogService {
@@ -398,14 +410,14 @@ impl CatalogService {
                 },
             ),
             models_catalog_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
-            lifecycle_acl_coordination_lock: Arc::new(tokio::sync::Mutex::new(())),
-            api_key_acl_runtime_states: tokio::sync::RwLock::new(HashMap::new()),
-            api_key_acl_refresh_locks: tokio::sync::Mutex::new(HashMap::new()),
+            lifecycle_key_coordination_lock: Arc::new(tokio::sync::Mutex::new(())),
+            api_key_snapshot_runtime_states: tokio::sync::RwLock::new(HashMap::new()),
+            api_key_snapshot_refresh_locks: tokio::sync::Mutex::new(HashMap::new()),
             availability_api_key_catalog_runtime_state: tokio::sync::RwLock::new(
                 AvailabilityApiKeyCatalogRuntimeState::Stale,
             ),
             #[cfg(test)]
-            api_key_acl_fence_order: std::sync::Mutex::new(Vec::new()),
+            api_key_snapshot_fence_order: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -537,17 +549,7 @@ impl CatalogService {
     }
 
     async fn load_cache_api_key(&self, row: ApiKey) -> Result<CacheApiKey, AppStoreError> {
-        let acl_rules =
-            cyder_database::api_key::ApiKeyRepository::load_acl_rules(&self.database, row.id)
-                .await
-                .map_err(|err| {
-                    AppStoreError::DatabaseError(format!(
-                        "failed to load api key ACL rules for {}: {:?}",
-                        row.id, err
-                    ))
-                })?;
-
-        Ok(CacheApiKey::from_current_projection(row, acl_rules))
+        Ok(CacheApiKey::from_current_projection(row))
     }
 }
 

@@ -32,6 +32,7 @@ use self::password::{PasswordEngine, PasswordOperationError, validate_verifier};
 use self::tokens::UserJwtCodec;
 use self::totp::{AdminTotpChallenge, AdminTotpSetupChallenge};
 use crate::service::secret_encryption::SecretEncryptionService;
+use crate::service::user_model_access::UserModelAccessService;
 
 pub(crate) use authorization::{AdminReauthEvidence, AdminReauthScope, UserMeView};
 pub(crate) use credentials::{
@@ -211,6 +212,7 @@ pub(crate) struct AuthService {
     now: Clock,
     default_currency: cyder_domain::credit::AccountCurrency,
     publish_user: PublishUser,
+    user_model_access: Option<Arc<UserModelAccessService>>,
     tokens: Arc<UserJwtCodec>,
     refresh_flights: Arc<Vec<AsyncMutex<()>>>,
     secret_encryption: Arc<SecretEncryptionService>,
@@ -242,6 +244,11 @@ impl AuthService {
         )
     }
 
+    pub(crate) fn with_user_model_access(mut self, access: Arc<UserModelAccessService>) -> Self {
+        self.user_model_access = Some(access);
+        self
+    }
+
     fn with_clock(
         database: Arc<DatabaseRuntime>,
         default_currency: cyder_domain::credit::AccountCurrency,
@@ -257,6 +264,7 @@ impl AuthService {
             now,
             default_currency,
             publish_user,
+            user_model_access: None,
             tokens: Arc::new(UserJwtCodec::new(jwt_root_secret)),
             refresh_flights: Arc::new((0..64).map(|_| AsyncMutex::new(())).collect()),
             secret_encryption,

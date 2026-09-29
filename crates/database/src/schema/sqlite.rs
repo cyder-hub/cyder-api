@@ -1317,6 +1317,58 @@ diesel::table! {
 }
 
 diesel::table! {
+    user_group (id) {
+        id -> BigInt,
+        name -> Text,
+        description -> Nullable<Text>,
+        default_action -> Text,
+        is_enabled -> Bool,
+        revision -> BigInt,
+        created_at -> BigInt,
+        updated_at -> BigInt,
+        deleted_at -> Nullable<BigInt>,
+    }
+}
+
+diesel::table! {
+    user_group_model_rule (id) {
+        id -> BigInt,
+        group_id -> BigInt,
+        effect -> Text,
+        target_kind -> Text,
+        provider_id -> Nullable<BigInt>,
+        model_id -> Nullable<BigInt>,
+        logical_model_id -> Nullable<BigInt>,
+    }
+}
+
+diesel::table! {
+    user_group_member (user_id, group_id) {
+        user_id -> BigInt,
+        group_id -> BigInt,
+        created_at -> BigInt,
+    }
+}
+
+diesel::table! {
+    user_model_access_policy (id) {
+        id -> Integer,
+        default_group_id -> Nullable<BigInt>,
+        access_revision -> BigInt,
+        updated_at -> BigInt,
+    }
+}
+
+diesel::table! {
+    user_key_policy (id) {
+        id -> Integer,
+        max_keys_per_user -> Integer,
+        revision -> BigInt,
+        updated_at -> BigInt,
+    }
+}
+
+diesel::table! {
     users (id) {
         id -> BigInt,
         username -> Text,
@@ -1385,6 +1437,13 @@ diesel::joinable!(request_transform_issue_projection -> request_record (request_
 diesel::joinable!(request_transform_segment_projection -> request_record (request_record_id));
 diesel::joinable!(request_usage_fact -> request_record (request_record_id));
 diesel::joinable!(user_auth_session -> users (user_id));
+diesel::joinable!(user_group_member -> user_group (group_id));
+diesel::joinable!(user_group_member -> users (user_id));
+diesel::joinable!(user_group_model_rule -> user_group (group_id));
+diesel::joinable!(user_group_model_rule -> logical_model (logical_model_id));
+diesel::joinable!(user_group_model_rule -> model (model_id));
+diesel::joinable!(user_group_model_rule -> provider (provider_id));
+diesel::joinable!(user_model_access_policy -> user_group (default_group_id));
 diesel::joinable!(user_totp -> users (user_id));
 diesel::joinable!(user_totp_recovery_code -> user_totp (user_id));
 
@@ -1421,6 +1480,11 @@ diesel::allow_tables_to_appear_in_same_query!(
     logical_model_version,
     logical_model_version_capability,
     user_auth_session,
+    user_group,
+    user_group_member,
+    user_group_model_rule,
+    user_model_access_policy,
+    user_key_policy,
     user_totp,
     user_totp_recovery_code,
     metric_http_status_rollup_minute,

@@ -4,7 +4,7 @@ use cyder_domain::{
         CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelApiId, ChannelApiIdentity, ChannelConfig,
         ChannelType, KnownApiRootConfig,
     },
-    enums::{Action, ProviderApiKeyMode, RequestOperation},
+    enums::{ProviderApiKeyMode, RequestOperation},
     logical_model::LogicalPublicNameEntry,
 };
 
@@ -73,29 +73,6 @@ fn catalog() -> CacheModelsCatalog {
     }
 }
 
-fn api_key() -> CacheApiKey {
-    CacheApiKey {
-        id: 1,
-        version_id: 1,
-        credential_id: 1,
-        revision: 0,
-        api_key_hash: "hash".into(),
-        key_prefix: "prefix".into(),
-        key_last4: "last4".into(),
-        name: "key".into(),
-        description: None,
-        default_action: Action::Allow,
-        is_enabled: true,
-        expires_at: None,
-        rate_limit_rpm: None,
-        max_concurrent_requests: None,
-        quota_daily_requests: None,
-        quota_daily_tokens: None,
-        quota_monthly_tokens: None,
-        acl_rules: Vec::new(),
-    }
-}
-
 #[test]
 fn namespace_classifier_is_strict() {
     assert_eq!(
@@ -155,6 +132,7 @@ fn logical_resolution_uses_capability_policy_and_single_target() {
         public_name: entry,
         cell: AvailabilityCellKey::OPENAI_CONVERSATION,
         api_key: None,
+        group_access: None,
         now_ms: 1_000,
     })
     .unwrap();
@@ -181,7 +159,7 @@ fn omitted_gemini_modalities_reserve_image_resources_for_image_capable_models() 
     };
     let (_, omitted_requires_images) = resolve_image_execution_requirements(
         &snapshot,
-        &api_key(),
+        |_, _| true,
         &resolved,
         channel_api,
         RequestOperation::Conversation,
@@ -194,7 +172,7 @@ fn omitted_gemini_modalities_reserve_image_resources_for_image_capable_models() 
 
     let (_, explicit_text_requires_images) = resolve_image_execution_requirements(
         &snapshot,
-        &api_key(),
+        |_, _| true,
         &resolved,
         channel_api,
         RequestOperation::Conversation,
@@ -227,7 +205,7 @@ fn r104_r107_chat_image_intent_needs_the_capability_and_a_lossless_downstream() 
                    stream: bool| {
         resolve_image_execution_requirements(
             &snapshot,
-            &api_key(),
+            |_, _| true,
             model,
             chat_api,
             RequestOperation::Conversation,
@@ -266,7 +244,7 @@ fn r104_r107_chat_image_intent_needs_the_capability_and_a_lossless_downstream() 
     assert!(matches!(
         resolve_image_execution_requirements(
             &without_capability_snapshot,
-            &api_key(),
+            |_, _| true,
             &without_capability,
             chat_api,
             RequestOperation::Conversation,

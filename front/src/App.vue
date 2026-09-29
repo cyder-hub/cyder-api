@@ -16,8 +16,9 @@ const accountGeneration = ref(currentAccountGeneration());
 const stop = onAccountScopeChange((generation) => { accountGeneration.value = generation; });
 const verification = ref(accountVerificationState());
 const showRoute = computed(() => !verification.value.pending &&
-  (!route.meta.requiresAdmin ||
-    (authStore.lifecycle === "authenticated" && authStore.subject?.role === "admin" && authStore.subject.is_enabled)));
+  (!route.meta.requiresAuth ||
+    (authStore.lifecycle === "authenticated" && authStore.subject?.is_enabled === true)) &&
+  (!route.meta.requiresAdmin || authStore.subject?.role === "admin"));
 const stopVerification = onAccountVerificationChange((state) => { verification.value = state; });
 onUnmounted(() => { stop(); stopVerification(); });
 </script>

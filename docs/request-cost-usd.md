@@ -91,9 +91,10 @@ error. See [Cost Analysis OpenAPI](openapi/manager-cost-analysis.openapi.yaml).
 The earlier R10.2 cutover rebuilt its owned cost/evidence/analysis graph and
 is a historical migration boundary; see [R10.2 operator cutover](r10.2-operator-cutover.md).
 The later shared Pricing Schedule migration retained its prior facts. The
-current dual-database registration has 17 ordered steps: step 14 adds the new
+current dual-database registration has 19 ordered steps: step 14 adds the new
 accounting/evidence graph, step 15 adds USD amount kinds, and step 16 adds
-rebuildable statistics; step 17 adds User ownership. These steps do not delete
+rebuildable statistics; step 17 adds User ownership, step 18 browser login,
+and step 19 the User console, Groups and Key-count policy. These steps do not delete
 or reinterpret retained V17–V19 financial facts.
 
 Before upgrading, preserve a complete, tested backup of the database and

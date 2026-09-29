@@ -1,6 +1,7 @@
 import { computed, onMounted, ref, watch, type Ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
+import { RouteName } from "@/router/route-names";
 
 import * as modelService from "@/services/models";
 import { toastController } from "@/services/uiFeedback";
@@ -160,10 +161,10 @@ export function useModelEdit(
   }
 
   function handleNavigateToModels(): void {
-    void router.push("/model");
+    void router.push({ name: RouteName.Model });
   }
   function handleNavigateToProviders(): void {
-    void router.push("/provider");
+    void router.push({ name: RouteName.Provider });
   }
 
   watch(modelId, (next, previous) => {

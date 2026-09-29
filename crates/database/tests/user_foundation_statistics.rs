@@ -22,7 +22,6 @@ use cyder_database::{
 use cyder_domain::{
     cost::analysis::CostAnalysisTimeRange,
     credit::settlement_v3::{CreditSettlementAccountV3, TerminalCreditSettlementDraftV3},
-    enums::Action,
     request_evidence::{
         v19::{EvidenceEnvelopeV19, EvidenceEnvelopeV19Input},
         v20::{EvidenceEnvelopeV20, EvidenceEnvelopeV20Input},
@@ -259,6 +258,7 @@ async fn assert_multi_key_user_rank_and_recovery(database: &TestDatabase) {
     let sources = baseline::seed(database).await;
     transition::v19::seed(database, &sources).await;
     assert!(transition::apply(database, false).unwrap());
+    transition::install_key_policy_for_test(database, 100).await;
     let user_id = owner(database, 50);
     let issuance = ApiKeyIssuance::new(
         database.runtime().id_generator().generate_id(),
@@ -271,10 +271,8 @@ async fn assert_multi_key_user_rank_and_recovery(database: &TestDatabase) {
             user_id,
             name: "statistics_child".into(),
             description: None,
-            default_action: Action::Allow,
             is_enabled: true,
             expires_at: None,
-            acl_rules: vec![],
             created_at: 1,
         },
         &issuance,

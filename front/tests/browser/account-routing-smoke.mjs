@@ -76,6 +76,35 @@ const server = createServer(async (request, response) => {
       const username = /Bearer access-(admin|alice)/.exec(request.headers.authorization ?? "")?.[1];
       return json(response, 200, { enabled: username === "admin" });
     }
+    if (pathname === "/api/me/overview") return json(response, 200, {
+      balance: "0", currency: "USD", rate_limit_rpm: null, max_concurrent_requests: null,
+      key_count: 0, max_keys_per_user: 5, visible_provider_count: 0, visible_model_count: 0,
+      browser_origin: null,
+    });
+    if (pathname === "/api/me/statistics/home") {
+      const totals = { request_count: 0, success_count: 0, error_count: 0, cancelled_count: 0,
+        input_tokens_known: "0", input_tokens_unknown_samples: 0, output_tokens_known: "0",
+        output_tokens_unknown_samples: 0, wallet_currency: "USD", wallet_debit_known: "0",
+        wallet_debit_state: "NO_REQUESTS", wallet_debit_unknown_count: 0 };
+      return json(response, 200, { timezone: "UTC", snapshot_ms: Date.now(), today_start_ms: 0,
+        today_end_ms: Date.now(), granularity: "FIVE_MINUTE",
+        projection: { mode: "READY", last_success_at: null, data_updated_at: null },
+        today: totals, lifetime: totals, trend: [] });
+    }
+    if (pathname === "/api/me/models") return json(response, 200, {
+      items: [
+        { provider_id: 1, provider_key: "example", provider_name: "Example", model_id: 11, model_name: "Free model", direct_name: "example/free", direct_names: ["example/free"], logical_names: [], billing: "FREE", scenes: [{ scene: "CONVERSATION", status: "FREE" }] },
+        { provider_id: 1, provider_key: "example", provider_name: "Example", model_id: 12, model_name: "Paid model", direct_name: "example/paid", direct_names: ["example/paid"], logical_names: [], billing: "PAID", scenes: [{ scene: "CONVERSATION", status: "METERED" }, { scene: "IMAGE_GENERATION", status: "METERED" }] },
+      ], total: 2, limit: 20, offset: 0, providers: [{ id: 1, key: "example", name: "Example" }], access_revision: 1,
+    });
+    if (pathname === "/api/me/models/12/prices") {
+      const item = (selector, flatAmount, spec = null) => ({ selector, charge_trigger: selector.kind === "REQUEST_COUNT" ? "UPSTREAM_SUCCESS" : null, pricing_quantity: selector.kind === "USAGE" && selector.key.measure === "TOKEN" ? 1_000_000 : 1, unit: "PRICED_QUANTITY", flat_amount: flatAmount, spec_dimensions: spec, spec_rows: spec ? [{ spec: { width: 1024, height: 1024, resolution_tier: null, quality: { namespace: "example", value: "HD" } }, amount: "0.5" }] : [], unmatched_spec_default_amount: null });
+      const quoted = { currency: "USD", rate_card_version_id: 1, rate_card_effective_from: 0, schedule_version_id: null, selected_profile: "STANDARD", adjustment_factor_ppm: null, valid_until: null };
+      return json(response, 200, { model_id: 12, quoted_at: Date.now(), access_revision: 1, scenes: [
+        { ...quoted, scene: "CONVERSATION", status: "METERED", tier_basis: null, bands: [{ min_basis_quantity: 0, items: [item({ kind: "REQUEST_COUNT" }, "0.1"), item({ kind: "USAGE", key: { scope: "COMPONENT", purpose: "STANDARD", cache: "UNCACHED", modality: "TEXT", direction: "INPUT", measure: "TOKEN" } }, "0.2")] }] },
+        { ...quoted, scene: "IMAGE_GENERATION", status: "METERED", tier_basis: null, bands: [{ min_basis_quantity: 0, items: [item({ kind: "USAGE", key: { scope: "COMPONENT", purpose: "FINAL_IMAGE", cache: "NOT_APPLICABLE", modality: "IMAGE", direction: "OUTPUT", measure: "IMAGE" } }, null, { pixel_size: true, resolution_tier: false, quality: true })] }] },
+      ] });
+    }
     if (pathname.startsWith("/api/admin/")) return json(response, 200, {});
     return json(response, 404, null);
   }
@@ -158,17 +187,18 @@ try {
   await cdp.send("Runtime.enable");
   const evaluate = async (expression) => {
     const result = await cdp.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-    if (result.exceptionDetails) throw new Error(result.exceptionDetails.text);
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
     return result.result.value;
   };
   const waitFor = async (expression, label) => {
     for (let attempt = 0; attempt < 120; attempt += 1) {
-      if (await evaluate(expression)) return;
+      try { if (await evaluate(expression)) return; } catch { /* Navigation may briefly have no document body. */ }
       await delay(100);
     }
     throw new Error(`Timeout: ${label}; URL: ${await evaluate("location.href")}; body: ${await evaluate("document.body?.innerText.slice(0, 700)")}; sheet: ${await evaluate("document.querySelector('[data-slot=sheet-content]')?.outerHTML.slice(0, 700)")}; toggle: ${await evaluate("document.querySelector('button[aria-label=\"Toggle Sidebar\"]')?.outerHTML.slice(0, 300)")}`);
   };
   const navigate = async (path) => cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}${path}` });
+  const selectTab = async (index) => evaluate(`document.querySelectorAll('[role=tab]')[${index}].dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))`);
   const login = async (username) => {
     await waitFor("Boolean(document.querySelector('input[autocomplete=username]'))", "login form");
     assert.equal(await evaluate(`(() => {
@@ -182,14 +212,23 @@ try {
     })()`), true);
     await delay(50);
     await evaluate("document.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))");
-    await waitFor("location.pathname === '/app/account' && document.body.innerText.includes('Signed in')", `${username} account landing`);
+    await waitFor("location.pathname === '/app/account' && Boolean(document.querySelector('[data-self-home]'))", `${username} account landing`);
   };
 
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await navigate("/app/login");
   await login("alice");
-  assert.equal(await evaluate("document.body.innerText.includes('Alice')"), true);
+  assert.equal(await evaluate("Boolean(document.querySelector('[data-self-home]'))"), true);
   assert.equal(apiCalls.some((call) => call.path.startsWith("/api/admin/")), false, "personal page must not call management APIs");
+  await navigate("/app/account/models");
+  await waitFor("document.querySelectorAll('[data-self-models] article').length === 2", "personal model cards");
+  assert.equal(await evaluate("[...document.querySelectorAll('[data-self-models] article')][0].textContent.includes('Price details')"), false, "free model has no price entry");
+  assert.equal(await evaluate("[...document.querySelectorAll('[data-self-models] article')][1].textContent.includes('Price details')"), true, "paid model keeps price entry");
+  await evaluate("[...document.querySelectorAll('[data-self-models] article')][1].querySelector('button[aria-expanded]').click()");
+  await waitFor("document.querySelectorAll('[data-self-price-matrix]').length === 2", "readable self price matrices");
+  assert.equal(await evaluate("(() => { const text = document.querySelector('[data-slot=popover-content]').innerText; return text.includes('Uncached input text tokens') && text.includes('Final output images') && text.includes('1024×1024') && text.includes('0.2 USD') && !text.includes('measure:') && !text.includes('kind:'); })()"), true, "prices use labels and exact amounts instead of raw selector objects");
+  await navigate("/app/account/profile");
+  await waitFor("location.pathname === '/app/account/profile' && document.body.innerText.includes('Alice')", "ordinary profile");
   await evaluate("[...document.querySelectorAll('button')].find((node) => node.textContent.trim() === 'Change password').click()");
   await waitFor("document.querySelectorAll('[role=dialog] input[type=password]').length === 3", "ordinary self-password dialog");
   await evaluate(`(() => {
@@ -215,6 +254,8 @@ try {
   await evaluate("[...document.querySelectorAll('[role=menuitem]')].find((node) => node.textContent.includes('Log out this session')).click()");
   await waitFor("Boolean(document.querySelector('input[autocomplete=username]'))", "admin login form");
   await login("admin");
+  await navigate("/app/account/profile");
+  await waitFor("location.pathname === '/app/account/profile' && document.body.innerText.includes('Operator')", "admin profile");
   await evaluate("[...document.querySelectorAll('button')].find((node) => node.textContent.trim() === 'Change password').click()");
   await waitFor("Boolean(document.querySelector('[role=dialog] [aria-label=\"Current authenticator code\"]'))", "admin password requires TOTP");
   assert.equal(await evaluate("[...document.querySelectorAll('[role=dialog] button')].find((node) => node.textContent.trim() === 'Change password')?.disabled"), true);
@@ -227,6 +268,17 @@ try {
   await waitFor("location.pathname === '/app/admin/dashboard'", "administration entry");
   await navigate("/app/admin/provider");
   await waitFor("location.pathname === '/app/admin/provider' && Boolean(document.querySelector('button[aria-label=\"Account menu\"]'))", "admin deep-link restore");
+  await waitFor("document.querySelectorAll('[role=tab]').length === 3", "channel tabs");
+  await selectTab(1);
+  await waitFor("location.pathname === '/app/admin/model'", "channel model tab");
+  await selectTab(2);
+  await waitFor("location.pathname === '/app/admin/logical-model'", "channel logical model tab");
+  await navigate("/app/admin/user");
+  await waitFor("location.pathname === '/app/admin/user' && document.querySelectorAll('[role=tab]').length === 2", "user management tabs");
+  await selectTab(1);
+  await waitFor("location.pathname === '/app/admin/user-groups' && document.querySelectorAll('[role=tab]')[1]?.getAttribute('data-state') === 'active'", "user groups tab");
+  await selectTab(0);
+  await waitFor("location.pathname === '/app/admin/user' && document.querySelectorAll('[role=tab]')[0]?.getAttribute('data-state') === 'active'", "users tab");
 
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   await navigate("/app/account");

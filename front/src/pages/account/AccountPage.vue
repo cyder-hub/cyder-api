@@ -12,10 +12,8 @@ const changePasswordOpen = ref(false);
 </script>
 
 <template>
+  <div class="app-page">
   <div class="app-page-shell app-page-shell--narrow space-y-8">
-    <div>
-      <h1 class="text-lg font-semibold tracking-tight text-gray-900 sm:text-xl">{{ t("account.title") }}</h1>
-    </div>
     <section class="rounded-lg border border-gray-200 bg-white px-4 py-2 sm:px-6">
       <dl class="divide-y divide-gray-100 text-sm">
         <div class="flex flex-col gap-1 py-4 sm:flex-row sm:items-center sm:justify-between">
@@ -42,5 +40,6 @@ const changePasswordOpen = ref(false);
       </Button>
     </div>
     <ChangePasswordDialog v-model:open="changePasswordOpen" />
+  </div>
   </div>
 </template>

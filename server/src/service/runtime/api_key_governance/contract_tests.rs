@@ -31,7 +31,6 @@ fn cache_api_key(id: i64) -> CacheApiKey {
         key_last4: "1234".to_string(),
         name: format!("runtime-{id}"),
         description: None,
-        default_action: Action::Allow,
         is_enabled: true,
         expires_at: None,
         rate_limit_rpm: None,
@@ -39,7 +38,6 @@ fn cache_api_key(id: i64) -> CacheApiKey {
         quota_daily_requests: None,
         quota_daily_tokens: None,
         quota_monthly_tokens: None,
-        acl_rules: vec![],
     }
 }
 

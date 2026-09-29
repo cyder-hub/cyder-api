@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
+import { RouteName } from "@/router/route-names";
 import { Loader2, RefreshCw } from "lucide-vue-next";
 import PageHeader from "@/components/PageHeader.vue";
 import StatsStrip from "@/components/StatsStrip.vue";
@@ -59,7 +60,7 @@ onMounted(load);
         <StatsStrip :items="summary" />
         <section class="rounded-xl border border-border bg-background">
           <div v-if="snapshot.items.length" class="divide-y divide-border md:hidden">
-            <button v-for="item in snapshot.items" :key="item.provider_id" type="button" class="w-full p-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset" @click="router.push(`/provider/edit/${item.provider_id}`)">
+            <button v-for="item in snapshot.items" :key="item.provider_id" type="button" class="w-full p-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset" @click="router.push({ name: RouteName.ProviderEdit, params: { id: item.provider_id } })">
               <strong class="text-sm">{{ t("providerRuntimeV2.provider", { id: item.provider_id }) }}</strong>
               <dl class="mt-3 grid grid-cols-2 gap-3 text-xs">
                 <div><dt class="text-muted-foreground">{{ t("providerRuntimeV2.requests") }}</dt><dd class="mt-1 font-mono">{{ item.request_count }}</dd></div>
@@ -71,7 +72,7 @@ onMounted(load);
           </div>
           <div v-if="snapshot.items.length" class="app-table-region hidden md:block">
             <Table scroll><TableHeader sticky><TableRow><TableHead>{{ t("providerRuntimeV2.providerId") }}</TableHead><TableHead>{{ t("providerRuntimeV2.requests") }}</TableHead><TableHead>{{ t("providerRuntimeV2.success") }}</TableHead><TableHead>{{ t("providerRuntimeV2.errors") }}</TableHead><TableHead>{{ t("providerRuntimeV2.cancelled") }}</TableHead><TableHead>{{ t("providerRuntimeV2.lastRequest") }}</TableHead><TableHead>{{ t("providerRuntimeV2.lastError") }}</TableHead></TableRow></TableHeader>
-            <TableBody><TableRow v-for="item in snapshot.items" :key="item.provider_id" tabindex="0" class="cursor-pointer" @click="router.push(`/provider/edit/${item.provider_id}`)" @keydown.enter="router.push(`/provider/edit/${item.provider_id}`)"><TableCell class="font-mono">{{ item.provider_id }}</TableCell><TableCell>{{ item.request_count }}</TableCell><TableCell>{{ item.success_count }}</TableCell><TableCell>{{ item.error_count }}</TableCell><TableCell>{{ item.cancelled_count }}</TableCell><TableCell>{{ date(item.last_request_at) }}</TableCell><TableCell>{{ date(item.last_error_at) }}</TableCell></TableRow></TableBody></Table>
+            <TableBody><TableRow v-for="item in snapshot.items" :key="item.provider_id" tabindex="0" class="cursor-pointer" @click="router.push({ name: RouteName.ProviderEdit, params: { id: item.provider_id } })" @keydown.enter="router.push({ name: RouteName.ProviderEdit, params: { id: item.provider_id } })"><TableCell class="font-mono">{{ item.provider_id }}</TableCell><TableCell>{{ item.request_count }}</TableCell><TableCell>{{ item.success_count }}</TableCell><TableCell>{{ item.error_count }}</TableCell><TableCell>{{ item.cancelled_count }}</TableCell><TableCell>{{ date(item.last_request_at) }}</TableCell><TableCell>{{ date(item.last_error_at) }}</TableCell></TableRow></TableBody></Table>
           </div>
           <p v-else class="p-8 text-center text-sm text-muted-foreground">{{ t("providerRuntimeV2.empty") }}</p>
         </section>

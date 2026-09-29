@@ -157,7 +157,7 @@ fn sqlite_production_startup_bootstraps_empty_database() {
         .get_result::<CountRow>(&mut connection)
         .unwrap()
         .value;
-    assert_eq!(markers, 18);
+    assert_eq!(markers, 19);
     assert_eq!(users, 0);
 }
 
@@ -203,7 +203,7 @@ async fn sqlite_production_startup_rejects_old_migration_prefix() {
     .expect("old prefix must be rejected")
     .to_string();
     assert!(
-        error.contains("16-, 17-, or 18-step registration"),
+        error.contains("16-, 17-, 18-, or 19-step registration"),
         "{error}"
     );
     assert_eq!(baseline::markers(&database).len(), 15);

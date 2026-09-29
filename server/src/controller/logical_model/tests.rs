@@ -46,6 +46,8 @@ fn r102_logical_model_openapi_matches_current_routes_and_capability_dto() {
     ] {
         assert!(schemas["LogicalModel"]["properties"][field].is_mapping());
     }
+    assert!(schemas["LogicalModelAvailability"]["properties"]["group_access_allowed"].is_mapping());
+    assert!(schemas["LogicalModelAvailability"]["properties"]["acl_allowed"].is_null());
     let serialized = serde_yaml::to_string(&document).unwrap();
     for retired in [
         "model_kind",

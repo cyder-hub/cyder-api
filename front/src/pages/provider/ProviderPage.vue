@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import { storeToRefs } from "pinia";
 import { useRouter } from "vue-router";
+import { RouteName } from "@/router/route-names";
 import { Inbox, Loader2, Plus, WalletCards } from "lucide-vue-next";
 import { useI18n } from "vue-i18n";
 
@@ -44,11 +45,11 @@ const {
 } = useProviderList();
 
 const openProviderEdit = (provider: ProviderSummaryItem) => {
-  void router.push(`/provider/edit/${provider.id}`);
+  void router.push({ name: RouteName.ProviderEdit, params: { id: provider.id } });
 };
 
 const openProviderRecords = (provider: ProviderSummaryItem) => {
-  void router.push({ path: "/record", query: { provider_id: String(provider.id) } });
+  void router.push({ name: RouteName.Record, query: { provider_id: String(provider.id) } });
 };
 
 const selectedBalanceProvider = computed(() =>
@@ -123,7 +124,7 @@ const removeProvider = async (provider: ProviderSummaryItem) => {
           <WalletCards v-else />
           {{ t(balanceLoading ? "providerPage.balance.querying" : "providerPage.balance.query") }}
         </Button>
-        <Button variant="default" class="w-full sm:w-auto" @click="router.push('/provider/new')">
+        <Button variant="default" class="w-full sm:w-auto" @click="router.push({ name: RouteName.ProviderNew })">
           <Plus />
           {{ $t("providerPage.addProvider") }}
         </Button>

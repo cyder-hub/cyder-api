@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { navItems } from "../src/router/nav-items.ts";
+import { RouteName } from "../src/router/route-names.ts";
 
 const ROOT = new URL("../", import.meta.url);
 const source = (path) => readFile(new URL(path, ROOT), "utf8");
@@ -9,8 +10,8 @@ const source = (path) => readFile(new URL(path, ROOT), "utf8");
 test("Portable Config deep links reach authenticated Settings without an old CRUD page", async () => {
   const router = await source("src/router/index.ts");
   const settings = await source("src/pages/settings/SettingsPage.vue");
-  assert.equal(navItems.some((item) => item.path === "/portable-config"), false);
-  assert.match(router, /name:\s*"PortableConfig"[\s\S]*redirect:\s*\{ name:\s*"Settings", hash:\s*"#portable-config" \}/);
+  assert.equal(navItems.some((item) => item.name === RouteName.PortableConfig), false);
+  assert.match(router, /name:\s*RouteName.PortableConfig[\s\S]*redirect:\s*\{ name:\s*RouteName.Settings, hash:\s*"#portable-config" \}/);
   assert.match(settings, /<PortableConfigSettingsSection\s*\/>/);
   await assert.rejects(source("src/pages/portable-config/PortableConfigPage.vue"), /ENOENT/);
 });

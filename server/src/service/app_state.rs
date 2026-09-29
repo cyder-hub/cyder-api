@@ -8,6 +8,7 @@ use thiserror::Error;
 
 use crate::service::account_balance::AccountBalanceService;
 use crate::service::admin::AdminServices;
+use crate::service::admin::user_group::UserGroupAdminService;
 use crate::service::artifact::{
     ArtifactReader, ArtifactReconciler, ArtifactRuntimeLifecycle, ArtifactRuntimeSnapshot,
     ArtifactWriter,
@@ -40,6 +41,9 @@ use crate::service::runtime::{
     RuntimeStateBackendOperatorStatus, RuntimeStateBackendStatus, UserGovernanceService,
 };
 use crate::service::secret_encryption::SecretEncryptionService;
+use crate::service::self_account::SelfAccountService;
+use crate::service::user_keys::UserKeyCommandService;
+use crate::service::user_model_access::UserModelAccessService;
 use cyder_database::runtime::DatabaseRuntime;
 use cyder_domain::request_evidence::EvidenceWriterSnapshot;
 
@@ -78,6 +82,8 @@ pub(super) struct ServiceContext {
     pub(super) provider_balance: Arc<ProviderBalanceService>,
     pub(super) account_balance: Arc<AccountBalanceService>,
     pub(super) model_diagnostics: Arc<ModelDiagnosticsRuntime>,
+    pub(super) user_model_access: Arc<UserModelAccessService>,
+    pub(super) user_group_admin: Arc<UserGroupAdminService>,
 }
 
 #[derive(Clone)]
@@ -219,6 +225,24 @@ impl AppState {
         &self.persistence.database
     }
 
+    pub(crate) fn user_keys(&self) -> UserKeyCommandService {
+        UserKeyCommandService::new(
+            Arc::clone(&self.persistence.database),
+            Arc::clone(&self.services.catalog),
+        )
+    }
+
+    pub(crate) fn self_account(&self) -> SelfAccountService {
+        SelfAccountService::new(
+            Arc::clone(&self.persistence.database),
+            Arc::clone(&self.services.auth),
+            Arc::clone(&self.services.secret_encryption),
+            self.user_keys(),
+            Arc::clone(&self.services.catalog),
+            Arc::clone(&self.services.user_model_access),
+        )
+    }
+
     pub(crate) fn id_generator(&self) -> &Arc<IdGenerator> {
         &self.persistence.id_generator
     }
@@ -282,6 +306,14 @@ impl AppState {
 
     pub(crate) fn catalog(&self) -> &Arc<CatalogService> {
         &self.services.catalog
+    }
+
+    pub(crate) fn user_model_access(&self) -> &Arc<UserModelAccessService> {
+        &self.services.user_model_access
+    }
+
+    pub(crate) fn user_group_admin(&self) -> &Arc<UserGroupAdminService> {
+        &self.services.user_group_admin
     }
 
     pub(crate) fn fx_rate(&self) -> &Arc<FxRateService> {

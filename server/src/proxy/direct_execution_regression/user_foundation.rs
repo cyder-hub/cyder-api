@@ -163,10 +163,8 @@ fn key_request(name: &str) -> CreateUserKeyRequest {
     CreateUserKeyRequest {
         name: name.into(),
         description: None,
-        default_action: Action::Allow,
         is_enabled: true,
         expires_at: None,
-        acl_rules: Vec::new(),
     }
 }
 
@@ -219,6 +217,30 @@ async fn user_foundation_real_proxy_shares_rpm_and_wallet_across_keys_without_cr
         .issue_key(other.id, key_request("other-user-key"))
         .await
         .unwrap();
+    let fixture_membership = fixture
+        .app_state
+        .user_group_admin()
+        .membership(fixture.downstream_user_id())
+        .await
+        .unwrap();
+    let revision = fixture
+        .app_state
+        .user_model_access()
+        .trusted_lease()
+        .await
+        .unwrap()
+        .access_revision();
+    fixture
+        .app_state
+        .user_group_admin()
+        .replace_members(
+            other.id,
+            revision,
+            fixture_membership.group_ids,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await
+        .expect("other fixture User needs an explicit group grant");
     let original_before = UserRepository::get(fixture.database(), original.id)
         .await
         .unwrap();

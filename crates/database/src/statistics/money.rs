@@ -135,6 +135,30 @@ pub struct StatisticsMoneyRollup {
     pub pending_projection_count: i64,
 }
 
+impl StatisticsMoneyRollup {
+    pub(super) fn wallet_totals(&self) -> Result<StatisticsMoneyTotals, PersistenceError> {
+        if self.amount_kind != "WALLET_DEBIT" {
+            return Err(PersistenceError::DatabaseFatal(Some(
+                "non-wallet money rollup".into(),
+            )));
+        }
+        rollup_total(
+            &self.policy,
+            MoneyDelta {
+                source_known_picos: self.source_known_picos,
+                usd_known_picos: self.usd_known_picos,
+                source_known_count: self.source_known_count,
+                usd_known_count: self.usd_known_count,
+                unknown_amount_count: self.unknown_amount_count,
+                missing_fx_count: self.missing_fx_count,
+                unclassified_count: self.unclassified_count,
+                pending_projection_count: self.pending_projection_count,
+            },
+            MoneyMetric::WalletDebit,
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StatisticsMoneyTotals {
     pub source_known_picos: i128,

@@ -37,6 +37,48 @@ export const DYNAMIC_I18N_KEY_SOURCES = [
     valueSource: "front/src/router/nav-items.ts NavSection",
   },
   {
+    id: "self-key-status",
+    keyTemplates: ["selfKeys.status.{status}"],
+    values: ["ACTIVE", "DISABLED", "EXPIRED"],
+    placeholders: { status: ["ACTIVE", "DISABLED", "EXPIRED"] },
+    valueSource: "front/src/pages/account-key/SelfKeyPage.vue",
+  },
+  {
+    id: "self-home-projection",
+    keyTemplates: ["selfHome.projection.{mode}"],
+    values: ["READY", "BUILDING", "LAGGING"],
+    placeholders: { mode: ["READY", "BUILDING", "LAGGING"] },
+    valueSource: "front/src/pages/account-home/SelfHomePage.vue",
+  },
+  {
+    id: "self-home-metric-and-base",
+    keyTemplates: ["selfHome.metric.{metric}", "selfHome.base.{base}"],
+    values: ["REQUESTS", "TOKENS", "WALLET", "aggregate", "openai", "anthropic", "gemini"],
+    placeholders: {
+      metric: ["REQUESTS", "TOKENS", "WALLET"],
+      base: ["aggregate", "openai", "anthropic", "gemini"],
+    },
+    valueSource: "front/src/pages/account-home/SelfHomePage.vue",
+  },
+  {
+    id: "self-record-status-source-consumption",
+    keyTemplates: ["selfRecords.statusValue.{status}", "selfRecords.sourceValue.{source}", "selfRecords.consumption.{consumption}"],
+    values: ["SUCCESS", "ERROR", "CANCELLED", "STANDARD", "ADMIN_DIAGNOSTIC", "DEBITED", "ZERO", "NOT_CHARGED", "UNSETTLED", "UNKNOWN"],
+    placeholders: {
+      status: ["SUCCESS", "ERROR", "CANCELLED"],
+      source: ["STANDARD", "ADMIN_DIAGNOSTIC"],
+      consumption: ["DEBITED", "ZERO", "NOT_CHARGED", "UNSETTLED", "UNKNOWN"],
+    },
+    valueSource: "front/src/pages/account-record/SelfRecordPage.vue",
+  },
+  {
+    id: "self-model-price-status",
+    keyTemplates: ["selfModels.priceStatus.{status}"],
+    values: ["FREE", "METERED", "PRICE_UNAVAILABLE"],
+    placeholders: { status: ["FREE", "METERED", "PRICE_UNAVAILABLE"] },
+    valueSource: "front/src/pages/account-model/SelfPricePopover.vue",
+  },
+  {
     id: "dashboard-usage-metric",
     keyTemplates: ["dashboard.usageStats.metrics.{metric}"],
     values: [

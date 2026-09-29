@@ -22,11 +22,13 @@ mod money;
 mod options;
 mod read;
 mod recovery;
+mod self_home;
 mod snapshot;
 mod usage;
 pub use money::{StatisticsMoneyKind, StatisticsMoneyRollup, StatisticsMoneyTotals};
 pub use options::{StatisticsEntityKind, StatisticsEntityOption, StatisticsOptionsPage};
 pub use recovery::{StatisticsPendingItem, StatisticsProjectionStatus, StatisticsRebuildProgress};
+pub use self_home::{StatisticsSelfHome, StatisticsSelfTotals};
 pub use snapshot::{
     StatisticsBucketRange, StatisticsMoneyRank, StatisticsMoneyRankCoverage,
     StatisticsMoneyRankLists, StatisticsRequestRank, StatisticsRequestRankLists,

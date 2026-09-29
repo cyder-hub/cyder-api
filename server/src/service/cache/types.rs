@@ -6,7 +6,7 @@ use bincode::{Decode, Encode};
 use cyder_database::request_patch::RequestPatchVariantAggregate;
 use cyder_domain::channel::{ChannelConfig, ChannelCredentialForm, ChannelType};
 use cyder_domain::cost::accounting::AccountingMode;
-use cyder_domain::enums::{Action, ProviderApiKeyMode, RuleScope};
+use cyder_domain::enums::ProviderApiKeyMode;
 use cyder_domain::logical_model::LogicalPublicNameEntry;
 use cyder_domain::request_patch::{CatalogRequestPatchRule, CatalogRequestPatchVariant};
 use serde::{Deserialize, Serialize, de};
@@ -34,7 +34,6 @@ pub struct CacheApiKey {
     pub key_last4: String,
     pub name: String,
     pub description: Option<String>,
-    pub default_action: Action,
     pub is_enabled: bool,
     pub expires_at: Option<i64>,
     pub rate_limit_rpm: Option<i32>,
@@ -42,7 +41,6 @@ pub struct CacheApiKey {
     pub quota_daily_requests: Option<i64>,
     pub quota_daily_tokens: Option<i64>,
     pub quota_monthly_tokens: Option<i64>,
-    pub acl_rules: Vec<CacheApiKeyAclRule>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
@@ -315,20 +313,6 @@ impl CacheProviderKey {
     }
 }
 
-/// Embedded ACL rule carried by `CacheApiKey`.
-#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode)]
-pub struct CacheApiKeyAclRule {
-    pub id: i64,
-    pub effect: Action,
-    pub priority: i32,
-    pub scope: RuleScope,
-    pub provider_id: Option<i64>,
-    pub model_id: Option<i64>,
-    pub logical_model_id: Option<i64>,
-    pub is_enabled: bool,
-    pub description: Option<String>,
-}
-
 pub(crate) fn catalog_request_patch_variant(
     aggregate: RequestPatchVariantAggregate,
 ) -> CatalogRequestPatchVariant {
@@ -390,59 +374,11 @@ pub(crate) fn billing_scene_name(value: cyder_domain::model::BillingScene) -> &'
 }
 
 impl CacheApiKey {
-    pub fn from_versioned(
-        aggregate: &cyder_domain::api_key::VersionedApiKeyAggregate,
-    ) -> Result<Self, cyder_domain::api_key::VersionedApiKeyError> {
-        aggregate.validate()?;
-        let credential = aggregate.active_credential()?;
-        let api_key_hash = credential
-            .api_key_hash
-            .clone()
-            .ok_or(cyder_domain::api_key::VersionedApiKeyError::InvalidCredential)?;
-        Ok(Self {
-            id: aggregate.root.id,
-            version_id: aggregate.current.id,
-            credential_id: credential.id,
-            revision: aggregate.root.revision,
-            api_key_hash,
-            key_prefix: credential.key_prefix.clone(),
-            key_last4: credential.key_last4.clone(),
-            name: aggregate.current.name.clone(),
-            description: aggregate.root.description.clone(),
-            default_action: aggregate.current.default_action.clone(),
-            is_enabled: aggregate.current.is_enabled,
-            expires_at: aggregate.current.expires_at,
-            rate_limit_rpm: aggregate.current.rate_limit_rpm,
-            max_concurrent_requests: aggregate.current.max_concurrent_requests,
-            quota_daily_requests: aggregate.current.quota_daily_requests,
-            quota_daily_tokens: aggregate.current.quota_daily_tokens,
-            quota_monthly_tokens: aggregate.current.quota_monthly_tokens,
-            acl_rules: aggregate
-                .acl
-                .iter()
-                .map(|rule| CacheApiKeyAclRule {
-                    id: i64::from(rule.rule_order),
-                    effect: rule.effect.clone(),
-                    priority: rule.rule_order,
-                    scope: rule.target_kind.clone(),
-                    provider_id: rule.provider_id,
-                    model_id: rule.model_id,
-                    logical_model_id: rule.logical_model_id,
-                    is_enabled: rule.is_enabled,
-                    description: rule.note.clone(),
-                })
-                .collect(),
-        })
-    }
-
     pub fn is_active_at(&self, now_ms: i64) -> bool {
         self.is_enabled && self.expires_at.is_none_or(|expires_at| expires_at > now_ms)
     }
 
-    pub fn from_current_projection(
-        row: cyder_domain::api_key::ApiKey,
-        acl_rules: Vec<cyder_domain::api_key::ApiKeyAclRule>,
-    ) -> Self {
+    pub fn from_current_projection(row: cyder_domain::api_key::ApiKey) -> Self {
         Self {
             id: row.id,
             version_id: row.current_version_id,
@@ -453,7 +389,6 @@ impl CacheApiKey {
             key_last4: row.key_last4,
             name: row.name,
             description: row.description,
-            default_action: row.default_action,
             is_enabled: row.is_enabled,
             expires_at: row.expires_at,
             rate_limit_rpm: row.rate_limit_rpm,
@@ -461,20 +396,6 @@ impl CacheApiKey {
             quota_daily_requests: row.quota_daily_requests,
             quota_daily_tokens: row.quota_daily_tokens,
             quota_monthly_tokens: row.quota_monthly_tokens,
-            acl_rules: acl_rules
-                .into_iter()
-                .map(|rule| CacheApiKeyAclRule {
-                    id: i64::from(rule.priority),
-                    effect: rule.effect,
-                    priority: rule.priority,
-                    scope: rule.scope,
-                    provider_id: rule.provider_id,
-                    model_id: rule.model_id,
-                    logical_model_id: rule.logical_model_id,
-                    is_enabled: rule.is_enabled,
-                    description: rule.description,
-                })
-                .collect(),
         }
     }
 }

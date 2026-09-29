@@ -2,22 +2,23 @@
 import { useRouter } from "vue-router";
 
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { RouteName } from "@/router/route-names";
 
 type CatalogView = "providers" | "models" | "logical";
 
 const props = defineProps<{ modelValue: CatalogView }>();
 const router = useRouter();
 
-const routes: Record<CatalogView, string> = {
-  providers: "/provider",
-  models: "/model",
-  logical: "/logical-model",
+const routes: Record<CatalogView, RouteName> = {
+  providers: RouteName.Provider,
+  models: RouteName.Model,
+  logical: RouteName.LogicalModel,
 };
 
 function navigate(value: string | number) {
   const target = String(value) as CatalogView;
   if (target === props.modelValue) return;
-  void router.push(routes[target]);
+  void router.push({ name: routes[target] });
 }
 </script>
 

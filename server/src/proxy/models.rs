@@ -14,8 +14,7 @@ use projection::{
 
 use super::{
     ExecutionStage, ProtocolErrorResponseAdapter, ProxyError, ProxyErrorCode, ResponseVisibility,
-    auth::admit_api_key_request, auth::evaluate_access_control,
-    request_context::ProxyRequestContext, request_query::ProxyQuery,
+    auth::admit_api_key_request, request_context::ProxyRequestContext, request_query::ProxyQuery,
 };
 use cyder_tools::log::{debug, error};
 use {
@@ -25,13 +24,14 @@ use {
             CacheApiKey, CacheLogicalModel, CacheModel, CacheModelsCatalog, CacheProvider,
         },
         model_availability::{
-            DirectModelDirectoryInput, ModelAvailabilityInput, evaluate_model_availability,
-            is_direct_model_directory_visible,
+            DirectModelDirectoryInput, ModelAvailabilityGroupAccess, ModelAvailabilityInput,
+            evaluate_model_availability, is_direct_model_directory_visible,
         },
     },
     cyder_domain::{
         enums::{DownstreamProtocol, RequestOperation},
         logical_model::AvailabilityCellKey,
+        user_group::{ModelAccessTarget, PhysicalModelIdentity, evaluate_user_model_access},
     },
 };
 
@@ -40,6 +40,19 @@ pub(super) async fn get_accessible_models(
     api_key: &CacheApiKey,
     downstream_protocol: DownstreamProtocol,
 ) -> Result<Vec<CatalogModelView>, ProxyError> {
+    let (access, user_id) = app_state
+        .user_model_access()
+        .trusted_key_lease(api_key)
+        .await
+        .map_err(|error| {
+            ProxyError::gateway(
+                ProxyErrorCode::ServerError,
+                ExecutionStage::Capability,
+                ResponseVisibility::NotVisible,
+                None,
+                format!("User model access is unavailable: {error}"),
+            )
+        })?;
     let catalog = app_state
         .catalog()
         .get_models_catalog()
@@ -49,6 +62,10 @@ pub(super) async fn get_accessible_models(
         catalog.as_ref(),
         &catalog.logical_models,
         api_key,
+        ModelAvailabilityGroupAccess {
+            user_id,
+            snapshot: access.snapshot(),
+        },
         downstream_protocol,
     ))
 }
@@ -193,10 +210,15 @@ fn collect_accessible_models(
     api_key: &CacheApiKey,
     downstream_protocol: DownstreamProtocol,
 ) -> Vec<CatalogModelView> {
+    let access = test_allow_group_snapshot();
     collect_accessible_models_from_snapshots(
         catalog,
         &catalog.logical_models,
         api_key,
+        ModelAvailabilityGroupAccess {
+            user_id: 1,
+            snapshot: &access,
+        },
         downstream_protocol,
     )
 }
@@ -205,6 +227,7 @@ fn collect_accessible_models_from_snapshots(
     catalog: &CacheModelsCatalog,
     logical_models: &[CacheLogicalModel],
     api_key: &CacheApiKey,
+    group_access: ModelAvailabilityGroupAccess<'_>,
     downstream_protocol: DownstreamProtocol,
 ) -> Vec<CatalogModelView> {
     let mut result = Vec::new();
@@ -227,7 +250,7 @@ fn collect_accessible_models_from_snapshots(
         models.sort_by(|left, right| left.model_name.cmp(&right.model_name));
 
         for model in models {
-            if !is_model_allowed(api_key, provider, model) {
+            if !is_model_allowed(group_access, provider, model) {
                 continue;
             }
             if !is_direct_model_directory_visible(DirectModelDirectoryInput {
@@ -330,6 +353,7 @@ fn collect_accessible_models_from_snapshots(
             public_name,
             cell,
             api_key: Some(api_key),
+            group_access: Some(group_access),
             now_ms: evaluated_at_ms,
         }) {
             Ok(evaluation) => evaluation,
@@ -348,7 +372,13 @@ fn collect_accessible_models_from_snapshots(
                 public_name.public_name.clone(),
                 "cyder",
                 if downstream_protocol == DownstreamProtocol::Gemini {
-                    logical_gemini_methods(catalog, api_key, public_name, evaluated_at_ms)
+                    logical_gemini_methods(
+                        catalog,
+                        api_key,
+                        group_access,
+                        public_name,
+                        evaluated_at_ms,
+                    )
                 } else {
                     Vec::new()
                 },
@@ -376,41 +406,78 @@ fn push_model(
     }
 }
 
-fn is_model_allowed(api_key: &CacheApiKey, provider: &CacheProvider, model: &CacheModel) -> bool {
-    let decision = evaluate_access_control(api_key, provider, model);
+fn is_model_allowed(
+    access: ModelAvailabilityGroupAccess<'_>,
+    provider: &CacheProvider,
+    model: &CacheModel,
+) -> bool {
+    let Ok(physical) = PhysicalModelIdentity::try_new(provider.id, model.id) else {
+        return false;
+    };
+    let decision = evaluate_user_model_access(
+        access.user_id,
+        &access.snapshot.members,
+        &access.snapshot.groups,
+        ModelAccessTarget::Direct(physical),
+    );
     if decision.is_allowed() {
         true
     } else {
         debug!(
-            "Model {}/{} denied for ApiKey ID {}. Reason: {}",
-            provider.provider_key,
-            model.model_name,
-            api_key.id,
-            decision
-                .denial_reason(&api_key.name)
-                .expect("denied ACL decision must have a reason")
+            "Model {}/{} denied for User ID {} by group access",
+            provider.provider_key, model.model_name, access.user_id,
         );
         false
     }
 }
 
 #[cfg(test)]
+fn test_allow_group_snapshot() -> cyder_database::user_group::GroupAccessSnapshot {
+    use cyder_domain::user_group::{
+        GroupAction, UserGroup, UserGroupMember, UserGroupState, UserModelAccessPolicy,
+    };
+    cyder_database::user_group::GroupAccessSnapshot {
+        policy: UserModelAccessPolicy {
+            default_group_id: None,
+            access_revision: 1,
+            updated_at: 0,
+        },
+        groups: vec![UserGroup {
+            state: UserGroupState {
+                id: 1,
+                name: "fixture-access".into(),
+                description: None,
+                default_action: GroupAction::Allow,
+                is_enabled: true,
+                revision: 0,
+                created_at: 0,
+                updated_at: 0,
+                deleted_at: None,
+            },
+            rules: vec![],
+        }],
+        members: vec![UserGroupMember {
+            user_id: 1,
+            group_id: 1,
+        }],
+    }
+}
+
+#[cfg(test)]
 mod channel_tests {
     use super::*;
-    use crate::service::cache::types::CacheApiKeyAclRule;
     use cyder_domain::{
         channel::{
             ApiRequestContractId, CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, ChannelType,
             CompatibleApiRootConfig, KnownApiRootConfig,
         },
-        enums::{
-            Action, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement, RuleScope,
-        },
+        enums::{ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement},
         logical_model::LogicalPublicNameEntry,
         request_patch::{CatalogRequestPatchRule, CatalogRequestPatchVariant},
+        user_group::{GroupAction, GroupModelRule, GroupRuleTarget},
     };
 
-    fn api_key(default_action: Action) -> CacheApiKey {
+    fn api_key() -> CacheApiKey {
         CacheApiKey {
             id: 10,
             version_id: 100,
@@ -421,7 +488,6 @@ mod channel_tests {
             key_last4: "last4".to_string(),
             name: "operator".to_string(),
             description: None,
-            default_action,
             is_enabled: true,
             expires_at: None,
             rate_limit_rpm: None,
@@ -429,7 +495,6 @@ mod channel_tests {
             quota_daily_requests: None,
             quota_daily_tokens: None,
             quota_monthly_tokens: None,
-            acl_rules: Vec::new(),
         }
     }
 
@@ -587,7 +652,7 @@ mod channel_tests {
         );
         assert!(base_after_suffixes.is_ok(), "{base_after_suffixes:?}");
         for protocol in DownstreamProtocol::ALL {
-            let models = ids(&catalog, &api_key(Action::Allow), protocol);
+            let models = ids(&catalog, &api_key(), protocol);
             assert!(
                 models.contains(&"provider/physical".to_string()),
                 "{protocol:?}: {models:?}"
@@ -602,11 +667,7 @@ mod channel_tests {
             suffix_variant(52, ApiRequestContractId::Responses, false, false),
             suffix_variant(53, ApiRequestContractId::ChatCompletions, false, false),
         ]);
-        let models = ids(
-            &catalog,
-            &api_key(Action::Allow),
-            DownstreamProtocol::Openai,
-        );
+        let models = ids(&catalog, &api_key(), DownstreamProtocol::Openai);
         assert!(models.contains(&"provider/physical".to_string()));
         assert!(!models.contains(&"provider/physical-fast".to_string()));
     }
@@ -615,52 +676,75 @@ mod channel_tests {
     fn utility_kinds_are_only_listed_in_applicable_protocol_directories() {
         let embeddings = catalog(ChannelType::Openai, "EMBEDDING");
         assert!(
-            ids(
-                &embeddings,
-                &api_key(Action::Allow),
-                DownstreamProtocol::Openai
-            )
-            .contains(&"provider/physical".to_string())
+            ids(&embeddings, &api_key(), DownstreamProtocol::Openai)
+                .contains(&"provider/physical".to_string())
         );
         for protocol in [
             DownstreamProtocol::Responses,
             DownstreamProtocol::Anthropic,
             DownstreamProtocol::Gemini,
         ] {
-            assert!(ids(&embeddings, &api_key(Action::Allow), protocol).is_empty());
+            assert!(ids(&embeddings, &api_key(), protocol).is_empty());
         }
 
         let rerank = catalog(ChannelType::OpenaiCompatible, "RERANK");
         assert!(
-            ids(&rerank, &api_key(Action::Allow), DownstreamProtocol::Openai)
+            ids(&rerank, &api_key(), DownstreamProtocol::Openai)
                 .contains(&"provider/physical".to_string())
         );
     }
 
     #[test]
-    fn logical_directory_keeps_independent_acl_and_physical_target_identity() {
+    fn logical_directory_requires_both_group_layers_and_preserves_physical_target_identity() {
         let mut catalog = catalog(ChannelType::Openai, "CONVERSATION");
         catalog.request_patch_variants.extend([
             suffix_variant(50, ApiRequestContractId::Responses, true, true),
             suffix_variant(51, ApiRequestContractId::ChatCompletions, true, true),
         ]);
         logical(&mut catalog);
-        let mut key = api_key(Action::Deny);
-        key.acl_rules.push(CacheApiKeyAclRule {
-            id: 70,
-            effect: Action::Allow,
-            priority: 1,
-            scope: RuleScope::LogicalModel,
-            provider_id: None,
-            model_id: None,
-            logical_model_id: Some(41),
-            is_enabled: true,
-            description: None,
-        });
-        let models = ids(&catalog, &key, DownstreamProtocol::Openai);
+        let key = api_key();
+        let mut access = test_allow_group_snapshot();
+        access.groups[0].state.default_action = GroupAction::Deny;
+        access.groups[0].rules = vec![
+            GroupModelRule {
+                effect: GroupAction::Allow,
+                target: GroupRuleTarget::Model(3),
+            },
+            GroupModelRule {
+                effect: GroupAction::Allow,
+                target: GroupRuleTarget::LogicalModel(41),
+            },
+        ];
+        let models = collect_accessible_models_from_snapshots(
+            &catalog,
+            &catalog.logical_models,
+            &key,
+            ModelAvailabilityGroupAccess {
+                user_id: 1,
+                snapshot: &access,
+            },
+            DownstreamProtocol::Openai,
+        )
+        .into_iter()
+        .map(|model| model.id)
+        .collect::<Vec<_>>();
         assert_eq!(
             models,
             vec!["public".to_string(), "public-fast".to_string()]
+        );
+        access.groups[0].rules.pop();
+        assert!(
+            collect_accessible_models_from_snapshots(
+                &catalog,
+                &catalog.logical_models,
+                &key,
+                ModelAvailabilityGroupAccess {
+                    user_id: 1,
+                    snapshot: &access
+                },
+                DownstreamProtocol::Openai,
+            )
+            .is_empty()
         );
     }
 
@@ -749,11 +833,7 @@ mod channel_tests {
         catalog.models[0]
             .capabilities
             .push("COUNT_TOKENS".to_owned());
-        let views = collect_accessible_models(
-            &catalog,
-            &api_key(Action::Allow),
-            DownstreamProtocol::Gemini,
-        );
+        let views = collect_accessible_models(&catalog, &api_key(), DownstreamProtocol::Gemini);
         assert_eq!(
             views
                 .iter()
@@ -771,11 +851,8 @@ mod channel_tests {
         );
 
         let count_only = self::catalog(ChannelType::Gemini, "COUNT_TOKENS");
-        let count_views = collect_accessible_models(
-            &count_only,
-            &api_key(Action::Allow),
-            DownstreamProtocol::Gemini,
-        );
+        let count_views =
+            collect_accessible_models(&count_only, &api_key(), DownstreamProtocol::Gemini);
         assert_eq!(count_views.len(), 1);
         assert_eq!(count_views[0].gemini_methods, [GeminiMethod::CountTokens]);
 
@@ -791,11 +868,8 @@ mod channel_tests {
             },
         );
         assert!(static_stream.is_err(), "{static_stream:?}");
-        let nonstream_views = collect_accessible_models(
-            &nonstream,
-            &api_key(Action::Allow),
-            DownstreamProtocol::Gemini,
-        );
+        let nonstream_views =
+            collect_accessible_models(&nonstream, &api_key(), DownstreamProtocol::Gemini);
         assert_eq!(nonstream_views.len(), 1);
         assert!(nonstream_views[0].gemini_methods.is_empty());
         for (channel, capability) in [
@@ -803,20 +877,13 @@ mod channel_tests {
             (ChannelType::OpenaiCompatible, "RERANK"),
         ] {
             let utility_only = self::catalog(channel, capability);
-            let openai_views = collect_accessible_models(
-                &utility_only,
-                &api_key(Action::Allow),
-                DownstreamProtocol::Openai,
-            );
+            let openai_views =
+                collect_accessible_models(&utility_only, &api_key(), DownstreamProtocol::Openai);
             assert_eq!(openai_views.len(), 1);
             assert!(openai_views[0].gemini_methods.is_empty());
             assert!(
-                collect_accessible_models(
-                    &utility_only,
-                    &api_key(Action::Allow),
-                    DownstreamProtocol::Gemini,
-                )
-                .is_empty()
+                collect_accessible_models(&utility_only, &api_key(), DownstreamProtocol::Gemini,)
+                    .is_empty()
             );
         }
     }
@@ -825,17 +892,11 @@ mod channel_tests {
     fn downstream_api_projection_image_only_models_do_not_advertise_gemini_generation() {
         for capability in ["IMAGE_GENERATION", "IMAGE_EDIT"] {
             let mut catalog = catalog(ChannelType::Gemini, capability);
-            let direct_views = collect_accessible_models(
-                &catalog,
-                &api_key(Action::Allow),
-                DownstreamProtocol::Gemini,
-            );
+            let direct_views =
+                collect_accessible_models(&catalog, &api_key(), DownstreamProtocol::Gemini);
             logical(&mut catalog);
-            let logical_views = collect_accessible_models(
-                &catalog,
-                &api_key(Action::Allow),
-                DownstreamProtocol::Gemini,
-            );
+            let logical_views =
+                collect_accessible_models(&catalog, &api_key(), DownstreamProtocol::Gemini);
             for (views, expected_id) in [
                 (direct_views, "provider/physical"),
                 (logical_views, "public"),
@@ -868,11 +929,7 @@ mod channel_tests {
             .capabilities
             .push("COUNT_TOKENS".to_owned());
         logical(&mut catalog);
-        let views = collect_accessible_models(
-            &catalog,
-            &api_key(Action::Allow),
-            DownstreamProtocol::Gemini,
-        );
+        let views = collect_accessible_models(&catalog, &api_key(), DownstreamProtocol::Gemini);
         assert_eq!(
             views
                 .iter()
@@ -901,12 +958,8 @@ mod channel_tests {
         let mut count_only = self::catalog(ChannelType::Gemini, "COUNT_TOKENS");
         logical(&mut count_only);
         assert!(
-            collect_accessible_models(
-                &count_only,
-                &api_key(Action::Allow),
-                DownstreamProtocol::Gemini,
-            )
-            .is_empty(),
+            collect_accessible_models(&count_only, &api_key(), DownstreamProtocol::Gemini,)
+                .is_empty(),
             "CountTokens-only Logical cell remains non-directory-bearing"
         );
     }

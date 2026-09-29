@@ -356,6 +356,16 @@ try {
   await waitFor("location.pathname.endsWith('/rate-card/edit/101')", "new V3 Rate Card detail");
   assert.equal(newRateCard.versions[0].pricing_schema_version, 3);
   assert.equal(newRateCard.versions[0].pricing.standard.base.items[0].unit_price.amount_picos, 1);
+  await clickButton("Back");
+  await waitFor("location.pathname === '/app/admin/rate-card'", "Rate Card fallback returns to list");
+  await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/app/admin/rate-card/edit/100?returnRoute=RateCard&returnName=Legacy` });
+  await waitFor("Boolean(document.querySelector('[data-rate-card-current]'))", "Rate Card return to filtered list");
+  await clickButton("Back");
+  await waitFor("location.pathname === '/app/admin/rate-card' && new URLSearchParams(location.search).get('name') === 'Legacy'", "Rate Card filter survives return");
+  await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/app/admin/rate-card/edit/100?returnRoute=Model&returnEdit=10` });
+  await waitFor("Boolean(document.querySelector('[data-rate-card-current]'))", "Rate Card return to model editor");
+  await clickButton("Back");
+  await waitFor("location.pathname === '/app/admin/model' && new URLSearchParams(location.search).get('edit') === '10'", "model editor return uses named route");
   await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/app/admin/rate-card` });
   await waitFor("[...document.querySelectorAll('button')].some(button=>button.textContent.trim()==='Legacy schedule check')", "Rate Card check entry");
   await clickButton("Legacy schedule check");

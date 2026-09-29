@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { RouteName } from "@/router/route-names";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
@@ -79,7 +80,7 @@ async function submit(): Promise<void> {
       effective_from: result.effectiveFrom,
       pricing: result.pricing,
     });
-    await router.replace({ name: "RateCardEdit", params: { id: created.id } });
+    await router.replace({ name: RouteName.RateCardEdit, params: { id: created.id } });
   } catch (cause) {
     error.value = normalizeError(cause, t("rateCardV2.errors.create")).message;
   } finally {
@@ -94,7 +95,7 @@ async function submit(): Promise<void> {
     content-class="space-y-5"
   >
     <template #actions
-      ><Button variant="outline" @click="router.push({ name: 'RateCard' })"
+      ><Button variant="outline" @click="router.push({ name: RouteName.RateCard })"
         ><ArrowLeft />{{ $t("rateCardNewPage.back") }}</Button
       ></template
     >

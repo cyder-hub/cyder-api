@@ -68,7 +68,7 @@ test("Rate Card pages use the current list/create/version API and responsive lis
     read("../src/services/rateCards.ts"),
   ]);
   for (const name of ["RateCard", "RateCardNew", "RateCardEdit"])
-    assert.match(router, new RegExp(`name:\\s*"${name}"`));
+    assert.match(router, new RegExp(`name:\\s*RouteName\\.${name}`));
   assert.match(page, /<RateCardCards[\s\S]*?class="md:hidden"/);
   assert.match(page, /<RateCardTable[\s\S]*?class="hidden md:block"/);
   assert.match(page, /rate-card-scene-filter/);

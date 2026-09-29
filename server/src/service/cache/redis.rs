@@ -31,13 +31,20 @@ pub enum RedisCacheError {
 #[derive(Encode, Decode)]
 struct CacheValue<T: Clone + Serialize + DeserializeOwned>(Arc<CacheEntry<T>>);
 
+// Reject bytes written by earlier cache schemas even if bincode could decode
+// a shorter payload as the current shape.
+const CACHE_WIRE_MAGIC: &[u8] = b"cyder-cache-v2\0";
+
 impl<T: Clone + Serialize + DeserializeOwned + bincode::Encode> ToRedisArgs for CacheValue<T> {
     fn write_redis_args<W>(&self, out: &mut W)
     where
         W: ?Sized + redis::RedisWrite,
     {
         let encoded = bincode::encode_to_vec(&self.0, bincode::config::standard()).unwrap();
-        out.write_arg(&encoded)
+        let mut value = Vec::with_capacity(CACHE_WIRE_MAGIC.len() + encoded.len());
+        value.extend_from_slice(CACHE_WIRE_MAGIC);
+        value.extend_from_slice(&encoded);
+        out.write_arg(&value)
     }
 }
 
@@ -48,9 +55,15 @@ impl<T: Clone + Serialize + DeserializeOwned + bincode::Decode<()>> FromRedisVal
 {
     fn from_redis_value(v: Value) -> Result<Self, ParsingError> {
         let bytes: Vec<u8> = redis::from_redis_value(v)?;
-        let (decoded, _) =
-            bincode::decode_from_slice::<CacheEntry<T>, _>(&bytes, bincode::config::standard())
+        let payload = bytes
+            .strip_prefix(CACHE_WIRE_MAGIC)
+            .ok_or_else(|| ParsingError::from("unsupported cache wire schema"))?;
+        let (decoded, consumed) =
+            bincode::decode_from_slice::<CacheEntry<T>, _>(payload, bincode::config::standard())
                 .map_err(|e| ParsingError::from(format!("bincode deserialize failed: {}", e)))?;
+        if consumed != payload.len() {
+            return Err(ParsingError::from("cache payload has trailing bytes"));
+        }
         Ok(CacheValue(Arc::new(decoded)))
     }
 }
@@ -245,5 +258,26 @@ where
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redis_cache_rejects_previous_wire_bytes_and_trailing_payload() {
+        let entry = Arc::new(CacheEntry::Positive(Arc::new(vec!["current".to_string()])));
+        let old = bincode::encode_to_vec(&entry, bincode::config::standard()).unwrap();
+        assert!(CacheValue::<Vec<String>>::from_redis_value(Value::BulkString(old)).is_err());
+
+        let wire = CacheValue(entry).to_redis_args().remove(0);
+        let decoded =
+            CacheValue::<Vec<String>>::from_redis_value(Value::BulkString(wire.clone())).unwrap();
+        assert!(matches!(&*decoded.0, CacheEntry::Positive(values) if values[0] == "current"));
+
+        let mut trailing = wire;
+        trailing.push(0);
+        assert!(CacheValue::<Vec<String>>::from_redis_value(Value::BulkString(trailing)).is_err());
     }
 }

@@ -3,7 +3,7 @@
     <div class="app-page-shell">
       <PageHeader :title="pageTitle">
         <template #actions>
-          <Button variant="outline" @click="router.push('/provider')">
+          <Button variant="outline" @click="router.push({ name: RouteName.Provider })">
             <ArrowLeft class="h-4 w-4 mr-1.5" />
             {{ $t("providerEditPage.buttonBackToList") }}
           </Button>
@@ -107,6 +107,7 @@
 </template>
 
 <script setup lang="ts">
+import { RouteName } from "@/router/route-names";
 import { computed, onBeforeUnmount, reactive, ref, watch, watchEffect } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";

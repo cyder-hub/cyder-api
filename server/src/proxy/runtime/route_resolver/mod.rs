@@ -4,31 +4,26 @@ use chrono::Utc;
 use cyder_tools::log::error;
 use serde_json::Value;
 
-use crate::{
-    proxy::auth::evaluate_access_control,
-    service::{
-        app_state::AppState,
-        cache::types::{
-            CacheApiKey, CacheLogicalModel, CacheModel, CacheModelsCatalog, CacheProvider,
-        },
-        channel_planner::{
-            ChannelApiPlan, ChannelPlanningError, ChannelPlanningFailure, ChannelPlanningInput,
-            DiagnosticChannelPlanningInput, plan_channel_api, plan_diagnostic_channel_api,
-        },
-        model_availability::{
-            ModelAvailabilityEvaluation, ModelAvailabilityInput, ModelAvailabilityInvariantError,
-            evaluate_model_availability,
-        },
-        model_diagnostics::target::{
-            DiagnosticChannelTarget, DiagnosticChannelTargetInput, DiagnosticTargetError,
-            resolve_diagnostic_channel_target,
-        },
-        provider_credential::{
-            ProviderCredentialSelectionOutcome, SelectedProviderCredential,
-            select_provider_credential,
-        },
-        request_evidence::RequestEvidenceHandle,
+use crate::service::{
+    app_state::AppState,
+    cache::types::{CacheApiKey, CacheLogicalModel, CacheModel, CacheModelsCatalog, CacheProvider},
+    channel_planner::{
+        ChannelApiPlan, ChannelPlanningError, ChannelPlanningFailure, ChannelPlanningInput,
+        DiagnosticChannelPlanningInput, plan_channel_api, plan_diagnostic_channel_api,
     },
+    model_availability::{
+        ModelAvailabilityEvaluation, ModelAvailabilityGroupAccess, ModelAvailabilityInput,
+        ModelAvailabilityInvariantError, evaluate_model_availability,
+    },
+    model_diagnostics::target::{
+        DiagnosticChannelTarget, DiagnosticChannelTargetInput, DiagnosticTargetError,
+        resolve_diagnostic_channel_target,
+    },
+    provider_credential::{
+        ProviderCredentialSelectionOutcome, SelectedProviderCredential, select_provider_credential,
+    },
+    request_evidence::RequestEvidenceHandle,
+    user_model_access::UserModelAccessLease,
 };
 use cyder_domain::{
     channel::{ChannelApiId, FrozenChannelApiIdentity, FrozenChannelApiIdentityInput},
@@ -45,6 +40,7 @@ use cyder_domain::{
         ProviderKeySelectionFailureV1, ProviderKeySelectionStrategyV1, ProviderSnapshot,
         SelectedChannelApiSnapshot, TransformSegmentV3,
     },
+    user_group::{ModelAccessTarget, PhysicalModelIdentity},
 };
 use cyder_transform::{TransformContext, protocols_share_wire_format};
 
@@ -434,9 +430,9 @@ fn logical_availability_error(
     }
     let blocker = evaluation.cell.primary_blocker;
     match blocker.map(|decision| (decision.stage, decision.reason_code)) {
-        Some((AvailabilityStage::ApiKeyState | AvailabilityStage::LogicalAcl, _)) => {
+        Some((AvailabilityStage::ApiKeyState | AvailabilityStage::GroupAccess, _)) => {
             ExecutionPlanBuildError::AccessDenied(
-                "Access denied because the authenticated API key is not permitted.".to_string(),
+                "Access denied because the API key or its User group is not permitted.".to_string(),
             )
         }
         Some((AvailabilityStage::OperationCapability, _)) => {
@@ -600,7 +596,7 @@ fn provider_key_failure(
 
 fn resolve_image_execution_requirements(
     catalog: &CacheModelsCatalog,
-    api_key: &CacheApiKey,
+    tool_allowed: impl Fn(&CacheProvider, &CacheModel) -> bool,
     resolved: &ResolvedCatalogModel,
     channel_api: cyder_domain::channel::ChannelApiIdentity,
     operation: RequestOperation,
@@ -766,9 +762,9 @@ fn resolve_image_execution_requirements(
             "The configured hosted image tool is unavailable.".into(),
         )
     })?;
-    if !evaluate_access_control(api_key, &resolved.provider, tool).is_allowed() {
+    if !tool_allowed(&resolved.provider, tool) {
         return Err(ExecutionPlanBuildError::AccessDenied(
-            "The API key does not permit the hosted image tool model.".into(),
+            "The User group does not permit the hosted image tool model.".into(),
         ));
     }
     let upstream_model_name = tool
@@ -891,15 +887,21 @@ pub(crate) async fn resolve_diagnostic_execution_target(
 
 pub(crate) fn build_diagnostic_execution_plan(
     app_state: &Arc<AppState>,
-    api_key: &CacheApiKey,
+    access: &UserModelAccessLease,
+    user_id: i64,
     evidence: &RequestEvidenceHandle,
     resolved: ResolvedDiagnosticExecutionTarget,
     downstream_protocol: DownstreamProtocol,
     request_body: Option<&Value>,
 ) -> Result<ExecutionPlan, ExecutionPlanBuildError> {
-    if !evaluate_access_control(api_key, &resolved.provider, &resolved.model).is_allowed() {
+    let physical = PhysicalModelIdentity::try_new(resolved.provider.id, resolved.model.id)
+        .map_err(|error| ExecutionPlanBuildError::TargetInvariant(error.to_string()))?;
+    if !access
+        .evaluate(user_id, ModelAccessTarget::Direct(physical))
+        .is_allowed()
+    {
         return Err(ExecutionPlanBuildError::AccessDenied(
-            "The diagnostic consumer API key does not permit the physical Provider/Model."
+            "The diagnostic consumer User group does not permit the physical Provider/Model."
                 .to_string(),
         ));
     }
@@ -1003,7 +1005,17 @@ pub(crate) fn build_diagnostic_execution_plan(
     }
     let (hosted_image_tool, requires_image_resources) = resolve_image_execution_requirements(
         &resolved.catalog,
-        api_key,
+        |provider, model| {
+            access
+                .evaluate(
+                    user_id,
+                    ModelAccessTarget::Direct(PhysicalModelIdentity {
+                        provider_id: provider.id,
+                        model_id: model.id,
+                    }),
+                )
+                .is_allowed()
+        },
         &ResolvedCatalogModel {
             provider: (*resolved.provider).clone(),
             model: (*resolved.model).clone(),
@@ -1056,6 +1068,15 @@ pub(crate) async fn build_execution_plan(
     request_body: Option<&Value>,
     is_stream: bool,
 ) -> Result<ExecutionPlan, ExecutionPlanBuildError> {
+    let (access, user_id) = app_state
+        .user_model_access()
+        .trusted_key_lease(api_key)
+        .await
+        .map_err(|error| {
+            ExecutionPlanBuildError::CatalogUnavailable(format!(
+                "User model access is unavailable: {error}"
+            ))
+        })?;
     let allow_patch_suffix = matches!(
         request_operation,
         RequestOperation::Conversation
@@ -1081,13 +1102,15 @@ pub(crate) async fn build_execution_plan(
 
     let resolved = if namespace == RequestedModelNamespace::Direct {
         let resolved = resolve_catalog_model(catalog.as_ref(), requested_name, allow_patch_suffix)?;
-        let acl_decision = evaluate_access_control(api_key, &resolved.provider, &resolved.model);
-        if !acl_decision.is_allowed() {
-            let reason = acl_decision
-                .denial_reason(&api_key.name)
-                .expect("denied ACL decision must have a reason");
+        let physical = PhysicalModelIdentity::try_new(resolved.provider.id, resolved.model.id)
+            .map_err(|error| ExecutionPlanBuildError::TargetInvariant(error.to_string()))?;
+        if !access
+            .evaluate(user_id, ModelAccessTarget::Direct(physical))
+            .is_allowed()
+        {
             return Err(ExecutionPlanBuildError::AccessDenied(format!(
-                "Access denied by api key access control: {reason}"
+                "Access denied by User group model access for '{}'.",
+                requested_name
             )));
         }
         ensure_model_capability(&resolved, request_operation)?;
@@ -1138,6 +1161,10 @@ pub(crate) async fn build_execution_plan(
             public_name,
             cell,
             api_key: Some(api_key),
+            group_access: Some(ModelAvailabilityGroupAccess {
+                user_id,
+                snapshot: access.snapshot(),
+            }),
             now_ms: Utc::now().timestamp_millis(),
         })
         .map_err(|error| availability_invariant_error(logical_model, error))?;
@@ -1324,7 +1351,17 @@ pub(crate) async fn build_execution_plan(
     }
     let (hosted_image_tool, requires_image_resources) = resolve_image_execution_requirements(
         catalog.as_ref(),
-        api_key,
+        |provider, model| {
+            access
+                .evaluate(
+                    user_id,
+                    ModelAccessTarget::Direct(PhysicalModelIdentity {
+                        provider_id: provider.id,
+                        model_id: model.id,
+                    }),
+                )
+                .is_allowed()
+        },
         &resolved,
         channel_api.identity(),
         request_operation,

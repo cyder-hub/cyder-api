@@ -4,9 +4,9 @@ This document is the living ownership map for the Rust backend. Cyder is a
 single-administrator LLM gateway: downstream callers use issued API keys, while
 one operator manages providers, models, governance, evidence, cost controls,
 and runtime health. The backend is not a tenant, workspace, or end-user portal.
-That operator is the sole `admin` User. Ordinary Users can sign in to a minimal
-personal account surface, but never reach `/api/admin`; downstream requests
-continue to authenticate with their issued API Keys.
+That operator is the sole `admin` User. Ordinary Users can sign in to a
+four-page personal console and manage only their own Keys; they never reach
+`/api/admin`. Downstream requests continue to authenticate with API Keys.
 The cross-owner security and local acceptance summary is maintained in
 [Security hardening and acceptance](security-hardening.md).
 
@@ -108,10 +108,10 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 
 | Path | Owner and responsibility |
 | --- | --- |
-| `crates/domain/src` | `cyder-domain`: User ownership/governance, subordinate API Key, auth, provider/model, single-target Logical Model and its pure public-name Registry/impact contracts, request patch, Usage, cost/rating, FX, credit, Request Evidence, and shared ID contracts |
+| `crates/domain/src` | `cyder-domain`: User ownership/governance, User Group access and Key-count policy, subordinate API Key, auth, provider/model, single-target Logical Model and its pure public-name Registry/impact contracts, request patch, Usage, cost/rating, FX, credit, Request Evidence, and shared ID contracts |
 | `crates/database/src` | `cyder-database`: SQLite/PostgreSQL repositories, connection-scoped public-name state loading/final-state validation, private Diesel enum adapters/schema, atomic evidence persistence, immutable USD CostFact/backfill storage, runtime admission, and startup DB access |
 | `crates/database/src/query_v2.rs` | Current request, component Usage/Cost, settlement, USD projection and bounded backfill read/write projections over the current graph |
-| `crates/database/migrations` | One ordered 18-step SQLite/PostgreSQL chain: User foundation is step 17 and User login is step 18. Startup supports empty, frozen 16-step, 17-step and current 18-step sources; it applies pending versions transactionally and rejects other starts or non-contiguous registrations |
+| `crates/database/migrations` | One ordered 19-step SQLite/PostgreSQL chain: User foundation is step 17, User login is step 18, and User console/Groups/Key policy is step 19. Startup supports empty and contiguous supported 16-, 17-, 18-, or 19-step sources; it applies pending versions transactionally and rejects other starts or non-contiguous registrations |
 | `crates/database/tests` | Terminal schema, repository, capacity and dedicated PostgreSQL integration contracts; PostgreSQL cases require the explicit test database |
 | `crates/transform/src` | `cyder-transform`: four-protocol request/response/stream transforms, unified IR, diagnostics, and transform quality contracts |
 | `crates/transform/src/bin`, `crates/transform/benches` | Transform quality gate and development-only benchmark; neither depends back on `cyder-api` |
@@ -119,17 +119,18 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `server/src/config` | One `ConfigSpec`, typed defaults, deterministic YAML/environment merge and provenance, pure validation, redacted reports, reference rendering, path resolution, and serve-only path preparation; it never persists a default config snapshot |
 | `server/src/cli.rs`, `server/src/main.rs` | Fixed single-binary command grammar and synchronous offline dispatch before logging/Tokio/global config; `main.rs` alone continues into serve composition |
 | `server/src/logging.rs`, `server/src/logging/contract.rs` | Line-oriented structured event formatting, request observation scope, monotonic typed identities, strict Proxy event schemas, level dispatch, and the exactly-once request completion latch; not a persistence or production subscription layer |
-| `server/src/service/admin` | Current Manager use cases for User/Key/wallet/plan, Provider/Channel, capability Models, single-target Logical Models, Request Patch, Pricing Schedules, Rate Cards and FX; controllers should call these services instead of assembling repository workflows |
+| `server/src/service/admin` | Current Manager use cases for User/Key/wallet/plan, User Groups and Key-count policy, Provider/Channel, capability Models, single-target Logical Models, Request Patch, Pricing Schedules, Rate Cards and FX; controllers should call these services instead of assembling repository workflows |
+| `server/src/service/user_model_access`, `server/src/service/user_keys`, `server/src/service/self_account` | Trusted current Group snapshot and admission fence; shared administrator/self Key commands with atomic policy enforcement; session-bound self read models and ownership checks |
 | `server/src/service/auth` | Shared User-ID login, password/TOTP, session, current-subject and scoped administrator reauthentication owner; business services do not infer role from username or a browser token alone |
 | `server/src/service/bootstrap` | `AppState` construction and dependency wiring |
 | `server/src/service/provider_balance`, `server/src/service/account_balance` | Shared bounded current-Provider balance orchestration and Key-authenticated owning-User wallet snapshot read; neither owns generation routing, historical evidence, balance-result persistence, or a background worker |
 | `server/src/service/lifecycle` | Fixed 11-task single-instance Supervisor, bind-time startup barrier, critical-fault signal, process shutdown phase/cause/deadline owner, Proxy request registry and dispatch fence, periodic-worker registry, and ordered owner-preserving shutdown |
 | `server/src/service/http_server.rs` | Project-owned Hyper/Hyper-util accept and connection runtime; stops accept at draining, requests per-connection graceful close, and aborts/reaps remaining connections at force cancellation |
 | `server/src/service/metrics` | Two explicit metrics domains: `MetricsService` owns persistent historical rollups/read models, while `metrics/process` owns the per-AppState current-process Prometheus Registry, typed recorders, bounded entity collectors, runtime snapshot projection, and exporter |
-| `server/src/service/runtime` | Provider-key selection, Key lifecycle/ACL, User RPM/concurrency governance and wallet admission/settlement runtime, and memory/Redis adapters |
+| `server/src/service/runtime` | Provider-key selection, Key credential lifecycle, User RPM/concurrency governance and wallet admission/settlement runtime, and memory/Redis adapters |
 | `server/src/service/request_evidence` | Per-request evidence handle/finalizer and the sole bounded persistence writer |
 | `server/src/service/artifact` | Request Artifact codec, business-key-to-`ObjectKey` adapter, capture/read workers, evidence, reconciliation policy, error projection, and lifecycle |
-| `server/src/service/catalog` | One trusted Provider/Channel/Model/Logical public-name and pricing runtime catalog, Memory/Redis cache adapters, current `r10407:` schema publication with retired-prefix cleanup, and fail-closed whole-Catalog, pricing publication, plus API Key ACL mutation fences |
+| `server/src/service/catalog` | One trusted Provider/Channel/Model/Logical public-name and pricing runtime catalog, Memory/Redis cache adapters, current `r10407:` schema publication with retired-prefix cleanup, and fail-closed whole-Catalog and pricing publication |
 | `server/src/service/fx_rate`, `rating_context`, `cost_analysis`, `cost_analysis/usd_backfill`, `credit_replenishment` | Active Rate Card, FX, deterministic rating, Cost Analysis/projection, bounded historical USD backfill, and credit application workflows; USD backfill remains owned by Cost Analysis and is not a new Supervisor task |
 | `server/src/proxy/router` | Public protocol surface and route/method registration |
 | `server/src/proxy/pipeline` | Authenticated admission and request execution coordination |
@@ -141,12 +142,12 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `server/src/controller` | Fixed `/app`, `/api/auth`, `/api/me`, `/api/admin`, `/api/health`, `/api/ready` Web/Manager routes, authorization and response mapping, fixed `/metrics`, independent `/ai/account/balance`, and the real-wire Provider Channel Check adapter |
 | `server/src/controller/portable_config` | Temporary authenticated `503 PORTABLE_CONFIG_UNAVAILABLE` boundary on the five original paths; no input extraction, package DTO, KDF, database orchestration, or restart latch |
 
-The current relational schema is reached by the 18-step chain on SQLite and
+The current relational schema is reached by the 19-step chain on SQLite and
 PostgreSQL. Root/Version/Credential ownership, typed immutable Evidence, and
 narrow rebuildable projections replace retired wide tables. Startup accepts
-empty registration or the supported 16-, 17- and 18-step sources. Unknown,
+empty registration or the supported 16-, 17-, 18- and 19-step sources. Unknown,
 unsupported intermediate, and non-contiguous registrations are rejected.
-See [User foundation](user-foundation.md)
+See [User console](user-console.md) and [User foundation](user-foundation.md)
 for the maintenance and restore boundary.
 
 ## Runtime entry points
@@ -184,9 +185,10 @@ for the maintenance and restore boundary.
    plan, materializes one upstream request, dispatches at most once, then
    selects finite or SSE transport. Direct resolution and directory projection
    require the physical Model's `is_direct_access_enabled`; Logical resolution
-   deliberately ignores that flag. Logical ACL is independent of direct
-   Provider/Model ACL; Usage, Cost, credit, and upstream Artifact ownership
-   remain physical.
+   deliberately ignores that flag. Current User Group authorization requires
+   the physical Provider/Model decision for every request, plus a Logical
+   decision for Logical names. Usage, Cost, credit, and upstream Artifact
+   ownership remain physical.
 5. Authenticated registered operations accumulate terminal facts through the
    request evidence handle. The finalizer resolves Artifact captures and submits
    exactly one sealed `EvidenceEnvelopeV20` graph to the bounded writer. V20
@@ -546,7 +548,8 @@ rebuild cursor and data-update time; see [Home and usage accounting](home-usage-
 Logical Model is a public-name and authorization aggregate, not a second
 execution, pricing, or metering layer. The current aggregate uses one target,
 capability policy, physical direct-access governance, four-protocol base/derived
-directory and execution, and independent `LOGICAL_MODEL` API Key ACL. A pure
+directory and execution, and User Group Logical rules layered over physical
+Provider/Model rules. A pure
 domain Registry derives every family from current Logical, target Model,
 Provider Channel, and Request Patch Variant projections; it adds no persistent
 table, variant identity, ACL, or Evidence version. An incompatible Channel API
@@ -566,8 +569,9 @@ database state; an invalid startup Registry or publication failure remains
 fail-closed for every Catalog reader until repairs remove the final diagnostic.
 `r10407:` is the current cache namespace. Startup retires `r10608:`, `r102:`,
 `r103:`, `r101:`, `r99:`, `r53:`, `r52:`, `r51:`, and `r315:` best-effort
-without reading any as a fallback. API Key ACL uses its
-independent keyed fence.
+without reading any as a fallback. User Group writes publish a separate trusted
+access snapshot under their admission fence. Current Key credential mutations
+use the shared Key command path; retained Key ACL rows do not authorize access.
 
 Pricing Schedule root/version persistence belongs to `cyder-domain::cost::pricing_schedule`
 and `cyder-database::pricing_schedule`. A Rate Card V3 periodic version stores
@@ -586,18 +590,20 @@ historical conditions or skip in-flight request drain. See
 [Periodic pricing operations](periodic-pricing.md).
 
 Availability Explain is a static projection over exactly one already-published
-trusted Catalog snapshot plus an optional already-published API-key snapshot.
+trusted Catalog snapshot plus a trusted User Group snapshot for an identified
+User.
 The shared kernel is consumed by Manager Explain, the real route resolver, and
-Models directory projection. It evaluates Logical state/ACL, target, operation,
+Models directory projection. It evaluates Logical state and Group access, target, operation,
 selected Channel API, Request Patch plan, upstream operation, and protocol bridge, but never
 selects Provider credentials, decrypts secrets, consumes governance capacity,
 performs a health probe or network request, or persists an execution plan. A
-mutating or stale Catalog/API-key snapshot fails closed; `r10407:` is the only cache schema prefix read by this release.
+mutating or stale Catalog/Group snapshot fails closed; `r10407:` is the only cache schema prefix read by this release.
 
 At request time, an exact Registry lookup freezes the full requested Logical
 name, base identity, suffix, physical target, selected Channel API, and evaluated
-Patch plan. Logical ACL applies once to the family; Provider/Model ACL is not
-stacked onto it. A Registry miss never falls back to physical resolution, and a
+Patch plan. User Group authorization requires both the Logical and merged
+Provider/physical-Model decisions; a direct name requires only the physical
+decision and the direct-access flag. A Registry miss never falls back to physical resolution, and a
 request never re-evaluates live Patch state after the plan is frozen. Responses
 retain the full public identity and Evidence V20 records both public and
 physical facts.

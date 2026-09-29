@@ -8,7 +8,7 @@ The settings, plan, and execute endpoints use the shared Manager Access Bearer a
 
 Open **Settings → Model diagnostics** and select one real API Key by its name and masked prefix/last four characters. The plaintext key never reaches the browser. Saving uses optimistic revision control; a conflict reloads the current revision and requires an explicit second save.
 
-The selected API Key identifies the downstream credential and its owning User. It is distinct from the Provider credential used to authenticate to the upstream. Every dispatched step rechecks the frozen consumer Key and User, including Key enabled/expiry and physical Provider/Model ACL, User enabled state, shared RPM/concurrency, Model accounting mode, and User wallet balance admission. Cyder does not create credit, switch to another Key mid-case, or bypass governance. An unavailable setting prevents new formal diagnostics but does not prevent gateway startup.
+The selected API Key identifies the downstream credential and its owning User. It is distinct from the Provider credential used to authenticate to the upstream. Every dispatched step rechecks the frozen consumer Key and User, including Key enabled/expiry, the User's current Group authorization for the physical Provider/Model and any Logical name, User enabled state, shared RPM/concurrency, Model accounting mode, and User wallet balance admission. Cyder does not create credit, switch to another Key mid-case, or bypass governance. An unavailable setting prevents new formal diagnostics but does not prevent gateway startup.
 
 ## Quick and bulk checks
 

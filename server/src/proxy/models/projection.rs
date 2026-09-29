@@ -3,7 +3,9 @@ use serde::Serialize;
 use crate::service::{
     cache::types::{CacheApiKey, CacheModel, CacheModelsCatalog, CacheProvider},
     channel_planner::{StaticChannelApiInput, evaluate_static_channel_apis},
-    model_availability::{ModelAvailabilityInput, evaluate_model_availability},
+    model_availability::{
+        ModelAvailabilityGroupAccess, ModelAvailabilityInput, evaluate_model_availability,
+    },
 };
 use cyder_domain::{
     enums::{DownstreamProtocol, RequestOperation},
@@ -261,6 +263,7 @@ pub(super) fn direct_gemini_methods(
 pub(super) fn logical_gemini_methods(
     catalog: &CacheModelsCatalog,
     api_key: &CacheApiKey,
+    group_access: ModelAvailabilityGroupAccess<'_>,
     public_name: &LogicalPublicNameEntry,
     now_ms: i64,
 ) -> Vec<GeminiMethod> {
@@ -279,6 +282,7 @@ pub(super) fn logical_gemini_methods(
             public_name,
             cell,
             api_key: Some(api_key),
+            group_access: Some(group_access),
             now_ms,
         }) else {
             continue;

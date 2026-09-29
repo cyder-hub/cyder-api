@@ -1,10 +1,12 @@
 openapi: 3.1.0
 info:
   title: Cyder Self Account API
-  version: 1.0.0-user-login
+  version: 2.0.0-self-boundary
   description: >-
-    Minimal account surface shared by the administrator and ordinary Users.
-    Responses use {code: 0, data} and Cache-Control: no-store.
+    Session-bound account surface shared by the administrator and ordinary Users.
+    Every self resource is scoped to the live access session and current User row;
+    clients cannot choose an owner. Responses use {code: 0, data} and
+    Cache-Control: no-store.
 servers:
   - url: /
 security:
@@ -13,15 +15,22 @@ x-cyder-browser-boundary:
   requiredHeaders: [Origin, Sec-Fetch-Site, X-Cyder-Auth]
   authHeaderValue: '1'
   postContentType: application/json
+x-cyder-self-scope:
+  subject: live access session joined to current enabled User
+  ownerParameters: forbidden
+  downstreamApiKeys: not browser credentials
+  resourceMiss: nonexistent and another User's resource both return 404
 x-cyder-error-status:
   unauthenticated: 401
   authenticatedWithoutAdminApproval: 403
   credentialRevisionConflict: 409
+  resourceNotFound: 404
+  dataUnavailable: 503
 paths:
   /api/me:
     get:
       operationId: getOwnAccount
-      description: Returns only the currently authenticated subject. No target User ID is accepted and no wallet, Key, verifier, epoch, or TOTP envelope is exposed.
+      description: Returns only the currently authenticated subject. Query parameters, including a target User ID, are rejected. No wallet, Key, verifier, epoch, or TOTP envelope is exposed.
       responses:
         '200': { description: Current subject, content: { application/json: { schema: { $ref: '#/components/schemas/MeEnvelope' } } } }
         '401': { $ref: '#/components/responses/Error' }
@@ -38,14 +47,411 @@ paths:
         '200': { description: New access token, current subject, and HttpOnly mediator cookie, content: { application/json: { schema: { $ref: '#/components/schemas/AuthenticatedEnvelope' } } } }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
+  /api/me/overview:
+    get:
+      operationId: getOwnOverview
+      description: Current User wallet balance, admission limits, active Key capacity, and counts from the same authorized model directory. browser_origin is the effective configured origin or null; no configuration object is returned. Query parameters are rejected.
+      responses:
+        '200': { description: Own account overview, content: { application/json: { schema: { $ref: '#/components/schemas/OverviewEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/me/statistics/home:
+    get:
+      operationId: getOwnHomeStatistics
+      description: Fixed application-timezone today and User-scoped lifetime, with five-minute today buckets. Money is actual wallet debit in the User wallet currency. Known and unknown quantities remain distinct; projection freshness is provided without global queue counts. Query parameters are rejected.
+      responses:
+        '200': { description: Own home statistics, content: { application/json: { schema: { $ref: '#/components/schemas/HomeStatisticsEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/me/keys:
+    get:
+      operationId: listOwnKeys
+      description: Lists only the current User's unrevoked Key roots. Capacity fields describe the current server policy; commands enforce capacity again in their own transaction.
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, format: int64, minimum: 1, maximum: 100, default: 50 } }
+        - { name: offset, in: query, schema: { type: integer, format: int64, minimum: 0, default: 0 } }
+      responses:
+        '200': { description: Current User's Keys and capacity, content: { application/json: { schema: { $ref: '#/components/schemas/KeyPageEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createOwnKey
+      x-cyder-no-automatic-replay: true
+      description: Issues a server-generated credential. The secret appears in this successful response only; an uncertain or committed-but-unpublished outcome must be resolved by listing Keys before a manual follow-up.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateOwnKey' }
+      responses:
+        '200': { description: Newly issued Key and one-time plaintext secret, content: { application/json: { schema: { $ref: '#/components/schemas/IssuedKeyEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/me/keys/{key_id}/rotate:
+    parameters: [{ $ref: '#/components/parameters/KeyId' }]
+    post:
+      operationId: rotateOwnKey
+      x-cyder-no-automatic-replay: true
+      description: Replaces only a Key owned by the current User, retaining its enabled and expiry state. A new secret is generated by the server.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ExpectedRevision' }
+      responses:
+        '200': { description: Rotated Key and one-time plaintext secret, content: { application/json: { schema: { $ref: '#/components/schemas/IssuedKeyEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/me/keys/{key_id}/revoke:
+    parameters: [{ $ref: '#/components/parameters/KeyId' }]
+    post:
+      operationId: revokeOwnKey
+      x-cyder-no-automatic-replay: true
+      description: Revokes a Key owned by the current User. Missing and other-User Key IDs have the same 404 response.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ExpectedRevision' }
+      responses:
+        '200': { description: Revocation committed, content: { application/json: { schema: { $ref: '#/components/schemas/EmptyEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/me/models:
+    get:
+      operationId: listOwnVisibleModels
+      description: A current Catalog and trusted group-access projection. Each visible physical model appears once with only its authorized public names; Provider options come from all currently visible rows. No wallet or upstream is contacted.
+      parameters:
+        - { name: search, in: query, schema: { type: string, maxLength: 100 } }
+        - { name: provider_ids, in: query, description: Comma-separated positive Provider IDs; OR within this dimension., schema: { type: string } }
+        - { name: billing, in: query, schema: { type: string, enum: [FREE, PAID] } }
+        - { name: only_logical, in: query, schema: { type: boolean, default: false } }
+        - { name: limit, in: query, schema: { type: integer, format: int64, minimum: 1, maximum: 100, default: 20 } }
+        - { name: offset, in: query, schema: { type: integer, format: int64, minimum: 0, default: 0 } }
+      responses:
+        '200': { description: Session-visible model page, content: { application/json: { schema: { $ref: '#/components/schemas/ModelPageEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/me/models/{model_id}/prices:
+    parameters:
+      - { name: model_id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
+    get:
+      operationId: getOwnModelPrices
+      description: Rechecks current visibility, then resolves effective rate-card version, scheduled profile and model adjustment at quoted_at. Exact original-currency amounts are per pricing_quantity; actual usage, tier, spec and line rounding determine final charges. No quote cache or wallet conversion is implied.
+      responses:
+        '200': { description: Current read-only price conditions, content: { application/json: { schema: { $ref: '#/components/schemas/ModelPricesEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/me/request-records:
+    get:
+      operationId: listOwnRequestRecords
+      description: Returns retained records attributed to the current User. Current Key state, group membership and Catalog visibility do not remove historical records. The opaque next_cursor carries the initial snapshot time and keyset position.
+      parameters:
+        - { name: model_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
+        - { name: logical_model_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
+        - { name: status, in: query, schema: { type: string, enum: [SUCCESS, ERROR, CANCELLED] } }
+        - { name: request_source, in: query, schema: { type: string, enum: [STANDARD, ADMIN_DIAGNOSTIC] } }
+        - { name: operation, in: query, schema: { type: string, enum: [CONVERSATION, IMAGE_GENERATION, IMAGE_EDIT, EMBEDDING, RERANK, COUNT_TOKENS] } }
+        - { name: downstream_protocol, in: query, schema: { type: string, enum: [OPENAI, RESPONSES, ANTHROPIC, GEMINI] } }
+        - { name: received_at_from, in: query, schema: { type: integer, format: int64, minimum: 0 } }
+        - { name: received_at_to, in: query, description: Exclusive upper bound., schema: { type: integer, format: int64, minimum: 0 } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, format: int64, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        '200': { description: Current User's historical records, content: { application/json: { schema: { $ref: '#/components/schemas/RecordPageEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/me/request-records/filters:
+    get:
+      operationId: ownRequestRecordFilterOptions
+      description: Paginates physical and Logical Model identities found in the current User's retained history. Labels are captured historical public names, including renamed or deleted targets; physical options include the retained provider version name.
+      parameters:
+        - { name: search, in: query, schema: { type: string, maxLength: 100 } }
+        - { name: limit, in: query, schema: { type: integer, format: int64, minimum: 1, maximum: 100, default: 20 } }
+        - { name: offset, in: query, schema: { type: integer, format: int64, minimum: 0, default: 0 } }
+      responses:
+        '200': { description: Historical model options, content: { application/json: { schema: { $ref: '#/components/schemas/RecordOptionsEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+  /api/me/request-records/{request_id}:
+    parameters:
+      - { name: request_id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getOwnRequestRecord
+      description: Checks the current User's persisted attribution before loading any usage or valuation lines. Unknown and other-User UUIDs share the same 404. Upstream text, internal diagnostics and Artifact/Payload metadata are never returned.
+      responses:
+        '200': { description: Own retained request overview, content: { application/json: { schema: { $ref: '#/components/schemas/RecordDetailEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
     userAccessToken: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    KeyId: { name: key_id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
   responses:
     Error: { description: Authentication or authorization failure, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
   schemas:
     Error: { type: object, required: [code, msg], properties: { code: { type: integer }, msg: { type: string } } }
     Me: { type: object, required: [user_id, username, nickname, role, is_enabled], properties: { user_id: { type: integer, format: int64, minimum: 1 }, username: { type: string }, nickname: { type: string }, role: { type: string, enum: [admin, user] }, is_enabled: { type: boolean } } }
     MeEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/Me' } } }
+    Overview:
+      type: object
+      additionalProperties: false
+      required: [balance, currency, rate_limit_rpm, max_concurrent_requests, key_count, max_keys_per_user, visible_provider_count, visible_model_count, browser_origin]
+      properties:
+        balance: { type: string, description: Exact decimal wallet balance. }
+        currency: { type: string, enum: [USD, CNY] }
+        rate_limit_rpm: { type: [integer, 'null'], format: int32 }
+        max_concurrent_requests: { type: [integer, 'null'], format: int32 }
+        key_count: { type: integer, format: int64, minimum: 0 }
+        max_keys_per_user: { type: integer, format: int32, minimum: 1 }
+        visible_provider_count: { type: integer, minimum: 0 }
+        visible_model_count: { type: integer, minimum: 0 }
+        browser_origin: { type: [string, 'null'] }
+    OverviewEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/Overview' } } }
+    HomeTotals:
+      type: object
+      additionalProperties: false
+      required: [request_count, success_count, error_count, cancelled_count, input_tokens_known, input_tokens_unknown_samples, output_tokens_known, output_tokens_unknown_samples, wallet_currency, wallet_debit_known, wallet_debit_state, wallet_debit_unknown_count]
+      properties:
+        request_count: { type: integer, format: int64, minimum: 0 }
+        success_count: { type: integer, format: int64, minimum: 0 }
+        error_count: { type: integer, format: int64, minimum: 0 }
+        cancelled_count: { type: integer, format: int64, minimum: 0 }
+        input_tokens_known: { type: [string, 'null'], description: Known lower bound only; null when requests have no input usage evidence. }
+        input_tokens_unknown_samples: { type: integer, format: int64, minimum: 0 }
+        output_tokens_known: { type: [string, 'null'], description: Known lower bound only; null when requests have no output usage evidence. }
+        output_tokens_unknown_samples: { type: integer, format: int64, minimum: 0 }
+        wallet_currency: { type: string, enum: [USD, CNY] }
+        wallet_debit_known: { type: [string, 'null'], description: Exact decimal of the known actual wallet debit; null when requests lack debit evidence. It is a lower bound, not a complete invoice. }
+        wallet_debit_state: { type: string, enum: [NO_REQUESTS, KNOWN_LOWER_BOUND, UNKNOWN] }
+        wallet_debit_unknown_count: { type: integer, format: int64, minimum: 0 }
+    HomeStatistics:
+      type: object
+      additionalProperties: false
+      required: [timezone, snapshot_ms, today_start_ms, today_end_ms, granularity, projection, lifetime, today, trend]
+      properties:
+        timezone: { type: string }
+        snapshot_ms: { type: integer, format: int64 }
+        today_start_ms: { type: integer, format: int64 }
+        today_end_ms: { type: integer, format: int64 }
+        granularity: { type: string, const: FIVE_MINUTE }
+        projection: { type: object, additionalProperties: false, required: [mode, last_success_at, data_updated_at], properties: { mode: { type: string, enum: [READY, BUILDING, LAGGING] }, last_success_at: { type: [integer, 'null'], format: int64 }, data_updated_at: { type: [integer, 'null'], format: int64 } } }
+        lifetime: { $ref: '#/components/schemas/HomeTotals' }
+        today: { $ref: '#/components/schemas/HomeTotals' }
+        trend: { type: array, items: { type: object, additionalProperties: false, required: [start_ms, end_ms, local_start, utc_offset_seconds, totals], properties: { start_ms: { type: integer, format: int64 }, end_ms: { type: integer, format: int64 }, local_start: { type: string }, utc_offset_seconds: { type: integer, format: int32 }, totals: { $ref: '#/components/schemas/HomeTotals' } } } }
+    HomeStatisticsEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/HomeStatistics' } } }
     ChangePasswordRequest: { type: object, additionalProperties: false, required: [current_password, new_password], properties: { current_password: { type: string, writeOnly: true }, new_password: { type: string, writeOnly: true }, approval_ticket: { type: string, format: uuid, writeOnly: true } } }
     AuthenticatedEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { type: object, required: [access_token, subject], properties: { access_token: { type: string }, subject: { $ref: '#/components/schemas/Me' } } } } }
+    Key:
+      type: object
+      additionalProperties: false
+      required: [id, name, description, revision, key_prefix, key_last4, is_enabled, expires_at, status, can_rotate]
+      properties:
+        id: { type: integer, format: int64, minimum: 1 }
+        name: { type: string }
+        description: { type: [string, 'null'] }
+        revision: { type: integer, format: int64, minimum: 0 }
+        key_prefix: { type: string }
+        key_last4: { type: string }
+        is_enabled: { type: boolean }
+        expires_at: { type: [integer, 'null'], format: int64 }
+        status: { type: string, enum: [ACTIVE, DISABLED, EXPIRED] }
+        can_rotate: { type: boolean }
+    KeyPage:
+      type: object
+      additionalProperties: false
+      required: [items, total, max_keys_per_user, policy_revision, can_create]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Key' } }
+        total: { type: integer, format: int64, minimum: 0 }
+        max_keys_per_user: { type: integer, format: int32, minimum: 1 }
+        policy_revision: { type: integer, format: int64, minimum: 0 }
+        can_create: { type: boolean }
+    CreateOwnKey:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        description: { type: [string, 'null'], maxLength: 500 }
+        expires_at: { type: [integer, 'null'], format: int64, description: Must be in the future. }
+    ExpectedRevision:
+      type: object
+      additionalProperties: false
+      required: [expected_revision]
+      properties:
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+    IssuedKey:
+      type: object
+      additionalProperties: false
+      required: [key, api_key]
+      properties:
+        key: { $ref: '#/components/schemas/Key' }
+        api_key: { type: string, writeOnly: true, description: One-time plaintext credential. }
+    KeyPageEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/KeyPage' } } }
+    IssuedKeyEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/IssuedKey' } } }
+    ModelRow:
+      type: object
+      additionalProperties: false
+      required: [provider_id, provider_key, provider_name, model_id, model_name, direct_name, direct_names, logical_names, billing, scenes]
+      properties:
+        provider_id: { type: integer, format: int64 }
+        provider_key: { type: string }
+        provider_name: { type: string }
+        model_id: { type: integer, format: int64 }
+        model_name: { type: string }
+        direct_name: { type: [string, 'null'], description: Null when direct entry is disabled or unauthorized. }
+        direct_names: { type: array, items: { type: string }, description: Authorized direct base and exposed callable suffix names. }
+        logical_names: { type: array, items: { type: string } }
+        billing: { type: string, enum: [FREE, PAID] }
+        scenes: { type: array, items: { type: object, required: [scene, status], properties: { scene: { type: string }, status: { type: string, enum: [FREE, METERED, PRICE_UNAVAILABLE] } } } }
+    ModelPage:
+      type: object
+      additionalProperties: false
+      required: [items, total, limit, offset, providers, access_revision]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/ModelRow' } }
+        total: { type: integer, minimum: 0 }
+        limit: { type: integer, format: int64 }
+        offset: { type: integer, format: int64 }
+        providers: { type: array, items: { type: object, required: [id, key, name], properties: { id: { type: integer, format: int64 }, key: { type: string }, name: { type: string } } } }
+        access_revision: { type: integer, format: int64 }
+    ModelPageEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/ModelPage' } } }
+    PriceItem:
+      type: object
+      additionalProperties: false
+      required: [selector, charge_trigger, pricing_quantity, unit, flat_amount, spec_dimensions, spec_rows, unmatched_spec_default_amount]
+      properties:
+        selector: { type: object, description: Usage key or request-count selector. }
+        charge_trigger: { type: [string, 'null'] }
+        pricing_quantity: { type: integer, format: int64, minimum: 1 }
+        unit: { type: string, const: PRICED_QUANTITY }
+        flat_amount: { type: [string, 'null'], description: Exact decimal unit amount after the current adjustment. }
+        spec_dimensions: { type: [object, 'null'] }
+        spec_rows: { type: array, items: { type: object, required: [spec, amount], properties: { spec: { type: object }, amount: { type: string } } } }
+        unmatched_spec_default_amount: { type: [string, 'null'] }
+    ModelScenePrice:
+      type: object
+      additionalProperties: false
+      required: [scene, status, currency, rate_card_version_id, rate_card_effective_from, schedule_version_id, selected_profile, adjustment_factor_ppm, valid_until, tier_basis, bands]
+      properties:
+        scene: { type: string }
+        status: { type: string, enum: [FREE, METERED, PRICE_UNAVAILABLE] }
+        currency: { type: [string, 'null'], description: Original Rate Card currency when metered. }
+        rate_card_version_id: { type: [integer, 'null'], format: int64 }
+        rate_card_effective_from: { type: [integer, 'null'], format: int64 }
+        schedule_version_id: { type: [integer, 'null'], format: int64 }
+        selected_profile: { type: [string, 'null'] }
+        adjustment_factor_ppm: { type: [integer, 'null'], format: int64 }
+        valid_until: { type: [integer, 'null'], format: int64, description: Next known effective-version, schedule or adjustment boundary; null means no known boundary. }
+        tier_basis: { type: [object, 'null'] }
+        bands: { type: array, items: { type: object, required: [min_basis_quantity, items], properties: { min_basis_quantity: { type: integer, format: int64 }, items: { type: array, items: { $ref: '#/components/schemas/PriceItem' } } } } }
+    ModelPrices:
+      type: object
+      additionalProperties: false
+      required: [model_id, quoted_at, access_revision, scenes]
+      properties:
+        model_id: { type: integer, format: int64 }
+        quoted_at: { type: integer, format: int64 }
+        access_revision: { type: integer, format: int64 }
+        scenes: { type: array, items: { $ref: '#/components/schemas/ModelScenePrice' } }
+    ModelPricesEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/ModelPrices' } } }
+    RecordConsumption:
+      type: object
+      additionalProperties: false
+      required: [state, settlement_status, currency, amount]
+      properties:
+        state: { type: string, enum: [DEBITED, ZERO, NOT_CHARGED, UNSETTLED, UNKNOWN] }
+        settlement_status: { type: [string, 'null'], enum: [SETTLED, PARTIALLY_SETTLED, UNSETTLED, null] }
+        currency: { type: [string, 'null'], description: Wallet currency when proved by ledger or settlement. }
+        amount: { type: [string, 'null'], description: Exact decimal actual debit; null is never treated as zero. }
+    RecordUsage:
+      type: object
+      additionalProperties: false
+      required: [completeness, known_input_tokens, known_cache_read_input_tokens, known_output_tokens, known_input_images, known_output_images, unknown_quantity_count]
+      properties:
+        completeness: { type: [string, 'null'] }
+        known_input_tokens: { type: [integer, 'null'], format: int64 }
+        known_cache_read_input_tokens: { type: [integer, 'null'], format: int64 }
+        known_output_tokens: { type: [integer, 'null'], format: int64 }
+        known_input_images: { type: [integer, 'null'], format: int64 }
+        known_output_images: { type: [integer, 'null'], format: int64 }
+        unknown_quantity_count: { type: [integer, 'null'], format: int64 }
+    RecordSummary:
+      type: object
+      additionalProperties: false
+      required: [request_id, received_at, key_name, requested_model_name, model_id, physical_model_name, logical_model_id, logical_model_name, operation, downstream_protocol, request_source, status, error, total_duration_ms, first_token_after_ms, usage, consumption]
+      properties:
+        request_id: { type: string, format: uuid }
+        received_at: { type: integer, format: int64 }
+        key_name: { type: string, description: Retained Key version name, including revoked Keys. }
+        requested_model_name: { type: string }
+        model_id: { type: [integer, 'null'], format: int64 }
+        physical_model_name: { type: [string, 'null'], description: Captured public execution name. }
+        logical_model_id: { type: [integer, 'null'], format: int64 }
+        logical_model_name: { type: [string, 'null'], description: Captured requested Logical Model public name. }
+        operation: { type: string }
+        downstream_protocol: { type: string }
+        request_source: { type: string, enum: [STANDARD, ADMIN_DIAGNOSTIC] }
+        status: { type: string, enum: [SUCCESS, ERROR, CANCELLED] }
+        error: { type: [object, 'null'], required: [category, description], properties: { category: { type: string }, description: { type: string, description: Closed user-facing wording. } } }
+        total_duration_ms: { type: integer, format: int64 }
+        first_token_after_ms: { type: [integer, 'null'], format: int64 }
+        usage: { $ref: '#/components/schemas/RecordUsage' }
+        consumption: { $ref: '#/components/schemas/RecordConsumption' }
+    RecordPage:
+      type: object
+      additionalProperties: false
+      required: [items, total, next_cursor, snapshot_at]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/RecordSummary' } }
+        total: { type: integer, format: int64, minimum: 0 }
+        next_cursor: { type: [string, 'null'] }
+        snapshot_at: { type: integer, format: int64 }
+    RecordOption:
+      type: object
+      additionalProperties: false
+      required: [kind, id, name, provider_name]
+      properties:
+        kind: { type: string, enum: [PHYSICAL, LOGICAL] }
+        id: { type: integer, format: int64 }
+        name: { type: string }
+        provider_name: { type: [string, 'null'], description: Historical provider version name for physical options. }
+    RecordOptions:
+      type: object
+      additionalProperties: false
+      required: [items, total, limit, offset]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/RecordOption' } }
+        total: { type: integer, format: int64, minimum: 0 }
+        limit: { type: integer, format: int64 }
+        offset: { type: integer, format: int64 }
+    RecordDetail:
+      type: object
+      additionalProperties: false
+      required: [summary, usage_quantities, valuation_lines]
+      properties:
+        summary: { $ref: '#/components/schemas/RecordSummary' }
+        usage_quantities: { type: array, items: { type: object, required: [component_ordinal, measure, direction, modality, cache_kind, purpose, availability, quantity], properties: { component_ordinal: { type: integer, format: int64 }, measure: { type: string }, direction: { type: string }, modality: { type: string }, cache_kind: { type: string }, purpose: { type: string }, availability: { type: string }, quantity: { type: [integer, 'null'], format: int64 } } } }
+        valuation_lines: { type: array, description: Frozen original-currency valuation, not an allocation of the wallet debit., items: { type: object, required: [component_ordinal, currency, selector_kind, measure, direction, modality, cache_kind, purpose, quantity, pricing_quantity, unit_amount, amount], properties: { component_ordinal: { type: integer, format: int64 }, currency: { type: string }, selector_kind: { type: string }, measure: { type: [string, 'null'] }, direction: { type: [string, 'null'] }, modality: { type: [string, 'null'] }, cache_kind: { type: [string, 'null'] }, purpose: { type: [string, 'null'] }, quantity: { type: integer, format: int64 }, pricing_quantity: { type: integer, format: int64 }, unit_amount: { type: string }, amount: { type: string } } } }
+    RecordPageEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/RecordPage' } } }
+    RecordOptionsEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/RecordOptions' } } }
+    RecordDetailEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/RecordDetail' } } }
+    EmptyEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { type: 'null' } } }

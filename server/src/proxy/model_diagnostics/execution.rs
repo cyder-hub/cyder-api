@@ -309,8 +309,8 @@ pub(crate) enum DiagnosticConversationSetupError {
     ConsumerIdentity(#[from] DiagnosticConsumerIdentityError),
     #[error("the prepared diagnostic consumer identity changed before dispatch")]
     ConsumerIdentityChanged,
-    #[error("diagnostic consumer ACL snapshot is unavailable")]
-    ConsumerAcl,
+    #[error(transparent)]
+    ConsumerAccess(#[from] crate::service::user_model_access::UserModelAccessError),
     #[error(transparent)]
     Target(#[from] ExecutionPlanBuildError),
     #[error("gateway lifecycle rejected the diagnostic request: {0:?}")]
@@ -486,19 +486,15 @@ async fn execute_diagnostic_request(
     }) {
         return Err(DiagnosticConversationSetupError::ConsumerIdentityChanged);
     }
-    let acl_rules = cyder_database::api_key::ApiKeyRepository::load_acl_rules(
-        &app_state.database(),
-        consumer.api_key.id,
-    )
-    .await
-    .map_err(|_| DiagnosticConversationSetupError::ConsumerAcl)?;
-    let api_key = Arc::new(CacheApiKey::from_current_projection(
-        consumer.api_key,
-        acl_rules,
-    ));
+    let api_key = Arc::new(CacheApiKey::from_current_projection(consumer.api_key));
     let user_identity = crate::proxy::auth::resolve_user_identity(&app_state, &api_key)
         .await
         .map_err(|_| DiagnosticConversationSetupError::ConsumerIdentityChanged)?;
+    let user_id = user_identity
+        .as_ref()
+        .map(cyder_domain::user::UserIdentity::user_id)
+        .ok_or(DiagnosticConversationSetupError::ConsumerIdentityChanged)?;
+    let access = app_state.user_model_access().trusted_lease().await?;
     let resolved_target = resolve_diagnostic_execution_target(
         &app_state,
         DiagnosticExecutionTargetInput {
@@ -601,6 +597,8 @@ async fn execute_diagnostic_request(
     let result = execute_registered_diagnostic_request(
         &app_state,
         &api_key,
+        user_id,
+        access,
         resolved_target,
         &request_context,
         &evidence,
@@ -632,6 +630,8 @@ async fn execute_diagnostic_request(
 async fn execute_registered_diagnostic_request(
     app_state: &Arc<AppState>,
     api_key: &Arc<CacheApiKey>,
+    user_id: i64,
+    access: crate::service::user_model_access::UserModelAccessLease,
     resolved_target: super::super::runtime::route_resolver::ResolvedDiagnosticExecutionTarget,
     request_context: &Arc<ProxyRequestContext>,
     evidence: &RequestEvidenceHandle,
@@ -736,13 +736,15 @@ async fn execute_registered_diagnostic_request(
     };
     let execution_plan = build_diagnostic_execution_plan(
         app_state,
-        api_key,
+        &access,
+        user_id,
         evidence,
         resolved_target,
         downstream_protocol,
         request_body,
     )
     .map_err(execution_plan_build_error)?;
+    drop(access);
     if execution_plan.target.requires_image_resources && image_lease.is_none() {
         image_lease = Some(acquire_image_lease(app_state)?);
     }

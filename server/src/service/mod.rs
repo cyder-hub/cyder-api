@@ -30,5 +30,8 @@ pub(crate) mod request_evidence;
 pub mod request_patch;
 pub mod runtime;
 pub mod secret_encryption;
+pub(crate) mod self_account;
 pub(crate) mod upstream_response;
+pub(crate) mod user_keys;
+pub(crate) mod user_model_access;
 pub mod vertex;

@@ -40,6 +40,8 @@ use std::{
 };
 use tower_http::services::{ServeDir, ServeFile};
 use user::create_user_router;
+use user_group::create_user_group_router;
+use user_key_policy::create_user_key_policy_router;
 #[cfg(not(test))]
 use web_auth::create_web_auth_router as create_auth_router;
 
@@ -71,6 +73,8 @@ mod stat;
 mod statistics;
 mod system;
 mod user;
+mod user_group;
+mod user_key_policy;
 
 pub(crate) use error::ManagerApiError;
 pub(crate) use prometheus::create_prometheus_router;
@@ -124,6 +128,8 @@ pub(crate) fn create_web_router_with_public_dir(
         .merge(create_request_record_router())
         .merge(create_cost_analysis_router())
         .merge(create_user_router())
+        .merge(create_user_group_router())
+        .merge(create_user_key_policy_router())
         .merge(create_fx_rate_router())
         .merge(create_provider_router())
         .merge(create_provider_runtime_router())
@@ -209,6 +215,8 @@ pub(crate) fn create_manager_router_with_public_dir(
             .merge(create_request_record_router())
             .merge(create_cost_analysis_router())
             .merge(create_user_router())
+            .merge(create_user_group_router())
+            .merge(create_user_key_policy_router())
             .merge(create_fx_rate_router())
             .merge(create_provider_router())
             .merge(create_provider_runtime_router())

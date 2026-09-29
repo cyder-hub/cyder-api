@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { RouteName } from "@/router/route-names";
 import { ref } from "vue";
 import { useRouter } from "vue-router";
 import { Loader2 } from "lucide-vue-next";
@@ -29,7 +30,7 @@ const errorKeyForCode = (code: number | null) => {
 const retryStatus = async () => {
   const state = await authStore.resolveBootstrapState(getBootstrapStatus, true);
   if (state === "ready") {
-    await router.replace({ name: "Login" });
+    await router.replace({ name: RouteName.Login });
   }
 };
 
@@ -50,14 +51,14 @@ const handleSubmit = async () => {
   try {
     await bootstrap(validated.normalized);
     authStore.markBootstrapReady();
-    await router.replace({ name: "Account" });
+    await router.replace({ name: RouteName.Account });
   } catch (caught) {
     const code = authErrorCode(caught);
     error.value = t(errorKeyForCode(code));
     if (code === 1420) {
       const state = await authStore.resolveBootstrapState(getBootstrapStatus, true);
       if (state === "ready") {
-        await router.replace({ name: "Login" });
+        await router.replace({ name: RouteName.Login });
       }
     }
   } finally {

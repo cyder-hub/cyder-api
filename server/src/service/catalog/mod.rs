@@ -3,8 +3,8 @@ mod reload;
 mod service;
 
 pub(crate) use service::{
-    ApiKeyAclMutationFenceSet, ApiKeyAclMutationTarget, ModelsCatalogCommittedResource,
-    ModelsCatalogMutationFence,
+    ApiKeySnapshotMutationFence, ApiKeySnapshotMutationFenceSet, ApiKeySnapshotMutationTarget,
+    ModelsCatalogCommittedResource, ModelsCatalogMutationFence,
 };
 pub use service::{
     CatalogPricingAdjustmentResolution, CatalogRateCardResolutionError, CatalogService,

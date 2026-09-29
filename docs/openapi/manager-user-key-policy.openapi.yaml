@@ -1,0 +1,75 @@
+openapi: 3.1.0
+info:
+  title: Cyder Manager User Key Policy API
+  version: 1.0.0
+  description: The sole administrator sets one global active Key-root limit per User.
+servers:
+  - url: /
+security:
+  - managerAccessToken: []
+x-cyder-default-cache-control: no-store
+paths:
+  /api/admin/user-key-policy:
+    get:
+      operationId: getUserKeyPolicy
+      description: Returns the singleton limit and CAS revision.
+      responses:
+        '200':
+          description: Current policy.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PolicyEnvelope' }
+        default: { $ref: '#/components/responses/Error' }
+    put:
+      operationId: updateUserKeyPolicy
+      description: Changes the limit for later Key issue and credential replacement commands. Existing Keys remain valid when the limit falls below their count.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PolicyUpdate' }
+      responses:
+        '200':
+          description: Updated policy.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PolicyEnvelope' }
+        '409': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    managerAccessToken: { type: http, scheme: bearer, bearerFormat: JWT }
+  schemas:
+    Policy:
+      type: object
+      additionalProperties: false
+      required: [max_keys_per_user, revision]
+      properties:
+        max_keys_per_user: { type: integer, format: int32, minimum: 1, default: 5 }
+        revision: { type: integer, format: int64, minimum: 0 }
+    PolicyUpdate:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, max_keys_per_user]
+      properties:
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+        max_keys_per_user: { type: integer, format: int32, minimum: 1 }
+    PolicyEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, data]
+      properties:
+        code: { const: 0 }
+        data: { $ref: '#/components/schemas/Policy' }
+    ManagerError:
+      type: object
+      properties:
+        code: { type: integer }
+        msg: { type: string }
+        symbol: { type: string }
+  responses:
+    Error:
+      description: Authentication, validation, conflict, or store failure.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ManagerError' }

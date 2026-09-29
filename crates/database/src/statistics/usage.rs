@@ -62,6 +62,28 @@ pub struct StatisticsUsageRollup {
     pub cache_ratio_valid_count: i64,
 }
 
+impl StatisticsUsageRollup {
+    pub(super) fn totals(&self) -> Result<TokenTotals, PersistenceError> {
+        usage_totals_from_sum(UsageSumRow {
+            uncached_sum: self.uncached_sum,
+            uncached_known_count: self.uncached_known_count,
+            uncached_unknown_count: self.uncached_unknown_count,
+            cache_write_sum: self.cache_write_sum,
+            cache_write_known_count: self.cache_write_known_count,
+            cache_write_unknown_count: self.cache_write_unknown_count,
+            cache_read_sum: self.cache_read_sum,
+            cache_read_known_count: self.cache_read_known_count,
+            cache_read_unknown_count: self.cache_read_unknown_count,
+            output_sum: self.output_sum,
+            output_known_count: self.output_known_count,
+            output_unknown_count: self.output_unknown_count,
+            cache_ratio_read_sum: self.cache_ratio_read_sum,
+            cache_ratio_input_sum: self.cache_ratio_input_sum,
+            cache_ratio_valid_count: self.cache_ratio_valid_count,
+        })
+    }
+}
+
 #[derive(QueryableByName)]
 pub(super) struct UsageSumRow {
     #[diesel(sql_type = BigInt)]

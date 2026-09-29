@@ -12,6 +12,7 @@ use thiserror::Error;
 use crate::config::CONFIG_PATHS;
 use crate::config::{CONFIG, FinalConfig, RequestArtifactBackendConfig};
 use crate::service::admin::AdminServices;
+use crate::service::admin::user_group::UserGroupAdminService;
 use crate::service::app_state::{
     AppState, PersistenceContext, RequestSettings, RuntimeContext, ServiceContext,
 };
@@ -38,6 +39,7 @@ use crate::service::runtime::{
     ProviderKeySelector, RuntimeStateBackendBundle, RuntimeStateBackendError,
 };
 use crate::service::secret_encryption::SecretEncryptionService;
+use crate::service::user_model_access::{UserModelAccessError, UserModelAccessService};
 use cyder_database::request_artifact::RequestArtifactV4Repository;
 use cyder_database::runtime::DatabaseRuntime;
 use cyder_transform::TransformContext;
@@ -73,6 +75,8 @@ pub(crate) enum AppStateInitializationError {
     TaskSupervision(#[from] TaskSupervisorError),
     #[error("USD backfill startup recovery failed")]
     UsdBackfillRecovery(#[source] cyder_database::error::PersistenceError),
+    #[error("User model access snapshot initialization failed")]
+    UserModelAccess(#[from] UserModelAccessError),
 }
 
 pub(crate) struct AppStateBuilder {
@@ -327,6 +331,27 @@ impl AppStateBuilder {
 
         let catalog =
             Arc::new(CatalogService::new(Arc::clone(&database), force_memory_cache).await);
+        let (user_model_access, publish_user_model_access) =
+            match UserModelAccessService::new(Arc::clone(&database)).await {
+                Ok(service) => (Arc::new(service), true),
+                #[cfg(test)]
+                Err(error)
+                    if error
+                        .to_string()
+                        .contains("no such table: user_model_access_policy")
+                        || error
+                            .to_string()
+                            .contains("relation \"user_model_access_policy\" does not exist") =>
+                {
+                    (
+                        Arc::new(UserModelAccessService::unavailable_for_legacy_fixture(
+                            Arc::clone(&database),
+                        )),
+                        false,
+                    )
+                }
+                Err(error) => return Err(error.into()),
+            };
         lifecycle.register_task(
             TaskId::CatalogMemoryCacheCleanup,
             catalog.memory_cache_cleanup_enabled(),
@@ -361,12 +386,20 @@ impl AppStateBuilder {
                     .map_err(|error| error.to_string())
             })
         });
-        let auth = Arc::new(AuthService::new_candidate(
+        let mut auth = AuthService::new_candidate(
             Arc::clone(&database),
             config.wallet.default_currency,
             publish_user,
             config.jwt_secret.expose().as_bytes(),
             Arc::clone(&secret_encryption),
+        );
+        if publish_user_model_access {
+            auth = auth.with_user_model_access(Arc::clone(&user_model_access));
+        }
+        let auth = Arc::new(auth);
+        let user_group_admin = Arc::new(UserGroupAdminService::new(
+            Arc::clone(&database),
+            Arc::clone(&user_model_access),
         ));
         let admin = Arc::new(
             AdminServices::new_with_runtimes(
@@ -426,6 +459,8 @@ impl AppStateBuilder {
                     &persistence.database,
                 )),
             ),
+            user_model_access,
+            user_group_admin,
         };
         let runtime = RuntimeContext {
             credit_runtime: Arc::clone(&runtime_backend.credit_runtime),

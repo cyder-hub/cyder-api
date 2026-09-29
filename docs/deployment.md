@@ -271,6 +271,14 @@ administrator reset. Neither creation nor reset should be retried automatically
 after an uncertain response: query the current User and credential revision,
 then explicitly reset to obtain a fresh password. Existing downstream API
 Keys remain valid and do not need to be reissued.
+After step 19, assign an enabled User Group with the intended model rules to
+each existing User before reopening downstream calls. Ordinary Users can then
+sign in at `/app/account` to view Home, records, authorized models and their
+own Keys; only the administrator can change Groups, wallets and the global Key
+limit. The personal Home copies aggregate and protocol-specific `/ai` base
+URLs from `manager_auth.browser_origin` when set, otherwise from the browser's
+current origin. The fallback is for display and does not change the
+same-origin authentication contract.
 See [Web security and client identity](web-security-client-identity.md) for the
 complete same-origin and trusted-proxy contract.
 
@@ -398,9 +406,54 @@ domain. Preserve the browser's real Origin, keep Manager UI/API same-origin,
 and do not infer authorization from Host or forwarding headers. This repository
 does not provide or validate an Nginx/Caddy configuration.
 
-## Current User login and fixed-route upgrade
+## Current User console and Group-access upgrade
 
-The paired SQLite/PostgreSQL chain now has **18 ordered steps**. Step 18
+The paired SQLite/PostgreSQL chain has **19 ordered steps**. Step 19 accepts
+the supported contiguous 16-, 17-, or 18-step source, or an existing 19-step
+database; it migrates a supported source through all pending steps in one
+transaction. Rehearse the exact binary and selected YAML on a disposable
+restored copy before live startup. Stop new proxy/browser traffic and all old
+writers, take a native database backup with the selected YAML, JWT/encryption
+Secrets, Artifact and cache namespaces and matching old binary/image, and
+verify an isolated restore. Run `cyder-api check config` against the proposed
+configuration. The new Key limit is a dedicated database policy, **not** a
+YAML or environment override; do not add one to the three configuration
+layers.
+
+After migration, compare User/Key counts, ownership, wallets, Group/default
+rows, policy value/revision and immutable request, usage, cost and settlement
+facts against the rehearsal. Existing Users have no Group membership; retained
+per-Key model ACL rows are inactive for current authorization. Configure and
+assign enabled Groups before allowing downstream model calls. Verify one
+direct and one Logical request per intended access pattern, all four public
+protocol families as applicable, User-scoped model directory, historical
+record reads and Key-authenticated wallet balance. Select an enabled default
+Group only if future new Users should join it; changing or clearing the
+default never backfills existing Users. Disabling or deleting the selected
+default clears its reference, but retained memberships remain. That change can
+remove or expand access because the Group's rules no longer contribute, so
+inspect affected Users and set the replacement before restoring traffic.
+
+The global Key limit starts at **5** non-revoked Key roots per User. Migration
+and later limit reductions do not revoke or disable existing Keys. If a User
+has more than the limit, issue and rotation/secret replacement are blocked
+until the administrator raises the limit or a Key is revoked. At the limit,
+issue is blocked but rotation remains available. Revocation releases capacity.
+An uncertain one-time secret response must be resolved by listing the current
+Key state before a manual retry; a lost secret cannot be recovered through
+self API and requires rotation or revocation after inspection. The Manager's
+separate reveal/set-secret functions remain administrator-only.
+
+There is no in-place down migration. Before new traffic, rollback restores the
+complete backed-up database/configuration/binary/Artifact/cache set. After
+new traffic, preserve the new database and all new request and ledger facts;
+repair forward instead of restoring an old snapshot over them. See
+[User console](user-console.md), [User foundation](user-foundation.md) and
+the [self account OpenAPI](openapi/self-account.openapi.yaml).
+
+## Historical User login and fixed-route upgrade (step 18)
+
+The paired SQLite/PostgreSQL chain had **18 ordered steps** at this stage. Step 18
 accepts the supported 16-step source, the 17-step User-foundation source, or
 an already upgraded 18-step database; it does not accept arbitrary intermediate
 schema versions. Stop new proxy and browser traffic and all old writers. Back

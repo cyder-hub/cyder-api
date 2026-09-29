@@ -42,18 +42,17 @@ impl CatalogService {
             return Ok(None);
         };
         match self
-            .api_key_acl_runtime_states
+            .api_key_snapshot_runtime_states
             .read()
             .await
             .get(&api_key.api_key_hash)
             .cloned()
         {
             None => Ok(Some(api_key)),
-            Some(ApiKeyAclRuntimeState::Mutating { .. }) => Err(Self::api_key_fail_closed_error(
-                api_key_id,
-                "mutation_in_progress",
-            )),
-            Some(ApiKeyAclRuntimeState::Stale { .. }) => {
+            Some(ApiKeySnapshotRuntimeState::Mutating { .. }) => Err(
+                Self::api_key_fail_closed_error(api_key_id, "mutation_in_progress"),
+            ),
+            Some(ApiKeySnapshotRuntimeState::Stale { .. }) => {
                 Err(Self::api_key_fail_closed_error(api_key_id, "stale"))
             }
         }
@@ -83,10 +82,10 @@ impl CatalogService {
         *state = AvailabilityApiKeyCatalogRuntimeState::Trusted(Arc::new(next));
     }
 
-    pub(crate) async fn begin_lifecycle_acl_coordination(
+    pub(crate) async fn begin_lifecycle_key_coordination(
         &self,
     ) -> tokio::sync::OwnedMutexGuard<()> {
-        Arc::clone(&self.lifecycle_acl_coordination_lock)
+        Arc::clone(&self.lifecycle_key_coordination_lock)
             .lock_owned()
             .await
     }
@@ -337,14 +336,14 @@ impl CatalogService {
         AppStoreError::CacheError(format!("Models Catalog is fail-closed ({reason})"))
     }
 
-    pub(crate) async fn begin_api_key_acl_mutation(
+    pub(crate) async fn begin_api_key_snapshot_mutation(
         &self,
         api_key_id: i64,
         api_key_hash: &str,
-    ) -> ApiKeyAclMutationFence {
+    ) -> ApiKeySnapshotMutationFence {
         let api_key_hash = api_key_hash.to_string();
         let lock = {
-            let mut locks = self.api_key_acl_refresh_locks.lock().await;
+            let mut locks = self.api_key_snapshot_refresh_locks.lock().await;
             Arc::clone(
                 locks
                     .entry(api_key_hash.clone())
@@ -352,17 +351,20 @@ impl CatalogService {
             )
         };
         let guard = lock.lock_owned().await;
-        let previous_state = self.api_key_acl_runtime_states.write().await.insert(
+        let previous_state = self.api_key_snapshot_runtime_states.write().await.insert(
             api_key_hash.clone(),
-            ApiKeyAclRuntimeState::Mutating { api_key_id },
+            ApiKeySnapshotRuntimeState::Mutating { api_key_id },
         );
         #[cfg(test)]
-        self.api_key_acl_fence_order
+        self.api_key_snapshot_fence_order
             .lock()
-            .expect("API key ACL fence order trace should lock")
+            .expect("API key snapshot fence order trace should lock")
             .push(api_key_id);
-        crate::info_event!("cache.api_key_acl_fence_started", api_key_id = api_key_id,);
-        ApiKeyAclMutationFence {
+        crate::info_event!(
+            "cache.api_key_snapshot_fence_started",
+            api_key_id = api_key_id,
+        );
+        ApiKeySnapshotMutationFence {
             api_key_id,
             api_key_hash,
             previous_state,
@@ -370,10 +372,10 @@ impl CatalogService {
         }
     }
 
-    pub(crate) async fn begin_api_key_acl_mutations(
+    pub(crate) async fn begin_api_key_snapshot_mutations(
         &self,
-        mut targets: Vec<ApiKeyAclMutationTarget>,
-    ) -> Result<ApiKeyAclMutationFenceSet, AppStoreError> {
+        mut targets: Vec<ApiKeySnapshotMutationTarget>,
+    ) -> Result<ApiKeySnapshotMutationFenceSet, AppStoreError> {
         targets.sort_by(|left, right| {
             left.api_key_hash
                 .as_bytes()
@@ -389,7 +391,7 @@ impl CatalogService {
                 || !seen_hashes.insert(target.api_key_hash.clone())
             {
                 return Err(AppStoreError::DatabaseError(
-                    "invalid or duplicate API key ACL mutation target".to_string(),
+                    "invalid or duplicate API key snapshot mutation target".to_string(),
                 ));
             }
         }
@@ -397,66 +399,69 @@ impl CatalogService {
         let mut fences = Vec::with_capacity(targets.len());
         for target in targets {
             fences.push(
-                self.begin_api_key_acl_mutation(target.api_key_id, &target.api_key_hash)
+                self.begin_api_key_snapshot_mutation(target.api_key_id, &target.api_key_hash)
                     .await,
             );
         }
-        Ok(ApiKeyAclMutationFenceSet { fences })
+        Ok(ApiKeySnapshotMutationFenceSet { fences })
     }
 
-    pub(crate) async fn finish_api_key_acl_mutations_committed(
+    pub(crate) async fn finish_api_key_snapshot_mutations_committed(
         &self,
-        fences: ApiKeyAclMutationFenceSet,
+        fences: ApiKeySnapshotMutationFenceSet,
         committed_at: i64,
-    ) -> Vec<ApiKeyAclSyncFailure> {
+    ) -> Vec<ApiKeySnapshotSyncFailure> {
         let mut failures = Vec::new();
         for fence in fences.fences {
             let api_key_id = fence.api_key_id;
             if let Err(error) = self
-                .finish_api_key_acl_mutation_committed(fence, committed_at)
+                .finish_api_key_snapshot_mutation_committed(fence, committed_at)
                 .await
             {
-                failures.push(ApiKeyAclSyncFailure { api_key_id, error });
+                failures.push(ApiKeySnapshotSyncFailure { api_key_id, error });
             }
         }
         failures
     }
 
-    pub(crate) async fn finish_api_key_acl_mutations_uncommitted(
+    pub(crate) async fn finish_api_key_snapshot_mutations_uncommitted(
         &self,
-        fences: ApiKeyAclMutationFenceSet,
-    ) -> Vec<ApiKeyAclSyncFailure> {
+        fences: ApiKeySnapshotMutationFenceSet,
+    ) -> Vec<ApiKeySnapshotSyncFailure> {
         let mut failures = Vec::new();
         for fence in fences.fences {
             let api_key_id = fence.api_key_id;
-            if let Err(error) = self.finish_api_key_acl_mutation_uncommitted(fence).await {
-                failures.push(ApiKeyAclSyncFailure { api_key_id, error });
+            if let Err(error) = self
+                .finish_api_key_snapshot_mutation_uncommitted(fence)
+                .await
+            {
+                failures.push(ApiKeySnapshotSyncFailure { api_key_id, error });
             }
         }
         failures
     }
 
-    pub(crate) async fn finish_api_key_acl_mutations_noop(
+    pub(crate) async fn finish_api_key_snapshot_mutations_noop(
         &self,
-        fences: ApiKeyAclMutationFenceSet,
+        fences: ApiKeySnapshotMutationFenceSet,
     ) {
         for fence in fences.fences {
             match fence.previous_state {
                 Some(previous_state) => {
-                    self.api_key_acl_runtime_states
+                    self.api_key_snapshot_runtime_states
                         .write()
                         .await
                         .insert(fence.api_key_hash.clone(), previous_state);
                 }
                 None => {
-                    self.api_key_acl_runtime_states
+                    self.api_key_snapshot_runtime_states
                         .write()
                         .await
                         .remove(&fence.api_key_hash);
                 }
             }
             crate::info_event!(
-                "cache.api_key_acl_fence_released",
+                "cache.api_key_snapshot_fence_released",
                 committed = false,
                 changed = false,
                 api_key_id = fence.api_key_id,
@@ -465,37 +470,37 @@ impl CatalogService {
         }
     }
 
-    pub(crate) async fn finish_api_key_acl_mutation_committed(
+    pub(crate) async fn finish_api_key_snapshot_mutation_committed(
         &self,
-        fence: ApiKeyAclMutationFence,
+        fence: ApiKeySnapshotMutationFence,
         updated_at: i64,
     ) -> Result<(), CatalogSyncError> {
         let result = self
-            .sync_api_key_acl_snapshot(fence.api_key_id, &fence.api_key_hash, true)
+            .sync_api_key_snapshot(fence.api_key_id, &fence.api_key_hash, true)
             .await;
         match &result {
             Ok(()) => {
-                self.api_key_acl_runtime_states
+                self.api_key_snapshot_runtime_states
                     .write()
                     .await
                     .remove(&fence.api_key_hash);
                 crate::info_event!(
-                    "cache.api_key_acl_fence_released",
+                    "cache.api_key_snapshot_fence_released",
                     committed = true,
                     api_key_id = fence.api_key_id,
                     updated_at = updated_at,
                 );
             }
             Err(error) => {
-                self.api_key_acl_runtime_states.write().await.insert(
+                self.api_key_snapshot_runtime_states.write().await.insert(
                     fence.api_key_hash.clone(),
-                    ApiKeyAclRuntimeState::Stale {
+                    ApiKeySnapshotRuntimeState::Stale {
                         api_key_id: fence.api_key_id,
                         committed_updated_at: Some(updated_at),
                     },
                 );
                 crate::warn_event!(
-                    "cache.api_key_acl_runtime_sync_failed",
+                    "cache.api_key_snapshot_runtime_sync_failed",
                     committed = true,
                     api_key_id = fence.api_key_id,
                     updated_at = updated_at,
@@ -507,35 +512,35 @@ impl CatalogService {
         result
     }
 
-    pub(crate) async fn finish_api_key_acl_mutation_uncommitted(
+    pub(crate) async fn finish_api_key_snapshot_mutation_uncommitted(
         &self,
-        fence: ApiKeyAclMutationFence,
+        fence: ApiKeySnapshotMutationFence,
     ) -> Result<(), CatalogSyncError> {
         let result = self
-            .sync_api_key_acl_snapshot(fence.api_key_id, &fence.api_key_hash, false)
+            .sync_api_key_snapshot(fence.api_key_id, &fence.api_key_hash, false)
             .await;
         match &result {
             Ok(()) => {
-                self.api_key_acl_runtime_states
+                self.api_key_snapshot_runtime_states
                     .write()
                     .await
                     .remove(&fence.api_key_hash);
                 crate::info_event!(
-                    "cache.api_key_acl_fence_released",
+                    "cache.api_key_snapshot_fence_released",
                     committed = false,
                     api_key_id = fence.api_key_id,
                 );
             }
             Err(error) => {
-                self.api_key_acl_runtime_states.write().await.insert(
+                self.api_key_snapshot_runtime_states.write().await.insert(
                     fence.api_key_hash.clone(),
-                    ApiKeyAclRuntimeState::Stale {
+                    ApiKeySnapshotRuntimeState::Stale {
                         api_key_id: fence.api_key_id,
                         committed_updated_at: None,
                     },
                 );
                 crate::warn_event!(
-                    "cache.api_key_acl_recovery_failed",
+                    "cache.api_key_snapshot_recovery_failed",
                     committed = false,
                     api_key_id = fence.api_key_id,
                     failure_stage = error.stage.as_str(),
@@ -546,29 +551,29 @@ impl CatalogService {
         result
     }
 
-    pub(super) async fn ensure_api_key_acl_trusted(
+    pub(super) async fn ensure_api_key_snapshot_trusted(
         &self,
         api_key_hash: &str,
     ) -> Result<(), AppStoreError> {
         let state = self
-            .api_key_acl_runtime_states
+            .api_key_snapshot_runtime_states
             .read()
             .await
             .get(api_key_hash)
             .cloned();
         match state {
             None => return Ok(()),
-            Some(ApiKeyAclRuntimeState::Mutating { api_key_id }) => {
+            Some(ApiKeySnapshotRuntimeState::Mutating { api_key_id }) => {
                 return Err(Self::api_key_fail_closed_error(
                     api_key_id,
                     "mutation_in_progress",
                 ));
             }
-            Some(ApiKeyAclRuntimeState::Stale { .. }) => {}
+            Some(ApiKeySnapshotRuntimeState::Stale { .. }) => {}
         }
 
         let lock = {
-            let mut locks = self.api_key_acl_refresh_locks.lock().await;
+            let mut locks = self.api_key_snapshot_refresh_locks.lock().await;
             Arc::clone(
                 locks
                     .entry(api_key_hash.to_string())
@@ -577,7 +582,7 @@ impl CatalogService {
         };
         let _guard = lock.lock().await;
         let state = self
-            .api_key_acl_runtime_states
+            .api_key_snapshot_runtime_states
             .read()
             .await
             .get(api_key_hash)
@@ -586,29 +591,29 @@ impl CatalogService {
             return Ok(());
         };
         let (api_key_id, committed_updated_at) = match state {
-            ApiKeyAclRuntimeState::Mutating { api_key_id } => {
+            ApiKeySnapshotRuntimeState::Mutating { api_key_id } => {
                 return Err(Self::api_key_fail_closed_error(
                     api_key_id,
                     "mutation_in_progress",
                 ));
             }
-            ApiKeyAclRuntimeState::Stale {
+            ApiKeySnapshotRuntimeState::Stale {
                 api_key_id,
                 committed_updated_at,
             } => (api_key_id, committed_updated_at),
         };
 
         match self
-            .sync_api_key_acl_snapshot(api_key_id, api_key_hash, committed_updated_at.is_some())
+            .sync_api_key_snapshot(api_key_id, api_key_hash, committed_updated_at.is_some())
             .await
         {
             Ok(()) => {
-                self.api_key_acl_runtime_states
+                self.api_key_snapshot_runtime_states
                     .write()
                     .await
                     .remove(api_key_hash);
                 crate::info_event!(
-                    "cache.api_key_acl_self_healed",
+                    "cache.api_key_snapshot_self_healed",
                     api_key_id = api_key_id,
                     committed_updated_at = committed_updated_at,
                 );
@@ -616,7 +621,7 @@ impl CatalogService {
             }
             Err(error) => {
                 crate::warn_event!(
-                    "cache.api_key_acl_self_heal_failed",
+                    "cache.api_key_snapshot_self_heal_failed",
                     api_key_id = api_key_id,
                     committed_updated_at = committed_updated_at,
                     failure_stage = error.stage.as_str(),
@@ -629,7 +634,7 @@ impl CatalogService {
         }
     }
 
-    async fn sync_api_key_acl_snapshot(
+    async fn sync_api_key_snapshot(
         &self,
         api_key_id: i64,
         api_key_hash: &str,
@@ -675,7 +680,7 @@ impl CatalogService {
                     stage: CatalogSyncStage::Load,
                     committed,
                     source: AppStoreError::DatabaseError(format!(
-                        "failed to reload API key {api_key_id} ACL snapshot: {error:?}"
+                        "failed to reload API key {api_key_id} snapshot: {error:?}"
                     )),
                 });
             }
@@ -703,7 +708,7 @@ impl CatalogService {
 
     fn api_key_fail_closed_error(api_key_id: i64, reason: &'static str) -> AppStoreError {
         AppStoreError::CacheError(format!(
-            "API key {api_key_id} ACL snapshot is fail-closed ({reason})"
+            "API key {api_key_id} snapshot is fail-closed ({reason})"
         ))
     }
 
@@ -726,28 +731,28 @@ impl CatalogService {
     }
 
     #[cfg(test)]
-    pub(crate) async fn api_key_acl_trust_state_for_test(
+    pub(crate) async fn api_key_snapshot_trust_state_for_test(
         &self,
         api_key_hash: &str,
     ) -> &'static str {
         match self
-            .api_key_acl_runtime_states
+            .api_key_snapshot_runtime_states
             .read()
             .await
             .get(api_key_hash)
         {
             None => "trusted",
-            Some(ApiKeyAclRuntimeState::Mutating { .. }) => "mutating",
-            Some(ApiKeyAclRuntimeState::Stale { .. }) => "stale",
+            Some(ApiKeySnapshotRuntimeState::Mutating { .. }) => "mutating",
+            Some(ApiKeySnapshotRuntimeState::Stale { .. }) => "stale",
         }
     }
 
     #[cfg(test)]
-    pub(crate) fn drain_api_key_acl_fence_order_for_test(&self) -> Vec<i64> {
+    pub(crate) fn drain_api_key_snapshot_fence_order_for_test(&self) -> Vec<i64> {
         let mut order = self
-            .api_key_acl_fence_order
+            .api_key_snapshot_fence_order
             .lock()
-            .expect("API key ACL fence order trace should lock");
+            .expect("API key snapshot fence order trace should lock");
         std::mem::take(&mut *order)
     }
 }

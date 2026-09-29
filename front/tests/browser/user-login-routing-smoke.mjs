@@ -126,8 +126,8 @@ let historicalPassword = null;
 try {
   await waitForHttp("/api/ready");
   const after = databaseSnapshot();
-  assert.equal(after.markers.length, 18);
-  for (const key of ["users", "keys", "wallets", "records", "usage"]) assert.deepEqual(after[key], before[key], `${key} retained across 17→18`);
+  assert.equal(after.markers.length, 19);
+  for (const key of ["users", "keys", "wallets", "records", "usage"]) assert.deepEqual(after[key], before[key], `${key} retained across 17→19`);
   assert.equal(after.managerCredential, false);
   assert.equal(after.admin.length, 1);
   assert.equal(after.admin[0][1], "admin");
@@ -228,7 +228,7 @@ try {
   assert.equal((await request("POST", "/api/auth/login/password", { username: "browseruser", password: userPassword, role: "admin" })).status, 400);
   const self = await request("GET", "/api/me", undefined, userAccess);
   assert.equal(self.status, 200); assert.equal(self.data.username, "browseruser");
-  assert.equal((await request("GET", "/api/me?user_id=1", undefined, userAccess)).data?.username, "browseruser");
+  assert.equal((await request("GET", "/api/me?user_id=1", undefined, userAccess)).status, 400, "self endpoints reject caller owner input");
   assert.equal((await request("GET", "/ai/models", undefined, userAccess)).status, 401);
   assert.equal((await fetch(`${base}/metrics`, { headers: { Authorization: `Bearer ${userAccess}` } })).status, 401);
   await tab.evaluate("document.querySelector('button[aria-label=\"Account menu\"]')?.click()");
@@ -239,8 +239,10 @@ try {
   await browserLogin("browseruser", userPassword);
   assert.equal(await tab.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), true, "mobile account fits");
   await second.send("Page.bringToFront");
-  await waitFor(second, "location.pathname === '/app/account' && document.body.innerText.includes('browseruser') && !document.body.innerText.includes('Users')", "old admin tab switched to User", 20_000);
+  await waitFor(second, "location.pathname === '/app/account' && Boolean(document.querySelector('[data-self-home]')) && !document.body.innerText.includes('Users')", "old admin tab switched to User", 20_000);
   await tab.send("Page.bringToFront");
+  await tab.send("Page.navigate", { url: `${base}/app/account/profile` });
+  await waitFor(tab, "location.pathname === '/app/account/profile' && document.body.innerText.includes('browseruser')", "User profile for password change");
   await click(tab, "Change password");
   await waitFor(tab, "document.querySelectorAll('[role=dialog] input[type=password]').length === 3", "self-password dialog");
   const newPassword = "browser user changed password 123456";
@@ -282,7 +284,7 @@ try {
   if (server.exitCode === null) throw new Error("first server did not drain before restart");
   server = startServer();
   await waitForHttp("/api/ready");
-  assert.deepEqual(databaseSnapshot(), beforeRestart, "18-step restart must not rewrite source graph");
+  assert.deepEqual(databaseSnapshot(), beforeRestart, "19-step restart must not rewrite source graph");
   assert.equal((await request("POST", "/api/auth/login/password", { username: "admin", password: adminPassword })).status, 200);
   assert.equal((await request("POST", "/api/auth/login/password", { username: "browseruser", password: newPassword })).status, 200);
   server.kill("SIGTERM");
@@ -304,7 +306,7 @@ try {
   const totpEnv = { ...childEnv, CYDER_CONFIG_PATH: totpConfigPath, CYDER_MANAGER_AUTH_BROWSER_ORIGIN: totpBase };
   server = startServer(totpEnv);
   await waitForHttp("/api/ready", 200, 60_000, totpBase);
-  assert.equal(databaseSnapshot(totpDbPath).markers.length, 18);
+  assert.equal(databaseSnapshot(totpDbPath).markers.length, 19);
   async function totpRequest(path, body) {
     const response = await fetch(`${totpBase}${path}`, { method: "POST", headers: { Origin: totpBase, "Sec-Fetch-Site": "same-origin", "X-Cyder-Auth": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) });
     const payload = await response.json();

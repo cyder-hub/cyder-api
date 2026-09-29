@@ -1,10 +1,12 @@
 # Cyder Frontend Development Guide
 
-This frontend is the single-administrator management console for the Cyder LLM
-gateway. It is an operator console, not a multi-tenant SaaS application. New
-work should prioritize gateway health, request troubleshooting, provider
-runtime visibility, API key governance, cost visibility, diagnostics, and manager
-session safety.
+This frontend serves the sole administrator's management console and the
+ordinary User's four-page personal console for the Cyder LLM gateway. It is
+not a multi-tenant SaaS application. Administrator work should prioritize
+gateway health, request troubleshooting, provider runtime visibility, User
+Group model access, API Key governance, cost visibility, diagnostics, and
+manager session safety. Ordinary Users see only their own Home, records,
+authorized channels and models, Keys, and profile.
 
 ## Stack
 
@@ -46,8 +48,8 @@ Rules:
   `viewModel.ts`, or `format.ts` as the default page structure.
 - Do not split code by generic data/view/logic folders. Split by page and
   feature ownership.
-- Each page directory owns a `types.ts` file for page-local display types,
-  composable return types, component props, and emit contracts.
+- A page directory may own `types.ts` for page-local display types, composable
+  return types, component props, and emit contracts when needed.
 - Pinia stores are only for state shared across pages. Single-page state belongs
   in page composables.
 
@@ -75,8 +77,8 @@ Component ownership rules:
 
 ## Services And DTOs
 
-`front/src/services/` owns manager API clients, auth/session behavior, and HTTP
-client setup.
+`front/src/services/` owns Manager and self API clients, auth/session behavior,
+and HTTP client setup.
 
 Expected service shape:
 
@@ -88,17 +90,23 @@ front/src/services/
   dashboard.ts
   providers.ts
   models.ts
-  apiKeys.ts
+  users.ts
+  userGroups.ts
+  userKeyPolicy.ts
+  selfHome.ts
+  selfRecords.ts
+  selfModels.ts
+  selfKeys.ts
   records.ts
   providerRuntime.ts
-  cost.ts
   requestPatch.ts
   types/
 ```
 
 Rules:
 
-- New business APIs must not be added to `front/src/services/request.ts`.
+- Use the shared `http.ts` client; keep `/api/me/*` methods in self services
+  and `/api/admin/*` methods in Manager services.
 - Do not grow the global `Api` object. Add or use the domain service that owns
   the manager API area.
 - New API DTOs must not be added to `front/src/store/types.ts`.
@@ -136,7 +144,8 @@ Rules:
 
 Pinia is reserved for cross-page state such as authentication, shared provider
 data, shared model data, or shared API key data. Do not add page-only state to
-`front/src/store/`.
+`front/src/store/`. Account changes must invalidate self data and close any
+one-time secret display; do not retain plaintext Keys in browser storage.
 
 When a page needs complex state:
 
@@ -157,8 +166,11 @@ The console should stay practical and operations-focused:
 - Popovers for secondary explanations and diagnostics detail
 - Icons from `lucide-vue-next` for icon buttons where possible
 
-Do not introduce RBAC, teams, workspaces, tenant portals, or end-user billing
-screens unless explicitly requested.
+Keep the ordinary User console separate from Manager navigation and DTOs.
+Ordinary Users may create, rotate and revoke only their own Keys. They cannot
+manage groups, wallets or gateway settings. Do not introduce RBAC, teams,
+workspaces, tenant portals, or end-user billing screens unless explicitly
+requested. See [User console](../docs/user-console.md).
 
 ## Console interaction contract
 

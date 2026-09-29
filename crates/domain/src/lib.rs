@@ -22,3 +22,5 @@ pub mod statistics;
 pub mod transform_diagnostics;
 pub mod usage;
 pub mod user;
+pub mod user_group;
+pub mod user_key_policy;

@@ -124,6 +124,10 @@ fn error(status: StatusCode, code: usize, message: &'static str) -> Response {
     no_store((status, Json(json!({ "code": code, "msg": message }))).into_response())
 }
 
+pub(crate) fn invalid_request() -> Response {
+    error(StatusCode::BAD_REQUEST, 1400, "invalid request")
+}
+
 pub(crate) fn session_error(error_value: UserSessionError) -> Response {
     match error_value {
         UserSessionError::Invalid | UserSessionError::Replay => {
@@ -148,6 +152,34 @@ pub(crate) fn session_error(error_value: UserSessionError) -> Response {
             "authentication unavailable",
         ),
     }
+}
+
+pub(crate) fn self_account_error(
+    error_value: crate::service::self_account::SelfAccountError,
+) -> Response {
+    use crate::service::self_account::SelfAccountError;
+    match error_value {
+        SelfAccountError::Session(error) => session_error(error),
+        SelfAccountError::NotFound => error(StatusCode::NOT_FOUND, 1424, "resource not found"),
+        SelfAccountError::Invalid => invalid_request(),
+        SelfAccountError::Unavailable => error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            1425,
+            "self account unavailable",
+        ),
+    }
+}
+
+pub(crate) async fn self_subject(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<crate::service::self_account::SelfSubject, Response> {
+    let access = bearer(headers)?;
+    state
+        .self_account()
+        .subject(access)
+        .await
+        .map_err(self_account_error)
 }
 
 fn bootstrap_error(error_value: BootstrapError) -> Response {
@@ -817,6 +849,15 @@ mod tests {
                     CandidateFailure::None
                 )
                 .unwrap()
+        );
+        drop(
+            cyder_database::startup::StartupDatabaseConnection::establish_with_id_generator_and_currency(
+                database.database_url(),
+                std::time::Duration::from_secs(5),
+                database.runtime().id_generator().as_ref(),
+                AccountCurrency::Usd,
+            )
+            .expect("web auth command fixture should use the current group schema"),
         );
         let state = Arc::new(AppState::new_for_test(database.clone()).await);
         let status = send(&state, request(Method::GET, "/auth/bootstrap/status", None)).await;

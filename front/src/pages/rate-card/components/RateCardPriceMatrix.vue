@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { RouteName } from "@/router/route-names";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import {
@@ -159,7 +160,7 @@ function triggerLabel(item: PriceItem): string | null {
       <ul class="mt-1 flex flex-wrap gap-x-3 gap-y-1"><li v-for="(window, index) in legacySchedule.windows" :key="index">{{ window.day_selector.kind }}<template v-if="window.day_selector.kind === 'EXPLICIT_DAYS'"> {{ window.day_selector.weekdays.join(',') }}</template> · {{ String(Math.floor(window.start_minute / 60)).padStart(2, '0') }}:{{ String(window.start_minute % 60).padStart(2, '0') }}–{{ String(Math.floor(window.end_minute / 60)).padStart(2, '0') }}:{{ String(window.end_minute % 60).padStart(2, '0') }}</li></ul>
       <p class="mt-1">{{ $t("rateCardV3.legacyReadOnly") }}</p>
     </div>
-    <div v-if="sharedScheduleId !== null" class="text-xs text-gray-500"><RouterLink class="font-medium text-gray-900 underline underline-offset-2" :to="{ name: 'PricingScheduleEdit', params: { id: sharedScheduleId } }">{{ $t("rateCardV3.scheduleReference", { id: sharedScheduleId }) }}</RouterLink><p class="mt-1">{{ $t("rateCardV3.currentVsRequest") }}</p></div>
+    <div v-if="sharedScheduleId !== null" class="text-xs text-gray-500"><RouterLink class="font-medium text-gray-900 underline underline-offset-2" :to="{ name: RouteName.PricingScheduleEdit, params: { id: sharedScheduleId } }">{{ $t("rateCardV3.scheduleReference", { id: sharedScheduleId }) }}</RouterLink><p class="mt-1">{{ $t("rateCardV3.currentVsRequest") }}</p></div>
 
     <div
       class="hidden overflow-hidden rounded-lg border border-gray-200 md:block"

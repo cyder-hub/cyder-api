@@ -39,6 +39,7 @@ async fn user_foundation_auth_freezes_owner_and_rejects_disabled_user_with_warm_
 
     let database = TestDatabase::new_sqlite_default("user-foundation-auth-owner.sqlite").await;
     assert!(user_transition::apply(&database, false).unwrap());
+    user_transition::install_key_policy_for_test(&database, 100).await;
     let user = UserRepository::create_with_account(
         database.runtime().as_ref(),
         CreateUserInput {
@@ -58,10 +59,8 @@ async fn user_foundation_auth_freezes_owner_and_rejects_disabled_user_with_warm_
             user_id: user.user.id(),
             name: "auth-owner-key".into(),
             description: None,
-            default_action: Action::Allow,
             is_enabled: true,
             expires_at: None,
-            acl_rules: Vec::new(),
             created_at: 1_700_000_000_001,
         },
         &ApiKeyIssuance::new(
@@ -115,7 +114,6 @@ fn governance_cache_api_key() -> CacheApiKey {
         key_last4: "1234".to_string(),
         name: "governed".to_string(),
         description: None,
-        default_action: Action::Allow,
         is_enabled: true,
         expires_at: None,
         rate_limit_rpm: None,
@@ -123,7 +121,6 @@ fn governance_cache_api_key() -> CacheApiKey {
         quota_daily_requests: None,
         quota_daily_tokens: None,
         quota_monthly_tokens: None,
-        acl_rules: vec![],
     }
 }
 

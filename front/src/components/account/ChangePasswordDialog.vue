@@ -20,6 +20,7 @@ import type { ManagerTotpState } from "@/services/types";
 import { validateManagerPassword } from "@/services/managerPassword";
 import { toastController } from "@/services/uiFeedback";
 import { useAuthStore } from "@/store/authStore";
+import { onAccountScopeChange, onAccountVerificationChange } from "@/services/accountScope";
 
 const props = defineProps<{
   open: boolean;
@@ -41,6 +42,7 @@ const totpCode = ref("");
 const showPasswords = ref(false);
 const isLoading = ref(false);
 const error = ref<string | null>(null);
+let attemptEpoch = 0;
 
 const reset = () => {
   currentPassword.value = "";
@@ -60,7 +62,20 @@ watch(
     }
   },
 );
-onBeforeUnmount(reset);
+const closeForScopeChange = () => {
+  attemptEpoch += 1;
+  reset();
+  emit("update:open", false);
+};
+const stopScope = onAccountScopeChange(closeForScopeChange);
+const stopVerification = onAccountVerificationChange((state) => {
+  if (state.pending) closeForScopeChange();
+});
+onBeforeUnmount(() => {
+  stopScope();
+  stopVerification();
+  reset();
+});
 
 const handleOpenChange = (open: boolean) => {
   if (!isLoading.value) {
@@ -95,16 +110,19 @@ const submit = async () => {
   }
 
   isLoading.value = true;
+  const started = attemptEpoch;
   try {
     await rotatePassword(
       currentPassword.value,
       validated.normalized,
       effectiveTotpState.value === "enabled" ? totpCode.value : undefined,
     );
+    if (started !== attemptEpoch) return;
     toastController.success(t("rotatePassword.success"));
     reset();
     emit("update:open", false);
   } catch (caught) {
+    if (started !== attemptEpoch) return;
     error.value = t(errorKeyForCode(authErrorCode(caught)));
   } finally {
     totpCode.value = "";

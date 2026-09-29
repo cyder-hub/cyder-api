@@ -67,6 +67,7 @@ async fn user_foundation_finalizer_persists_v20_user_identity_on_a_rejected_requ
     };
     let database = TestDatabase::new_sqlite_default("user-foundation-finalizer-v20.sqlite").await;
     assert!(user_transition::apply(&database, false).unwrap());
+    user_transition::install_key_policy_for_test(&database, 100).await;
     let user = UserRepository::create_with_account(
         database.runtime().as_ref(),
         CreateUserInput {
@@ -85,10 +86,8 @@ async fn user_foundation_finalizer_persists_v20_user_identity_on_a_rejected_requ
             user_id: user.user.id(),
             name: "v20-owner-key".into(),
             description: None,
-            default_action: cyder_domain::enums::Action::Allow,
             is_enabled: true,
             expires_at: None,
-            acl_rules: Vec::new(),
             created_at: 2,
         },
         &ApiKeyIssuance::new(

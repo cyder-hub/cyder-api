@@ -20,7 +20,7 @@ use cyder_database::{
     startup::StartupDatabaseConnection,
     user::{CreateUserKeyInput, UserKeyRepository},
 };
-use cyder_domain::{enums::Action, id::IdGenerator};
+use cyder_domain::id::IdGenerator;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -207,10 +207,8 @@ async fn production_user_login_routes_create_reset_and_admin_guard() {
             user_id,
             name: "http-contract-key".into(),
             description: None,
-            default_action: Action::Allow,
             is_enabled: true,
             expires_at: None,
-            acl_rules: Vec::new(),
             created_at: chrono::Utc::now().timestamp_millis(),
         },
         &issuance,

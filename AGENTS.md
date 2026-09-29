@@ -3,8 +3,10 @@
 This repository is a single-admin LLM gateway. It is not a multi-tenant SaaS control plane.
 
 The sole administrator and ordinary downstream Users have browser accounts.
-Ordinary Users can sign in, view their own identity, sign out, and change their
-password; they cannot use administrator APIs or self-manage Keys or wallets.
+Ordinary Users can sign in, view their own identity and usage, inspect their
+historical requests and visible models, create/rotate/revoke their own Keys,
+sign out, and change their password. They cannot use administrator APIs or
+manage groups, wallet funding, or shared admission limits.
 
 Use that assumption when making product and engineering decisions:
 
@@ -22,8 +24,10 @@ The codebase already has:
 - Ollama deployments are connected through the ordinary `OPENAI_COMPATIBLE` Source recipe; they do not add a fifth wire family or branded runtime path
 - deep protocol transformation, including streaming/tool/reasoning/multimodal paths
 - provider/model/User management, with API Keys issued beneath Users
-- single-target Logical Models with renameable public names, independent API-key ACL, four-protocol base-name directory/execution, and immutable Evidence V13 identity snapshots
-- User governance with shared RPM/concurrency, a shared wallet and replenishment plan; Key expiry, credential state and ACL remain Key-scoped
+- single-target Logical Models with renameable public names, four-protocol base-name directory/execution, group-based logical/physical authorization, and immutable Evidence V13 identity snapshots
+- User governance with shared RPM/concurrency, a shared wallet and replenishment plan; Key expiry and credential state remain Key-scoped
+- administrator-managed User Groups with DENY-precedence Provider/physical/Logical Model rules, one optional default group for newly created Users, and a database-backed global Key-count policy (default 5)
+- four ordinary-User console pages at `/app/account`, `/app/account/records`, `/app/account/models`, and `/app/account/keys`, plus a personal profile page
 - immutable UsageFact evidence for billable gateway operations, with current Evidence V20 User attribution
 - versioned Rate Cards, FX and Pricing Adjustment inputs, immutable CostFacts, cost analysis, and User-wallet monetary governance
 - provider runtime aggregation and dashboard operational signals
@@ -110,7 +114,7 @@ Good investments:
 
 - direct provider/model execution stability
 - observability and runtime operations
-- API key governance
+- API key governance and User Group model access
 - User ownership, shared admission limits, wallet and replenishment governance
 - usage visibility, rate-card governance, cost analysis, and credit operations
 - manager authentication hardening
@@ -125,8 +129,7 @@ Poor default investments:
 - multi-user admin systems
 - tenant models
 - team/project/workspace hierarchies
-- user self-service dashboards
-- end-user billing portals
+- end-user billing or administration portals
 
 ## Backend Logging Guide
 
@@ -240,7 +243,7 @@ current process and never replay persistent metrics history. See
 Web and Manager routes are under:
 
 - `/app` and `/app/*` for the browser UI
-- `/api/auth/*` and `/api/me` for User login and the minimal personal account
+- `/api/auth/*`, `/api/me`, and `/api/me/*` for User login and the session-bound personal console
 - `/api/admin/*` for the sole administrator
 - `/api/health` and `/api/ready` for public probes
 
@@ -305,7 +308,7 @@ Current backend tests are broadly healthy.
 
 - Be conservative with existing behavior, especially proxy and logging paths.
 - Prefer best-practice end-state design over preserving already-known weak abstractions.
-- User owns current admission limits and the wallet; API Keys are subordinate credentials with lifecycle and ACL.
+- User owns current admission limits and the wallet; API Keys are subordinate credentials with lifecycle, while User Groups own current model access. Historical Key ACL rows remain evidence only.
 - Outside explicit historical database boundaries, use User ownership for business-layer governance and never expose the retired global Key wallet, request/token quotas or Manager API Key DTOs.
 - Use clear error handling and preserve operator-facing diagnostic value.
 - When in doubt, improve debuggability.

@@ -89,7 +89,7 @@
                 <span>{{ $t("providerEditPage.diagnostics.billingConfirmation") }}: {{ $t(row.state.result.billing_confirmed ? "providerEditPage.diagnostics.confirmed" : "providerEditPage.diagnostics.unconfirmed") }}</span>
               </div>
               <p v-if="row.item.exclusion_reason || row.state?.error || row.state?.result?.error" class="mt-2 break-words text-xs text-red-600">{{ row.item.exclusion_reason || row.state?.error || row.state?.result?.error }}</p>
-              <div v-if="row.state?.result?.request_ids.length" class="mt-2 flex flex-wrap gap-2"><RouterLink v-for="requestId in row.state.result.request_ids" :key="requestId" class="text-xs text-blue-700 underline" :to="{ path: '/record', query: { request_id: requestId, record_tab: 'overview' } }">{{ requestId }}</RouterLink></div>
+              <div v-if="row.state?.result?.request_ids.length" class="mt-2 flex flex-wrap gap-2"><RouterLink v-for="requestId in row.state.result.request_ids" :key="requestId" class="text-xs text-blue-700 underline" :to="{ name: RouteName.Record, query: { request_id: requestId, record_tab: 'overview' } }">{{ requestId }}</RouterLink></div>
             </details>
           </div>
         </section>
@@ -113,6 +113,7 @@
 </template>
 
 <script setup lang="ts">
+import { RouteName } from "@/router/route-names";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Loader2 } from "lucide-vue-next";

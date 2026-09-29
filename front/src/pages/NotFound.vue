@@ -14,7 +14,7 @@
           {{ t("common.pageNotFoundDescription") }}
         </p>
         <Button
-          @click="$router.push('/')"
+          @click="$router.push({ name: RouteName.Account })"
           variant="default"
           class="mt-6 w-full sm:w-auto"
         >
@@ -26,6 +26,7 @@
 </template>
 
 <script setup lang="ts">
+import { RouteName } from "@/router/route-names";
 import { useAppI18n } from "@/i18n";
 import { Button } from "@/components/ui/button";
 

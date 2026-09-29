@@ -73,6 +73,6 @@ test("bootstrap and rotate views delegate token storage to auth services", async
   assert.doesNotMatch(authService, /\{ key: password \}/);
   assert.match(
     bootstrapPage,
-    /code === 1420[\s\S]*state === "ready"[\s\S]*router\.replace\(\{ name: "Login" \}\)/,
+    /code === 1420[\s\S]*state === "ready"[\s\S]*router\.replace\(\{ name: RouteName.Login \}\)/,
   );
 });

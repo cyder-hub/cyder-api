@@ -49,6 +49,8 @@ pub mod test_support;
 pub mod transform_diagnostics;
 pub mod user;
 pub mod user_auth;
+pub mod user_group;
+pub mod user_key_policy;
 #[cfg(feature = "test-support")]
 pub use bootstrap::user_login::CandidateFailure;
 #[cfg(any(test, feature = "test-support"))]

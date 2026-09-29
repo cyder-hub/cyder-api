@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { RouteName } from "@/router/route-names";
 import { onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
@@ -19,6 +20,7 @@ import { normalizeError } from "@/utils/error";
 import { useAuthStore } from "@/store/authStore";
 import { USER_PAGE_SIZE, USERNAME_PATTERN, exactUsernameMatch, userSearchParams, validatedDefaultCurrency } from "./userState";
 import OneTimeUserPasswordDialog from "./OneTimeUserPasswordDialog.vue";
+import UserManagementTabs from "./UserManagementTabs.vue";
 
 const { t } = useI18n();
 const route = useRoute();
@@ -87,7 +89,7 @@ async function checkCreateOutcome() {
 function closeIssuedPassword() {
   const id = issuedUserId.value;
   issuedPassword.value = null; issuedUsername.value = ""; issuedUserId.value = null;
-  if (id) void router.push({ name: "UserDetail", params: { id } });
+  if (id) void router.push({ name: RouteName.UserDetail, params: { id } });
 }
 async function submitCreate() {
   if (!currency.value || createUncertain.value) return;
@@ -110,7 +112,7 @@ async function submitCreate() {
     }
   } finally { saving.value = false; }
 }
-function openUser(user: User) { void router.push({ name: "UserDetail", params: { id: user.id } }); }
+function openUser(user: User) { void router.push({ name: RouteName.UserDetail, params: { id: user.id } }); }
 watch(() => authStore.subject?.user_id, () => { issuedPassword.value = null; issuedUsername.value = ""; issuedUserId.value = null; });
 onBeforeRouteLeave(() => { issuedPassword.value = null; issuedUsername.value = ""; issuedUserId.value = null; });
 onMounted(async () => {
@@ -119,7 +121,7 @@ onMounted(async () => {
   if (linked && Number.isSafeInteger(linked)) {
     try {
       const ownerId = await getUserKeyOwner(linked);
-      await router.replace({ name: "UserDetail", params: { id: ownerId }, query: { key_id: String(linked) } });
+      await router.replace({ name: RouteName.UserDetail, params: { id: ownerId }, query: { key_id: String(linked) } });
       return;
     } catch { toastController.warn(t("userPage.legacyLinkMissing")); }
   }
@@ -131,7 +133,8 @@ onMounted(async () => {
   <CrudPageLayout :title="t('userPage.title')" :loading="loading" :error="error" :empty="data.total === 0">
     <template #actions><Button @click="resetCreate">{{ t("userPage.create") }}</Button></template>
     <template #navigation>
-      <form class="mb-4 flex flex-col gap-2 sm:flex-row sm:items-end" @submit.prevent="applySearch">
+      <UserManagementTabs model-value="users" />
+      <form class="mt-4 flex flex-col gap-2 sm:flex-row sm:items-end" @submit.prevent="applySearch">
         <div class="w-full sm:w-48"><Label for="user-search-mode">{{ t("userPage.searchBy") }}</Label>
           <Select v-model="searchMode"><SelectTrigger id="user-search-mode" class="mt-1 w-full"><SelectValue /></SelectTrigger><SelectContent>
             <SelectItem value="name">{{ t("userPage.searchName") }}</SelectItem>

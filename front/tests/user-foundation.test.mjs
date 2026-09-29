@@ -74,5 +74,5 @@ test("current User management surfaces use owner-scoped endpoints and omit Key c
   assert.match(detail, /getUserPlan/);
   assert.match(detail, /UserKeyDialog/);
   assert.doesNotMatch(detail + keyDialog, /apiKeyConsumption|ApiKeyConsumptionPanel|quota_daily|quota_monthly|KeyRuntimeSnapshot/);
-  assert.match(router, /path: "api_key",\s*redirect: \(to\) => \(\{ name: "User", query: to.query \}\)/);
+  assert.match(router, /path: "api_key",\s*redirect: \(to\) => \(\{ name: RouteName.User, query: to.query \}\)/);
 });

@@ -106,8 +106,8 @@ const selectedKey = computed({
             <dl class="grid grid-cols-2 gap-3 text-sm">
               <dt class="text-gray-500">{{ $t("logicalModelPage.availability.apiKeyActive") }}</dt>
               <dd class="text-right">{{ data.api_key_active ? $t("common.yes") : $t("common.no") }}</dd>
-              <dt class="text-gray-500">{{ $t("logicalModelPage.availability.aclAllowed") }}</dt>
-              <dd class="text-right">{{ data.acl_allowed ? $t("common.yes") : $t("common.no") }}</dd>
+              <dt class="text-gray-500">{{ $t("logicalModelPage.availability.groupAccessAllowed") }}</dt>
+              <dd class="text-right">{{ data.group_access_allowed ? $t("common.yes") : $t("common.no") }}</dd>
             </dl>
           </section>
           <p v-if="stale" class="text-xs text-gray-500">{{ $t("logicalModelPage.availability.stale") }}</p>

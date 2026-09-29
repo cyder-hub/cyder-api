@@ -47,6 +47,7 @@ test("all main list pages opt into one table scroll owner and preserve page chro
     rateTable,
     pricingPage,
     defaultLayout,
+    consoleShell,
   ] = await Promise.all([
     read("src/pages/provider/ProviderPage.vue"),
     read("src/pages/provider/components/ProviderTable.vue"),
@@ -60,6 +61,7 @@ test("all main list pages opt into one table scroll owner and preserve page chro
     read("src/pages/rate-card/components/RateCardTable.vue"),
     read("src/pages/pricing-adjustment/PricingAdjustmentPage.vue"),
     read("src/layouts/DefaultLayout.vue"),
+    read("src/layouts/ConsoleShell.vue"),
   ]);
 
   for (const source of [
@@ -93,7 +95,8 @@ test("all main list pages opt into one table scroll owner and preserve page chro
   assert.match(ratePage, /<RateCardCards[\s\S]*?class="md:hidden"/);
   assert.match(ratePage, /<RateCardTable[\s\S]*?class="hidden md:block"/);
   assert.match(pricingPage, /data-table-pagination/);
-  assert.match(defaultLayout, /data-page-scroll-root/);
+  assert.match(defaultLayout, /<ConsoleShell/);
+  assert.match(consoleShell, /data-page-scroll-root/);
 });
 
 test("embedded and multi-section tables keep one local scroll owner per semantic region", async () => {

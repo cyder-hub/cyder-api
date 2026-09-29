@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { RouteName } from "@/router/route-names";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { CalendarDays, Loader2, Plus, Search } from "lucide-vue-next";
@@ -29,7 +30,7 @@ function syncAndLoad(): void {
   void store.loadList({ page: page.value, page_size: 20, name: search.value.trim() || undefined, include_archived: includeArchived.value });
 }
 function apply(nextPage = 1): void {
-  void router.replace({ name: "PricingSchedule", query: {
+  void router.replace({ name: RouteName.PricingSchedule, query: {
     ...(search.value.trim() ? { name: search.value.trim() } : {}),
     ...(!includeArchived.value ? { archived: "false" } : {}),
     ...(nextPage > 1 ? { page: String(nextPage) } : {}),
@@ -43,7 +44,7 @@ onBeforeUnmount(() => store.stop());
 <template>
   <CrudPageLayout :title="$t('pricingSchedulePage.title')" :loading="store.listLoading" :error="store.listError" :empty="!store.list.items.length" state-mode="inline" content-class="space-y-4">
     <template #navigation><PricingTabs model-value="schedules" /></template>
-    <template #actions><Button @click="router.push({ name: 'PricingScheduleNew' })"><Plus />{{ $t("pricingSchedulePage.create") }}</Button></template>
+    <template #actions><Button @click="router.push({ name: RouteName.PricingScheduleNew })"><Plus />{{ $t("pricingSchedulePage.create") }}</Button></template>
     <template #loading><div class="flex justify-center py-16"><Loader2 class="animate-spin" /></div></template>
     <template #error="{ error: pageError }"><div role="alert" class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{{ pageError }}<Button class="ml-3" variant="outline" @click="syncAndLoad">{{ $t("common.retry") }}</Button></div></template>
     <section class="rounded-xl border border-gray-200 bg-white p-4">
@@ -59,12 +60,12 @@ onBeforeUnmount(() => store.stop());
         <div class="flex items-start justify-between gap-2"><h2 class="min-w-0 break-words font-semibold">{{ item.name }}</h2><Badge v-if="item.archived_at !== null" variant="secondary">{{ $t("pricingSchedulePage.archived") }}</Badge></div>
         <p class="mt-1 text-xs text-gray-500">{{ item.name_key }}</p>
         <p class="mt-3 text-sm text-gray-600">{{ $t("pricingSchedulePage.current") }}: {{ item.effective_version_id ? `#${item.versions.find(version => version.id === item.effective_version_id)?.version_no}` : $t("pricingSchedulePage.none") }} · {{ $t("pricingSchedulePage.future") }}: {{ item.future_version_id ? `#${item.versions.find(version => version.id === item.future_version_id)?.version_no}` : $t("pricingSchedulePage.none") }}</p>
-        <Button class="mt-3 w-full" variant="outline" @click="router.push({ name: 'PricingScheduleEdit', params: { id: item.id } })">{{ $t("pricingSchedulePage.open") }}</Button>
+        <Button class="mt-3 w-full" variant="outline" @click="router.push({ name: RouteName.PricingScheduleEdit, params: { id: item.id } })">{{ $t("pricingSchedulePage.open") }}</Button>
       </section>
     </div>
     <div class="hidden overflow-x-auto rounded-xl border border-gray-200 bg-white md:block">
       <Table><TableHeader><TableRow><TableHead>{{ $t("pricingScheduleEditor.name") }}</TableHead><TableHead>{{ $t("pricingSchedulePage.current") }}</TableHead><TableHead>{{ $t("pricingSchedulePage.future") }}</TableHead><TableHead>{{ $t("pricingSchedulePage.references") }}</TableHead><TableHead>{{ $t("pricingSchedulePage.updated") }}</TableHead><TableHead /></TableRow></TableHeader><TableBody>
-        <TableRow v-for="item in store.list.items" :key="item.id"><TableCell><div class="font-medium">{{ item.name }} <Badge v-if="item.archived_at !== null" variant="secondary">{{ $t("pricingSchedulePage.archived") }}</Badge></div><div class="text-xs text-gray-500">{{ item.name_key }}</div></TableCell><TableCell>{{ item.effective_version_id ? `#${item.versions.find(version => version.id === item.effective_version_id)?.version_no}` : $t("pricingSchedulePage.none") }}</TableCell><TableCell>{{ item.future_version_id ? `#${item.versions.find(version => version.id === item.future_version_id)?.version_no}` : $t("pricingSchedulePage.none") }}</TableCell><TableCell>{{ item.current_reference_count }} / {{ item.future_reference_count }}</TableCell><TableCell>{{ formatTimestamp(item.updated_at) }}</TableCell><TableCell><Button variant="outline" size="sm" @click="router.push({ name: 'PricingScheduleEdit', params: { id: item.id } })">{{ $t("pricingSchedulePage.open") }}</Button></TableCell></TableRow>
+        <TableRow v-for="item in store.list.items" :key="item.id"><TableCell><div class="font-medium">{{ item.name }} <Badge v-if="item.archived_at !== null" variant="secondary">{{ $t("pricingSchedulePage.archived") }}</Badge></div><div class="text-xs text-gray-500">{{ item.name_key }}</div></TableCell><TableCell>{{ item.effective_version_id ? `#${item.versions.find(version => version.id === item.effective_version_id)?.version_no}` : $t("pricingSchedulePage.none") }}</TableCell><TableCell>{{ item.future_version_id ? `#${item.versions.find(version => version.id === item.future_version_id)?.version_no}` : $t("pricingSchedulePage.none") }}</TableCell><TableCell>{{ item.current_reference_count }} / {{ item.future_reference_count }}</TableCell><TableCell>{{ formatTimestamp(item.updated_at) }}</TableCell><TableCell><Button variant="outline" size="sm" @click="router.push({ name: RouteName.PricingScheduleEdit, params: { id: item.id } })">{{ $t("pricingSchedulePage.open") }}</Button></TableCell></TableRow>
       </TableBody></Table>
     </div>
     <div v-if="store.list.total > 0" class="flex flex-wrap items-center justify-between gap-2 text-sm text-gray-600"><span>{{ $t("pricingSchedulePage.total", { count: store.list.total }) }}</span><div class="flex items-center gap-2"><Button variant="outline" size="sm" :disabled="page <= 1" @click="apply(page - 1)">{{ $t("pricingSchedulePage.previous") }}</Button><span>{{ page }} / {{ pages }}</span><Button variant="outline" size="sm" :disabled="page >= pages" @click="apply(page + 1)">{{ $t("pricingSchedulePage.next") }}</Button></div></div>

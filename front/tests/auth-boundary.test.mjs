@@ -1249,24 +1249,26 @@ test("runtime auth sources contain no refresh bearer or persistent access contra
 });
 
 test("management and personal layouts share identity actions", async () => {
-  const [layout, settings, menu, accountLayout] = await Promise.all([
+  const [layout, settings, menu, accountLayout, shell] = await Promise.all([
     readFile(new URL("src/layouts/DefaultLayout.vue", ROOT), "utf8"),
     readFile(new URL("src/pages/settings/SettingsPage.vue", ROOT), "utf8"),
     readFile(new URL("src/components/account/IdentityMenu.vue", ROOT), "utf8"),
     readFile(new URL("src/layouts/AccountLayout.vue", ROOT), "utf8"),
+    readFile(new URL("src/layouts/ConsoleShell.vue", ROOT), "utf8"),
   ]);
   const router = await readFile(new URL("src/router/index.ts", ROOT), "utf8");
   const navItems = await readFile(
     new URL("src/router/nav-items.ts", ROOT),
     "utf8",
   );
-  assert.match(layout, /<IdentityMenu/);
-  assert.match(accountLayout, /<IdentityMenu/);
+  assert.match(layout, /<ConsoleShell :items="navItems"/);
+  assert.match(accountLayout, /<ConsoleShell :items="selfNavItems"/);
+  assert.match(shell, /<IdentityMenu/);
   assert.match(menu, /logoutLocalOnlyTitle/);
   assert.equal((menu.match(/@select="handleLogout"/g) ?? []).length, 1);
   assert.doesNotMatch(layout, /handleLogoutAll|RotatePasswordDialog/);
-  assert.match(router, /path: "security"[\s\S]*name: "Security"/);
-  assert.match(router, /path: "\/admin\/settings"[\s\S]*name: "Settings"/);
+  assert.match(router, /path: "security"[\s\S]*name: RouteName.Security/);
+  assert.match(router, /path: "\/admin\/settings"[\s\S]*name: RouteName.Settings/);
   assert.doesNotMatch(navItems, /path: "\/security"/);
   assert.match(settings, /<SecurityPage/);
   assert.match(menu, /Settings[\s\S]*Languages[\s\S]*LogOut/);

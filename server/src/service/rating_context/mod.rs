@@ -1,4 +1,5 @@
 use crate::service::catalog::CatalogService;
+use std::borrow::Cow;
 
 pub(crate) mod accounting;
 use cyder_database::catalog_v2::CatalogV2Repository;
@@ -7,7 +8,7 @@ use cyder_domain::{
     cost::{
         rate_card::CurrencyCode,
         rate_card::{
-            v2::ValidatedPricingPayloadV2,
+            v2::{PricingAdjustmentV2, ValidatedPricingPayloadV2},
             v3::{RateCardVersionAny, ValidatedPricingPayloadV3},
         },
         rating::{
@@ -30,22 +31,52 @@ pub(crate) enum RatingContextFailureKind {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct ValuationPriceFailure {
-    kind: RatingContextFailureKind,
-    valid_until: Option<i64>,
+pub(crate) struct ValuationPriceFailure {
+    pub(crate) kind: RatingContextFailureKind,
+    pub(crate) valid_until: Option<i64>,
 }
 
-struct ValuationPriceResolution {
-    price: cyder_domain::cost::rating::v6::FrozenValuationPrice,
-    valid_until: Option<i64>,
+pub(crate) struct ValuationPriceResolution {
+    pub(crate) price: cyder_domain::cost::rating::v6::FrozenValuationPrice,
+    pub(crate) valid_until: Option<i64>,
 }
 
-async fn resolve_valuation_price(
+pub(crate) async fn resolve_valuation_price(
     catalog: &CatalogService,
     database: &cyder_database::runtime::DatabaseRuntime,
     identity: &UsageComponentIdentity,
     rate_card_id: i64,
     pricing_at: i64,
+) -> Result<ValuationPriceResolution, ValuationPriceFailure> {
+    resolve_valuation_price_inner(catalog, database, identity, rate_card_id, pricing_at, None).await
+}
+
+pub(crate) async fn resolve_valuation_price_from_adjustments(
+    catalog: &CatalogService,
+    database: &cyder_database::runtime::DatabaseRuntime,
+    identity: &UsageComponentIdentity,
+    rate_card_id: i64,
+    pricing_at: i64,
+    adjustments: &[PricingAdjustmentV2],
+) -> Result<ValuationPriceResolution, ValuationPriceFailure> {
+    resolve_valuation_price_inner(
+        catalog,
+        database,
+        identity,
+        rate_card_id,
+        pricing_at,
+        Some(adjustments),
+    )
+    .await
+}
+
+async fn resolve_valuation_price_inner(
+    catalog: &CatalogService,
+    database: &cyder_database::runtime::DatabaseRuntime,
+    identity: &UsageComponentIdentity,
+    rate_card_id: i64,
+    pricing_at: i64,
+    supplied_adjustments: Option<&[PricingAdjustmentV2]>,
 ) -> Result<ValuationPriceResolution, ValuationPriceFailure> {
     let mut valid_until = None;
     let price = async {
@@ -133,9 +164,14 @@ async fn resolve_valuation_price(
                 )
             }
         };
-        let adjustments = CatalogV2Repository::list_adjustments(database, Some(identity.model_id))
-            .await
-            .map_err(|_| RatingContextFailureKind::PricingAdjustmentStore)?;
+        let adjustments = match supplied_adjustments {
+            Some(adjustments) => Cow::Borrowed(adjustments),
+            None => Cow::Owned(
+                CatalogV2Repository::list_adjustments(database, Some(identity.model_id))
+                    .await
+                    .map_err(|_| RatingContextFailureKind::PricingAdjustmentStore)?,
+            ),
+        };
         let next_adjustment = adjustments
             .iter()
             .flat_map(|value| [value.starts_at, value.stopped_at.unwrap_or(value.ends_at)])

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { RouteName } from "@/router/route-names";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
@@ -31,7 +32,7 @@ async function handleLogout() {
   isLoggingOut.value = true;
   try {
     const outcome = await logout();
-    await router.replace({ name: "Login" });
+    await router.replace({ name: RouteName.Login });
     if (!outcome.serverRevocationConfirmed) {
       toastController.warn(t("app.logoutLocalOnlyTitle"), t("app.logoutLocalOnlyDescription"));
     }
@@ -55,13 +56,13 @@ async function handleLogout() {
       </DropdownMenuLabel>
       <DropdownMenuSeparator />
       <DropdownMenuGroup>
-        <DropdownMenuItem v-if="route.name !== 'Account'" @select="router.push({ name: 'Account' })">
+        <DropdownMenuItem v-if="route.name !== RouteName.AccountProfile" @select="router.push({ name: RouteName.AccountProfile })">
           <UserRound />{{ t("account.title") }}
         </DropdownMenuItem>
-        <DropdownMenuItem v-if="auth.subject?.role === 'admin' && !route.path.startsWith('/admin')" @select="router.push({ name: 'Dashboard' })">
+        <DropdownMenuItem v-if="auth.subject?.role === 'admin' && !route.matched.some((record) => record.meta.requiresAdmin)" @select="router.push({ name: RouteName.Dashboard })">
           <Shield />{{ t("account.enterAdmin") }}
         </DropdownMenuItem>
-        <DropdownMenuItem v-if="auth.subject?.role === 'admin' && route.name !== 'Settings'" @select="router.push({ name: 'Settings' })">
+        <DropdownMenuItem v-if="auth.subject?.role === 'admin' && route.name !== RouteName.Settings" @select="router.push({ name: RouteName.Settings })">
           <Settings />{{ t("settingsPage.title") }}
         </DropdownMenuItem>
       </DropdownMenuGroup>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { RouteName } from "@/router/route-names";
 import { computed, onMounted, reactive, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { ExternalLink, Loader2, Save, Search, Unlink } from "lucide-vue-next";
@@ -212,9 +213,9 @@ onMounted(() => {
           size="sm"
           @click="
             router.push({
-              name: 'RateCardEdit',
+              name: RouteName.RateCardEdit,
               params: { id: selectedCard(scene)?.id },
-              query: { returnTo: `/model/edit/${modelId}` },
+              query: { returnRoute: RouteName.Model, returnEdit: String(modelId) },
             })
           "
           ><ExternalLink />{{ $t("common.open") }}</Button

@@ -190,7 +190,7 @@ async fn get_logical_model_availability(
         app_state
             .admin()
             .logical_model
-            .availability(id, query.api_key_id)
+            .availability(app_state.user_model_access(), id, query.api_key_id)
             .await?,
     ))
 }

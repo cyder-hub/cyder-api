@@ -17,9 +17,8 @@ use cyder_database::{
     },
 };
 use cyder_domain::{
-    api_key::{ApiKeyAclRuleInput, hash_api_key},
+    api_key::hash_api_key,
     credit::{AccountCurrency, CreditAdjustmentOperation, ManagerAmountMicros},
-    enums::{Action, RuleScope},
     user::UserUpdateDraft,
 };
 use uuid::Uuid;
@@ -219,6 +218,7 @@ async fn postgres17_user_wallet_adjustment_is_idempotent_and_owned() {
 
 async fn assert_create_and_update(database: &TestDatabase) {
     assert!(transition::apply(database, false).unwrap());
+    transition::install_key_policy_for_test(database, 100).await;
     let input = CreateUserInput {
         username: "operator_1".to_owned(),
         nickname: "First operator".to_owned(),
@@ -339,10 +339,8 @@ async fn assert_create_and_update(database: &TestDatabase) {
         user_id: id,
         name: name.to_owned(),
         description: None,
-        default_action: Action::Allow,
         is_enabled: true,
         expires_at: None,
-        acl_rules: vec![],
         created_at,
     };
     let first_secret = "cyder-alpha-1111";
@@ -635,6 +633,7 @@ async fn assert_legacy_key_auth(database: &TestDatabase) {
         "SELECT CAST(COUNT(*) AS TEXT) AS value FROM manager_credential",
     );
     assert!(transition::apply(database, false).unwrap());
+    transition::install_key_policy_for_test(database, 100).await;
     let old_hash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     let old_key = ApiKeyRepository::get_by_hash(database.runtime().as_ref(), old_hash)
         .await
@@ -661,20 +660,8 @@ async fn assert_legacy_key_auth(database: &TestDatabase) {
             user_id: mapped.user_id,
             name: "child".to_owned(),
             description: Some("same wallet".to_owned()),
-            default_action: Action::Deny,
             is_enabled: true,
             expires_at: None,
-            acl_rules: vec![ApiKeyAclRuleInput {
-                id: None,
-                effect: Action::Allow,
-                scope: RuleScope::Model,
-                provider_id: None,
-                model_id: Some(10),
-                logical_model_id: None,
-                priority: 1,
-                is_enabled: Some(true),
-                description: Some("fixture model".to_owned()),
-            }],
             created_at: 1_700_000_000_004,
         },
         &issuance,
@@ -699,12 +686,12 @@ async fn assert_legacy_key_auth(database: &TestDatabase) {
             .await
             .is_err()
     );
-    assert_eq!(
+    assert_eq!(child.default_action, "DENY");
+    assert!(
         ApiKeyRepository::load_acl_rules(database.runtime().as_ref(), child.id)
             .await
-            .unwrap()[0]
-            .model_id,
-        Some(10)
+            .unwrap()
+            .is_empty()
     );
     assert_eq!(
         UserKeyRepository::get_by_hash(database.runtime().as_ref(), &hash_api_key(child_secret))

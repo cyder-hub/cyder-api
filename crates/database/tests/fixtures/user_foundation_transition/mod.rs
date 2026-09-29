@@ -2,6 +2,18 @@
 
 pub mod v19;
 
+/// Legacy source-Schema tests exercise current User Key commands without
+/// upgrading their frozen migration baseline. Install only the new singleton
+/// policy table those commands require; this is never a production fallback.
+pub async fn install_key_policy_for_test(database: &cyder_database::TestDatabase, limit: i32) {
+    assert!(limit > 0);
+    database.execute_batch(&format!(
+        "CREATE TABLE IF NOT EXISTS user_key_policy (id INTEGER PRIMARY KEY CHECK(id=1),max_keys_per_user INTEGER NOT NULL CHECK(max_keys_per_user>0),revision BIGINT NOT NULL CHECK(revision>=0),updated_at BIGINT NOT NULL CHECK(updated_at>=0));\
+         INSERT INTO user_key_policy(id,max_keys_per_user,revision,updated_at) VALUES(1,{limit},0,0)\
+         ON CONFLICT(id) DO UPDATE SET max_keys_per_user=excluded.max_keys_per_user"
+    )).await.expect("test Key policy fixture");
+}
+
 use std::collections::BTreeMap;
 
 use cyder_database::{TestDatabase, runtime::DatabaseBackendKind};

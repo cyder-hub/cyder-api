@@ -1,7 +1,6 @@
 export * from "./shared";
 export * from "./auth";
 export * from "./dashboard";
-export * from "./apiKeys";
 export * from "./creditAccounts";
 export * from "./fxRates";
 export * from "./providers";
@@ -17,3 +16,6 @@ export * from "./pricingAdjustments";
 export * from "./costAnalysis";
 export * from "./modelDiagnostics";
 export * from "./statistics";
+export * from "./self";
+export * from "./userGroups";
+export * from "./selfKeys";

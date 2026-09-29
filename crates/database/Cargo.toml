@@ -162,3 +162,19 @@ path = "tests/user_login_session.rs"
 [[test]]
 name = "user_login_schema"
 path = "tests/user_login_schema.rs"
+
+[[test]]
+name = "user_console_migration"
+path = "tests/user_console_migration.rs"
+
+[[test]]
+name = "user_group_repository"
+path = "tests/user_group_repository.rs"
+
+[[test]]
+name = "user_key_policy"
+path = "tests/user_key_policy.rs"
+
+[[test]]
+name = "user_console_reads"
+path = "tests/user_console_reads.rs"

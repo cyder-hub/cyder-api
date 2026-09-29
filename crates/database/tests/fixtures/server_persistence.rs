@@ -77,6 +77,13 @@ pub fn install_retained_r105_source(
         .filter(|path| path.is_dir())
         .collect::<Vec<_>>();
     dirs.sort();
+    // This retained-source fixture intentionally ends at the 18-step User
+    // login boundary. The phase-two increment is tested separately.
+    dirs.retain(|path| {
+        !path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().contains("user_console_phase2"))
+    });
     assert_eq!(dirs.len(), 18);
     assert!(
         dirs[11]

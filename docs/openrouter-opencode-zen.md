@@ -3,7 +3,8 @@
 This guide describes the executable R10.4/R10.7 contracts for the `OPENROUTER`
 and `OPENCODE_ZEN` Provider channels. Both are ordinary Cyder channels: the
 administrator supplies one Provider credential, declares Models and operations,
-and governs downstream access with issued API keys and Logical Model ACLs. The
+and governs downstream access with issued API keys and the owning User's Group
+rules for physical and Logical Models. The
 generated [protocol compatibility matrix](protocol-compatibility.md) is the
 machine-validated support inventory.
 

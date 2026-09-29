@@ -46,7 +46,7 @@ test("availability UI consumes the current server evaluator and remains URL-back
   assert.match(drawer, /logical_model\.effective_capabilities/);
   assert.match(drawer, /logical_model\.operations/);
   assert.match(drawer, /api_key_active/);
-  assert.match(drawer, /acl_allowed/);
+  assert.match(drawer, /group_access_allowed/);
   assert.match(drawer, /aria-busy/);
   assert.match(drawer, /role="alert"/);
   assert.doesNotMatch(drawer, /acl_rules|default_action|model_kind/);
@@ -62,7 +62,7 @@ test("availability copy is bilingual", async () => {
     assert.ok(availability.title);
     assert.ok(availability.apiKeyNotEvaluated);
     assert.ok(availability.apiKeyActive);
-    assert.ok(availability.aclAllowed);
+    assert.ok(availability.groupAccessAllowed);
     assert.ok(availability.executable);
     assert.ok(availability.blocked);
   }

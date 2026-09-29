@@ -3,12 +3,14 @@ mod fixture;
 
 use cyder_database::{
     CandidateFailure, TestDatabase,
+    startup::StartupDatabaseConnection,
     user_auth::{
         CreateAuthenticatedUserInput, NewUserSession, RecoveryFailurePoint, RefreshRotation,
         UserAuthRepository, UserRecoveryRepository, UserSessionRepository,
     },
 };
 use cyder_domain::credit::{AccountCurrency, ManagerAmountMicros};
+use std::time::Duration;
 
 use fixture::foundation::accounting::snapshot::rows;
 
@@ -44,6 +46,15 @@ async fn prepared(database: &TestDatabase) -> (i64, i64) {
         database
             .apply_candidate_user_login(AccountCurrency::Usd, NOW * 1000, CandidateFailure::None)
             .unwrap()
+    );
+    drop(
+        StartupDatabaseConnection::establish_with_id_generator_and_currency(
+            database.database_url(),
+            Duration::from_secs(5),
+            database.runtime().id_generator().as_ref(),
+            AccountCurrency::Usd,
+        )
+        .expect("session fixture should advance to the current group schema"),
     );
     let a = UserAuthRepository::create_user(database, user_input("session_alice"))
         .await

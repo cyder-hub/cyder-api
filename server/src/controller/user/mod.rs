@@ -558,10 +558,8 @@ mod tests {
                 CreateUserKeyRequest {
                     name: "linked-key".into(),
                     description: None,
-                    default_action: Action::Allow,
                     is_enabled: true,
                     expires_at: None,
-                    acl_rules: vec![],
                 },
             )
             .await

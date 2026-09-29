@@ -13,6 +13,7 @@ import {
   safeFxProviderErrorKey,
 } from "../src/pages/fx-rate/composables/fxRateState.ts";
 import { navItems } from "../src/router/nav-items.ts";
+import { RouteName } from "../src/router/route-names.ts";
 
 const ROOT = new URL("../", import.meta.url);
 const readSource = (path) => readFile(new URL(path, ROOT), "utf8");
@@ -101,10 +102,10 @@ test("FX history is available from Settings while services and stale guards rema
     readSource("src/pages/fx-rate/FxRatePage.vue"),
     readSource("src/pages/settings/components/SettingsFxSection.vue"),
   ]);
-  const nav = navItems.find((item) => item.path === "/fx-rate");
+  const nav = navItems.find((item) => item.name === RouteName.FxRate);
   assert.equal(nav, undefined);
-  assert.match(router, /path:\s*"fx-rate"[\s\S]*name:\s*"FxRate"/);
-  assert.match(router, /name:\s*"FxRate"[\s\S]*redirect:\s*\(to\)\s*=>[\s\S]*name:\s*"Settings"[\s\S]*query:\s*to\.query/);
+  assert.match(router, /path:\s*"fx-rate"[\s\S]*name:\s*RouteName.FxRate/);
+  assert.match(router, /name:\s*RouteName.FxRate[\s\S]*redirect:\s*\(to\)\s*=>[\s\S]*name:\s*RouteName.Settings[\s\S]*query:\s*to\.query/);
   assert.match(settings, /<FxRatePage v-if="open" embedded/);
   assert.match(settings, /sm:max-w-\[min\(96rem,calc\(100vw-2rem\)\)\]/);
   assert.match(settings, /min-h-0 flex-1 overflow-y-auto/);

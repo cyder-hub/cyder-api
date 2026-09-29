@@ -5,7 +5,6 @@ import type {
   CreditReplenishmentMode,
   CreditReplenishmentPlan,
 } from "./creditAccounts";
-import type { ApiKeyAction, ApiKeyAclRule, ApiKeyAclRulePayload } from "./apiKeys";
 
 export interface UserWallet {
   account_id: number;
@@ -89,7 +88,6 @@ export interface UserKey {
   user_id: number;
   name: string;
   description: string | null;
-  default_action: ApiKeyAction;
   revision: number;
   credential_id: number;
   key_prefix: string;
@@ -103,15 +101,13 @@ export interface UserKeyOption {
   key: UserKey;
   owner: Pick<User, "id" | "username" | "nickname" | "is_enabled">;
 }
-export interface UserKeyDetail { key: UserKey; acl_rules: ApiKeyAclRule[] }
+export interface UserKeyDetail { key: UserKey }
 export interface UserKeyIssued { key: UserKey; api_key: string }
 export interface CreateUserKeyPayload {
   name: string;
   description: string | null;
-  default_action: ApiKeyAction;
   is_enabled: boolean;
   expires_at: number | null;
-  acl_rules: ApiKeyAclRulePayload[];
 }
 export interface UpdateUserKeyPayload extends CreateUserKeyPayload {
   expected_revision: number;

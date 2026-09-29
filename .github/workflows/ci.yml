@@ -302,6 +302,19 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      user_console_postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: cyder_user_console_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: cyder_user_console_test
+        ports:
+          - 5435:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cyder_user_console_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -378,6 +391,21 @@ jobs:
             exit 1
           fi
           cargo test --locked -p cyder-api service::auth::tests::postgres17 -- --ignored --test-threads=1
+
+      - name: Run User console PostgreSQL 17 contracts
+        env:
+          CYDER_TEST_POSTGRES_URL: postgres://postgres:cyder_user_console_test@127.0.0.1:5435/cyder_user_console_test
+        shell: bash
+        run: |
+          set -euo pipefail
+          for target in user_console_migration user_group_repository user_key_policy user_console_reads; do
+            listing="$(cargo test --locked -p cyder-database --test "$target" postgres17_ -- --ignored --list)"
+            if ! grep -Eq 'postgres17_.*: test' <<< "$listing"; then
+              echo "No User console PostgreSQL 17 tests were selected in $target" >&2
+              exit 1
+            fi
+            cargo test --locked -p cyder-database --test "$target" postgres17_ -- --ignored --test-threads=1
+          done
 
   s3-conformance:
     needs: detect-changes
@@ -500,6 +528,11 @@ jobs:
     if: needs.detect-changes.outputs.run_migration_smoke == 'true' || needs.detect-changes.outputs.run_frontend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    services:
+      user_console_redis:
+        image: redis:7
+        ports:
+          - 6379:6379
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -535,6 +568,19 @@ jobs:
             exit 1
           fi
           CHROME_BIN="$chrome_bin" node front/tests/browser/user-login-routing-smoke.mjs
+
+      - name: Run User console and account routing browser smokes
+        shell: bash
+        run: |
+          set -euo pipefail
+          chrome_bin="$(command -v google-chrome || command -v chromium || true)"
+          if [[ -z "$chrome_bin" ]]; then
+            echo "Chrome is required for the User console browser gate" >&2
+            exit 1
+          fi
+          CHROME_BIN="$chrome_bin" node front/tests/browser/account-routing-smoke.mjs
+          CHROME_BIN="$chrome_bin" node front/tests/browser/user-console-phase2-smoke.mjs
+          CHROME_BIN="$chrome_bin" node front/tests/browser/user-console-phase2-smoke.mjs --redis-url=redis://127.0.0.1:6379/
 
   docker-smoke:
     needs: detect-changes

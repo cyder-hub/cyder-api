@@ -374,11 +374,11 @@ async fn downstream_api_execution_aliases_share_rpm_and_acl_governance() {
         &fixture,
         UpdateApiKeyMetadataPayload {
             rate_limit_rpm: Some(None),
-            default_action: Some(cyder_domain::enums::Action::Deny),
             ..Default::default()
         },
     )
     .await;
+    fixture.revoke_group_access().await;
     let (denied, denied_id) = fixture.post_json("/chat/completions", body).await;
     assert_eq!(denied.status(), StatusCode::FORBIDDEN);
     assert_eq!(upstream.requests().await.len(), 1);

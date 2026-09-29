@@ -1,20 +1,16 @@
+use cyder_database::user_group::GroupAccessSnapshot;
 use thiserror::Error;
 
-use crate::{
-    service::{
-        cache::types::{
-            CacheApiKey, CacheLogicalModel, CacheModel, CacheModelsCatalog, CacheProvider,
-        },
-        channel_planner::{
-            ChannelPlanningFailure, StaticChannelApiCandidate, StaticChannelApiInput,
-            evaluate_static_channel_apis,
-        },
+use crate::service::{
+    cache::types::{CacheApiKey, CacheLogicalModel, CacheModel, CacheModelsCatalog, CacheProvider},
+    channel_planner::{
+        ChannelPlanningFailure, StaticChannelApiCandidate, StaticChannelApiInput,
+        evaluate_static_channel_apis,
     },
-    utils::acl::{ACL_EVALUATOR, AclDecision, AclDecisionOrigin},
 };
 use cyder_domain::{
     api_key::{ApiKeyAuthenticationState, classify_api_key_authentication_snapshot},
-    enums::{Action, DownstreamProtocol, RequestOperation},
+    enums::{DownstreamProtocol, RequestOperation},
     logical_model::{
         AvailabilityCellConclusion, AvailabilityCellKey, AvailabilityCellResult,
         AvailabilityReasonCode, AvailabilityStage, AvailabilityStageDecision,
@@ -22,6 +18,10 @@ use cyder_domain::{
         availability_cell_spec,
     },
     request_patch::RequestPatchEvaluation,
+    user_group::{
+        LayerDecision, ModelAccessDecision, ModelAccessTarget, PhysicalModelIdentity,
+        evaluate_user_model_access,
+    },
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,7 +36,13 @@ pub struct ModelAvailabilityApiKeyEvaluation {
     pub api_key_id: i64,
     pub name: String,
     pub state: ModelAvailabilityApiKeyState,
-    pub acl_decision: AclDecision,
+    pub group_access_decision: Option<ModelAccessDecision>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ModelAvailabilityGroupAccess<'a> {
+    pub user_id: i64,
+    pub snapshot: &'a GroupAccessSnapshot,
 }
 
 /// Static directory result. `candidate_apis` is intentionally plural and is
@@ -65,6 +71,7 @@ pub struct ModelAvailabilityInput<'a> {
     pub public_name: &'a LogicalPublicNameEntry,
     pub cell: AvailabilityCellKey,
     pub api_key: Option<&'a CacheApiKey>,
+    pub group_access: Option<ModelAvailabilityGroupAccess<'a>>,
     pub now_ms: i64,
 }
 
@@ -140,6 +147,10 @@ pub enum ModelAvailabilityInvariantError {
     PublicNameFamilyMismatch,
     #[error("selected API key snapshot cannot represent a deleted key")]
     InvalidApiKeySnapshot,
+    #[error("selected API key requires a trusted User group access snapshot")]
+    MissingGroupAccess,
+    #[error("resolved model access target has an invalid stable identity")]
+    InvalidAccessTarget,
 }
 
 #[derive(Debug, Clone)]
@@ -187,9 +198,58 @@ pub fn evaluate_model_availability(
             AvailabilityReasonCode::LogicalModelDisabled
         },
     );
-    let (api_key_stage, api_key_evaluation, api_key_active, acl_stage, acl_allowed) =
-        evaluate_api_key(input.api_key, logical_model.id, input.now_ms)?;
     let (target_stage, resolved_target) = resolve_physical_target(input.catalog, logical_model);
+    let (api_key_stage, mut api_key_evaluation, api_key_active) =
+        evaluate_api_key(input.api_key, input.now_ms)?;
+    let (group_stage, group_allowed) = match (input.api_key, input.group_access) {
+        (None, _) => (
+            decision(
+                AvailabilityStage::GroupAccess,
+                AvailabilityStageStatus::NotEvaluated,
+                AvailabilityReasonCode::GroupAccessNotEvaluated,
+            ),
+            true,
+        ),
+        (Some(_), None) => return Err(ModelAvailabilityInvariantError::MissingGroupAccess),
+        (Some(_), Some(access)) => {
+            if let Some(target) = resolved_target.as_ref() {
+                let physical = PhysicalModelIdentity::try_new(target.provider.id, target.model.id)
+                    .map_err(|_| ModelAvailabilityInvariantError::InvalidAccessTarget)?;
+                let target = ModelAccessTarget::logical(logical_model.id, physical)
+                    .map_err(|_| ModelAvailabilityInvariantError::InvalidAccessTarget)?;
+                let result = evaluate_user_model_access(
+                    access.user_id,
+                    &access.snapshot.members,
+                    &access.snapshot.groups,
+                    target,
+                );
+                if let Some(key) = api_key_evaluation.as_mut() {
+                    key.group_access_decision = Some(result);
+                }
+                (
+                    decision(
+                        AvailabilityStage::GroupAccess,
+                        if result.is_allowed() {
+                            AvailabilityStageStatus::Passed
+                        } else {
+                            AvailabilityStageStatus::Blocked
+                        },
+                        group_reason(result),
+                    ),
+                    result.is_allowed(),
+                )
+            } else {
+                (
+                    decision(
+                        AvailabilityStage::GroupAccess,
+                        AvailabilityStageStatus::NotEvaluated,
+                        AvailabilityReasonCode::GroupAccessTargetUnavailable,
+                    ),
+                    false,
+                )
+            }
+        }
+    };
 
     let operation_supported = resolved_target.as_ref().is_some_and(|target| {
         target.model.supports_operation(input.cell.operation())
@@ -308,7 +368,7 @@ pub fn evaluate_model_availability(
     let trace = vec![
         logical_state,
         api_key_stage,
-        acl_stage,
+        group_stage,
         target_stage,
         operation_stage,
         channel_stage,
@@ -334,10 +394,10 @@ pub fn evaluate_model_availability(
     let directory_visible = plan_executable && cell_spec.directory_bearing && suffix_exposed;
     let request_usable = input
         .api_key
-        .map(|_| plan_executable && api_key_active && acl_allowed);
+        .map(|_| plan_executable && api_key_active && group_allowed);
     let request_directory_visible = input
         .api_key
-        .map(|_| directory_visible && api_key_active && acl_allowed);
+        .map(|_| directory_visible && api_key_active && group_allowed);
     let conclusion = if !cell_applicable {
         AvailabilityCellConclusion::NotApplicable
     } else if plan_executable && request_usable.unwrap_or(true) {
@@ -395,14 +455,11 @@ fn validate_public_name_family(
 
 fn evaluate_api_key(
     api_key: Option<&CacheApiKey>,
-    logical_model_id: i64,
     now_ms: i64,
 ) -> Result<
     (
         AvailabilityStageDecision,
         Option<ModelAvailabilityApiKeyEvaluation>,
-        bool,
-        AvailabilityStageDecision,
         bool,
     ),
     ModelAvailabilityInvariantError,
@@ -415,12 +472,6 @@ fn evaluate_api_key(
                 AvailabilityReasonCode::ApiKeyNotSelected,
             ),
             None,
-            true,
-            decision(
-                AvailabilityStage::LogicalAcl,
-                AvailabilityStageStatus::NotEvaluated,
-                AvailabilityReasonCode::LogicalAclNotEvaluated,
-            ),
             true,
         ));
     };
@@ -460,50 +511,31 @@ fn evaluate_api_key(
             return Err(ModelAvailabilityInvariantError::InvalidApiKeySnapshot);
         }
     };
-    let acl_decision = ACL_EVALUATOR.evaluate_logical(
-        &api_key.name,
-        &api_key.default_action,
-        &api_key.acl_rules,
-        logical_model_id,
-    );
-    let allowed = acl_decision.is_allowed();
-    let acl_stage = decision(
-        AvailabilityStage::LogicalAcl,
-        if allowed {
-            AvailabilityStageStatus::Passed
-        } else {
-            AvailabilityStageStatus::Blocked
-        },
-        acl_reason(&acl_decision),
-    );
     Ok((
         key_stage,
         Some(ModelAvailabilityApiKeyEvaluation {
             api_key_id: api_key.id,
             name: api_key.name.clone(),
             state,
-            acl_decision,
+            group_access_decision: None,
         }),
         active,
-        acl_stage,
-        allowed,
     ))
 }
 
-fn acl_reason(decision: &AclDecision) -> AvailabilityReasonCode {
-    match (&decision.origin, &decision.effect) {
-        (AclDecisionOrigin::Rule { .. }, Action::Allow) => {
-            AvailabilityReasonCode::LogicalAclAllowedByRule
-        }
-        (AclDecisionOrigin::Rule { .. }, Action::Deny) => {
-            AvailabilityReasonCode::LogicalAclDeniedByRule
-        }
-        (AclDecisionOrigin::Default, Action::Allow) => {
-            AvailabilityReasonCode::LogicalAclAllowedByDefault
-        }
-        (AclDecisionOrigin::Default, Action::Deny) => {
-            AvailabilityReasonCode::LogicalAclDeniedByDefault
-        }
+fn group_reason(decision: ModelAccessDecision) -> AvailabilityReasonCode {
+    let layers = [
+        decision.physical,
+        decision.logical.unwrap_or(LayerDecision::DefaultAllow),
+    ];
+    if layers.contains(&LayerDecision::ExplicitDeny) {
+        AvailabilityReasonCode::GroupAccessDeniedByRule
+    } else if layers.contains(&LayerDecision::Deny) {
+        AvailabilityReasonCode::GroupAccessDeniedByDefault
+    } else if layers.contains(&LayerDecision::ExplicitAllow) {
+        AvailabilityReasonCode::GroupAccessAllowedByRule
+    } else {
+        AvailabilityReasonCode::GroupAccessAllowedByDefault
     }
 }
 

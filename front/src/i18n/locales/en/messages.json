@@ -7,8 +7,7 @@
     "wallet": "Shared wallet", "consumed": "Consumed", "adjustWallet": "Adjust wallet", "negativeBalance": "Balance is negative; new billable requests may be blocked.", "unknownExposure": "{count} requests have unknown exposure.", "operation": "Operation", "add": "Add", "deduct": "Deduct", "setTo": "Set balance to", "amount": "Amount", "reason": "Reason", "invalidAdjustment": "Enter a valid amount and reason.", "walletUpdated": "Wallet updated.",
     "usageSummary": "Usage summary", "lastThirtyDays": "Last 30 days in the gateway timezone", "viewUsage": "View usage", "usageUnavailable": "Usage summary is unavailable.", "knownTokens": "Known token lower bound", "knownWalletDebit": "Known wallet debit",
     "plan": "Replenishment plan", "noPlan": "No plan configured.", "nextGrant": "Next scheduled time", "createPlan": "Create plan", "editPlan": "Edit plan", "disablePlan": "Disable plan", "disablePlanConfirm": "Disable this replenishment plan?", "planDisabled": "Plan disabled.", "planSaved": "Plan saved.", "invalidPlan": "Check the plan amounts and interval.",
-    "keys": "Keys", "keyCount": "{count} Keys", "noKeys": "This user has no Keys yet.", "issueKey": "Issue Key", "editKey": "Edit Key", "manageKey": "Manage Key", "keyName": "Key name", "keyDescription": "Description", "defaultAction": "Default action", "allow": "Allow", "deny": "Deny", "expiresAt": "Expires", "invalidKeyName": "Enter a Key name.", "descriptionTooLong": "Description must be at most 500 characters.", "invalidExpiry": "Enter a valid expiration time.", "acl": "Access rules", "aclHelp": "Rules run in order. Leave the list empty to use the default action.", "addRule": "Add rule", "removeRule": "Remove", "ruleEffect": "Rule effect", "ruleTarget": "Rule target type", "provider": "Provider", "model": "Model", "logicalModel": "Logical model", "targetId": "Target ID", "chooseTarget": "Choose target", "unavailableTarget": "Unavailable target #{id}", "targetsUnavailable": "Could not load ACL targets.", "invalidAclTarget": "Each rule needs a valid target.", "ruleEnabled": "Rule enabled", "ruleNote": "Rule note", "noRules": "No access rules.",
-    "reveal": "Reveal", "rotate": "Rotate", "revoke": "Revoke", "setSecret": "Set secret", "revealConfirm": "Reveal {name}'s secret?", "rotateConfirm": "Rotate {name}'s secret? The old credential stops working.", "revokeConfirm": "Revoke {name}? This Key will stop working.", "keyRevoked": "Key revoked.", "keyEnabledSaved": "Key saved and enabled.", "keyDisabledSaved": "Key saved and disabled.", "newSecret": "New secret", "secretTitle": "Key secret", "secretOneTime": "Copy this secret now. It cannot be revealed again.", "secretRecoverable": "Copy this secret to the downstream client.", "copy": "Copy", "copied": "Copied.", "copyFailed": "Could not copy. Select and copy the secret manually.", "secretAcknowledge": "I have saved the secret"
+    "keys": "Keys", "keyCount": "{count} Keys", "noKeys": "This user has no Keys yet.", "issueKey": "Issue Key", "editKey": "Edit Key", "manageKey": "Manage Key", "keyName": "Key name", "keyDescription": "Description", "expiresAt": "Expires", "invalidKeyName": "Enter a Key name.", "descriptionTooLong": "Description must be at most 500 characters.", "invalidExpiry": "Enter a valid expiration time.",     "reveal": "Reveal", "rotate": "Rotate", "revoke": "Revoke", "setSecret": "Set secret", "revealConfirm": "Reveal {name}'s secret?", "rotateConfirm": "Rotate {name}'s secret? The old credential stops working.", "revokeConfirm": "Revoke {name}? This Key will stop working.", "keyRevoked": "Key revoked.", "keyEnabledSaved": "Key saved and enabled.", "keyDisabledSaved": "Key saved and disabled.", "newSecret": "New secret", "secretTitle": "Key secret", "secretOneTime": "Copy this secret now. It cannot be revealed again.", "secretRecoverable": "Copy this secret to the downstream client.", "copy": "Copy", "copied": "Copied.", "copyFailed": "Could not copy. Select and copy the secret manually.", "secretAcknowledge": "I have saved the secret"
   },
   "legacyScheduleCheck": {
     "entry": "Legacy schedule check", "title": "Legacy schedule check", "run": "Run check", "scopeTitle": "Configuration transition check", "scope": "Scans every Rate Card and version, including unbound and archived cards. Only V2 inline periodic versions are listed.", "notDeletionPermit": "Ready means no current or future legacy periodic version at the check time. It does not permit old table deletion or prove that in-flight requests have drained.",
@@ -883,6 +882,31 @@
     "signedIn": "Signed in",
     "forbiddenTitle": "You cannot access this page",
     "forbiddenDescription": "This page is available to the administrator."
+  },
+  "selfConsole": {
+    "home": "Home",
+    "records": "My records",
+    "models": "Channels and models",
+    "keys": "API keys",
+    "preparing": "This view is being prepared."
+  },
+  "selfKeys": {
+    "title": "My API keys", "create": "Create Key", "name": "Name", "description": "Description", "expiresAt": "Expires", "expiryHelp": "Optional. Leave empty for no expiry; a selected time must be in the future.", "capacity": "{count} of {max} Keys in use", "atLimit": "At the limit: creation is unavailable, but existing Keys can still be rotated.", "overLimit": "Above the current limit: creation and rotation are unavailable until the Key count falls within it.", "empty": "No Keys yet.", "loadFailed": "Could not load your Keys.", "invalidDraft": "Enter a name of at most 120 characters, a description of at most 500 characters, and a future expiry if set.", "rotate": "Rotate", "revoke": "Revoke", "rotateConfirm": "Rotate {name}?", "rotateImpact": "The old credential will stop working. A new credential appears once. Disabled state and expiry stay unchanged.", "revokeConfirm": "Revoke {name}?", "revokeImpact": "This Key stops working. Its historical requests remain visible.", "revoked": "Key revoked.", "commandUncertain": "The command could not be confirmed. Check the current Key list before manually trying again; the command will not be replayed automatically.", "secretTitle": "Save this Key now", "secretOneTime": "This full credential is shown only in this success dialog. Store it securely before closing.", "copy": "Copy Key", "copied": "Key copied.", "copyFailed": "Could not copy the Key. Select and copy it manually before closing.", "acknowledge": "I've saved it", "status": { "ACTIVE": "Active", "DISABLED": "Disabled", "EXPIRED": "Expired" }
+  },
+  "selfHome": {
+    "account": "Account", "balance": "Available balance", "keys": "API Keys", "resources": "Available resources", "providerModelCount": "{providers} providers · {models} models", "rpm": "Requests per minute", "concurrency": "Concurrent requests", "unlimited": "Unlimited", "statistics": "My usage", "today": "Today", "lifetime": "All time", "requests": "Requests", "inputTokens": "Input tokens", "outputTokens": "Output tokens", "walletDebit": "Wallet debit", "unknown": "Unknown", "freshness": "Projection: {state}", "mayLag": "Some values may be delayed or incomplete.", "rebuilding": "Statistics are rebuilding. Totals will return when the projection is ready.", "trend": "Today's five-minute trend", "bucket": "Five-minute interval", "trendHelp": "Point at the chart for exact values; known token and debit values may be lower bounds.", "quickUse": "Quick use", "responsesNote": "Responses uses the OpenAI base. Copy a base URL, then use your issued API Key in your client.", "copy": "Copy URL", "copied": "URL copied.", "copyFailed": "Could not copy the URL.", "loadFailed": "Could not refresh all personal data. The last values from this account remain visible.", "projection": { "READY": "Ready", "BUILDING": "Rebuilding", "LAGGING": "Delayed" }, "metric": { "REQUESTS": "Requests", "TOKENS": "Known tokens", "WALLET": "Known wallet debit" }, "base": { "aggregate": "Aggregate", "openai": "OpenAI and Responses", "anthropic": "Anthropic", "gemini": "Gemini" }
+  },
+  "selfRecords": {
+    "all": "All", "model": "Physical model", "logical": "Logical model", "status": "Status", "source": "Request source", "operation": "Operation", "protocol": "Downstream protocol", "from": "From", "toExclusive": "Before (exclusive)", "advanced": "Advanced filters", "apply": "Apply filters", "reset": "Reset", "searchModels": "Search historical models", "search": "Search", "moreModels": "More models", "optionsFailed": "Could not load model options.", "loadFailed": "Could not load your records.", "empty": "No records match these filters.", "unknown": "Unknown", "tokens": "Input / output tokens", "duration": "Duration", "debit": "Actual wallet debit", "time": "Time", "pageCount": "Page {page} · {total} records", "previous": "Previous", "next": "Next", "invalidTime": "Enter a valid time range; the end must be after the start.", "detail": "Request overview", "detailFailed": "This record was not found or could not be loaded.", "requestId": "Request ID", "key": "API Key used", "physical": "Physical model", "quantities": "Recorded usage", "valuation": "Proven unit prices", "valuationNote": "Frozen original-currency valuation. These lines are not the wallet debit; the actual debit appears above.", "noEvidence": "No recorded evidence.", "unitPrice": "Pricing quantity {quantity} · unit {currency} {price}", "statusValue": { "SUCCESS": "Success", "ERROR": "Error", "CANCELLED": "Cancelled" }, "sourceValue": { "STANDARD": "Standard", "ADMIN_DIAGNOSTIC": "Administrator diagnostic" }, "consumption": { "DEBITED": "Debited", "ZERO": "Zero debit", "NOT_CHARGED": "Not charged", "UNSETTLED": "Unsettled", "UNKNOWN": "Unknown" }
+  },
+  "selfModels": {
+    "search": "Search", "searchPlaceholder": "Model or logical name", "providers": "Providers ({count})", "noProviders": "No visible providers.", "allBilling": "All billing", "free": "Free", "paid": "Paid", "onlyLogical": "Has logical name", "reset": "Reset", "cards": "Cards", "table": "Table", "provider": "Provider", "model": "Physical model", "billing": "Billing", "callNames": "Callable names", "copy": "Copy", "copied": "Name copied.", "copyFailed": "Could not copy the name.", "moreNames": "+{count} names", "noCallableNames": "No callable names.", "empty": "No visible models match these filters.", "loadFailed": "Could not load your model directory.", "pageCount": "Page {page} · {total} models", "previous": "Previous", "next": "Next", "price": "Price details", "priceFailed": "Could not load current prices. Access or price conditions may have changed.", "quotedAt": "Quoted at", "currency": "Currency", "profile": "Current profile", "adjustment": "Effective adjustment", "effectiveFrom": "Effective from", "validUntil": "Known until", "tierBasis": "Tier basis", "tierFrom": "Tier from {quantity}", "trigger": "Charge trigger", "pricingQuantity": "Per {quantity} priced units", "spec": "Specification", "otherSpec": "Unmatched specification", "otherMeter": "Other usage", "perUnit": "Per {quantity} units", "unknownSpec": "Unspecified image specification", "unmatchedUnpriced": "No price configured", "priceNote": "Current conditions in the Rate Card currency. Final charges depend on actual request usage, tier and specification; this is not a total-price promise.", "unknown": "Unknown", "priceStatus": { "FREE": "Free", "METERED": "Metered", "PRICE_UNAVAILABLE": "Price unavailable" }
+  },
+  "userGroups": {
+    "title": "User groups", "create": "Create group", "edit": "Edit", "delete": "Delete", "name": "Name", "description": "Description", "enabled": "Enabled", "disabled": "Disabled", "disable": "Disable", "allow": "Allow", "deny": "Deny", "provider": "Provider", "model": "Model", "logicalModel": "Logical model", "rules": "Model access rules", "addRule": "Add rule", "removeRule": "Remove", "chooseTarget": "Choose by name", "noTargets": "No targets are available.", "denyPrecedence": "DENY always wins over ALLOW. Rule order does not matter.", "duplicateRule": "This rule is already present.", "invalidDraft": "Enter a name and review the rules.", "unavailableTarget": "Unavailable target #{id}", "unavailableProvider": "Unavailable provider", "unavailableGroup": "Unavailable group #{id}", "unavailable": "Unavailable", "removeUnavailableMembership": "Remove unavailable groups before saving the membership set.", "defaultAction": "Default action", "defaultBadge": "Default for new users", "currentDefault": "Current default", "noDefault": "None", "defaultHelp": "Only future users join the default group. Existing memberships do not change.", "setDefault": "Set as default", "clearDefault": "Clear default", "clearDefaultConfirm": "Clear the default group?", "clearDefaultImpact": "New users will not join any group automatically. Existing memberships remain unchanged.", "disableConfirm": "Disable this group?", "disableImpact": "This group will stop contributing ALLOW and DENY rules. Effective access for existing members may expand or shrink.", "disableDefaultImpact": "The default will be cleared and new users will not join automatically. Existing memberships remain, but effective access may expand or shrink when this group's DENY rules stop applying.", "deleteConfirm": "Delete {name}?", "deleteImpact": "Existing membership rows remain, but this group's ALLOW and DENY rules stop applying. Effective access may expand or shrink.", "deleteDefaultImpact": "The default will be cleared and new users will not join automatically. Existing memberships remain, but effective access may expand or shrink when this group's DENY rules stop applying.", "empty": "No groups have been created.", "loadFailed": "Could not load groups.", "targetLoadFailed": "Could not load rule targets.", "saveFailed": "Could not save the group.", "deleteFailed": "Could not delete the group.", "saved": "Group saved.", "deleted": "Group deleted.", "defaultSaved": "Default group updated.", "conflict": "The access policy changed. Current data was reloaded; review it before trying again.", "membershipTitle": "Group membership", "membershipHelp": "A User inherits model access from all assigned, enabled groups.", "editMembership": "Edit groups", "noMembership": "No groups assigned.", "membershipConfirm": "Replace this User's groups?", "membershipImpact": "Model access may expand or shrink. DENY rules win across groups. Wallet and admission limits are unchanged.", "saveMembership": "Save groups", "membershipSaved": "Groups saved.", "membershipFailed": "Could not save groups."
+  },
+  "userKeyPolicy": {
+    "title": "API Key limit", "limit": "Maximum active Keys per User", "current": "Current limit: {count}", "default": "Program default: {count}", "impact": "Existing Keys stay valid. Users at the limit cannot issue new Keys; users above the limit cannot rotate until their count falls within it.", "confirm": "Change the Key limit?", "save": "Save limit", "saved": "Key limit saved.", "invalid": "Enter a positive whole number.", "loadFailed": "Could not load the Key limit.", "saveFailed": "Could not save the Key limit.", "conflict": "The limit changed on the server. The current value was reloaded; review it before saving again."
   },
   "app": {
     "header": "AI Gateway Manager",
@@ -2620,7 +2644,7 @@
   "logicalModelPage": {
     "title": "Logical Models",
     "description": "Expose stable public model names while each entry keeps one immutable physical target.",
-    "help": "Logical names use an independent API Key ACL namespace. Renaming or disabling an entry does not change its physical target, and target switching or deletion is not part of this stage.",
+    "help": "Logical names use their owner User's group access. Renaming or disabling an entry does not change its physical target.",
     "helpLabel": "Logical Model behavior",
     "loading": "Loading Logical Models...",
     "loadFailed": "Failed to load Logical Models: {error}",
@@ -2651,17 +2675,17 @@
       "model": "Model",
       "targetState": "Provider and model",
       "directAccess": "Direct access",
-      "apiKeyTitle": "API Key and Logical ACL",
-      "apiKeyNotEvaluated": "Select an API Key to evaluate its state and Logical Model ACL. Configuration-only results remain distinct from request usability.",
+      "apiKeyTitle": "API Key and User group access",
+      "apiKeyNotEvaluated": "Select an API Key to evaluate its state and its User's group access. Configuration-only results remain distinct from request usability.",
       "apiKey": "API Key",
       "apiKeyResult": "API Key result",
       "apiKeyActive": "Key active",
-      "aclAllowed": "Logical ACL allowed",
+      "groupAccessAllowed": "User group access allowed",
       "executable": "Executable",
       "blocked": "Blocked",
       "stale": "This result may be stale; retry to refresh it.",
       "keyState": "Key state",
-      "aclDecision": "Logical ACL",
+      "aclDecision": "User group access",
       "matchedRule": "Matched rule",
       "familyTitle": "Protocol and operation cells",
       "familyDescription": "The backend evaluates the complete family once. Choose one public name to inspect its cells and traces.",
@@ -2699,7 +2723,7 @@
       "stages": {
         "LOGICAL_MODEL_STATE": "Logical Model state",
         "API_KEY_STATE": "API Key state",
-        "LOGICAL_ACL": "Logical ACL",
+        "GROUP_ACCESS": "User group access",
         "TARGET_RESOLUTION": "Target resolution",
         "OPERATION_CAPABILITY": "Operation capability",
         "CHANNEL_API_AVAILABILITY": "Channel API availability",
@@ -2712,11 +2736,12 @@
         "API_KEY_ACTIVE": "API Key is active",
         "API_KEY_DISABLED": "API Key is disabled",
         "API_KEY_EXPIRED": "API Key is expired",
-        "LOGICAL_ACL_NOT_EVALUATED": "Logical ACL was not evaluated",
-        "LOGICAL_ACL_ALLOWED_BY_RULE": "Allowed by a Logical ACL rule",
-        "LOGICAL_ACL_DENIED_BY_RULE": "Denied by a Logical ACL rule",
-        "LOGICAL_ACL_ALLOWED_BY_DEFAULT": "Allowed by the default ACL action",
-        "LOGICAL_ACL_DENIED_BY_DEFAULT": "Denied by the default ACL action",
+        "GROUP_ACCESS_NOT_EVALUATED": "User group access was not evaluated",
+        "GROUP_ACCESS_ALLOWED_BY_RULE": "Allowed by a User group rule",
+        "GROUP_ACCESS_DENIED_BY_RULE": "Denied by a User group rule",
+        "GROUP_ACCESS_ALLOWED_BY_DEFAULT": "Allowed by a User group default",
+        "GROUP_ACCESS_DENIED_BY_DEFAULT": "Denied by User group defaults",
+        "GROUP_ACCESS_TARGET_UNAVAILABLE": "Physical target is unavailable for group access evaluation",
         "TARGET_RESOLVED": "Physical target resolved",
         "TARGET_PROVIDER_MISSING": "Target Provider is missing",
         "TARGET_PROVIDER_DISABLED": "Target Provider is disabled",

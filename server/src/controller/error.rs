@@ -58,6 +58,15 @@ pub enum ManagerApiError {
     PricingScheduleReferenced(Vec<cyder_database::pricing_schedule::ReferencingRateCardVersion>),
     PricingScheduleRevisionConflict,
     RuntimeSyncFailed(ManagerRuntimeSyncResource),
+    UserGroupRevisionConflict,
+    UserGroupNameConflict,
+    UserModelAccessRevisionConflict,
+    UserModelAccessUnavailable,
+    UserKeyPolicyRevisionConflict,
+    UserKeyLimitExceeded {
+        active_key_roots: i64,
+        max_keys_per_user: i32,
+    },
     Unauthorized(Option<String>),
     Forbidden(Option<String>),
     StoreError(Option<String>), // For AppStoreError
@@ -76,7 +85,7 @@ pub enum ManagerRuntimeSyncResource {
         id: i64,
         revision: i64,
     },
-    ApiKeyAcl {
+    ApiKeySnapshot {
         id: i64,
         updated_at: i64,
     },
@@ -92,6 +101,7 @@ pub enum ManagerRuntimeSyncResource {
     PricingSchedule {
         id: i64,
     },
+    UserGroupAccess,
 }
 
 impl From<crate::service::app_state::AppStoreError> for ManagerApiError {
@@ -131,6 +141,94 @@ impl From<cyder_database::error::PersistenceError> for ManagerApiError {
     }
 }
 
+impl From<cyder_database::user_key_policy::UserKeyPolicyRepositoryError> for ManagerApiError {
+    fn from(error: cyder_database::user_key_policy::UserKeyPolicyRepositoryError) -> Self {
+        use cyder_database::user_key_policy::UserKeyPolicyRepositoryError;
+        match error {
+            UserKeyPolicyRepositoryError::Invalid(error) => {
+                Self::ParamInvalid(Some(error.to_string()))
+            }
+            UserKeyPolicyRepositoryError::RevisionConflict => Self::UserKeyPolicyRevisionConflict,
+            UserKeyPolicyRepositoryError::Inconsistent => {
+                Self::DatabaseFatal(Some("User Key policy is inconsistent".into()))
+            }
+            UserKeyPolicyRepositoryError::Database(error) => {
+                Self::DatabaseFatal(Some(error.to_string()))
+            }
+            UserKeyPolicyRepositoryError::Runtime(error) => error.into(),
+        }
+    }
+}
+
+impl From<crate::service::user_keys::UserKeyCommandError> for ManagerApiError {
+    fn from(error: crate::service::user_keys::UserKeyCommandError) -> Self {
+        use crate::service::user_keys::UserKeyCommandError;
+        match error {
+            UserKeyCommandError::Policy(error) => error.into(),
+            UserKeyCommandError::Repository(error) => Self::from(
+                crate::service::admin::user::UserAdminError::Repository(error),
+            ),
+            UserKeyCommandError::Persistence(error) => error.into(),
+            UserKeyCommandError::CommittedButUnpublished {
+                user_id,
+                key_id,
+                cause,
+            } => Self::StoreError(Some(format!(
+                "User {user_id} Key {key_id} committed without runtime publication: {cause}"
+            ))),
+        }
+    }
+}
+
+impl From<crate::service::admin::user_group::UserGroupAdminError> for ManagerApiError {
+    fn from(error: crate::service::admin::user_group::UserGroupAdminError) -> Self {
+        use crate::service::admin::user_group::UserGroupAdminError;
+        use crate::service::user_model_access::UserModelAccessError;
+        use cyder_database::user_group::UserGroupRepositoryError;
+
+        match error {
+            UserGroupAdminError::Repository(error) => match error {
+                UserGroupRepositoryError::InvalidGroup(error) => {
+                    Self::ParamInvalid(Some(error.to_string()))
+                }
+                UserGroupRepositoryError::NameConflict => Self::UserGroupNameConflict,
+                UserGroupRepositoryError::GroupNotFound(_)
+                | UserGroupRepositoryError::UserNotFound(_) => Self::NotFound(None),
+                UserGroupRepositoryError::TargetNotFound(target) => {
+                    Self::ParamInvalid(Some(format!("model target {target:?} was not found")))
+                }
+                UserGroupRepositoryError::GroupRevisionConflict => Self::UserGroupRevisionConflict,
+                UserGroupRepositoryError::AccessRevisionConflict => {
+                    Self::UserModelAccessRevisionConflict
+                }
+                UserGroupRepositoryError::InvalidDefaultGroup => {
+                    Self::ParamInvalid(Some("default group must be enabled and not deleted".into()))
+                }
+                UserGroupRepositoryError::Inconsistent => {
+                    Self::DatabaseFatal(Some("group persistence state is inconsistent".into()))
+                }
+                UserGroupRepositoryError::Database(error) => {
+                    Self::DatabaseFatal(Some(error.to_string()))
+                }
+                UserGroupRepositoryError::Runtime(error) => error.into(),
+            },
+            UserGroupAdminError::Access(UserModelAccessError::CommittedButUnpublished) => {
+                Self::RuntimeSyncFailed(ManagerRuntimeSyncResource::UserGroupAccess)
+            }
+            UserGroupAdminError::Access(
+                UserModelAccessError::Unavailable(_) | UserModelAccessError::OwnerUnavailable,
+            ) => Self::UserModelAccessUnavailable,
+            UserGroupAdminError::Access(UserModelAccessError::OwnerLookup(_)) => {
+                Self::UserModelAccessUnavailable
+            }
+            UserGroupAdminError::Access(UserModelAccessError::Repository(error)) => {
+                Self::DatabaseFatal(Some(error.to_string()))
+            }
+            UserGroupAdminError::OutcomeUnknown => Self::UserModelAccessUnavailable,
+        }
+    }
+}
+
 #[cfg(test)]
 impl From<crate::service::admin::api_key::ApiKeyAdminError> for ManagerApiError {
     fn from(error: crate::service::admin::api_key::ApiKeyAdminError) -> Self {
@@ -143,7 +241,10 @@ impl From<crate::service::admin::api_key::ApiKeyAdminError> for ManagerApiError 
             ApiKeyAdminError::InvalidSecret(message) => Self::ParamInvalid(message),
             ApiKeyAdminError::Internal(message) => Self::InternalServerError(message),
             ApiKeyAdminError::RuntimeSync { id, updated_at, .. } => {
-                Self::RuntimeSyncFailed(ManagerRuntimeSyncResource::ApiKeyAcl { id, updated_at })
+                Self::RuntimeSyncFailed(ManagerRuntimeSyncResource::ApiKeySnapshot {
+                    id,
+                    updated_at,
+                })
             }
         }
     }
@@ -181,6 +282,13 @@ impl From<crate::service::admin::user::UserAdminError> for ManagerApiError {
                 UserRepositoryError::KeyConflict => ManagerApiError::DatabaseDup(Some(
                     "Key name or credential already exists".into(),
                 )),
+                UserRepositoryError::KeyLimitExceeded {
+                    active_key_roots,
+                    max_keys_per_user,
+                } => ManagerApiError::UserKeyLimitExceeded {
+                    active_key_roots,
+                    max_keys_per_user,
+                },
                 UserRepositoryError::RevisionConflict => {
                     ManagerApiError::DatabaseDup(Some("User or Key revision changed".into()))
                 }
@@ -299,6 +407,7 @@ impl From<crate::service::admin::user::UserAdminError> for ManagerApiError {
                 Self::InternalServerError(Some("API Key secret protection failed".into()))
             }
             UserAdminError::SecretUnavailable => Self::ApiKeySecretUnavailable,
+            UserAdminError::KeyPolicy(error) => error.into(),
         }
     }
 }
@@ -428,6 +537,7 @@ impl From<crate::service::admin::logical_model::LogicalModelAdminError> for Mana
             LogicalModelAdminError::RuntimeSync { id, revision, .. } => {
                 Self::RuntimeSyncFailed(ManagerRuntimeSyncResource::LogicalModel { id, revision })
             }
+            LogicalModelAdminError::Access(_) => Self::UserModelAccessUnavailable,
             LogicalModelAdminError::Internal => Self::InternalServerError(None),
         }
     }
@@ -674,6 +784,77 @@ impl IntoResponse for ManagerApiError {
             _ => {}
         }
         match self {
+            ManagerApiError::UserKeyPolicyRevisionConflict => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "code": 1234,
+                        "symbol": "USER_KEY_POLICY_REVISION_CONFLICT",
+                        "msg": "Key limit revision changed; reload before retrying",
+                    })),
+                )
+                    .into_response();
+            }
+            ManagerApiError::UserKeyLimitExceeded {
+                active_key_roots,
+                max_keys_per_user,
+            } => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "code": 1235,
+                        "symbol": "USER_KEY_LIMIT_EXCEEDED",
+                        "msg": "User Key limit reached",
+                        "active_key_roots": active_key_roots,
+                        "max_keys_per_user": max_keys_per_user,
+                    })),
+                )
+                    .into_response();
+            }
+            ManagerApiError::UserGroupRevisionConflict => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "code": 1230,
+                        "symbol": "USER_GROUP_REVISION_CONFLICT",
+                        "msg": "group revision changed; reload before retrying",
+                    })),
+                )
+                    .into_response();
+            }
+            ManagerApiError::UserGroupNameConflict => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "code": 1233,
+                        "symbol": "USER_GROUP_NAME_CONFLICT",
+                        "msg": "group name already exists",
+                    })),
+                )
+                    .into_response();
+            }
+            ManagerApiError::UserModelAccessRevisionConflict => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "code": 1231,
+                        "symbol": "USER_MODEL_ACCESS_REVISION_CONFLICT",
+                        "msg": "group access revision changed; reload before retrying",
+                    })),
+                )
+                    .into_response();
+            }
+            ManagerApiError::UserModelAccessUnavailable => {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({
+                        "code": 1232,
+                        "symbol": "USER_MODEL_ACCESS_UNAVAILABLE",
+                        "msg": "group access is unavailable; inspect current state before retrying",
+                    })),
+                )
+                    .into_response();
+            }
             ManagerApiError::PricingScheduleRevisionConflict => {
                 return (
                     StatusCode::CONFLICT,
@@ -889,8 +1070,8 @@ impl IntoResponse for ManagerApiError {
                         "id": id,
                         "revision": revision,
                     }),
-                    ManagerRuntimeSyncResource::ApiKeyAcl { id, updated_at } => json!({
-                        "type": "API_KEY_ACL",
+                    ManagerRuntimeSyncResource::ApiKeySnapshot { id, updated_at } => json!({
+                        "type": "API_KEY_SNAPSHOT",
                         "id": id,
                         "updated_at": updated_at,
                     }),
@@ -909,6 +1090,9 @@ impl IntoResponse for ManagerApiError {
                     ManagerRuntimeSyncResource::PricingSchedule { id } => json!({
                         "type": "PRICING_SCHEDULE",
                         "id": id,
+                    }),
+                    ManagerRuntimeSyncResource::UserGroupAccess => json!({
+                        "type": "USER_GROUP_ACCESS",
                     }),
                 };
                 return (
@@ -931,11 +1115,12 @@ impl IntoResponse for ManagerApiError {
 fn runtime_sync_resource_name(resource: &ManagerRuntimeSyncResource) -> &'static str {
     match resource {
         ManagerRuntimeSyncResource::LogicalModel { .. } => "logical_model",
-        ManagerRuntimeSyncResource::ApiKeyAcl { .. } => "api_key_acl",
+        ManagerRuntimeSyncResource::ApiKeySnapshot { .. } => "api_key_snapshot",
         ManagerRuntimeSyncResource::Model { .. } => "model",
         ManagerRuntimeSyncResource::Provider { .. } => "provider",
         ManagerRuntimeSyncResource::RequestPatch { .. } => "request_patch",
         ManagerRuntimeSyncResource::PricingSchedule { .. } => "pricing_schedule",
+        ManagerRuntimeSyncResource::UserGroupAccess => "user_group_access",
     }
 }
 
@@ -1011,7 +1196,13 @@ fn simple_manager_error_response(error: ManagerApiError) -> Response {
             | ManagerApiError::DiagnosticBusy
             | ManagerApiError::PricingScheduleReferenced(_)
             | ManagerApiError::PricingScheduleRevisionConflict
-            | ManagerApiError::RuntimeSyncFailed(_) => {
+            | ManagerApiError::RuntimeSyncFailed(_)
+            | ManagerApiError::UserGroupRevisionConflict
+            | ManagerApiError::UserGroupNameConflict
+            | ManagerApiError::UserModelAccessRevisionConflict
+            | ManagerApiError::UserModelAccessUnavailable
+            | ManagerApiError::UserKeyPolicyRevisionConflict
+            | ManagerApiError::UserKeyLimitExceeded { .. } => {
                 unreachable!("structured Manager errors are handled before simple errors")
             }
             ManagerApiError::Unauthorized(msg) => (
@@ -1398,11 +1589,11 @@ mod tests {
                 6,
             ),
             (
-                ManagerRuntimeSyncResource::ApiKeyAcl {
+                ManagerRuntimeSyncResource::ApiKeySnapshot {
                     id: 61,
                     updated_at: 7,
                 },
-                "API_KEY_ACL",
+                "API_KEY_SNAPSHOT",
                 "updated_at",
                 7,
             ),
@@ -1433,7 +1624,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["resource"]["type"], "API_KEY_ACL");
+        assert_eq!(body["resource"]["type"], "API_KEY_SNAPSHOT");
         assert_eq!(body["resource"]["id"], 71);
         assert_eq!(body["resource"]["updated_at"], 8);
         assert!(!serde_json::to_string(&body).unwrap().contains("credential"));

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { RouteName } from "@/router/route-names";
 import { reactive } from "vue";
 import { ExternalLink } from "lucide-vue-next";
 import { useI18n } from "vue-i18n";
@@ -54,7 +55,7 @@ function timestamp(value: number | null | undefined): string {
 
 function factLink(point: FxCurrentRatePoint) {
   return {
-    name: "Settings",
+    name: RouteName.Settings,
     query: { fact_id: String(point.fact_id) },
     hash: "#fx-rate",
   };

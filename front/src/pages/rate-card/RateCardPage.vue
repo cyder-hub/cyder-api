@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { RouteName } from "@/router/route-names";
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
@@ -54,7 +55,7 @@ async function load(): Promise<void> {
 }
 function apply(): void {
   void router.replace({
-    name: "RateCard",
+    name: RouteName.RateCard,
     query: buildRateCardRouteQuery({
       ...(name.value.trim() ? { name: name.value.trim() } : {}),
       ...(scene.value !== "ALL" ? { scene: scene.value } : {}),
@@ -66,13 +67,19 @@ function reset(): void {
   name.value = "";
   scene.value = "ALL";
   currency.value = "ALL";
-  void router.replace({ name: "RateCard" });
+  void router.replace({ name: RouteName.RateCard });
 }
 function open(id: number): void {
+  const filters = buildRateCardRouteQuery(parseRateCardRouteQuery(route.query as RateCardRouteQuery));
   void router.push({
-    name: "RateCardEdit",
+    name: RouteName.RateCardEdit,
     params: { id },
-    query: { returnTo: route.fullPath },
+    query: {
+      returnRoute: RouteName.RateCard,
+      returnName: filters.name,
+      returnScene: filters.scene,
+      returnCurrency: filters.currency,
+    },
   });
 }
 watch(
@@ -95,7 +102,7 @@ onBeforeUnmount(() => store.stop());
     content-class="app-section--fill space-y-4"
     ><template #navigation><PricingTabs model-value="rate-cards" /></template
     ><template #actions
-      ><Button variant="outline" @click="router.push({ name: 'LegacyScheduleCheck' })">{{ $t("legacyScheduleCheck.entry") }}</Button><Button @click="router.push({ name: 'RateCardNew' })"
+      ><Button variant="outline" @click="router.push({ name: RouteName.LegacyScheduleCheck })">{{ $t("legacyScheduleCheck.entry") }}</Button><Button @click="router.push({ name: RouteName.RateCardNew })"
         ><Plus />{{ $t("rateCardPage.actions.create") }}</Button
       ></template
     ><template #loading

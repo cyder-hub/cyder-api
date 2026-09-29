@@ -1,12 +1,15 @@
 use super::*;
-use crate::service::cache::types::CacheApiKeyAclRule;
 use cyder_domain::{
     channel::{
         ApiRequestContractId, CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelApiId, ChannelConfig,
         ChannelType, KnownApiRootConfig,
     },
-    enums::{ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement, RuleScope},
+    enums::{ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement},
     request_patch::{CatalogRequestPatchRule, CatalogRequestPatchVariant},
+    user_group::{
+        GroupAction, GroupModelRule, GroupRuleTarget, UserGroup, UserGroupMember, UserGroupState,
+        UserModelAccessPolicy,
+    },
 };
 
 fn public_name(
@@ -106,7 +109,7 @@ fn patch_variant(
     }
 }
 
-fn api_key(default_action: Action, is_enabled: bool, expires_at: Option<i64>) -> CacheApiKey {
+fn api_key(is_enabled: bool, expires_at: Option<i64>) -> CacheApiKey {
     CacheApiKey {
         id: 90,
         version_id: 900,
@@ -117,7 +120,6 @@ fn api_key(default_action: Action, is_enabled: bool, expires_at: Option<i64>) ->
         key_last4: "last4".to_string(),
         name: "operator-key".to_string(),
         description: None,
-        default_action,
         is_enabled,
         expires_at,
         rate_limit_rpm: Some(1),
@@ -125,7 +127,6 @@ fn api_key(default_action: Action, is_enabled: bool, expires_at: Option<i64>) ->
         quota_daily_requests: Some(1),
         quota_daily_tokens: Some(1),
         quota_monthly_tokens: Some(1),
-        acl_rules: Vec::new(),
     }
 }
 
@@ -135,11 +136,60 @@ fn evaluate(
     cell: AvailabilityCellKey,
     api_key: Option<&CacheApiKey>,
 ) -> ModelAvailabilityEvaluation {
+    evaluate_with_group(
+        catalog,
+        public_name_index,
+        cell,
+        api_key,
+        GroupAction::Allow,
+    )
+}
+
+fn group_snapshot(default_action: GroupAction) -> GroupAccessSnapshot {
+    GroupAccessSnapshot {
+        policy: UserModelAccessPolicy {
+            default_group_id: None,
+            access_revision: 1,
+            updated_at: 0,
+        },
+        groups: vec![UserGroup {
+            state: UserGroupState {
+                id: 5,
+                name: "explicit-test-group".into(),
+                description: None,
+                default_action,
+                is_enabled: true,
+                revision: 0,
+                created_at: 0,
+                updated_at: 0,
+                deleted_at: None,
+            },
+            rules: Vec::new(),
+        }],
+        members: vec![UserGroupMember {
+            user_id: 7,
+            group_id: 5,
+        }],
+    }
+}
+
+fn evaluate_with_group(
+    catalog: &CacheModelsCatalog,
+    public_name_index: usize,
+    cell: AvailabilityCellKey,
+    api_key: Option<&CacheApiKey>,
+    default_action: GroupAction,
+) -> ModelAvailabilityEvaluation {
+    let snapshot = group_snapshot(default_action);
     evaluate_model_availability(ModelAvailabilityInput {
         catalog,
         public_name: &catalog.logical_public_names[public_name_index],
         cell,
         api_key,
+        group_access: api_key.map(|_| ModelAvailabilityGroupAccess {
+            user_id: 7,
+            snapshot: &snapshot,
+        }),
         now_ms: 1_000,
     })
     .unwrap()
@@ -192,20 +242,9 @@ fn static_directory_returns_candidates_without_pretending_to_select_a_winner() {
 }
 
 #[test]
-fn key_state_and_logical_acl_remain_orthogonal_to_static_candidates() {
+fn key_state_and_group_access_remain_orthogonal_to_static_candidates() {
     let catalog = catalog(ChannelType::Openai);
-    let mut disabled = api_key(Action::Deny, false, None);
-    disabled.acl_rules.push(CacheApiKeyAclRule {
-        id: 91,
-        effect: Action::Allow,
-        priority: 1,
-        scope: RuleScope::LogicalModel,
-        provider_id: None,
-        model_id: None,
-        logical_model_id: Some(41),
-        is_enabled: true,
-        description: None,
-    });
+    let disabled = api_key(false, None);
     let result = evaluate(
         &catalog,
         0,
@@ -219,8 +258,8 @@ fn key_state_and_logical_acl_remain_orthogonal_to_static_candidates() {
         AvailabilityReasonCode::ApiKeyDisabled
     );
     assert_eq!(
-        stage(&result, AvailabilityStage::LogicalAcl).reason_code,
-        AvailabilityReasonCode::LogicalAclAllowedByRule
+        stage(&result, AvailabilityStage::GroupAccess).reason_code,
+        AvailabilityReasonCode::GroupAccessAllowedByDefault
     );
 }
 
@@ -332,6 +371,7 @@ fn target_and_public_name_invariants_still_fail_closed() {
             public_name: &foreign,
             cell: AvailabilityCellKey::OPENAI_CONVERSATION,
             api_key: None,
+            group_access: None,
             now_ms: 1_000,
         })
         .unwrap_err(),
@@ -435,7 +475,7 @@ fn direct_directory_honors_direct_flag_and_protocol_operation_cells() {
 }
 
 #[test]
-fn disabling_one_generation_api_preserves_base_directory_and_logical_acl() {
+fn disabling_one_generation_api_preserves_base_directory_and_group_access() {
     let mut data = catalog(ChannelType::Openai);
     data.providers[0]
         .channel_config
@@ -454,12 +494,74 @@ fn disabling_one_generation_api_preserves_base_directory_and_logical_acl() {
         AvailabilityCellKey::ANTHROPIC_CONVERSATION,
         AvailabilityCellKey::GEMINI_CONVERSATION,
     ] {
-        let allowed = api_key(Action::Allow, true, None);
+        let allowed = api_key(true, None);
         let result = evaluate(&data, 0, cell, Some(&allowed));
         assert_eq!(result.cell.request_usable, Some(true));
         assert_eq!(result.target.unwrap().candidate_apis.len(), 1);
-        let denied = api_key(Action::Deny, true, None);
-        let result = evaluate(&data, 0, cell, Some(&denied));
+        let denied = api_key(true, None);
+        let result = evaluate_with_group(&data, 0, cell, Some(&denied), GroupAction::Deny);
         assert_eq!(result.cell.request_usable, Some(false));
     }
+}
+
+#[test]
+fn logical_target_switch_and_provider_blacklist_share_the_physical_group_gate() {
+    let mut catalog = catalog(ChannelType::Openai);
+    let key = api_key(true, None);
+    let mut access = group_snapshot(GroupAction::Deny);
+    access.groups[0].rules = vec![
+        GroupModelRule {
+            effect: GroupAction::Allow,
+            target: GroupRuleTarget::LogicalModel(41),
+        },
+        GroupModelRule {
+            effect: GroupAction::Allow,
+            target: GroupRuleTarget::Model(3),
+        },
+    ];
+    let evaluate = |catalog: &CacheModelsCatalog, access: &GroupAccessSnapshot| {
+        evaluate_model_availability(ModelAvailabilityInput {
+            catalog,
+            public_name: &catalog.logical_public_names[0],
+            cell: AvailabilityCellKey::OPENAI_CONVERSATION,
+            api_key: Some(&key),
+            group_access: Some(ModelAvailabilityGroupAccess {
+                user_id: 7,
+                snapshot: access,
+            }),
+            now_ms: 1_000,
+        })
+        .unwrap()
+    };
+    assert_eq!(
+        evaluate(&catalog, &access).cell.request_directory_visible,
+        Some(true)
+    );
+
+    access.groups[0].rules.push(GroupModelRule {
+        effect: GroupAction::Deny,
+        target: GroupRuleTarget::Provider(1),
+    });
+    let blacklisted = evaluate(&catalog, &access);
+    assert_eq!(blacklisted.cell.request_usable, Some(false));
+    assert_eq!(
+        blacklisted.cell.primary_blocker.unwrap().reason_code,
+        AvailabilityReasonCode::GroupAccessDeniedByRule
+    );
+    access.groups[0].rules.pop();
+
+    let mut switched = catalog.models[0].clone();
+    switched.id = 4;
+    switched.version_id = 40;
+    switched.model_name = "new-physical".into();
+    catalog.models.push(switched);
+    catalog.logical_models[0].target_model_id = 4;
+    let switched = evaluate(&catalog, &access);
+    assert!(switched.cell.plan_executable);
+    assert_eq!(switched.cell.request_directory_visible, Some(false));
+    assert_eq!(switched.cell.request_usable, Some(false));
+    assert_eq!(
+        switched.cell.primary_blocker.unwrap().reason_code,
+        AvailabilityReasonCode::GroupAccessDeniedByDefault
+    );
 }

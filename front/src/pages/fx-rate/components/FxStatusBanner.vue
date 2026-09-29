@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { RouteName } from "@/router/route-names";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { AlertTriangle, CheckCircle2, Loader2, RefreshCcw } from "lucide-vue-next";
@@ -99,7 +100,7 @@ function providerError(status: FxRateStatus) {
         <div>
           <dt class="text-gray-400">{{ t("fxRatePage.status.activeFact") }}</dt>
           <dd class="mt-1 font-medium text-gray-800">
-            <RouterLink v-if="status.latest_fact_id" :to="{ name: 'Settings', query: { fact_id: String(status.latest_fact_id) }, hash: '#fx-rate' }" class="underline underline-offset-2">{{ t("common.view") }}</RouterLink>
+            <RouterLink v-if="status.latest_fact_id" :to="{ name: RouteName.Settings, query: { fact_id: String(status.latest_fact_id) }, hash: '#fx-rate' }" class="underline underline-offset-2">{{ t("common.view") }}</RouterLink>
             <span v-else>{{ t("common.notAvailable") }}</span>
           </dd>
         </div>

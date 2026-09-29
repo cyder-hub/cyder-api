@@ -7,8 +7,7 @@
     "wallet": "共享钱包", "consumed": "累计消费", "adjustWallet": "调整钱包", "negativeBalance": "余额为负，新计费请求可能被阻止。", "unknownExposure": "有 {count} 个请求的用量暴露未知。", "operation": "操作", "add": "增加", "deduct": "扣减", "setTo": "设置余额", "amount": "金额", "reason": "原因", "invalidAdjustment": "请输入有效金额与原因。", "walletUpdated": "钱包已更新。",
     "usageSummary": "用量概览", "lastThirtyDays": "网关时区最近 30 天", "viewUsage": "查看使用统计", "usageUnavailable": "用量概览暂不可用。", "knownTokens": "已知 Token 下限", "knownWalletDebit": "已知钱包扣费",
     "plan": "补充计划", "noPlan": "尚未配置计划。", "nextGrant": "下次计划时间", "createPlan": "创建计划", "editPlan": "编辑计划", "disablePlan": "停用计划", "disablePlanConfirm": "停用该补充计划？", "planDisabled": "计划已停用。", "planSaved": "计划已保存。", "invalidPlan": "请检查计划金额与周期。",
-    "keys": "Key", "keyCount": "共 {count} 把 Key", "noKeys": "该用户尚无 Key。", "issueKey": "发放 Key", "editKey": "编辑 Key", "manageKey": "管理 Key", "keyName": "Key 名称", "keyDescription": "说明", "defaultAction": "默认动作", "allow": "允许", "deny": "拒绝", "expiresAt": "到期时间", "invalidKeyName": "请输入 Key 名称。", "descriptionTooLong": "说明不能超过 500 字符。", "invalidExpiry": "请输入有效到期时间。", "acl": "访问规则", "aclHelp": "规则按顺序执行；留空时使用默认动作。", "addRule": "添加规则", "removeRule": "移除", "ruleEffect": "规则动作", "ruleTarget": "规则目标类型", "provider": "渠道", "model": "模型", "logicalModel": "逻辑模型", "targetId": "目标 ID", "chooseTarget": "选择目标", "unavailableTarget": "不可用目标 #{id}", "targetsUnavailable": "无法加载访问规则目标。", "invalidAclTarget": "每条规则都需要有效的目标。", "ruleEnabled": "规则启用", "ruleNote": "规则说明", "noRules": "没有访问规则。",
-    "reveal": "查看密钥", "rotate": "轮换密钥", "revoke": "撤销 Key", "setSecret": "设置密钥", "revealConfirm": "查看 {name} 的密钥？", "rotateConfirm": "轮换 {name} 的密钥？旧凭据将失效。", "revokeConfirm": "撤销 {name}？该 Key 将停止工作。", "keyRevoked": "Key 已撤销。", "keyEnabledSaved": "Key 已保存并启用。", "keyDisabledSaved": "Key 已保存并停用。", "newSecret": "新密钥", "secretTitle": "Key 密钥", "secretOneTime": "请立即复制密钥，之后无法再次查看。", "secretRecoverable": "请将密钥复制给下游客户端。", "copy": "复制", "copied": "已复制。", "copyFailed": "复制失败，请手动选中并复制密钥。", "secretAcknowledge": "我已保存密钥"
+    "keys": "Key", "keyCount": "共 {count} 把 Key", "noKeys": "该用户尚无 Key。", "issueKey": "发放 Key", "editKey": "编辑 Key", "manageKey": "管理 Key", "keyName": "Key 名称", "keyDescription": "说明", "expiresAt": "到期时间", "invalidKeyName": "请输入 Key 名称。", "descriptionTooLong": "说明不能超过 500 字符。", "invalidExpiry": "请输入有效到期时间。",     "reveal": "查看密钥", "rotate": "轮换密钥", "revoke": "撤销 Key", "setSecret": "设置密钥", "revealConfirm": "查看 {name} 的密钥？", "rotateConfirm": "轮换 {name} 的密钥？旧凭据将失效。", "revokeConfirm": "撤销 {name}？该 Key 将停止工作。", "keyRevoked": "Key 已撤销。", "keyEnabledSaved": "Key 已保存并启用。", "keyDisabledSaved": "Key 已保存并停用。", "newSecret": "新密钥", "secretTitle": "Key 密钥", "secretOneTime": "请立即复制密钥，之后无法再次查看。", "secretRecoverable": "请将密钥复制给下游客户端。", "copy": "复制", "copied": "已复制。", "copyFailed": "复制失败，请手动选中并复制密钥。", "secretAcknowledge": "我已保存密钥"
   },
   "legacyScheduleCheck": {
     "entry": "旧周期配置检查", "title": "旧周期配置检查", "run": "重新检查", "scopeTitle": "配置切换检查", "scope": "扫描所有费率卡及版本，包括未绑定和已归档卡片；仅列出 V2 内联周期版本。", "notDeletionPermit": "“就绪”只表示检查时刻没有当前或未来旧周期版本；不代表允许删除旧表，也不证明在途请求已经排空。",
@@ -883,6 +882,31 @@
     "signedIn": "已登录",
     "forbiddenTitle": "无权访问此页面",
     "forbiddenDescription": "此页面仅管理员可访问。"
+  },
+  "selfConsole": {
+    "home": "首页",
+    "records": "我的记录",
+    "models": "渠道与模型",
+    "keys": "API 密钥",
+    "preparing": "此页面正在准备中。"
+  },
+  "selfKeys": {
+    "title": "我的 API 密钥", "create": "创建密钥", "name": "名称", "description": "备注", "expiresAt": "有效期至", "expiryHelp": "可留空表示不过期；填写时必须晚于当前时间。", "capacity": "已使用 {count} / {max} 个密钥", "atLimit": "已达上限：不能创建新密钥，但可轮换已有密钥。", "overLimit": "超过当前上限：数量降至上限以内前，不能创建或轮换。", "empty": "尚无密钥。", "loadFailed": "无法加载密钥。", "invalidDraft": "请输入不超过 120 字的名称、不超过 500 字的备注，并检查有效期晚于当前时间。", "rotate": "轮换", "revoke": "撤销", "rotateConfirm": "轮换 {name}？", "rotateImpact": "旧凭证将停止使用，新凭证只显示一次；停用状态和有效期保持不变。", "revokeConfirm": "撤销 {name}？", "revokeImpact": "此密钥将停止使用，其历史请求记录仍可查看。", "revoked": "密钥已撤销。", "commandUncertain": "无法确认操作结果。请先检查当前密钥列表，再手动决定是否重试；系统不会自动重放命令。", "secretTitle": "请立即保存密钥", "secretOneTime": "完整凭证仅在本次成功弹窗显示，关闭前请安全保存。", "copy": "复制密钥", "copied": "密钥已复制。", "copyFailed": "复制失败，请在关闭前手动选中并复制。", "acknowledge": "我已保存", "status": { "ACTIVE": "可用", "DISABLED": "已停用", "EXPIRED": "已过期" }
+  },
+  "selfHome": {
+    "account": "账户信息", "balance": "可用余额", "keys": "API 密钥", "resources": "可用资源", "providerModelCount": "{providers} 个渠道 · {models} 个模型", "rpm": "每分钟请求数", "concurrency": "并发请求数", "unlimited": "不限", "statistics": "我的用量", "today": "今日", "lifetime": "累计", "requests": "请求数", "inputTokens": "输入 Token", "outputTokens": "输出 Token", "walletDebit": "钱包扣费", "unknown": "未知", "freshness": "投影状态：{state}", "mayLag": "部分数据可能延迟或不完整。", "rebuilding": "统计投影正在重建，完成后再显示累计值。", "trend": "今日五分钟趋势", "bucket": "五分钟区间", "trendHelp": "指向图表可查看准确值；已知 Token 与扣费可能只是下界。", "quickUse": "快捷使用", "responsesNote": "Responses 使用 OpenAI Base。复制地址后，在客户端使用已签发的 API 密钥。", "copy": "复制地址", "copied": "地址已复制。", "copyFailed": "无法复制地址。", "loadFailed": "无法刷新全部个人数据；同账号上次成功的数据仍保留。", "projection": { "READY": "就绪", "BUILDING": "重建中", "LAGGING": "延迟" }, "metric": { "REQUESTS": "请求数", "TOKENS": "已知 Token", "WALLET": "已知钱包扣费" }, "base": { "aggregate": "聚合入口", "openai": "OpenAI 与 Responses", "anthropic": "Anthropic", "gemini": "Gemini" }
+  },
+  "selfRecords": {
+    "all": "全部", "model": "真实模型", "logical": "逻辑模型", "status": "状态", "source": "请求来源", "operation": "操作类型", "protocol": "下游协议", "from": "开始时间", "toExclusive": "结束之前（不含）", "advanced": "高级筛选", "apply": "应用筛选", "reset": "重置", "searchModels": "搜索历史模型", "search": "搜索", "moreModels": "加载更多模型", "optionsFailed": "无法加载模型选项。", "loadFailed": "无法加载个人记录。", "empty": "没有符合条件的记录。", "unknown": "未知", "tokens": "输入 / 输出 Token", "duration": "耗时", "debit": "实际钱包扣费", "time": "时间", "pageCount": "第 {page} 页 · 共 {total} 条", "previous": "上一页", "next": "下一页", "invalidTime": "请输入有效时间范围，结束时间须晚于开始时间。", "detail": "请求概览", "detailFailed": "该记录不存在或无法加载。", "requestId": "请求 ID", "key": "使用的 API 密钥", "physical": "真实模型", "quantities": "已记录用量", "valuation": "已证实单价", "valuationNote": "这是冻结的原币估值，不等于钱包扣费；实际扣费显示在上方。", "noEvidence": "没有已记录的证据。", "unitPrice": "计价数量 {quantity} · 单价 {currency} {price}", "statusValue": { "SUCCESS": "成功", "ERROR": "失败", "CANCELLED": "已取消" }, "sourceValue": { "STANDARD": "普通请求", "ADMIN_DIAGNOSTIC": "管理员诊断" }, "consumption": { "DEBITED": "已扣费", "ZERO": "零扣费", "NOT_CHARGED": "不扣费", "UNSETTLED": "未结算", "UNKNOWN": "未知" }
+  },
+  "selfModels": {
+    "search": "搜索", "searchPlaceholder": "模型或逻辑名称", "providers": "渠道（{count}）", "noProviders": "没有可见渠道。", "allBilling": "全部计费", "free": "免费", "paid": "付费", "onlyLogical": "仅带逻辑名称", "reset": "重置", "cards": "卡片", "table": "表格", "provider": "渠道", "model": "真实模型", "billing": "计费", "callNames": "调用名称", "copy": "复制", "copied": "名称已复制。", "copyFailed": "无法复制名称。", "moreNames": "另有 {count} 个名称", "noCallableNames": "没有可调用名称。", "empty": "没有符合条件的可见模型。", "loadFailed": "无法加载个人模型目录。", "pageCount": "第 {page} 页 · 共 {total} 个模型", "previous": "上一页", "next": "下一页", "price": "价格详情", "priceFailed": "无法加载当前价格；权限或价格条件可能已变化。", "quotedAt": "报价时间", "currency": "币种", "profile": "当前配置", "adjustment": "生效调整", "effectiveFrom": "生效时间", "validUntil": "已知有效至", "tierBasis": "阶梯依据", "tierFrom": "阶梯起点 {quantity}", "trigger": "计费触发", "pricingQuantity": "每 {quantity} 计价单位", "spec": "规格", "otherSpec": "其他规格", "otherMeter": "其他用量", "perUnit": "每 {quantity} 个计价单位", "unknownSpec": "未指定图片规格", "unmatchedUnpriced": "未配置价格", "priceNote": "当前条件以价卡原币表示。最终费用取决于实际用量、阶梯和规格；此处不承诺总价。", "unknown": "未知", "priceStatus": { "FREE": "免费", "METERED": "按量计费", "PRICE_UNAVAILABLE": "价格不可用" }
+  },
+  "userGroups": {
+    "title": "用户组", "create": "新建用户组", "edit": "编辑", "delete": "删除", "name": "名称", "description": "说明", "enabled": "启用", "disabled": "已停用", "disable": "停用", "allow": "允许", "deny": "拒绝", "provider": "渠道", "model": "模型", "logicalModel": "逻辑模型", "rules": "模型访问规则", "addRule": "添加规则", "removeRule": "移除", "chooseTarget": "按名称选择", "noTargets": "暂无可选目标。", "denyPrecedence": "拒绝始终优先于允许，规则顺序不影响结果。", "duplicateRule": "这条规则已存在。", "invalidDraft": "请填写名称并检查规则。", "unavailableTarget": "不可用目标 #{id}", "unavailableProvider": "不可用渠道", "unavailableGroup": "不可用用户组 #{id}", "unavailable": "不可用", "removeUnavailableMembership": "保存成员关系前请先移除不可用的用户组。", "defaultAction": "默认行为", "defaultBadge": "新用户默认组", "currentDefault": "当前默认组", "noDefault": "无", "defaultHelp": "仅未来新用户自动加入默认组；已有成员关系不变。", "setDefault": "设为默认", "clearDefault": "取消默认", "clearDefaultConfirm": "取消默认用户组？", "clearDefaultImpact": "之后的新用户不会自动加入任何组；已有成员关系保持不变。", "disableConfirm": "停用这个用户组？", "disableImpact": "该组的允许和拒绝规则将不再生效。已有成员的有效权限可能扩大，也可能收紧。", "disableDefaultImpact": "默认组将被取消，新用户不再自动入组。已有成员关系保留；该组的拒绝规则失效后，有效权限可能扩大或收紧。", "deleteConfirm": "删除 {name}？", "deleteImpact": "已有成员关系记录保留，但该组的允许和拒绝规则不再生效。有效权限可能扩大或收紧。", "deleteDefaultImpact": "默认组将被取消，新用户不再自动入组。已有成员关系保留；该组的拒绝规则失效后，有效权限可能扩大或收紧。", "empty": "尚未创建用户组。", "loadFailed": "无法加载用户组。", "targetLoadFailed": "无法加载规则目标。", "saveFailed": "无法保存用户组。", "deleteFailed": "无法删除用户组。", "saved": "用户组已保存。", "deleted": "用户组已删除。", "defaultSaved": "默认组已更新。", "conflict": "访问策略已变化，已重新加载当前数据；请检查后再操作。", "membershipTitle": "所属用户组", "membershipHelp": "用户从所有已分配且启用的组继承模型权限。", "editMembership": "编辑分组", "noMembership": "尚未分配用户组。", "membershipConfirm": "替换该用户的全部分组？", "membershipImpact": "模型权限可能扩大或收紧；跨组拒绝规则优先。钱包和请求限制不受影响。", "saveMembership": "保存分组", "membershipSaved": "分组已保存。", "membershipFailed": "无法保存分组。"
+  },
+  "userKeyPolicy": {
+    "title": "API 密钥数量上限", "limit": "每位用户的有效密钥上限", "current": "当前上限：{count}", "default": "程序默认值：{count}", "impact": "已有密钥继续有效。达到上限的用户不能签发新密钥；超过上限的用户须先减少数量才能轮换。", "confirm": "修改密钥上限？", "save": "保存上限", "saved": "密钥上限已保存。", "invalid": "请输入正整数。", "loadFailed": "无法加载密钥上限。", "saveFailed": "无法保存密钥上限。", "conflict": "服务端上限已变化，已重新加载当前值；请检查后再保存。"
   },
   "app": {
     "header": "AI网关管理器",
@@ -2620,7 +2644,7 @@
   "logicalModelPage": {
     "title": "逻辑模型",
     "description": "以稳定的公开模型名称提供访问，每个逻辑模型始终绑定一个物理目标。",
-    "help": "逻辑名称使用独立的 API Key ACL 命名空间。改名或停用不会改变物理目标；本阶段不提供目标切换或删除。",
+    "help": "逻辑名称遵循所属用户的组权限。改名或停用不会改变物理目标。",
     "helpLabel": "逻辑模型机制说明",
     "loading": "正在加载逻辑模型...",
     "loadFailed": "加载逻辑模型失败：{error}",
@@ -2651,17 +2675,17 @@
       "model": "Model",
       "targetState": "Provider 与 Model",
       "directAccess": "直接访问",
-      "apiKeyTitle": "API Key 与 Logical ACL",
-      "apiKeyNotEvaluated": "选择 API Key 后可评估其状态与 Logical Model ACL。仅配置结果与请求可用性始终分开显示。",
+      "apiKeyTitle": "API Key 与用户组权限",
+      "apiKeyNotEvaluated": "选择 API Key 后可评估其状态与所属用户的组权限。仅配置结果与请求可用性始终分开显示。",
       "apiKey": "API Key",
       "apiKeyResult": "API Key 结果",
       "apiKeyActive": "Key 有效",
-      "aclAllowed": "Logical ACL 允许",
+      "groupAccessAllowed": "用户组授权允许",
       "executable": "可执行",
       "blocked": "已阻断",
       "stale": "当前结果可能已过期，请重试刷新。",
       "keyState": "Key 状态",
-      "aclDecision": "Logical ACL",
+      "aclDecision": "用户组权限",
       "matchedRule": "命中规则",
       "familyTitle": "协议与操作单元",
       "familyDescription": "后端一次评估完整 family；请选择一个公开名称查看其单元和决策轨迹。",
@@ -2699,7 +2723,7 @@
       "stages": {
         "LOGICAL_MODEL_STATE": "Logical Model 状态",
         "API_KEY_STATE": "API Key 状态",
-        "LOGICAL_ACL": "Logical ACL",
+        "GROUP_ACCESS": "用户组授权",
         "TARGET_RESOLUTION": "目标解析",
         "OPERATION_CAPABILITY": "操作能力",
         "CHANNEL_API_AVAILABILITY": "渠道 API 可用性",
@@ -2712,11 +2736,12 @@
         "API_KEY_ACTIVE": "API Key 处于可用状态",
         "API_KEY_DISABLED": "API Key 已停用",
         "API_KEY_EXPIRED": "API Key 已过期",
-        "LOGICAL_ACL_NOT_EVALUATED": "未评估 Logical ACL",
-        "LOGICAL_ACL_ALLOWED_BY_RULE": "Logical ACL 规则允许",
-        "LOGICAL_ACL_DENIED_BY_RULE": "Logical ACL 规则拒绝",
-        "LOGICAL_ACL_ALLOWED_BY_DEFAULT": "默认 ACL 动作允许",
-        "LOGICAL_ACL_DENIED_BY_DEFAULT": "默认 ACL 动作拒绝",
+        "GROUP_ACCESS_NOT_EVALUATED": "未评估用户组授权",
+        "GROUP_ACCESS_ALLOWED_BY_RULE": "用户组规则允许",
+        "GROUP_ACCESS_DENIED_BY_RULE": "用户组规则拒绝",
+        "GROUP_ACCESS_ALLOWED_BY_DEFAULT": "用户组默认动作允许",
+        "GROUP_ACCESS_DENIED_BY_DEFAULT": "用户组默认动作拒绝",
+        "GROUP_ACCESS_TARGET_UNAVAILABLE": "物理目标不可用，无法评估用户组授权",
         "TARGET_RESOLVED": "物理目标已解析",
         "TARGET_PROVIDER_MISSING": "目标 Provider 不存在",
         "TARGET_PROVIDER_DISABLED": "目标 Provider 已停用",

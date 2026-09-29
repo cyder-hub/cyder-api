@@ -280,7 +280,6 @@ mod tests {
             key_last4: "1234".into(),
             name: "runtime".into(),
             description: None,
-            default_action: Action::Allow,
             is_enabled: true,
             expires_at: None,
             rate_limit_rpm: Some(5),
@@ -288,7 +287,6 @@ mod tests {
             quota_daily_requests: Some(20),
             quota_daily_tokens: Some(200),
             quota_monthly_tokens: Some(500),
-            acl_rules: Vec::new(),
         }
     }
 

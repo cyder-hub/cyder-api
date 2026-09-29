@@ -5,11 +5,14 @@ import {
   ClipboardList,
   UsersRound,
   LayoutDashboard,
+  KeyRound,
+  House,
   Server,
 } from "lucide-vue-next";
+import { RouteName } from "./route-names.ts";
 
-type NavItem = {
-  path: string;
+export type NavItem = {
+  name: RouteName;
   i18nKey: string;
   icon: Component;
   navKey: string;
@@ -25,44 +28,51 @@ export const navSectionOrder: NavSection[] = [
   "governance",
 ];
 
+export const selfNavItems: NavItem[] = [
+  { name: RouteName.Account, navKey: "selfHome", i18nKey: "selfConsole.home", icon: House, section: "operations" },
+  { name: RouteName.SelfRecords, navKey: "selfRecords", i18nKey: "selfConsole.records", icon: ClipboardList, section: "operations" },
+  { name: RouteName.SelfModels, navKey: "selfModels", i18nKey: "selfConsole.models", icon: Server, section: "operations" },
+  { name: RouteName.SelfKeys, navKey: "selfKeys", i18nKey: "selfConsole.keys", icon: KeyRound, section: "operations" },
+];
+
 export const navItems: NavItem[] = [
   {
-    path: "/admin/dashboard",
+    name: RouteName.Dashboard,
     navKey: "dashboard",
     i18nKey: "sidebar.dashboard",
     icon: LayoutDashboard,
     section: "operations",
   },
   {
-    path: "/admin/record",
+    name: RouteName.Record,
     navKey: "record",
     i18nKey: "sidebar.record",
     icon: ClipboardList,
     section: "traffic",
   },
   {
-    path: "/admin/usage-statistics",
+    name: RouteName.UsageStatistics,
     navKey: "usageStatistics",
     i18nKey: "sidebar.usageStatistics",
     icon: ChartNoAxesCombined,
     section: "traffic",
   },
   {
-    path: "/admin/provider",
+    name: RouteName.Provider,
     navKey: "provider",
     i18nKey: "sidebar.provider",
     icon: Server,
     section: "resources",
   },
   {
-    path: "/admin/user",
+    name: RouteName.User,
     navKey: "user",
     i18nKey: "userPage.title",
     icon: UsersRound,
     section: "resources",
   },
   {
-    path: "/admin/rate-card",
+    name: RouteName.RateCard,
     navKey: "rateCard",
     i18nKey: "sidebar.rateCard",
     icon: BadgeDollarSign,

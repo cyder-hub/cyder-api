@@ -97,6 +97,16 @@ async fn candidate_with_case(database: &TestDatabase, case: fixture::Case) {
             crate::service::secret_encryption::ManagerTotpPreparationState::Rotated
         }
     );
+    drop(startup);
+    drop(
+        cyder_database::startup::StartupDatabaseConnection::establish_with_id_generator_and_currency(
+            database.database_url(),
+            std::time::Duration::from_secs(5),
+            database.runtime().id_generator().as_ref(),
+            AccountCurrency::Usd,
+        )
+        .expect("auth command fixture should use the current group schema"),
+    );
 }
 
 async fn assert_uninitialized_admin_bootstrap_uses_user_wallet_and_session(

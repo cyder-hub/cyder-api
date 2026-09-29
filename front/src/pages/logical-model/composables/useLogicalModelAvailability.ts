@@ -1,3 +1,4 @@
+import { RouteName } from "@/router/route-names";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useRoute, useRouter, type LocationQueryRaw } from "vue-router";
 
@@ -50,7 +51,7 @@ export function useLogicalModelAvailability(loadFailureMessage: () => string) {
 
   async function openDrawer(logicalModelId: number): Promise<void> {
     await router.push({
-      name: "LogicalModel",
+      name: RouteName.LogicalModel,
       query: buildOpenLogicalAvailabilityQuery(route.query, logicalModelId) as LocationQueryRaw,
     });
   }
@@ -58,14 +59,14 @@ export function useLogicalModelAvailability(loadFailureMessage: () => string) {
   async function closeDrawer(): Promise<void> {
     ++requestSequence;
     await router.replace({
-      name: "LogicalModel",
+      name: RouteName.LogicalModel,
       query: buildClosedLogicalAvailabilityQuery(route.query) as LocationQueryRaw,
     });
   }
 
   async function selectApiKey(apiKeyId: number | null): Promise<void> {
     await router.push({
-      name: "LogicalModel",
+      name: RouteName.LogicalModel,
       query: buildLogicalAvailabilityApiKeyQuery(route.query, apiKeyId) as LocationQueryRaw,
     });
   }

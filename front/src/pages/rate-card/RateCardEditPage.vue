@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { RouteName } from "@/router/route-names";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
@@ -24,6 +25,7 @@ import {
   createEmptyPricingV3Editor,
   hydratePricingV3Editor,
 } from "./composables/pricingProfileV3Editor";
+import { buildRateCardRouteQuery, parseRateCardRouteQuery } from "./composables/rateCardListState";
 
 const route = useRoute();
 const router = useRouter();
@@ -134,11 +136,20 @@ async function hideEditor(): Promise<void> {
   editorOpen.value = false;
 }
 function back(): void {
-  void router.push(
-    typeof route.query.returnTo === "string"
-      ? route.query.returnTo
-      : "/rate-card",
-  );
+  if (route.query.returnRoute === RouteName.Model && typeof route.query.returnEdit === "string") {
+    void router.push({ name: RouteName.Model, query: { edit: route.query.returnEdit } });
+    return;
+  }
+  if (route.query.returnRoute === RouteName.RateCard) {
+    const query = buildRateCardRouteQuery(parseRateCardRouteQuery({
+      name: typeof route.query.returnName === "string" ? route.query.returnName : undefined,
+      scene: typeof route.query.returnScene === "string" ? route.query.returnScene : undefined,
+      currency: typeof route.query.returnCurrency === "string" ? route.query.returnCurrency : undefined,
+    }));
+    void router.push({ name: RouteName.RateCard, query });
+    return;
+  }
+  void router.push({ name: RouteName.RateCard });
 }
 watch(dirty, (value) => store.markUnsavedChanges(value), { immediate: true });
 watch(id, () => void load());

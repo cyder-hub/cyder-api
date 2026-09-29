@@ -19,7 +19,6 @@ use cyder_database::{
     },
 };
 use cyder_domain::{
-    api_key::{ApiKeyAclRule, ApiKeyAclRuleInput},
     cost::{MoneyOutputError, picos_to_json_safe_micros},
     credit::CreditReplenishmentPlanPayload,
     credit::{
@@ -40,6 +39,7 @@ use crate::{
         secret_encryption::{
             EncryptedSecret, SecretDomain, SecretEncryptionService, SensitiveSecret,
         },
+        user_keys::{UserKeyCommandError, UserKeyCommandService},
     },
 };
 
@@ -74,6 +74,21 @@ pub enum UserAdminError {
     SecretProtection,
     #[error("API Key credential cannot be revealed")]
     SecretUnavailable,
+    #[error(transparent)]
+    KeyPolicy(#[from] cyder_database::user_key_policy::UserKeyPolicyRepositoryError),
+}
+
+impl From<UserKeyCommandError> for UserAdminError {
+    fn from(error: UserKeyCommandError) -> Self {
+        match error {
+            UserKeyCommandError::Repository(error) => Self::Repository(error),
+            UserKeyCommandError::Policy(error) => Self::KeyPolicy(error),
+            UserKeyCommandError::Persistence(error) => Self::Persistence(error),
+            UserKeyCommandError::CommittedButUnpublished { user_id, cause, .. } => {
+                Self::CommittedButUnpublished { user_id, cause }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -109,11 +124,8 @@ pub struct AdjustUserWalletRequest {
 pub struct CreateUserKeyRequest {
     pub name: String,
     pub description: Option<String>,
-    pub default_action: Action,
     pub is_enabled: bool,
     pub expires_at: Option<i64>,
-    #[serde(default)]
-    pub acl_rules: Vec<ApiKeyAclRuleInput>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -122,10 +134,8 @@ pub struct UpdateUserKeyRequest {
     pub expected_revision: i64,
     pub name: String,
     pub description: Option<String>,
-    pub default_action: Action,
     pub is_enabled: bool,
     pub expires_at: Option<i64>,
-    pub acl_rules: Vec<ApiKeyAclRuleInput>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -235,7 +245,6 @@ pub struct UserKeyView {
     pub user_id: i64,
     pub name: String,
     pub description: Option<String>,
-    pub default_action: String,
     pub revision: i64,
     pub credential_id: i64,
     pub key_prefix: String,
@@ -254,7 +263,6 @@ pub struct UserKeyPage {
 #[derive(Clone, Debug, Serialize)]
 pub struct UserKeyDetail {
     pub key: UserKeyView,
-    pub acl_rules: Vec<ApiKeyAclRule>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -343,7 +351,6 @@ impl UserAdminService {
             user_id: key.user_id,
             name: key.name,
             description: key.description,
-            default_action: key.default_action,
             revision: key.revision,
             credential_id: key.credential_id,
             key_prefix: key.key_prefix,
@@ -357,30 +364,8 @@ impl UserAdminService {
         }
     }
 
-    async fn publish_key_change(
-        &self,
-        user_id: i64,
-        key_id: i64,
-        old_hash: Option<&str>,
-    ) -> Result<(), UserAdminError> {
-        if let Some(hash) = old_hash {
-            self.catalog
-                .invalidate_api_key_hash(hash)
-                .await
-                .map_err(|error| UserAdminError::CommittedButUnpublished {
-                    user_id,
-                    cause: format!(
-                        "Key {key_id} old credential cache invalidation failed: {error}"
-                    ),
-                })?;
-        }
-        self.catalog
-            .invalidate_api_key_id(key_id)
-            .await
-            .map_err(|error| UserAdminError::CommittedButUnpublished {
-                user_id,
-                cause: format!("Key {key_id} catalog publication failed: {error}"),
-            })
+    fn key_commands(&self) -> UserKeyCommandService {
+        UserKeyCommandService::new(Arc::clone(&self.database), Arc::clone(&self.catalog))
     }
 
     async fn publish_wallet(&self, account: &UserAccountSnapshot) -> Result<(), UserAdminError> {
@@ -668,8 +653,7 @@ impl UserAdminService {
         key_id: i64,
     ) -> Result<UserKeyDetail, UserAdminError> {
         let key = self.get_key(user_id, key_id).await?;
-        let acl_rules = ApiKeyRepository::load_acl_rules(&self.database, key_id).await?;
-        Ok(UserKeyDetail { key, acl_rules })
+        Ok(UserKeyDetail { key })
     }
 
     pub async fn update_key(
@@ -692,51 +676,20 @@ impl UserAdminService {
         key_id: i64,
         request: UpdateUserKeyRequest,
     ) -> Result<UserKeyDetail, UserAdminError> {
-        let _lifecycle_acl_guard = self.catalog.begin_lifecycle_acl_coordination().await;
-        UserKeyRepository::get_for_user(&self.database, user_id, key_id).await?;
-        let existing = ApiKeyRepository::get_by_id(&self.database, key_id).await?;
-        let fence = self
-            .catalog
-            .begin_api_key_acl_mutation(key_id, &existing.api_key_hash)
-            .await;
-        let updated_at = chrono::Utc::now().timestamp_millis().max(0);
-        let update_result = UserKeyRepository::update_metadata_for_user(
-            &self.database,
-            user_id,
-            key_id,
-            UpdateUserKeyInput {
-                expected_revision: request.expected_revision,
-                name: request.name,
-                description: request.description,
-                default_action: request.default_action,
-                is_enabled: request.is_enabled,
-                expires_at: request.expires_at,
-                acl_rules: request.acl_rules,
-                updated_at,
-            },
-        )
-        .await;
-        if let Err(error) = update_result {
-            if let Err(sync_error) = self
-                .catalog
-                .finish_api_key_acl_mutation_uncommitted(fence)
-                .await
-            {
-                crate::warn_event!(
-                    "cache.api_key_acl_uncommitted_recovery_failed",
-                    api_key_id = key_id,
-                    failure_stage = sync_error.stage.as_str(),
-                );
-            }
-            return Err(error.into());
-        }
-        self.catalog
-            .finish_api_key_acl_mutation_committed(fence, updated_at)
-            .await
-            .map_err(|error| UserAdminError::CommittedButUnpublished {
+        self.key_commands()
+            .update_metadata(
                 user_id,
-                cause: format!("Key {key_id} ACL publication failed: {error}"),
-            })?;
+                key_id,
+                UpdateUserKeyInput {
+                    expected_revision: request.expected_revision,
+                    name: request.name,
+                    description: request.description,
+                    is_enabled: request.is_enabled,
+                    expires_at: request.expires_at,
+                    updated_at: chrono::Utc::now().timestamp_millis().max(0),
+                },
+            )
+            .await?;
         self.get_key_detail(user_id, key_id).await
     }
 
@@ -773,22 +726,20 @@ impl UserAdminService {
             secret.expose(),
             encrypted.as_ref().map(EncryptedSecret::to_stored_envelope),
         );
-        let key = UserKeyRepository::issue(
-            &self.database,
-            CreateUserKeyInput {
-                user_id,
-                name: request.name,
-                description: request.description,
-                default_action: request.default_action,
-                is_enabled: request.is_enabled,
-                expires_at: request.expires_at,
-                acl_rules: request.acl_rules,
-                created_at: chrono::Utc::now().timestamp_millis().max(0),
-            },
-            &issuance,
-        )
-        .await?;
-        self.publish_key_change(user_id, key.id, None).await?;
+        let key = self
+            .key_commands()
+            .issue(
+                CreateUserKeyInput {
+                    user_id,
+                    name: request.name,
+                    description: request.description,
+                    is_enabled: request.is_enabled,
+                    expires_at: request.expires_at,
+                    created_at: chrono::Utc::now().timestamp_millis().max(0),
+                },
+                &issuance,
+            )
+            .await?;
         Ok(UserKeyIssued {
             key: self.key_view(key),
             api_key: secret.to_unprotected_string(),
@@ -860,10 +811,6 @@ impl UserAdminService {
         expected_revision: i64,
         secret: SensitiveSecret,
     ) -> Result<UserKeyIssued, UserAdminError> {
-        UserKeyRepository::get_for_user(&self.database, user_id, key_id).await?;
-        let old_hash = ApiKeyRepository::get_by_id(&self.database, key_id)
-            .await?
-            .api_key_hash;
         let credential_id = crate::service::id_generator::generate_id();
         let encrypted = if self.secret_encryption.downstream_mode() == DownstreamSecretMode::OneTime
         {
@@ -880,16 +827,15 @@ impl UserAdminService {
             secret.expose(),
             encrypted.as_ref().map(EncryptedSecret::to_stored_envelope),
         );
-        let key = UserKeyRepository::rotate_credential_for_user(
-            &self.database,
-            user_id,
-            key_id,
-            expected_revision,
-            &issuance,
-            chrono::Utc::now().timestamp_millis().max(0),
-        )
-        .await?;
-        self.publish_key_change(user_id, key_id, Some(&old_hash))
+        let key = self
+            .key_commands()
+            .replace_credential(
+                user_id,
+                key_id,
+                expected_revision,
+                &issuance,
+                chrono::Utc::now().timestamp_millis().max(0),
+            )
             .await?;
         Ok(UserKeyIssued {
             key: self.key_view(key),
@@ -926,24 +872,14 @@ impl UserAdminService {
         key_id: i64,
         expected_revision: i64,
     ) -> Result<(), UserAdminError> {
-        UserKeyRepository::get_for_user(&self.database, user_id, key_id).await?;
-        let old_hash = ApiKeyRepository::get_by_id(&self.database, key_id)
-            .await?
-            .api_key_hash;
-        UserKeyRepository::revoke(
-            &self.database,
-            key_id,
-            expected_revision,
-            chrono::Utc::now().timestamp_millis().max(0),
-        )
-        .await?;
-        self.catalog
-            .retire_api_key(key_id, &old_hash)
-            .await
-            .map_err(|error| UserAdminError::CommittedButUnpublished {
+        self.key_commands()
+            .revoke(
                 user_id,
-                cause: format!("Key {key_id} revocation cache publication failed: {error}"),
-            })?;
+                key_id,
+                expected_revision,
+                chrono::Utc::now().timestamp_millis().max(0),
+            )
+            .await?;
         Ok(())
     }
 }
@@ -983,8 +919,20 @@ mod tests {
         );
         assert!(
             serde_json::from_value::<CreateUserKeyRequest>(serde_json::json!({
-                "name":"key","default_action":"ALLOW","is_enabled":true,
+                "name":"key","is_enabled":true,
                 "rate_limit_rpm":10
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<CreateUserKeyRequest>(serde_json::json!({
+                "name":"key","is_enabled":true,"default_action":"ALLOW"
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<UpdateUserKeyRequest>(serde_json::json!({
+                "expected_revision":1,"name":"key","is_enabled":true,"acl_rules":[]
             }))
             .is_err()
         );
@@ -996,6 +944,7 @@ mod tests {
             TestDatabase::new_sqlite_default("user-foundation-admin-service.sqlite").await;
         baseline::seed(&database).await;
         assert!(transition::apply(&database, false).unwrap());
+        transition::install_key_policy_for_test(&database, 100).await;
         let runtime = database.runtime();
         let catalog = Arc::new(CatalogService::new(Arc::clone(&runtime), true).await);
         let catalog_for_test = Arc::clone(&catalog);
@@ -1123,10 +1072,8 @@ mod tests {
                 CreateUserKeyRequest {
                     name: "first".into(),
                     description: None,
-                    default_action: Action::Allow,
                     is_enabled: true,
                     expires_at: None,
-                    acl_rules: vec![],
                 },
             )
             .await
@@ -1137,10 +1084,8 @@ mod tests {
                 CreateUserKeyRequest {
                     name: "second".into(),
                     description: None,
-                    default_action: Action::Allow,
                     is_enabled: true,
                     expires_at: None,
-                    acl_rules: vec![],
                 },
             )
             .await
@@ -1159,19 +1104,23 @@ mod tests {
                     expected_revision: first.key.revision,
                     name: "first_changed".into(),
                     description: Some("managed under User".into()),
-                    default_action: Action::Deny,
                     is_enabled: true,
                     expires_at: None,
-                    acl_rules: vec![],
                 },
             )
             .await
             .unwrap();
         assert_eq!(updated.key.name, "first_changed");
-        assert_eq!(updated.key.default_action, "DENY");
+        assert_eq!(
+            ApiKeyRepository::get_by_id(&database, first.key.id)
+                .await
+                .unwrap()
+                .default_action,
+            Action::Deny
+        );
         assert_eq!(updated.key.revision, first.key.revision + 1);
         assert_eq!(
-            catalog_for_test.drain_api_key_acl_fence_order_for_test(),
+            catalog_for_test.drain_api_key_snapshot_fence_order_for_test(),
             [first.key.id]
         );
         let key_hash = ApiKeyRepository::get_by_id(&database, first.key.id)
@@ -1180,7 +1129,7 @@ mod tests {
             .api_key_hash;
         assert_eq!(
             catalog_for_test
-                .api_key_acl_trust_state_for_test(&key_hash)
+                .api_key_snapshot_trust_state_for_test(&key_hash)
                 .await,
             "trusted"
         );
@@ -1193,10 +1142,8 @@ mod tests {
                         expected_revision: first.key.revision,
                         name: "stale_update".into(),
                         description: None,
-                        default_action: Action::Allow,
                         is_enabled: true,
                         expires_at: None,
-                        acl_rules: vec![],
                     },
                 )
                 .await,
@@ -1205,12 +1152,12 @@ mod tests {
             ))
         ));
         assert_eq!(
-            catalog_for_test.drain_api_key_acl_fence_order_for_test(),
+            catalog_for_test.drain_api_key_snapshot_fence_order_for_test(),
             [first.key.id]
         );
         assert_eq!(
             catalog_for_test
-                .api_key_acl_trust_state_for_test(&key_hash)
+                .api_key_snapshot_trust_state_for_test(&key_hash)
                 .await,
             "trusted"
         );
@@ -1249,6 +1196,7 @@ mod tests {
             TestDatabase::new_sqlite_default("user-foundation-recoverable-key.sqlite").await;
         baseline::seed(&database).await;
         assert!(transition::apply(&database, false).unwrap());
+        transition::install_key_policy_for_test(&database, 100).await;
         let runtime = database.runtime();
         let catalog = Arc::new(CatalogService::new(Arc::clone(&runtime), true).await);
         let governance = Arc::new(UserGovernanceService::new_memory(Arc::clone(&runtime)));
@@ -1283,10 +1231,8 @@ mod tests {
                 CreateUserKeyRequest {
                     name: "recoverable".into(),
                     description: None,
-                    default_action: Action::Allow,
                     is_enabled: true,
                     expires_at: None,
-                    acl_rules: vec![],
                 },
             )
             .await

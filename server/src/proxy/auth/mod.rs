@@ -19,7 +19,6 @@ use {
         request_evidence::RequestEvidenceHandle,
         runtime::user_governance::UserRequestLeaseGuard,
     },
-    crate::utils::acl::{ACL_EVALUATOR, AclDecision},
     cyder_domain::api_key::{
         ApiKeyAuthenticationState, ApiKeyGovernanceAdmissionError, ApiKeyRequestLease,
         classify_api_key_authentication, hash_api_key,
@@ -198,21 +197,6 @@ pub(super) async fn authenticate_anthropic_request(
     downstream_protocol: DownstreamProtocol,
 ) -> Result<ApiKeyCheckResult, ProxyError> {
     authenticate_proxy_request(headers, params, app_state, observation, downstream_protocol).await
-}
-
-// Checks if the request is allowed by the API key's embedded ACL snapshot.
-pub(crate) fn evaluate_access_control(
-    api_key: &CacheApiKey,
-    provider: &CacheProvider,
-    model: &CacheModel,
-) -> AclDecision {
-    ACL_EVALUATOR.evaluate(
-        &api_key.name,
-        &api_key.default_action,
-        &api_key.acl_rules,
-        provider.id,
-        model.id,
-    )
 }
 
 pub async fn admit_api_key_request(

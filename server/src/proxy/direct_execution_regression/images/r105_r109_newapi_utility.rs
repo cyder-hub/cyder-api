@@ -71,7 +71,7 @@ async fn r105_r109_newapi_embedding_preserves_out_of_order_indices_and_logical_a
             json!({"model":direct_name,"input":"denied"}),
         )
         .await;
-    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert_eq!(denied.status(), StatusCode::BAD_REQUEST);
     assert_eq!(upstream.requests().await.len(), 1);
     upstream.stop().await;
     fixture.close().await;

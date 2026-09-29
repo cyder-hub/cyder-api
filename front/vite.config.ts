@@ -14,6 +14,9 @@ export default defineConfig({
       '/api': {
         target: 'http://localhost:29527',
       },
+      '/ai': {
+        target: 'http://localhost:29527',
+      },
     },
   },
   resolve: {

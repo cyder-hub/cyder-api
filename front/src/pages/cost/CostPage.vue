@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { RouteName } from "@/router/route-names";
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
@@ -88,7 +89,7 @@ onMounted(load);
         <dl class="mt-4 grid gap-4 text-sm sm:grid-cols-3">
           <div><dt class="text-muted-foreground">{{ t("costV2.schema") }}</dt><dd class="mt-1 font-mono">{{ status.schema_version }}</dd></div>
           <div><dt class="text-muted-foreground">{{ t("costV2.background") }}</dt><dd class="mt-1">{{ status.accepting_background_work ? t("common.yes") : t("common.no") }}</dd></div>
-          <div><dt class="text-muted-foreground">{{ t("costV2.requestEvidence") }}</dt><dd class="mt-1"><Button variant="link" class="h-auto p-0" @click="router.push({ name: 'Record' })">{{ t("costV2.openRecords") }}</Button></dd></div>
+          <div><dt class="text-muted-foreground">{{ t("costV2.requestEvidence") }}</dt><dd class="mt-1"><Button variant="link" class="h-auto p-0" @click="router.push({ name: RouteName.Record })">{{ t("costV2.openRecords") }}</Button></dd></div>
         </dl>
       </section>
 

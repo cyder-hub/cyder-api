@@ -41,13 +41,14 @@
       </dl>
       <p v-if="details?.message" class="break-words text-red-600">{{ details.message }}</p>
       <div v-if="details?.result?.request_ids.length" class="flex flex-wrap gap-1">
-        <RouterLink v-for="requestId in details.result.request_ids" :key="requestId" class="break-all text-blue-700 underline" :to="{ path: '/record', query: { request_id: requestId, record_tab: 'overview' } }">{{ requestId }}</RouterLink>
+        <RouterLink v-for="requestId in details.result.request_ids" :key="requestId" class="break-all text-blue-700 underline" :to="{ name: RouteName.Record, query: { request_id: requestId, record_tab: 'overview' } }">{{ requestId }}</RouterLink>
       </div>
     </PopoverContent>
   </Popover>
 </template>
 
 <script setup lang="ts">
+import { RouteName } from "@/router/route-names";
 import { computed, ref } from "vue";
 import { RouterLink } from "vue-router";
 import { useI18n } from "vue-i18n";

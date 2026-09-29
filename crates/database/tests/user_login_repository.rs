@@ -4,6 +4,7 @@ mod fixture;
 use cyder_database::{
     CandidateFailure, TestDatabase,
     credit_replenishment::user::UserCreditReplenishmentRepository,
+    startup::StartupDatabaseConnection,
     user::UserRepository,
     user_auth::{BootstrapAdminInput, NewUserSession},
     user_auth::{CreateAuthenticatedUserInput, CreateFailurePoint, UserAuthRepository},
@@ -12,6 +13,7 @@ use cyder_domain::{
     credit::{AccountCurrency, ManagerAmountMicros},
     user::UserUpdateDraft,
 };
+use std::time::Duration;
 
 use fixture::foundation::accounting::snapshot::rows;
 
@@ -44,6 +46,15 @@ async fn candidate_database(database: &TestDatabase) {
                 CandidateFailure::None
             )
             .unwrap()
+    );
+    drop(
+        StartupDatabaseConnection::establish_with_id_generator_and_currency(
+            database.database_url(),
+            Duration::from_secs(5),
+            database.runtime().id_generator().as_ref(),
+            AccountCurrency::Usd,
+        )
+        .expect("login fixture should advance to the current group schema"),
     );
 }
 

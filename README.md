@@ -5,7 +5,7 @@ Cyder API is a single-admin LLM gateway built with Rust and Vue. It sits between
 The project is already suitable for:
 
 - self-hosted usage by one administrator
-- ordinary User browser sign-in for identity, sign-out, and self-password change
+- ordinary User browser sign-in with a four-page personal console, self-issued Keys, sign-out, and password change
 - issuing multiple downstream API Keys under Users with shared governance limits
 - proxying multiple upstream providers behind a unified gateway
 - operating the system through a management console
@@ -18,7 +18,7 @@ This repository should be understood as:
 
 - a single-admin LLM gateway
 - not a multi-tenant SaaS platform
-- not a user self-service portal
+- not a tenant or end-user billing portal
 - not an RBAC/team/workspace product
 
 If you are making roadmap decisions, prioritize:
@@ -41,8 +41,9 @@ Current code already provides:
 - Ollama deployments connect through an ordinary `OPENAI_COMPATIBLE` Provider Channel whose API root points at Ollama's OpenAI-compatible `/v1`; native Ollama endpoints are not a Cyder gateway contract
 - deep request/response transformation, including streaming, tool calls, reasoning, and multimodal content
 - provider, model, downstream User, and subordinate API Key management
-- single-target Logical Model management with renameable base names, dynamically inherited suffix families, strict public-name uniqueness, independent API key ACL, four-protocol directory/execution, and one frozen physical target per request
-- User governance: shared RPM, concurrency, wallet and replenishment; Key expiry, credential state and ACL
+- single-target Logical Model management with renameable base names, dynamically inherited suffix families, strict public-name uniqueness, group-based Logical and physical authorization, four-protocol directory/execution, and one frozen physical target per request
+- User governance: shared RPM, concurrency, wallet and replenishment; Key expiry and credential state
+- administrator-managed User Groups, optional default group for new Users, and a database-backed global per-User Key limit (default 5)
 - immutable UsageFact evidence for supported billable operations with current Evidence V20 User attribution
 - versioned Rate Cards, FX and promotion inputs, immutable CostFacts, cost analysis, and User-wallet monetary governance
 - provider runtime aggregation and operational status views
@@ -51,7 +52,7 @@ Current code already provides:
 - an explicit unsupported tracing boundary that strips `traceparent`, `tracestate`, and `baggage` before upstream dispatch
 - request patch rules with inheritance, conflict detection, and runtime trace
 - request-level log persistence with status, timing, and token summaries
-- dashboard, provider runtime, Record, Usage Statistics, and User management pages, plus a minimal personal account page for ordinary Users
+- dashboard, provider runtime, Record, Usage Statistics, User Group and User management pages; ordinary Users have Home, My records, Channels and models, and API Keys pages
 - manual, session-only Provider balance queries plus a read-only Key-authenticated User wallet endpoint
 
 R7.1 deliberately removed the legacy Cost Catalog, pricing/rating/ledger
@@ -254,8 +255,8 @@ Portable behavior, and migration rollback boundary.
 Logical Models provide stable downstream names for one physical target. Names
 containing `/` remain direct `provider/model` requests; names without `/`
 resolve only through the Logical public-name registry and never fall back to a
-physical Model. Each Logical Model owns an independent `LOGICAL_MODEL` API-key
-ACL scope, a monotonic revision, an enabled flag, and one capability policy:
+physical Model. Each Logical Model has a monotonic revision, an enabled flag,
+and one capability policy:
 
 - `FOLLOW_TARGET` exposes the target's current capabilities.
 - `ALLOW_ONLY` exposes the intersection with an explicit list; the list may be
@@ -271,9 +272,10 @@ business operation and do not create Evidence.
 
 Direct physical access is controlled by `is_direct_access_enabled`. Logical
 execution deliberately ignores that flag after resolving its target, then
-applies the Logical ACL instead of stacking the physical ACL. When a
+requires User Group authorization for both the Logical name and physical
+Provider/Model target. Any DENY in an active group wins within either layer. When a
 conversation uses a hosted image tool, the tool must be another physical Model
-under the same Provider and passes its own physical ACL check. The Provider's
+under the same Provider and passes its own physical group check. The Provider's
 optional default image tool and an explicit request tool follow the same rule.
 
 A resolved request freezes the full public name, Logical identity, physical
@@ -283,8 +285,8 @@ runtime dispatches at most once. Responses keep the requested public identity,
 while immutable Evidence V20 records the owning User and the actual primary and optional tool
 components that executed.
 
-Availability Explain reads the same catalog snapshot and optional API-key ACL
-overlay as execution. It does not select or decrypt a Provider credential,
+Availability Explain reads the same Catalog and trusted User Group snapshot as
+execution. It does not select or decrypt a Provider credential,
 consume governance capacity, probe runtime health, send a network request, or
 persist a trace. Stale or inconsistent snapshots fail closed.
 
@@ -333,9 +335,9 @@ semantics, and troubleshooting workflow are documented in the
 
 ### RequestRecord evidence and operations
 
-The current terminal schema uses an ordered 17-step SQLite/PostgreSQL chain
-ending in User foundation. A new database runs the
-full chain; an existing database at any contiguous prefix runs its pending
+The current terminal schema uses an ordered 19-step SQLite/PostgreSQL chain
+ending in User console, Group authorization and Key-count policy. A new database runs the
+full chain; an existing database at a supported contiguous prefix runs its pending
 increments in one outer transaction. The historical R10.2 increment retained Manager authentication,
 all downstream API Keys and their then-current governance state, Provider/Model/Logical/Patch
 configuration, non-request Credit state, FX, and Provider credentials while
@@ -353,9 +355,11 @@ The historical R10.5/R10.9 increment added xAI and New API under Rules V6 while 
 existing business data and immutable historical context; see [xAI and New
 API](docs/xai-newapi.md).
 
-Step 17 migrates retained Keys to User ownership and one wallet per User;
-current User RPM/concurrency replaces Key quotas. An old 16-step binary
-rejects the upgraded database. See [User foundation](docs/user-foundation.md)
+Historical step 17 migrated retained Keys to User ownership and one wallet
+per User; current User RPM/concurrency replaced Key quotas. An old 16-step
+binary rejects that upgraded database. Steps 18 and 19 added browser login,
+then the personal console, User Groups and Key-count policy. See
+[User foundation](docs/user-foundation.md) and [User console](docs/user-console.md)
 for the current contract and backup/restore procedure.
 
 The six registered business operations are `CONVERSATION`,
@@ -546,7 +550,7 @@ Production uses `__Secure-cyder_session` with `Secure`; explicit loopback develo
 
 Changing `jwt_secret` is an intentional hard cutover: all browser sessions become invalid and every User must log in again. There is no previous-secret overlap or gradual JWT rotation. This does not invalidate downstream Proxy API keys, whose authentication is independent.
 
-The current step-18 login migration creates the sole `admin` User, retains the
+The historical step-18 login migration creates the sole `admin` User, retains the
 previous administrator password verifier and TOTP/recovery state, and invalidates
 old Manager sessions. Sign in again with username `admin`. Historical ordinary
 Users need individual password initialization by the administrator. See the
@@ -554,6 +558,13 @@ Users need individual password initialization by the administrator. See the
 for backups, rehearsal, fixed routes, and the rollback boundary. An older
 R2.11 migration also cleared its own historical session format; those old
 tokens are not compatible with the current login flow.
+
+The current paired database chain has **19 steps**. Step 19 introduces User
+Groups and the Key-count policy. Existing Users receive no automatic group;
+configure and assign their groups before expecting model access. Retained Key
+ACL rows remain historical evidence and no longer authorize requests. Existing
+Keys stay valid when the new default limit of five is lower than their count.
+See the [User console and group-access guide](docs/user-console.md).
 
 ### Secret Encryption and Provider Credentials
 
@@ -642,7 +653,9 @@ The listener uses fixed route roots:
 ### Management Console
 
 - UI: `/app` and `/app/*`
-- Auth and personal account: `/api/auth/*` and `/api/me`
+- Auth and personal account: `/api/auth/*`, `/api/me`, and `/api/me/*`
+- Personal console: `/app/account`, `/app/account/records`, `/app/account/models`, `/app/account/keys`; profile at `/app/account/profile`
+- Self API: `/api/me/overview`, `/api/me/statistics/home`, `/api/me/request-records*`, `/api/me/models*`, and `/api/me/keys*`
 - Administrator API: `/api/admin/*`
 - Health and readiness: `/api/health` and `/api/ready`
 

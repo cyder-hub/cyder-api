@@ -18,9 +18,10 @@ use cyder_database::{
     api_key::UpdateApiKeyMetadataPayload,
     api_key::{ApiKeyRepository, CreateApiKeyCreditAccountPayload, CreateApiKeyPayload},
     query_v2::QueryV2Repository,
+    runtime::DatabaseBackendKind,
+    user_group::GroupDraft,
 };
 use cyder_domain::{
-    api_key::ApiKeyAclRuleInput,
     channel::{
         ChannelApiId, ChannelConfig, ChannelType, CompatibleApiRootConfig, DeploymentRootConfig,
         GenerationApiPolicy, KnownApiRootConfig, OpenRouterOptions, OpenrouterChannelConfig,
@@ -42,6 +43,7 @@ use cyder_domain::{
         UsageDirection, UsageMeasure, UsageModality, UsageObservationScope, UsagePurpose,
         UsageQuantityKey,
     },
+    user_group::{GroupAction, GroupModelRule, GroupRuleTarget},
 };
 use futures::StreamExt;
 use serde_json::{Value, json};
@@ -521,6 +523,26 @@ impl ImageRouterFixture {
         &self.downstream_key
     }
 
+    pub(in crate::proxy) async fn revoke_group_access(&self) {
+        let revision = self
+            .app_state
+            .user_model_access()
+            .trusted_lease()
+            .await
+            .expect("fixture group snapshot should be trusted")
+            .access_revision();
+        self.app_state
+            .user_group_admin()
+            .replace_members(
+                self.downstream_user_id,
+                revision,
+                Vec::new(),
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .await
+            .expect("fixture should revoke group membership");
+    }
+
     pub(in crate::proxy) async fn issue_user_key(
         &self,
         name: &str,
@@ -535,10 +557,8 @@ impl ImageRouterFixture {
                 CreateUserKeyRequest {
                     name: name.to_owned(),
                     description: None,
-                    default_action: Action::Allow,
                     is_enabled: true,
                     expires_at: None,
-                    acl_rules: Vec::new(),
                 },
             )
             .await
@@ -555,8 +575,10 @@ impl ImageRouterFixture {
         if payload.quota_daily_requests.is_some()
             || payload.quota_daily_tokens.is_some()
             || payload.quota_monthly_tokens.is_some()
+            || payload.default_action.is_some()
+            || payload.acl_rules.is_some()
         {
-            return Err("retired Key quota fields cannot be updated".into());
+            return Err("retired Key quota or ACL fields cannot be updated".into());
         }
         let key = UserKeyRepository::get_by_id(self.database(), self.downstream_key_id)
             .await
@@ -583,27 +605,6 @@ impl ImageRouterFixture {
                 .await
                 .map_err(|error| error.to_string())?;
         }
-        let current = admin
-            .get_key_detail(key.user_id, key.id)
-            .await
-            .map_err(|error| error.to_string())?;
-        let acl_rules = payload.acl_rules.unwrap_or_else(|| {
-            current
-                .acl_rules
-                .into_iter()
-                .map(|rule| ApiKeyAclRuleInput {
-                    id: None,
-                    effect: rule.effect,
-                    scope: rule.scope,
-                    provider_id: rule.provider_id,
-                    model_id: rule.model_id,
-                    logical_model_id: rule.logical_model_id,
-                    priority: rule.priority,
-                    is_enabled: Some(rule.is_enabled),
-                    description: rule.description,
-                })
-                .collect()
-        });
         admin
             .update_key(
                 key.user_id,
@@ -612,16 +613,8 @@ impl ImageRouterFixture {
                     expected_revision: key.revision,
                     name: payload.name.unwrap_or(key.name),
                     description: payload.description.unwrap_or(key.description),
-                    default_action: payload.default_action.unwrap_or_else(|| {
-                        match key.default_action.as_str() {
-                            "ALLOW" => Action::Allow,
-                            "DENY" => Action::Deny,
-                            other => panic!("invalid fixture Key default action: {other}"),
-                        }
-                    }),
                     is_enabled: payload.is_enabled.unwrap_or(key.is_enabled),
                     expires_at: payload.expires_at.unwrap_or(key.expires_at),
-                    acl_rules,
                 },
             )
             .await
@@ -897,6 +890,59 @@ impl ImageRouterFixture {
         .await
         .expect("migrated Key should have one User")
         .user_id;
+        // These retained execution fixtures deliberately use the pre-login
+        // User schema. Install only the exact paired group tables here so the
+        // old Manager-auth tests keep their original credential-epoch boundary.
+        // The full 18→19 migration is covered by user_console_migration.
+        let group_sql = match database.runtime().backend() {
+            DatabaseBackendKind::Sqlite => include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../crates/database/migrations/sqlite_r102/2026-09-29-120000_user_console_phase2/up.sql"
+            )),
+            DatabaseBackendKind::Postgres => include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../crates/database/migrations/postgres_r102/2026-09-29-120000_user_console_phase2/up.sql"
+            )),
+        };
+        database
+            .execute_batch(group_sql)
+            .await
+            .expect("fixture should install current group tables");
+        app_state
+            .user_group_admin()
+            .recover()
+            .await
+            .expect("fixture should publish the current group snapshot");
+        let access_group = app_state
+            .user_group_admin()
+            .create(
+                GroupDraft {
+                    name: format!("r102-access-{provider_id}"),
+                    description: None,
+                    default_action: GroupAction::Allow,
+                    is_enabled: true,
+                    rules: Vec::new(),
+                },
+                1,
+            )
+            .await
+            .expect("fixture should create explicit User group access");
+        let access_revision = app_state
+            .user_model_access()
+            .trusted_lease()
+            .await
+            .expect("fixture access should be trusted")
+            .access_revision();
+        app_state
+            .user_group_admin()
+            .replace_members(
+                downstream_user_id,
+                access_revision,
+                vec![access_group.state.id],
+                2,
+            )
+            .await
+            .expect("fixture should grant the Key owner access");
         app_state.catalog().clear_cache().await;
         app_state.catalog().reload().await;
         app_state
@@ -1045,43 +1091,92 @@ impl ImageRouterFixture {
     }
 
     async fn allow_primary_but_deny_hosted_tool(&self) {
-        self.update_user_key_metadata(UpdateApiKeyMetadataPayload {
-            default_action: Some(Action::Deny),
-            acl_rules: Some(vec![ApiKeyAclRuleInput {
-                id: None,
-                effect: Action::Allow,
-                scope: RuleScope::Model,
-                provider_id: None,
-                model_id: Some(self.physical_model_id),
-                logical_model_id: None,
-                priority: 1,
-                is_enabled: Some(true),
-                description: Some("primary only; hosted tool denied".to_owned()),
-            }]),
-            ..Default::default()
-        })
-        .await
-        .expect("hosted tool ACL update");
+        self.replace_access_group(
+            GroupAction::Deny,
+            vec![GroupModelRule {
+                effect: GroupAction::Allow,
+                target: GroupRuleTarget::Model(self.physical_model_id),
+            }],
+        )
+        .await;
     }
 
     async fn allow_only_logical(&self, logical_model_id: i64) {
-        self.update_user_key_metadata(UpdateApiKeyMetadataPayload {
-            default_action: Some(Action::Deny),
-            acl_rules: Some(vec![ApiKeyAclRuleInput {
-                id: None,
-                effect: Action::Allow,
-                scope: RuleScope::LogicalModel,
-                provider_id: None,
-                model_id: None,
-                logical_model_id: Some(logical_model_id),
-                priority: 1,
-                is_enabled: Some(true),
-                description: Some("R10.2 logical-only image ACL".to_owned()),
-            }]),
-            ..Default::default()
-        })
-        .await
-        .expect("logical-only image ACL update");
+        use cyder_domain::model::CapabilityModelDraft;
+        self.replace_access_group(
+            GroupAction::Deny,
+            vec![
+                GroupModelRule {
+                    effect: GroupAction::Allow,
+                    target: GroupRuleTarget::Model(self.physical_model_id),
+                },
+                GroupModelRule {
+                    effect: GroupAction::Allow,
+                    target: GroupRuleTarget::LogicalModel(logical_model_id),
+                },
+            ],
+        )
+        .await;
+        let model = self
+            .app_state
+            .admin()
+            .model
+            .get_model_detail(self.physical_model_id)
+            .await
+            .expect("fixture physical model should exist")
+            .model;
+        self.app_state
+            .admin()
+            .model
+            .update_model(
+                self.physical_model_id,
+                UpdateModelInput {
+                    expected_revision: model.revision,
+                    draft: CapabilityModelDraft {
+                        public_name: model.public_name,
+                        upstream_model_name: model.upstream_model_name,
+                        is_enabled: model.is_enabled,
+                        direct_access_enabled: false,
+                        capabilities: ModelCapabilitySet::try_from_vec(model.capabilities).unwrap(),
+                        default_image_tool_model_id: model.default_image_tool_model_id,
+                    },
+                },
+            )
+            .await
+            .expect("fixture should close only the direct physical entry");
+        self.app_state.catalog().clear_cache().await;
+        self.app_state.catalog().reload().await;
+    }
+
+    async fn replace_access_group(&self, default_action: GroupAction, rules: Vec<GroupModelRule>) {
+        let membership = self
+            .app_state
+            .user_group_admin()
+            .membership(self.downstream_user_id)
+            .await
+            .expect("fixture User membership should exist");
+        let group = self
+            .app_state
+            .user_group_admin()
+            .get(membership.group_ids[0])
+            .await
+            .expect("fixture access group should exist");
+        self.app_state
+            .user_group_admin()
+            .update(
+                group.state.id,
+                group.state.revision,
+                GroupDraft {
+                    name: group.state.name,
+                    description: group.state.description,
+                    default_action,
+                    is_enabled: true,
+                    rules,
+                },
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .await
+            .expect("fixture should publish explicit group rules");
     }
 
     async fn select_generation_suffix(&mut self, suffix: &str) {
@@ -2246,11 +2341,11 @@ async fn logical_image_execution_uses_its_independent_acl_and_single_physical_ta
             json!({"model":physical_name,"prompt":"physical must be denied"}),
         )
         .await;
-    assert_eq!(consume(response).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(consume(response).await.0, StatusCode::BAD_REQUEST);
     assert_eq!(
         upstream.requests().await.len(),
         1,
-        "physical ACL denial must make zero additional business calls"
+        "closed direct entry must make zero additional business calls"
     );
     fixture
         .assert_v20(&denied_request_id, "IMAGE_GENERATION", "ERROR", false)

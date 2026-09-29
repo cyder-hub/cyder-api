@@ -24,6 +24,7 @@
 </template>
 
 <script setup lang="ts">
+import { RouteName } from "@/router/route-names";
 import { useRouter } from "vue-router";
 import { useAppI18n } from "@/i18n";
 import {
@@ -85,8 +86,8 @@ const {
   errorForCode: loginError,
   onUninitialized: async () => {
     await authStore.resolveBootstrapState(getBootstrapStatus, true);
-    await router.replace({ name: "Bootstrap" });
+    await router.replace({ name: RouteName.Bootstrap });
   },
-  onSuccess: () => router.replace({ name: "Account" }),
+  onSuccess: () => router.replace({ name: RouteName.Account }),
 });
 </script>

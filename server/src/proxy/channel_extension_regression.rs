@@ -1991,16 +1991,13 @@ const MIGRATED_API_KEY_SECRET: &str = "r102-verifier-only-key";
 
 /// R10.4/R10.7 cross-layer acceptance: a database that already carries the
 /// frozen Manager/API-key/provider graph upgrades in place, the *migrated*
-/// downstream key keeps its DENY default and no ACL rule, and
-/// once its ACL allows the model it reaches the new channel exactly once while
+/// downstream key keeps its historical DENY default and no ACL rule, and
+/// once its User joins an explicit access group it reaches the new channel exactly once while
 /// the recorded evidence names the migrated key. Nothing is copied into an
 /// empty database to imitate an upgrade.
 #[tokio::test]
-async fn r104_r107_migrated_key_acl_reaches_the_new_channel_exactly_once() {
-    use crate::service::admin::user::UpdateUserKeyRequest;
+async fn r104_r107_migrated_key_owner_group_reaches_the_new_channel_exactly_once() {
     use cyder_database::{DatabaseIoConfig, query_v2::QueryV2Repository, user::UserKeyRepository};
-    use cyder_domain::api_key::ApiKeyAclRuleInput;
-    use cyder_domain::enums::{Action, RuleScope};
     use std::time::Duration;
 
     let temp_dir = tempfile::tempdir().expect("migration regression temp dir should create");
@@ -2047,8 +2044,8 @@ async fn r104_r107_migrated_key_acl_reaches_the_new_channel_exactly_once() {
     .await;
     let model = fixture.requested_model().to_owned();
 
-    // The migrated key keeps its own DENY default: without an ACL rule the
-    // request is refused before dispatch, exactly like any other denied key.
+    // The migrated Key keeps its historical DENY default. With no group
+    // membership, the request is refused before dispatch.
     let (denied, _) = fixture
         .post_json_with_key(
             MIGRATED_API_KEY_SECRET,
@@ -2060,55 +2057,36 @@ async fn r104_r107_migrated_key_acl_reaches_the_new_channel_exactly_once() {
     assert_eq!(denied_status, StatusCode::FORBIDDEN, "{denied_body}");
     assert!(
         upstream.requests().await.is_empty(),
-        "a key denied by its own ACL must never reach the upstream"
+        "a Key whose owner has no group access must never reach upstream"
     );
 
-    // Granting the migrated key an explicit model rule keeps its User policy
-    // untouched. SQLite writer
-    // contention is retryable by contract, so the coordinated ACL mutation is
-    // retried instead of turning transient contention into a failure.
-    let mut acl_attempts = 0;
-    loop {
-        let key = UserKeyRepository::get_by_id(fixture.database(), MIGRATED_API_KEY_ID)
-            .await
-            .expect("migrated Key should retain its User owner");
-        let outcome = fixture
-            .app_state()
-            .admin()
-            .user
-            .update_key(
-                key.user_id,
-                MIGRATED_API_KEY_ID,
-                UpdateUserKeyRequest {
-                    expected_revision: key.revision,
-                    name: key.name,
-                    description: key.description,
-                    default_action: Action::Deny,
-                    is_enabled: key.is_enabled,
-                    expires_at: key.expires_at,
-                    acl_rules: vec![ApiKeyAclRuleInput {
-                        id: None,
-                        effect: Action::Allow,
-                        scope: RuleScope::Model,
-                        provider_id: None,
-                        model_id: Some(fixture.physical_model_id()),
-                        logical_model_id: None,
-                        priority: 1,
-                        is_enabled: Some(true),
-                        description: Some("R10.4/R10.7 migration retention".to_owned()),
-                    }],
-                },
-            )
-            .await;
-        match outcome {
-            Ok(_) => break,
-            Err(_) if acl_attempts < 6 => {
-                acl_attempts += 1;
-                tokio::time::sleep(Duration::from_millis(250)).await;
-            }
-            Err(error) => panic!("the migrated key must accept one more ACL rule: {error:?}"),
-        }
-    }
+    let key = UserKeyRepository::get_by_id(fixture.database(), MIGRATED_API_KEY_ID)
+        .await
+        .expect("migrated Key should retain its User owner");
+    let membership = fixture
+        .app_state()
+        .user_group_admin()
+        .membership(fixture.downstream_user_id())
+        .await
+        .unwrap();
+    let revision = fixture
+        .app_state()
+        .user_model_access()
+        .trusted_lease()
+        .await
+        .unwrap()
+        .access_revision();
+    fixture
+        .app_state()
+        .user_group_admin()
+        .replace_members(
+            key.user_id,
+            revision,
+            membership.group_ids,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await
+        .expect("migrated Key owner should receive explicit group access");
 
     let (allowed, request_id) = fixture
         .post_json_with_key(

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { RouteName } from "@/router/route-names";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { Loader2 } from "lucide-vue-next";
@@ -24,6 +25,7 @@ import {
 } from "@/services/managerReauth";
 import { useAuthStore } from "@/store/authStore";
 import type { ManagerReauthStatus } from "@/services/types/auth";
+import { onAccountScopeChange, onAccountVerificationChange } from "@/services/accountScope";
 
 const { t } = useAppI18n();
 const route = useRoute();
@@ -37,6 +39,7 @@ const error = ref<string | null>(null);
 const isLoading = ref(false);
 let resolvePrompt: ((accepted: boolean) => void) | null = null;
 let unregisterPresenter: (() => void) | null = null;
+let attemptEpoch = 0;
 
 const canSubmit = computed(
   () =>
@@ -54,6 +57,7 @@ const resetCredentials = () => {
 };
 
 const finish = (accepted: boolean) => {
+  attemptEpoch += 1;
   const resolve = resolvePrompt;
   resolvePrompt = null;
   open.value = false;
@@ -90,6 +94,7 @@ const submit = async () => {
   if (!canSubmit.value) return;
   isLoading.value = true;
   error.value = null;
+  const started = attemptEpoch;
   try {
     const reauth =
       authStore.totpState === "enabled"
@@ -103,9 +108,11 @@ const submit = async () => {
             method: "password",
             password: password.value,
           });
+    if (started !== attemptEpoch) return;
     authStore.setReauth(reauth);
     finish(true);
   } catch (caught) {
+    if (started !== attemptEpoch) return;
     const code = authErrorCode(caught);
     resetCredentials();
     error.value = t(errorKeyForCode(code));
@@ -116,7 +123,7 @@ const submit = async () => {
 
 const openSecurity = async () => {
   finish(false);
-  await router.push({ name: "Security" });
+  await router.push({ name: RouteName.Security });
 };
 
 watch(
@@ -137,7 +144,16 @@ onMounted(() => {
   unregisterPresenter = registerManagerReauthPresenter(present);
 });
 
+const stopScope = onAccountScopeChange(() => {
+  if (resolvePrompt) finish(false);
+});
+const stopVerification = onAccountVerificationChange((state) => {
+  if (state.pending && resolvePrompt) finish(false);
+});
+
 onBeforeUnmount(() => {
+  stopScope();
+  stopVerification();
   unregisterPresenter?.();
   unregisterPresenter = null;
   if (resolvePrompt) finish(false);

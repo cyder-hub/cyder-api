@@ -100,7 +100,16 @@ impl AuthService {
             .hash(Zeroizing::new(password.expose().to_owned()))
             .await
             .map_err(map_hash)?;
-        let created: CreatedAuthenticatedUser = UserAuthRepository::create_user(
+        let access_fence = match &self.user_model_access {
+            Some(access) => Some(
+                access
+                    .begin_mutation()
+                    .await
+                    .map_err(|_| CredentialMutationError::Unavailable)?,
+            ),
+            None => None,
+        };
+        let created: CreatedAuthenticatedUser = match UserAuthRepository::create_user(
             &self.database,
             CreateAuthenticatedUserInput {
                 username: command.username,
@@ -113,7 +122,34 @@ impl AuthService {
                 now_sec,
             },
         )
-        .await?;
+        .await
+        {
+            Ok(created) => created,
+            Err(error) => {
+                if let (Some(access), Some(fence)) = (&self.user_model_access, access_fence) {
+                    if let Err(recovery) = access.finish_uncommitted(fence).await {
+                        crate::warn_event!(
+                            "user_model_access.user_create_rollback_recovery_failed",
+                            failure_reason = recovery.to_string()
+                        );
+                        return Err(CredentialMutationError::Unavailable);
+                    }
+                }
+                return Err(error.into());
+            }
+        };
+        if let (Some(access), Some(fence)) = (&self.user_model_access, access_fence) {
+            access.finish_committed(fence).await.map_err(|_| {
+                crate::warn_event!(
+                    "user_model_access.user_create_publish_failed",
+                    user_id = created.user_id,
+                    committed = true
+                );
+                CredentialMutationError::CommittedButUnpublished {
+                    user_id: created.user_id,
+                }
+            })?;
+        }
         (self.publish_user)(created.user_id).await.map_err(|_| {
             CredentialMutationError::CommittedButUnpublished {
                 user_id: created.user_id,

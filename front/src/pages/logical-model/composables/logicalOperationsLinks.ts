@@ -1,3 +1,4 @@
+import { RouteName } from "@/router/route-names";
 import type { RouteLocationRaw } from "vue-router";
 
 export function buildLogicalAvailabilityLocation(
@@ -5,7 +6,7 @@ export function buildLogicalAvailabilityLocation(
   apiKeyId?: number | null,
 ): RouteLocationRaw {
   return {
-    name: "LogicalModel",
+    name: RouteName.LogicalModel,
     query: {
       logical_model_id: String(logicalModelId),
       ...(apiKeyId ? { api_key_id: String(apiKeyId) } : {}),
@@ -16,5 +17,5 @@ export function buildLogicalAvailabilityLocation(
 export function buildLogicalRecordLocation(
   _logicalModelId: number,
 ): RouteLocationRaw {
-  return { name: "Record" };
+  return { name: RouteName.Record };
 }

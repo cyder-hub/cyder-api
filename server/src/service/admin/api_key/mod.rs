@@ -134,11 +134,11 @@ impl ApiKeyAdminService {
         &self,
         payload: CreateApiKeyPayload,
     ) -> Result<ApiKeyDetailWithSecret, ApiKeyAdminError> {
-        let _lifecycle_acl_guard = if payload.acl_rules.is_some() {
+        let _lifecycle_key_guard = if payload.acl_rules.is_some() {
             Some(
                 self.mutation_runner
                     .catalog()
-                    .begin_lifecycle_acl_coordination()
+                    .begin_lifecycle_key_coordination()
                     .await,
             )
         } else {
@@ -202,11 +202,11 @@ impl ApiKeyAdminService {
         payload: UpdateApiKeyMetadataPayload,
     ) -> Result<ApiKeyDetail, ApiKeyAdminError> {
         let database = self.mutation_runner.database();
-        let _lifecycle_acl_guard = if payload.acl_rules.is_some() {
+        let _lifecycle_key_guard = if payload.acl_rules.is_some() {
             Some(
                 self.mutation_runner
                     .catalog()
-                    .begin_lifecycle_acl_coordination()
+                    .begin_lifecycle_key_coordination()
                     .await,
             )
         } else {
@@ -218,7 +218,7 @@ impl ApiKeyAdminService {
             Some(
                 self.mutation_runner
                     .catalog()
-                    .begin_api_key_acl_mutation(id, &existing.api_key_hash)
+                    .begin_api_key_snapshot_mutation(id, &existing.api_key_hash)
                     .await,
             )
         } else {
@@ -234,11 +234,11 @@ impl ApiKeyAdminService {
                     if let Err(sync_error) = self
                         .mutation_runner
                         .catalog()
-                        .finish_api_key_acl_mutation_uncommitted(fence)
+                        .finish_api_key_snapshot_mutation_uncommitted(fence)
                         .await
                     {
                         crate::warn_event!(
-                            "cache.api_key_acl_uncommitted_recovery_failed",
+                            "cache.api_key_snapshot_uncommitted_recovery_failed",
                             api_key_id = id,
                             failure_stage = sync_error.stage.as_str(),
                         );
@@ -251,7 +251,7 @@ impl ApiKeyAdminService {
             let sync_result = self
                 .mutation_runner
                 .catalog()
-                .finish_api_key_acl_mutation_committed(fence, updated.updated_at)
+                .finish_api_key_snapshot_mutation_committed(fence, updated.updated_at)
                 .await;
             self.run_post_commit_effects(vec![AdminMutationEffect::event(api_key_mutation_event(
                 "update",
@@ -433,17 +433,17 @@ impl ApiKeyAdminService {
         let acl_fence = self
             .mutation_runner
             .catalog()
-            .begin_api_key_acl_mutation(id, &api_key_hash)
+            .begin_api_key_snapshot_mutation(id, &api_key_hash)
             .await;
         if let Err(error) = cyder_database::api_key::ApiKeyRepository::delete(&database, id).await {
             if let Err(sync_error) = self
                 .mutation_runner
                 .catalog()
-                .finish_api_key_acl_mutation_uncommitted(acl_fence)
+                .finish_api_key_snapshot_mutation_uncommitted(acl_fence)
                 .await
             {
                 crate::warn_event!(
-                    "cache.api_key_acl_uncommitted_recovery_failed",
+                    "cache.api_key_snapshot_uncommitted_recovery_failed",
                     api_key_id = id,
                     failure_stage = sync_error.stage.as_str(),
                 );
@@ -456,7 +456,7 @@ impl ApiKeyAdminService {
         let sync_result = self
             .mutation_runner
             .catalog()
-            .finish_api_key_acl_mutation_committed(acl_fence, committed_at)
+            .finish_api_key_snapshot_mutation_committed(acl_fence, committed_at)
             .await;
         self.publish_credit_runtime(account.id).await;
 

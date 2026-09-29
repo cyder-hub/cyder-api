@@ -57,6 +57,7 @@ async fn user_foundation_secret_grant_protects_user_key_issue_and_reveal() {
     let database =
         TestDatabase::new_sqlite_default("controller-user-key-secret-reauth.sqlite").await;
     assert!(user_transition::apply(&database, false).unwrap());
+    user_transition::install_key_policy_for_test(&database, 100).await;
     let (state, now) = create_totp_test_app_state(database.clone()).await;
     let enrolled = enroll_totp_over_http(&state, now.load(Ordering::SeqCst) - 30).await;
     now.fetch_add(SECRET_GOVERNANCE_REAUTH_TTL_SEC, Ordering::SeqCst);
@@ -110,8 +111,8 @@ async fn user_foundation_secret_grant_protects_user_key_issue_and_reveal() {
     let issue_key = || {
         json!({
             "name":"sensitive-user-key", "description":null,
-            "default_action":"ALLOW", "is_enabled":true,
-            "expires_at":null, "acl_rules":[]
+            "is_enabled":true,
+            "expires_at":null
         })
     };
 
@@ -614,6 +615,7 @@ async fn sensitive_command_matrix_fails_closed_when_totp_is_unavailable() {
     let test_db_context =
         TestDatabase::new_sqlite_default("controller-sensitive-totp-unavailable.sqlite").await;
     assert!(user_transition::apply(&test_db_context, false).unwrap());
+    user_transition::install_key_policy_for_test(&test_db_context, 100).await;
     (async {
         let (app_state, now) = create_totp_test_app_state(test_db_context.clone()).await;
         let enrolled = enroll_totp_over_http(&app_state, now.load(Ordering::SeqCst) - 30).await;
@@ -645,8 +647,8 @@ async fn sensitive_command_matrix_fails_closed_when_totp_is_unavailable() {
                 &enrolled.access_token,
                 Some(json!({
                     "name":"unavailable-api-key", "description":null,
-                    "default_action":"ALLOW", "is_enabled":true,
-                    "expires_at":null, "acl_rules":[]
+                    "is_enabled":true,
+                    "expires_at":null
                 })),
                 Some(&create_code),
             ),
@@ -746,8 +748,8 @@ async fn sensitive_command_matrix_fails_closed_when_totp_is_unavailable() {
                 key_path.clone(),
                 Some(json!({
                     "name":"must-not-create", "description":null,
-                    "default_action":"ALLOW", "is_enabled":true,
-                    "expires_at":null, "acl_rules":[]
+                    "is_enabled":true,
+                    "expires_at":null
                 })),
             ),
             (

@@ -191,7 +191,6 @@ mod tests {
             key_last4: "1234".to_string(),
             name: "runtime".to_string(),
             description: None,
-            default_action: Action::Allow,
             is_enabled: true,
             expires_at: None,
             rate_limit_rpm: Some(2),
@@ -199,7 +198,6 @@ mod tests {
             quota_daily_requests: Some(3),
             quota_daily_tokens: Some(100),
             quota_monthly_tokens: Some(200),
-            acl_rules: vec![],
         }
     }
 

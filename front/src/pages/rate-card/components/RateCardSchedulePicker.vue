@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { RouteName } from "@/router/route-names";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ExternalLink, Search } from "lucide-vue-next";
 import { Badge } from "@/components/ui/badge";
@@ -63,7 +64,7 @@ onBeforeUnmount(() => { listController?.abort(); detailController?.abort(); requ
       <div class="flex flex-wrap items-center gap-2"><span class="font-medium">{{ selected.name }}</span><Badge v-if="selected.archived_at !== null" variant="secondary">{{ $t("pricingSchedulePage.archived") }}</Badge><span class="text-xs text-gray-500">{{ selected.name_key }}</span></div>
       <p class="mt-1 text-xs text-gray-600">{{ summaryVersion?.payload.timezone ?? "—" }} · {{ $t("pricingSchedulePage.current") }} {{ currentVersion ? `#${currentVersion.version_no}` : $t("pricingSchedulePage.none") }} · {{ $t("pricingSchedulePage.future") }} {{ futureVersion ? `#${futureVersion.version_no} ${formatTimestamp(futureVersion.effective_from)}` : $t("pricingSchedulePage.none") }}</p>
       <p class="mt-1 text-xs text-gray-600">{{ ruleSummary() }}</p>
-      <div class="mt-2 flex flex-wrap gap-2"><RouterLink class="inline-flex items-center gap-1 text-xs font-medium text-gray-900 underline underline-offset-2" :to="{ name: 'PricingScheduleEdit', params: { id: selected.id } }"><ExternalLink class="size-3.5" />{{ $t("rateCardV3.manageSchedule") }}</RouterLink><Button variant="ghost" size="sm" :disabled="disabled" @click="emit('update:modelValue', null)">{{ $t("rateCardV3.clearSchedule") }}</Button></div>
+      <div class="mt-2 flex flex-wrap gap-2"><RouterLink class="inline-flex items-center gap-1 text-xs font-medium text-gray-900 underline underline-offset-2" :to="{ name: RouteName.PricingScheduleEdit, params: { id: selected.id } }"><ExternalLink class="size-3.5" />{{ $t("rateCardV3.manageSchedule") }}</RouterLink><Button variant="ghost" size="sm" :disabled="disabled" @click="emit('update:modelValue', null)">{{ $t("rateCardV3.clearSchedule") }}</Button></div>
     </div>
     <div class="mt-3 flex flex-wrap gap-2"><div class="relative min-w-48 flex-1"><Label for="rate-card-schedule-search" class="sr-only">{{ $t("rateCardV3.searchSchedule") }}</Label><Search class="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-gray-400" /><Input id="rate-card-schedule-search" v-model="search" class="pl-9" :placeholder="$t('rateCardV3.searchSchedule')" :disabled="disabled" @keyup.enter="loadList(1)" /></div><Button variant="outline" :disabled="disabled || loading" @click="loadList(1)">{{ $t("pricingSchedulePage.apply") }}</Button></div>
     <p v-if="error" role="alert" class="mt-2 text-sm text-red-700">{{ error }}</p>

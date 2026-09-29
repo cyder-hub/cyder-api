@@ -48,6 +48,7 @@ pub mod request_patch;
 pub mod request_record;
 pub mod transform_diagnostics;
 pub mod user;
+pub(crate) mod user_group;
 
 async fn await_cancellation_safe<T, F>(future: F) -> Result<T, tokio::task::JoinError>
 where

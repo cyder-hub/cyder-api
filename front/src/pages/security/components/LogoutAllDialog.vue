@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { RouteName } from "@/router/route-names";
 import { ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { Loader2 } from "lucide-vue-next";
@@ -74,7 +75,7 @@ const submit = async () => {
     );
     toastController.success(t("securityPage.sessions.logoutAllSuccess"));
     emit("update:open", false);
-    await router.replace({ name: "Login" });
+    await router.replace({ name: RouteName.Login });
   } catch (caught) {
     currentPassword.value = "";
     totpCode.value = "";

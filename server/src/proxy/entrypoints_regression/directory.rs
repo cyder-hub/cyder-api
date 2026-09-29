@@ -5,13 +5,191 @@ use crate::service::admin::{
     provider::BootstrapProviderCommand,
 };
 use base64::Engine;
+use cyder_database::user_group::GroupDraft;
 use cyder_domain::{
-    channel::ApiRequestContractId,
+    channel::{ApiRequestContractId, ChannelApiId},
     enums::{Action, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement},
     logical_model::capability::CapabilityLogicalModelDraft,
     model::LogicalCapabilityPolicy,
     request_patch::{RequestPatchRuleInput, RequestPatchVariantInput},
+    user_group::{GroupAction, GroupModelRule, GroupRuleTarget},
 };
+
+#[tokio::test]
+async fn logical_target_switch_removes_group_denied_directory_and_execution() {
+    let upstream = MockUpstream::spawn(serde_json::json!({
+        "id":"chat_1","object":"chat.completion","created":1,
+        "model":"upstream-image-model",
+        "choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],
+        "usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}
+    })).await;
+    let fixture = ImageRouterFixture::new_for_conversation_api_with_capabilities(
+        "group-target-switch.sqlite",
+        ChannelType::NewApi,
+        ChannelApiId::ChatCompletions,
+        &upstream.base_url,
+        ModelCapabilitySet::from_array([ModelCapability::Conversation]),
+    )
+    .await;
+    let logical = fixture
+        .app_state()
+        .admin()
+        .logical_model
+        .create(CreateLogicalModelInput {
+            public_name: "group-switch-public".into(),
+            description: None,
+            target_model_id: fixture.physical_model_id(),
+            is_enabled: true,
+            capability_policy: LogicalCapabilityPolicy::FollowTarget,
+        })
+        .await
+        .unwrap();
+    let membership = fixture
+        .app_state()
+        .user_group_admin()
+        .membership(fixture.downstream_user_id())
+        .await
+        .unwrap();
+    let group = fixture
+        .app_state()
+        .user_group_admin()
+        .get(membership.group_ids[0])
+        .await
+        .unwrap();
+    fixture
+        .app_state()
+        .user_group_admin()
+        .update(
+            group.state.id,
+            group.state.revision,
+            GroupDraft {
+                name: group.state.name,
+                description: group.state.description,
+                default_action: GroupAction::Deny,
+                is_enabled: true,
+                rules: vec![
+                    GroupModelRule {
+                        effect: GroupAction::Allow,
+                        target: GroupRuleTarget::Model(fixture.physical_model_id()),
+                    },
+                    GroupModelRule {
+                        effect: GroupAction::Allow,
+                        target: GroupRuleTarget::LogicalModel(logical.id),
+                    },
+                ],
+            },
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await
+        .unwrap();
+    fixture.app_state().catalog().clear_cache().await;
+    fixture.app_state().catalog().reload().await;
+
+    let before_explain = fixture
+        .app_state()
+        .admin()
+        .logical_model
+        .availability(
+            fixture.app_state().user_model_access(),
+            logical.id,
+            Some(fixture.downstream_key_id()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(before_explain.group_access_allowed, Some(true));
+
+    let path = "/models/group-switch-public";
+    let (listed, _) = directory_request(
+        &fixture,
+        DownstreamProtocol::Openai,
+        path,
+        bearer_headers(fixture.downstream_key()),
+        None,
+    )
+    .await;
+    assert_eq!(listed.status(), StatusCode::OK);
+    let (accepted, _) = fixture
+        .post_json(
+            "/openai/v1/chat/completions",
+            serde_json::json!({
+                "model":"group-switch-public","messages":[{"role":"user","content":"hello"}]
+            }),
+        )
+        .await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let _ = json_body(accepted).await;
+
+    let target = fixture
+        .app_state()
+        .admin()
+        .model
+        .create_model(CreateModelInput {
+            provider_id: fixture.provider_id(),
+            public_name: "new-target".into(),
+            upstream_model_name: "upstream-new-target".into(),
+            is_enabled: true,
+            direct_access_enabled: true,
+            capabilities: ModelCapabilitySet::from_array([ModelCapability::Conversation]),
+            default_image_tool_model_id: None,
+            billing_profiles: Vec::new(),
+        })
+        .await
+        .unwrap();
+    fixture
+        .app_state()
+        .admin()
+        .logical_model
+        .update(
+            logical.id,
+            UpdateLogicalModelInput {
+                expected_revision: logical.revision,
+                draft: CapabilityLogicalModelDraft {
+                    public_name: logical.public_name,
+                    target_model_id: target.id,
+                    is_enabled: true,
+                    capability_policy: LogicalCapabilityPolicy::FollowTarget,
+                    description: logical.description,
+                },
+            },
+        )
+        .await
+        .unwrap();
+    fixture.app_state().catalog().clear_cache().await;
+    fixture.app_state().catalog().reload().await;
+    let after_explain = fixture
+        .app_state()
+        .admin()
+        .logical_model
+        .availability(
+            fixture.app_state().user_model_access(),
+            logical.id,
+            Some(fixture.downstream_key_id()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(after_explain.group_access_allowed, Some(false));
+    let (hidden, _) = directory_request(
+        &fixture,
+        DownstreamProtocol::Openai,
+        path,
+        bearer_headers(fixture.downstream_key()),
+        None,
+    )
+    .await;
+    assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
+    let (denied, _) = fixture
+        .post_json(
+            "/openai/v1/chat/completions",
+            serde_json::json!({
+                "model":"group-switch-public","messages":[{"role":"user","content":"again"}]
+            }),
+        )
+        .await;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert_eq!(upstream.requests().await.len(), 1);
+    fixture.close().await;
+    upstream.stop().await;
+}
 
 async fn local_get(
     fixture: &ImageRouterFixture,
@@ -472,14 +650,7 @@ async fn downstream_api_directory_pages_visibility_tokens_and_facts() {
         .unwrap()
         .to_owned();
 
-    update_directory_key(
-        &fixture,
-        UpdateApiKeyMetadataPayload {
-            default_action: Some(Action::Deny),
-            ..Default::default()
-        },
-    )
-    .await;
+    fixture.revoke_group_access().await;
     let (revoked, revoked_id) = local_get(
         &fixture,
         &upstream,

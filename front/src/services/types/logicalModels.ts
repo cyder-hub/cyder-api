@@ -49,5 +49,5 @@ export interface LogicalModelAvailabilityData {
   logical_model: LogicalModelDetail;
   api_key_id: number | null;
   api_key_active: boolean | null;
-  acl_allowed: boolean | null;
+  group_access_allowed: boolean | null;
 }

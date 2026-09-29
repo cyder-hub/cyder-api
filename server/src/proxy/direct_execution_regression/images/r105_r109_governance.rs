@@ -98,7 +98,7 @@ async fn r105_r109_governance_direct_logical_suffix_and_acl_preserve_one_target(
                 json!({"model":physical_name,"prompt":"denied"}),
             )
             .await;
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         fixture
             .assert_v20(&request_id, "IMAGE_GENERATION", "ERROR", false)
             .await;
@@ -449,14 +449,68 @@ async fn r105_r109_upgrade_keeps_retained_key_and_diagnostic_selection_executabl
         image_capabilities(),
     )
     .await;
+    fixture
+        .database
+        .execute_batch(
+            "DROP TABLE user_group_member; DROP TABLE user_group_model_rule; \
+         DROP TABLE user_model_access_policy; DROP TABLE user_key_policy; DROP TABLE user_group;",
+        )
+        .await
+        .expect("retained migration fixture should remove its temporary group tables");
     drop(
         cyder_database::startup::StartupDatabaseConnection::establish_with_id_generator(
             fixture.database.database_url(),
             cyder_database::DatabaseIoConfig::default().sqlite_busy_timeout(),
             &cyder_domain::id::IdGenerator::new(0),
         )
-        .expect("retained 17-step fixture should reach the current 18-step login schema"),
+        .expect("retained 17-step fixture should reach the current 19-step schema"),
     );
+    fixture
+        .app_state
+        .user_group_admin()
+        .recover()
+        .await
+        .expect("retained migration should publish its empty group snapshot");
+    let group = fixture
+        .app_state
+        .user_group_admin()
+        .create(
+            GroupDraft {
+                name: "retained-key-execution".into(),
+                description: None,
+                default_action: GroupAction::Allow,
+                is_enabled: true,
+                rules: Vec::new(),
+            },
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await
+        .expect("retained fixture should create explicit group access");
+    let retained_owner =
+        cyder_database::user::UserKeyRepository::get_by_hash(fixture.database(), &key_hash)
+            .await
+            .unwrap()
+            .expect("retained Key should have a User owner");
+    for user_id in [fixture.downstream_user_id(), retained_owner.user_id] {
+        let revision = fixture
+            .app_state
+            .user_model_access()
+            .trusted_lease()
+            .await
+            .unwrap()
+            .access_revision();
+        fixture
+            .app_state
+            .user_group_admin()
+            .replace_members(
+                user_id,
+                revision,
+                vec![group.state.id],
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .await
+            .expect("retained owner needs an explicit group grant");
+    }
     let (response, request_id) = fixture
         .post_json_with_key(
             old_key,

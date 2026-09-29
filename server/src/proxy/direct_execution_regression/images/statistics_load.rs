@@ -218,10 +218,8 @@ async fn serve_load_fixture(backend: Backend) {
             crate::service::admin::user::CreateUserKeyRequest {
                 name: "statistics load same User Key".into(),
                 description: None,
-                default_action: Action::Allow,
                 is_enabled: true,
                 expires_at: None,
-                acl_rules: Vec::new(),
             },
         )
         .await
@@ -246,10 +244,8 @@ async fn serve_load_fixture(backend: Backend) {
             crate::service::admin::user::CreateUserKeyRequest {
                 name: "statistics load other User Key".into(),
                 description: None,
-                default_action: Action::Allow,
                 is_enabled: true,
                 expires_at: None,
-                acl_rules: Vec::new(),
             },
         )
         .await

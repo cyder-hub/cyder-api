@@ -17,6 +17,8 @@ use cyder_domain::{
 use serde::Serialize;
 
 use crate::service::catalog::{CatalogSyncError, ModelsCatalogCommittedResource};
+use crate::service::user_model_access::{UserModelAccessError, UserModelAccessService};
+use cyder_domain::user_group::{ModelAccessTarget, PhysicalModelIdentity};
 
 use super::mutation::{AdminModelsCatalogWriter, AdminMutationRunner};
 
@@ -45,6 +47,8 @@ pub enum LogicalModelAdminError {
     },
     #[error("Logical Model administration task failed")]
     Internal,
+    #[error(transparent)]
+    Access(#[from] UserModelAccessError),
 }
 
 #[derive(Debug, Clone)]
@@ -87,7 +91,7 @@ pub struct LogicalModelAvailabilityView {
     pub logical_model: LogicalModelView,
     pub api_key_id: Option<i64>,
     pub api_key_active: Option<bool>,
-    pub acl_allowed: Option<bool>,
+    pub group_access_allowed: Option<bool>,
 }
 
 #[derive(Clone)]
@@ -261,16 +265,30 @@ impl LogicalModelAdminService {
 
     pub async fn availability(
         &self,
+        access: &UserModelAccessService,
         id: i64,
         api_key_id: Option<i64>,
     ) -> Result<LogicalModelAvailabilityView, LogicalModelAdminError> {
         let logical_model = self.get(id).await?;
+        let catalog = self
+            .mutation_runner
+            .catalog()
+            .trusted_models_catalog_snapshot()
+            .await
+            .map_err(|_| LogicalModelAdminError::Internal)?;
+        if !catalog.logical_models.iter().any(|published| {
+            published.id == id
+                && published.version_id == logical_model.version_id
+                && published.target_model_id == logical_model.target_model_id
+        }) {
+            return Err(LogicalModelAdminError::Internal);
+        }
         let Some(api_key_id) = api_key_id else {
             return Ok(LogicalModelAvailabilityView {
                 logical_model,
                 api_key_id: None,
                 api_key_active: None,
-                acl_allowed: None,
+                group_access_allowed: None,
             });
         };
         if api_key_id <= 0 {
@@ -281,7 +299,7 @@ impl LogicalModelAdminService {
             .catalog()
             .trusted_availability_api_key_snapshot(api_key_id)
             .await
-            .map_err(|error| LogicalModelAdminError::Internal)?
+            .map_err(|_| LogicalModelAdminError::Internal)?
             .ok_or(LogicalModelAdminError::Persistence(
                 CatalogV2PersistenceError::Persistence(
                     cyder_database::error::PersistenceError::NotFound(Some(format!(
@@ -291,17 +309,34 @@ impl LogicalModelAdminService {
             ))?;
         let now = chrono::Utc::now().timestamp_millis();
         let active = api_key.is_active_at(now);
-        let decision = crate::utils::acl::ACL_EVALUATOR.evaluate_logical(
-            &api_key.name,
-            &api_key.default_action,
-            &api_key.acl_rules,
-            id,
-        );
+        let (lease, user_id) = access.trusted_key_lease(&api_key).await?;
+        let allowed = catalog
+            .logical_models
+            .iter()
+            .find(|model| model.id == id)
+            .and_then(|logical| {
+                catalog
+                    .models
+                    .iter()
+                    .find(|model| model.id == logical.target_model_id)
+            })
+            .and_then(|model| {
+                catalog
+                    .providers
+                    .iter()
+                    .find(|provider| provider.id == model.provider_id)
+                    .map(|provider| (provider, model))
+            })
+            .and_then(|(provider, model)| {
+                PhysicalModelIdentity::try_new(provider.id, model.id).ok()
+            })
+            .and_then(|physical| ModelAccessTarget::logical(id, physical).ok())
+            .is_some_and(|target| lease.evaluate(user_id, target).is_allowed());
         Ok(LogicalModelAvailabilityView {
             logical_model,
             api_key_id: Some(api_key_id),
             api_key_active: Some(active),
-            acl_allowed: Some(decision.effect == cyder_domain::enums::Action::Allow),
+            group_access_allowed: Some(allowed),
         })
     }
 

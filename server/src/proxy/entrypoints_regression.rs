@@ -773,14 +773,7 @@ async fn downstream_api_models_auth_governance_and_hidden_detail_preserve_priori
         assert_eq!(response.status(), expected);
         let _ = json_body(response).await;
     }
-    update_directory_key(
-        &fixture,
-        UpdateApiKeyMetadataPayload {
-            default_action: Some(cyder_domain::enums::Action::Deny),
-            ..Default::default()
-        },
-    )
-    .await;
+    fixture.revoke_group_access().await;
     let (hidden, _) = directory_request(
         &fixture,
         DownstreamProtocol::Gemini,
@@ -943,6 +936,47 @@ async fn downstream_api_models_cancellation_releases_the_user_lease() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     let _ = json_body(response).await;
+    assert!(upstream.requests().await.is_empty());
+    fixture.close().await;
+    upstream.stop().await;
+}
+
+#[tokio::test]
+async fn group_revocation_before_directory_admission_cannot_reuse_the_old_allow_snapshot() {
+    let upstream = MockUpstream::spawn(serde_json::json!({})).await;
+    let fixture = ImageRouterFixture::new_for_default_conversation(
+        "downstream-api-models-group-revoke.sqlite",
+        ChannelType::Gemini,
+        &upstream.base_url,
+    )
+    .await;
+    let pause = LocalModelsPause {
+        entered: Arc::new(tokio::sync::Notify::new()),
+        resume: Arc::new(tokio::sync::Notify::new()),
+    };
+    let mut request = Request::builder()
+        .method(Method::GET)
+        .uri("/models")
+        .body(Body::empty())
+        .unwrap();
+    *request.headers_mut() = bearer_headers(fixture.downstream_key());
+    request.extensions_mut().insert(ConnectInfo(
+        "127.0.0.1:31002".parse::<std::net::SocketAddr>().unwrap(),
+    ));
+    request.extensions_mut().insert(pause.clone());
+    let router = create_directory_test_router(
+        Arc::new(ClientIdentityResolver::new(&ClientIdentityConfig::default())),
+        fixture.app_state(),
+        DownstreamProtocol::Gemini,
+    )
+    .with_state(Arc::clone(fixture.app_state()));
+    let task = tokio::spawn(async move { router.oneshot(request).await.unwrap() });
+    pause.entered.notified().await;
+    fixture.revoke_group_access().await;
+    pause.resume.notify_one();
+    let response = task.await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_body(response).await["models"], serde_json::json!([]));
     assert!(upstream.requests().await.is_empty());
     fixture.close().await;
     upstream.stop().await;

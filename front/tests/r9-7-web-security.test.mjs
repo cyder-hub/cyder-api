@@ -38,16 +38,16 @@ test("R9.7 Settings and legacy deep links stay guarded and cancel route-bound re
     if (name === "FxRate") {
       assert.match(
         router,
-        /name:\s*"FxRate"[\s\S]*redirect:\s*\(to\)\s*=>[\s\S]*name:\s*"Settings"[\s\S]*query:\s*to\.query[\s\S]*hash:\s*"#fx-rate"/,
+        /name:\s*RouteName.FxRate[\s\S]*redirect:\s*\(to\)\s*=>[\s\S]*name:\s*RouteName.Settings[\s\S]*query:\s*to\.query[\s\S]*hash:\s*"#fx-rate"/,
       );
       continue;
     }
     assert.match(
       router,
-      new RegExp(`name:\\s*"${name}"[\\s\\S]*redirect:\\s*\\{ name:\\s*"Settings", hash:\\s*"#${hash}" \\}`),
+      new RegExp(`name:\\s*RouteName\\.${name}[\\s\\S]*redirect:\\s*\\{ name:\\s*RouteName\\.Settings, hash:\\s*"#${hash}" \\}`),
     );
   }
-  assert.match(page, /\["#security", "#model-diagnostics", "#cost-analysis", "#fx-rate", "#portable-config"\]\.includes\(route\.hash\)/);
+  assert.match(page, /\["#security", "#model-diagnostics", "#user-key-policy", "#cost-analysis", "#fx-rate", "#portable-config"\]\.includes\(route\.hash\)/);
   assert.match(page, /watch\(\(\) => route\.hash, revealSection\)/);
   assert.match(dialog, /\(\) => route\.fullPath,[\s\S]*if \(resolvePrompt\) finish\(false\)/);
   assert.match(dialog, /onBeforeUnmount\([\s\S]*unregisterPresenter\?\.\(\)[\s\S]*finish\(false\)/);

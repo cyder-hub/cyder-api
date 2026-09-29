@@ -1,10 +1,13 @@
 # Downstream User foundation
 
-Cyder remains a single-administrator gateway. The administrator issues API Keys
-for downstream callers. A downstream **User** is an ownership and governance
-aggregate with a browser login and a minimal personal account page, without
-administrator access, a Key self-service portal, team, or workspace. The current administrator contract is
-[User OpenAPI](openapi/manager-user.openapi.yaml).
+Cyder remains a single-administrator gateway. The administrator and ordinary
+Users can issue API Keys for downstream callers, subject to one global
+per-User Key-count policy. A downstream **User** is an ownership and governance
+aggregate with a browser login, four personal console pages, and no
+administrator access, team, or workspace. The current contracts are
+[Manager User OpenAPI](openapi/manager-user.openapi.yaml),
+[self account OpenAPI](openapi/self-account.openapi.yaml), and the
+[User console guide](user-console.md).
 
 ## Ownership and request behavior
 
@@ -15,13 +18,14 @@ role is not inferred from username, and management cannot disable or reset its
 password. Ordinary Users have role `user` and may change their own passwords.
 Each User owns one CNY or USD wallet and can own multiple
 Keys. Username, wallet currency and Key ownership cannot be changed through
-the Manager API. Key names, masked credential identifiers, enabled/expiry
-state and physical/Logical Model ACL remain on each Key. A Key can be rotated,
-given a new secret or revoked; there is no User or Key delete route.
+the Manager API. Key names, masked credential identifiers and enabled/expiry
+state remain on each Key. User Groups now own current physical and Logical
+Model authorization; retained Key ACL rows are historical only. A Key can be
+rotated, given a new secret or revoked; there is no User or Key delete route.
 
 Proxy authentication resolves the presented credential to its Key and User.
-Key disabled/expired/revoked and ACL failures remain Key checks. User disabled,
-shared RPM and shared concurrency are User checks across all of that User's
+Key disabled/expired/revoked state remains a Key check. Group model access,
+User disabled state, shared RPM and shared concurrency are User checks across all of that User's
 Keys. The User wallet supplies balance admission and exact settlement across
 those Keys. Key request/token daily or monthly quotas and per-Key wallet
 admission are absent from the current runtime. There is no alternate admission
@@ -65,6 +69,10 @@ Keys. The wallet retains a stable `account_id` internally and the service
 checks its User ownership. The summary uses the application timezone and links to the full
 User-filtered Usage Statistics page. A former Key deep link resolves its owner with
 `GET /api/admin/user/keys/{key_id}/owner` before opening that User.
+The administrator also manages Group rules and memberships, selects an optional
+default Group for newly created Users, and changes the singleton Key-count
+policy. Existing Users receive no group automatically when migrating or when
+the default changes; a User with no active Group cannot call a model.
 Creating a User requires a one-use `user_create` approval and atomically
 returns a generated password once; the form reads the configured default wallet
 currency (USD unless YAML selects CNY) and permits an explicit choice. Historical
@@ -92,11 +100,11 @@ document names are [tombstones](openapi/manager-api-key.openapi.yaml) and
 caller and the response reads its owning User wallet, without a separate Key
 account. This read does not consume RPM/concurrency or create request evidence.
 
-## Current login upgrade
+## Historical login upgrade (step 18)
 
-Step 18 adds browser credentials and the sole `admin` User to the paired
-SQLite/PostgreSQL chain. Supported sources are the prior 16-step baseline,
-17-step User foundation, and current 18-step database. Historical ordinary
+Step 18 added browser credentials and the sole `admin` User to the paired
+SQLite/PostgreSQL chain. Supported sources at that step were the prior 16-step
+baseline, 17-step User foundation, and 18-step database. Historical ordinary
 Users retain their IDs, Keys, wallets, limits, plans, and immutable facts; they
 have no password until an administrator individually initializes one. The
 old administrator password verifier, TOTP state and unused recovery codes move
@@ -105,6 +113,19 @@ username `admin`. The new admin wallet starts at zero in the configured default
 currency (USD unless YAML selects CNY). No existing wallet is converted and no
 downstream API Key requires reissue. See [Deployment](deployment.md) for the
 stop/backup/copy verification, fixed-route cutover and rollback boundary.
+
+## Current User console upgrade (step 19)
+
+The paired chain now has 19 steps. Step 19 adds Groups, membership/default
+policy and a singleton Key-count policy without changing User/Key identity,
+wallets or immutable request/ledger facts. Existing Users have no Group
+membership and old per-Key model ACL rows do not authorize requests. Assign
+Groups and verify direct and Logical model access before restoring downstream
+traffic. A default Group applies only to Users created after it is selected.
+The policy starts at five non-revoked Key roots per User and never revokes
+existing Keys. See [Deployment](deployment.md) for the backup, rehearsal and
+rollback sequence, and [User console](user-console.md) for access precedence,
+Key capacity and personal-page behavior.
 
 ## Historical User foundation upgrade
 

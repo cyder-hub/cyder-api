@@ -60,7 +60,7 @@ async fn siliconflow_embedding_dispatches_text_contract_through_logical_acl() {
             json!({"model":direct_name,"input":"denied"}),
         )
         .await;
-    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert_eq!(denied.status(), StatusCode::BAD_REQUEST);
     assert_eq!(upstream.requests().await.len(), 1);
 
     upstream.stop().await;

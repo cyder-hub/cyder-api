@@ -8,20 +8,24 @@ servers:
   - url: /
 security:
   - managerAccessToken: []
+x-cyder-admin-authorization: Access JWT plus current User/session/epoch check requires role=admin; ordinary Users receive HTTP 403.
+x-cyder-admin-errors:
+  '401': absent, invalid, expired, or revoked access credential
+  '403': authenticated User lacks administrator role or required action approval
 paths:
-  /ai/manager/api/request-evidence/runtime:
+  /api/admin/request-evidence/runtime:
     get:
       operationId: getRequestEvidenceRuntime
       responses:
         "200": { $ref: "#/components/responses/EvidenceRuntimeSuccess" }
         default: { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/request-artifacts/runtime:
+  /api/admin/request-artifacts/runtime:
     get:
       operationId: getRequestArtifactRuntime
       responses:
         "200": { $ref: "#/components/responses/ArtifactRuntimeSuccess" }
         default: { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/request-records:
+  /api/admin/request-records:
     get:
       operationId: listRequestRecords
       description: >-
@@ -69,7 +73,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/RequestRecordListSuccess" }
         default: { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/request-records/{request_id}:
+  /api/admin/request-records/{request_id}:
     parameters:
       - { $ref: "#/components/parameters/RequestId" }
     get:
@@ -77,7 +81,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/RequestRecordSuccess" }
         default: { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/request-records/{request_id}/cost-facts:
+  /api/admin/request-records/{request_id}/cost-facts:
     parameters:
       - { $ref: "#/components/parameters/RequestId" }
     get:
@@ -85,7 +89,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/CostFactSuccess" }
         default: { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/request-records/{request_id}/diagnostics:
+  /api/admin/request-records/{request_id}/diagnostics:
     parameters:
       - { $ref: "#/components/parameters/RequestId" }
     get:
@@ -93,7 +97,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/DiagnosticTimelineSuccess" }
         default: { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/request-records/{request_id}/artifacts:
+  /api/admin/request-records/{request_id}/artifacts:
     parameters:
       - { $ref: "#/components/parameters/RequestId" }
     get:
@@ -101,7 +105,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/ArtifactListSuccess" }
         default: { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/request-records/{request_id}/artifacts/{artifact_kind}/content:
+  /api/admin/request-records/{request_id}/artifacts/{artifact_kind}/content:
     parameters:
       - { $ref: "#/components/parameters/RequestId" }
       - name: artifact_kind

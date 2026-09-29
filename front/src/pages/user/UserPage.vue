@@ -1,26 +1,29 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { useRoute, useRouter } from "vue-router";
+import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
 import CrudPageLayout from "@/components/CrudPageLayout.vue";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import CreditMoneyInput from "@/pages/api-key/components/CreditMoneyInput.vue";
-import { formatCreditAmount, parseCreditMoneyInput } from "@/pages/api-key/composables/creditAccountState";
-import { createUser, getUserKeyOwner, listUsers } from "@/services/users";
+import CreditMoneyInput from "@/components/credit/CreditMoneyInput.vue";
+import { formatCreditAmount, parseCreditMoneyInput } from "@/composables/creditAccountState";
+import { createUser, getUserDefaults, getUserKeyOwner, listUsers } from "@/services/users";
 import type { AccountCurrency } from "@/services/types/creditAccounts";
 import type { User, UserPage } from "@/services/types/users";
 import { isManagerReauthCancelled } from "@/services/managerReauth";
 import { toastController } from "@/services/uiFeedback";
 import { normalizeError } from "@/utils/error";
-import { USER_PAGE_SIZE, USERNAME_PATTERN, userSearchParams } from "./userState";
+import { useAuthStore } from "@/store/authStore";
+import { USER_PAGE_SIZE, USERNAME_PATTERN, exactUsernameMatch, userSearchParams, validatedDefaultCurrency } from "./userState";
+import OneTimeUserPasswordDialog from "./OneTimeUserPasswordDialog.vue";
 
 const { t } = useI18n();
 const route = useRoute();
 const router = useRouter();
+const authStore = useAuthStore();
 const page = ref(0);
 const data = ref<UserPage>({ items: [], total: 0 });
 const loading = ref(true);
@@ -32,7 +35,15 @@ const createOpen = ref(false);
 const saving = ref(false);
 const username = ref("");
 const nickname = ref("");
-const currency = ref<AccountCurrency>("CNY");
+const currency = ref<AccountCurrency | null>(null);
+const currencyLoading = ref(false);
+const currencyError = ref(false);
+const createUncertain = ref(false);
+const recoveredUser = ref<User | null>(null);
+const checkingOutcome = ref(false);
+const issuedPassword = ref<string | null>(null);
+const issuedUsername = ref("");
+const issuedUserId = ref<number | null>(null);
 const openingBalance = ref("0");
 
 async function load() {
@@ -48,11 +59,38 @@ async function load() {
 }
 function applySearch() { page.value = 0; appliedTerm.value = searchTerm.value; void load(); }
 function changePage(delta: number) { page.value += delta; void load(); }
+async function loadDefaultCurrency() {
+  currencyLoading.value = true;
+  currencyError.value = false;
+  try { currency.value = validatedDefaultCurrency((await getUserDefaults()).default_currency); }
+  catch { currency.value = null; currencyError.value = true; }
+  finally { currencyLoading.value = false; }
+}
 function resetCreate() {
-  username.value = ""; nickname.value = ""; currency.value = "CNY"; openingBalance.value = "0";
+  username.value = ""; nickname.value = ""; currency.value = null; openingBalance.value = "0";
+  createUncertain.value = false; recoveredUser.value = null;
   createOpen.value = true;
+  void loadDefaultCurrency();
+}
+async function checkCreateOutcome() {
+  checkingOutcome.value = true;
+  try {
+    recoveredUser.value = null;
+    for (let offset = 0; ; offset += USER_PAGE_SIZE) {
+      const page = await listUsers({ name: username.value, limit: USER_PAGE_SIZE, offset });
+      recoveredUser.value = exactUsernameMatch(page.items, username.value);
+      if (recoveredUser.value || offset + page.items.length >= page.total || page.items.length === 0) break;
+    }
+  } catch { recoveredUser.value = null; }
+  finally { checkingOutcome.value = false; }
+}
+function closeIssuedPassword() {
+  const id = issuedUserId.value;
+  issuedPassword.value = null; issuedUsername.value = ""; issuedUserId.value = null;
+  if (id) void router.push({ name: "UserDetail", params: { id } });
 }
 async function submitCreate() {
+  if (!currency.value || createUncertain.value) return;
   if (!USERNAME_PATTERN.test(username.value)) { toastController.error(t("userPage.invalidUsername")); return; }
   if (!nickname.value.trim()) { toastController.error(t("userPage.invalidNickname")); return; }
   let amount: number;
@@ -60,15 +98,21 @@ async function submitCreate() {
   catch { toastController.error(t("userPage.invalidAmount")); return; }
   saving.value = true;
   try {
-    const user = await createUser({ username: username.value, nickname: nickname.value, currency_code: currency.value, opening_balance_micros: amount });
+    const result = await createUser({ username: username.value, nickname: nickname.value, currency_code: currency.value, opening_balance_micros: amount });
     createOpen.value = false;
-    toastController.success(t("userPage.created"));
-    await router.push({ name: "UserDetail", params: { id: user.id } });
+    issuedUsername.value = result.user.username;
+    issuedUserId.value = result.user.id;
+    issuedPassword.value = result.password;
   } catch (cause) {
-    if (!isManagerReauthCancelled(cause)) toastController.error(normalizeError(cause, t("common.unknownError")).message);
+    if (!isManagerReauthCancelled(cause)) {
+      createUncertain.value = true;
+      await checkCreateOutcome();
+    }
   } finally { saving.value = false; }
 }
 function openUser(user: User) { void router.push({ name: "UserDetail", params: { id: user.id } }); }
+watch(() => authStore.subject?.user_id, () => { issuedPassword.value = null; issuedUsername.value = ""; issuedUserId.value = null; });
+onBeforeRouteLeave(() => { issuedPassword.value = null; issuedUsername.value = ""; issuedUserId.value = null; });
 onMounted(async () => {
   const linked = typeof route.query.api_key_id === "string" && /^[1-9]\d*$/.test(route.query.api_key_id)
     ? Number(route.query.api_key_id) : null;
@@ -120,11 +164,13 @@ onMounted(async () => {
         <form id="create-user-form" class="space-y-4" @submit.prevent="submitCreate">
           <div><Label for="new-username">{{ t("userPage.username") }}</Label><Input id="new-username" v-model="username" required maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false" pattern="[a-z0-9_-]{1,64}" class="mt-1" /><p class="mt-1 text-xs text-gray-500">{{ t("userPage.usernameHelp") }}</p></div>
           <div><Label for="new-nickname">{{ t("userPage.nickname") }}</Label><Input id="new-nickname" v-model="nickname" required class="mt-1" /></div>
-          <div><Label for="new-currency">{{ t("userPage.currency") }}</Label><Select v-model="currency"><SelectTrigger id="new-currency" class="mt-1 w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="CNY">CNY</SelectItem><SelectItem value="USD">USD</SelectItem></SelectContent></Select></div>
-          <CreditMoneyInput id="new-balance" v-model="openingBalance" :label="t('userPage.openingBalance')" :currency="currency" required />
+          <div><Label for="new-currency">{{ t("userPage.currency") }}</Label><Select v-if="currency" v-model="currency"><SelectTrigger id="new-currency" class="mt-1 w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="CNY">CNY</SelectItem><SelectItem value="USD">USD</SelectItem></SelectContent></Select><p v-else class="mt-1 text-sm text-gray-600">{{ t(currencyLoading ? 'common.loading' : 'userPage.defaultCurrencyUnavailable') }}</p><Button v-if="currencyError" type="button" variant="outline" size="sm" class="mt-2" @click="loadDefaultCurrency">{{ t("userPage.retry") }}</Button></div>
+          <CreditMoneyInput v-if="currency" id="new-balance" v-model="openingBalance" :label="t('userPage.openingBalance')" :currency="currency" required />
+          <div v-if="createUncertain" role="alert" class="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><p>{{ t(recoveredUser ? 'userPage.createFound' : 'userPage.createUnknown') }}</p><div class="flex flex-wrap gap-2"><Button type="button" variant="outline" size="sm" :disabled="checkingOutcome" @click="checkCreateOutcome">{{ t("userPage.checkAgain") }}</Button><Button v-if="recoveredUser" type="button" size="sm" @click="openUser(recoveredUser)">{{ t("userPage.openForReset") }}</Button></div></div>
         </form>
-        <DialogFooter><Button variant="outline" :disabled="saving" @click="createOpen = false">{{ t("common.cancel") }}</Button><Button type="submit" form="create-user-form" :disabled="saving">{{ t("userPage.create") }}</Button></DialogFooter>
+        <DialogFooter><Button variant="outline" :disabled="saving" @click="createOpen = false">{{ t("common.cancel") }}</Button><Button type="submit" form="create-user-form" :disabled="saving || !currency || createUncertain">{{ t("userPage.create") }}</Button></DialogFooter>
       </DialogContent></Dialog>
+      <OneTimeUserPasswordDialog :username="issuedUsername" :password="issuedPassword" @close="closeIssuedPassword" />
     </template>
   </CrudPageLayout>
 </template>

@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 
+// Frozen R9.7 historical reproducer. It consumes the R9.7 harness environment
+// and its then-current Manager routes; it is not a current User-login smoke.
+
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";

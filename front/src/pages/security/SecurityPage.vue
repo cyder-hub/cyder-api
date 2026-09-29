@@ -88,14 +88,14 @@ const openSetup = (mode: TotpSetupMode) => {
 
 const handleSetupCompleted = () => {
   status.value = {
-    state: "enabled",
+    enabled: true,
     enabled_at: Math.floor(Date.now() / 1_000),
   };
   authStore.setTotpState("enabled");
 };
 
 const handleDisableCompleted = () => {
-  status.value = { state: "disabled" };
+  status.value = { enabled: false };
   authStore.setTotpState("disabled");
 };
 

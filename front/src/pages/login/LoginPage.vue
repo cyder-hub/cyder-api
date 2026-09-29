@@ -3,6 +3,7 @@
     <div class="w-full max-w-md">
       <LoginForm
         :stage="stage"
+        v-model:username="username"
         v-model:password="password"
         v-model:totp-code="totpCode"
         v-model:recovery-password="recoveryPassword"
@@ -28,6 +29,8 @@ import { useAppI18n } from "@/i18n";
 import {
   completeTotpLogin,
   confirmRecovery,
+  finishRecovery,
+  pendingRecoveryCodes,
   getBootstrapStatus,
   login,
   startRecovery,
@@ -41,24 +44,23 @@ const router = useRouter();
 const authStore = useAuthStore();
 
 const loginError = (code: number | null) => {
-  if (code === 1413) return t("loginPage.errors.busy");
-  if (code === 1414 || code === 1415) return t("loginPage.errors.unavailable");
-  if (code === 1416) return t("loginPage.errors.invalidRequest");
-  if (code === 1472) return t("loginPage.errors.totpInvalid");
-  if (code === 1473 || code === 1474) return t("loginPage.errors.totpWait");
-  if (code === 1475 || code === 1476) return t("loginPage.errors.totpRateLimited");
   if (code === 1477) return t("loginPage.errors.challengeExpired");
   if (code === 1478) return t("loginPage.errors.challengeExhausted");
-  if (code === 1479) return t("loginPage.errors.totpUnavailable");
-  if (code === 1482) return t("loginPage.errors.recoveryInvalid");
-  if (code === 1483) return t("loginPage.errors.operationBusy");
-  if (code === 1484) return t("loginPage.errors.storageUnavailable");
-  if (code === 1485) return t("loginPage.errors.invalidRequest");
+  if (code === 1400) return t("loginPage.errors.invalidRequest");
+  if (code === 1410) {
+    if (stage.value === "totp") return t("loginPage.errors.totpInvalid");
+    if (stage.value === "recovery_credentials" || stage.value === "recovery_totp") return t("loginPage.errors.recoveryInvalid");
+    return t("loginPage.loginFailed");
+  }
+  if (code === 1413) return t("loginPage.errors.busy");
+  if (code === 1414) return t("loginPage.errors.unavailable");
+  if (code === 1411) return t("loginPage.errors.totpUnavailable");
   return t("loginPage.loginFailed");
 };
 
 const {
   stage,
+  username,
   password,
   totpCode,
   recoveryPassword,
@@ -78,11 +80,13 @@ const {
   completeTotpLogin,
   startRecovery,
   confirmRecovery,
+  finishRecovery,
+  pendingRecoveryCodes,
   errorForCode: loginError,
   onUninitialized: async () => {
     await authStore.resolveBootstrapState(getBootstrapStatus, true);
     await router.replace({ name: "Bootstrap" });
   },
-  onSuccess: () => router.replace({ name: "Dashboard" }),
+  onSuccess: () => router.replace({ name: "Account" }),
 });
 </script>

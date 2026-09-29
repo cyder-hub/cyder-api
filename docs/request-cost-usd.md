@@ -82,7 +82,7 @@ from the real ledger. See [Request Record OpenAPI](openapi/manager-request-recor
 
 Cost Analysis may rebuild derived columns and append missing immutable USD
 facts through bounded reconciliation or the existing
-`GET|POST /ai/manager/api/cost-analysis/usd-backfill` contract. Backfill uses
+`GET|POST /api/admin/cost-analysis/usd-backfill` contract. Backfill uses
 a frozen upper boundary and durable keyset cursor; retrying cannot rewrite
 CostFact, FX evidence, settlement, ledger, RequestRecord, Usage, or Evidence.
 An existing matching fingerprint is idempotent; a conflict is an integrity

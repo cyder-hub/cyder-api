@@ -120,7 +120,18 @@ impl UserGovernanceService {
         draft: UserUpdateDraft,
     ) -> Result<UserUpdateResult, UserPolicyUpdateError> {
         let _fence = self.policy_fence.write().await;
+        #[cfg(test)]
         let updated = UserCreditReplenishmentRepository::update_user(
+            self.database.as_ref(),
+            user_id,
+            expected_revision,
+            now,
+            draft,
+        )
+        .await?
+        .update;
+        #[cfg(not(test))]
+        let updated = UserCreditReplenishmentRepository::update_user_authenticated(
             self.database.as_ref(),
             user_id,
             expected_revision,

@@ -2,6 +2,7 @@ pub(crate) mod account_balance;
 pub mod admin;
 pub mod app_state;
 pub(crate) mod artifact;
+pub(crate) mod auth;
 pub(crate) mod auxiliary_http;
 pub(crate) mod billing_context;
 pub(crate) mod bootstrap;

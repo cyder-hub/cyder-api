@@ -1,29 +1,16 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { RouterLink, RouterView, useRoute, useRouter } from "vue-router";
+import { RouterLink, RouterView, useRoute } from "vue-router";
 import { useI18n } from "vue-i18n";
 import {
-  Check,
-  Languages,
-  LogOut,
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
-  Settings,
 } from "lucide-vue-next";
 
 import ManagerReauthDialog from "@/components/manager/ManagerReauthDialog.vue";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import IdentityMenu from "@/components/account/IdentityMenu.vue";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import {
   Sheet,
   SheetContent,
@@ -37,17 +24,12 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { navItems, navSectionOrder, type NavSection } from "@/router/nav-items";
-import { logout as logoutSession } from "@/services/auth";
-import { toastController } from "@/services/uiFeedback";
-import { setStoredAppLocale } from "@/i18n";
 
-const { t, locale } = useI18n();
+const { t } = useI18n();
 const route = useRoute();
-const router = useRouter();
 
 const isCollapsed = ref(false);
 const isMobileNavOpen = ref(false);
-const isLoggingOut = ref(false);
 
 type ManagerRouteMeta = {
   titleKey?: string;
@@ -89,29 +71,6 @@ const documentTitle = computed(() => {
     ? appTitle
     : `${currentPageTitle.value} - ${appTitle}`;
 });
-
-const setLanguage = (value: "en" | "zh") => {
-  locale.value = value;
-  setStoredAppLocale(value);
-};
-
-const handleLogout = async () => {
-  if (isLoggingOut.value) return;
-  isLoggingOut.value = true;
-  try {
-    const outcome = await logoutSession();
-    isMobileNavOpen.value = false;
-    await router.replace({ name: "Login" });
-    if (!outcome.serverRevocationConfirmed) {
-      toastController.warn(
-        t("app.logoutLocalOnlyTitle"),
-        t("app.logoutLocalOnlyDescription"),
-      );
-    }
-  } finally {
-    isLoggingOut.value = false;
-  }
-};
 
 watch(
   () => route.fullPath,
@@ -211,47 +170,7 @@ watch(documentTitle, (title) => (document.title = title), { immediate: true });
           </h1>
           <div id="app-page-actions" class="flex min-w-0 items-center gap-2" />
 
-          <DropdownMenu>
-            <DropdownMenuTrigger as-child>
-              <Button variant="ghost" size="icon" :aria-label="t('app.userMenu')">
-                <Avatar class="size-8">
-                  <AvatarFallback>A</AvatarFallback>
-                </Avatar>
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" class="w-52">
-              <DropdownMenuLabel>{{ t("app.administrator") }}</DropdownMenuLabel>
-              <DropdownMenuSeparator />
-              <DropdownMenuGroup>
-                <DropdownMenuItem @select="router.push({ name: 'Settings' })">
-                  <Settings />
-                  {{ t("settingsPage.title") }}
-                </DropdownMenuItem>
-              </DropdownMenuGroup>
-              <DropdownMenuSeparator />
-              <DropdownMenuLabel class="flex items-center gap-2 text-xs font-normal text-muted-foreground">
-                <Languages />
-                {{ t("language.change") }}
-              </DropdownMenuLabel>
-              <DropdownMenuGroup>
-                <DropdownMenuItem @select="setLanguage('zh')">
-                  <Check :class="locale === 'zh' ? 'opacity-100' : 'opacity-0'" />
-                  {{ t("language.chinese") }}
-                </DropdownMenuItem>
-                <DropdownMenuItem @select="setLanguage('en')">
-                  <Check :class="locale === 'en' ? 'opacity-100' : 'opacity-0'" />
-                  {{ t("language.english") }}
-                </DropdownMenuItem>
-              </DropdownMenuGroup>
-              <DropdownMenuSeparator />
-              <DropdownMenuGroup>
-                <DropdownMenuItem :disabled="isLoggingOut" @select="handleLogout">
-                  <LogOut />
-                  {{ t("app.logout") }}
-                </DropdownMenuItem>
-              </DropdownMenuGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <IdentityMenu />
         </header>
 
         <Sheet v-model:open="isMobileNavOpen">

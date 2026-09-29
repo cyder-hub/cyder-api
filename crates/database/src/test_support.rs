@@ -55,6 +55,22 @@ struct PostgresIdentityRow {
 }
 
 impl TestDatabase {
+    pub fn apply_candidate_user_login(
+        &self,
+        currency: cyder_domain::credit::AccountCurrency,
+        now_ms: i64,
+        failure: crate::CandidateFailure,
+    ) -> Result<bool, String> {
+        crate::bootstrap::user_login::apply(
+            &self.inner.db_url,
+            self.backend(),
+            currency,
+            now_ms,
+            self.inner.runtime.id_generator().as_ref(),
+            failure,
+        )
+    }
+
     /// Installs a deliberately pre-current SQLite fixture without running the
     /// startup migration chain. Cross-layer migration acceptance tests use
     /// this boundary instead of opening a raw Diesel connection themselves.

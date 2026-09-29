@@ -43,10 +43,10 @@ display and computation instead of JavaScript floating-point conversion.
 ## Time range, filters and ranks
 
 The application-configured IANA timezone is authoritative. When `timezone`
-is unset, it is UTC. `GET /ai/manager/api/statistics/context` returns that
+is unset, it is UTC. `GET /api/admin/statistics/context` returns that
 timezone, server time, seven presets, allowed granularities, limits and
 paginated selector options including retained deleted entities.
-`POST /ai/manager/api/statistics/resolve-range` resolves a preset
+`POST /api/admin/statistics/resolve-range` resolves a preset
 or local `YYYY-MM-DDTHH:MM:SS` pair to UTC-millisecond `[start_ms,end_ms)`.
 Nonexistent local times are rejected; a repeated DST time returns its two
 valid offsets and requires an explicit choice. The maximum range is 1,827
@@ -77,8 +77,8 @@ names when available, otherwise frozen historical names and a deleted flag.
 Cost and wallet filters do not infer present-day policy for historical facts.
 
 The Manager contract is [Statistics OpenAPI](openapi/manager-statistics.openapi.yaml).
-`POST /ai/manager/api/statistics/home` accepts only `VALUATION` or `COST`;
-`POST /ai/manager/api/statistics/usage` also accepts `WALLET_DEBIT`. Home ranks have five entries;
+`POST /api/admin/statistics/home` accepts only `VALUATION` or `COST`;
+`POST /api/admin/statistics/usage` also accepts `WALLET_DEBIT`. Home ranks have five entries;
 usage ranks have ten. Responses include `snapshot_revision`, `snapshot_ms`,
 `projection`, exact request/token sums, per-currency money coverage, trend
 and rank arrays. The query cache has one-second TTL and at most 128 keys;

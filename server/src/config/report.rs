@@ -214,12 +214,12 @@ pub(crate) fn redacted_effective_config(config: &FinalConfig) -> Value {
     json!({
         "host": config.host,
         "port": config.port,
-        "base_path": config.base_path,
         "jwt_secret": REDACTED_VALUE,
         "db_url": redact_credential_url(&config.db_url),
         "proxy": config.proxy.as_ref().map(|value| value.redacted()),
         "log_level": config.log_level,
         "timezone": config.timezone,
+        "wallet": config.wallet,
         "max_body_size": config.max_body_size,
         "metrics": config.metrics,
         "prometheus": {

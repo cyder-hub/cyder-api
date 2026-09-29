@@ -2,6 +2,7 @@ let restoreHandler: (() => Promise<boolean>) | null = null;
 let recoverHandler: (() => Promise<string>) | null = null;
 let revokeHandler: (() => void) | null = null;
 let loginNavigationHandler: (() => void) | null = null;
+let subjectNavigationHandler: ((subject: import("./accountScope.ts").AccountSubject) => void) | null = null;
 
 export function registerAuthRecovery(
   restore: () => Promise<boolean>,
@@ -34,4 +35,12 @@ export function registerLoginNavigation(handler: () => void): void {
 
 export function navigateToManagerLogin(): void {
   loginNavigationHandler?.();
+}
+
+export function registerSubjectNavigation(handler: (subject: import("./accountScope.ts").AccountSubject) => void): void {
+  subjectNavigationHandler = handler;
+}
+
+export function navigateForSubject(subject: import("./accountScope.ts").AccountSubject): void {
+  subjectNavigationHandler?.(subject);
 }

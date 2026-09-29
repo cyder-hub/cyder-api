@@ -202,6 +202,13 @@ async fn serve_load_fixture(backend: Backend) {
         count,
     )
     .await;
+    drop(
+        cyder_database::startup::StartupDatabaseConnection::establish(
+            database.database_url(),
+            Duration::from_secs(5),
+        )
+        .expect("statistics load fixture should migrate to User login schema"),
+    );
     let same_user_key = fixture
         .app_state
         .admin()
@@ -221,12 +228,11 @@ async fn serve_load_fixture(backend: Backend) {
         .unwrap();
     let other_user = fixture
         .app_state
-        .admin()
-        .user
-        .create_user(crate::service::admin::user::CreateUserRequest {
+        .auth()
+        .create_user(crate::service::auth::CreateLoginUser {
             username: "statistics_load_other".into(),
             nickname: "Statistics load other".into(),
-            currency_code: cyder_domain::credit::AccountCurrency::Usd,
+            currency: Some(cyder_domain::credit::AccountCurrency::Usd),
             opening_balance_micros: 1_000_000,
         })
         .await
@@ -236,7 +242,7 @@ async fn serve_load_fixture(backend: Backend) {
         .admin()
         .user
         .issue_key(
-            other_user.id,
+            other_user.user_id,
             crate::service::admin::user::CreateUserKeyRequest {
                 name: "statistics load other User Key".into(),
                 description: None,
@@ -273,26 +279,23 @@ async fn serve_load_fixture(backend: Backend) {
     });
     let tokens = fixture
         .app_state
-        .admin()
-        .auth
-        .bootstrap("statistics load manager password")
+        .auth()
+        .bootstrap_admin("statistics load manager password")
         .await
         .unwrap();
     let identity = Arc::new(ClientIdentityResolver::new(&ClientIdentityConfig::default()));
-    let manager = crate::controller::create_manager_router_with_public_dir(
+    let app = crate::controller::create_application_router_with_public_dir(
         Arc::clone(&fixture.app_state),
-        Arc::clone(&identity),
+        identity,
         concat!(env!("CARGO_MANIFEST_DIR"), "/../front/dist"),
     );
-    let proxy = create_proxy_router_for_app_state(identity, &fixture.app_state);
     let shutdown = Arc::new(Notify::new());
     let stop = Arc::clone(&shutdown);
     let commits_database = database.clone();
     let state_database = database.clone();
     let worker_last_read = Arc::clone(&worker_last);
     let state_app = Arc::clone(&fixture.app_state);
-    let app = axum::Router::new()
-        .nest("/ai", proxy.merge(manager))
+    let app = app
         .route(
             "/load/commits",
             get(move |Query(query): Query<CommitQuery>| {
@@ -332,10 +335,10 @@ async fn serve_load_fixture(backend: Backend) {
             "proxy_keys":[
                 {"secret":fixture.downstream_key(),"user_id":fixture.downstream_user_id,"key_id":fixture.downstream_key_id},
                 {"secret":same_user_key.api_key,"user_id":fixture.downstream_user_id,"key_id":same_user_key.key.id},
-                {"secret":other_user_key.api_key,"user_id":other_user.id,"key_id":other_user_key.key.id},
+                {"secret":other_user_key.api_key,"user_id":other_user.user_id,"key_id":other_user_key.key.id},
             ],
             "manager_token":tokens.access_token,
-            "manager_refresh_token":tokens.refresh_token,
+            "manager_refresh_token":tokens.mediator_token,
             "model":fixture.requested_model(),
         "history_rows":count,
         "artifact_worker_concurrency":artifact_workers,

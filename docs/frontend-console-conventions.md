@@ -105,13 +105,8 @@ It runs the current built application through temporary local Manager fixtures
 and system Chrome. The suite composes the following focused browser contracts
 so each fixture remains independently useful:
 
-- `table-scroll-contract-smoke.mjs`: seven main lists, embedded tables,
-  Dashboard filters and rankings, API key debit/trend, Record overview/
-  diagnostics/Payload/SSE, Rate Card list/edit, FX current/history/deep link/
-  backfill, desktop/compact/mobile geometry, and English/Chinese Dashboard;
-- `api-key-modal-layer-smoke.mjs`: nested API key Drawer/Dialog focus,
-  Select/Popover layer ordering, Escape behavior, and desktop/mobile focus
-  restoration;
+- `table-scroll-contract-smoke.mjs`: Model, Logical Model, Rate Card, and
+  Record list scrolling, sticky headers, and desktop/mobile geometry;
 - the existing `r9-7-security-smoke.mjs` remains a separate deployment security
   acceptance. It requires the generated R9.7 environment file and covers
   Manager login, TOTP reauthentication, sensitive action cleanup, artifact

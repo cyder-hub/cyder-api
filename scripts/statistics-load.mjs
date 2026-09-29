@@ -144,10 +144,10 @@ async function startChrome(base, refreshToken) {
   const cdp = new Cdp(target.webSocketDebuggerUrl);
   await Promise.all([cdp.send("Page.enable"), cdp.send("Runtime.enable"), cdp.send("Network.enable")]);
   await cdp.send("Network.setCookie", {
-    name: "cyder_manager_session_dev", value: refreshToken,
-    url: `${base}/ai/manager/api/auth/access`, path: "/ai/manager/api/auth", httpOnly: true,
+    name: "cyder_session_dev", value: refreshToken,
+    url: `${base}/api/auth/access`, path: "/api/auth", httpOnly: true,
   });
-  await cdp.send("Page.navigate", { url: `${base}/ai/manager/ui/dashboard` });
+  await cdp.send("Page.navigate", { url: `${base}/app/admin/dashboard` });
   const deadline = Date.now() + 30_000;
   let submittedPassword = false;
   while (Date.now() < deadline) {
@@ -181,11 +181,11 @@ async function run() {
   ]).finally(() => clearTimeout(readyTimeout));
   const base = fixture.base_url;
   const login = await new Promise((resolve, reject) => {
-    const payload = JSON.stringify({ password: "statistics load manager password" });
-    const request = httpRequest(`${base}/ai/manager/api/auth/login/password`, {
+    const payload = JSON.stringify({ username: "admin", password: "statistics load manager password" });
+    const request = httpRequest(`${base}/api/auth/login/password`, {
       method: "POST", headers: {
         "Content-Type": "application/json", "Content-Length": Buffer.byteLength(payload),
-        Origin: base, "Sec-Fetch-Site": "same-origin", "x-cyder-manager-auth": "1",
+        Origin: base, "Sec-Fetch-Site": "same-origin", "x-cyder-auth": "1",
       },
     }, (response) => {
       const chunks = [];
@@ -198,7 +198,7 @@ async function run() {
   assert.equal(login.status, 200, `load Manager login failed: ${JSON.stringify(login.body)}; ${testTail}`);
   fixture.manager_token = login.body.data.access_token;
   const cookie = login.headers["set-cookie"]?.[0]?.split(";", 1)[0];
-  assert(cookie?.startsWith("cyder_manager_session_dev="), "load Manager login missed development mediator cookie");
+  assert(cookie?.startsWith("cyder_session_dev="), "load Manager login missed development mediator cookie");
   fixture.manager_refresh_token = cookie.split("=", 2)[1];
   const managerHeaders = { Authorization: `Bearer ${fixture.manager_token}`, "Content-Type": "application/json" };
   const post = async (path, body) => {
@@ -256,11 +256,11 @@ async function run() {
         inFlight.push(proxyRequest(index).catch((error) => ({ status: 0, ms: null, error: error.message })));
         if (phase === "visible_page" && index % (5 * rps) === 0) {
           inFlight.push((async () => {
-            const home = await post("/ai/manager/api/statistics/home", { metric: "VALUATION" });
+            const home = await post("/api/admin/statistics/home", { metric: "VALUATION" });
             manager.home.push(home);
             const now = Date.now();
             const range = { start_ms: now - 30 * 86_400_000, end_ms: now };
-            const usage = await post("/ai/manager/api/statistics/usage", { range, metric: "WALLET_DEBIT" });
+            const usage = await post("/api/admin/statistics/usage", { range, metric: "WALLET_DEBIT" });
             manager.usage.push(usage);
             return null;
           })().catch((error) => { manager.home.push({ status: 0, error: error.message }); return null; }));
@@ -315,7 +315,7 @@ async function run() {
     const userReadbacks = [];
     for (const [userId, expectedCount] of expectedUserCounts) {
       const now = Date.now();
-      const result = await post("/ai/manager/api/statistics/usage", {
+      const result = await post("/api/admin/statistics/usage", {
         range: { start_ms: now - 30 * 86_400_000, end_ms: now },
         metric: "WALLET_DEBIT",
         filters: { user_id: userId },

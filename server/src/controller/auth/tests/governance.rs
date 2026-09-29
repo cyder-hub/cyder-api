@@ -236,6 +236,14 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
     (async {
         let (app_state, now) = create_totp_test_app_state(test_db_context.clone()).await;
         let enrolled = enroll_totp_over_http(&app_state, now.load(Ordering::SeqCst) - 30).await;
+        // This frozen pre-User Manager router has both old cache classifiers.
+        // Current /api/admin no-store behavior is covered by production HTTP tests.
+        let assert_legacy_cache = |response: &axum::response::Response| {
+            assert!(matches!(
+                response.headers().get(axum::http::header::CACHE_CONTROL).and_then(|value| value.to_str().ok()),
+                Some("no-cache" | "no-store")
+            ));
+        };
         now.fetch_add(SECRET_GOVERNANCE_REAUTH_TTL_SEC, Ordering::SeqCst);
 
         let provider = send_manager(
@@ -287,7 +295,7 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
             StatusCode::OK,
             "provider key creation must not require TOTP"
         );
-        assert_no_store(&created_key);
+        assert_legacy_cache(&created_key);
         let created_key = response_json(created_key).await;
         assert!(
             !created_key.to_string().contains("sk-provider-original"),
@@ -330,7 +338,7 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
             StatusCode::OK,
             "provider credential rotation by creation must not require TOTP"
         );
-        assert_no_store(&rotated);
+        assert_legacy_cache(&rotated);
         let rotated = response_json(rotated).await;
         assert!(
             !rotated.to_string().contains("sk-provider-replaced"),
@@ -393,7 +401,7 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
         )
         .await;
         assert_eq!(missing_target.status(), StatusCode::NOT_FOUND);
-        assert_no_store(&missing_target);
+        assert_legacy_cache(&missing_target);
         let revealed = send_manager(
             &app_state,
             manager_command_request(
@@ -406,7 +414,7 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
         )
         .await;
         assert_eq!(revealed.status(), StatusCode::OK);
-        assert_no_store(&revealed);
+        assert_legacy_cache(&revealed);
         assert_eq!(
             response_json(revealed).await["data"]["api_key"],
             "sk-provider-replaced"
@@ -429,7 +437,7 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
             StatusCode::OK,
             "provider metadata update must not require TOTP"
         );
-        assert_no_store(&updated);
+        assert_legacy_cache(&updated);
         let updated = response_json(updated).await;
         assert!(
             !updated.to_string().contains("sk-provider-replaced"),
@@ -451,7 +459,7 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
         )
         .await;
         assert_eq!(second_key.status(), StatusCode::OK);
-        assert_no_store(&second_key);
+        assert_legacy_cache(&second_key);
         let second_key = response_json(second_key).await;
         assert!(
             !second_key.to_string().contains("sk-provider-delete"),

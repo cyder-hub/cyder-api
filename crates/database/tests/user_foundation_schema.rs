@@ -27,8 +27,34 @@ fn sqlite_current_diesel_schema_queries_registered_user_tables() {
     let mut db = SqliteConnection::establish(url).unwrap();
     assert!(
         sqlite::users::table
-            .select(sqlite::users::id)
+            .select((
+                sqlite::users::id,
+                sqlite::users::role,
+                sqlite::users::credential_epoch,
+                sqlite::users::credential_revision,
+            ))
+            .load::<(i64, String, String, i64)>(&mut db)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        sqlite::user_auth_session::table
+            .select(sqlite::user_auth_session::id)
             .load::<i64>(&mut db)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        sqlite::user_totp::table
+            .select(sqlite::user_totp::user_id)
+            .load::<i64>(&mut db)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        sqlite::user_totp_recovery_code::table
+            .select(sqlite::user_totp_recovery_code::code_id)
+            .load::<String>(&mut db)
             .unwrap()
             .is_empty()
     );
@@ -69,10 +95,10 @@ fn sqlite_current_diesel_schema_queries_registered_user_tables() {
 }
 
 #[test]
-#[ignore = "requires the dedicated PostgreSQL 17 User migration database"]
+#[ignore = "requires the dedicated PostgreSQL 18 User login database"]
 fn postgres_current_diesel_schema_queries_registered_user_tables() {
     let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
-    TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_user_foundation_test", "postgres");
+    TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_user_login_test", "postgres");
     StartupDatabaseConnection::establish_with_id_generator(
         &url,
         Duration::from_secs(5),
@@ -82,8 +108,34 @@ fn postgres_current_diesel_schema_queries_registered_user_tables() {
     let mut db = PgConnection::establish(&url).unwrap();
     assert!(
         postgres::users::table
-            .select(postgres::users::id)
+            .select((
+                postgres::users::id,
+                postgres::users::role,
+                postgres::users::credential_epoch,
+                postgres::users::credential_revision,
+            ))
+            .load::<(i64, String, String, i64)>(&mut db)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        postgres::user_auth_session::table
+            .select(postgres::user_auth_session::id)
             .load::<i64>(&mut db)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        postgres::user_totp::table
+            .select(postgres::user_totp::user_id)
+            .load::<i64>(&mut db)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        postgres::user_totp_recovery_code::table
+            .select(postgres::user_totp_recovery_code::code_id)
+            .load::<String>(&mut db)
             .unwrap()
             .is_empty()
     );

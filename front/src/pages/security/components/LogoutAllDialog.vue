@@ -48,11 +48,11 @@ const handleOpenChange = (open: boolean) => {
 };
 
 const errorKeyForCode = (code: number | null) => {
-  if (code === 1481) return "securityPage.errors.currentPassword";
-  if (code === 1472) return "securityPage.errors.totpInvalid";
-  if (code === 1473 || code === 1474) return "securityPage.errors.totpWait";
-  if (code === 1475 || code === 1476) return "securityPage.errors.rateLimited";
-  if (code === 1479) return "securityPage.errors.unavailable";
+  if (code === 1410) return props.totpState === "enabled"
+    ? "securityPage.errors.totpInvalid"
+    : "securityPage.errors.currentPassword";
+  if (code === 1413) return "securityPage.errors.rateLimited";
+  if (code === 1414) return "securityPage.errors.unavailable";
   return "securityPage.sessions.logoutAllFailed";
 };
 
@@ -60,7 +60,7 @@ const submit = async () => {
   if (
     isLoading.value ||
     props.totpState === "unavailable" ||
-    currentPassword.value.length === 0 ||
+    (props.totpState === "disabled" && currentPassword.value.length === 0) ||
     (props.totpState === "enabled" && totpCode.value.length !== 6)
   ) {
     return;
@@ -96,6 +96,7 @@ const submit = async () => {
       </DialogHeader>
       <div class="space-y-4 px-4 py-5 sm:px-6">
         <PasswordField
+          v-if="totpState === 'disabled'"
           v-model="currentPassword"
           :disabled="isLoading"
           :label="t('securityPage.currentPassword')"
@@ -125,7 +126,7 @@ const submit = async () => {
           :disabled="
             isLoading ||
             totpState === 'unavailable' ||
-            currentPassword.length === 0 ||
+            (totpState === 'disabled' && currentPassword.length === 0) ||
             (totpState === 'enabled' && totpCode.length !== 6)
           "
           @click="submit"

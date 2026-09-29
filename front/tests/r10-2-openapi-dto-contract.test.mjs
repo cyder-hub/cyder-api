@@ -143,7 +143,7 @@ test("Manager OpenAPI and frontend DTOs expose current image and User management
     "/{user_id}/keys/{key_id}/revoke",
   ]) {
     assert.ok(userRoutes.includes('"' + route + '"'), "missing runtime route " + route);
-    const docPath = route === "/" ? "/ai/manager/api/user" : "/ai/manager/api/user" + route;
+    const docPath = route === "/" ? "/api/admin/user" : "/api/admin/user" + route;
     assert.ok(userDoc.includes("  " + docPath + ":"), "missing OpenAPI path " + docPath);
   }
   for (const retiredDoc of [retiredKeyDoc, retiredCreditDoc]) {

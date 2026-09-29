@@ -5,6 +5,7 @@ import { normalizeError } from "@/utils/error";
 import * as modelService from "@/services/models";
 import { getProviderSummaryList } from "@/services/providers";
 import type { ModelSummaryItem } from "@/services/types";
+import { currentAccountGeneration } from "@/services/accountScope";
 import {
   buildModelNameById,
   buildModelOptions,
@@ -18,6 +19,7 @@ export const useModelStore = defineStore("model", () => {
   const error = ref<string | null>(null);
 
   async function fetchModels() {
+    const generation = currentAccountGeneration();
     loading.value = true;
     error.value = null;
     try {
@@ -26,7 +28,7 @@ export const useModelStore = defineStore("model", () => {
         getProviderSummaryList(),
       ]);
       const providerById = new Map(providers.map((provider) => [provider.id, provider]));
-      models.value = (data || []).map((model) => {
+      const nextModels = (data || []).map((model) => {
         const provider = providerById.get(model.provider_id);
         return {
           ...model,
@@ -36,14 +38,15 @@ export const useModelStore = defineStore("model", () => {
           provider_channel_type: provider?.channel_type ?? "OPENAI",
         };
       });
+      if (generation === currentAccountGeneration()) models.value = nextModels;
       return models.value;
     } catch (err) {
       const normalizedError = normalizeError(err);
       console.error("Failed to fetch model summaries:", normalizedError);
-      error.value = normalizedError.message;
+      if (generation === currentAccountGeneration()) error.value = normalizedError.message;
       throw normalizedError;
     } finally {
-      loading.value = false;
+      if (generation === currentAccountGeneration()) loading.value = false;
     }
   }
 
@@ -62,6 +65,12 @@ export const useModelStore = defineStore("model", () => {
     return buildModelsByProviderId(models.value);
   });
 
+  function clearSession() {
+    models.value = [];
+    loading.value = false;
+    error.value = null;
+  }
+
   return {
     models,
     loading,
@@ -71,5 +80,6 @@ export const useModelStore = defineStore("model", () => {
     modelById,
     modelsByProviderId,
     fetchModels,
+    clearSession,
   };
 });

@@ -125,9 +125,9 @@ async function bodyOf(req) {
 const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const path = url.pathname;
-  if (path === "/ai/manager/api/auth/bootstrap/status") return sendJson(res, 200, { state: "ready" });
-  if (path === "/ai/manager/api/auth/access") return sendJson(res, 200, { access_token: "usage-browser-access", totp_state: "disabled" });
-  if (path === "/ai/manager/api/statistics/context") {
+  if (path === "/api/auth/bootstrap/status") return sendJson(res, 200, { initialized: true });
+  if (path === "/api/auth/access") return sendJson(res, 200, { access_token: "usage-browser-access", subject: { user_id: 1, username: "admin", nickname: "Administrator", role: "admin", is_enabled: true } });
+  if (path === "/api/admin/statistics/context") {
     const kind = url.searchParams.get("entity_kind") || "PROVIDER";
     state.contexts.push(Object.fromEntries(url.searchParams));
     const options = {
@@ -142,16 +142,16 @@ const server = createServer(async (req, res) => {
       options: { items: options[kind] ?? [], next_offset: null },
     });
   }
-  if (path === "/ai/manager/api/statistics/resolve-range") {
+  if (path === "/api/admin/statistics/resolve-range") {
     state.ranges.push(await bodyOf(req));
     return sendJson(res, 200, { timezone: appTimezone, snapshot_ms: now, range: fixedRange, granularity: "FIVE_MINUTE", point_count: 2 });
   }
-  if (path === "/ai/manager/api/statistics/home") {
+  if (path === "/api/admin/statistics/home") {
     const body = await bodyOf(req);
     state.home.push(body);
     return sendJson(res, 200, pageFor("HOME", body.metric));
   }
-  if (path === "/ai/manager/api/statistics/usage") {
+  if (path === "/api/admin/statistics/usage") {
     const body = await bodyOf(req);
     state.usage.push(body);
     state.activeUsage++;
@@ -177,10 +177,10 @@ const server = createServer(async (req, res) => {
     state.activeUsage--;
     return;
   }
-  if (path === "/ai/manager/api/fx-rates/current") return sendJson(res, 200, { as_of: now, pairs: [] });
-  if (path.startsWith("/ai/manager/api/")) return sendJson(res, 200, []);
+  if (path === "/api/admin/fx-rates/current") return sendJson(res, 200, { as_of: now, pairs: [] });
+  if (path.startsWith("/api/")) return sendJson(res, 200, []);
 
-  const prefix = "/ai/manager/ui/";
+  const prefix = "/app/";
   if (path.startsWith(prefix) && path !== prefix) {
     const candidate = join(distRoot, normalize(path.slice(prefix.length)));
     try {
@@ -254,7 +254,7 @@ async function debugJson(path, init) {
 let cdp;
 try {
   await debugJson("/json/version");
-  const target = await debugJson(`/json/new?${encodeURIComponent(`http://127.0.0.1:${appPort}/ai/manager/ui/usage-statistics`)}`, { method: "PUT" });
+  const target = await debugJson(`/json/new?${encodeURIComponent(`http://127.0.0.1:${appPort}/app/admin/usage-statistics`)}`, { method: "PUT" });
   cdp = new Cdp(target.webSocketDebuggerUrl);
   await Promise.all([cdp.send("Page.enable"), cdp.send("Runtime.enable"), cdp.send("Network.enable")]);
   await cdp.send("Emulation.setTimezoneOverride", { timezoneId: "America/Los_Angeles" });
@@ -285,7 +285,7 @@ try {
   };
   const navigate = async (path, width = 1440, height = 900, mobile = false) => {
     await viewport(width, height, mobile);
-    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/ai/manager/ui/${path}` });
+    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/app/admin/${path}` });
     await waitFor("document.readyState === 'complete'", `${path} document`);
   };
   const capture = async (name) => {

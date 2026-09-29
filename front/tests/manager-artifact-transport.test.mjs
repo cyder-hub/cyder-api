@@ -13,6 +13,7 @@ import {
   ManagerArtifactTransportError,
   MAX_ARTIFACT_TRANSFER_CHUNK_BYTES,
 } from "../src/services/managerArtifactTransport.ts";
+import { acceptAccountSubject, clearAccountSubject } from "../src/services/accountScope.ts";
 
 const REQUEST_ID = "018f0f55-5555-7555-8555-555555555555";
 const ARTIFACT_KIND = "downstream-request";
@@ -199,7 +200,7 @@ test("concurrent Artifact 401 responses share one access recovery flight", async
 test("non-recoverable and second 401 responses become bounded typed preflight errors", async () => {
   for (const responses of [
     [jsonErrorResponse(1303, 409)],
-    [jsonErrorResponse(1401)],
+    [jsonErrorResponse(1411, 403)],
     [jsonErrorResponse(1435), jsonErrorResponse(1435)],
   ]) {
     const auth = authHarness();
@@ -210,7 +211,7 @@ test("non-recoverable and second 401 responses become bounded typed preflight er
       (error) => {
         assert.ok(error instanceof ManagerArtifactTransportError);
         assert.equal(error.kind, "preflight");
-        assert.equal(error.code, responses.at(-1).status === 409 ? 1303 : responses.length === 2 ? 1435 : 1401);
+        assert.equal(error.code, responses.at(-1).status === 409 ? 1303 : responses.length === 2 ? 1435 : 1411);
         assert.equal(error.metadataRefreshRequired, false);
         return true;
       },
@@ -232,9 +233,9 @@ test("non-recoverable and second 401 responses become bounded typed preflight er
 
 test("definitive recovery failure revokes auth while transient recovery failure preserves it", async () => {
   for (const [recoveryCode, expectedLifecycle, expectedRevokes] of [
-    [1441, "anonymous", 1],
-    [1444, "anonymous", 1],
-    [1443, "authenticated", 0],
+    [1410, "anonymous", 1],
+    [1402, "anonymous", 1],
+    [1414, "authenticated", 0],
   ]) {
     const recoveryError = { response: { data: { code: recoveryCode } } };
     const auth = authHarness({ recoveryError });
@@ -392,7 +393,28 @@ test("size mismatch and post-header failures require metadata refresh and never 
   assert.equal(auth.calls.recover, 0);
 });
 
-test("bounded preflight hydration rejects oversized envelopes without allocating an unbounded body", async () => {
+test("an account switch cancels artifact delivery after the current chunk", async () => {
+  const admin = { user_id: 1, username: "admin", nickname: "Admin", role: "admin", is_enabled: true };
+  const other = { user_id: 2, username: "other", nickname: "Other", role: "user", is_enabled: true };
+  acceptAccountSubject(admin);
+  const delivered = [];
+  const { transport } = transportWith(async () => new Response(new Uint8Array([1, 2, 3]), { status: 200 }));
+  const result = await transport.readArtifact({
+    requestId: REQUEST_ID,
+    artifactKind: ARTIFACT_KIND,
+    expectedApplicationBytes: 3,
+    signal: new AbortController().signal,
+    onChunk: async (chunk) => {
+      delivered.push(new Uint8Array(chunk));
+      acceptAccountSubject(other);
+    },
+  });
+  assert.equal(result.completion, "cancelled");
+  assert.equal(delivered.length, 1);
+  clearAccountSubject();
+});
+
+test("bounded preflight hydration keeps oversized envelopes opaque while HTTP 401 recovers", async () => {
   const auth = authHarness();
   const oversized = new Uint8Array(MAX_BINARY_MANAGER_ERROR_BYTES + 1);
   const transport = createManagerArtifactTransport({
@@ -409,7 +431,7 @@ test("bounded preflight hydration rejects oversized envelopes without allocating
     assert.equal(error.code, null);
     return true;
   });
-  assert.equal(auth.calls.recover, 0);
+  assert.equal(auth.calls.recover, 1);
 });
 
 test("direct Blob download keeps application bytes and encoded sources without a custom size cap", async () => {

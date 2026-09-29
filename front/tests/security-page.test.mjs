@@ -3,10 +3,6 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
 import {
-  MANAGER_TOTP_CODE_HEADER,
-  sensitiveTotpRequestConfig,
-} from "../src/services/sensitiveTotp.ts";
-import {
   effectiveManagerTotpState,
   reconcileManagerTotpStatus,
 } from "../src/pages/security/totpStatus.ts";
@@ -15,17 +11,11 @@ const ROOT = new URL("../", import.meta.url);
 
 const source = (path) => readFile(new URL(path, ROOT), "utf8");
 
-test("sensitive TOTP request configuration is isolated per request and disables auth replay", () => {
-  const first = sensitiveTotpRequestConfig("123456");
-  const second = sensitiveTotpRequestConfig("654321");
-
-  assert.equal(MANAGER_TOTP_CODE_HEADER, "X-Cyder-TOTP-Code");
-  assert.equal(first.headers[MANAGER_TOTP_CODE_HEADER], "123456");
-  assert.equal(second.headers[MANAGER_TOTP_CODE_HEADER], "654321");
-  assert.equal(first._skipAuthRetry, true);
-  assert.equal(second._skipAuthRetry, true);
-  assert.notEqual(first, second);
-  assert.notEqual(first.headers, second.headers);
+test("TOTP proof stays in the one-time reauth body and avoids auth replay", async () => {
+  const auth = await source("src/services/auth.ts");
+  assert.match(auth, /scope: "totp_manage", method: "totp", totp_code: currentTotpCode/);
+  assert.match(auth, /\/api\/auth\/totp\/disable", \{ approval_ticket \}, noAuthRetry/);
+  assert.doesNotMatch(auth, /X-Cyder-TOTP-Code|sensitiveTotpRequestConfig/);
 });
 
 test("auth service wires lifecycle endpoints and protects only current-code requests", async () => {
@@ -40,22 +30,9 @@ test("auth service wires lifecycle endpoints and protects only current-code requ
   ]) {
     assert.match(auth, new RegExp(endpoint.replaceAll("/", "\\/")));
   }
-  assert.match(
-    auth,
-    /totp\/replace\/start[\s\S]*sensitiveTotpRequestConfig\(currentTotpCode\)/,
-  );
-  assert.match(
-    auth,
-    /totp\/disable[\s\S]*sensitiveTotpRequestConfig\(currentTotpCode\)/,
-  );
-  assert.match(
-    auth,
-    /password\/rotate[\s\S]*totpCode \? sensitiveTotpRequestConfig\(totpCode\)/,
-  );
-  assert.match(
-    auth,
-    /auth\/logout_all[\s\S]*totpCode \? sensitiveTotpRequestConfig\(totpCode\)/,
-  );
+  assert.match(auth, /scope: "change_password"[\s\S]*\/api\/me\/password/);
+  assert.match(auth, /scope: "logout_all"[\s\S]*\/api\/auth\/logout_all/);
+  assert.match(auth, /scope: "totp_manage"[\s\S]*approval_ticket/);
 });
 
 test("Security page exposes disabled, enabled, and unavailable actions in one operator section", async () => {
@@ -75,8 +52,8 @@ test("Security page exposes disabled, enabled, and unavailable actions in one op
 });
 
 test("Security page reconciles loaded status with refreshed cross-tab auth state", () => {
-  const staleDisabled = { state: "disabled" };
-  const staleEnabled = { state: "enabled", enabled_at: 1_800_000_000 };
+  const staleDisabled = { enabled: false };
+  const staleEnabled = { enabled: true, enabled_at: 1_800_000_000 };
 
   assert.equal(
     effectiveManagerTotpState("enabled", staleDisabled),
@@ -84,11 +61,11 @@ test("Security page reconciles loaded status with refreshed cross-tab auth state
   );
   assert.deepEqual(
     reconcileManagerTotpStatus("enabled", staleDisabled),
-    { state: "enabled" },
+    { enabled: true },
   );
   assert.deepEqual(
     reconcileManagerTotpStatus("disabled", staleEnabled),
-    { state: "disabled" },
+    { enabled: false },
   );
   assert.equal(
     reconcileManagerTotpStatus("enabled", staleEnabled),
@@ -165,21 +142,21 @@ test("lost-device recovery shows new codes before navigation and requires saved 
 
 test("password and all-session dialogs collect TOTP only when enabled and fail closed when unavailable", async () => {
   const password = await source(
-    "src/components/manager/RotatePasswordDialog.vue",
+    "src/components/account/ChangePasswordDialog.vue",
   );
   const logoutAll = await source(
     "src/pages/security/components/LogoutAllDialog.vue",
   );
 
   for (const dialog of [password, logoutAll]) {
-    assert.match(dialog, /totpState === "unavailable"|totpState === 'unavailable'/);
-    assert.match(dialog, /totpState === "enabled"|totpState === 'enabled'/);
+    assert.match(dialog, /totpState === "unavailable"|totpState === 'unavailable'|effectiveTotpState === "unavailable"|effectiveTotpState === 'unavailable'/);
+    assert.match(dialog, /totpState === "enabled"|totpState === 'enabled'|effectiveTotpState === "enabled"|effectiveTotpState === 'enabled'/);
     assert.match(dialog, /totpCode\.value = ""/);
     assert.doesNotMatch(dialog, /localStorage|sessionStorage|console\./);
   }
   assert.match(
     password,
-    /props\.totpState === "enabled" \? totpCode\.value : undefined/,
+    /effectiveTotpState\.value === "enabled" \? totpCode\.value : undefined/,
   );
   assert.match(
     logoutAll,

@@ -38,7 +38,7 @@ test("dashboard home uses one statistics response for four simultaneous groups a
   assert.match(group, /ranks\.money\.combination/);
   assert.match(fx, /60_000/);
   assert.match(fx, /visibilitychange/);
-  assert.match(service, /const BASE = "\/ai\/manager\/api\/statistics"/);
+  assert.match(service, /const BASE = "\/api\/admin\/statistics"/);
   assert.match(service, /request\.post\(`\$\{BASE\}\/home`/);
   assert.match(types, /interface StatisticsPage/);
 });

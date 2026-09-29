@@ -9,7 +9,7 @@ import type {
   UpdateLogicalModelPayload,
 } from "./types";
 
-const LOGICAL_MODEL_BASE = "/ai/manager/api/logical_model";
+const LOGICAL_MODEL_BASE = "/api/admin/logical_model";
 
 export function buildLogicalModelListQuery(
   query: LogicalModelListQuery = {},

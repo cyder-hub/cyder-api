@@ -93,6 +93,103 @@ fn config_example_is_exact_without_configuration_network_or_writes() {
 }
 
 #[test]
+fn wallet_currency_checker_is_read_only_and_rejects_invalid_recognized_value() {
+    for (name, extra, expected_exit, expected_currency) in [
+        ("default", "", 0, "USD"),
+        ("cny", "wallet:\n  default_currency: CNY\n", 0, "CNY"),
+        ("invalid", "wallet:\n  default_currency: EUR\n", 1, ""),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let data_dir = root.join("runtime-data-must-not-exist");
+        let config_path = root.join(format!("{name}/config.yaml"));
+        write_read_only_config(
+            &config_path,
+            &local_config(
+                &data_dir.join("db.sqlite"),
+                &data_dir.join("artifacts"),
+                extra,
+            ),
+        );
+        let before = snapshot_tree(root);
+        let output = base_command(root, &data_dir, &config_path)
+            .env("CYDER_WALLET_DEFAULT_CURRENCY", "CNY")
+            .args(["check", "config", "--format=json"])
+            .output()
+            .unwrap();
+        assert_exit(&output, expected_exit);
+        assert!(output.stderr.is_empty());
+        let report = parse_json(&output);
+        if expected_exit == 0 {
+            assert_eq!(
+                report["effective_config"]["wallet"]["default_currency"],
+                expected_currency
+            );
+        } else {
+            assert!(
+                report["diagnostics"].as_array().unwrap().iter().any(
+                    |diagnostic| diagnostic["field"] == "wallet.default_currency"
+                        && diagnostic["code"] == "invalid_value"
+                )
+            );
+        }
+        assert_eq!(snapshot_tree(root), before);
+        assert!(!data_dir.exists());
+    }
+}
+
+#[test]
+fn retired_base_path_yaml_and_environment_fail_offline_without_writes() {
+    for (name, extra, environment) in [
+        ("yaml-null", "base_path: null\n", None),
+        ("yaml-value", "base_path: /gateway\n", None),
+        ("env-empty", "", Some("")),
+        ("env-value", "", Some("/ai")),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let data_dir = root.join("runtime-data-must-not-exist");
+        let config_path = root.join(format!("{name}/config.yaml"));
+        write_read_only_config(
+            &config_path,
+            &local_config(
+                &data_dir.join("db.sqlite"),
+                &data_dir.join("artifacts"),
+                extra,
+            ),
+        );
+        let before = snapshot_tree(root);
+        let mut command = base_command(root, &data_dir, &config_path);
+        if let Some(value) = environment {
+            command.env("CYDER_BASE_PATH", value);
+        }
+        let output = command
+            .args(["check", "config", "--format=json"])
+            .output()
+            .unwrap();
+        assert_exit(&output, 1);
+        assert!(output.stderr.is_empty());
+        let report = parse_json(&output);
+        assert!(report["effective_config"].is_null());
+        assert!(
+            report["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| {
+                    item["field"] == "base_path"
+                        && item["code"] == "retired_field"
+                        && item["remediation"]
+                            .as_str()
+                            .is_some_and(|text| text.contains("/app, /api, and /ai"))
+                })
+        );
+        assert_eq!(snapshot_tree(root), before);
+        assert!(!data_dir.exists());
+    }
+}
+
+#[test]
 fn valid_human_and_json_checks_share_facts_and_leave_read_only_inputs_unchanged() {
     let temp = tempfile::tempdir().expect("temporary directory should be created");
     let root = temp.path();

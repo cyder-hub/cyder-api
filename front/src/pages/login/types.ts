@@ -13,7 +13,7 @@ export type LoginStage =
   | "recovery_codes";
 
 export interface UseLoginFormOptions {
-  login: (password: string) => Promise<ManagerPasswordLoginResult>;
+  login: (username: string, password: string) => Promise<ManagerPasswordLoginResult>;
   completeTotpLogin: (
     loginChallenge: string,
     totpCode: string,
@@ -26,6 +26,8 @@ export interface UseLoginFormOptions {
     recoveryChallenge: string,
     totpCode: string,
   ) => Promise<ManagerTotpRecoveryResult>;
+  finishRecovery: () => unknown | Promise<unknown>;
+  pendingRecoveryCodes?: () => string[] | null;
   errorForCode: (code: number | null) => string;
   onUninitialized: () => unknown | Promise<unknown>;
   onSuccess: () => unknown | Promise<unknown>;
@@ -33,6 +35,7 @@ export interface UseLoginFormOptions {
 
 export interface UseLoginFormReturn {
   stage: Ref<LoginStage>;
+  username: Ref<string>;
   password: Ref<string>;
   totpCode: Ref<string>;
   recoveryPassword: Ref<string>;

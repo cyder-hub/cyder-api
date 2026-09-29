@@ -4,6 +4,9 @@ This document is the living ownership map for the Rust backend. Cyder is a
 single-administrator LLM gateway: downstream callers use issued API keys, while
 one operator manages providers, models, governance, evidence, cost controls,
 and runtime health. The backend is not a tenant, workspace, or end-user portal.
+That operator is the sole `admin` User. Ordinary Users can sign in to a minimal
+personal account surface, but never reach `/api/admin`; downstream requests
+continue to authenticate with their issued API Keys.
 The cross-owner security and local acceptance summary is maintained in
 [Security hardening and acceptance](security-hardening.md).
 
@@ -30,7 +33,7 @@ main composes DatabaseRuntime, AppState, routers, the owned HTTP runtime, and bo
   must not depend on Diesel, database schema, Tokio, application configuration,
   service, controller, proxy, or transform code.
 - Ordinary Portable Config is unavailable during R10 channel development.
-  Its original Manager paths retain access authentication but return the same
+  Its fixed `/api/admin/portable-config/*` paths retain administrator authentication but return the same
   503 before reading input. No Container/Resource reader, writer, apply graph,
   or process restart latch remains in the production dependency graph.
 - `cyder-database` maps domain contracts to SQLite/PostgreSQL and owns Diesel
@@ -108,7 +111,7 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `crates/domain/src` | `cyder-domain`: User ownership/governance, subordinate API Key, auth, provider/model, single-target Logical Model and its pure public-name Registry/impact contracts, request patch, Usage, cost/rating, FX, credit, Request Evidence, and shared ID contracts |
 | `crates/database/src` | `cyder-database`: SQLite/PostgreSQL repositories, connection-scoped public-name state loading/final-state validation, private Diesel enum adapters/schema, atomic evidence persistence, immutable USD CostFact/backfill storage, runtime admission, and startup DB access |
 | `crates/database/src/query_v2.rs` | Current request, component Usage/Cost, settlement, USD projection and bounded backfill read/write projections over the current graph |
-| `crates/database/migrations` | One ordered 17-step SQLite/PostgreSQL chain, with User foundation at step 17 after accounting/USD/statistics steps 14–16; startup accepts only contiguous registrations and applies all pending versions transactionally |
+| `crates/database/migrations` | One ordered 18-step SQLite/PostgreSQL chain: User foundation is step 17 and User login is step 18. Startup supports empty, frozen 16-step, 17-step and current 18-step sources; it applies pending versions transactionally and rejects other starts or non-contiguous registrations |
 | `crates/database/tests` | Terminal schema, repository, capacity and dedicated PostgreSQL integration contracts; PostgreSQL cases require the explicit test database |
 | `crates/transform/src` | `cyder-transform`: four-protocol request/response/stream transforms, unified IR, diagnostics, and transform quality contracts |
 | `crates/transform/src/bin`, `crates/transform/benches` | Transform quality gate and development-only benchmark; neither depends back on `cyder-api` |
@@ -117,6 +120,7 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `server/src/cli.rs`, `server/src/main.rs` | Fixed single-binary command grammar and synchronous offline dispatch before logging/Tokio/global config; `main.rs` alone continues into serve composition |
 | `server/src/logging.rs`, `server/src/logging/contract.rs` | Line-oriented structured event formatting, request observation scope, monotonic typed identities, strict Proxy event schemas, level dispatch, and the exactly-once request completion latch; not a persistence or production subscription layer |
 | `server/src/service/admin` | Current Manager use cases for User/Key/wallet/plan, Provider/Channel, capability Models, single-target Logical Models, Request Patch, Pricing Schedules, Rate Cards and FX; controllers should call these services instead of assembling repository workflows |
+| `server/src/service/auth` | Shared User-ID login, password/TOTP, session, current-subject and scoped administrator reauthentication owner; business services do not infer role from username or a browser token alone |
 | `server/src/service/bootstrap` | `AppState` construction and dependency wiring |
 | `server/src/service/provider_balance`, `server/src/service/account_balance` | Shared bounded current-Provider balance orchestration and Key-authenticated owning-User wallet snapshot read; neither owns generation routing, historical evidence, balance-result persistence, or a background worker |
 | `server/src/service/lifecycle` | Fixed 11-task single-instance Supervisor, bind-time startup barrier, critical-fault signal, process shutdown phase/cause/deadline owner, Proxy request registry and dispatch fence, periodic-worker registry, and ordered owner-preserving shutdown |
@@ -134,15 +138,15 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `server/src/proxy/runtime/executor` | Exactly-once upstream dispatch for the frozen plan |
 | `server/src/proxy/runtime/transport` | Finite and streaming response transport, limits, cancellation, terminal visibility, and the final Header sanitizer immediately before real dispatch |
 | `server/src/proxy/runtime/log_writer` | Terminal RequestRecord/evidence projection into the evidence service |
-| `server/src/controller` | Manager/System HTTP DTOs, extraction, authorization, response mapping, minimal liveness/readiness, the fixed root Prometheus machine endpoint, the base-path account-balance route, and the real-wire Provider Channel Check adapter |
+| `server/src/controller` | Fixed `/app`, `/api/auth`, `/api/me`, `/api/admin`, `/api/health`, `/api/ready` Web/Manager routes, authorization and response mapping, fixed `/metrics`, independent `/ai/account/balance`, and the real-wire Provider Channel Check adapter |
 | `server/src/controller/portable_config` | Temporary authenticated `503 PORTABLE_CONFIG_UNAVAILABLE` boundary on the five original paths; no input extraction, package DTO, KDF, database orchestration, or restart latch |
 
-The current relational schema is reached by the 17-step chain on SQLite and
+The current relational schema is reached by the 18-step chain on SQLite and
 PostgreSQL. Root/Version/Credential ownership, typed immutable Evidence, and
-narrow rebuildable projections replace retired wide tables. An empty
-registration or any contiguous prefix is valid; unknown or non-contiguous
-registrations are rejected. A source-only binary also rejects the step-17
-marker before opening a write transaction. See [User foundation](user-foundation.md)
+narrow rebuildable projections replace retired wide tables. Startup accepts
+empty registration or the supported 16-, 17- and 18-step sources. Unknown,
+unsupported intermediate, and non-contiguous registrations are rejected.
+See [User foundation](user-foundation.md)
 for the maintenance and restore boundary.
 
 ## Runtime entry points
@@ -165,15 +169,15 @@ for the maintenance and restore boundary.
    catalog before listener bind; tests opt in to worker startup.
 3. `controller::create_manager_router` and `controller::create_system_router`
    own management/system HTTP entry points. `controller::account_balance` owns
-   the independent base-path `GET /account/balance` route, outside every public
+   the independent fixed `GET /ai/account/balance` route, outside every public
    protocol family. `proxy::create_proxy_router` owns explicit `/openai`,
    `/anthropic`, and `/gemini` routes plus aggregate operations such as
-   `/chat/completions`, `/responses`, `/messages`, and `/models` below the base
-   path. The old `/responses/*` namespace is not mounted.
+   `/chat/completions`, `/responses`, `/messages`, and `/models` below `/ai`.
+   The old `/responses/*` namespace is not mounted.
    When explicitly enabled, `controller::prometheus` mounts `GET /metrics` at
-   the listener root, independently of `base_path`, Manager authentication, and
-   Proxy middleware. `controller::system` mounts base-path-relative `/health`
-   and `/ready`; liveness is dependency-free, while readiness consumes only the
+   the listener root, independently of `/app`, `/api`, `/ai`, Web authentication,
+   and Proxy middleware. `controller::system` mounts `/api/health`
+   and `/api/ready`; liveness is dependency-free, while readiness consumes only the
    Database Runtime probe and Evidence Writer lifecycle.
 4. The proxy resolves either a direct name or one enabled Logical Model to one
    physical Model and one code-owned Channel API, freezes that request identity and operation
@@ -251,9 +255,9 @@ The existing Manager System Overview and Dashboard endpoints project the same
 current snapshot in catalog order, and the Dashboard embeds a read-only
 desktop/mobile view. Prometheus reads the same in-memory snapshot. None of
 these surfaces offers task actions, raw errors, restart, dynamic IDs, or task
-history. `/ready` first rejects every phase after `RUNNING`, otherwise performs
+history. `/api/ready` first rejects every phase after `RUNNING`, otherwise performs
 the R8.3 Database Runtime plus Evidence Writer accepting checks and then
-rechecks the phase; no degradable task is added to readiness. `/health` remains
+rechecks the phase; no degradable task is added to readiness. `/api/health` remains
 dependency-free liveness while the process is alive.
 
 ## Two-stage process shutdown boundary
@@ -348,10 +352,10 @@ below.
 `server/src/controller/system.rs` owns two anonymous, base-path-relative
 machine endpoints with fixed minimal bodies:
 
-- `GET /health` does not receive `AppState`, probe a dependency, or perform
+- `GET /api/health` does not receive `AppState`, probe a dependency, or perform
   async work. It always returns `200 {"status":"ok"}` while the process can
   serve the handler.
-- `GET /ready` returns `200 {"status":"ok"}` only when
+- `GET /api/ready` returns `200 {"status":"ok"}` only when
   `DatabaseRuntime::readiness_probe()` succeeds immediately and the current
   `EvidenceWriterSnapshot.lifecycle` is `OPEN`. It otherwise returns
   `503 {"status":"error"}`.
@@ -437,7 +441,7 @@ display currency, proxy choice, and expression come exclusively from the
 Provider root configuration—Channel planning and generation request patches do
 not participate.
 
-The separate downstream `GET {base_path}/account/balance` path hashes the
+The separate downstream `GET /ai/account/balance` path hashes the
 presented current API Key and loads its current lifecycle plus owning User
 wallet and projection in one SQL snapshot. It uses the existing lifecycle
 dispatch fence but bypasses generation ACL, User RPM/concurrency admission,

@@ -1,4 +1,5 @@
 import { request } from "./http";
+import { approvalRequestConfig } from "./managerReauth";
 import type {
   ProviderCredentialReveal,
   ProviderCredentialSummary,
@@ -21,26 +22,26 @@ import type {
 } from "./types";
 
 export function getProviderDetailList(): Promise<ProviderListItem[]> {
-  return request("/ai/manager/api/provider/detail/list");
+  return request("/api/admin/provider/detail/list");
 }
 
 export function getProviderSummaryList(): Promise<ProviderSummaryItem[]> {
-  return request.get("/ai/manager/api/provider/summary/list");
+  return request.get("/api/admin/provider/summary/list");
 }
 
 export function getChannelDefinitions(): Promise<ChannelDefinition[]> {
-  return request.get("/ai/manager/api/provider/channel-definitions");
+  return request.get("/api/admin/provider/channel-definitions");
 }
 
 export function getProviderBalanceQueryOptions(): Promise<ProviderBalanceQueryOptions> {
-  return request.get("/ai/manager/api/provider/balance-query/options");
+  return request.get("/api/admin/provider/balance-query/options");
 }
 
 export function queryProviderBalances(
   signal?: AbortSignal,
 ): Promise<ProviderBalanceBatchResult> {
   return request.post(
-    "/ai/manager/api/provider/balances/query",
+    "/api/admin/provider/balances/query",
     {},
     signal ? { signal } : undefined,
   );
@@ -49,28 +50,28 @@ export function queryProviderBalances(
 export function bootstrapProvider(
   payload: ProviderBootstrapPayload,
 ): Promise<ProviderBootstrapResponse> {
-  return request.post("/ai/manager/api/provider/bootstrap", payload);
+  return request.post("/api/admin/provider/bootstrap", payload);
 }
 
 export function createProvider(payload: ProviderCreatePayload): Promise<ProviderBase> {
-  return request.post("/ai/manager/api/provider", payload);
+  return request.post("/api/admin/provider", payload);
 }
 
 export function updateProvider(
   id: number | string,
   payload: ProviderUpdatePayload,
 ): Promise<ProviderBase> {
-  return request.put(`/ai/manager/api/provider/${id}`, payload);
+  return request.put(`/api/admin/provider/${id}`, payload);
 }
 
 export function deleteProvider(id: number | string): Promise<void> {
-  return request.delete(`/ai/manager/api/provider/${id}`);
+  return request.delete(`/api/admin/provider/${id}`);
 }
 
 export function getProviderDetail(
   id: number | string,
 ): Promise<ProviderListItem> {
-  return request.get(`/ai/manager/api/provider/${id}/detail`);
+  return request.get(`/api/admin/provider/${id}/detail`);
 }
 
 export function previewProviderChannelSwitch(
@@ -78,7 +79,7 @@ export function previewProviderChannelSwitch(
   targetChannelConfig: ChannelConfig,
 ): Promise<ChannelSwitchPreview> {
   return request.post(
-    `/ai/manager/api/provider/${providerId}/channel-switch/preview`,
+    `/api/admin/provider/${providerId}/channel-switch/preview`,
     { target_channel_config: targetChannelConfig },
   );
 }
@@ -87,11 +88,11 @@ export function createProviderCredential(
   id: number | string,
   payload: ProviderCredentialCreatePayload,
 ): Promise<ProviderCredentialSummary> {
-  return request.post(`/ai/manager/api/provider/${id}/credentials`, payload);
+  return request.post(`/api/admin/provider/${id}/credentials`, payload);
 }
 
 export function getProviderCredentials(id: number | string): Promise<ProviderCredentialSummary[]> {
-  return request.get(`/ai/manager/api/provider/${id}/credentials`);
+  return request.get(`/api/admin/provider/${id}/credentials`);
 }
 
 export function updateProviderCredential(
@@ -99,15 +100,18 @@ export function updateProviderCredential(
   credentialId: number | string,
   payload: ProviderCredentialUpdatePayload,
 ): Promise<ProviderCredentialSummary> {
-  return request.put(`/ai/manager/api/provider/${id}/credentials/${credentialId}`, payload);
+  return request.put(`/api/admin/provider/${id}/credentials/${credentialId}`, payload);
 }
 
 export function revealProviderCredential(
   id: number | string,
   credentialId: number | string,
+  approvalTicket: string,
 ): Promise<ProviderCredentialReveal> {
   return request.post(
-    `/ai/manager/api/provider/${id}/credentials/${credentialId}/reveal`,
+    `/api/admin/provider/${id}/credentials/${credentialId}/reveal`,
+    undefined,
+    approvalRequestConfig(approvalTicket),
   );
 }
 
@@ -116,7 +120,7 @@ export function deleteProviderCredential(
   credentialId: number | string,
 ): Promise<void> {
   return request.delete(
-    `/ai/manager/api/provider/${id}/credentials/${credentialId}`,
+    `/api/admin/provider/${id}/credentials/${credentialId}`,
   );
 }
 
@@ -125,7 +129,7 @@ export function checkProviderConnection(
   payload: ProviderCheckPayload,
 ): Promise<ProviderCheckResponse> {
   return request.post(
-    `/ai/manager/api/provider/${providerId}/check`,
+    `/api/admin/provider/${providerId}/check`,
     payload,
   );
 }

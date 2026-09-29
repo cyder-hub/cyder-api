@@ -1,11 +1,9 @@
 import { useAuthStore } from "../store/authStore.ts";
 import type { ManagerReauthStatus } from "./types/auth";
-import { authErrorCode } from "./authErrors.ts";
+import type { AxiosRequestConfig } from "axios";
 
-export const MANAGER_REAUTH_REQUIRED_CODE = 1491;
-export const MANAGER_REAUTH_METHOD_CHANGED_CODE = 1492;
-
-type ManagerReauthPresenter = () => Promise<boolean>;
+type ManagerReauthScope = ManagerReauthStatus["scope"];
+type ManagerReauthPresenter = (scope: ManagerReauthScope) => Promise<boolean>;
 
 let presenter: ManagerReauthPresenter | null = null;
 let pendingPrompt: Promise<boolean> | null = null;
@@ -30,14 +28,27 @@ export function isManagerReauthCancelled(
   return error instanceof ManagerReauthCancelledError;
 }
 
-export function hasValidSecretGovernanceReauth(
+export function approvalRequestConfig(ticket: string): AxiosRequestConfig & { _skipAuthRetry: true } {
+  return {
+    _skipAuthRetry: true,
+    headers: { "X-Cyder-Approval": ticket },
+  };
+}
+
+export function hasValidManagerReauth(
   reauth: ManagerReauthStatus | null,
+  scope: ManagerReauthScope,
   nowMs = Date.now(),
 ): boolean {
   return (
-    reauth?.scope === "secret_governance" &&
+    reauth?.scope === scope &&
+    reauth.approval_ticket.length > 0 &&
     reauth.verified_until * 1000 > nowMs
   );
+}
+
+export function hasValidSecretGovernanceReauth(reauth: ManagerReauthStatus | null, nowMs = Date.now()): boolean {
+  return hasValidManagerReauth(reauth, "secret_governance", nowMs);
 }
 
 export function registerManagerReauthPresenter(
@@ -49,32 +60,38 @@ export function registerManagerReauthPresenter(
   };
 }
 
-export async function ensureSecretGovernanceReauth(): Promise<void> {
+export async function ensureManagerReauth(scope: ManagerReauthScope): Promise<string> {
   const store = useAuthStore();
-  if (hasValidSecretGovernanceReauth(store.reauth)) return;
-  if (!presenter) throw new ManagerReauthUnavailableError();
-
-  pendingPrompt ??= presenter().finally(() => {
-    pendingPrompt = null;
-  });
-  if (!(await pendingPrompt)) throw new ManagerReauthCancelledError();
-  if (!hasValidSecretGovernanceReauth(store.reauth)) {
+  while (!hasValidManagerReauth(store.reauth, scope)) {
+    if (!presenter) throw new ManagerReauthUnavailableError();
+    if (pendingPrompt) {
+      await pendingPrompt;
+      continue;
+    }
+    const prompt = presenter(scope).finally(() => { pendingPrompt = null; });
+    pendingPrompt = prompt;
+    if (!(await prompt)) throw new ManagerReauthCancelledError();
+  }
+  if (!hasValidManagerReauth(store.reauth, scope)) {
     throw new ManagerReauthUnavailableError();
   }
+  const ticket = store.reauth!.approval_ticket;
+  store.clearReauth();
+  return ticket;
+}
+
+export const ensureSecretGovernanceReauth = (): Promise<string> => ensureManagerReauth("secret_governance");
+
+export async function runWithManagerReauth<T>(
+  scope: ManagerReauthScope,
+  action: (approvalTicket: string) => Promise<T>,
+): Promise<T> {
+  const ticket = await ensureManagerReauth(scope);
+  return action(ticket);
 }
 
 export async function runWithSecretGovernanceReauth<T>(
-  action: () => Promise<T>,
+  action: (approvalTicket: string) => Promise<T>,
 ): Promise<T> {
-  const store = useAuthStore();
-  await ensureSecretGovernanceReauth();
-  try {
-    return await action();
-  } catch (error) {
-    if (authErrorCode(error) !== MANAGER_REAUTH_REQUIRED_CODE) throw error;
-    store.clearReauth();
-  }
-
-  await ensureSecretGovernanceReauth();
-  return action();
+  return runWithManagerReauth("secret_governance", action);
 }

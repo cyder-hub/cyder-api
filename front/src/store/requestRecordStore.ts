@@ -76,6 +76,23 @@ export const useRequestRecordStore = defineStore("request-record", () => {
     scrollPosition.value = Math.max(0, position);
   };
 
+  const clearSession = () => {
+    filters.value = { ...DEFAULT_RECORD_FILTERS };
+    items.value = [];
+    cursorChain.value = [];
+    initialCursor.value = "";
+    currentCursor.value = "";
+    nextCursor.value = null;
+    limit.value = 50;
+    page.value = 1;
+    pageSize.value = 50;
+    total.value = 0;
+    snapshotAt.value = null;
+    scrollPosition.value = 0;
+    querySignature.value = "";
+    initialized.value = false;
+  };
+
   return {
     filters,
     items,
@@ -97,5 +114,6 @@ export const useRequestRecordStore = defineStore("request-record", () => {
     acceptPreviousPage,
     acceptNumberedPage,
     rememberScroll,
+    clearSession,
   };
 });

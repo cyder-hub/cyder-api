@@ -519,7 +519,7 @@ async fn timeout_keeps_permit_in_blocking_job_until_actual_completion_then_recov
 }
 
 #[tokio::test]
-async fn root_metrics_is_fixed_across_base_paths_and_disabled_mode_is_404() {
+async fn root_metrics_is_independent_of_fixed_api_roots_and_disabled_mode_is_404() {
     let enabled = Arc::new(
         TestAppStateBuilder::new(
             TestDatabase::new_sqlite_default("prometheus-root-enabled.sqlite").await,
@@ -537,15 +537,15 @@ async fn root_metrics_is_fixed_across_base_paths_and_disabled_mode_is_404() {
         .expect("enabled metrics fixture should satisfy the startup barrier");
     let resolver = Arc::new(ClientIdentityResolver::new(&ClientIdentityConfig::default()));
 
-    for base_path in ["/ai", "/gateway", "/"] {
-        let app = create_application_router(Arc::clone(&enabled), Arc::clone(&resolver), base_path)
+    {
+        let app = create_application_router(Arc::clone(&enabled), Arc::clone(&resolver))
             .with_state(Arc::clone(&enabled));
         let metrics = app
             .clone()
             .oneshot(request("/metrics"))
             .await
             .expect("root metrics route should respond");
-        assert_eq!(metrics.status(), StatusCode::OK, "base path {base_path}");
+        assert_eq!(metrics.status(), StatusCode::OK);
         let metrics = body(metrics).await;
         assert!(metrics.ends_with("# EOF\n"));
         assert_eq!(
@@ -554,24 +554,20 @@ async fn root_metrics_is_fixed_across_base_paths_and_disabled_mode_is_404() {
         );
         assert!(!metrics.contains("state=\"STARTING\""));
 
-        let health_path = if base_path == "/" {
-            "/health".to_string()
-        } else {
-            format!("{base_path}/health")
-        };
         let health = app
             .clone()
-            .oneshot(request(&health_path))
+            .oneshot(request("/api/health"))
             .await
             .expect("system route should remain available");
-        assert_eq!(health.status(), StatusCode::OK, "base path {base_path}");
+        assert_eq!(health.status(), StatusCode::OK);
 
-        if base_path != "/" {
+        for path in ["/api/metrics", "/ai/metrics", "/ai/health"] {
             let nested_metrics = app
-                .oneshot(request(&format!("{base_path}/metrics")))
+                .clone()
+                .oneshot(request(path))
                 .await
-                .expect("base-path fallback should respond");
-            assert_eq!(nested_metrics.status(), StatusCode::NOT_FOUND);
+                .expect("fixed-route fallback should respond");
+            assert_eq!(nested_metrics.status(), StatusCode::NOT_FOUND, "{path}");
         }
     }
 
@@ -582,9 +578,8 @@ async fn root_metrics_is_fixed_across_base_paths_and_disabled_mode_is_404() {
         .build()
         .await,
     );
-    let disabled_app =
-        create_application_router(Arc::clone(&disabled), Arc::clone(&resolver), "/ai")
-            .with_state(Arc::clone(&disabled));
+    let disabled_app = create_application_router(Arc::clone(&disabled), Arc::clone(&resolver))
+        .with_state(Arc::clone(&disabled));
     assert_eq!(
         disabled_app
             .clone()
@@ -596,7 +591,7 @@ async fn root_metrics_is_fixed_across_base_paths_and_disabled_mode_is_404() {
     );
     assert_eq!(
         disabled_app
-            .oneshot(request("/ai/health"))
+            .oneshot(request("/api/health"))
             .await
             .expect("disabled root should preserve system routes")
             .status(),

@@ -4,16 +4,20 @@ import { access, readFile } from "node:fs/promises";
 import { effectScope } from "vue";
 
 import { createAuthSessionActions } from "../src/services/authSession.ts";
+import { acceptAccountSubject, clearAccountSubject } from "../src/services/accountScope.ts";
 import {
   applyManagerAuthBrowserHeaders,
   createHttpAuthRefreshHandler,
   createProtectedManagerRequestGate,
+  hydrateBoundedManagerError,
   ManagerAuthenticationRequiredError,
+  ManagerAuthorizationRequiredError,
   MAX_BINARY_MANAGER_ERROR_BYTES,
 } from "../src/services/httpAuthRefresh.ts";
 import { useLoginForm } from "../src/pages/login/composables/useLoginForm.ts";
 
 const ROOT = new URL("../", import.meta.url);
+const ADMIN_SUBJECT = { user_id: 1, username: "admin", nickname: "Admin", role: "admin", is_enabled: true };
 const PASSWORD_REAUTH = {
   scope: "secret_governance",
   method: "password",
@@ -38,29 +42,39 @@ function createStore(
   return {
     accessToken,
     lifecycle,
+    subject: lifecycle === "authenticated" ? ADMIN_SUBJECT : null,
     totpState,
     reauth,
     setRestoring() {
       this.lifecycle = "restoring";
       this.accessToken = null;
+      this.subject = null;
       this.totpState = null;
       this.reauth = null;
     },
     setUnknown() {
       this.lifecycle = "unknown";
       this.accessToken = null;
+      this.subject = null;
       this.totpState = null;
       this.reauth = null;
     },
-    setAuthenticated(token, managerTotpState, managerReauth) {
+    setAuthenticated(token, subject) {
       this.lifecycle = "authenticated";
       this.accessToken = token;
-      this.totpState = managerTotpState;
-      this.reauth = managerReauth;
+      if (this.subject?.user_id !== subject.user_id) {
+        this.totpState = subject.role === "admin" ? "unavailable" : null;
+        this.reauth = null;
+      }
+      this.subject = subject;
+    },
+    setTotpState(value) {
+      this.totpState = value;
     },
     setAnonymous() {
       this.lifecycle = "anonymous";
       this.accessToken = null;
+      this.subject = null;
       this.totpState = null;
       this.reauth = null;
     },
@@ -68,6 +82,8 @@ function createStore(
 }
 
 function createAuthHarness(overrides = {}) {
+  clearAccountSubject();
+  if (overrides.initialAccess) acceptAccountSubject(ADMIN_SUBJECT);
   const store = createStore(
     overrides.lifecycle ?? "unknown",
     overrides.initialAccess ?? null,
@@ -108,6 +124,7 @@ function createAuthHarness(overrides = {}) {
         calls.requestAccess += 1;
         return {
           access_token: "access-recovered",
+        subject: ADMIN_SUBJECT,
           totp_state: "enabled",
           reauth: TOTP_REAUTH,
         };
@@ -117,6 +134,7 @@ function createAuthHarness(overrides = {}) {
       (async () => ({
         state: "authenticated",
         access_token: "access-login",
+        subject: ADMIN_SUBJECT,
         totp_state: "disabled",
         reauth: PASSWORD_REAUTH,
       })),
@@ -124,13 +142,14 @@ function createAuthHarness(overrides = {}) {
       overrides.loginWithTotp ??
       (async () => ({
         access_token: "access-login-totp",
+        subject: ADMIN_SUBJECT,
         totp_state: "enabled",
         reauth: TOTP_REAUTH,
       })),
     startTotpRecovery:
       overrides.startTotpRecovery ??
       (async () => ({
-        recovery_challenge: "recovery-challenge",
+        setup_challenge: "recovery-challenge",
         manual_secret: "RECOVERYSECRET",
         otpauth_uri: "otpauth://totp/Cyder:manager",
         expires_in: 600,
@@ -139,6 +158,7 @@ function createAuthHarness(overrides = {}) {
       overrides.confirmTotpRecovery ??
       (async () => ({
         access_token: "access-recovery",
+        subject: ADMIN_SUBJECT,
         totp_state: "enabled",
         reauth: TOTP_REAUTH,
         recovery_codes: ["RECOVERY-CODE"],
@@ -147,6 +167,7 @@ function createAuthHarness(overrides = {}) {
       overrides.confirmTotpEnrollmentRequest ??
       (async () => ({
         access_token: "access-enrolled",
+        subject: ADMIN_SUBJECT,
         totp_state: "enabled",
         reauth: {
           ...TOTP_REAUTH,
@@ -158,6 +179,7 @@ function createAuthHarness(overrides = {}) {
       overrides.confirmTotpReplacementRequest ??
       (async () => ({
         access_token: "access-replaced",
+        subject: ADMIN_SUBJECT,
         totp_state: "enabled",
         reauth: {
           ...TOTP_REAUTH,
@@ -169,6 +191,7 @@ function createAuthHarness(overrides = {}) {
       overrides.disableTotpRequest ??
       (async () => ({
         access_token: "access-disabled",
+        subject: ADMIN_SUBJECT,
         totp_state: "disabled",
         reauth: {
           ...PASSWORD_REAUTH,
@@ -179,6 +202,7 @@ function createAuthHarness(overrides = {}) {
       overrides.bootstrapWithPassword ??
       (async () => ({
         access_token: "access-bootstrap",
+        subject: ADMIN_SUBJECT,
         totp_state: "disabled",
         reauth: PASSWORD_REAUTH,
       })),
@@ -186,6 +210,7 @@ function createAuthHarness(overrides = {}) {
       overrides.rotateManagerPassword ??
       (async () => ({
         access_token: "access-rotated-password",
+        subject: ADMIN_SUBJECT,
         totp_state: "disabled",
         reauth: PASSWORD_REAUTH,
       })),
@@ -270,7 +295,7 @@ function accessFailure(code, request = {}) {
   return {
     response: { status: 401, data: { code } },
     config: {
-      url: "/ai/manager/api/system/dashboard",
+      url: "/api/admin/system/dashboard",
       headers: { Authorization: "Bearer access-current" },
       ...request,
     },
@@ -294,7 +319,7 @@ function binaryAccessFailure(code, representation = "arraybuffer", request = {})
       headers: { "content-type": "application/json; charset=utf-8" },
     },
     config: {
-      url: "/ai/manager/api/request-records/request/artifacts/downstream-request/content",
+      url: "/api/admin/request-records/request/artifacts/downstream-request/content",
       responseType: "arraybuffer",
       headers: { Authorization: "Bearer access-current" },
       ...request,
@@ -309,6 +334,7 @@ test("startup cleanup runs once before any access recovery", async () => {
       cleanupObserved = harness.calls.cleanup === 1;
       return {
         access_token: "access-recovered",
+        subject: ADMIN_SUBJECT,
         totp_state: "enabled",
         reauth: TOTP_REAUTH,
       };
@@ -317,13 +343,14 @@ test("startup cleanup runs once before any access recovery", async () => {
   assert.equal(harness.calls.cleanup, 1);
   assert.equal(await harness.actions.restoreSession(), true);
   assert.equal(cleanupObserved, true);
-  assert.equal(harness.store.totpState, "enabled");
-  assert.deepEqual(harness.store.reauth, TOTP_REAUTH);
+  assert.equal(harness.store.totpState, "unavailable");
+  assert.deepEqual(harness.store.subject, ADMIN_SUBJECT);
+  assert.equal(harness.store.reauth, null);
 });
 
 test("login, bootstrap, and password rotation install access-only responses in memory", async () => {
   const harness = createAuthHarness();
-  await harness.actions.login("secret");
+  await harness.actions.login("admin", "secret");
   await harness.actions.bootstrap("new administrator password");
   await harness.actions.rotatePassword("current password", "new password");
   assert.equal(harness.store.lifecycle, "authenticated");
@@ -338,8 +365,9 @@ test("login, bootstrap, and password rotation install access-only responses in m
     "session_changed",
     "session_changed",
   ]);
-  assert.equal(harness.store.totpState, "disabled");
-  assert.deepEqual(harness.store.reauth, PASSWORD_REAUTH);
+  assert.equal(harness.store.totpState, "unavailable");
+  assert.deepEqual(harness.store.subject, ADMIN_SUBJECT);
+  assert.equal(harness.store.reauth, null);
 });
 
 test("enabled login and recovery install access only after the TOTP confirmation stage", async () => {
@@ -351,7 +379,7 @@ test("enabled login and recovery install access only after the TOTP confirmation
     }),
   });
 
-  assert.deepEqual(await harness.actions.login("password-stage"), {
+  assert.deepEqual(await harness.actions.login("admin", "password-stage"), {
     state: "totp_required",
     login_challenge: "login-challenge",
     expires_in: 300,
@@ -363,14 +391,14 @@ test("enabled login and recovery install access only after the TOTP confirmation
   await harness.actions.completeTotpLogin("login-challenge", "123456");
   assert.equal(harness.accessToken, "access-login-totp");
   assert.equal(harness.store.totpState, "enabled");
-  assert.deepEqual(harness.store.reauth, TOTP_REAUTH);
+  assert.equal(harness.store.reauth, null);
   assert.deepEqual(harness.calls.events, ["session_changed"]);
 
   const setup = await harness.actions.startRecovery(
     "re-entered-password",
     "RECOVERY-CODE",
   );
-  assert.equal(setup.recovery_challenge, "recovery-challenge");
+  assert.equal(setup.setup_challenge, "recovery-challenge");
   assert.equal(harness.accessToken, null);
   assert.equal(harness.store.lifecycle, "anonymous");
   assert.deepEqual(harness.calls.events, [
@@ -383,9 +411,14 @@ test("enabled login and recovery install access only after the TOTP confirmation
     "654321",
   );
   assert.deepEqual(recovered.recovery_codes, ["RECOVERY-CODE"]);
+  assert.equal(harness.accessToken, null);
+  assert.equal(harness.store.lifecycle, "anonymous");
+  assert.deepEqual(harness.calls.events, ["session_changed", "session_revoked"]);
+  await assert.rejects(harness.actions.recoverAccess(), /lifecycle changed/);
+  harness.actions.finishRecovery();
   assert.equal(harness.accessToken, "access-recovery");
   assert.equal(harness.store.totpState, "enabled");
-  assert.deepEqual(harness.store.reauth, TOTP_REAUTH);
+  assert.equal(harness.store.reauth, null);
   assert.deepEqual(harness.calls.events, [
     "session_changed",
     "session_revoked",
@@ -407,7 +440,7 @@ test("TOTP lifecycle confirmations rotate in-memory access and return one-time r
   assert.deepEqual(enrolled.recovery_codes, ["ENROLL-RECOVERY-CODE"]);
   assert.equal(harness.accessToken, "access-enrolled");
   assert.equal(harness.store.totpState, "enabled");
-  assert.equal(harness.store.reauth.method, "password_totp");
+  assert.equal(harness.store.reauth, null);
 
   const replaced = await harness.actions.confirmTotpReplacement(
     "replace-challenge",
@@ -416,12 +449,12 @@ test("TOTP lifecycle confirmations rotate in-memory access and return one-time r
   assert.deepEqual(replaced.recovery_codes, ["REPLACE-RECOVERY-CODE"]);
   assert.equal(harness.accessToken, "access-replaced");
   assert.equal(harness.store.totpState, "enabled");
-  assert.equal(harness.store.reauth.method, "password_totp");
+  assert.equal(harness.store.reauth, null);
 
   await harness.actions.disableTotp("current-password", "345678");
   assert.equal(harness.accessToken, "access-disabled");
   assert.equal(harness.store.totpState, "disabled");
-  assert.equal(harness.store.reauth.method, "password_totp");
+  assert.equal(harness.store.reauth, null);
   assert.deepEqual(harness.calls.events, [
     "session_changed",
     "session_changed",
@@ -447,6 +480,7 @@ test("restoration and forced recovery share one in-tab access promise", async ()
   assert.equal(harness.store.lifecycle, "restoring");
   resolveAccess({
     access_token: "access-shared",
+        subject: ADMIN_SUBJECT,
     totp_state: "enabled",
     reauth: TOTP_REAUTH,
   });
@@ -472,6 +506,7 @@ test("revocation discards pending access success and failure without restoring s
     if (outcome === "success") {
       settleAccess({
         access_token: "access-stale",
+        subject: ADMIN_SUBJECT,
         totp_state: "enabled",
         reauth: TOTP_REAUTH,
       });
@@ -506,6 +541,7 @@ test("session change starts a new recovery and stale completion cannot clear it"
 
   resolvers[0]({
     access_token: "access-stale",
+        subject: ADMIN_SUBJECT,
     totp_state: "enabled",
     reauth: TOTP_REAUTH,
   });
@@ -514,6 +550,7 @@ test("session change starts a new recovery and stale completion cannot clear it"
 
   resolvers[1]({
     access_token: "access-current-generation",
+        subject: ADMIN_SUBJECT,
     totp_state: "enabled",
     reauth: TOTP_REAUTH,
   });
@@ -525,7 +562,7 @@ test("session change starts a new recovery and stale completion cannot clear it"
 test("definitive mediator failure becomes anonymous while 503 preserves lifecycle", async () => {
   const invalid = createAuthHarness({
     requestAccess: async () => {
-      throw authError(1441);
+      throw authError(1410);
     },
   });
   assert.equal(await invalid.actions.restoreSession(), false);
@@ -596,6 +633,58 @@ test("current logout always clears memory; logout all clears only after success"
   assert.deepEqual(unavailable.calls.events, []);
 });
 
+test("logout renews expired Access before server revocation and local cleanup", async () => {
+  let logoutToken = null;
+  let harness;
+  harness = createAuthHarness({
+    lifecycle: "authenticated",
+    initialAccess: "expired-access",
+    requestAccess: async () => ({ access_token: "fresh-access", subject: ADMIN_SUBJECT }),
+    logoutRequest: async (token) => {
+      logoutToken = token;
+      assert.equal(harness.store.lifecycle, "authenticated");
+      if (token !== "fresh-access") throw authError(1401);
+    },
+  });
+  assert.deepEqual(await harness.actions.logout(), { serverRevocationConfirmed: true });
+  assert.equal(logoutToken, "fresh-access");
+  assert.equal(harness.store.lifecycle, "anonymous");
+  assert.equal(harness.accessToken, null);
+  assert.deepEqual(harness.calls.events, ["session_revoked"]);
+});
+
+test("recovery codes survive a login component remount until acknowledgement", async () => {
+  const harness = createAuthHarness();
+  await harness.actions.startRecovery("password", "old-code");
+  await harness.actions.confirmRecovery("recovery-challenge", "123456");
+  let navigations = 0;
+  const options = {
+    login: harness.actions.login,
+    completeTotpLogin: harness.actions.completeTotpLogin,
+    startRecovery: harness.actions.startRecovery,
+    confirmRecovery: harness.actions.confirmRecovery,
+    finishRecovery: harness.actions.finishRecovery,
+    pendingRecoveryCodes: harness.actions.pendingRecoveryCodes,
+    errorForCode: () => "error",
+    onUninitialized: () => {},
+    onSuccess: () => { navigations += 1; },
+  };
+  const first = useLoginForm(options);
+  assert.equal(first.stage.value, "recovery_codes");
+  first.dispose();
+  const second = useLoginForm(options);
+  assert.deepEqual(second.recoveryCodes.value, ["RECOVERY-CODE"]);
+  assert.equal(harness.accessToken, null);
+  await second.handleLogin();
+  assert.equal(navigations, 0);
+  second.recoveryCodesSaved.value = true;
+  await second.handleLogin();
+  assert.equal(navigations, 1);
+  assert.equal(harness.accessToken, "access-recovery");
+  assert.equal(harness.actions.pendingRecoveryCodes(), null);
+  second.dispose();
+});
+
 test("protected request gate restores memory access and bypasses mediator endpoints", async () => {
   const harness = createHttpHarness({
     lifecycle: "restoring",
@@ -603,7 +692,7 @@ test("protected request gate restores memory access and bypasses mediator endpoi
   });
   const gate = createProtectedManagerRequestGate(harness.deps);
   const request = await gate({
-    url: "/ai/manager/api/system/dashboard",
+    url: "/api/admin/system/dashboard",
     headers: {},
   });
   assert.equal(request.headers.Authorization, "Bearer access-restored");
@@ -614,37 +703,48 @@ test("protected request gate restores memory access and bypasses mediator endpoi
   });
   await assert.rejects(
     createProtectedManagerRequestGate(anonymous.deps)({
-      url: "/ai/manager/api/system/dashboard",
+      url: "/api/admin/system/dashboard",
       headers: {},
     }),
     ManagerAuthenticationRequiredError,
   );
   for (const url of [
-    "/ai/manager/api/auth/login/password",
-    "/ai/manager/api/auth/login/totp",
-    "/ai/manager/api/auth/reauth",
-    "/ai/manager/api/auth/recovery/start",
-    "/ai/manager/api/auth/recovery/confirm",
-    "/ai/manager/api/auth/access",
-    "/ai/manager/api/auth/logout",
+    "/api/auth/login/password",
+    "/api/auth/login/totp",
+    "/api/auth/reauth",
+    "/api/auth/recovery/start",
+    "/api/auth/recovery/confirm",
+    "/api/auth/access",
+    "/api/auth/logout",
   ]) {
     await assert.doesNotReject(gate({ url, headers: {} }));
   }
 });
 
+test("ordinary User cannot dispatch an administrator request", async () => {
+  const harness = createHttpHarness();
+  const gate = createProtectedManagerRequestGate({ ...harness.deps, getRole: () => "user" });
+  await assert.rejects(
+    gate({ url: "/api/admin/system/dashboard", headers: {} }),
+    ManagerAuthorizationRequiredError,
+  );
+  assert.equal(harness.calls.retry.length, 0);
+  await assert.doesNotReject(gate({ url: "/api/me", headers: {} }));
+});
+
 test("manager auth POST requests receive the browser boundary headers", () => {
   const authRequest = {
     method: "post",
-    url: "/ai/manager/api/auth/access",
+    url: "/api/auth/access",
     headers: {},
   };
   applyManagerAuthBrowserHeaders(authRequest);
   assert.equal(authRequest.headers["Content-Type"], "application/json");
-  assert.equal(authRequest.headers["X-Cyder-Manager-Auth"], "1");
+  assert.equal(authRequest.headers["X-Cyder-Auth"], "1");
 
   const ordinary = {
     method: "get",
-    url: "/ai/manager/api/system/dashboard",
+    url: "/api/admin/system/dashboard",
     headers: {},
   };
   applyManagerAuthBrowserHeaders(ordinary);
@@ -747,30 +847,26 @@ test("concurrent binary 1432 responses share one recovery flight", async () => {
   assert.equal(harness.calls.retry.length, 2);
 });
 
-test("oversized or non-JSON binary errors are never decoded for auth recovery", async () => {
+test("oversized or non-JSON binary errors remain opaque while HTTP 401 still recovers", async () => {
   const oversized = binaryAccessFailure(1432);
   oversized.response.data = new Uint8Array(
     MAX_BINARY_MANAGER_ERROR_BYTES + 1,
   ).buffer;
   const oversizedHarness = createHttpHarness();
-  await assert.rejects(
-    oversizedHarness.handler(oversized),
-    (error) => error === oversized,
-  );
-  assert.equal(oversizedHarness.calls.recover, 0);
+  assert.equal(await hydrateBoundedManagerError(oversized), null);
+  assert.deepEqual(await oversizedHarness.handler(oversized), { retried: true });
+  assert.equal(oversizedHarness.calls.recover, 1);
 
   const nonJson = binaryAccessFailure(1432);
   nonJson.response.headers["content-type"] = "application/octet-stream";
   const nonJsonHarness = createHttpHarness();
-  await assert.rejects(
-    nonJsonHarness.handler(nonJson),
-    (error) => error === nonJson,
-  );
-  assert.equal(nonJsonHarness.calls.recover, 0);
+  assert.equal(await hydrateBoundedManagerError(nonJson), null);
+  assert.deepEqual(await nonJsonHarness.handler(nonJson), { retried: true });
+  assert.equal(nonJsonHarness.calls.recover, 1);
 });
 
 test("mediator recovery only revokes stale access after a definitive failure", async () => {
-  for (const recoveryCode of [1441, 1444]) {
+  for (const recoveryCode of [1410, 1402]) {
     const recoveryFailure = authError(recoveryCode);
     const invalid = createHttpHarness({
       recoverAccess: async () => {
@@ -778,7 +874,7 @@ test("mediator recovery only revokes stale access after a definitive failure", a
       },
     });
     await assert.rejects(
-      invalid.handler(accessFailure(recoveryCode === 1441 ? 1433 : 1435)),
+      invalid.handler(accessFailure(recoveryCode === 1410 ? 1433 : 1435)),
       (error) => error === recoveryFailure,
     );
     assert.equal(invalid.lifecycle, "anonymous");
@@ -802,7 +898,7 @@ test("a retried or auth endpoint request cannot enter an access recovery loop", 
   const retried = accessFailure(1432, { _retry: true });
   await assert.rejects(harness.handler(retried), (error) => error === retried);
   const accessEndpoint = accessFailure(1432, {
-    url: "/ai/manager/api/auth/access",
+    url: "/api/auth/access",
   });
   await assert.rejects(
     harness.handler(accessEndpoint),
@@ -811,14 +907,56 @@ test("a retried or auth endpoint request cannot enter an access recovery loop", 
   assert.equal(harness.calls.recover, 0);
 });
 
+test("403 and unsafe password commands never enter automatic Access recovery", async () => {
+  const harness = createHttpHarness();
+  const forbidden = accessFailure(1411);
+  forbidden.response.status = 403;
+  await assert.rejects(harness.handler(forbidden), (error) => error === forbidden);
+  for (const url of [
+    "/api/admin/user",
+    "/api/admin/user/2/password/reset",
+    "/api/me/password",
+  ]) {
+    const unsafe = accessFailure(1410, { url, method: "post", _skipAuthRetry: true });
+    await assert.rejects(harness.handler(unsafe), (error) => error === unsafe);
+  }
+  assert.equal(harness.calls.recover, 0);
+  assert.equal(harness.calls.retry.length, 0);
+});
+
+test("logout and recovery reset supersede an in-flight Access refresh", async () => {
+  for (const operation of ["logout", "recovery"]) {
+    let resolveAccess;
+    const pending = new Promise((resolve) => { resolveAccess = resolve; });
+    const harness = createAuthHarness({
+      lifecycle: "authenticated",
+      initialAccess: "access-before",
+      requestAccess: () => pending,
+    });
+    const refresh = harness.actions.recoverAccess();
+    if (operation === "logout") {
+      const logout = harness.actions.logout();
+      resolveAccess({ access_token: "access-stale", subject: ADMIN_SUBJECT });
+      assert.deepEqual(await logout, { serverRevocationConfirmed: true });
+    } else {
+      await harness.actions.startRecovery("password", "code");
+      resolveAccess({ access_token: "access-stale", subject: ADMIN_SUBJECT });
+    }
+    await assert.rejects(refresh, /lifecycle changed/);
+    assert.equal(harness.store.lifecycle, "anonymous");
+    assert.equal(harness.accessToken, null);
+  }
+});
+
 test("login form delegates session ownership and reports failures", async () => {
   const redirects = [];
   const form = useLoginForm({
-    login: async (password) => {
-      if (password !== "correct") throw new Error("invalid");
+    login: async (username, password) => {
+      if (username !== "admin" || password !== "correct") throw new Error("invalid");
       return {
         state: "authenticated",
         access_token: "access-login",
+        subject: ADMIN_SUBJECT,
         totp_state: "disabled",
       };
     },
@@ -828,16 +966,19 @@ test("login form delegates session ownership and reports failures", async () => 
     },
     confirmRecovery: async () => ({
       access_token: "access-recovery",
+        subject: ADMIN_SUBJECT,
       totp_state: "enabled",
       recovery_codes: ["RECOVERY-CODE"],
     }),
+    finishRecovery: () => {},
     errorForCode: () => "translated:loginPage.loginFailed",
     onUninitialized: () => {},
-    onSuccess: () => redirects.push("Dashboard"),
+    onSuccess: () => redirects.push("Account"),
   });
+  form.username.value = "admin";
   form.password.value = "correct";
   await form.handleLogin();
-  assert.deepEqual(redirects, ["Dashboard"]);
+  assert.deepEqual(redirects, ["Account"]);
   form.password.value = "wrong";
   await form.handleLogin();
   assert.equal(form.error.value, "translated:loginPage.loginFailed");
@@ -857,7 +998,7 @@ test("login form delegates session ownership and reports failures", async () => 
 
 test("login flow keeps TOTP and recovery challenges local and handles terminal errors", async () => {
   let totpFailure = authError(1472);
-  const calls = { recoveryPassword: null, recoveryCode: null, redirects: 0 };
+  const calls = { recoveryPassword: null, recoveryCode: null, redirects: 0, finishes: 0 };
   const form = useLoginForm({
     login: async () => ({
       state: "totp_required",
@@ -871,7 +1012,7 @@ test("login flow keeps TOTP and recovery challenges local and handles terminal e
       calls.recoveryPassword = password;
       calls.recoveryCode = recoveryCode;
       return {
-        recovery_challenge: "local-recovery-challenge",
+        setup_challenge: "local-recovery-challenge",
         manual_secret: "LOCAL-SECRET",
         otpauth_uri: "otpauth://totp/Cyder:manager",
         expires_in: 600,
@@ -879,9 +1020,11 @@ test("login flow keeps TOTP and recovery challenges local and handles terminal e
     },
     confirmRecovery: async () => ({
       access_token: "access-recovery",
+        subject: ADMIN_SUBJECT,
       totp_state: "enabled",
       recovery_codes: ["NEW-RECOVERY-CODE"],
     }),
+    finishRecovery: () => { calls.finishes += 1; },
     errorForCode: (code) => `error:${code}`,
     onUninitialized: () => {},
     onSuccess: () => {
@@ -936,9 +1079,11 @@ test("login flow keeps TOTP and recovery challenges local and handles terminal e
   assert.equal(form.recoveryOtpauthUri.value, "");
   await form.handleLogin();
   assert.equal(calls.redirects, 0);
+  assert.equal(calls.finishes, 0);
   form.recoveryCodesSaved.value = true;
   await form.handleLogin();
   assert.equal(calls.redirects, 1);
+  assert.equal(calls.finishes, 1);
   assert.deepEqual(form.recoveryCodes.value, []);
   form.dispose();
 });
@@ -959,16 +1104,18 @@ test("login and recovery challenge countdowns start after setup and expire in sc
       }),
       completeTotpLogin: async () => {},
       startRecovery: async () => ({
-        recovery_challenge: "expiring-recovery-challenge",
+        setup_challenge: "expiring-recovery-challenge",
         manual_secret: "LOCAL-SECRET",
         otpauth_uri: "otpauth://totp/Cyder:manager",
         expires_in: 2,
       }),
       confirmRecovery: async () => ({
         access_token: "access-recovery",
+        subject: ADMIN_SUBJECT,
         totp_state: "enabled",
         recovery_codes: ["RECOVERY-CODE"],
       }),
+      finishRecovery: () => {},
       errorForCode: (code) => `error:${code}`,
       onUninitialized: () => {},
       onSuccess: () => {},
@@ -1007,9 +1154,11 @@ test("unavailable and exhausted login TOTP states remain fail-closed", async () 
     },
     confirmRecovery: async () => ({
       access_token: "access-recovery",
+        subject: ADMIN_SUBJECT,
       totp_state: "enabled",
       recovery_codes: ["RECOVERY-CODE"],
     }),
+    finishRecovery: () => {},
     errorForCode: (code) => `error:${code}`,
     onUninitialized: () => {},
     onSuccess: () => {},
@@ -1034,9 +1183,11 @@ test("unavailable and exhausted login TOTP states remain fail-closed", async () 
     },
     confirmRecovery: async () => ({
       access_token: "access-recovery",
+        subject: ADMIN_SUBJECT,
       totp_state: "enabled",
       recovery_codes: ["RECOVERY-CODE"],
     }),
+    finishRecovery: () => {},
     errorForCode: (code) => `error:${code}`,
     onUninitialized: () => {},
     onSuccess: () => {},
@@ -1093,28 +1244,31 @@ test("runtime auth sources contain no refresh bearer or persistent access contra
   );
   assert.doesNotMatch(
     coordination,
-    /login_challenge|recovery_challenge|manual_secret|otpauth_uri|totp_code/,
+    /login_challenge|setup_challenge|manual_secret|otpauth_uri|totp_code/,
   );
 });
 
-test("the fixed console layout centralizes account actions and opens independent Settings", async () => {
-  const [layout, settings] = await Promise.all([
+test("management and personal layouts share identity actions", async () => {
+  const [layout, settings, menu, accountLayout] = await Promise.all([
     readFile(new URL("src/layouts/DefaultLayout.vue", ROOT), "utf8"),
     readFile(new URL("src/pages/settings/SettingsPage.vue", ROOT), "utf8"),
+    readFile(new URL("src/components/account/IdentityMenu.vue", ROOT), "utf8"),
+    readFile(new URL("src/layouts/AccountLayout.vue", ROOT), "utf8"),
   ]);
   const router = await readFile(new URL("src/router/index.ts", ROOT), "utf8");
   const navItems = await readFile(
     new URL("src/router/nav-items.ts", ROOT),
     "utf8",
   );
-  assert.match(layout, /logout as logoutSession/);
-  assert.match(layout, /logoutLocalOnlyTitle/);
-  assert.equal((layout.match(/@select="handleLogout"/g) ?? []).length, 1);
+  assert.match(layout, /<IdentityMenu/);
+  assert.match(accountLayout, /<IdentityMenu/);
+  assert.match(menu, /logoutLocalOnlyTitle/);
+  assert.equal((menu.match(/@select="handleLogout"/g) ?? []).length, 1);
   assert.doesNotMatch(layout, /handleLogoutAll|RotatePasswordDialog/);
   assert.match(router, /path: "security"[\s\S]*name: "Security"/);
-  assert.match(router, /path: "\/settings"[\s\S]*name: "Settings"/);
+  assert.match(router, /path: "\/admin\/settings"[\s\S]*name: "Settings"/);
   assert.doesNotMatch(navItems, /path: "\/security"/);
   assert.match(settings, /<SecurityPage/);
-  assert.match(layout, /Settings[\s\S]*Languages[\s\S]*LogOut/);
+  assert.match(menu, /Settings[\s\S]*Languages[\s\S]*LogOut/);
   assert.doesNotMatch(layout, /window\.confirm/);
 });

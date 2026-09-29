@@ -4,13 +4,13 @@ export function effectiveManagerTotpState(
   storeState: ManagerTotpState | null,
   status: ManagerTotpStatus | null,
 ): ManagerTotpState {
-  return storeState ?? status?.state ?? "unavailable";
+  return storeState ?? (status ? (status.enabled ? "enabled" : "disabled") : "unavailable");
 }
 
 export function reconcileManagerTotpStatus(
   storeState: ManagerTotpState | null,
   status: ManagerTotpStatus | null,
 ): ManagerTotpStatus | null {
-  if (!storeState || status?.state === storeState) return status;
-  return { state: storeState };
+  if (!storeState || storeState === "unavailable" || status?.enabled === (storeState === "enabled")) return status;
+  return { enabled: storeState === "enabled" };
 }

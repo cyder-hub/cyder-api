@@ -21,7 +21,7 @@ export function getRequestRecordList(
 ): Promise<RequestRecordListPage> {
   const query = buildRecordListQuery(params);
   return request.get(
-    `/ai/manager/api/request-records${query ? `?${query}` : ""}`,
+    `/api/admin/request-records${query ? `?${query}` : ""}`,
   );
 }
 
@@ -29,21 +29,21 @@ export function getRequestRecordDetail(
   requestId: string,
 ): Promise<RequestRecordDetail> {
   return request.get(
-    `/ai/manager/api/request-records/${encodeURIComponent(requestId)}`,
+    `/api/admin/request-records/${encodeURIComponent(requestId)}`,
   );
 }
 
 export function getRequestEvidenceRuntime(
   signal?: AbortSignal,
 ): Promise<RequestEvidenceRuntime> {
-  return request.get("/ai/manager/api/request-evidence/runtime", { signal });
+  return request.get("/api/admin/request-evidence/runtime", { signal });
 }
 
 export function getRequestRecordDiagnostics(
   requestId: string,
 ): Promise<RequestDiagnosticTimeline> {
   return request.get(
-    `/ai/manager/api/request-records/${encodeURIComponent(requestId)}/diagnostics`,
+    `/api/admin/request-records/${encodeURIComponent(requestId)}/diagnostics`,
   );
 }
 
@@ -52,7 +52,7 @@ export function getRequestRecordArtifacts(
   signal?: AbortSignal,
 ): Promise<RequestArtifactList> {
   return request.get(
-    `/ai/manager/api/request-records/${encodeURIComponent(requestId)}/artifacts`,
+    `/api/admin/request-records/${encodeURIComponent(requestId)}/artifacts`,
     { signal },
   );
 }
@@ -77,7 +77,7 @@ export async function getRequestRecordArtifactContent(
   signal?: AbortSignal,
 ): Promise<RequestArtifactContentResponse> {
   const response = await getRawManagerResponse<ArrayBuffer>(
-    `/ai/manager/api/request-records/${encodeURIComponent(requestId)}/artifacts/${artifactKind}/content`,
+    `/api/admin/request-records/${encodeURIComponent(requestId)}/artifacts/${artifactKind}/content`,
     { responseType: "arraybuffer", signal },
   );
   const contentLength = Number(responseHeader(response.headers, "content-length"));

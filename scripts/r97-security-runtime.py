@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""R9.7 isolated real-deployment security acceptance harness.
+"""Frozen R9.7 historical deployment reproducer, not a current release smoke.
 
 The normal entry point launches the checked minimal and/or full Compose layout,
 exercises a migration source followed by a clean Portable Config target, and
@@ -10,6 +10,12 @@ test credentials live only in mode-0600 files below the selected output tree.
 This file intentionally invokes native ``docker`` commands.  ``rtk`` remains
 the outer runner used by an agent/operator and is never embedded in project
 automation.
+
+Its R9.7 source and target branches intentionally retain the then-current
+base_path, /ai/manager, old cookie/header, and Portable Config contracts.
+The current step-18 User login release must use the task-16 browser/deployment
+harness and current /app, /api, /ai routes instead. Do not run this script
+against a current database or claim it validates the current release.
 """
 
 from __future__ import annotations

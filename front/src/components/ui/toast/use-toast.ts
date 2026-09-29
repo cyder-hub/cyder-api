@@ -54,6 +54,10 @@ function dismiss(id: string) {
   toastsState.value = toastsState.value.filter((toast) => toast.id !== id);
 }
 
+function dismissAll() {
+  toastsState.value = [];
+}
+
 function useToast() {
   return {
     toasts: computed(() => toastsState.value) as ComputedRef<ToasterToast[]>,
@@ -62,4 +66,4 @@ function useToast() {
   };
 }
 
-export { useToast, toast };
+export { useToast, toast, dismissAll };

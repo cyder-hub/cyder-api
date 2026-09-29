@@ -1,5 +1,9 @@
 #!/usr/bin/env node
 
+// Historical R10.2 image-management scenario. Its --tables-only check still
+// exercises the current list layout; full old-management behavior is not the
+// current User-login acceptance gate.
+
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
@@ -385,17 +389,17 @@ const modelDetail = (value) => ({ ...value, request_patch_variants: [] });
 const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const path = url.pathname;
-  if (path === "/ai/manager/api/auth/bootstrap/status") return json(res, 200, { state: "ready" });
-  if (path === "/ai/manager/api/auth/access") {
+  if (path === "/api/auth/bootstrap/status") return json(res, 200, { initialized: true });
+  if (path === "/api/auth/access") {
     return json(res, 200, {
       access_token: "r102-browser-access",
-      totp_state: "disabled",
+      subject: { user_id: 1, username: "admin", nickname: "Administrator", role: "admin", is_enabled: true },
       reauth: { scope: "secret_governance", method: "password", verified_until: Math.floor(Date.now() / 1000) + 3600 },
     });
   }
-  if (path === "/ai/manager/api/provider/summary/list") return json(res, 200, [provider]);
-  if (path === "/ai/manager/api/model/list") return json(res, 200, allModels());
-  if (path === "/ai/manager/api/model" && req.method === "POST") {
+  if (path === "/api/admin/provider/summary/list") return json(res, 200, [provider]);
+  if (path === "/api/admin/model/list") return json(res, 200, allModels());
+  if (path === "/api/admin/model" && req.method === "POST") {
     const body = await requestBody(req);
     state.modelCreates.push(body);
     const created = model(301, body.public_name, body.capabilities, {
@@ -413,9 +417,9 @@ const server = createServer(async (req, res) => {
     createdModels.push(created);
     return json(res, 200, created);
   }
-  if (path === "/ai/manager/api/model/301" && req.method === "GET") return json(res, 200, modelDetail(createdModels[0]));
-  if (path === "/ai/manager/api/model/11" && req.method === "GET") return json(res, 200, modelDetail(primaryModel));
-  if (path === "/ai/manager/api/model/11" && req.method === "PUT") {
+  if (path === "/api/admin/model/301" && req.method === "GET") return json(res, 200, modelDetail(createdModels[0]));
+  if (path === "/api/admin/model/11" && req.method === "GET") return json(res, 200, modelDetail(primaryModel));
+  if (path === "/api/admin/model/11" && req.method === "PUT") {
     const body = await requestBody(req);
     state.modelUpdates.push(body);
     primaryModel = {
@@ -427,7 +431,7 @@ const server = createServer(async (req, res) => {
     };
     return json(res, 200, primaryModel);
   }
-  if (path.startsWith("/ai/manager/api/model/11/billing-profile/") && req.method === "PUT") {
+  if (path.startsWith("/api/admin/model/11/billing-profile/") && req.method === "PUT") {
     const scene = decodeURIComponent(path.split("/").at(-1));
     const body = await requestBody(req);
     state.billingProfileUpdates.push({ scene, ...body });
@@ -447,12 +451,12 @@ const server = createServer(async (req, res) => {
     };
     return json(res, 200, updated);
   }
-  if (path === "/ai/manager/api/logical_model/list") return json(res, 200, logicalList());
-  if (path === "/ai/manager/api/logical_model/public-name-registry") {
+  if (path === "/api/admin/logical_model/list") return json(res, 200, logicalList());
+  if (path === "/api/admin/logical_model/public-name-registry") {
     return json(res, 200, { trusted: true, family_count: 0, name_count: 0, families: [], diagnostics: [] });
   }
-  if (path === "/ai/manager/api/logical_model/41" && req.method === "GET") return json(res, 200, logicalPrimary);
-  if (path === "/ai/manager/api/logical_model/41" && req.method === "PUT") {
+  if (path === "/api/admin/logical_model/41" && req.method === "GET") return json(res, 200, logicalPrimary);
+  if (path === "/api/admin/logical_model/41" && req.method === "PUT") {
     const body = await requestBody(req);
     state.logicalUpdates.push(body);
     const target = allModels().find((candidate) => candidate.id === body.target_model_id);
@@ -469,14 +473,14 @@ const server = createServer(async (req, res) => {
     };
     return json(res, 200, logicalPrimary);
   }
-  if (path === "/ai/manager/api/rate-card/list") {
+  if (path === "/api/admin/rate-card/list") {
     state.rateCardListAttempts += 1;
-    if (req.headers.referer?.endsWith("/ai/manager/ui/rate-card")) {
+    if (req.headers.referer?.endsWith("/app/admin/rate-card")) {
       state.rateCardPageListAttempts += 1;
     }
     if (
       !tablesOnly &&
-      req.headers.referer?.endsWith("/ai/manager/ui/rate-card") &&
+      req.headers.referer?.endsWith("/app/admin/rate-card") &&
       !state.rateCardPageFailureEmitted
     ) {
       state.rateCardPageFailureEmitted = true;
@@ -484,13 +488,13 @@ const server = createServer(async (req, res) => {
     }
     return json(res, 200, rateCards);
   }
-  if (path === "/ai/manager/api/rate-card/301") return json(res, 200, primaryRateCard);
-  if (path === "/ai/manager/api/statistics/context") return json(res, 200, {
+  if (path === "/api/admin/rate-card/301") return json(res, 200, primaryRateCard);
+  if (path === "/api/admin/statistics/context") return json(res, 200, {
     timezone: "UTC", server_time_ms: now, max_range_days: 366, max_points: 1000,
     presets: [], granularities: [], entity_kind: "USER",
     options: { items: [{ id: 11, name: "Image User", deleted: false }], next_offset: null },
   });
-  if (path === "/ai/manager/api/request-records") {
+  if (path === "/api/admin/request-records") {
     state.recordQueries.push(url.searchParams.toString());
     return json(res, 200, {
       items: recordItems,
@@ -501,8 +505,8 @@ const server = createServer(async (req, res) => {
       snapshot_at: now,
     });
   }
-  if (path === "/ai/manager/api/request-records/r102-browser-request") return json(res, 200, recordDetail);
-  if (path === "/ai/manager/api/request-records/r102-browser-request/artifacts") {
+  if (path === "/api/admin/request-records/r102-browser-request") return json(res, 200, recordDetail);
+  if (path === "/api/admin/request-records/r102-browser-request/artifacts") {
     state.artifactStarted = true;
     let completed = false;
     const timer = setTimeout(() => {
@@ -525,12 +529,12 @@ const server = createServer(async (req, res) => {
     res.once("close", markAborted);
     return;
   }
-  if (path === "/ai/manager/api/request-evidence/runtime") {
+  if (path === "/api/admin/request-evidence/runtime") {
     return json(res, 200, { evidence_schema_version: 17, lifecycle: "OPEN", accepting: true, degraded: false });
   }
-  if (path.startsWith("/ai/manager/api/")) return json(res, 200, []);
+  if (path.startsWith("/api/")) return json(res, 200, []);
 
-  const prefix = "/ai/manager/ui/";
+  const prefix = "/app/";
   if (path.startsWith(prefix) && path !== prefix) {
     const candidate = join(distRoot, normalize(path.slice(prefix.length)));
     try {
@@ -633,7 +637,7 @@ let cdp;
 try {
   await pollJson("/json/version");
   const target = await pollJson(
-    `/json/new?${encodeURIComponent(`http://127.0.0.1:${appPort}/ai/manager/ui/model`)}`,
+    `/json/new?${encodeURIComponent(`http://127.0.0.1:${appPort}/app/admin/model`)}`,
     { method: "PUT" },
   );
   cdp = new Cdp(target.webSocketDebuggerUrl);
@@ -673,7 +677,7 @@ try {
   };
   const navigate = async (path, width = 1440, height = 900, mobile = false) => {
     await setViewport(width, height, mobile);
-    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/ai/manager/ui/${path}` });
+    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/app/admin/${path}` });
     await waitFor("document.readyState === 'complete'", `${path} document`);
   };
   const pointFor = async (expression) => evaluate(`(() => {

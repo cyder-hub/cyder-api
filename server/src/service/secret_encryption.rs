@@ -17,18 +17,18 @@ use std::sync::{
 };
 
 use crate::config::{DownstreamSecretMode, SecretEncryptionConfig, SecretEncryptionKey};
-use crate::service::admin::auth::totp::validate_manager_totp_secret;
 use cyder_database::error::PersistenceError;
 use cyder_database::startup::{
     DownstreamSecretRotation, ManagerTotpSecretRotation, ProviderSecretRotation,
     StartupDatabaseConnection, StartupSecretTransactionError, StoredManagerTotpSecret,
-    with_startup_secret_transaction,
+    StoredUserTotpSecret, UserTotpSecretRotation, with_startup_secret_transaction,
 };
 use cyder_database::{
     StoredProviderSecretEnvelope, StoredProviderSecretEnvelopeState, StoredSecretEnvelope,
     StoredSecretEnvelopeState,
 };
 use cyder_domain::auth::MANAGER_ID;
+use cyder_domain::auth::validate_manager_totp_secret;
 
 pub const SECRET_FORMAT_VERSION: i32 = 1;
 pub const SECRET_NONCE_LEN: usize = 24;
@@ -168,6 +168,7 @@ impl fmt::Debug for KeyFingerprint {
 pub enum SecretDomain {
     DownstreamApiKey(i64),
     ProviderApiKey(i64),
+    UserTotp(i64),
     ManagerTotp(i64),
 }
 
@@ -180,6 +181,10 @@ impl SecretDomain {
             Self::ProviderApiKey(id) => Ok(Zeroizing::new(
                 format!("cyder-secret:v1:provider-api-key:{id}").into_bytes(),
             )),
+            Self::UserTotp(id) if id > 0 => Ok(Zeroizing::new(
+                format!("cyder-secret:v1:user-totp:{id}").into_bytes(),
+            )),
+            Self::UserTotp(_) => Err(SecretEncryptionError::InvalidDomain),
             Self::ManagerTotp(MANAGER_ID) => {
                 Ok(Zeroizing::new(b"cyder-secret:v1:manager-totp:0".to_vec()))
             }
@@ -542,7 +547,7 @@ fn inspect_manager_totp(
         };
     };
 
-    if validate_manager_totp_secret(&plaintext).is_err() {
+    if validate_manager_totp_secret(plaintext.expose()).is_err() {
         return ManagerTotpInspection {
             summary: ManagerTotpPreparationSummary {
                 failure: Some(ManagerTotpPreparationFailure::InvalidSecret),
@@ -683,22 +688,41 @@ pub fn prepare_secrets_before_startup(
             downstream.rotated += 1;
         }
 
-        let manager_totp_row = transaction.load_manager_totp_secret()?;
-        let mut manager_totp = inspect_manager_totp(
-            manager_totp_row,
+        #[cfg(test)]
+        let manager_totp = if transaction.user_login_schema_present()? {
+            prepare_user_totp_in_transaction(
+                transaction,
+                &current_key,
+                &current_fingerprint,
+                previous_key.as_ref(),
+                previous_fingerprint.as_ref(),
+            )?
+        } else {
+            let manager_totp_row = transaction.load_manager_totp_secret()?;
+            let mut legacy = inspect_manager_totp(
+                manager_totp_row,
+                &current_key,
+                &current_fingerprint,
+                previous_key.as_ref(),
+                previous_fingerprint.as_ref(),
+            );
+            if let Some(rotation) = legacy.rotation.take() {
+                let updated = transaction.rotate_manager_totp_secret(rotation)?;
+                if updated != 1 {
+                    legacy.summary.state = ManagerTotpPreparationState::UnavailablePreserved;
+                    legacy.summary.failure = Some(ManagerTotpPreparationFailure::ConcurrentChange);
+                }
+            }
+            legacy.summary
+        };
+        #[cfg(not(test))]
+        let manager_totp = prepare_user_totp_in_transaction(
+            transaction,
             &current_key,
             &current_fingerprint,
             previous_key.as_ref(),
             previous_fingerprint.as_ref(),
-        );
-        if let Some(rotation) = manager_totp.rotation.take() {
-            let updated = transaction.rotate_manager_totp_secret(rotation)?;
-            if updated != 1 {
-                manager_totp.summary.state = ManagerTotpPreparationState::UnavailablePreserved;
-                manager_totp.summary.failure =
-                    Some(ManagerTotpPreparationFailure::ConcurrentChange);
-            }
-        }
+        )?;
 
         let provider_rows = transaction.load_provider_secrets()?;
         let mut provider = SecretRotationSummary::default();
@@ -795,7 +819,7 @@ pub fn prepare_secrets_before_startup(
         Ok(SecretPreparationSummary {
             downstream,
             provider,
-            manager_totp: manager_totp.summary,
+            manager_totp,
         })
     });
     match result {
@@ -806,6 +830,131 @@ pub fn prepare_secrets_before_startup(
         Err(StartupSecretTransactionError::Persistence(error)) => Err(error.into()),
         Err(StartupSecretTransactionError::Operation(error)) => Err(error),
     }
+}
+
+/// Isolated User TOTP preparation for migration tests. Production runs the
+/// same operation inside the combined startup secret transaction.
+pub fn prepare_user_totp_before_startup(
+    config: &SecretEncryptionConfig,
+    connection: &mut StartupDatabaseConnection,
+) -> Result<ManagerTotpPreparationSummary, SecretPreparationError> {
+    let current_key = config
+        .encryption_key()
+        .cloned()
+        .ok_or(SecretPreparationError::CurrentKeyUnavailable)?;
+    let previous_key = config.previous_encryption_key();
+    let current_fingerprint = key_fingerprint(&current_key);
+    let previous_fingerprint = previous_key.as_ref().map(key_fingerprint);
+    let result = with_startup_secret_transaction(connection, |transaction| {
+        prepare_user_totp_in_transaction(
+            transaction,
+            &current_key,
+            &current_fingerprint,
+            previous_key.as_ref(),
+            previous_fingerprint.as_ref(),
+        )
+    });
+    match result {
+        Ok(summary) => Ok(summary),
+        Err(StartupSecretTransactionError::Persistence(error)) => Err(error.into()),
+        Err(StartupSecretTransactionError::Operation(error)) => Err(error),
+    }
+}
+
+fn prepare_user_totp_in_transaction(
+    transaction: &mut cyder_database::startup::StartupSecretStore<'_>,
+    current_key: &SecretEncryptionKey,
+    current_fingerprint: &KeyFingerprint,
+    previous_key: Option<&SecretEncryptionKey>,
+    previous_fingerprint: Option<&KeyFingerprint>,
+) -> Result<ManagerTotpPreparationSummary, StartupSecretTransactionError<SecretPreparationError>> {
+    let Some(row) = transaction.load_user_totp_secret()? else {
+        return Ok(ManagerTotpPreparationSummary::default());
+    };
+    let StoredUserTotpSecret {
+        user_id,
+        binding_version,
+        secret,
+        format_version_hint,
+        key_fingerprint_hint,
+        last_accepted_step,
+        enabled_at,
+    } = row;
+    let unavailable = |failure| ManagerTotpPreparationSummary {
+        state: ManagerTotpPreparationState::UnavailablePreserved,
+        failure: Some(failure),
+        secret_format_version: format_version_hint,
+        key_fingerprint_short: key_fingerprint_hint
+            .as_deref()
+            .and_then(short_fingerprint_bytes),
+    };
+    if user_id <= 0 || !matches!(binding_version.as_str(), "LEGACY_MANAGER_V1" | "USER_V1") {
+        return Ok(unavailable(ManagerTotpPreparationFailure::InvalidFormat));
+    }
+    let StoredSecretEnvelopeState::Complete(stored) = secret else {
+        return Ok(unavailable(ManagerTotpPreparationFailure::IncompleteFields));
+    };
+    let encrypted = match EncryptedSecret::from_stored_envelope(stored.clone()) {
+        Ok(encrypted) => encrypted,
+        Err(_) => return Ok(unavailable(ManagerTotpPreparationFailure::InvalidFormat)),
+    };
+    let fingerprint = stored.key_fingerprint();
+    let (key, rotate) = if fingerprint.eq_ignore_ascii_case(current_fingerprint.as_str()) {
+        (current_key, binding_version != "USER_V1")
+    } else if let Some(previous) = previous_key.filter(|_| {
+        previous_fingerprint
+            .as_ref()
+            .is_some_and(|value| fingerprint.eq_ignore_ascii_case(value.as_str()))
+    }) {
+        (previous, true)
+    } else {
+        return Ok(unavailable(ManagerTotpPreparationFailure::UnknownKey));
+    };
+    let domain = if binding_version == "LEGACY_MANAGER_V1" {
+        SecretDomain::ManagerTotp(MANAGER_ID)
+    } else {
+        SecretDomain::UserTotp(user_id)
+    };
+    let plaintext = match decrypt_with_key(key, domain, &encrypted) {
+        Ok(plaintext) => plaintext,
+        Err(_) => return Ok(unavailable(ManagerTotpPreparationFailure::DecryptFailed)),
+    };
+    if validate_manager_totp_secret(plaintext.expose()).is_err() {
+        return Ok(unavailable(ManagerTotpPreparationFailure::InvalidSecret));
+    }
+    if !rotate {
+        return Ok(ManagerTotpPreparationSummary {
+            state: ManagerTotpPreparationState::Current,
+            failure: None,
+            secret_format_version: format_version_hint,
+            key_fingerprint_short: key_fingerprint_hint
+                .as_deref()
+                .and_then(short_fingerprint_bytes),
+        });
+    }
+    let replacement =
+        match encrypt_with_key(current_key, SecretDomain::UserTotp(user_id), &plaintext) {
+            Ok(replacement) => replacement,
+            Err(_) => return Ok(unavailable(ManagerTotpPreparationFailure::EncryptFailed)),
+        };
+    let summary = ManagerTotpPreparationSummary {
+        state: ManagerTotpPreparationState::Rotated,
+        failure: None,
+        secret_format_version: Some(replacement.format_version()),
+        key_fingerprint_short: short_fingerprint_bytes(replacement.key_fingerprint().as_str()),
+    };
+    let changed = transaction.rotate_user_totp_secret(UserTotpSecretRotation {
+        user_id,
+        expected_binding_version: binding_version,
+        expected: stored,
+        expected_last_accepted_step: last_accepted_step,
+        expected_enabled_at: enabled_at,
+        replacement: replacement.to_stored_envelope(),
+    })?;
+    if changed != 1 {
+        return Ok(unavailable(ManagerTotpPreparationFailure::ConcurrentChange));
+    }
+    Ok(summary)
 }
 
 fn provider_secret_startup_error(
@@ -1017,6 +1166,34 @@ mod tests {
             service.decrypt_current(SecretDomain::DownstreamApiKey(42), &first),
             Err(SecretEncryptionError::DecryptFailed)
         ));
+    }
+
+    #[test]
+    fn user_totp_aad_is_bound_to_positive_user_id_and_separate_from_legacy_manager() {
+        let service = SecretEncryptionService::from_config(&recoverable_config());
+        let secret = SensitiveSecret::new("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP".into());
+        let encrypted = service
+            .encrypt_current(SecretDomain::UserTotp(41), &secret)
+            .unwrap();
+        assert_eq!(
+            service
+                .decrypt_current(SecretDomain::UserTotp(41), &encrypted)
+                .unwrap()
+                .expose(),
+            secret.expose()
+        );
+        assert!(matches!(
+            service.decrypt_current(SecretDomain::UserTotp(42), &encrypted),
+            Err(SecretEncryptionError::DecryptFailed)
+        ));
+        assert!(matches!(
+            service.decrypt_current(SecretDomain::ManagerTotp(MANAGER_ID), &encrypted),
+            Err(SecretEncryptionError::DecryptFailed)
+        ));
+        assert_eq!(
+            service.encrypt_current(SecretDomain::UserTotp(0), &secret),
+            Err(SecretEncryptionError::InvalidDomain)
+        );
     }
 
     #[test]

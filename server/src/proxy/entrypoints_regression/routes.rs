@@ -149,7 +149,7 @@ async fn downstream_api_routes_405_allow_head_and_cors_preflight() {
 }
 
 #[tokio::test]
-async fn downstream_api_routes_compose_under_custom_and_root_base_paths() {
+async fn downstream_api_routes_use_only_the_fixed_ai_root() {
     let upstream = MockUpstream::spawn(serde_json::json!({})).await;
     let fixture = ImageRouterFixture::new_for_default_conversation(
         "downstream-api-base-paths.sqlite",
@@ -157,11 +157,13 @@ async fn downstream_api_routes_compose_under_custom_and_root_base_paths() {
         &upstream.base_url,
     )
     .await;
-    for (base_path, path) in [
-        ("/gateway", "/gateway/openai/responses"),
-        ("/gateway", "/gateway/v1/models"),
-        ("/", "/openai/responses"),
-        ("/", "/v1/models"),
+    for (path, expected_status) in [
+        ("/ai/openai/responses", StatusCode::UNAUTHORIZED),
+        ("/ai/v1/models", StatusCode::UNAUTHORIZED),
+        ("/gateway/openai/responses", StatusCode::NOT_FOUND),
+        ("/gateway/v1/models", StatusCode::NOT_FOUND),
+        ("/openai/responses", StatusCode::NOT_FOUND),
+        ("/v1/models", StatusCode::NOT_FOUND),
     ] {
         let method = if path.ends_with("models") {
             Method::GET
@@ -179,14 +181,17 @@ async fn downstream_api_routes_compose_under_custom_and_root_base_paths() {
         let response = create_application_router(
             Arc::clone(fixture.app_state()),
             Arc::new(ClientIdentityResolver::new(&ClientIdentityConfig::default())),
-            base_path,
         )
         .with_state(Arc::clone(fixture.app_state()))
         .oneshot(request)
         .await
         .unwrap();
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
-        assert!(response.headers().contains_key("x-request-id"), "{path}");
+        assert_eq!(response.status(), expected_status, "{path}");
+        assert_eq!(
+            response.headers().contains_key("x-request-id"),
+            expected_status == StatusCode::UNAUTHORIZED,
+            "{path}"
+        );
     }
     fixture.close().await;
     upstream.stop().await;

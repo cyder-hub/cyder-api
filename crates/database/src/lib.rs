@@ -29,6 +29,7 @@ pub mod fx;
 pub mod fx_rate;
 pub mod legacy_schedule_check;
 pub mod logical_public_name;
+#[cfg(any(test, feature = "test-support"))]
 pub mod manager_auth;
 pub mod model_diagnostics;
 pub mod pricing_schedule;
@@ -47,6 +48,9 @@ pub mod terminal_v20;
 pub mod test_support;
 pub mod transform_diagnostics;
 pub mod user;
+pub mod user_auth;
+#[cfg(feature = "test-support")]
+pub use bootstrap::user_login::CandidateFailure;
 #[cfg(any(test, feature = "test-support"))]
 pub use test_support::TestDatabase;
 
@@ -230,8 +234,9 @@ pub(crate) use db_object_no_default;
 
 pub(crate) use bootstrap::{
     run_postgres_migrations, run_postgres_migrations_with_generator,
-    run_postgres_source_migrations_for_test, run_sqlite_migrations,
-    run_sqlite_migrations_with_generator, run_sqlite_source_migrations_for_test,
+    run_postgres_migrations_with_generator_and_currency, run_postgres_source_migrations_for_test,
+    run_sqlite_migrations, run_sqlite_migrations_with_generator,
+    run_sqlite_migrations_with_generator_and_currency, run_sqlite_source_migrations_for_test,
     validate_sqlite_schema,
 };
 

@@ -7,15 +7,19 @@ info:
     Prepared credentials are process-local, short-lived, manager-bound, and never accept a free-form
     URL, secret, request body, or client-authored execution target.
     All endpoints require a Manager Access Bearer token through the shared Manager API guard;
-    a session Cookie alone cannot authorize a request. X-Cyder-Manager-Auth, Origin, and
+    a session Cookie alone cannot authorize a request. X-Cyder-Auth, Origin, and
     Sec-Fetch-Site are not required. Browser UI/API access remains same-origin with no CORS
-    permission. The separate Manager Auth browser boundary is unchanged.
+    permission. The separate /api/auth browser boundary requires those browser headers.
 servers:
   - url: /
 security:
   - managerAccessToken: []
+x-cyder-admin-authorization: Access JWT plus current User/session/epoch check requires role=admin; ordinary Users receive HTTP 403.
+x-cyder-admin-errors:
+  '401': absent, invalid, expired, or revoked access credential
+  '403': authenticated User lacks administrator role or required action approval
 paths:
-  /ai/manager/api/model-diagnostics/settings:
+  /api/admin/model-diagnostics/settings:
     get:
       operationId: getModelDiagnosticSettings
       responses:
@@ -37,7 +41,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/DiagnosticSettingsSuccess" }
         default: { $ref: "#/components/responses/Error" }
-  /ai/manager/api/provider/{provider_id}/diagnostics/plan:
+  /api/admin/provider/{provider_id}/diagnostics/plan:
     parameters:
       - $ref: "#/components/parameters/ProviderId"
     post:
@@ -54,7 +58,7 @@ paths:
         "200": { $ref: "#/components/responses/DiagnosticPlanSuccess" }
         "409": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
-  /ai/manager/api/provider/{provider_id}/diagnostics/execute:
+  /api/admin/provider/{provider_id}/diagnostics/execute:
     parameters:
       - $ref: "#/components/parameters/ProviderId"
     post:

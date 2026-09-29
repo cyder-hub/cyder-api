@@ -2,6 +2,10 @@
 
 This repository is a single-admin LLM gateway. It is not a multi-tenant SaaS control plane.
 
+The sole administrator and ordinary downstream Users have browser accounts.
+Ordinary Users can sign in, view their own identity, sign out, and change their
+password; they cannot use administrator APIs or self-manage Keys or wallets.
+
 Use that assumption when making product and engineering decisions:
 
 - optimize for one administrator operating the whole system
@@ -176,7 +180,7 @@ The app has exactly three configuration layers, in ascending priority:
 
 - strongly typed program defaults
 - one base `config.yaml` under the resolved data directory, or the file selected by `CYDER_CONFIG_PATH`
-- exactly six allowlisted field overrides: `CYDER_HOST`, `CYDER_PORT`, `CYDER_BASE_PATH`, `CYDER_LOG_LEVEL`, `CYDER_TIMEZONE`, and `CYDER_MANAGER_AUTH_BROWSER_ORIGIN`
+- exactly five allowlisted field overrides: `CYDER_HOST`, `CYDER_PORT`, `CYDER_LOG_LEVEL`, `CYDER_TIMEZONE`, and `CYDER_MANAGER_AUTH_BROWSER_ORIGIN`
 
 `CYDER_DATA_DIR` and `CYDER_CONFIG_PATH` control paths;
 `CYDER_LOG_THIRD_PARTY_DEBUG` controls process logging. They are not config
@@ -221,10 +225,11 @@ Configuration is startup-only. Change the selected YAML or an allowlisted
 field override and restart. Unknown YAML fields remain warnings; recognized
 invalid values and retired fields fail validation.
 
-Default `base_path` is `/ai`.
+Routes are fixed at `/app`, `/api`, and `/ai`. Any YAML `base_path` value or
+present `CYDER_BASE_PATH` variable fails validation with a retirement error.
 
 When `prometheus.enabled=true`, the machine endpoint is always `GET /metrics`
-on the main listener and is not nested below `base_path`. A configured
+on the main listener and is outside `/app`, `/api`, and `/ai`. A configured
 `prometheus.secret` requires its dedicated Bearer credential; without a secret,
 the endpoint is anonymous and startup emits a warning. The default bind address
 is `0.0.0.0`, so operators must use a secret and/or network isolation before
@@ -232,10 +237,12 @@ exposing the listener beyond a trusted network. These metrics describe only the
 current process and never replay persistent metrics history. See
 [`docs/prometheus-metrics.md`](docs/prometheus-metrics.md).
 
-Manager routes are under:
+Web and Manager routes are under:
 
-- `/ai/manager/ui`
-- `/ai/manager/api/*`
+- `/app` and `/app/*` for the browser UI
+- `/api/auth/*` and `/api/me` for User login and the minimal personal account
+- `/api/admin/*` for the sole administrator
+- `/api/health` and `/api/ready` for public probes
 
 Proxy routes are under:
 
@@ -251,7 +258,7 @@ Gemini model routes also expose `/v1beta`. Responses is available at
 subtree is closed. Aggregate model directories select OpenAI, Anthropic, or
 Gemini from supported headers and query credentials, while explicit roots fix
 the protocol. There is no public Ollama route and
-no native `/api/*` gateway contract. To connect an Ollama deployment, create
+no native Ollama `/api/*` gateway contract. To connect an Ollama deployment, create
 an ordinary `OPENAI_COMPATIBLE` Source whose base URL points at its OpenAI
 compatibility root (normally `.../v1`), then explicitly configure the model
 and enabled operations. See [Ollama through OpenAI-Compatible](docs/ollama-openai-compatible.md)

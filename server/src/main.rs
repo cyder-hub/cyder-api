@@ -193,10 +193,11 @@ async fn run_server() -> Result<ServeRunResult, DatabaseInitError> {
         );
     }
     let id_generator = Arc::new(cyder_domain::id::IdGenerator::new(CONFIG.id.worker_id));
-    let mut startup_database = StartupDatabaseConnection::establish_with_id_generator(
+    let mut startup_database = StartupDatabaseConnection::establish_with_id_generator_and_currency(
         &CONFIG.db_url,
         CONFIG.database_io.sqlite_busy_timeout(),
         &id_generator,
+        CONFIG.wallet.default_currency,
     )?;
     let secret_preparation =
         prepare_secrets_before_startup(&CONFIG.secret_encryption, &mut startup_database)
@@ -294,7 +295,9 @@ async fn run_server() -> Result<ServeRunResult, DatabaseInitError> {
     cyder_api::info_event!(
         "startup.server_started",
         target_addr = &target_addr,
-        base_path = &CONFIG.base_path,
+        ui_root = "/app",
+        management_api_root = "/api",
+        proxy_root = "/ai",
         log_level = &CONFIG.log_level,
     );
     log_anonymous_access_warning(&app_state, &target_addr);
@@ -303,7 +306,6 @@ async fn run_server() -> Result<ServeRunResult, DatabaseInitError> {
         create_application_router(
             Arc::clone(&app_state),
             Arc::clone(&client_identity_resolver),
-            &CONFIG.base_path,
         )
         .with_state(Arc::clone(&app_state))
         .into_make_service_with_connect_info::<SocketAddr>(),

@@ -165,15 +165,14 @@ screens unless explicitly requested.
 The shared page-height, table-scroll, modal-layer, focus, money, status, and
 i18n rules are documented in
 [`docs/frontend-console-conventions.md`](../docs/frontend-console-conventions.md).
-Run the complete local browser suite after frontend layout or interaction
-changes:
+Run the focused table browser suite after list layout changes:
 
 ```text
 rtk proxy node front/tests/browser/frontend-console-improvements-smoke.mjs
 ```
 
-It starts temporary Manager fixtures and system Chrome, then runs the focused
-table, API key layer, and login TOTP paste contracts across the desktop,
-compact, and mobile cases. It uses the built `front/dist` and never requires
-production credentials. The deployment-level R9.7 security smoke remains a
-separate command because it requires its generated environment file.
+It starts a temporary Manager fixture and system Chrome, then verifies table
+scrolling and sticky headers for Model, Logical Model, Rate Card, and Record
+lists at desktop and mobile widths. It uses the built `front/dist` and never
+requires production credentials. The deployment-level R9.7 security smoke
+remains a separate command because it requires its generated environment file.

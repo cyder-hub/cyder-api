@@ -14,14 +14,14 @@ const ROOT = new URL("../", import.meta.url);
 const VALID_HTML = `<!doctype html>
 <html>
   <head>
-    <script type="module" src="/ai/manager/ui/assets/index-ABC123.js"></script>
-    <link rel="modulepreload" href="/ai/manager/ui/assets/vendor-ABC123.js">
-    <link rel="stylesheet" href="/ai/manager/ui/assets/index-ABC123.css">
+    <script type="module" src="/app/assets/index-ABC123.js"></script>
+    <link rel="modulepreload" href="/app/assets/vendor-ABC123.js">
+    <link rel="stylesheet" href="/app/assets/index-ABC123.css">
   </head>
   <body><div id="app"></div></body>
 </html>`;
 
-test("web security build accepts external manager-prefixed assets", () => {
+test("web security build accepts external application-prefixed assets", () => {
   assert.doesNotThrow(() => validateBuiltHtml(VALID_HTML, "valid.html"));
   assert.doesNotThrow(() =>
     validateBuiltJavaScript("const value = 1;", "valid.js"),
@@ -29,24 +29,24 @@ test("web security build accepts external manager-prefixed assets", () => {
 });
 
 test("web security build accepts only static same-origin module Worker assets", () => {
-  const source = `const worker = new Worker(new URL("/ai/manager/ui/assets/requestPayloadAnalysis.worker-ABC123.js", import.meta.url), { type: "module", name: "cyder-request-payload-analysis" });`;
+  const source = `const worker = new Worker(new URL("/app/assets/requestPayloadAnalysis.worker-ABC123.js", import.meta.url), { type: "module", name: "cyder-request-payload-analysis" });`;
   assert.deepEqual(moduleWorkerAssetUrls(source, "worker-valid.js"), [
-    "/ai/manager/ui/assets/requestPayloadAnalysis.worker-ABC123.js",
+    "/app/assets/requestPayloadAnalysis.worker-ABC123.js",
   ]);
   assert.deepEqual(
     moduleWorkerAssetUrls(
-      "new Worker(new URL(`/ai/manager/ui/assets/requestPayloadAnalysis.worker-ABC123.js`,``+import.meta.url),{type:`module`})",
+      "new Worker(new URL(`/app/assets/requestPayloadAnalysis.worker-ABC123.js`,``+import.meta.url),{type:`module`})",
       "worker-vite-production.js",
     ),
-    ["/ai/manager/ui/assets/requestPayloadAnalysis.worker-ABC123.js"],
+    ["/app/assets/requestPayloadAnalysis.worker-ABC123.js"],
   );
 
   for (const fixture of [
-    `new Worker("/ai/manager/ui/assets/worker.js")`,
+    `new Worker("/app/assets/worker.js")`,
     `new Worker(new URL("blob:worker", import.meta.url), { type: "module" })`,
     `new Worker(new URL("data:text/javascript,postMessage(1)", import.meta.url), { type: "module" })`,
     `new Worker(new URL("https://cdn.example/worker.js", import.meta.url), { type: "module" })`,
-    `new Worker(new URL("/ai/manager/ui/assets/worker.js", import.meta.url), { type: "classic" })`,
+    `new Worker(new URL("/app/assets/worker.js", import.meta.url), { type: "classic" })`,
   ]) {
     assert.throws(
       () => validateBuiltJavaScript(fixture, "worker-negative.js"),
@@ -55,7 +55,7 @@ test("web security build accepts only static same-origin module Worker assets", 
   }
 });
 
-test("Manager CSP, security documentation, and frontend CI share the Worker contract", async () => {
+test("Web CSP, security documentation, and frontend CI share the Worker contract", async () => {
   const [server, documentation, workflow] = await Promise.all([
     readFile(new URL("../server/src/ingress/web_security.rs", ROOT), "utf8"),
     readFile(new URL("../docs/web-security-client-identity.md", ROOT), "utf8"),
@@ -91,8 +91,8 @@ test("Manager CSP, security documentation, and frontend CI share the Worker cont
 test("web security build rejects inline script and style fixtures", () => {
   for (const fixture of [
     `<script>globalThis.compromised = true</script>`,
-    `<script src="/ai/manager/ui/assets/app.js">inline()</script>`,
-    `<script src="/ai/manager/ui/assets/app.js" />`,
+    `<script src="/app/assets/app.js">inline()</script>`,
+    `<script src="/app/assets/app.js" />`,
     `<style>body { display: none }</style>${VALID_HTML}`,
   ]) {
     assert.throws(
@@ -106,8 +106,9 @@ test("web security build rejects external and misplaced entry assets", () => {
   for (const fixture of [
     `<script src="https://cdn.example/app.js"></script>`,
     `<script src="/assets/app.js"></script>`,
-    `<script src="/ai/manager/ui/assets/app.js"></script><link rel="stylesheet" href="/assets/app.css">`,
-    `<script src="/ai/manager/ui/assets/app.js"></script><link rel="modulepreload" href="//cdn.example/vendor.js">`,
+    `<script src="/ai/manager/ui/assets/app.js"></script>`,
+    `<script src="/app/assets/app.js"></script><link rel="stylesheet" href="/assets/app.css">`,
+    `<script src="/app/assets/app.js"></script><link rel="modulepreload" href="//cdn.example/vendor.js">`,
   ]) {
     assert.throws(
       () => validateBuiltHtml(fixture, "asset-negative.html"),

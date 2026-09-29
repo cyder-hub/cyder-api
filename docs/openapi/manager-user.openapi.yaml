@@ -1,18 +1,29 @@
 openapi: 3.1.0
 info:
   title: Cyder Manager User API
-  version: 1.0.0-user-foundation
+  version: 1.0.0-user-login
   description: >-
-    One administrator manages downstream Users. Users have no login or Manager
-    role. A User owns one wallet, shared RPM/concurrency policy and many Keys.
+    The sole administrator manages downstream Users. Users have their own
+    browser login but cannot access this management API. Each User owns one
+    wallet, shared RPM/concurrency policy and many Keys.
     Amounts are integer micros. Success responses use {code: 0, data}.
 servers:
   - url: /
 security:
   - managerAccessToken: []
 x-cyder-default-cache-control: no-store
+x-cyder-authorization: Every request joins the access session and current User row and requires role=admin.
+x-cyder-secret-approval: Sensitive operations consume a one-use ticket bound to the administrator User, session, epoch, and scope.
+x-cyder-admin-authorization: Access JWT plus current User/session/epoch check requires role=admin; ordinary Users receive HTTP 403.
+x-cyder-admin-errors:
+  '401': absent, invalid, expired, or revoked access credential
+  '403': authenticated User lacks administrator role or required action approval
 paths:
-  /ai/manager/api/user:
+  /api/admin/user/defaults:
+    get:
+      operationId: getUserDefaults
+      responses: { '200': { description: Configured default_currency, content: { application/json: { schema: { $ref: '#/components/schemas/UserDefaultsEnvelope' } } } }, '403': { $ref: '#/components/responses/Error' } }
+  /api/admin/user:
     get:
       operationId: listUsers
       parameters:
@@ -24,10 +35,18 @@ paths:
       responses: { '200': { $ref: '#/components/responses/UserPage' }, default: { $ref: '#/components/responses/Error' } }
     post:
       operationId: createUser
-      x-cyder-secret-reauth: true
+      x-cyder-secret-reauth: user_create
       requestBody: { $ref: '#/components/requestBodies/CreateUser' }
-      responses: { '200': { $ref: '#/components/responses/User' }, default: { $ref: '#/components/responses/Error' } }
-  /ai/manager/api/user/{user_id}:
+      responses: { '200': { $ref: '#/components/responses/CreatedUser' }, default: { $ref: '#/components/responses/Error' } }
+  /api/admin/user/{user_id}/password/reset:
+    parameters: [{ $ref: '#/components/parameters/UserId' }]
+    post:
+      operationId: resetUserPassword
+      description: Refuses the administrator target. An expected credential revision is required and concurrent resets have one winner. The generated password is returned once and never in GET responses.
+      x-cyder-secret-reauth: user_password_reset
+      requestBody: { $ref: '#/components/requestBodies/ResetUserPassword' }
+      responses: { '200': { $ref: '#/components/responses/ResetUserPassword' }, '409': { $ref: '#/components/responses/Error' }, default: { $ref: '#/components/responses/Error' } }
+  /api/admin/user/{user_id}:
     parameters: [{ $ref: '#/components/parameters/UserId' }]
     get:
       operationId: getUser
@@ -36,19 +55,19 @@ paths:
       operationId: updateUser
       requestBody: { $ref: '#/components/requestBodies/UpdateUser' }
       responses: { '200': { $ref: '#/components/responses/User' }, default: { $ref: '#/components/responses/Error' } }
-  /ai/manager/api/user/{user_id}/wallet:
+  /api/admin/user/{user_id}/wallet:
     parameters: [{ $ref: '#/components/parameters/UserId' }]
     get:
       operationId: getUserWallet
       responses: { '200': { $ref: '#/components/responses/Wallet' }, default: { $ref: '#/components/responses/Error' } }
-  /ai/manager/api/user/{user_id}/wallet/adjustments:
+  /api/admin/user/{user_id}/wallet/adjustments:
     parameters: [{ $ref: '#/components/parameters/UserId' }]
     post:
       operationId: adjustUserWallet
       description: Globally idempotent operation_id. ADD and DEDUCT require positive amounts; SET_TO accepts zero.
       requestBody: { $ref: '#/components/requestBodies/WalletAdjustment' }
       responses: { '200': { $ref: '#/components/responses/WalletAdjustment' }, default: { $ref: '#/components/responses/Error' } }
-  /ai/manager/api/user/{user_id}/plan:
+  /api/admin/user/{user_id}/plan:
     parameters: [{ $ref: '#/components/parameters/UserId' }]
     get:
       operationId: getUserPlan
@@ -58,19 +77,19 @@ paths:
       operationId: replaceUserPlan
       requestBody: { $ref: '#/components/requestBodies/PlanWrite' }
       responses: { '200': { $ref: '#/components/responses/Plan' }, default: { $ref: '#/components/responses/Error' } }
-  /ai/manager/api/user/{user_id}/plan/disable:
+  /api/admin/user/{user_id}/plan/disable:
     parameters: [{ $ref: '#/components/parameters/UserId' }]
     post:
       operationId: disableUserPlan
       requestBody: { $ref: '#/components/requestBodies/ExpectedRevision' }
       responses: { '200': { $ref: '#/components/responses/Plan' }, default: { $ref: '#/components/responses/Error' } }
-  /ai/manager/api/user/keys/{key_id}/owner:
+  /api/admin/user/keys/{key_id}/owner:
     parameters: [{ $ref: '#/components/parameters/KeyId' }]
     get:
       operationId: resolveUserKeyOwner
       description: Resolves an existing Key deep link to its owning User ID.
       responses: { '200': { $ref: '#/components/responses/OwnerId' }, default: { $ref: '#/components/responses/Error' } }
-  /ai/manager/api/user/{user_id}/keys:
+  /api/admin/user/{user_id}/keys:
     parameters: [{ $ref: '#/components/parameters/UserId' }]
     get:
       operationId: listUserKeys
@@ -83,7 +102,7 @@ paths:
       x-cyder-secret-reauth: true
       requestBody: { $ref: '#/components/requestBodies/CreateKey' }
       responses: { '200': { $ref: '#/components/responses/IssuedKey' }, default: { $ref: '#/components/responses/Error' } }
-  /ai/manager/api/user/{user_id}/keys/{key_id}:
+  /api/admin/user/{user_id}/keys/{key_id}:
     parameters: [{ $ref: '#/components/parameters/UserId' }, { $ref: '#/components/parameters/KeyId' }]
     get:
       operationId: getUserKey
@@ -93,27 +112,27 @@ paths:
       x-cyder-secret-reauth: true
       requestBody: { $ref: '#/components/requestBodies/UpdateKey' }
       responses: { '200': { $ref: '#/components/responses/KeyDetail' }, default: { $ref: '#/components/responses/Error' } }
-  /ai/manager/api/user/{user_id}/keys/{key_id}/rotate:
+  /api/admin/user/{user_id}/keys/{key_id}/rotate:
     parameters: [{ $ref: '#/components/parameters/UserId' }, { $ref: '#/components/parameters/KeyId' }]
     post:
       operationId: rotateUserKey
       x-cyder-secret-reauth: true
       requestBody: { $ref: '#/components/requestBodies/ExpectedRevision' }
       responses: { '200': { $ref: '#/components/responses/IssuedKey' }, default: { $ref: '#/components/responses/Error' } }
-  /ai/manager/api/user/{user_id}/keys/{key_id}/secret:
+  /api/admin/user/{user_id}/keys/{key_id}/secret:
     parameters: [{ $ref: '#/components/parameters/UserId' }, { $ref: '#/components/parameters/KeyId' }]
     post:
       operationId: setUserKeySecret
       x-cyder-secret-reauth: true
       requestBody: { $ref: '#/components/requestBodies/SetSecret' }
       responses: { '200': { $ref: '#/components/responses/IssuedKey' }, default: { $ref: '#/components/responses/Error' } }
-  /ai/manager/api/user/{user_id}/keys/{key_id}/reveal:
+  /api/admin/user/{user_id}/keys/{key_id}/reveal:
     parameters: [{ $ref: '#/components/parameters/UserId' }, { $ref: '#/components/parameters/KeyId' }]
     post:
       operationId: revealUserKey
       x-cyder-secret-reauth: true
       responses: { '200': { $ref: '#/components/responses/IssuedKey' }, default: { $ref: '#/components/responses/Error' } }
-  /ai/manager/api/user/{user_id}/keys/{key_id}/revoke:
+  /api/admin/user/{user_id}/keys/{key_id}/revoke:
     parameters: [{ $ref: '#/components/parameters/UserId' }, { $ref: '#/components/parameters/KeyId' }]
     post:
       operationId: revokeUserKey
@@ -128,6 +147,7 @@ components:
     KeyId: { name: key_id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
   requestBodies:
     CreateUser: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CreateUser' } } } }
+    ResetUserPassword: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ResetUserPasswordCommand' } } } }
     UpdateUser: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UpdateUser' } } } }
     WalletAdjustment: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/WalletAdjustmentCommand' } } } }
     PlanWrite: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/PlanWrite' } } } }
@@ -136,6 +156,8 @@ components:
     UpdateKey: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UpdateKey' } } } }
     SetSecret: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/SetSecret' } } } }
   responses:
+    CreatedUser: { description: User and one-time generated password, content: { application/json: { schema: { $ref: '#/components/schemas/CreatedUserEnvelope' } } } }
+    ResetUserPassword: { description: One-time generated password and new credential revision, content: { application/json: { schema: { $ref: '#/components/schemas/ResetUserPasswordEnvelope' } } } }
     UserPage: { description: Users, content: { application/json: { schema: { $ref: '#/components/schemas/UserPageEnvelope' } } } }
     User: { description: User, content: { application/json: { schema: { $ref: '#/components/schemas/UserEnvelope' } } } }
     Wallet: { description: Wallet, content: { application/json: { schema: { $ref: '#/components/schemas/WalletEnvelope' } } } }
@@ -152,12 +174,33 @@ components:
     CreateUser:
       type: object
       additionalProperties: false
-      required: [username, nickname, currency_code, opening_balance_micros]
+      required: [username, nickname, opening_balance_micros, approval_ticket]
       properties:
         username: { type: string, pattern: '^[a-z0-9_-]{1,64}$', description: Immutable after creation. }
         nickname: { type: string }
-        currency_code: { type: string, enum: [CNY, USD] }
+        currency_code: { type: [string, 'null'], enum: [CNY, USD, null], description: Omitted or null uses the current configured default currency. }
         opening_balance_micros: { type: integer, format: int64, minimum: 0 }
+        approval_ticket: { type: string, format: uuid, writeOnly: true }
+    ResetUserPasswordCommand:
+      type: object
+      additionalProperties: false
+      required: [expected_credential_revision, approval_ticket]
+      properties:
+        expected_credential_revision: { type: integer, format: int64, minimum: 0 }
+        approval_ticket: { type: string, format: uuid, writeOnly: true }
+    CreatedUser:
+      type: object
+      required: [user, password]
+      properties:
+        user: { $ref: '#/components/schemas/User' }
+        password: { type: string, writeOnly: true, description: One-time generated password; never retrievable by GET. }
+    ResetUserPasswordResult:
+      type: object
+      required: [user_id, credential_revision, password]
+      properties:
+        user_id: { type: integer, format: int64 }
+        credential_revision: { type: integer, format: int64 }
+        password: { type: string, writeOnly: true }
     UpdateUser:
       type: object
       additionalProperties: false
@@ -261,11 +304,14 @@ components:
         is_negative: { type: boolean }
     User:
       type: object
-      required: [id, username, nickname, is_enabled, rate_limit_rpm, max_concurrent_requests, revision, created_at, updated_at, wallet]
+      required: [id, username, nickname, role, has_password, credential_revision, is_enabled, rate_limit_rpm, max_concurrent_requests, revision, created_at, updated_at, wallet]
       properties:
         id: { type: integer, format: int64 }
         username: { type: string }
         nickname: { type: string }
+        role: { type: string, enum: [admin, user] }
+        has_password: { type: boolean }
+        credential_revision: { type: integer, format: int64, minimum: 0 }
         is_enabled: { type: boolean }
         rate_limit_rpm: { type: [integer, 'null'], format: int32 }
         max_concurrent_requests: { type: [integer, 'null'], format: int32 }
@@ -346,6 +392,9 @@ components:
         api_key: { type: string, description: Plaintext credential; handle as a secret. }
     UserPageEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/UserPage' } } }
     UserEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/User' } } }
+    UserDefaultsEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { type: object, required: [default_currency], properties: { default_currency: { type: string, enum: [CNY, USD] } } } } }
+    CreatedUserEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/CreatedUser' } } }
+    ResetUserPasswordEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/ResetUserPasswordResult' } } }
     WalletEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/Wallet' } } }
     WalletAdjustmentEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/WalletAdjustment' } } }
     PlanOptionalEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { oneOf: [{ $ref: '#/components/schemas/Plan' }, { type: 'null' }] } } }

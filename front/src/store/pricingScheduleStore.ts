@@ -52,5 +52,12 @@ export const usePricingScheduleStore = defineStore("pricing-schedule", () => {
   }
   function setDetail(value: PricingScheduleDetail): void { detail.value = value; detailError.value = null; }
   function stop(): void { listController?.abort(); detailController?.abort(); listRequest++; detailRequest++; listLoading.value = false; detailLoading.value = false; }
-  return { list, detail, listLoading, detailLoading, listError, detailError, loadList, loadDetail, setDetail, stop };
+  function clearSession(): void {
+    stop();
+    list.value = { page: 1, page_size: 20, total: 0, items: [] };
+    detail.value = null;
+    listError.value = null;
+    detailError.value = null;
+  }
+  return { list, detail, listLoading, detailLoading, listError, detailError, loadList, loadDetail, setDetail, stop, clearSession };
 });

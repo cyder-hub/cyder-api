@@ -1,15 +1,15 @@
 import { request } from "./http";
 import type { AxiosRequestConfig } from "axios";
-import { runWithSecretGovernanceReauth } from "./managerReauth";
+import { approvalRequestConfig, runWithManagerReauth, runWithSecretGovernanceReauth } from "./managerReauth";
 import { collectUserKeyOptions } from "./userKeyOptions";
 import type {
-  CreateUserKeyPayload, CreateUserPayload, UpdateUserKeyPayload,
+  CreatedUser, CreateUserKeyPayload, CreateUserPayload, ResetUserPasswordResult, UpdateUserKeyPayload, UserDefaults,
   UpdateUserPayload, User, UserKeyDetail, UserKeyIssued, UserKeyOption, UserKeyPage,
   UserPage, UserPlan, UserPlanPayload, UserSearch,
   UserWalletAdjustment, UserWalletAdjustmentPayload,
 } from "./types/users";
 
-const root = "/ai/manager/api/user";
+const root = "/api/admin/user";
 // A lost response must not cause automatic authentication replay of a credential mutation.
 const noCredentialReplay: AxiosRequestConfig & { _skipAuthRetry: boolean } = { _skipAuthRetry: true };
 const userPath = (id: number) => `${root}/${id}`;
@@ -18,8 +18,13 @@ const keyPath = (userId: number, keyId: number) => `${userPath(userId)}/keys/${k
 export const listUsers = (params: UserSearch, signal?: AbortSignal): Promise<UserPage> =>
   request.get(root, { params, signal });
 export const getUser = (id: number): Promise<User> => request.get(userPath(id));
-export const createUser = (payload: CreateUserPayload): Promise<User> =>
-  runWithSecretGovernanceReauth(() => request.post(root, payload, noCredentialReplay));
+export const getUserDefaults = (): Promise<UserDefaults> => request.get(`${root}/defaults`);
+export const createUser = (payload: CreateUserPayload): Promise<CreatedUser> =>
+  runWithManagerReauth("user_create", (ticket) => request.post(root, { ...payload, approval_ticket: ticket }, noCredentialReplay));
+export const resetUserPassword = (id: number, expectedCredentialRevision: number): Promise<ResetUserPasswordResult> =>
+  runWithManagerReauth("user_password_reset", (ticket) => request.post(`${userPath(id)}/password/reset`, {
+    expected_credential_revision: expectedCredentialRevision, approval_ticket: ticket,
+  }, noCredentialReplay));
 export const updateUser = (id: number, payload: UpdateUserPayload): Promise<User> =>
   request.put(userPath(id), payload);
 export const adjustUserWallet = (id: number, payload: UserWalletAdjustmentPayload): Promise<UserWalletAdjustment> =>
@@ -44,14 +49,14 @@ export const getUserKey = (userId: number, keyId: number): Promise<UserKeyDetail
 export const getUserKeyOwner = (keyId: number): Promise<number> =>
   request.get(`${root}/keys/${keyId}/owner`);
 export const issueUserKey = (id: number, payload: CreateUserKeyPayload): Promise<UserKeyIssued> =>
-  runWithSecretGovernanceReauth(() => request.post(`${userPath(id)}/keys`, payload, noCredentialReplay));
+  runWithSecretGovernanceReauth((ticket) => request.post(`${userPath(id)}/keys`, payload, approvalRequestConfig(ticket)));
 export const updateUserKey = (userId: number, keyId: number, payload: UpdateUserKeyPayload): Promise<UserKeyDetail> =>
-  runWithSecretGovernanceReauth(() => request.put(keyPath(userId, keyId), payload));
+  runWithSecretGovernanceReauth((ticket) => request.put(keyPath(userId, keyId), payload, approvalRequestConfig(ticket)));
 export const rotateUserKey = (userId: number, keyId: number, revision: number): Promise<UserKeyIssued> =>
-  runWithSecretGovernanceReauth(() => request.post(`${keyPath(userId, keyId)}/rotate`, { expected_revision: revision }, noCredentialReplay));
+  runWithSecretGovernanceReauth((ticket) => request.post(`${keyPath(userId, keyId)}/rotate`, { expected_revision: revision }, approvalRequestConfig(ticket)));
 export const setUserKeySecret = (userId: number, keyId: number, revision: number, apiKey: string): Promise<UserKeyIssued> =>
-  runWithSecretGovernanceReauth(() => request.post(`${keyPath(userId, keyId)}/secret`, { expected_revision: revision, api_key: apiKey }, noCredentialReplay));
+  runWithSecretGovernanceReauth((ticket) => request.post(`${keyPath(userId, keyId)}/secret`, { expected_revision: revision, api_key: apiKey }, approvalRequestConfig(ticket)));
 export const revealUserKey = (userId: number, keyId: number): Promise<UserKeyIssued> =>
-  runWithSecretGovernanceReauth(() => request.post(`${keyPath(userId, keyId)}/reveal`, undefined, noCredentialReplay));
+  runWithSecretGovernanceReauth((ticket) => request.post(`${keyPath(userId, keyId)}/reveal`, undefined, approvalRequestConfig(ticket)));
 export const revokeUserKey = (userId: number, keyId: number, revision: number): Promise<void> =>
-  runWithSecretGovernanceReauth(() => request.post(`${keyPath(userId, keyId)}/revoke`, { expected_revision: revision }));
+  runWithSecretGovernanceReauth((ticket) => request.post(`${keyPath(userId, keyId)}/revoke`, { expected_revision: revision }, approvalRequestConfig(ticket)));

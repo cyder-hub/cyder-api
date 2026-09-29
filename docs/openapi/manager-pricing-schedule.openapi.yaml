@@ -7,8 +7,12 @@ servers:
   - url: /
 security:
   - managerAccessToken: []
+x-cyder-admin-authorization: Access JWT plus current User/session/epoch check requires role=admin; ordinary Users receive HTTP 403.
+x-cyder-admin-errors:
+  '401': absent, invalid, expired, or revoked access credential
+  '403': authenticated User lacks administrator role or required action approval
 paths:
-  /ai/manager/api/pricing-schedule/list:
+  /api/admin/pricing-schedule/list:
     get:
       summary: List reusable pricing schedules
       parameters:
@@ -17,7 +21,7 @@ paths:
         - { name: name, in: query, schema: { type: string } }
         - { name: include_archived, in: query, schema: { type: boolean } }
       responses: { '200': { description: Schedule page in the standard Manager response envelope; each item uses ScheduleDetail } }
-  /ai/manager/api/pricing-schedule/:
+  /api/admin/pricing-schedule/:
     post:
       summary: Create a schedule with its first immutable version
       requestBody:
@@ -34,7 +38,7 @@ paths:
                 effective_from: { type: integer, description: Unix milliseconds }
                 payload: { $ref: '#/components/schemas/SchedulePayload' }
       responses: { '200': { description: Created schedule and version } }
-  /ai/manager/api/pricing-schedule/{id}:
+  /api/admin/pricing-schedule/{id}:
     get:
       summary: Read schedule versions and referencing Rate Cards
       parameters: [ { $ref: '#/components/parameters/ScheduleId' } ]
@@ -56,7 +60,7 @@ paths:
                 description: { type: [string, 'null'] }
                 archive: { type: boolean }
       responses: { '200': { description: Updated schedule }, '409': { description: Revision conflict } }
-  /ai/manager/api/pricing-schedule/{id}/version:
+  /api/admin/pricing-schedule/{id}/version:
     post:
       summary: Publish an immutable schedule version
       parameters: [ { $ref: '#/components/parameters/ScheduleId' } ]
@@ -72,7 +76,7 @@ paths:
                 effective_from: { type: integer, description: Unix milliseconds }
                 payload: { $ref: '#/components/schemas/SchedulePayload' }
       responses: { '200': { description: Published version }, '409': { description: Revision or future version conflict } }
-  /ai/manager/api/pricing-schedule/{id}/version/{version_id}/cancel:
+  /api/admin/pricing-schedule/{id}/version/{version_id}/cancel:
     post:
       summary: Cancel a future version while preserving referenced Rate Card coverage
       parameters:
@@ -89,7 +93,7 @@ paths:
                 expected_revision: { type: integer }
                 reason: { type: string }
       responses: { '200': { description: Cancelled version }, '409': { description: Includes referencing Rate Card versions when cancellation would leave no effective schedule } }
-  /ai/manager/api/pricing-schedule/preview:
+  /api/admin/pricing-schedule/preview:
     post:
       summary: Preview a draft payload or a published version at an absolute time
       requestBody:

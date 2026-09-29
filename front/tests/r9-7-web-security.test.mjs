@@ -28,7 +28,7 @@ test("R9.7 Settings and legacy deep links stay guarded and cancel route-bound re
 
   assert.match(
     router,
-    /path:\s*"\/settings"[\s\S]*component:\s*SettingsLayout[\s\S]*meta:\s*\{ requiresAuth:\s*true \}/,
+    /path:\s*"\/admin\/settings"[\s\S]*component:\s*SettingsLayout[\s\S]*meta:\s*\{ requiresAuth:\s*true, requiresAdmin:\s*true \}/,
   );
   for (const [name, hash] of [
     ["Security", "security"],
@@ -58,7 +58,9 @@ test("R9.7 Settings and legacy deep links stay guarded and cancel route-bound re
 test("R9.7 layout presenter replacement settles the old prompt and serves the next request", async () => {
   setActivePinia(createPinia());
   const store = useAuthStore();
-  store.setAuthenticated("test-only-access", "disabled", null);
+  store.setAuthenticated("test-only-access", {
+    user_id: 1, username: "admin", nickname: "Admin", role: "admin", is_enabled: true,
+  });
 
   let settleOld;
   let oldCalls = 0;
@@ -77,6 +79,7 @@ test("R9.7 layout presenter replacement settles the old prompt and serves the ne
     store.setReauth({
       scope: "secret_governance",
       method: "password",
+      approval_ticket: "ticket-for-test",
       verified_until: Math.ceil(Date.now() / 1000) + 60,
     });
     return true;

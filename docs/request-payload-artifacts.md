@@ -138,7 +138,7 @@ Reconciliation uses independent cursors for startup probe objects, multipart upl
 - HeadObject patrol changes only 404 to `MISSING` and size mismatch to `CORRUPT`; it does not download every object.
 - Recovery re-runs the full namespace/policy/ordinary/multipart gate before reopening writes. There is no manual reset or Local fallback.
 
-Authenticated `GET /ai/manager/api/request-artifacts/runtime` returns exactly schema version, `LOCAL | S3`, lifecycle, accepting, 14 low-cardinality error counts, last error class/time, and recovery time. It rejects query parameters and never returns a locator, credential, URL, full SDK error, object/request identity, or hash.
+Authenticated `GET /api/admin/request-artifacts/runtime` returns exactly schema version, `LOCAL | S3`, lifecycle, accepting, 14 low-cardinality error counts, last error class/time, and recovery time. It rejects query parameters and never returns a locator, credential, URL, full SDK error, object/request identity, or hash.
 
 ## Backend and location changes
 
@@ -154,9 +154,9 @@ The switch does not copy, adopt, or delete physical objects. Local→S3 leaves o
 
 The living contract is [manager-request-record.openapi.yaml](openapi/manager-request-record.openapi.yaml).
 
-- `GET /ai/manager/api/request-records/{request_id}/artifacts` returns schema version 4, actual response facts, and zero to four canonical entries. `storage_backend` is `LOCAL`, `S3`, or null for FAILED.
-- `GET /ai/manager/api/request-records/{request_id}/artifacts/{artifact_kind}/content` accepts the four fixed lower-case kinds and serves the verified stored gzip representation.
-- `GET /ai/manager/api/request-artifacts/runtime` exposes only the frozen operational projection described above.
+- `GET /api/admin/request-records/{request_id}/artifacts` returns schema version 4, actual response facts, and zero to four canonical entries. `storage_backend` is `LOCAL`, `S3`, or null for FAILED.
+- `GET /api/admin/request-records/{request_id}/artifacts/{artifact_kind}/content` accepts the four fixed lower-case kinds and serves the verified stored gzip representation.
+- `GET /api/admin/request-artifacts/runtime` exposes only the frozen operational projection described above.
 
 Metadata and runtime responses never expose an object key, physical locator, database ID, or Body. Content rejects queries and Range. An absent `Accept-Encoding`, explicit acceptable gzip, or applicable wildcard succeeds; explicit gzip rejection returns `1307/406`. Success uses `no-store`, `nosniff`, exact stored `Content-Length`, `Content-Encoding: gzip`, and a canonical ASCII attachment filename.
 

@@ -9,18 +9,17 @@ import type {
   ManagerTotpState,
 } from "./types";
 import { authErrorCode } from "./authErrors.ts";
+import { acceptAccountSubject, clearAccountSubject, currentAccountSubject, type AccountSubject } from "./accountScope.ts";
 
 export interface AuthSessionStore {
   lifecycle: "unknown" | "restoring" | "authenticated" | "anonymous";
+  subject: AccountSubject | null;
   totpState: ManagerTotpState | null;
   reauth: ManagerReauthStatus | null;
   setRestoring: () => void;
   setUnknown: () => void;
-  setAuthenticated: (
-    token: string,
-    totpState: ManagerTotpState,
-    reauth: ManagerReauthStatus | null,
-  ) => void;
+  setAuthenticated: (token: string, subject: AccountSubject) => void;
+  setTotpState: (value: ManagerTotpState) => void;
   setAnonymous: () => void;
 }
 
@@ -31,7 +30,7 @@ export interface AuthSessionDependencies {
   clearAccessToken: () => void;
   clearLegacyAuthStorage: () => void;
   requestAccess: () => Promise<ManagerAuthAccess>;
-  loginWithPassword: (password: string) => Promise<ManagerPasswordLoginResult>;
+  loginWithPassword: (username: string, password: string) => Promise<ManagerPasswordLoginResult>;
   loginWithTotp: (
     loginChallenge: string,
     totpCode: string,
@@ -52,17 +51,14 @@ export interface AuthSessionDependencies {
     setupChallenge: string,
     totpCode: string,
   ) => Promise<ManagerTotpLifecycleResult>;
-  disableTotpRequest: (
-    currentPassword: string,
-    currentTotpCode: string,
-  ) => Promise<ManagerTotpLifecycleResult>;
+  disableTotpRequest: (currentTotpCode: string) => Promise<ManagerTotpLifecycleResult>;
   bootstrapWithPassword: (password: string) => Promise<ManagerAuthAccess>;
   rotateManagerPassword: (
     currentPassword: string,
     newPassword: string,
     totpCode?: string,
   ) => Promise<ManagerAuthAccess>;
-  logoutRequest: () => Promise<void>;
+  logoutRequest: (token: string) => Promise<void>;
   logoutAllRequest: (
     currentPassword: string,
     totpCode?: string,
@@ -70,6 +66,7 @@ export interface AuthSessionDependencies {
   announceSessionChanged: () => void;
   announceSessionRevoked: () => void;
   onSessionRevoked: () => void;
+  onSubjectInstalled?: (subject: AccountSubject, changed: boolean) => void;
 }
 
 export interface LogoutOutcome {
@@ -78,25 +75,30 @@ export interface LogoutOutcome {
 
 class AuthLifecycleSupersededError extends Error {
   constructor() {
-    super("manager authentication lifecycle changed during access recovery");
+    super("authentication lifecycle changed while a request was in flight");
     this.name = "AuthLifecycleSupersededError";
   }
 }
 
 function isDefinitiveSessionFailure(error: unknown): boolean {
-  return [1441, 1444].includes(authErrorCode(error) ?? -1);
+  return [1401, 1402, 1410].includes(authErrorCode(error) ?? -1);
 }
 
 export function createAuthSessionActions(deps: AuthSessionDependencies) {
   let accessPromise: Promise<string> | null = null;
   let lifecycleGeneration = 0;
+  let pendingRecovery: ManagerTotpRecoveryResult | null = null;
+  let logoutInProgress = false;
   deps.clearLegacyAuthStorage();
 
   const installAccess = (access: ManagerAuthAccess): string => {
+    const previous = currentAccountSubject();
+    const changed = previous?.user_id !== access.subject.user_id ||
+      previous.role !== access.subject.role || previous.is_enabled !== access.subject.is_enabled;
+    acceptAccountSubject(access.subject);
     deps.setAccessToken(access.access_token);
-    deps
-      .getAuthStore()
-      .setAuthenticated(access.access_token, access.totp_state, access.reauth);
+    deps.getAuthStore().setAuthenticated(access.access_token, access.subject);
+    deps.onSubjectInstalled?.(access.subject, changed);
     return access.access_token;
   };
 
@@ -105,29 +107,46 @@ export function createAuthSessionActions(deps: AuthSessionDependencies) {
     accessPromise = null;
   };
 
+  const ensureCurrent = (started: number): void => {
+    if (started !== lifecycleGeneration) throw new AuthLifecycleSupersededError();
+  };
+
   const replaceAccess = (access: ManagerAuthAccess): string => {
+    pendingRecovery = null;
     invalidateAccessRecovery();
     return installAccess(access);
   };
 
   const clearSession = (): void => {
+    clearAccountSubject();
     deps.clearAccessToken();
     deps.getAuthStore().setAnonymous();
   };
 
   const revokeLocalSession = (announce = false): void => {
+    pendingRecovery = null;
     invalidateAccessRecovery();
     clearSession();
     if (announce) deps.announceSessionRevoked();
     deps.onSessionRevoked();
   };
 
+  const clearForPeerSessionChange = (): void => {
+    pendingRecovery = null;
+    invalidateAccessRecovery();
+    clearSession();
+  };
+
   const recoverAccess = async (): Promise<string> => {
+    if (pendingRecovery || logoutInProgress) {
+      throw new AuthLifecycleSupersededError();
+    }
     if (accessPromise) return accessPromise;
 
     const store = deps.getAuthStore();
     const previousLifecycle = store.lifecycle;
     const previousAccess = deps.getAccessToken();
+    const previousSubject = store.subject;
     if (previousLifecycle !== "authenticated") {
       store.setRestoring();
     }
@@ -151,14 +170,8 @@ export function createAuthSessionActions(deps: AuthSessionDependencies) {
           previousLifecycle === "authenticated" &&
           previousAccess !== null
         ) {
-          const previousTotpState = store.totpState;
-          const previousReauth = store.reauth;
-          if (previousTotpState) {
-            store.setAuthenticated(
-              previousAccess,
-              previousTotpState,
-              previousReauth,
-            );
+          if (previousSubject) {
+            store.setAuthenticated(previousAccess, previousSubject);
           } else {
             store.setUnknown();
           }
@@ -193,9 +206,13 @@ export function createAuthSessionActions(deps: AuthSessionDependencies) {
   };
 
   const login = async (
+    username: string,
     password: string,
   ): Promise<ManagerPasswordLoginResult> => {
-    const result = await deps.loginWithPassword(password);
+    invalidateAccessRecovery();
+    const started = lifecycleGeneration;
+    const result = await deps.loginWithPassword(username, password);
+    ensureCurrent(started);
     if (result.state === "authenticated") {
       replaceAccess(result);
       deps.announceSessionChanged();
@@ -207,7 +224,12 @@ export function createAuthSessionActions(deps: AuthSessionDependencies) {
     loginChallenge: string,
     totpCode: string,
   ): Promise<void> => {
-    replaceAccess(await deps.loginWithTotp(loginChallenge, totpCode));
+    invalidateAccessRecovery();
+    const started = lifecycleGeneration;
+    const access = await deps.loginWithTotp(loginChallenge, totpCode);
+    ensureCurrent(started);
+    replaceAccess(access);
+    deps.getAuthStore().setTotpState("enabled");
     deps.announceSessionChanged();
   };
 
@@ -215,8 +237,11 @@ export function createAuthSessionActions(deps: AuthSessionDependencies) {
     password: string,
     recoveryCode: string,
   ): Promise<ManagerTotpRecoverySetup> => {
-    const setup = await deps.startTotpRecovery(password, recoveryCode);
+    pendingRecovery = null;
     invalidateAccessRecovery();
+    const started = lifecycleGeneration;
+    const setup = await deps.startTotpRecovery(password, recoveryCode);
+    ensureCurrent(started);
     clearSession();
     deps.announceSessionRevoked();
     return setup;
@@ -226,16 +251,31 @@ export function createAuthSessionActions(deps: AuthSessionDependencies) {
     recoveryChallenge: string,
     totpCode: string,
   ): Promise<ManagerTotpRecoveryResult> => {
+    const started = lifecycleGeneration;
     const result = await deps.confirmTotpRecovery(recoveryChallenge, totpCode);
-    replaceAccess(result);
-    deps.announceSessionChanged();
+    ensureCurrent(started);
+    invalidateAccessRecovery();
+    pendingRecovery = result;
     return result;
   };
 
+  const finishRecovery = (): void => {
+    const result = pendingRecovery;
+    if (!result) throw new AuthLifecycleSupersededError();
+    replaceAccess(result);
+    deps.getAuthStore().setTotpState("enabled");
+    deps.announceSessionChanged();
+  };
+
+  const pendingRecoveryCodes = (): string[] | null =>
+    pendingRecovery ? [...pendingRecovery.recovery_codes] : null;
+
   const installTotpLifecycle = (
     result: ManagerTotpLifecycleResult,
+    state: ManagerTotpState,
   ): ManagerTotpLifecycleResult => {
     replaceAccess(result);
+    deps.getAuthStore().setTotpState(state);
     deps.announceSessionChanged();
     return result;
   };
@@ -243,30 +283,37 @@ export function createAuthSessionActions(deps: AuthSessionDependencies) {
   const confirmTotpEnrollment = async (
     setupChallenge: string,
     totpCode: string,
-  ): Promise<ManagerTotpLifecycleResult> =>
-    installTotpLifecycle(
-      await deps.confirmTotpEnrollmentRequest(setupChallenge, totpCode),
-    );
+  ): Promise<ManagerTotpLifecycleResult> => {
+    const started = lifecycleGeneration;
+    const result = await deps.confirmTotpEnrollmentRequest(setupChallenge, totpCode);
+    ensureCurrent(started);
+    return installTotpLifecycle(result, "enabled");
+  };
 
   const confirmTotpReplacement = async (
     setupChallenge: string,
     totpCode: string,
-  ): Promise<ManagerTotpLifecycleResult> =>
-    installTotpLifecycle(
-      await deps.confirmTotpReplacementRequest(setupChallenge, totpCode),
-    );
+  ): Promise<ManagerTotpLifecycleResult> => {
+    const started = lifecycleGeneration;
+    const result = await deps.confirmTotpReplacementRequest(setupChallenge, totpCode);
+    ensureCurrent(started);
+    return installTotpLifecycle(result, "enabled");
+  };
 
   const disableTotp = async (
-    currentPassword: string,
     currentTotpCode: string,
   ): Promise<void> => {
-    installTotpLifecycle(
-      await deps.disableTotpRequest(currentPassword, currentTotpCode),
-    );
+    const started = lifecycleGeneration;
+    const result = await deps.disableTotpRequest(currentTotpCode);
+    ensureCurrent(started);
+    installTotpLifecycle(result, "disabled");
   };
 
   const bootstrap = async (password: string): Promise<void> => {
-    replaceAccess(await deps.bootstrapWithPassword(password));
+    const started = lifecycleGeneration;
+    const result = await deps.bootstrapWithPassword(password);
+    ensureCurrent(started);
+    replaceAccess(result);
     deps.announceSessionChanged();
   };
 
@@ -275,25 +322,40 @@ export function createAuthSessionActions(deps: AuthSessionDependencies) {
     newPassword: string,
     totpCode?: string,
   ): Promise<void> => {
-    replaceAccess(
-      await deps.rotateManagerPassword(
-        currentPassword,
-        newPassword,
-        totpCode,
-      ),
-    );
+    const started = lifecycleGeneration;
+    const result = await deps.rotateManagerPassword(currentPassword, newPassword, totpCode);
+    ensureCurrent(started);
+    replaceAccess(result);
     deps.announceSessionChanged();
   };
 
   const logout = async (): Promise<LogoutOutcome> => {
+    invalidateAccessRecovery();
+    const started = lifecycleGeneration;
+    const subject = deps.getAuthStore().subject;
+    let token = deps.getAccessToken();
     let serverRevocationConfirmed = false;
+    logoutInProgress = true;
     try {
-      await deps.logoutRequest();
-      serverRevocationConfirmed = true;
+      try {
+        const refreshed = await deps.requestAccess();
+        if (subject?.user_id === refreshed.subject.user_id) {
+          token = refreshed.access_token;
+        } else {
+          token = null;
+        }
+      } catch {
+        // A valid in-memory Access may still revoke the server session.
+      }
+      if (started === lifecycleGeneration && token) {
+        await deps.logoutRequest(token);
+        serverRevocationConfirmed = true;
+      }
     } catch {
       serverRevocationConfirmed = false;
     } finally {
-      revokeLocalSession(true);
+      logoutInProgress = false;
+      if (started === lifecycleGeneration) revokeLocalSession(true);
     }
     return { serverRevocationConfirmed };
   };
@@ -302,17 +364,11 @@ export function createAuthSessionActions(deps: AuthSessionDependencies) {
     currentPassword: string,
     totpCode?: string,
   ): Promise<LogoutAllResult> => {
-    try {
-      const result = await deps.logoutAllRequest(currentPassword, totpCode);
-      revokeLocalSession(true);
-      return result;
-    } catch (error) {
-      if ([1433, 1435, 1441].includes(authErrorCode(error) ?? -1)) {
-        revokeLocalSession(true);
-        return { revoked_sessions: 0 };
-      }
-      throw error;
-    }
+    const started = lifecycleGeneration;
+    const result = await deps.logoutAllRequest(currentPassword, totpCode);
+    ensureCurrent(started);
+    revokeLocalSession(true);
+    return result;
   };
 
   return {
@@ -320,11 +376,14 @@ export function createAuthSessionActions(deps: AuthSessionDependencies) {
     recoverAccess,
     invalidateAccessRecovery,
     revokeLocalSession: () => revokeLocalSession(false),
+    clearForPeerSessionChange,
     revokeAndAnnounce: () => revokeLocalSession(true),
     login,
     completeTotpLogin,
     startRecovery,
     confirmRecovery,
+    finishRecovery,
+    pendingRecoveryCodes,
     confirmTotpEnrollment,
     confirmTotpReplacement,
     disableTotp,

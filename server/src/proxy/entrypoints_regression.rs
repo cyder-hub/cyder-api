@@ -305,7 +305,6 @@ async fn downstream_api_baseline_balance_stays_outside_proxy_surface() {
     let app = create_application_router(
         Arc::clone(fixture.app_state()),
         Arc::new(ClientIdentityResolver::new(&ClientIdentityConfig::default())),
-        "/ai",
     )
     .with_state(Arc::clone(fixture.app_state()));
 

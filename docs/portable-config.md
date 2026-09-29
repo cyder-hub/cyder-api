@@ -12,11 +12,11 @@ R10 渠道开发期间，普通可移植配置导入与导出暂时关闭，正�
 
 | 方法 | 路径（默认 base path） |
 | --- | --- |
-| GET | `/ai/manager/api/portable-config/status` |
-| POST | `/ai/manager/api/portable-config/inspect` |
-| POST | `/ai/manager/api/portable-config/export` |
-| POST | `/ai/manager/api/portable-config/import/preview` |
-| POST | `/ai/manager/api/portable-config/import/apply` |
+| GET | `/api/admin/portable-config/status` |
+| POST | `/api/admin/portable-config/inspect` |
+| POST | `/api/admin/portable-config/export` |
+| POST | `/api/admin/portable-config/import/preview` |
+| POST | `/api/admin/portable-config/import/apply` |
 
 处理器在读包、读密码、包 KDF、解密及写库之前拒绝，不提供旧业务 DTO 或结果状态。
 不要求 Secret governance 密码再验证，因为根本不执行配置或 Secret 操作。

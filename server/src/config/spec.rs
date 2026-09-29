@@ -8,7 +8,7 @@ use super::{
     DeploymentConfig, DownstreamSecretMode, EvidenceWriterConfig, IdConfig, MetricsConfig,
     OutboundHttpConfig, PrometheusConfig, ProxyRequestConfig, RedisConfig, RequestArtifactConfig,
     RequestArtifactLocalBackendConfig, RequestArtifactS3BackendConfig, RuntimeStateConfig,
-    ShutdownConfig, paths::ConfigPaths,
+    ShutdownConfig, WalletConfig, paths::ConfigPaths,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,7 +130,7 @@ impl ConfigSpec {
             "# Cyder reference configuration. Generated from ConfigSpec; do not edit this tracked copy.\n\
 # Copy this output to the selected config.yaml, replace every REPLACE_* placeholder,\n\
 # restrict file permissions, then run `cyder-api check config`.\n\
-# Runtime priority: code defaults < selected config.yaml < six allowlisted CYDER_* variables.\n\
+# Runtime priority: code defaults < selected config.yaml < five allowlisted CYDER_* variables.\n\
 # This file is documentation only and is never an implicit runtime source.\n\
 # Generate jwt_secret with `openssl rand -base64 48`.\n\
 # Generate secret_encryption.encryption_key with `openssl rand -hex 32`.\n\n",
@@ -274,10 +274,13 @@ macro_rules! provider {
 
 provider!(default_host, "0.0.0.0");
 provider!(default_port, 8000_u16);
-provider!(default_base_path, "/ai");
 provider!(default_proxy, Option::<String>::None);
 provider!(default_log_level, "info");
 provider!(default_timezone, Option::<String>::None);
+provider!(
+    default_wallet_currency,
+    WalletConfig::default().default_currency
+);
 provider!(default_max_body_size, 100_usize * 1024 * 1024);
 provider!(default_metrics_enabled, MetricsConfig::default().enabled);
 provider!(
@@ -676,16 +679,6 @@ static FIELDS: &[FieldSpec] = &[
         "HTTP listener port"
     ),
     field!(
-        "base_path",
-        Some(default_base_path),
-        Code,
-        Public,
-        Optional,
-        Always,
-        Some("CYDER_BASE_PATH"),
-        "Public API base path"
-    ),
-    field!(
         "jwt_secret",
         None,
         None,
@@ -734,6 +727,16 @@ static FIELDS: &[FieldSpec] = &[
         Always,
         Some("CYDER_TIMEZONE"),
         "Optional IANA timezone"
+    ),
+    field!(
+        "wallet.default_currency",
+        Some(default_wallet_currency),
+        Code,
+        Public,
+        Optional,
+        Always,
+        None,
+        "Default currency for new User wallets (USD or CNY)"
     ),
     field!(
         "max_body_size",
@@ -1593,17 +1596,23 @@ mod tests {
                 .is_none()
         );
         assert!(document["redis"].is_null());
+        assert_eq!(document["wallet"]["default_currency"], "USD");
+        assert_eq!(
+            ConfigSpec::field("wallet.default_currency")
+                .unwrap()
+                .environment,
+            None
+        );
     }
 
     #[test]
-    fn environment_aliases_are_the_exact_six_field_allowlist() {
+    fn environment_aliases_are_the_exact_five_field_allowlist() {
         let aliases = ConfigSpec::canonical_fields()
             .filter_map(|field| field.environment.map(|name| (name, field.path)))
             .collect::<BTreeSet<_>>();
         assert_eq!(
             aliases,
             BTreeSet::from([
-                ("CYDER_BASE_PATH", "base_path"),
                 ("CYDER_HOST", "host"),
                 ("CYDER_LOG_LEVEL", "log_level"),
                 (

@@ -10,7 +10,7 @@ import type {
   LegacyScheduleCheck,
 } from "./types";
 
-const RATE_CARD_BASE = "/ai/manager/api/rate-card";
+const RATE_CARD_BASE = "/api/admin/rate-card";
 
 export function buildRateCardListQuery(query: RateCardListQuery = {}): string {
   return buildFilteredQueryString(query);

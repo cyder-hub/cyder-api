@@ -10,6 +10,6 @@ export function getProviderRuntimeSnapshot(
 ): Promise<ProviderRuntimeSnapshot> {
   const qs = buildProviderRuntimeSnapshotQuery(params);
   return request.get(
-    `/ai/manager/api/provider/runtime/snapshot${qs ? `?${qs}` : ""}`,
+    `/api/admin/provider/runtime/snapshot${qs ? `?${qs}` : ""}`,
   );
 }

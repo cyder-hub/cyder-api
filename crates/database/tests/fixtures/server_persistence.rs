@@ -77,7 +77,7 @@ pub fn install_retained_r105_source(
         .filter(|path| path.is_dir())
         .collect::<Vec<_>>();
     dirs.sort();
-    assert_eq!(dirs.len(), 17);
+    assert_eq!(dirs.len(), 18);
     assert!(
         dirs[11]
             .file_name()

@@ -7,8 +7,12 @@ servers:
   - url: /
 security:
   - managerAccessToken: []
+x-cyder-admin-authorization: Access JWT plus current User/session/epoch check requires role=admin; ordinary Users receive HTTP 403.
+x-cyder-admin-errors:
+  '401': absent, invalid, expired, or revoked access credential
+  '403': authenticated User lacks administrator role or required action approval
 paths:
-  /ai/manager/api/rate-card:
+  /api/admin/rate-card:
     post:
       operationId: createRateCard
       requestBody:
@@ -19,7 +23,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/RateCardSuccess" }
         default: { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/rate-card/list:
+  /api/admin/rate-card/list:
     get:
       operationId: listRateCards
       parameters:
@@ -29,14 +33,14 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/RateCardListSuccess" }
         default: { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/rate-card/legacy-schedule-check:
+  /api/admin/rate-card/legacy-schedule-check:
     get:
       operationId: checkLegacyRateCardSchedules
       description: One read-only database snapshot of all Rate Cards and versions. Readiness covers configuration transition at checked_at; it does not authorize deletion of historical data.
       responses:
         "200": { $ref: "#/components/responses/LegacyScheduleCheckSuccess" }
         default: { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/rate-card/{id}:
+  /api/admin/rate-card/{id}:
     parameters:
       - { $ref: "#/components/parameters/RateCardId" }
     get:
@@ -44,7 +48,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/RateCardSuccess" }
         default: { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/rate-card/{id}/version:
+  /api/admin/rate-card/{id}/version:
     parameters:
       - { $ref: "#/components/parameters/RateCardId" }
     post:
@@ -57,7 +61,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/RateCardSuccess" }
         default: { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/rate-card/{id}/version/{version_id}/cancel:
+  /api/admin/rate-card/{id}/version/{version_id}/cancel:
     parameters:
       - { $ref: "#/components/parameters/RateCardId" }
       - name: version_id

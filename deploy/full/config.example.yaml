@@ -3,9 +3,10 @@
 # matching values, replace both Cyder Secrets, and restrict the file to 0600.
 host: 0.0.0.0
 port: 8000
-base_path: /ai
 jwt_secret: REPLACE_WITH_RANDOM_JWT_SECRET
 db_url: postgres://cyder-api:4bd8ca6ed86c5b9e5e15d506f1a36c739cfc976e8d4be325@postgres:5432/cyder-api
+wallet:
+  default_currency: USD # Change to CNY only for new wallets.
 redis:
   url: redis://default:f96d87fc99705ba647e3427dd5f3071e28a4f104a5603f87@redis:6379/0
   pool_size: 10

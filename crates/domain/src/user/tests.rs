@@ -31,6 +31,86 @@ fn username_is_exact_ascii_and_never_normalized() {
 }
 
 #[test]
+fn role_is_closed_and_independent_of_username() {
+    assert_eq!(UserRole::from_str("admin"), Ok(UserRole::Admin));
+    assert_eq!(UserRole::from_str("user"), Ok(UserRole::User));
+    for invalid in ["Admin", "manager", "", "USER"] {
+        assert_eq!(UserRole::from_str(invalid), Err(UserError::InvalidRole));
+        assert!(serde_json::from_str::<UserRole>(&format!("\"{invalid}\"")).is_err());
+    }
+    assert_eq!(
+        serde_json::to_string(&UserRole::Admin).unwrap(),
+        "\"admin\""
+    );
+    assert_eq!(
+        UserRoot::create(7, "admin", "Ordinary admin-named User", 100)
+            .unwrap()
+            .role(),
+        UserRole::User
+    );
+    assert_eq!(
+        UserRoot::create_admin_for_bootstrap(8, "Administrator", 100)
+            .unwrap()
+            .role(),
+        UserRole::Admin
+    );
+}
+
+#[test]
+fn administrator_cannot_be_disabled_or_changed_to_another_role() {
+    let admin = UserRoot::create_admin_for_bootstrap(8, "Administrator", 100).unwrap();
+    assert_eq!(
+        admin.plan_update(
+            0,
+            101,
+            UserUpdateDraft {
+                is_enabled: false,
+                ..draft(&admin)
+            }
+        ),
+        Err(UserError::AdminCannotBeDisabled)
+    );
+    let mut invalid = admin.state();
+    invalid.is_enabled = false;
+    assert_eq!(
+        UserRoot::from_state(invalid),
+        Err(UserError::AdminCannotBeDisabled)
+    );
+    let mut invalid_migration = admin.state();
+    invalid_migration.username = "other".into();
+    assert_eq!(
+        UserRoot::from_migrated_admin_state(invalid_migration),
+        Err(UserError::InvalidRole)
+    );
+    let plan = admin
+        .plan_update(
+            0,
+            101,
+            UserUpdateDraft {
+                nickname: "Changed".into(),
+                ..draft(&admin)
+            },
+        )
+        .unwrap();
+    let UserMutationPlan::Update {
+        expected_revision,
+        next,
+        reenabled,
+    } = plan
+    else {
+        panic!("nickname update must change revision");
+    };
+    let mut changed = next.state();
+    changed.role = UserRole::User;
+    let forged = UserMutationPlan::Update {
+        expected_revision,
+        next: UserRoot::from_state(changed).unwrap(),
+        reenabled,
+    };
+    assert_eq!(admin.validate_plan(&forged), Err(UserError::RoleImmutable));
+}
+
+#[test]
 fn user_defaults_and_nickname_updates_preserve_immutable_identity() {
     let user = UserRoot::create(7, "chen", " Chen ", 100).unwrap();
     assert_eq!(user.state().nickname, " Chen ");

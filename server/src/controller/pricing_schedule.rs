@@ -347,16 +347,16 @@ mod tests {
         ))
         .expect("pricing schedule OpenAPI should parse");
         for (path, method) in [
-            ("/ai/manager/api/pricing-schedule/list", "get"),
-            ("/ai/manager/api/pricing-schedule/", "post"),
-            ("/ai/manager/api/pricing-schedule/{id}", "get"),
-            ("/ai/manager/api/pricing-schedule/{id}", "put"),
-            ("/ai/manager/api/pricing-schedule/{id}/version", "post"),
+            ("/api/admin/pricing-schedule/list", "get"),
+            ("/api/admin/pricing-schedule/", "post"),
+            ("/api/admin/pricing-schedule/{id}", "get"),
+            ("/api/admin/pricing-schedule/{id}", "put"),
+            ("/api/admin/pricing-schedule/{id}/version", "post"),
             (
-                "/ai/manager/api/pricing-schedule/{id}/version/{version_id}/cancel",
+                "/api/admin/pricing-schedule/{id}/version/{version_id}/cancel",
                 "post",
             ),
-            ("/ai/manager/api/pricing-schedule/preview", "post"),
+            ("/api/admin/pricing-schedule/preview", "post"),
         ] {
             assert!(
                 document["paths"][path][method].is_mapping(),

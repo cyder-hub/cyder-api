@@ -55,7 +55,8 @@ def validate_migration_files(backend: str) -> None:
     root = ROOT / "crates/database/migrations" / f"{backend}_r102"
     actual = sorted(path.name for path in root.iterdir() if path.is_dir())
     assert actual == [folder for _, folder in MIGRATIONS] + [
-        "2026-09-26-120000_user_foundation"
+        "2026-09-26-120000_user_foundation",
+        "2026-09-28-120000_user_login",
     ]
     for index, (_, folder) in enumerate(MIGRATIONS):
         assert (root / folder / "up.sql").is_file()
@@ -63,6 +64,9 @@ def validate_migration_files(backend: str) -> None:
     user_tail = root / "2026-09-26-120000_user_foundation"
     assert (user_tail / "up.sql").is_file()
     assert not (user_tail / "down.sql").exists()
+    login_tail = root / "2026-09-28-120000_user_login"
+    assert (login_tail / "up.sql").is_file()
+    assert not (login_tail / "down.sql").exists()
 
 
 def classify(versions: list[str]) -> int | None:
@@ -344,6 +348,7 @@ class Postgres:
                 "/cyder_r102_schema",
                 "/cyder_r105_r109_test",
                 "/cyder_user_foundation_test",
+                "/cyder_user_login_test",
             )
             assert not parsed.query and not parsed.fragment
             if shutil.which("psql"):

@@ -107,18 +107,13 @@ const reset = () => {
 };
 
 const errorKeyForCode = (code: number | null) => {
-  if (code === 1471) return "securityPage.errors.totpRequired";
-  if (code === 1472) return "securityPage.errors.totpInvalid";
-  if (code === 1473 || code === 1474) return "securityPage.errors.totpWait";
-  if (code === 1475 || code === 1476) return "securityPage.errors.rateLimited";
-  if (code === 1477) return "securityPage.errors.challengeExpired";
-  if (code === 1478) return "securityPage.errors.challengeExhausted";
-  if (code === 1479) return "securityPage.errors.unavailable";
-  if (code === 1480) return "securityPage.errors.stateChanged";
-  if (code === 1481) return "securityPage.errors.currentPassword";
-  if (code === 1483) return "securityPage.errors.busy";
-  if (code === 1484) return "securityPage.errors.storage";
-  if (code === 1485) return "securityPage.errors.invalidRequest";
+  if (code === 1400) return "securityPage.errors.invalidRequest";
+  if (code === 1410) return stage.value === "setup" || props.mode === "replace"
+    ? "securityPage.errors.totpInvalid"
+    : "securityPage.errors.currentPassword";
+  if (code === 1411) return "securityPage.errors.stateChanged";
+  if (code === 1413) return "securityPage.errors.busy";
+  if (code === 1414) return "securityPage.errors.unavailable";
   return "securityPage.errors.failed";
 };
 
@@ -152,10 +147,7 @@ const start = async () => {
     const result =
       props.mode === "enroll"
         ? await startTotpEnrollment(currentPassword.value)
-        : await startTotpReplacement(
-            currentPassword.value,
-            currentTotpCode.value,
-          );
+        : await startTotpReplacement(currentTotpCode.value);
     currentPassword.value = "";
     currentTotpCode.value = "";
     setupChallenge = result.setup_challenge;
@@ -193,10 +185,6 @@ const confirm = async () => {
   } catch (caught) {
     const code = authErrorCode(caught);
     newTotpCode.value = "";
-    if (code === 1477 || code === 1478) {
-      clearSetupMaterial();
-      stage.value = "credentials";
-    }
     error.value = t(errorKeyForCode(code));
   } finally {
     isLoading.value = false;
@@ -303,6 +291,7 @@ defineExpose({ reset });
           @submit.prevent="start"
         >
           <PasswordField
+            v-if="mode === 'enroll'"
             v-model="currentPassword"
             :disabled="isLoading"
             :label="t('securityPage.currentPassword')"
@@ -414,7 +403,7 @@ defineExpose({ reset });
           v-if="stage === 'credentials'"
           type="button"
           class="w-full sm:w-auto"
-          :disabled="isLoading || !currentPassword || (mode === 'replace' && currentTotpCode.length !== 6)"
+          :disabled="isLoading || (mode === 'enroll' ? !currentPassword : currentTotpCode.length !== 6)"
           @click="start"
         >
           <Loader2 v-if="isLoading" class="h-4 w-4 animate-spin" />

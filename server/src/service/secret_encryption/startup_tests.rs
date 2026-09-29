@@ -15,6 +15,12 @@ use cyder_domain::enums::{Action, ProviderApiKeyMode};
 use cyder_domain::provider::Provider;
 use std::env;
 
+#[path = "../../../../crates/database/tests/fixtures/user_login_baseline/mod.rs"]
+mod user_login_fixture;
+
+use cyder_database::CandidateFailure;
+use cyder_domain::credit::AccountCurrency;
+
 const KEY_A: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 const KEY_B: &str = "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f";
 const KEY_C: &str = "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f";
@@ -38,6 +44,252 @@ fn service_for_key(key: &str) -> SecretEncryptionService {
     ))
     .expect("single key config should parse");
     SecretEncryptionService::from_config(&config)
+}
+
+fn user_totp_config(current: &str, previous: Option<&str>) -> SecretEncryptionConfig {
+    let previous = previous
+        .map(|key| format!("previous_encryption_key: '{key}'\n"))
+        .unwrap_or_default();
+    serde_yaml::from_str(&format!("encryption_key: '{current}'\n{previous}")).unwrap()
+}
+
+fn prepare_user_totp(
+    context: &TestDatabase,
+    config: &SecretEncryptionConfig,
+) -> ManagerTotpPreparationSummary {
+    prepare_user_totp_before_startup(config, &mut user_totp_startup(context)).unwrap()
+}
+
+fn user_totp_startup(context: &TestDatabase) -> StartupDatabaseConnection {
+    StartupDatabaseConnection::establish_user_login_candidate_for_test(context.database_url())
+        .unwrap()
+}
+
+fn loaded_user_totp(context: &TestDatabase) -> StoredUserTotpSecret {
+    with_startup_secret_transaction::<_, ()>(&mut user_totp_startup(context), |store| {
+        Ok(store.load_user_totp_secret()?.unwrap())
+    })
+    .unwrap()
+}
+
+async fn assert_user_totp_legacy_rebinding_and_key_rotation(context: &TestDatabase) {
+    user_login_fixture::install(context, user_login_fixture::Case::retained()).await;
+    assert!(
+        context
+            .apply_candidate_user_login(
+                AccountCurrency::Usd,
+                1_800_000_000_000,
+                CandidateFailure::None
+            )
+            .unwrap()
+    );
+    let legacy = loaded_user_totp(context);
+    assert_eq!(legacy.binding_version, "LEGACY_MANAGER_V1");
+    assert_eq!(legacy.last_accepted_step, 123456);
+    let before = user_login_fixture::source_graph(context);
+    assert_eq!(
+        prepare_user_totp(context, &user_totp_config(KEY_C, None)).failure,
+        Some(ManagerTotpPreparationFailure::UnknownKey)
+    );
+    assert_eq!(user_login_fixture::source_graph(context), before);
+
+    let first = prepare_user_totp(context, &user_totp_config(KEY_B, Some(KEY_A)));
+    assert_eq!(first.state, ManagerTotpPreparationState::Rotated);
+    let rebound = loaded_user_totp(context);
+    assert_eq!(rebound.binding_version, "USER_V1");
+    assert_eq!(rebound.last_accepted_step, legacy.last_accepted_step);
+    assert_eq!(rebound.enabled_at, legacy.enabled_at);
+    let StoredSecretEnvelopeState::Complete(rebound_stored) = rebound.secret else {
+        panic!("complete User envelope");
+    };
+    let rebound_encrypted = EncryptedSecret::from_stored_envelope(rebound_stored.clone()).unwrap();
+    assert_eq!(
+        service_for_key(KEY_B)
+            .decrypt_current(SecretDomain::UserTotp(rebound.user_id), &rebound_encrypted)
+            .unwrap()
+            .expose(),
+        "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+    );
+    assert!(matches!(
+        service_for_key(KEY_B).decrypt_current(
+            SecretDomain::UserTotp(rebound.user_id + 1),
+            &rebound_encrypted
+        ),
+        Err(SecretEncryptionError::DecryptFailed)
+    ));
+    assert!(matches!(
+        service_for_key(KEY_B)
+            .decrypt_current(SecretDomain::ManagerTotp(MANAGER_ID), &rebound_encrypted),
+        Err(SecretEncryptionError::DecryptFailed)
+    ));
+    let rebound_snapshot = user_login_fixture::source_graph(context);
+    assert_eq!(
+        prepare_user_totp(context, &user_totp_config(KEY_B, None)).state,
+        ManagerTotpPreparationState::Current
+    );
+    assert_eq!(user_login_fixture::source_graph(context), rebound_snapshot);
+    let stale_cas =
+        with_startup_secret_transaction::<_, ()>(&mut user_totp_startup(context), |store| {
+            let StoredSecretEnvelopeState::Complete(expected) = legacy.secret else {
+                panic!("legacy complete");
+            };
+            Ok(store.rotate_user_totp_secret(UserTotpSecretRotation {
+                user_id: legacy.user_id,
+                expected_binding_version: "LEGACY_MANAGER_V1".into(),
+                expected: expected.clone(),
+                expected_last_accepted_step: legacy.last_accepted_step,
+                expected_enabled_at: legacy.enabled_at,
+                replacement: expected,
+            })?)
+        })
+        .unwrap();
+    assert_eq!(stale_cas, 0);
+    assert_eq!(
+        prepare_user_totp(context, &user_totp_config(KEY_C, Some(KEY_B))).state,
+        ManagerTotpPreparationState::Rotated
+    );
+    let rotated = loaded_user_totp(context);
+    let StoredSecretEnvelopeState::Complete(rotated_stored) = rotated.secret else {
+        panic!("rotated complete");
+    };
+    assert_eq!(
+        service_for_key(KEY_C)
+            .decrypt_current(
+                SecretDomain::UserTotp(rotated.user_id),
+                &EncryptedSecret::from_stored_envelope(rotated_stored).unwrap()
+            )
+            .unwrap()
+            .expose(),
+        "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+    );
+    assert_eq!(
+        prepare_user_totp(context, &user_totp_config(KEY_C, None)).state,
+        ManagerTotpPreparationState::Current
+    );
+    let current = loaded_user_totp(context);
+    let StoredSecretEnvelopeState::Complete(expected) = current.secret else {
+        panic!("current envelope");
+    };
+    let mut invalid_ciphertext = expected.ciphertext().to_vec();
+    invalid_ciphertext[0] ^= 1;
+    let corrupted = StoredSecretEnvelope::new(
+        invalid_ciphertext,
+        expected.nonce().to_vec(),
+        expected.format_version(),
+        expected.key_fingerprint().to_owned(),
+    );
+    let changed =
+        with_startup_secret_transaction::<_, ()>(&mut user_totp_startup(context), |store| {
+            Ok(store.rotate_user_totp_secret(UserTotpSecretRotation {
+                user_id: current.user_id,
+                expected_binding_version: current.binding_version.clone(),
+                expected,
+                expected_last_accepted_step: current.last_accepted_step,
+                expected_enabled_at: current.enabled_at,
+                replacement: corrupted,
+            })?)
+        })
+        .unwrap();
+    assert_eq!(changed, 1);
+    let broken_snapshot = user_login_fixture::source_graph(context);
+    let failure = prepare_user_totp(context, &user_totp_config(KEY_C, None));
+    assert_eq!(
+        failure.state,
+        ManagerTotpPreparationState::UnavailablePreserved
+    );
+    assert_eq!(
+        failure.failure,
+        Some(ManagerTotpPreparationFailure::DecryptFailed)
+    );
+    assert_eq!(user_login_fixture::source_graph(context), broken_snapshot);
+    assert_eq!(loaded_user_totp(context).binding_version, "USER_V1");
+    context.runtime().close_and_drain().await;
+}
+
+async fn assert_formal_startup_prepares_user_totp_in_combined_transaction(context: &TestDatabase) {
+    user_login_fixture::install(
+        context,
+        user_login_fixture::Case {
+            with_users: false,
+            initialized: true,
+            totp: user_login_fixture::TotpCase::Enabled,
+            admin_name_collision: false,
+        },
+    )
+    .await;
+    let mut startup = StartupDatabaseConnection::establish_with_id_generator_and_currency(
+        context.database_url(),
+        std::time::Duration::from_secs(5),
+        context.runtime().id_generator().as_ref(),
+        AccountCurrency::Usd,
+    )
+    .unwrap();
+    assert_eq!(
+        loaded_user_totp(context).binding_version,
+        "LEGACY_MANAGER_V1"
+    );
+    let config = user_totp_config(KEY_B, Some(KEY_A));
+    let prepared = prepare_secrets_before_startup(&config, &mut startup).unwrap();
+    assert_eq!(
+        prepared.manager_totp.state,
+        ManagerTotpPreparationState::Rotated
+    );
+    assert!(config.previous_encryption_key().is_none());
+    let rebound = loaded_user_totp(context);
+    assert_eq!(rebound.binding_version, "USER_V1");
+    assert_eq!(rebound.last_accepted_step, 123456);
+    let after = user_login_fixture::source_graph(context);
+    assert_eq!(
+        prepare_secrets_before_startup(&config, &mut startup)
+            .unwrap()
+            .manager_totp
+            .state,
+        ManagerTotpPreparationState::Current
+    );
+    assert_eq!(user_login_fixture::source_graph(context), after);
+    context.runtime().close_and_drain().await;
+}
+
+#[tokio::test]
+async fn sqlite_formal_startup_prepares_user_totp_in_combined_transaction() {
+    let database = TestDatabase::new_sqlite_default("user-totp-formal-startup.sqlite").await;
+    assert_formal_startup_prepares_user_totp_in_combined_transaction(&database).await;
+}
+
+#[tokio::test]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_login_test"]
+async fn postgres17_formal_startup_prepares_user_totp_in_combined_transaction() {
+    let url = user_login_fixture::foundation::accounting::dedicated_postgres_url(
+        user_login_fixture::POSTGRES_DATABASE,
+    );
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        user_login_fixture::POSTGRES_DATABASE,
+        "postgres",
+    );
+    let database = TestDatabase::new_postgres(&url).await;
+    assert_formal_startup_prepares_user_totp_in_combined_transaction(&database).await;
+}
+
+#[tokio::test]
+async fn sqlite_user_totp_rebinds_legacy_and_rotates_keys_without_losing_step() {
+    let database = TestDatabase::new_sqlite_default("user-totp-startup.sqlite").await;
+    assert_user_totp_legacy_rebinding_and_key_rotation(&database).await;
+}
+
+#[tokio::test]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_login_test"]
+async fn postgres17_user_totp_rebinds_legacy_and_rotates_keys_without_losing_step() {
+    let url = user_login_fixture::foundation::accounting::dedicated_postgres_url(
+        user_login_fixture::POSTGRES_DATABASE,
+    );
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        user_login_fixture::POSTGRES_DATABASE,
+        "postgres",
+    );
+    let database = TestDatabase::new_postgres(&url).await;
+    assert_user_totp_legacy_rebinding_and_key_rotation(&database).await;
 }
 
 fn prepare_with_context(

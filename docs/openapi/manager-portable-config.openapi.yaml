@@ -7,8 +7,12 @@ info:
     The original HTTP paths retain ordinary Manager authentication and return
     the same unavailable response before reading any request input.
 x-cyder-portable-config-error-codes: [1563]
+x-cyder-admin-authorization: Access JWT plus current User/session/epoch check requires role=admin; ordinary Users receive HTTP 403.
+x-cyder-admin-errors:
+  '401': absent, invalid, expired, or revoked access credential
+  '403': authenticated User lacks administrator role or required action approval
 paths:
-  /ai/manager/api/portable-config/status:
+  /api/admin/portable-config/status:
     get:
       operationId: getPortableConfigStatus
       summary: Portable Config unavailable during channel development
@@ -19,7 +23,7 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '503':
           $ref: '#/components/responses/Unavailable'
-  /ai/manager/api/portable-config/inspect:
+  /api/admin/portable-config/inspect:
     post:
       operationId: inspectPortableConfig
       summary: Portable Config unavailable during channel development
@@ -30,7 +34,7 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '503':
           $ref: '#/components/responses/Unavailable'
-  /ai/manager/api/portable-config/export:
+  /api/admin/portable-config/export:
     post:
       operationId: exportPortableConfig
       summary: Portable Config unavailable during channel development
@@ -41,7 +45,7 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '503':
           $ref: '#/components/responses/Unavailable'
-  /ai/manager/api/portable-config/import/preview:
+  /api/admin/portable-config/import/preview:
     post:
       operationId: previewPortableConfigImport
       summary: Portable Config unavailable during channel development
@@ -52,7 +56,7 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '503':
           $ref: '#/components/responses/Unavailable'
-  /ai/manager/api/portable-config/import/apply:
+  /api/admin/portable-config/import/apply:
     post:
       operationId: applyPortableConfigImport
       summary: Portable Config unavailable during channel development

@@ -5,15 +5,14 @@ import tailwindcss from '@tailwindcss/vite'
 
 // https://vite.dev/config/
 export default defineConfig({
-  base: '/ai/manager/ui',
+  base: '/app/',
   plugins: [vue(), tailwindcss()],
   server: {
     port: 29528, // Matches front/vite.config.ts port
     allowedHosts: true,
     proxy: {
-      '/ai/manager/api': {
+      '/api': {
         target: 'http://localhost:29527',
-        changeOrigin: true,
       },
     },
   },

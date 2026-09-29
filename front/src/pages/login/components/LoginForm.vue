@@ -11,6 +11,17 @@
 
     <form class="space-y-5 sm:space-y-6" @submit.prevent="$emit('submit')">
       <template v-if="stage === 'password'">
+        <div class="space-y-2">
+          <Label class="block text-sm font-medium text-gray-700">{{ $t("loginPage.usernameLabel") }}</Label>
+          <Input
+            v-model="usernameModel"
+            :disabled="isLoading"
+            required
+            autocomplete="username"
+            :placeholder="$t('loginPage.usernamePlaceholder')"
+            class="w-full"
+          />
+        </div>
         <PasswordField
           v-model="passwordModel"
           :disabled="isLoading"
@@ -162,16 +173,6 @@
         </Button>
       </div>
 
-      <Button
-        v-else-if="stage === 'password'"
-        type="button"
-        variant="ghost"
-        class="w-full text-gray-600"
-        :disabled="isLoading"
-        @click="$emit('begin-recovery')"
-      >
-        {{ $t("loginPage.cannotUseAuthenticator") }}
-      </Button>
     </form>
   </div>
 </template>
@@ -192,6 +193,7 @@ import TotpField from "./TotpField.vue";
 
 const props = defineProps<{
   stage: LoginStage;
+  username: string;
   password: string;
   totpCode: string;
   recoveryPassword: string;
@@ -207,6 +209,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (event: "update:password", value: string): void;
+  (event: "update:username", value: string): void;
   (event: "update:totpCode", value: string): void;
   (event: "update:recoveryPassword", value: string): void;
   (event: "update:recoveryCode", value: string): void;
@@ -222,6 +225,10 @@ let recoveryDownloadUrl = "";
 const passwordModel = computed({
   get: () => props.password,
   set: (value: string) => emit("update:password", value),
+});
+const usernameModel = computed({
+  get: () => props.username,
+  set: (value: string) => emit("update:username", value),
 });
 const totpCodeModel = computed({
   get: () => props.totpCode,

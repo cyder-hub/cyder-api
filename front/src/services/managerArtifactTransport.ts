@@ -6,6 +6,7 @@ import {
   type RetriableHttpRequest,
 } from "./httpAuthRefresh.ts";
 import type { RequestArtifactPathKind } from "./types";
+import { accountRequestSignal, assertAccountGeneration, currentAccountGeneration } from "./accountScope.ts";
 
 export const MAX_ARTIFACT_TRANSFER_CHUNK_BYTES = 64 * 1024;
 
@@ -142,7 +143,7 @@ function artifactContentUrl(
   requestId: string,
   artifactKind: RequestArtifactPathKind,
 ): string {
-  return `/ai/manager/api/request-records/${encodeURIComponent(requestId)}/artifacts/${artifactKind}/content`;
+  return `/api/admin/request-records/${encodeURIComponent(requestId)}/artifacts/${artifactKind}/content`;
 }
 
 function responseHeaders(response: Response): ManagerArtifactResponseHeaders {
@@ -287,8 +288,15 @@ export function createManagerArtifactTransport(
       method: "GET",
       url: artifactContentUrl(requestId, artifactKind),
       headers: { Accept: "application/octet-stream" },
+      signal,
     };
-    await dependencies.gateProtectedRequest(request);
+    if (signal.aborted) return null;
+    try {
+      await dependencies.gateProtectedRequest(request);
+    } catch (cause) {
+      if (signal.aborted) return null;
+      throw cause;
+    }
     if (signal.aborted) return null;
 
     let response = await performFetch(request, signal);
@@ -324,6 +332,8 @@ export function createManagerArtifactTransport(
   const readArtifact = async (
     options: ReadManagerArtifactOptions,
   ): Promise<ManagerArtifactReadResult> => {
+    const generation = currentAccountGeneration();
+    const signal = accountRequestSignal(options.signal);
     if (
       !Number.isSafeInteger(options.expectedApplicationBytes) ||
       options.expectedApplicationBytes < 0
@@ -334,7 +344,7 @@ export function createManagerArtifactTransport(
       await protectedFetch(
         options.requestId,
         options.artifactKind,
-        options.signal,
+        signal,
       ),
     );
     const headers = result
@@ -344,7 +354,7 @@ export function createManagerArtifactTransport(
           httpContentEncoding: null,
           contentDisposition: "",
         };
-    if (!result) {
+    if (!result || signal.aborted) {
       return cancelledReadResult(
         0,
         options.expectedApplicationBytes,
@@ -354,7 +364,7 @@ export function createManagerArtifactTransport(
 
     const reader = result.response.body?.getReader();
     if (!reader) {
-      if (options.signal.aborted) {
+      if (signal.aborted) {
         return cancelledReadResult(
           0,
           options.expectedApplicationBytes,
@@ -385,7 +395,7 @@ export function createManagerArtifactTransport(
         try {
           read = await reader.read();
         } catch (cause: unknown) {
-          if (options.signal.aborted) {
+          if (signal.aborted) {
             return cancelledReadResult(
               applicationBytesRead,
               options.expectedApplicationBytes,
@@ -408,7 +418,7 @@ export function createManagerArtifactTransport(
           offset < value.byteLength;
           offset += MAX_ARTIFACT_TRANSFER_CHUNK_BYTES
         ) {
-          if (options.signal.aborted) {
+          if (signal.aborted) {
             await cancelReader(reader);
             return cancelledReadResult(
               applicationBytesRead,
@@ -442,7 +452,7 @@ export function createManagerArtifactTransport(
             });
           } catch (cause: unknown) {
             await cancelReader(reader);
-            if (options.signal.aborted) {
+            if (signal.aborted) {
               return cancelledReadResult(
                 applicationBytesRead,
                 options.expectedApplicationBytes,
@@ -454,6 +464,10 @@ export function createManagerArtifactTransport(
               applicationBytesRead,
               expectedApplicationBytes: options.expectedApplicationBytes,
             });
+          }
+          if (signal.aborted) {
+            await cancelReader(reader);
+            return cancelledReadResult(applicationBytesRead, options.expectedApplicationBytes, headers);
           }
           if (decision?.type === "stop") {
             await cancelReader(reader);
@@ -480,6 +494,7 @@ export function createManagerArtifactTransport(
         expectedApplicationBytes: options.expectedApplicationBytes,
       });
     }
+    assertAccountGeneration(generation);
     return {
       completion: "verified",
       applicationBytesRead,
@@ -493,23 +508,28 @@ export function createManagerArtifactTransport(
   const downloadArtifact = async (
     options: DownloadManagerArtifactOptions,
   ): Promise<ManagerArtifactDownload> => {
+    const generation = currentAccountGeneration();
+    const signal = accountRequestSignal(options.signal);
     const result = await successfulResponse(
       await protectedFetch(
         options.requestId,
         options.artifactKind,
-        options.signal,
+        signal,
       ),
     );
-    if (!result) {
+    if (!result || signal.aborted) {
       throw new ManagerArtifactTransportError("cancelled");
     }
     try {
+      const blob = await result.response.blob();
+      if (signal.aborted) throw new ManagerArtifactTransportError("cancelled");
+      assertAccountGeneration(generation);
       return {
-        blob: await result.response.blob(),
+        blob,
         headers: responseHeaders(result.response),
       };
     } catch (cause: unknown) {
-      if (options.signal.aborted) {
+      if (signal.aborted) {
         throw new ManagerArtifactTransportError("cancelled", { cause });
       }
       throw new ManagerArtifactTransportError("post-header", {

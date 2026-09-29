@@ -9,24 +9,28 @@ security:
   - managerAccessToken: []
 x-cyder-default-cache-control: no-store
 x-cyder-web-security-client-identity-contract: ../web-security-client-identity.md
-x-cyder-access-guard-error-codes: [1431, 1432, 1433, 1434, 1435, 1436]
+x-cyder-access-guard-error-codes: [1410, 1411, 1414]
+x-cyder-admin-authorization: Access JWT plus current User/session/epoch check requires role=admin; ordinary Users receive HTTP 403.
+x-cyder-admin-errors:
+  '401': absent, invalid, expired, or revoked access credential
+  '403': authenticated User lacks administrator role or required action approval
 paths:
-  /ai/manager/api/system/overview:
+  /api/admin/system/overview:
     get:
       operationId: getSystemOverview
       description: Returns database resource counts, runtime-backend status, and one current-process supervised-task snapshot. Query parameters are rejected.
-      x-cyder-error-codes: [0, 1001, 1100, 1431, 1432, 1433, 1434, 1435, 1436]
+      x-cyder-error-codes: [0, 1001, 1100, 1410, 1411, 1414]
       responses:
         "200": { $ref: "#/components/responses/SystemOverviewSuccess" }
         "400": { $ref: "#/components/responses/ManagerError" }
         "401": { $ref: "#/components/responses/ManagerError" }
         "500": { $ref: "#/components/responses/ManagerError" }
         "503": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/system/dashboard:
+  /api/admin/system/dashboard:
     get:
       operationId: getSystemDashboard
       description: Returns the existing all-or-nothing operational dashboard and the same supervised-task projection. Query parameters are rejected.
-      x-cyder-error-codes: [0, 1001, 1100, 1431, 1432, 1433, 1434, 1435, 1436]
+      x-cyder-error-codes: [0, 1001, 1100, 1410, 1411, 1414]
       responses:
         "200": { $ref: "#/components/responses/SystemDashboardSuccess" }
         "400": { $ref: "#/components/responses/ManagerError" }
@@ -38,7 +42,7 @@ components:
     managerAccessToken:
       type: http
       scheme: bearer
-      bearerFormat: opaque-manager-access-token
+      bearerFormat: JWT
   headers:
     NoStore:
       description: Manager API responses must not be cached.

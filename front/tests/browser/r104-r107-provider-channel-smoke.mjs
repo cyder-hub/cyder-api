@@ -286,13 +286,13 @@ const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const path = url.pathname;
 
-  if (path === "/ai/manager/api/auth/bootstrap/status") {
-    return json(res, 200, { state: "ready" });
+  if (path === "/api/auth/bootstrap/status") {
+    return json(res, 200, { initialized: true });
   }
-  if (path === "/ai/manager/api/auth/access") {
+  if (path === "/api/auth/access") {
     return json(res, 200, {
       access_token: "r104-r107-browser",
-      totp_state: "disabled",
+      subject: { user_id: 1, username: "admin", nickname: "Administrator", role: "admin", is_enabled: true },
       reauth: {
         scope: "secret_governance",
         method: "password",
@@ -300,10 +300,10 @@ const server = createServer(async (req, res) => {
       },
     });
   }
-  if (path === "/ai/manager/api/provider/channel-definitions") {
+  if (path === "/api/admin/provider/channel-definitions") {
     return json(res, 200, CHANNEL_TYPES.map(channelDefinition));
   }
-  if (path === "/ai/manager/api/provider/summary/list") {
+  if (path === "/api/admin/provider/summary/list") {
     return json(res, 200, [
       {
         id: BASE_PROVIDER.id,
@@ -315,7 +315,7 @@ const server = createServer(async (req, res) => {
       },
     ]);
   }
-  if (path === "/ai/manager/api/provider/balance-query/options") {
+  if (path === "/api/admin/provider/balance-query/options") {
     return json(res, 200, {
       auth_types: ["BEARER_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "VERTEX_OAUTH"],
       currency_registry: {
@@ -325,10 +325,10 @@ const server = createServer(async (req, res) => {
       },
     });
   }
-  if (path === "/ai/manager/api/provider/7/detail") {
+  if (path === "/api/admin/provider/7/detail") {
     return json(res, 200, providerDetail());
   }
-  if (path === "/ai/manager/api/provider/7/channel-switch/preview") {
+  if (path === "/api/admin/provider/7/channel-switch/preview") {
     const body = await readBody(req);
     state.previewRequests.push(body);
     if (state.previewDelayMs > 0) {
@@ -336,7 +336,7 @@ const server = createServer(async (req, res) => {
     }
     return json(res, 200, previewResponse(body));
   }
-  if (path === "/ai/manager/api/provider/7" && req.method === "PUT") {
+  if (path === "/api/admin/provider/7" && req.method === "PUT") {
     const body = await readBody(req);
     state.putRequests.push(body);
     state.putServerRevisions.push(BASE_PROVIDER.revision);
@@ -364,9 +364,9 @@ const server = createServer(async (req, res) => {
     return json(res, 200, BASE_PROVIDER);
   }
 
-  if (path.startsWith("/ai/manager/api/")) return json(res, 200, []);
+  if (path.startsWith("/api/")) return json(res, 200, []);
 
-  const prefix = "/ai/manager/ui/";
+  const prefix = "/app/";
   if (path.startsWith(prefix) && path !== prefix) {
     const candidate = join(distRoot, normalize(path.slice(prefix.length)));
     try {
@@ -476,7 +476,7 @@ const evidence = {};
 try {
   await pollJson("/json/version");
   const target = await pollJson(
-    `/json/new?${encodeURIComponent(`http://127.0.0.1:${appPort}/ai/manager/ui/provider/edit/7`)}`,
+    `/json/new?${encodeURIComponent(`http://127.0.0.1:${appPort}/app/admin/provider/edit/7`)}`,
     { method: "PUT" },
   );
   cdp = new Cdp(target.webSocketDebuggerUrl);
@@ -526,7 +526,7 @@ try {
   };
   const navigate = async (path, width = 1440, height = 900, mobile = false) => {
     await setViewport(width, height, mobile);
-    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/ai/manager/ui/${path}` });
+    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/app/admin/${path}` });
     await waitFor("document.readyState === 'complete'", `${path} document`);
   };
   const textNode = (selector, text) =>

@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+#[cfg(test)]
+use cyder_database::user::CreateUserInput;
 use cyder_database::{
     api_key::{ApiKeyIssuance, ApiKeyRepository, generate_api_key_secret},
     credit_replenishment::{
@@ -11,8 +13,8 @@ use cyder_database::{
     error::PersistenceError,
     runtime::DatabaseRuntime,
     user::{
-        CreateUserInput, CreateUserKeyInput, UpdateUserKeyInput, UserAccountSnapshot,
-        UserKeyRepository, UserKeySnapshot, UserRepository, UserRepositoryError, UserSearch,
+        CreateUserKeyInput, UpdateUserKeyInput, UserAccountSnapshot, UserKeyRepository,
+        UserKeySnapshot, UserRepository, UserRepositoryError, UserSearch,
         UserWalletAdjustmentInput, UserWalletRepository,
     },
 };
@@ -46,6 +48,12 @@ use super::credit_account::{CreditReplenishmentPlanView, project_plan};
 
 #[derive(Debug, Error)]
 pub enum UserAdminError {
+    #[cfg(not(test))]
+    #[error(transparent)]
+    Credential(#[from] crate::service::auth::CredentialMutationError),
+    #[cfg(not(test))]
+    #[error(transparent)]
+    AuthRepository(#[from] cyder_database::user_auth::UserAuthRepositoryError),
     #[error(transparent)]
     Repository(#[from] UserRepositoryError),
     #[error(transparent)]
@@ -150,6 +158,9 @@ pub struct UserView {
     pub username: String,
     pub nickname: String,
     pub is_enabled: bool,
+    pub role: cyder_domain::user::UserRole,
+    pub has_password: bool,
+    pub credential_revision: i64,
     pub rate_limit_rpm: Option<i32>,
     pub max_concurrent_requests: Option<i32>,
     pub revision: i64,
@@ -170,6 +181,9 @@ impl UserView {
             username: state.username,
             nickname: state.nickname,
             is_enabled: state.is_enabled,
+            role: state.role,
+            has_password: false,
+            credential_revision: 0,
             rate_limit_rpm: state.rate_limit_rpm,
             max_concurrent_requests: state.max_concurrent_requests,
             revision: state.revision,
@@ -192,6 +206,21 @@ impl UserView {
             },
         })
     }
+}
+
+#[cfg(not(test))]
+#[derive(Serialize)]
+pub struct UserCreatedResponse {
+    pub user: UserView,
+    pub password: String,
+}
+
+#[cfg(not(test))]
+#[derive(Serialize)]
+pub struct UserPasswordResetResponse {
+    pub user_id: i64,
+    pub credential_revision: i64,
+    pub password: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -242,9 +271,51 @@ pub struct UserAdminService {
     credit_runtime: Arc<CreditRuntimeService>,
     secret_encryption: Arc<SecretEncryptionService>,
     timezone: chrono_tz::Tz,
+    #[cfg(not(test))]
+    auth: Arc<crate::service::auth::AuthService>,
 }
 
 impl UserAdminService {
+    #[cfg(not(test))]
+    pub fn default_currency(&self) -> AccountCurrency {
+        self.auth.default_currency()
+    }
+
+    #[cfg(not(test))]
+    pub async fn reset_login_user_password(
+        &self,
+        user_id: i64,
+        expected_credential_revision: i64,
+    ) -> Result<UserPasswordResetResponse, UserAdminError> {
+        let issued = self
+            .auth
+            .reset_user_password(crate::service::auth::ResetUserPassword {
+                user_id,
+                expected_credential_revision,
+            })
+            .await?;
+        Ok(UserPasswordResetResponse {
+            user_id: issued.user_id,
+            credential_revision: issued.credential_revision,
+            password: issued.password.expose().to_owned(),
+        })
+    }
+
+    #[cfg(not(test))]
+    pub async fn create_login_user(
+        &self,
+        request: crate::service::auth::CreateLoginUser,
+    ) -> Result<UserCreatedResponse, UserAdminError> {
+        let issued = self.auth.create_user(request).await?;
+        let snapshot = UserRepository::get(&self.database, issued.user_id).await?;
+        self.publish_wallet(&snapshot).await?;
+        let user = self.get_user(issued.user_id).await?;
+        Ok(UserCreatedResponse {
+            user,
+            password: issued.password.expose().to_owned(),
+        })
+    }
+
     pub fn new(
         database: Arc<DatabaseRuntime>,
         catalog: Arc<CatalogService>,
@@ -252,6 +323,7 @@ impl UserAdminService {
         credit_runtime: Arc<CreditRuntimeService>,
         secret_encryption: Arc<SecretEncryptionService>,
         timezone: chrono_tz::Tz,
+        #[cfg(not(test))] auth: Arc<crate::service::auth::AuthService>,
     ) -> Self {
         Self {
             database,
@@ -260,6 +332,8 @@ impl UserAdminService {
             credit_runtime,
             secret_encryption,
             timezone,
+            #[cfg(not(test))]
+            auth,
         }
     }
 
@@ -323,6 +397,7 @@ impl UserAdminService {
         Ok(())
     }
 
+    #[cfg(test)]
     pub async fn create_user(
         &self,
         request: CreateUserRequest,
@@ -333,6 +408,7 @@ impl UserAdminService {
             .map_err(|_| UserAdminError::MutationTask)?
     }
 
+    #[cfg(test)]
     async fn create_user_owned(
         &self,
         request: CreateUserRequest,
@@ -362,7 +438,18 @@ impl UserAdminService {
     }
 
     pub async fn get_user(&self, user_id: i64) -> Result<UserView, UserAdminError> {
-        UserView::from_snapshot(UserRepository::get(&self.database, user_id).await?)
+        let mut view =
+            UserView::from_snapshot(UserRepository::get(&self.database, user_id).await?)?;
+        #[cfg(not(test))]
+        {
+            let credential =
+                cyder_database::user_auth::UserAuthRepository::summary(&self.database, user_id)
+                    .await?;
+            view.role = credential.role;
+            view.has_password = credential.has_password;
+            view.credential_revision = credential.credential_revision;
+        }
+        Ok(view)
     }
 
     pub async fn adjust_wallet(
@@ -492,12 +579,22 @@ impl UserAdminService {
 
     pub async fn search_users(&self, search: UserSearch) -> Result<UserPage, UserAdminError> {
         let page = UserRepository::search(&self.database, search).await?;
+        let mut items = page
+            .users
+            .into_iter()
+            .map(UserView::from_snapshot)
+            .collect::<Result<Vec<_>, _>>()?;
+        #[cfg(not(test))]
+        for item in &mut items {
+            let credential =
+                cyder_database::user_auth::UserAuthRepository::summary(&self.database, item.id)
+                    .await?;
+            item.role = credential.role;
+            item.has_password = credential.has_password;
+            item.credential_revision = credential.credential_revision;
+        }
         Ok(UserPage {
-            items: page
-                .users
-                .into_iter()
-                .map(UserView::from_snapshot)
-                .collect::<Result<_, _>>()?,
+            items,
             total: page.total,
         })
     }
@@ -533,7 +630,7 @@ impl UserAdminService {
             .await?;
         let snapshot = UserRepository::get(&self.database, user_id).await?;
         self.publish_wallet(&snapshot).await?;
-        UserView::from_snapshot(snapshot)
+        self.get_user(user_id).await
     }
 
     pub async fn list_keys(

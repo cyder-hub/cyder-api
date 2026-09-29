@@ -17,7 +17,6 @@ pub const CYDER_MANAGER_AUTH_BROWSER_ORIGIN_ENV: &str = "CYDER_MANAGER_AUTH_BROW
 pub const ALLOWED_CONFIG_ENV_VARS: &[&str] = &[
     CYDER_HOST_ENV,
     CYDER_PORT_ENV,
-    CYDER_BASE_PATH_ENV,
     CYDER_LOG_LEVEL_ENV,
     CYDER_TIMEZONE_ENV,
     CYDER_MANAGER_AUTH_BROWSER_ORIGIN_ENV,
@@ -55,6 +54,11 @@ impl EnvironmentConfigSource {
     }
 
     fn from_environment(environment: SystemEnvironment) -> Result<Self, EnvironmentConfigError> {
+        if environment.value(CYDER_BASE_PATH_ENV).is_some() {
+            return Err(EnvironmentConfigError::Retired {
+                name: CYDER_BASE_PATH_ENV,
+            });
+        }
         let mut source = Self {
             overrides: Vec::new(),
             ignored: ignored_environment_variables(&environment),
@@ -62,7 +66,6 @@ impl EnvironmentConfigSource {
 
         insert_string_env(&mut source, &environment, CYDER_HOST_ENV, "host")?;
         insert_port_env(&mut source, &environment)?;
-        insert_base_path_env(&mut source, &environment)?;
         insert_log_level_env(&mut source, &environment)?;
         insert_timezone_env(&mut source, &environment)?;
         insert_string_env(
@@ -82,6 +85,9 @@ impl EnvironmentConfigSource {
 
 #[derive(Debug, Clone)]
 pub enum EnvironmentConfigError {
+    Retired {
+        name: &'static str,
+    },
     NonUnicode {
         name: &'static str,
     },
@@ -94,6 +100,10 @@ pub enum EnvironmentConfigError {
 impl fmt::Display for EnvironmentConfigError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Retired { name } => write!(
+                formatter,
+                "environment variable {name} is retired; remove it and use fixed /app, /api, and /ai routes"
+            ),
             Self::NonUnicode { name } => {
                 write!(
                     formatter,
@@ -230,27 +240,6 @@ fn insert_port_env(
     Ok(())
 }
 
-fn insert_base_path_env(
-    source: &mut EnvironmentConfigSource,
-    environment: &SystemEnvironment,
-) -> Result<(), EnvironmentConfigError> {
-    let Some(raw) = read_non_empty_string(source, environment, CYDER_BASE_PATH_ENV)? else {
-        return Ok(());
-    };
-    if !raw.starts_with('/') {
-        return Err(EnvironmentConfigError::InvalidValue {
-            name: CYDER_BASE_PATH_ENV,
-            expected: "a path starting with /",
-        });
-    }
-    source.overrides.push(EnvironmentOverride {
-        name: CYDER_BASE_PATH_ENV,
-        path: "base_path",
-        value: Value::String(raw),
-    });
-    Ok(())
-}
-
 fn insert_log_level_env(
     source: &mut EnvironmentConfigSource,
     environment: &SystemEnvironment,
@@ -339,11 +328,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn allowlisted_environment_source_maps_only_the_six_canonical_fields() {
+    fn allowlisted_environment_source_maps_only_the_five_canonical_fields() {
         let source = source_from_pairs(&[
             (CYDER_HOST_ENV, "127.0.0.1"),
             (CYDER_PORT_ENV, "9000"),
-            (CYDER_BASE_PATH_ENV, "/gateway"),
             (CYDER_LOG_LEVEL_ENV, "DEBUG"),
             (CYDER_TIMEZONE_ENV, "Asia/Shanghai"),
             (
@@ -360,7 +348,6 @@ mod tests {
                 .map(|item| (item.name, item.path))
                 .collect::<Vec<_>>(),
             vec![
-                (CYDER_BASE_PATH_ENV, "base_path"),
                 (CYDER_HOST_ENV, "host"),
                 (CYDER_LOG_LEVEL_ENV, "log_level"),
                 (
@@ -373,6 +360,15 @@ mod tests {
         );
         assert_eq!(source.ignored.len(), 1);
         assert_eq!(source.ignored[0].name, "CYDER_DB_URL");
+    }
+
+    #[test]
+    fn retired_base_path_variable_fails_even_when_empty() {
+        for value in ["", "/ai", "/gateway"] {
+            let error = source_from_pairs(&[(CYDER_BASE_PATH_ENV, value)]).unwrap_err();
+            assert!(matches!(error, EnvironmentConfigError::Retired { .. }));
+            assert!(error.to_string().contains("/app, /api, and /ai"));
+        }
     }
 
     #[test]

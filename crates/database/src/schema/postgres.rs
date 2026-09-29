@@ -450,8 +450,9 @@ diesel::table! {
 }
 
 diesel::table! {
-    manager_auth_instance (id) {
+    user_auth_session (id) {
         id -> Int8,
+        user_id -> Int8,
         current_refresh_jti -> Text,
         refresh_generation -> Int8,
         session_version -> Int8,
@@ -467,23 +468,21 @@ diesel::table! {
 }
 
 diesel::table! {
-    manager_credential (singleton_id) {
-        singleton_id -> Int2,
-        password_verifier -> Text,
-        credential_epoch -> Text,
-        totp_secret_ciphertext -> Nullable<Bytea>,
-        totp_secret_nonce -> Nullable<Bytea>,
-        totp_secret_format_version -> Nullable<Int4>,
-        totp_secret_key_fingerprint -> Nullable<Text>,
-        totp_last_accepted_step -> Nullable<Int8>,
-        totp_enabled_at -> Nullable<Int8>,
-        created_at -> Int8,
-        updated_at -> Int8,
+    user_totp (user_id) {
+        user_id -> Int8,
+        secret_ciphertext -> Bytea,
+        secret_nonce -> Bytea,
+        secret_format_version -> Int4,
+        secret_key_fingerprint -> Text,
+        last_accepted_step -> Int8,
+        enabled_at -> Int8,
+        binding_version -> Text,
     }
 }
 
 diesel::table! {
-    manager_totp_recovery_code (code_id) {
+    user_totp_recovery_code (user_id, code_id) {
+        user_id -> Int8,
         code_id -> Text,
         code_verifier -> Text,
         created_at -> Int8,
@@ -1328,6 +1327,12 @@ diesel::table! {
         revision -> Int8,
         created_at -> Int8,
         updated_at -> Int8,
+        role -> Text,
+        password_verifier -> Nullable<Text>,
+        credential_epoch -> Text,
+        credential_revision -> Int8,
+        credential_created_at -> Nullable<Int8>,
+        credential_updated_at -> Nullable<Int8>,
     }
 }
 
@@ -1379,6 +1384,9 @@ diesel::joinable!(request_record_detail -> request_record (request_record_id));
 diesel::joinable!(request_transform_issue_projection -> request_record (request_record_id));
 diesel::joinable!(request_transform_segment_projection -> request_record (request_record_id));
 diesel::joinable!(request_usage_fact -> request_record (request_record_id));
+diesel::joinable!(user_auth_session -> users (user_id));
+diesel::joinable!(user_totp -> users (user_id));
+diesel::joinable!(user_totp_recovery_code -> user_totp (user_id));
 
 diesel::allow_tables_to_appear_in_same_query!(
     api_key,
@@ -1412,9 +1420,9 @@ diesel::allow_tables_to_appear_in_same_query!(
     logical_model,
     logical_model_version,
     logical_model_version_capability,
-    manager_auth_instance,
-    manager_credential,
-    manager_totp_recovery_code,
+    user_auth_session,
+    user_totp,
+    user_totp_recovery_code,
     metric_http_status_rollup_minute,
     metric_ingested_request_record,
     metric_request_rollup_minute,

@@ -5,6 +5,7 @@ mod password;
 mod persistence;
 mod session;
 mod totp;
+mod user;
 
 pub use credential::{ExpectedManagerTotpState, MANAGER_ID, MANAGER_SUBJECT};
 pub use password::{PasswordPolicyError, normalize_password};
@@ -16,7 +17,6 @@ pub use persistence::{
     validate_manager_credential_epoch, validate_manager_credential_fields,
     validate_manager_recovery_code_record, validate_manager_totp_envelope,
 };
-#[cfg(any(test, feature = "test-support"))]
 pub use session::SECRET_GOVERNANCE_REAUTH_TTL_SEC;
 pub use session::{
     BootstrapStatus, ManagerReauthEvidence, ManagerSecretGovernanceReauth, ManagerTotpPublicState,
@@ -28,4 +28,8 @@ pub use totp::{
     MANAGER_TOTP_PERIOD_SEC, ManagerTotpPrimitiveError, generate_manager_totp_provisioning,
     generate_manager_totp_recovery_codes, match_manager_totp_step,
     normalize_manager_totp_recovery_code, validate_manager_totp_code, validate_manager_totp_secret,
+};
+pub use user::{
+    PasswordChangeError, UserCredentialRecord, UserCredentialState, UserCredentialStateError,
+    normalize_password_change,
 };

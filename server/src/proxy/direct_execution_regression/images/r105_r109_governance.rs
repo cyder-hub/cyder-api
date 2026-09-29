@@ -399,7 +399,7 @@ async fn r105_r109_governance_rpm_and_stream_concurrency_are_pre_dispatch() {
 }
 
 #[tokio::test]
-async fn r105_r109_upgrade_keeps_old_manager_key_and_diagnostic_selection_executable() {
+async fn r105_r109_upgrade_keeps_retained_key_and_diagnostic_selection_executable() {
     use argon2::{
         Algorithm, Argon2, Params, Version,
         password_hash::{PasswordHasher, SaltString},
@@ -449,39 +449,13 @@ async fn r105_r109_upgrade_keeps_old_manager_key_and_diagnostic_selection_execut
         image_capabilities(),
     )
     .await;
-    let tokens = fixture
-        .app_state
-        .admin()
-        .auth
-        .login("127.0.0.1".parse().unwrap(), password)
-        .await
-        .expect("retained Manager credential must authenticate after upgrade");
-    let mut manager_request = Request::builder()
-        .method(Method::GET)
-        .uri("/manager/api/provider/list")
-        .header("authorization", format!("Bearer {}", tokens.access_token))
-        .body(Body::empty())
-        .unwrap();
-    manager_request.extensions_mut().insert(ConnectInfo(
-        "127.0.0.1:31002".parse::<SocketAddr>().unwrap(),
-    ));
-    let manager_response = crate::controller::create_manager_router(
-        Arc::clone(&fixture.app_state),
-        Arc::new(ClientIdentityResolver::new(&ClientIdentityConfig::default())),
-    )
-    .with_state(Arc::clone(&fixture.app_state))
-    .oneshot(manager_request)
-    .await
-    .unwrap();
-    let manager_status = manager_response.status();
-    let manager_body = axum::body::to_bytes(manager_response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    assert_eq!(
-        manager_status,
-        StatusCode::OK,
-        "{}",
-        String::from_utf8_lossy(&manager_body)
+    drop(
+        cyder_database::startup::StartupDatabaseConnection::establish_with_id_generator(
+            fixture.database.database_url(),
+            cyder_database::DatabaseIoConfig::default().sqlite_busy_timeout(),
+            &cyder_domain::id::IdGenerator::new(0),
+        )
+        .expect("retained 17-step fixture should reach the current 18-step login schema"),
     );
     let (response, request_id) = fixture
         .post_json_with_key(

@@ -8,7 +8,7 @@ becomes effective, without republishing each card.
 
 ## Configure one schedule and several cards
 
-1. Open **Pricing → Pricing Schedules** (`/ai/manager/ui/pricing-schedule`).
+1. Open **Pricing → Pricing Schedules** (`/app/admin/pricing-schedule`).
    Create a schedule with a name, `name_key`, IANA timezone, one or more base
    rules, and an effective time. Each base rule has a day kind and one or more
    intervals. The UI accepts `24:00` as an end time.
@@ -76,7 +76,7 @@ new periodic version. The editor blocks a periodic submission without a
 schedule. Existing versions and already settled costs are never rewritten.
 
 Use **Pricing → Rate Cards → Legacy schedule check**
-(`/ai/manager/ui/rate-card/legacy-schedule-check`) after conversion. The
+(`/app/admin/rate-card/legacy-schedule-check`) after conversion. The
 read-only check scans every card and version in one database snapshot, including
 archived or unbound cards. `CURRENT` and uncancelled `FUTURE` V2 inline
 periodic versions block configuration transition. `HISTORICAL` and
@@ -94,7 +94,7 @@ legacy blockers do not prevent deploying this transition.
 ## API and ownership
 
 All paths below are under the configured Manager API base (normally
-`/ai/manager/api`) and require Manager authentication. The schedule API offers
+`/api/admin`) and require Manager authentication. The schedule API offers
 `GET /pricing-schedule/list`, `POST /pricing-schedule/`,
 `GET|PUT /pricing-schedule/{id}`, `POST /pricing-schedule/{id}/version`,
 `POST /pricing-schedule/{id}/version/{version_id}/cancel`, and

@@ -1,10 +1,48 @@
-//! Downstream User identity and governance. Manager authentication remains a
-//! separate concern; a User has no login, permissions, or model memberships.
+//! Shared User identity and downstream governance. Login credential state is
+//! kept in `auth`, outside the business User DTO.
 
 use std::{fmt, str::FromStr, time::Duration};
 
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use thiserror::Error;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UserRole {
+    Admin,
+    User,
+}
+
+impl UserRole {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Admin => "admin",
+            Self::User => "user",
+        }
+    }
+
+    pub const fn is_admin(self) -> bool {
+        matches!(self, Self::Admin)
+    }
+}
+
+impl FromStr for UserRole {
+    type Err = UserError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "admin" => Ok(Self::Admin),
+            "user" => Ok(Self::User),
+            _ => Err(UserError::InvalidRole),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for UserRole {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::from_str(&String::deserialize(deserializer)?).map_err(D::Error::custom)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
@@ -151,6 +189,7 @@ impl<'de> Deserialize<'de> for UserGovernancePolicy {
 pub struct UserRoot {
     id: i64,
     username: Username,
+    role: UserRole,
     nickname: String,
     is_enabled: bool,
     governance: UserGovernancePolicy,
@@ -163,6 +202,7 @@ pub struct UserRoot {
 pub struct UserRootState {
     pub id: i64,
     pub username: String,
+    pub role: UserRole,
     pub nickname: String,
     pub is_enabled: bool,
     pub rate_limit_rpm: Option<i32>,
@@ -200,6 +240,7 @@ impl UserRoot {
         Self::from_state(UserRootState {
             id,
             username: username.into(),
+            role: UserRole::User,
             nickname: nickname.into(),
             is_enabled: true,
             rate_limit_rpm: None,
@@ -208,6 +249,32 @@ impl UserRoot {
             created_at: now,
             updated_at: now,
         })
+    }
+
+    pub fn create_admin_for_bootstrap(
+        id: i64,
+        nickname: impl Into<String>,
+        now: i64,
+    ) -> Result<Self, UserError> {
+        Self::from_state(UserRootState {
+            id,
+            username: "admin".into(),
+            role: UserRole::Admin,
+            nickname: nickname.into(),
+            is_enabled: true,
+            rate_limit_rpm: None,
+            max_concurrent_requests: None,
+            revision: 0,
+            created_at: now,
+            updated_at: now,
+        })
+    }
+
+    pub fn from_migrated_admin_state(state: UserRootState) -> Result<Self, UserError> {
+        if state.role != UserRole::Admin || state.username != "admin" {
+            return Err(UserError::InvalidRole);
+        }
+        Self::from_state(state)
     }
 
     pub fn from_state(state: UserRootState) -> Result<Self, UserError> {
@@ -221,9 +288,13 @@ impl UserRoot {
         if state.revision < 0 || state.created_at < 0 || state.updated_at < state.created_at {
             return Err(UserError::InvalidState);
         }
+        if state.role.is_admin() && !state.is_enabled {
+            return Err(UserError::AdminCannotBeDisabled);
+        }
         Ok(Self {
             id: state.id,
             username: identity.username,
+            role: state.role,
             nickname: state.nickname,
             is_enabled: state.is_enabled,
             governance,
@@ -237,6 +308,7 @@ impl UserRoot {
         UserRootState {
             id: self.id,
             username: self.username.as_str().to_owned(),
+            role: self.role,
             nickname: self.nickname.clone(),
             is_enabled: self.is_enabled,
             rate_limit_rpm: self.governance.rate_limit_rpm,
@@ -256,6 +328,10 @@ impl UserRoot {
 
     pub const fn id(&self) -> i64 {
         self.id
+    }
+
+    pub const fn role(&self) -> UserRole {
+        self.role
     }
 
     pub fn nickname(&self) -> &str {
@@ -294,6 +370,9 @@ impl UserRoot {
         if now < self.updated_at {
             return Err(UserError::InvalidState);
         }
+        if self.role.is_admin() && !draft.is_enabled {
+            return Err(UserError::AdminCannotBeDisabled);
+        }
         validate_nickname(&draft.nickname)?;
         let governance = UserGovernancePolicy::try_new(
             self.id,
@@ -312,6 +391,7 @@ impl UserRoot {
             next: Self {
                 id: self.id,
                 username: self.username.clone(),
+                role: self.role,
                 nickname: draft.nickname,
                 is_enabled: draft.is_enabled,
                 governance,
@@ -332,6 +412,9 @@ impl UserRoot {
                 ..
             } => {
                 self.assert_identity(next.id, next.username.as_str())?;
+                if self.role != next.role {
+                    return Err(UserError::RoleImmutable);
+                }
                 let expected = self.plan_update(
                     *expected_revision,
                     next.updated_at,
@@ -458,6 +541,12 @@ pub enum UserError {
     InvalidId,
     #[error("username must match [a-z0-9_-]{{1,64}} exactly")]
     InvalidUsername,
+    #[error("User role must be admin or user")]
+    InvalidRole,
+    #[error("the sole administrator cannot be disabled")]
+    AdminCannotBeDisabled,
+    #[error("User role cannot be changed")]
+    RoleImmutable,
     #[error("nickname must contain non-whitespace text")]
     InvalidNickname,
     #[error("User RPM limit must be a positive integer")]

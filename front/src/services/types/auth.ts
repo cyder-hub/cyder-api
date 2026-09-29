@@ -1,7 +1,7 @@
 // ========== Auth Types ==========
-export interface User {
-  username: string;
-}
+import type { AccountSubject } from "../accountScope";
+
+export type User = AccountSubject;
 
 export type ManagerTotpState = "disabled" | "enabled" | "unavailable";
 
@@ -12,23 +12,22 @@ export type ManagerReauthEvidence =
   | "recovery_totp";
 
 export interface ManagerReauthStatus {
-  scope: "secret_governance";
-  method: ManagerReauthEvidence;
+  scope: "logout_all" | "change_password" | "user_create" | "user_password_reset" | "totp_manage" | "secret_governance";
+  method: "password" | "totp";
+  approval_ticket: string;
   verified_until: number;
 }
 
 export interface ManagerAuthAccess {
   access_token: string;
-  totp_state: ManagerTotpState;
-  reauth: ManagerReauthStatus | null;
+  subject: AccountSubject;
 }
 
 export type ManagerPasswordLoginResult =
   | {
       state: "authenticated";
       access_token: string;
-      totp_state: "disabled";
-      reauth: ManagerReauthStatus;
+      subject: AccountSubject;
     }
   | {
       state: "totp_required";
@@ -44,7 +43,7 @@ export interface ManagerTotpSetup {
 }
 
 export interface ManagerTotpRecoverySetup {
-  recovery_challenge: string;
+  setup_challenge: string;
   manual_secret: string;
   otpauth_uri: string;
   expires_in: number;
@@ -59,7 +58,7 @@ export interface ManagerTotpRecoveryResult extends ManagerAuthAccess {
 }
 
 export interface ManagerTotpStatus {
-  state: ManagerTotpState;
+  enabled: boolean;
   enabled_at?: number;
 }
 
@@ -68,11 +67,11 @@ export interface LogoutAllResult {
 }
 
 export type ManagerReauthRequest =
-  | { method: "password"; password: string }
-  | { method: "totp"; totp_code: string };
+  | { scope: ManagerReauthStatus["scope"]; method: "password"; password: string }
+  | { scope: ManagerReauthStatus["scope"]; method: "totp"; totp_code: string };
 
 export type ManagerBootstrapState = "uninitialized" | "ready";
 
 export interface ManagerBootstrapStatus {
-  state: ManagerBootstrapState;
+  initialized: boolean;
 }

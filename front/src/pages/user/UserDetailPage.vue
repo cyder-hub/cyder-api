@@ -11,10 +11,10 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import CreditMoneyInput from "@/pages/api-key/components/CreditMoneyInput.vue";
-import CreditPlanFields from "@/pages/api-key/components/CreditPlanFields.vue";
-import { buildCreditAdjustmentPayload, buildCreditPlanPayload, emptyCreditPlanDraft, formatCreditAmount, newCreditOperationId, planDraftFromPlan, type CreditPlanDraft } from "@/pages/api-key/composables/creditAccountState";
-import { adjustUserWallet, disableUserPlan, getUser, getUserKey, getUserPlan, listUserKeys, replaceUserPlan, revealUserKey, revokeUserKey, rotateUserKey, setUserKeySecret, updateUser } from "@/services/users";
+import CreditMoneyInput from "@/components/credit/CreditMoneyInput.vue";
+import CreditPlanFields from "@/components/credit/CreditPlanFields.vue";
+import { buildCreditAdjustmentPayload, buildCreditPlanPayload, emptyCreditPlanDraft, formatCreditAmount, newCreditOperationId, planDraftFromPlan, type CreditPlanDraft } from "@/composables/creditAccountState";
+import { adjustUserWallet, disableUserPlan, getUser, getUserKey, getUserPlan, listUserKeys, replaceUserPlan, resetUserPassword, revealUserKey, revokeUserKey, rotateUserKey, setUserKeySecret, updateUser } from "@/services/users";
 import { getUsageStatistics, resolveStatisticsRange } from "@/services/statistics";
 import { isManagerReauthCancelled } from "@/services/managerReauth";
 import { useAuthStore } from "@/store/authStore";
@@ -27,6 +27,7 @@ import { tokenValueState } from "@/utils/statisticsPresentation";
 import { normalizeError } from "@/utils/error";
 import { buildUserUpdate } from "./userState";
 import UserKeyDialog from "./UserKeyDialog.vue";
+import OneTimeUserPasswordDialog from "./OneTimeUserPasswordDialog.vue";
 
 const { t, locale } = useI18n();
 const route = useRoute();
@@ -62,6 +63,9 @@ const keyDrawerOpen = ref(false);
 const issued = ref<UserKeyIssued | null>(null);
 const setSecretOpen = ref(false);
 const newSecret = ref("");
+const issuedPassword = ref<string | null>(null);
+const resetOutcomeUnknown = ref(false);
+const resetError = ref(false);
 const KEY_PAGE_SIZE = 20;
 const usageTokens = computed(() => {
   const token = usage.value?.token;
@@ -131,13 +135,36 @@ async function reloadKeys() { keys.value = await listUserKeys(userId.value, KEY_
 async function saveUser() {
   if (!user.value) return;
   let payload;
-  try { payload = buildUserUpdate({ revision: user.value.revision, nickname: nickname.value, isEnabled: enabled.value, rpm: rpm.value, concurrency: concurrency.value }); }
+  try { payload = buildUserUpdate({ revision: user.value.revision, nickname: nickname.value, isEnabled: user.value.role === "admin" ? true : enabled.value, rpm: rpm.value, concurrency: concurrency.value }); }
   catch (cause) { toastController.error(t(cause instanceof Error && cause.message === "INVALID_LIMIT" ? "userPage.invalidLimit" : "userPage.invalidNickname")); return; }
   busy.value = true;
-  try { syncUser(await updateUser(userId.value, payload)); toastController.success(t(enabled.value ? "userPage.userEnabledSaved" : "userPage.userDisabledSaved")); }
+  try { syncUser(await updateUser(userId.value, payload)); toastController.success(t(payload.is_enabled ? "userPage.userEnabledSaved" : "userPage.userDisabledSaved")); }
   catch (cause) { toastController.error(normalizeError(cause, t("common.unknownError")).message); }
   finally { busy.value = false; }
 }
+async function resetPassword() {
+  if (!user.value || user.value.role === "admin") return;
+  busy.value = true;
+  resetError.value = false;
+  try {
+    const result = await resetUserPassword(user.value.id, user.value.credential_revision);
+    issuedPassword.value = result.password;
+    resetOutcomeUnknown.value = false;
+    try { await reloadUser(); }
+    catch { resetError.value = true; }
+  } catch (cause) {
+    if (!isManagerReauthCancelled(cause)) {
+      resetOutcomeUnknown.value = true;
+      try { await reloadUser(); resetError.value = false; }
+      catch { resetError.value = true; }
+    }
+  } finally { busy.value = false; }
+}
+async function refreshPasswordStatus() {
+  try { await reloadUser(); resetError.value = false; }
+  catch { resetError.value = true; }
+}
+function closeIssuedPassword() { issuedPassword.value = null; }
 function openWallet() { operationId.value = newCreditOperationId(); adjustmentOperation.value = "ADD"; adjustmentAmount.value = ""; adjustmentReason.value = ""; walletOpen.value = true; }
 async function adjustWallet() {
   let payload;
@@ -219,8 +246,8 @@ async function copySecret() {
 }
 function keyPageChange(delta: number) { keyPage.value += delta; void reloadKeys(); }
 watch(userId, () => { keyPage.value = 0; void load(); });
-watch(() => authStore.lifecycle, (lifecycle) => { if (lifecycle === "anonymous") { issued.value = null; newSecret.value = ""; } });
-onBeforeRouteLeave(() => { issued.value = null; newSecret.value = ""; usageController?.abort(); });
+watch(() => authStore.lifecycle, (lifecycle) => { if (lifecycle === "anonymous") { issued.value = null; newSecret.value = ""; issuedPassword.value = null; } });
+onBeforeRouteLeave(() => { issued.value = null; newSecret.value = ""; issuedPassword.value = null; usageController?.abort(); });
 onUnmounted(() => usageController?.abort());
 onMounted(load);
 </script>
@@ -237,8 +264,9 @@ onMounted(load);
           <div><Label for="detail-rpm">{{ t("userPage.rpm") }}</Label><Input id="detail-rpm" v-model="rpm" inputmode="numeric" class="mt-1" :placeholder="t('userPage.unlimited')" /><p class="mt-1 text-xs text-gray-500">{{ t("userPage.blankUnlimited") }}</p></div>
           <div><Label for="detail-concurrency">{{ t("userPage.concurrency") }}</Label><Input id="detail-concurrency" v-model="concurrency" inputmode="numeric" class="mt-1" :placeholder="t('userPage.unlimited')" /><p class="mt-1 text-xs text-gray-500">{{ t("userPage.blankUnlimited") }}</p></div>
         </div>
-        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><div class="flex items-center gap-3"><Switch id="detail-enabled" v-model="enabled" /><Label for="detail-enabled">{{ t("userPage.enabled") }}</Label><span class="text-xs text-gray-500">{{ t("userPage.enabledHelp") }}</span></div><Button :disabled="busy" @click="saveUser">{{ t("userPage.save") }}</Button></div>
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><div v-if="user.role !== 'admin'" class="flex items-center gap-3"><Switch id="detail-enabled" v-model="enabled" /><Label for="detail-enabled">{{ t("userPage.enabled") }}</Label><span class="text-xs text-gray-500">{{ t("userPage.enabledHelp") }}</span></div><Button :disabled="busy" @click="saveUser">{{ t("userPage.save") }}</Button></div>
       </section>
+      <section class="space-y-3 rounded-xl border border-gray-200 p-4 sm:p-5"><div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><div><h2 class="text-base font-semibold">{{ t("userPage.loginCredential") }}</h2><p class="mt-1 text-sm" :class="user.has_password ? 'text-gray-600' : 'text-amber-700'">{{ t(user.has_password ? 'userPage.passwordReady' : 'userPage.passwordMissing') }}</p><p class="text-xs text-gray-500">{{ t("userPage.credentialRevision", { revision: user.credential_revision }) }}</p></div><Button v-if="user.role !== 'admin'" variant="outline" :disabled="busy || resetError" @click="resetPassword">{{ t(user.has_password ? 'userPage.resetPassword' : 'userPage.initializePassword') }}</Button></div><div v-if="resetOutcomeUnknown" role="alert" class="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><p>{{ t(resetError ? 'userPage.resetStatusUnavailable' : 'userPage.resetUnknown') }}</p><Button variant="outline" size="sm" :disabled="busy" @click="refreshPasswordStatus">{{ t("userPage.checkAgain") }}</Button></div></section>
       <section class="space-y-4 rounded-xl border border-gray-200 p-4 sm:p-5"><div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><h2 class="text-base font-semibold">{{ t("userPage.wallet") }}</h2><p class="mt-1 text-2xl font-semibold tabular-nums">{{ formatCreditAmount(user.wallet.available_amount_micros, user.wallet.currency_code, user.wallet.available_sub_micro_nonzero) }}</p><p class="mt-1 text-xs text-gray-500">{{ t("userPage.consumed") }}: {{ formatCreditAmount(user.wallet.consumed_amount_micros, user.wallet.currency_code, user.wallet.consumed_sub_micro_nonzero) }}</p></div><Button variant="outline" @click="openWallet">{{ t("userPage.adjustWallet") }}</Button></div>
         <p v-if="user.wallet.is_negative" class="text-sm text-red-700">{{ t("userPage.negativeBalance") }}</p><p v-if="user.wallet.unknown_exposure_count" class="text-xs text-amber-700">{{ t("userPage.unknownExposure", { count: user.wallet.unknown_exposure_count }) }}</p>
       </section>
@@ -269,6 +297,7 @@ onMounted(load);
       <Drawer :open="keyDrawerOpen" @update:open="closeKey"><DrawerContent class="flex flex-col p-0"><DrawerHeader class="border-b border-gray-200 px-4 py-4"><DrawerTitle>{{ keyDetail?.key.name ?? t('userPage.keys') }}</DrawerTitle></DrawerHeader><div v-if="keyDetail" class="space-y-5 overflow-y-auto p-4 text-sm"><p class="font-mono text-xs text-gray-500">{{ keyDetail.key.key_prefix }}…{{ keyDetail.key.key_last4 }}</p><p>{{ t(keyDetail.key.is_enabled ? 'userPage.enabled' : 'userPage.disabled') }} · {{ t("userPage.defaultAction") }}: {{ t(keyDetail.key.default_action === 'ALLOW' ? 'userPage.allow' : 'userPage.deny') }}</p><p v-if="keyDetail.key.description" class="text-gray-600">{{ keyDetail.key.description }}</p><p v-if="keyDetail.key.expires_at" class="text-gray-600">{{ t("userPage.expiresAt") }}: {{ new Date(keyDetail.key.expires_at).toLocaleString() }}</p><div class="flex flex-wrap gap-2"><Button variant="outline" size="sm" @click="editKey">{{ t("userPage.editKey") }}</Button><Button v-if="keyDetail.key.can_reveal" variant="outline" size="sm" :disabled="busy" @click="keyAction('reveal')">{{ t("userPage.reveal") }}</Button><Button variant="outline" size="sm" :disabled="busy" @click="keyAction('rotate')">{{ t("userPage.rotate") }}</Button><Button variant="outline" size="sm" @click="newSecret = ''; setSecretOpen = true">{{ t("userPage.setSecret") }}</Button><Button variant="destructive" size="sm" :disabled="busy" @click="keyAction('revoke')">{{ t("userPage.revoke") }}</Button></div><section class="border-t border-gray-200 pt-4"><h3 class="font-medium">{{ t("userPage.acl") }}</h3><p v-if="!keyDetail.acl_rules.length" class="mt-2 text-gray-500">{{ t("userPage.noRules") }}</p><div v-for="rule in keyDetail.acl_rules" :key="rule.rule_order" class="mt-2 rounded border border-gray-200 p-2 text-xs">{{ rule.rule_order }}. {{ rule.effect }} · {{ rule.target_kind }} · {{ rule.provider_id ?? rule.model_id ?? rule.logical_model_id }} · {{ t(rule.is_enabled ? 'userPage.enabled' : 'userPage.disabled') }}</div></section></div></DrawerContent></Drawer>
       <Dialog :open="issued !== null" @update:open="() => undefined"><DialogContent layer="nested" :show-close-button="false" @escape-key-down.prevent @pointer-down-outside.prevent @interact-outside.prevent><DialogHeader><DialogTitle>{{ t("userPage.secretTitle") }}</DialogTitle></DialogHeader><p class="text-sm text-gray-500">{{ t(issued?.key.can_reveal ? 'userPage.secretRecoverable' : 'userPage.secretOneTime') }}</p><Textarea v-if="issued" :model-value="issued.api_key" readonly class="font-mono" /><DialogFooter><Button variant="outline" @click="copySecret">{{ t("userPage.copy") }}</Button><Button @click="issued = null">{{ t("userPage.secretAcknowledge") }}</Button></DialogFooter></DialogContent></Dialog>
       <Dialog :open="setSecretOpen" @update:open="setSecretOpen = $event"><DialogContent layer="nested"><DialogHeader><DialogTitle>{{ t("userPage.setSecret") }}</DialogTitle></DialogHeader><form id="set-user-key-secret-form" @submit.prevent="saveSecret"><Label for="new-user-key-secret">{{ t("userPage.newSecret") }}</Label><Input id="new-user-key-secret" v-model="newSecret" autocomplete="off" spellcheck="false" required class="mt-1 font-mono" /></form><DialogFooter><Button variant="outline" @click="setSecretOpen = false">{{ t("common.cancel") }}</Button><Button type="submit" form="set-user-key-secret-form" :disabled="busy || !newSecret">{{ t("userPage.save") }}</Button></DialogFooter></DialogContent></Dialog>
+      <OneTimeUserPasswordDialog :username="user?.username ?? ''" :password="issuedPassword" @close="closeIssuedPassword" />
     </template>
   </CrudPageLayout>
 </template>

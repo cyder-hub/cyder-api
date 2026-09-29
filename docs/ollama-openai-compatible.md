@@ -47,8 +47,8 @@ The code-owned endpoints resolve from the API root, so the normal targets are
 
 This is an operator check, not an automated release gate. It must traverse a
 Cyder downstream route. Set `CYDER_URL` to the server origin and
-`CYDER_API_KEY` to an issued downstream API key. With the default
-`base_path: /ai`:
+`CYDER_API_KEY` to an issued downstream API key. The gateway root is fixed at
+`/ai`:
 
 ```bash
 curl -sS "$CYDER_URL/ai/openai/v1/chat/completions" \

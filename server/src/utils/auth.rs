@@ -20,6 +20,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::config::CONFIG;
+#[cfg(test)]
 use crate::service::admin::auth::AccessCredentialError;
 use crate::service::app_state::AppState;
 use cyder_domain::auth::{MANAGER_ID, MANAGER_SUBJECT};
@@ -198,6 +199,7 @@ pub struct ManagerAuthContext {
     pub expires_at: i64,
     pub credential_epoch: Uuid,
     pub token: String,
+    pub secret_governance_approved: bool,
 }
 
 pub fn get_current_timestamp() -> i64 {
@@ -355,6 +357,7 @@ pub fn decode_access_token(token: &str) -> Result<ManagerAuthContext, JwtError> 
         issued_at: result.iat as i64,
         expires_at: result.exp as i64,
         credential_epoch,
+        secret_governance_approved: false,
     })
 }
 
@@ -479,6 +482,7 @@ fn log_access_rejected(reason: &str) {
     );
 }
 
+#[cfg(test)]
 pub async fn authorization_access_middleware(
     State(app_state): State<Arc<AppState>>,
     mut req: Request,
@@ -489,6 +493,7 @@ pub async fn authorization_access_middleware(
     Ok(next.run(req).await)
 }
 
+#[cfg(test)]
 pub fn validate_access_headers(
     app_state: &AppState,
     headers: &HeaderMap,
@@ -530,6 +535,50 @@ pub fn validate_access_headers(
             }
         })?;
     Ok(token_data)
+}
+
+pub async fn authorization_user_admin_middleware(
+    State(app_state): State<Arc<AppState>>,
+    mut req: Request,
+    next: Next,
+) -> Result<Response<Body>, Response<Body>> {
+    use crate::service::auth::{AdminReauthScope, UserSessionError};
+    let token = extract_bearer_token_from_headers(req.headers())
+        .map_err(|_| crate::controller::web_auth::session_error(UserSessionError::Invalid))?
+        .to_owned();
+    let context = app_state
+        .auth()
+        .authorize_admin(&token)
+        .await
+        .map_err(crate::controller::web_auth::session_error)?;
+    let credential_epoch = Uuid::parse_str(&context.credential_epoch)
+        .map_err(|_| crate::controller::web_auth::session_error(UserSessionError::Invalid))?;
+    let mut authorization = ManagerAuthContext {
+        manager_id: context.user_id,
+        manager_subject: context.username.as_str().to_owned(),
+        login_instance_id: context.session_id,
+        access_jti: String::new(),
+        session_version: context.session_version,
+        issued_at: get_current_timestamp(),
+        expires_at: get_current_timestamp() + ACCESS_TOKEN_ISSUE_SEC,
+        credential_epoch,
+        token: token.clone(),
+        secret_governance_approved: false,
+    };
+    if let Some(ticket) = req.headers().get("x-cyder-approval") {
+        let ticket = ticket
+            .to_str()
+            .map_err(|_| crate::controller::web_auth::session_error(UserSessionError::Forbidden))?;
+        let ticket = crate::controller::web_auth::parse_uuid(ticket)?;
+        app_state
+            .auth()
+            .consume_admin_approval(&token, AdminReauthScope::SecretGovernance, ticket)
+            .await
+            .map_err(crate::controller::web_auth::session_error)?;
+        authorization.secret_governance_approved = true;
+    }
+    req.extensions_mut().insert(authorization);
+    Ok(next.run(req).await)
 }
 
 fn access_guard_from_bearer_error(error: BearerTokenError) -> AccessGuardError {

@@ -8,10 +8,11 @@ use diesel::{
 
 use crate::{
     DatabaseInitError, DbType, ensure_sqlite_db_file, parse_db_type,
-    run_postgres_migrations_with_generator, run_postgres_source_migrations_for_test,
-    run_sqlite_migrations_with_generator, run_sqlite_source_migrations_for_test,
+    run_postgres_migrations_with_generator_and_currency, run_postgres_source_migrations_for_test,
+    run_sqlite_migrations_with_generator_and_currency, run_sqlite_source_migrations_for_test,
     validate_sqlite_schema,
 };
+use cyder_domain::credit::AccountCurrency;
 use cyder_domain::id::IdGenerator;
 
 pub struct StartupDatabaseConnection {
@@ -48,6 +49,20 @@ impl StartupDatabaseConnection {
         sqlite_busy_timeout: Duration,
         id_generator: &IdGenerator,
     ) -> Result<Self, DatabaseInitError> {
+        Self::establish_with_id_generator_and_currency(
+            db_url,
+            sqlite_busy_timeout,
+            id_generator,
+            AccountCurrency::Usd,
+        )
+    }
+
+    pub fn establish_with_id_generator_and_currency(
+        db_url: &str,
+        sqlite_busy_timeout: Duration,
+        id_generator: &IdGenerator,
+        default_currency: AccountCurrency,
+    ) -> Result<Self, DatabaseInitError> {
         match parse_db_type(db_url) {
             DbType::Postgres => {
                 let mut connection = PgConnection::establish(db_url).map_err(|source| {
@@ -55,12 +70,15 @@ impl StartupDatabaseConnection {
                         source: source.to_string(),
                     }
                 })?;
-                run_postgres_migrations_with_generator(&mut connection, id_generator).map_err(
-                    |source| DatabaseInitError::Migration {
-                        backend: "postgres",
-                        source: source.to_string(),
-                    },
-                )?;
+                run_postgres_migrations_with_generator_and_currency(
+                    &mut connection,
+                    id_generator,
+                    default_currency,
+                )
+                .map_err(|source| DatabaseInitError::Migration {
+                    backend: "postgres",
+                    source: source.to_string(),
+                })?;
                 Ok(Self {
                     backend: StartupDatabaseBackend::Postgres(connection),
                 })
@@ -82,12 +100,15 @@ impl StartupDatabaseConnection {
                         source: source.to_string(),
                     }
                 })?;
-                run_sqlite_migrations_with_generator(&mut connection, id_generator).map_err(
-                    |source| DatabaseInitError::Migration {
-                        backend: "sqlite",
-                        source: source.to_string(),
-                    },
-                )?;
+                run_sqlite_migrations_with_generator_and_currency(
+                    &mut connection,
+                    id_generator,
+                    default_currency,
+                )
+                .map_err(|source| DatabaseInitError::Migration {
+                    backend: "sqlite",
+                    source: source.to_string(),
+                })?;
                 configure_sqlite(&mut connection, &path, sqlite_busy_timeout)?;
                 verify_sqlite_foreign_keys(&mut connection, &path)?;
                 Ok(Self {
@@ -136,6 +157,65 @@ impl StartupDatabaseConnection {
                 })?;
                 configure_sqlite(&mut connection, &path, sqlite_busy_timeout)?;
                 verify_sqlite_foreign_keys(&mut connection, &path)?;
+                Ok(Self {
+                    backend: StartupDatabaseBackend::Sqlite(connection),
+                })
+            }
+        }
+    }
+
+    /// Opens an already-applied 18-step User-login candidate without invoking
+    /// the 17-step production migrator. Test fixtures own the database.
+    #[cfg(feature = "test-support")]
+    pub fn establish_user_login_candidate_for_test(
+        db_url: &str,
+    ) -> Result<Self, DatabaseInitError> {
+        const MARKER: &str = "SELECT COUNT(*) AS count FROM __diesel_schema_migrations WHERE version='20260928120000'";
+        match parse_db_type(db_url) {
+            DbType::Postgres => {
+                let mut connection = PgConnection::establish(db_url).map_err(|source| {
+                    DatabaseInitError::PostgresConnection {
+                        source: source.to_string(),
+                    }
+                })?;
+                let count = diesel::sql_query(MARKER)
+                    .get_result::<CountValue>(&mut connection)
+                    .map_err(|source| DatabaseInitError::Migration {
+                        backend: "postgres",
+                        source: source.to_string(),
+                    })?
+                    .count;
+                if count != 1 {
+                    return Err(DatabaseInitError::Migration {
+                        backend: "postgres",
+                        source: "User login candidate marker is missing".into(),
+                    });
+                }
+                Ok(Self {
+                    backend: StartupDatabaseBackend::Postgres(connection),
+                })
+            }
+            DbType::Sqlite => {
+                let path = PathBuf::from(db_url);
+                let mut connection = SqliteConnection::establish(db_url).map_err(|source| {
+                    DatabaseInitError::SqliteConnection {
+                        path,
+                        source: source.to_string(),
+                    }
+                })?;
+                let count = diesel::sql_query(MARKER)
+                    .get_result::<CountValue>(&mut connection)
+                    .map_err(|source| DatabaseInitError::Migration {
+                        backend: "sqlite",
+                        source: source.to_string(),
+                    })?
+                    .count;
+                if count != 1 {
+                    return Err(DatabaseInitError::Migration {
+                        backend: "sqlite",
+                        source: "User login candidate marker is missing".into(),
+                    });
+                }
                 Ok(Self {
                     backend: StartupDatabaseBackend::Sqlite(connection),
                 })

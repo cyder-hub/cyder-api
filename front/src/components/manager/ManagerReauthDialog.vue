@@ -15,22 +15,22 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
-  announceAuthorizationChanged,
+  getTotpStatus,
   reauthenticateManager,
-  recoverAccess,
 } from "@/services/auth";
 import { authErrorCode } from "@/services/authErrors";
 import {
-  MANAGER_REAUTH_METHOD_CHANGED_CODE,
   registerManagerReauthPresenter,
 } from "@/services/managerReauth";
 import { useAuthStore } from "@/store/authStore";
+import type { ManagerReauthStatus } from "@/services/types/auth";
 
 const { t } = useAppI18n();
 const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
 const open = ref(false);
+const scope = ref<ManagerReauthStatus["scope"]>("secret_governance");
 const password = ref("");
 const totpCode = ref("");
 const error = ref<string | null>(null);
@@ -61,9 +61,11 @@ const finish = (accepted: boolean) => {
   resolve?.(accepted);
 };
 
-const present = (): Promise<boolean> => {
+const present = (requestedScope: ManagerReauthStatus["scope"]): Promise<boolean> => {
   resetCredentials();
+  scope.value = requestedScope;
   open.value = true;
+  void getTotpStatus().catch(() => undefined);
   return new Promise<boolean>((resolve) => {
     resolvePrompt = resolve;
   });
@@ -75,16 +77,12 @@ const handleOpenChange = (nextOpen: boolean) => {
 };
 
 const errorKeyForCode = (code: number | null) => {
-  if (code === 1481) return "managerReauth.errors.passwordInvalid";
-  if (code === 1472) return "managerReauth.errors.totpInvalid";
-  if (code === 1473 || code === 1474) return "managerReauth.errors.totpWait";
-  if (code === 1475 || code === 1476) {
-    return "managerReauth.errors.rateLimited";
-  }
-  if (code === 1479) return "managerReauth.errors.unavailable";
-  if (code === MANAGER_REAUTH_METHOD_CHANGED_CODE) {
-    return "managerReauth.errors.methodChanged";
-  }
+  if (code === 1410) return authStore.totpState === "enabled"
+    ? "managerReauth.errors.totpInvalid"
+    : "managerReauth.errors.passwordInvalid";
+  if (code === 1411) return "managerReauth.errors.methodChanged";
+  if (code === 1413) return "managerReauth.errors.rateLimited";
+  if (code === 1414) return "managerReauth.errors.unavailable";
   return "managerReauth.errors.failed";
 };
 
@@ -96,26 +94,20 @@ const submit = async () => {
     const reauth =
       authStore.totpState === "enabled"
         ? await reauthenticateManager({
+            scope: scope.value,
             method: "totp",
             totp_code: totpCode.value,
           })
         : await reauthenticateManager({
+            scope: scope.value,
             method: "password",
             password: password.value,
           });
     authStore.setReauth(reauth);
-    announceAuthorizationChanged();
     finish(true);
   } catch (caught) {
     const code = authErrorCode(caught);
     resetCredentials();
-    if (code === MANAGER_REAUTH_METHOD_CHANGED_CODE) {
-      try {
-        await recoverAccess();
-      } catch {
-        // The auth recovery flow owns session failure classification.
-      }
-    }
     error.value = t(errorKeyForCode(code));
   } finally {
     isLoading.value = false;
@@ -161,7 +153,7 @@ onBeforeUnmount(() => {
       <DialogHeader class="border-b border-gray-100 px-4 py-4 sm:px-6">
         <DialogTitle>{{ t("managerReauth.title") }}</DialogTitle>
         <DialogDescription>
-          {{ t("managerReauth.description") }}
+          {{ t(`managerReauth.descriptions.${scope}`) }}
         </DialogDescription>
       </DialogHeader>
 

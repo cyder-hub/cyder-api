@@ -32,3 +32,14 @@ export function userSearchParams(mode: "name" | "prefix" | "last4", term: string
     offset: Math.max(0, page) * USER_PAGE_SIZE,
   };
 }
+import type { AccountCurrency } from "@/services/types/creditAccounts";
+import type { User } from "@/services/types/users";
+
+export function validatedDefaultCurrency(value: unknown): AccountCurrency {
+  if (value === "USD" || value === "CNY") return value;
+  throw new Error("INVALID_DEFAULT_CURRENCY");
+}
+
+export function exactUsernameMatch(users: User[], username: string): User | null {
+  return users.find((user) => user.username === username) ?? null;
+}

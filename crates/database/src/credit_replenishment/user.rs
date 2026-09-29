@@ -208,11 +208,47 @@ impl UserCreditReplenishmentRepository {
         now_ms: i64,
         draft: UserUpdateDraft,
     ) -> Result<UserReenableResult, CreditReplenishmentRepositoryError> {
+        Self::update_user_internal(database, user_id, expected_revision, now_ms, draft, false).await
+    }
+
+    /// The login schema revokes sessions with the policy write when a User is disabled.
+    pub async fn update_user_authenticated(
+        database: &DatabaseRuntime,
+        user_id: i64,
+        expected_revision: i64,
+        now_ms: i64,
+        draft: UserUpdateDraft,
+    ) -> Result<UserReenableResult, CreditReplenishmentRepositoryError> {
+        Self::update_user_internal(database, user_id, expected_revision, now_ms, draft, true).await
+    }
+
+    async fn update_user_internal(
+        database: &DatabaseRuntime,
+        user_id: i64,
+        expected_revision: i64,
+        now_ms: i64,
+        draft: UserUpdateDraft,
+        auth_revocation: bool,
+    ) -> Result<UserReenableResult, CreditReplenishmentRepositoryError> {
         let account = UserRepository::get(database, user_id).await?;
         let plan = account
             .user
             .plan_update(expected_revision, now_ms, draft.clone())
             .map_err(crate::user::UserRepositoryError::InvalidUser)?;
+        if auth_revocation && account.user.is_enabled() && !draft.is_enabled {
+            let update = UserRepository::update_with_auth_revocation(
+                database,
+                user_id,
+                expected_revision,
+                now_ms,
+                draft,
+            )
+            .await?;
+            return Ok(UserReenableResult {
+                update,
+                enable_cycle: None,
+            });
+        }
         let UserMutationPlan::Update {
             next,
             reenabled: true,

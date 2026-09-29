@@ -10,9 +10,9 @@ import type {
 } from "./types";
 
 const providerBase = (providerId: number) =>
-  `/ai/manager/api/provider/${providerId}/request-patches`;
+  `/api/admin/provider/${providerId}/request-patches`;
 const modelBase = (providerId: number, modelId: number) =>
-  `/ai/manager/api/provider/${providerId}/models/${modelId}/request-patches`;
+  `/api/admin/provider/${providerId}/models/${modelId}/request-patches`;
 
 export function listProviderRequestPatchVariants(
   providerId: number,

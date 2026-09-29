@@ -11,7 +11,7 @@ async function readSource(path) {
 }
 
 test("navigation starts with Dashboard and uses operator workflow groups", () => {
-  assert.equal(navItems[0].path, "/dashboard");
+  assert.equal(navItems[0].path, "/admin/dashboard");
   assert.equal(navItems[0].navKey, "dashboard");
   assert.equal(navItems[0].section, "operations");
   assert.deepEqual(navSectionOrder, [
@@ -28,15 +28,15 @@ test("navigation starts with Dashboard and uses operator workflow groups", () =>
   assert.equal(byPath.has("/fx-rate"), false);
   assert.equal(byPath.has("/alerts"), false);
   assert.equal(byPath.has("/notifications"), false);
-  assert.equal(byPath.get("/record")?.section, "traffic");
-  assert.equal(byPath.get("/usage-statistics")?.section, "traffic");
+  assert.equal(byPath.get("/admin/record")?.section, "traffic");
+  assert.equal(byPath.get("/admin/usage-statistics")?.section, "traffic");
   assert.equal(byPath.has("/model_route"), false);
-  assert.equal(byPath.get("/provider")?.section, "resources");
+  assert.equal(byPath.get("/admin/provider")?.section, "resources");
   assert.equal(byPath.has("/model"), false);
   assert.equal(byPath.has("/logical-model"), false);
-  assert.equal(byPath.get("/user")?.section, "resources");
+  assert.equal(byPath.get("/admin/user")?.section, "resources");
   assert.equal(byPath.has("/api_key"), false);
-  assert.equal(byPath.get("/rate-card")?.section, "governance");
+  assert.equal(byPath.get("/admin/rate-card")?.section, "governance");
   assert.equal(byPath.has("/system/portable"), false);
   assert.equal(byPath.has("/system/config"), false);
   assert.equal(byPath.has("/custom_fields"), false);
@@ -46,7 +46,7 @@ test("navigation starts with Dashboard and uses operator workflow groups", () =>
   assert.equal(navItems.some((item) => item.section === "advanced"), false);
 });
 
-test("router uses Dashboard as the default entry and defines manager route metadata", async () => {
+test("router defaults to Account while administration keeps workflow metadata", async () => {
   const routerSource = await readSource("src/router/index.ts");
 
   assert.match(routerSource, /path:\s*""[\s\S]*redirect:\s*\{\s*name:\s*"Dashboard"\s*\}/);
@@ -57,7 +57,9 @@ test("router uses Dashboard as the default entry and defines manager route metad
   assert.match(routerSource, /path:\s*"fx-rate"[\s\S]*name:\s*"FxRate"/);
   assert.match(routerSource, /name:\s*"FxRate"[\s\S]*redirect:\s*\(to\)\s*=>[\s\S]*name:\s*"Settings"[\s\S]*query:\s*to\.query/);
   assert.doesNotMatch(routerSource, /navKey:\s*"cost"/);
-  assert.match(routerSource, /to\.name === "Login"[\s\S]*next\(\{ name: "Dashboard" \}\)/);
+  assert.match(routerSource, /path: "\/"[\s\S]*redirect: \{ name: "Account" \}/);
+  assert.match(routerSource, /path: "\/admin"[\s\S]*requiresAdmin: true/);
+  assert.match(routerSource, /name: "Forbidden"/);
 
   for (const navGroup of ["operations", "traffic", "resources", "governance"]) {
     assert.match(routerSource, new RegExp(`navGroup: "${navGroup}"`));

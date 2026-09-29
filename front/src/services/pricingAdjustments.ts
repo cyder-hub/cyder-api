@@ -8,7 +8,7 @@ import type {
   StopPricingAdjustmentPayload,
 } from "./types";
 
-const PRICING_ADJUSTMENT_BASE = "/ai/manager/api/pricing-adjustment";
+const PRICING_ADJUSTMENT_BASE = "/api/admin/pricing-adjustment";
 
 export function getPricingAdjustmentList(
   query: PricingAdjustmentListQuery = {},

@@ -19,10 +19,10 @@ const isLoading = ref(false);
 const error = ref<string | null>(null);
 
 const errorKeyForCode = (code: number | null) => {
-  if (code === 1401) return "bootstrapPage.errors.alreadyInitialized";
-  if (code === 1402) return "bootstrapPage.errors.policy";
-  if (code === 1403) return "bootstrapPage.errors.busy";
-  if (code === 1404 || code === 1405) return "bootstrapPage.errors.unavailable";
+  if (code === 1420) return "bootstrapPage.errors.alreadyInitialized";
+  if (code === 1421) return "bootstrapPage.errors.policy";
+  if (code === 1422) return "bootstrapPage.errors.busy";
+  if (code === 1423) return "bootstrapPage.errors.unavailable";
   return "bootstrapPage.errors.failed";
 };
 
@@ -50,11 +50,11 @@ const handleSubmit = async () => {
   try {
     await bootstrap(validated.normalized);
     authStore.markBootstrapReady();
-    await router.replace({ name: "Dashboard" });
+    await router.replace({ name: "Account" });
   } catch (caught) {
     const code = authErrorCode(caught);
     error.value = t(errorKeyForCode(code));
-    if (code === 1401) {
+    if (code === 1420) {
       const state = await authStore.resolveBootstrapState(getBootstrapStatus, true);
       if (state === "ready") {
         await router.replace({ name: "Login" });

@@ -7,7 +7,7 @@ import type {
   UpdateModelDiagnosticSettingsPayload,
 } from "./types";
 
-const SETTINGS_URL = "/ai/manager/api/model-diagnostics/settings";
+const SETTINGS_URL = "/api/admin/model-diagnostics/settings";
 
 export function getModelDiagnosticSettings(
   signal?: AbortSignal,
@@ -21,7 +21,7 @@ export function planModelDiagnostics(
   signal?: AbortSignal,
 ): Promise<ModelDiagnosticPlan> {
   return request.post(
-    `/ai/manager/api/provider/${providerId}/diagnostics/plan`,
+    `/api/admin/provider/${providerId}/diagnostics/plan`,
     payload,
     { signal },
   );
@@ -33,7 +33,7 @@ export function executeModelDiagnostic(
   signal?: AbortSignal,
 ): Promise<ExecuteModelDiagnosticResponse> {
   return request.post(
-    `/ai/manager/api/provider/${providerId}/diagnostics/execute`,
+    `/api/admin/provider/${providerId}/diagnostics/execute`,
     { execution_credential: executionCredential },
     { signal },
   );

@@ -2,18 +2,41 @@ import { createRouter, createWebHistory } from "vue-router";
 import DefaultLayout from "@/layouts/DefaultLayout.vue";
 import LoginLayout from "@/layouts/LoginLayout.vue";
 import SettingsLayout from "@/layouts/SettingsLayout.vue";
+import AccountLayout from "@/layouts/AccountLayout.vue";
 import { useAuthStore } from "@/store/authStore";
 import { getBootstrapStatus, restoreSession } from "@/services/auth";
-import { registerLoginNavigation } from "@/services/authRuntime";
-import { decideAuthRoute, type AuthRouteKind } from "./auth-state";
+import { registerLoginNavigation, registerSubjectNavigation } from "@/services/authRuntime";
+import { decideAuthRoute, mayEnterAdminRoute, type AuthRouteKind } from "./auth-state";
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
+    { path: "/", redirect: { name: "Account" } },
     {
-      path: "/",
-      component: DefaultLayout,
+      path: "/account",
+      component: AccountLayout,
       meta: { requiresAuth: true },
+      children: [{
+        path: "",
+        name: "Account",
+        component: () => import("@/pages/account/AccountPage.vue"),
+        meta: { titleKey: "account.title" },
+      }],
+    },
+    {
+      path: "/forbidden",
+      component: AccountLayout,
+      meta: { requiresAuth: true },
+      children: [{
+        path: "",
+        name: "Forbidden",
+        component: () => import("@/pages/account/ForbiddenPage.vue"),
+      }],
+    },
+    {
+      path: "/admin",
+      component: DefaultLayout,
+      meta: { requiresAuth: true, requiresAdmin: true },
       children: [
         {
           path: "",
@@ -269,9 +292,9 @@ const router = createRouter({
       ],
     },
     {
-      path: "/settings",
+      path: "/admin/settings",
       component: SettingsLayout,
-      meta: { requiresAuth: true },
+      meta: { requiresAuth: true, requiresAdmin: true },
       children: [
         {
           path: "",
@@ -323,10 +346,20 @@ registerLoginNavigation(() => {
   }
 });
 
+registerSubjectNavigation((_subject) => {
+  const current = router.currentRoute.value;
+  if (current.name === "Login") {
+    void router.replace({ name: "Account" });
+  } else if (current.matched.some((record) => record.meta.requiresAdmin)) {
+    void router.replace({ name: "Account" });
+  }
+});
+
 router.beforeEach(async (to, _from, next) => {
   const authStore = useAuthStore();
   const bootstrapState = await authStore.resolveBootstrapState(getBootstrapStatus);
   const requiresAuth = to.matched.some((record) => record.meta.requiresAuth);
+  const requiresAdmin = to.matched.some((record) => record.meta.requiresAdmin);
   const routeKind: AuthRouteKind =
     to.name === "Bootstrap"
       ? "bootstrap"
@@ -349,8 +382,8 @@ router.beforeEach(async (to, _from, next) => {
     next({ name: "Login" });
     return;
   }
-  if (decision === "dashboard") {
-    next({ name: "Dashboard" });
+  if (decision === "account") {
+    next({ name: "Account" });
     return;
   }
   if (decision === "restore") {
@@ -363,11 +396,19 @@ router.beforeEach(async (to, _from, next) => {
       }
       return;
     }
+    if (!mayEnterAdminRoute(authStore.subject, requiresAdmin)) {
+      next({ name: "Forbidden" });
+      return;
+    }
     if (routeKind === "protected") {
       next();
     } else {
-      next({ name: "Dashboard" });
+      next({ name: "Account" });
     }
+    return;
+  }
+  if (!mayEnterAdminRoute(authStore.subject, requiresAdmin)) {
+    next({ name: "Forbidden" });
     return;
   }
   next();

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {
   USERNAME_PATTERN, USER_PAGE_SIZE, buildUserUpdate,
-  parseOptionalPositiveInteger, userSearchParams,
+  exactUsernameMatch, parseOptionalPositiveInteger, userSearchParams, validatedDefaultCurrency,
 } from "../src/pages/user/userState.ts";
 
 const read = (path) => readFile(new URL(path, import.meta.url), "utf8");
@@ -26,6 +26,37 @@ test("search uses server pagination and never converts Key search to a User ID",
   assert.deepEqual(userSearchParams("name", "alice", 2), { name: "alice", limit: USER_PAGE_SIZE, offset: 2 * USER_PAGE_SIZE });
   assert.deepEqual(userSearchParams("prefix", " cyder ", 0), { key_prefix: "cyder", limit: USER_PAGE_SIZE, offset: 0 });
   assert.deepEqual(userSearchParams("last4", "1234", 1), { key_last4: "1234", limit: USER_PAGE_SIZE, offset: USER_PAGE_SIZE });
+});
+
+test("server default currency is required and uncertain create recovery matches immutable usernames exactly", () => {
+  assert.equal(validatedDefaultCurrency("USD"), "USD");
+  assert.equal(validatedDefaultCurrency("CNY"), "CNY");
+  for (const value of [null, undefined, "", "EUR", "cny"]) assert.throws(() => validatedDefaultCurrency(value));
+  const users = [{ id: 1, username: "alice2" }, { id: 2, username: "alice" }];
+  assert.equal(exactUsernameMatch(users, "alice")?.id, 2);
+  assert.equal(exactUsernameMatch(users, "ali"), null);
+});
+
+test("User credential commands use their own approval scopes, body tickets, CAS and no auth replay", async () => {
+  const [service, page, detail, result, types] = await Promise.all([
+    read("../src/services/users.ts"), read("../src/pages/user/UserPage.vue"),
+    read("../src/pages/user/UserDetailPage.vue"), read("../src/pages/user/OneTimeUserPasswordDialog.vue"),
+    read("../src/services/types/users.ts"),
+  ]);
+  assert.match(service, /runWithManagerReauth\("user_create"[\s\S]*approval_ticket: ticket[\s\S]*noCredentialReplay/);
+  assert.match(service, /runWithManagerReauth\("user_password_reset"[\s\S]*expected_credential_revision: expectedCredentialRevision, approval_ticket: ticket[\s\S]*noCredentialReplay/);
+  assert.match(service, /getUserDefaults[\s\S]*\/defaults/);
+  assert.match(types, /role: "admin" \| "user";[\s\S]*has_password: boolean;[\s\S]*credential_revision: number/);
+  assert.match(page, /validatedDefaultCurrency\(\(await getUserDefaults\(\)\)\.default_currency\)/);
+  assert.match(page, /createUncertain\.value = true;[\s\S]*await checkCreateOutcome\(\)/);
+  assert.match(page, /:disabled="saving \|\| !currency \|\| createUncertain"/);
+  assert.match(detail, /resetUserPassword\(user\.value\.id, user\.value\.credential_revision\)/);
+  assert.match(detail, /await reloadUser\(\)/);
+  assert.match(detail, /v-if="user\.role !== 'admin'"/);
+  assert.match(result, /navigator\.clipboard\.writeText\(props\.password\)/);
+  assert.match(page, /issuedPassword\.value = null/);
+  assert.match(detail, /issuedPassword\.value = null/);
+  assert.doesNotMatch(`${page}\n${detail}`, /toastController\.(?:success|error)\([^\n]*password/i);
 });
 
 test("current User management surfaces use owner-scoped endpoints and omit Key consumption", async () => {

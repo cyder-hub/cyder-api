@@ -5,6 +5,38 @@ use cyder_domain::enums::ProxyErrorCode;
 
 use super::*;
 
+#[path = "../../../../../../crates/database/tests/fixtures/user_login_baseline/mod.rs"]
+mod user_login_baseline;
+
+#[tokio::test]
+async fn seventeen_step_login_source_keeps_manager_password_and_totp_usable() {
+    let database = TestDatabase::new_sqlite_default("manager-17-step-login-source.sqlite").await;
+    user_login_baseline::install(&database, user_login_baseline::Case::retained()).await;
+    let manager = ManagerAuthService::new(database.runtime(), test_secret_encryption()).await;
+    let source = test_source(78);
+    let challenge = match manager
+        .login_password(source, "r103 synthetic manager password")
+        .await
+        .expect("the frozen password verifier must authenticate")
+    {
+        LoginPasswordResult::TotpRequired(challenge) => challenge,
+        LoginPasswordResult::Authenticated(_) => panic!("frozen TOTP must remain enabled"),
+    };
+    let tokens = manager
+        .login_totp(
+            source,
+            challenge.challenge,
+            &code_for(
+                "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
+                chrono::Utc::now().timestamp(),
+            ),
+        )
+        .await
+        .expect("the frozen encrypted TOTP secret must decrypt and verify");
+    assert!(decode_access_token(&tokens.access_token).is_ok());
+    database.runtime().close_and_drain().await;
+}
+
 const SQLITE_R101_BASELINE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../crates/database/migrations/sqlite_r102/2026-09-16-090000_r101_channel_baseline/up.sql"

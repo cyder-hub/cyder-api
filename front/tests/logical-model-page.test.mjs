@@ -126,7 +126,7 @@ test("Logical management uses current flat APIs, explicit policy controls, and r
     readSource("src/pages/logical-model/LogicalModelPage.vue"),
     readSource("src/pages/logical-model/components/LogicalModelFormDrawer.vue"),
   ]);
-  assert.match(service, /\/ai\/manager\/api\/logical_model/);
+  assert.match(service, /\/api\/admin\/logical_model/);
   assert.match(page, /class="md:hidden"/);
   assert.match(page, /class="hidden md:block"/);
   assert.match(page, /handleRevisionConflict|revisionConflict/);

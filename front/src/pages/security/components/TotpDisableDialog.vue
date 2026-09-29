@@ -11,7 +11,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import PasswordField from "@/pages/login/components/PasswordField.vue";
 import TotpField from "@/pages/login/components/TotpField.vue";
 import { disableTotp } from "@/services/auth";
 import { authErrorCode } from "@/services/authErrors";
@@ -24,13 +23,11 @@ const emit = defineEmits<{
 }>();
 const { t } = useAppI18n();
 
-const currentPassword = ref("");
 const totpCode = ref("");
 const isLoading = ref(false);
 const error = ref<string | null>(null);
 
 const reset = () => {
-  currentPassword.value = "";
   totpCode.value = "";
   error.value = null;
 };
@@ -41,14 +38,10 @@ watch(
 );
 
 const errorKeyForCode = (code: number | null) => {
-  if (code === 1472) return "securityPage.errors.totpInvalid";
-  if (code === 1473 || code === 1474) return "securityPage.errors.totpWait";
-  if (code === 1475 || code === 1476) return "securityPage.errors.rateLimited";
-  if (code === 1479) return "securityPage.errors.unavailable";
-  if (code === 1480) return "securityPage.errors.stateChanged";
-  if (code === 1481) return "securityPage.errors.currentPassword";
-  if (code === 1483) return "securityPage.errors.busy";
-  if (code === 1484) return "securityPage.errors.storage";
+  if (code === 1410) return "securityPage.errors.totpInvalid";
+  if (code === 1411) return "securityPage.errors.stateChanged";
+  if (code === 1413) return "securityPage.errors.busy";
+  if (code === 1414) return "securityPage.errors.unavailable";
   return "securityPage.errors.failed";
 };
 
@@ -61,7 +54,7 @@ const submit = async () => {
   isLoading.value = true;
   error.value = null;
   try {
-    await disableTotp(currentPassword.value, totpCode.value);
+    await disableTotp(totpCode.value);
     toastController.success(t("securityPage.disable.success"));
     emit("completed");
     emit("update:open", false);
@@ -83,12 +76,6 @@ const submit = async () => {
         <DialogDescription>{{ t("securityPage.disable.description") }}</DialogDescription>
       </DialogHeader>
       <form class="space-y-4 px-4 py-5 sm:px-6" @submit.prevent="submit">
-        <PasswordField
-          v-model="currentPassword"
-          :disabled="isLoading"
-          :label="t('securityPage.currentPassword')"
-          :placeholder="t('securityPage.currentPasswordPlaceholder')"
-        />
         <TotpField
           v-model="totpCode"
           :disabled="isLoading"
@@ -106,7 +93,7 @@ const submit = async () => {
         <Button variant="ghost" class="w-full sm:w-auto" :disabled="isLoading" @click="handleOpenChange(false)">
           {{ t("common.cancel") }}
         </Button>
-        <Button variant="destructive" class="w-full sm:w-auto" :disabled="isLoading || !currentPassword || totpCode.length !== 6" @click="submit">
+        <Button variant="destructive" class="w-full sm:w-auto" :disabled="isLoading || totpCode.length !== 6" @click="submit">
           <Loader2 v-if="isLoading" class="h-4 w-4 animate-spin" />
           {{ t("securityPage.disable.action") }}
         </Button>

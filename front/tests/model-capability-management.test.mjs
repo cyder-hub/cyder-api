@@ -67,8 +67,8 @@ test("model create and edit submit capability sets and stable default-tool IDs",
   assert.doesNotMatch(form, /model_kind|\['CHAT', 'EMBEDDING', 'RERANK'\]/);
   assert.match(edit, /capabilities: draft\.capabilities/);
   assert.match(edit, /default_image_tool_model_id: draft\.default_image_tool_model_id/);
-  assert.match(service, /manager\/api\/model\/list/);
-  assert.match(service, /manager\/api\/model\/\$\{id\}/);
+  assert.match(service, /api\/admin\/model\/list/);
+  assert.match(service, /api\/admin\/model\/\$\{id\}/);
 });
 
 test("Provider model management reuses capability drawers and bootstrap has no model-kind shortcut", async () => {

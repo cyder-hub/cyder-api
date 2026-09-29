@@ -27,42 +27,42 @@ export const navSectionOrder: NavSection[] = [
 
 export const navItems: NavItem[] = [
   {
-    path: "/dashboard",
+    path: "/admin/dashboard",
     navKey: "dashboard",
     i18nKey: "sidebar.dashboard",
     icon: LayoutDashboard,
     section: "operations",
   },
   {
-    path: "/record",
+    path: "/admin/record",
     navKey: "record",
     i18nKey: "sidebar.record",
     icon: ClipboardList,
     section: "traffic",
   },
   {
-    path: "/usage-statistics",
+    path: "/admin/usage-statistics",
     navKey: "usageStatistics",
     i18nKey: "sidebar.usageStatistics",
     icon: ChartNoAxesCombined,
     section: "traffic",
   },
   {
-    path: "/provider",
+    path: "/admin/provider",
     navKey: "provider",
     i18nKey: "sidebar.provider",
     icon: Server,
     section: "resources",
   },
   {
-    path: "/user",
+    path: "/admin/user",
     navKey: "user",
     i18nKey: "userPage.title",
     icon: UsersRound,
     section: "resources",
   },
   {
-    path: "/rate-card",
+    path: "/admin/rate-card",
     navKey: "rateCard",
     i18nKey: "sidebar.rateCard",
     icon: BadgeDollarSign,

@@ -4,6 +4,7 @@ import { computed, ref } from "vue";
 import * as providerService from "@/services/providers";
 import type { ChannelDefinition, ChannelType } from "@/services/types";
 import { normalizeError } from "@/utils/error";
+import { currentAccountGeneration } from "@/services/accountScope";
 
 export const useChannelDefinitionStore = defineStore("channel-definitions", () => {
   const definitions = ref<ChannelDefinition[]>([]);
@@ -20,21 +21,31 @@ export const useChannelDefinitionStore = defineStore("channel-definitions", () =
 
   async function fetchDefinitions(force = false): Promise<ChannelDefinition[]> {
     if (loaded.value && !force) return definitions.value;
+    const generation = currentAccountGeneration();
     loading.value = true;
     error.value = null;
     try {
       const result = await providerService.getChannelDefinitions();
-      definitions.value = result;
-      loaded.value = true;
+      if (generation === currentAccountGeneration()) {
+        definitions.value = result;
+        loaded.value = true;
+      }
       return result;
     } catch (caught) {
       const normalized = normalizeError(caught);
-      error.value = normalized.message;
+      if (generation === currentAccountGeneration()) error.value = normalized.message;
       throw normalized;
     } finally {
-      loading.value = false;
+      if (generation === currentAccountGeneration()) loading.value = false;
     }
   }
 
-  return { definitions, byType, loading, loaded, error, fetchDefinitions };
+  function clearSession() {
+    definitions.value = [];
+    loading.value = false;
+    loaded.value = false;
+    error.value = null;
+  }
+
+  return { definitions, byType, loading, loaded, error, fetchDefinitions, clearSession };
 });

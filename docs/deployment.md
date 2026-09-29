@@ -22,9 +22,13 @@ values use defaults from `compose.yaml`; the default application image is
 `CYDER_VERSION` to an immutable release or locally validated tag.
 
 Cyder still has exactly three application configuration layers: typed defaults,
-one selected YAML file, and the six allowlisted `CYDER_*` field overrides. The
+one selected YAML file, and the five allowlisted `CYDER_*` field overrides. The
 Compose files pass only the existing Manager Origin override. Database, Redis,
 S3, JWT, and encryption settings come from YAML.
+`CYDER_DATA_DIR` and `CYDER_CONFIG_PATH` select paths, while
+`CYDER_LOG_THIRD_PARTY_DEBUG` affects process logging; none is a config field
+override. Remove any `base_path` YAML field and unset `CYDER_BASE_PATH` before
+validation. Their presence now fails startup; the routes are fixed.
 
 The image defaults to numeric uid/gid `1000:1000`, but `CYDER_USER` can override
 it in Compose. The image has no named application account, does not recursively
@@ -114,6 +118,9 @@ The first value replaces `jwt_secret`; the second replaces
 sessions. Encryption rotation uses the new current key plus
 `previous_encryption_key` for one successful startup as documented by the
 tracked [configuration reference](../config.example.yaml).
+`wallet.default_currency` defaults to USD for new wallets; set it to CNY in
+YAML if that is the desired new-user default. Existing wallet currencies do
+not change. Neither currency nor these Secrets have environment overrides.
 
 ### Complete-layout credentials
 
@@ -235,37 +242,49 @@ presigned URLs.
 The full storage contract is documented in
 [Request payload Artifacts](request-payload-artifacts.md).
 
-## First Manager bootstrap and login
+## First administrator bootstrap and User login
 
-Open `http://127.0.0.1:8000/ai/manager/ui` (or the exact configured origin) and
-complete Web Bootstrap. The deployment account and dependency accounts are not
-the Cyder Manager identity. Subsequent password login uses the same UI.
+Open `http://127.0.0.1:8000/app/login` (or the exact configured origin) and
+complete Web Bootstrap. It creates the sole administrator with username
+`admin` and an empty wallet in the configured default currency. The deployment
+and dependency accounts are separate from this identity. After bootstrap,
+administrators and ordinary Users sign in by username and password; only the
+administrator can enter `/app/admin` or call `/api/admin/*`.
 
 Automation must use the current routes, not the removed single-stage login:
 
-- public status: `GET /ai/manager/api/auth/bootstrap/status`
-- first initialization: `POST /ai/manager/api/auth/bootstrap`
-- password login: `POST /ai/manager/api/auth/login/password`
+- public status: `GET /api/auth/bootstrap/status`
+- first initialization: `POST /api/auth/bootstrap`
+- password login: `POST /api/auth/login/password`
 
-The two POST bodies are `{"password":"..."}`. Every state-changing or
+Bootstrap accepts `{"password":"..."}`; login accepts
+`{"username":"admin","password":"..."}` (or another issued username). Every state-changing or
 Cookie-consuming Auth request must send `Origin` equal to the configured exact
 origin, `Sec-Fetch-Site: same-origin`, `Content-Type: application/json`, and
-`X-Cyder-Manager-Auth: 1`. Store the returned Mediator Cookie and Access token
+`X-Cyder-Auth: 1`. Store the returned Mediator Cookie and Access token
 as authentication material; do not print or persist them in ordinary logs.
+The Cookie has `Path=/api/auth` and does not authorize `/api/me` or
+`/api/admin/*` by itself. The administrator creates ordinary Users in
+`/app/admin/user`; each creation returns a random password once. Copy it before
+closing the result. Historical Users with no password need an individual
+administrator reset. Neither creation nor reset should be retried automatically
+after an uncertain response: query the current User and credential revision,
+then explicitly reset to obtain a fresh password. Existing downstream API
+Keys remain valid and do not need to be reissued.
 See [Web security and client identity](web-security-client-identity.md) for the
 complete same-origin and trusted-proxy contract.
 
 ## Health, readiness, UI, and metrics
 
-With the default base path:
+With the fixed routes:
 
 ```bash
-curl --fail http://127.0.0.1:8000/ai/health
-curl --fail http://127.0.0.1:8000/ai/ready
-curl --fail http://127.0.0.1:8000/ai/manager/ui
+curl --fail http://127.0.0.1:8000/api/health
+curl --fail http://127.0.0.1:8000/api/ready
+curl --fail http://127.0.0.1:8000/app/login
 ```
 
-`/ai/health` is liveness and `/ai/ready` is readiness. A healthy HTTP process is
+`/api/health` is liveness and `/api/ready` is readiness. A healthy HTTP process is
 not by itself proof that S3 or both Redis consumers are active; inspect Manager
 runtime status during acceptance.
 
@@ -379,9 +398,47 @@ domain. Preserve the browser's real Origin, keep Manager UI/API same-origin,
 and do not infer authorization from Host or forwarding headers. This repository
 does not provide or validate an Nginx/Caddy configuration.
 
-## Current User foundation upgrade
+## Current User login and fixed-route upgrade
 
-The current paired SQLite/PostgreSQL chain has 17 ordered steps. User
+The paired SQLite/PostgreSQL chain now has **18 ordered steps**. Step 18
+accepts the supported 16-step source, the 17-step User-foundation source, or
+an already upgraded 18-step database; it does not accept arbitrary intermediate
+schema versions. Stop new proxy and browser traffic and all old writers. Back
+up the native database, selected YAML and encryption/JWT Secrets, Artifact
+namespace, cache namespace, and matching old image as one recovery set.
+Verify the backup can be restored in isolation, then run the new binary and
+configuration against a disposable copy before switching the live service.
+
+Remove `base_path` and `CYDER_BASE_PATH` from the selected configuration and
+environment. If the old public origin changes, set
+`manager_auth.browser_origin` or its existing allowlisted environment override
+to the exact new browser origin. Confirm `wallet.default_currency` (USD by
+default; CNY may be selected) before the first new wallet is created. Run
+`check config` against the proposed YAML, update the Compose probe to
+`/api/ready`, and validate `/api/health`, `/api/ready`, `/app/login`, the
+administrator `/app/admin` route, and `/ai/*` proxy behavior on the isolated
+copy. `/metrics` stays at the listener root with its dedicated optional Bearer
+credential.
+
+Step 18 creates a fixed `admin` User with a zero wallet and retains the old
+administrator password verifier, TOTP state, and recovery codes. Old Manager
+browser sessions are intentionally invalid: sign in again as username `admin`
+with the existing password and TOTP/recovery proof. Existing ordinary Users
+have no password until the administrator explicitly initializes each one from
+Users. New Users receive a generated password only in the successful create
+response. Compare User/Key counts, wallet balances and currency, User/Key
+ownership, immutable usage/cost/settlement facts, and a complete downstream
+request before reopening traffic. Existing API Keys do not need reissue.
+
+There is no in-place down migration. **Before new traffic**, a rollback restores
+the complete backed-up database/configuration/binary/Artifact/cache set.
+**After new traffic**, stop admission and preserve the new database and all
+new facts; restoring the old snapshot over them would lose requests and ledger
+history. Recovery then requires a separately validated forward repair.
+
+## Historical User foundation upgrade
+
+The earlier paired SQLite/PostgreSQL chain had 17 ordered steps. User
 foundation is step 17 after the accounting, USD and statistics steps. Stop
 all proxy writers, take a native database backup and verify restoration to a
 separate instance before starting the new binary. Keep the selected YAML,

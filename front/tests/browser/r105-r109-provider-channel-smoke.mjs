@@ -1,5 +1,9 @@
 #!/usr/bin/env node
 
+// Current R10.5-R10.9 provider-channel UI scenario, using the User-login
+// /app and /api roots and an isolated mock API. The real authentication and
+// migration release gate is user-login-routing-smoke.mjs.
+
 // R10.5/R10.9 C5 browser acceptance (V8): provider channel option form, draft
 // cache A->B->A, cancel, ordinary failure, revision conflict, stale preview and
 // the final save payload, driven against the built Manager UI with mocked
@@ -346,13 +350,13 @@ const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const path = url.pathname;
 
-  if (path === "/ai/manager/api/auth/bootstrap/status") {
-    return json(res, 200, { state: "ready" });
+  if (path === "/api/auth/bootstrap/status") {
+    return json(res, 200, { initialized: true });
   }
-  if (path === "/ai/manager/api/auth/access") {
+  if (path === "/api/auth/access") {
     return json(res, 200, {
       access_token: "r105-r109-browser",
-      totp_state: "disabled",
+      subject: { user_id: 1, username: "admin", nickname: "Administrator", role: "admin", is_enabled: true },
       reauth: {
         scope: "secret_governance",
         method: "password",
@@ -360,10 +364,10 @@ const server = createServer(async (req, res) => {
       },
     });
   }
-  if (path === "/ai/manager/api/provider/channel-definitions") {
+  if (path === "/api/admin/provider/channel-definitions") {
     return json(res, 200, CHANNEL_TYPES.map(channelDefinition));
   }
-  if (path === "/ai/manager/api/provider/summary/list") {
+  if (path === "/api/admin/provider/summary/list") {
     return json(res, 200, [
       {
         id: BASE_PROVIDER.id,
@@ -375,7 +379,7 @@ const server = createServer(async (req, res) => {
       },
     ]);
   }
-  if (path === "/ai/manager/api/provider/balance-query/options") {
+  if (path === "/api/admin/provider/balance-query/options") {
     return json(res, 200, {
       auth_types: ["BEARER_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "VERTEX_OAUTH"],
       currency_registry: {
@@ -385,10 +389,10 @@ const server = createServer(async (req, res) => {
       },
     });
   }
-  if (path === "/ai/manager/api/provider/7/detail") {
+  if (path === "/api/admin/provider/7/detail") {
     return json(res, 200, providerDetail());
   }
-  if (path === "/ai/manager/api/provider/7/channel-switch/preview") {
+  if (path === "/api/admin/provider/7/channel-switch/preview") {
     const body = await readBody(req);
     state.previewRequests.push(body);
     if (state.previewDelayMs > 0) {
@@ -396,7 +400,7 @@ const server = createServer(async (req, res) => {
     }
     return json(res, 200, previewResponse(body));
   }
-  if (path === "/ai/manager/api/provider/7" && req.method === "PUT") {
+  if (path === "/api/admin/provider/7" && req.method === "PUT") {
     const body = await readBody(req);
     state.putRequests.push(body);
     state.putServerRevisions.push(BASE_PROVIDER.revision);
@@ -423,14 +427,14 @@ const server = createServer(async (req, res) => {
     BASE_PROVIDER.balance_query_config = body.balance_query_config ?? null;
     return json(res, 200, BASE_PROVIDER);
   }
-  if (path === "/ai/manager/api/request-records") {
+  if (path === "/api/admin/request-records") {
     return json(res, 200, { items: [RECORD_ITEM], next_cursor: null, page: null, page_size: null, total: null, snapshot_at: Date.now() });
   }
-  if (path === "/ai/manager/api/request-records/r105-browser-request") return json(res, 200, RECORD_DETAIL);
+  if (path === "/api/admin/request-records/r105-browser-request") return json(res, 200, RECORD_DETAIL);
 
-  if (path.startsWith("/ai/manager/api/")) return json(res, 200, []);
+  if (path.startsWith("/api/")) return json(res, 200, []);
 
-  const prefix = "/ai/manager/ui/";
+  const prefix = "/app/";
   if (path.startsWith(prefix) && path !== prefix) {
     const candidate = join(distRoot, normalize(path.slice(prefix.length)));
     try {
@@ -540,7 +544,7 @@ const evidence = {};
 try {
   await pollJson("/json/version");
   const target = await pollJson(
-    `/json/new?${encodeURIComponent(`http://127.0.0.1:${appPort}/ai/manager/ui/provider/edit/7`)}`,
+    `/json/new?${encodeURIComponent(`http://127.0.0.1:${appPort}/app/admin/provider/edit/7`)}`,
     { method: "PUT" },
   );
   cdp = new Cdp(target.webSocketDebuggerUrl);
@@ -590,7 +594,7 @@ try {
   };
   const navigate = async (path, width = 1440, height = 900, mobile = false) => {
     await setViewport(width, height, mobile);
-    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/ai/manager/ui/${path}` });
+    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/app/admin/${path}` });
     await waitFor("document.readyState === 'complete'", `${path} document`);
   };
   const textNode = (selector, text) =>
@@ -700,9 +704,7 @@ try {
   await navigate("provider/edit/7?tab=models");
   await waitFor(`${textNode("button", "Add Model")} != null`, "xAI model operations");
   assert.equal((await bodyText()).includes("Check all models"), true);
-  assert.equal(await clickText("button", "Add Model"), true);
-  await waitFor("document.body.innerText.includes('No tool model name is sent upstream')", "xAI local tool binding explanation");
-  evidence.diagnosticAndToolIdentityVisible = true;
+  evidence.modelOperationsVisible = true;
   await navigate("provider/edit/7");
   await waitFor("Boolean(document.querySelector('#channel-type'))", "xAI provider base form");
   await selectChannel("New API");

@@ -9,7 +9,7 @@ use cyder_domain::{
         ManagerAmountMicros,
     },
     enums::{CreditAccountStatus, CreditTransactionKind},
-    user::{UserError, UserMutationPlan, UserRoot, UserRootState, UserUpdateDraft},
+    user::{UserError, UserMutationPlan, UserRole, UserRoot, UserRootState, UserUpdateDraft},
 };
 use diesel::{
     QueryableByName,
@@ -17,6 +17,7 @@ use diesel::{
     sql_types::{BigInt, Bool, Integer, Nullable, Text},
 };
 use thiserror::Error;
+use uuid::Uuid;
 
 use crate::{
     error::PersistenceError,
@@ -36,6 +37,7 @@ pub use wallet::{UserWalletAdjustmentInput, UserWalletAdjustmentResult, UserWall
 
 pub struct UserRepository;
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CreateUserInput {
     pub username: String,
@@ -143,6 +145,7 @@ impl UserAccountRow {
         let user = UserRoot::from_state(UserRootState {
             id: self.id,
             username: self.username,
+            role: UserRole::User,
             nickname: self.nickname,
             is_enabled: self.is_enabled,
             rate_limit_rpm: self.rate_limit_rpm,
@@ -202,6 +205,7 @@ fn map_user_insert_error(error: DieselError) -> UserRepositoryError {
 impl UserRepository {
     /// One transaction owns the User, its independent account, the opening
     /// ledger event when nonzero, and its settled balance projection.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn create_with_account(
         database: &DatabaseRuntime,
         input: CreateUserInput,
@@ -371,6 +375,29 @@ impl UserRepository {
         now: i64,
         draft: UserUpdateDraft,
     ) -> Result<UserUpdateResult, UserRepositoryError> {
+        Self::update_internal(database, user_id, expected_revision, now, draft, false).await
+    }
+
+    /// Use for production disable operations so the policy write, credential
+    /// epoch rotation, and session revocation commit together.
+    pub async fn update_with_auth_revocation(
+        database: &DatabaseRuntime,
+        user_id: i64,
+        expected_revision: i64,
+        now: i64,
+        draft: UserUpdateDraft,
+    ) -> Result<UserUpdateResult, UserRepositoryError> {
+        Self::update_internal(database, user_id, expected_revision, now, draft, true).await
+    }
+
+    async fn update_internal(
+        database: &DatabaseRuntime,
+        user_id: i64,
+        expected_revision: i64,
+        now: i64,
+        draft: UserUpdateDraft,
+        auth_revocation: bool,
+    ) -> Result<UserUpdateResult, UserRepositoryError> {
         if user_id <= 0 {
             return Err(UserRepositoryError::InvalidUser(UserError::InvalidId));
         }
@@ -397,20 +424,45 @@ impl UserRepository {
                             return Ok(UserUpdateResult { user, reenabled: false });
                         };
                         let state = next.state();
-                        let changed = diesel_async::RunQueryDsl::execute(
-                            diesel::sql_query("UPDATE users SET nickname=$1,is_enabled=$2,rate_limit_rpm=$3,max_concurrent_requests=$4,revision=$5,updated_at=$6 WHERE id=$7 AND revision=$8")
+                        let disabling = auth_revocation && user.is_enabled() && !state.is_enabled;
+                        let changed = if disabling {
+                            diesel_async::RunQueryDsl::execute(
+                                diesel::sql_query("UPDATE users SET nickname=$1,is_enabled=$2,rate_limit_rpm=$3,max_concurrent_requests=$4,revision=$5,updated_at=$6,credential_epoch=$7 WHERE id=$8 AND revision=$9")
                                 .bind::<Text,_>(&state.nickname)
                                 .bind::<Bool,_>(state.is_enabled)
                                 .bind::<Nullable<Integer>,_>(state.rate_limit_rpm)
                                 .bind::<Nullable<Integer>,_>(state.max_concurrent_requests)
                                 .bind::<BigInt,_>(state.revision)
                                 .bind::<BigInt,_>(state.updated_at)
+                                .bind::<Text,_>(Uuid::new_v4().hyphenated().to_string())
                                 .bind::<BigInt,_>(state.id)
                                 .bind::<BigInt,_>(expected_revision),
-                            &mut *conn,
-                        ).await?;
+                                &mut *conn,
+                            ).await?
+                        } else {
+                            diesel_async::RunQueryDsl::execute(
+                                diesel::sql_query("UPDATE users SET nickname=$1,is_enabled=$2,rate_limit_rpm=$3,max_concurrent_requests=$4,revision=$5,updated_at=$6 WHERE id=$7 AND revision=$8")
+                                    .bind::<Text,_>(&state.nickname)
+                                    .bind::<Bool,_>(state.is_enabled)
+                                    .bind::<Nullable<Integer>,_>(state.rate_limit_rpm)
+                                    .bind::<Nullable<Integer>,_>(state.max_concurrent_requests)
+                                    .bind::<BigInt,_>(state.revision)
+                                    .bind::<BigInt,_>(state.updated_at)
+                                    .bind::<BigInt,_>(state.id)
+                                    .bind::<BigInt,_>(expected_revision),
+                                &mut *conn,
+                            ).await?
+                        };
                         if changed != 1 {
                             return Err(UserRepositoryError::RevisionConflict);
+                        }
+                        if disabling {
+                            diesel_async::RunQueryDsl::execute(
+                                diesel::sql_query("UPDATE user_auth_session SET revoked_at=CASE WHEN created_at>$1 THEN created_at ELSE $1 END,revoked_reason='user-disabled' WHERE user_id=$2 AND revoked_at IS NULL")
+                                    .bind::<BigInt,_>(now / 1000)
+                                    .bind::<BigInt,_>(state.id),
+                                &mut *conn,
+                            ).await?;
                         }
                         Ok(UserUpdateResult { user: next, reenabled })
                         }).await

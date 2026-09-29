@@ -11,25 +11,25 @@ import type {
 } from "./types";
 
 export function getModelSummaryList(): Promise<CapabilityModelView[]> {
-  return request.get("/ai/manager/api/model/list");
+  return request.get("/api/admin/model/list");
 }
 
 export function createModel(payload: CreateModelPayload): Promise<ModelItem> {
-  return request.post("/ai/manager/api/model", payload);
+  return request.post("/api/admin/model", payload);
 }
 
 export function updateModel(
   id: number | string,
   payload: UpdateModelPayload,
 ): Promise<ModelItem> {
-  return request.put(`/ai/manager/api/model/${id}`, payload);
+  return request.put(`/api/admin/model/${id}`, payload);
 }
 
 export function deleteModel(
   id: number | string,
   expectedRevision: number,
 ): Promise<void> {
-  return request.delete(`/ai/manager/api/model/${id}`, {
+  return request.delete(`/api/admin/model/${id}`, {
     data: { expected_revision: expectedRevision },
   });
 }
@@ -37,7 +37,7 @@ export function deleteModel(
 export function getModelDetail(
   id: number | string,
 ): Promise<ModelDetailResponse> {
-  return request.get(`/ai/manager/api/model/${id}`);
+  return request.get(`/api/admin/model/${id}`);
 }
 
 export function updateModelBillingProfile(
@@ -46,7 +46,7 @@ export function updateModelBillingProfile(
   payload: UpdateModelBillingProfilePayload,
 ): Promise<ModelBillingProfile> {
   return request.put(
-    `/ai/manager/api/model/${id}/billing-profile/${scene}`,
+    `/api/admin/model/${id}/billing-profile/${scene}`,
     payload,
   );
 }

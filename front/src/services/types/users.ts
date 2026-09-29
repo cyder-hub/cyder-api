@@ -25,6 +25,9 @@ export interface User {
   id: number;
   username: string;
   nickname: string;
+  role: "admin" | "user";
+  has_password: boolean;
+  credential_revision: number;
   is_enabled: boolean;
   rate_limit_rpm: number | null;
   max_concurrent_requests: number | null;
@@ -48,6 +51,9 @@ export interface CreateUserPayload {
   currency_code: AccountCurrency;
   opening_balance_micros: number;
 }
+export interface UserDefaults { default_currency: AccountCurrency }
+export interface CreatedUser { user: User; password: string }
+export interface ResetUserPasswordResult { user_id: number; credential_revision: number; password: string }
 export interface UpdateUserPayload {
   expected_revision: number;
   nickname: string;

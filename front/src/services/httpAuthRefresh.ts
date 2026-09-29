@@ -1,4 +1,5 @@
 import { authErrorCode } from "./authErrors.ts";
+import { waitForAccountVerification } from "./accountScope.ts";
 
 export type AuthLifecycle =
   | "unknown"
@@ -13,9 +14,11 @@ type MutableHeaders = Record<string, string> & {
 export interface RetriableHttpRequest {
   _retry?: boolean;
   _skipAuthRetry?: boolean;
+  _accountGeneration?: number;
   headers?: MutableHeaders;
   method?: string;
   url?: string;
+  signal?: AbortSignal;
   [key: string]: unknown;
 }
 
@@ -33,6 +36,8 @@ export interface HttpAuthRefreshError {
 export interface HttpAuthRefreshDependencies {
   getAccessToken: () => string | null;
   getLifecycle: () => AuthLifecycle;
+  getRole?: () => "admin" | "user" | null;
+  getEnabled?: () => boolean | null;
   restoreSession: () => Promise<boolean>;
   recoverAccess: () => Promise<string>;
   revokeSession: () => void;
@@ -43,6 +48,13 @@ export class ManagerAuthenticationRequiredError extends Error {
   constructor() {
     super("manager authentication is required");
     this.name = "ManagerAuthenticationRequiredError";
+  }
+}
+
+export class ManagerAuthorizationRequiredError extends Error {
+  constructor() {
+    super("administrator access is required");
+    this.name = "ManagerAuthorizationRequiredError";
   }
 }
 
@@ -163,14 +175,14 @@ function setAuthorizationHeader(
 }
 
 const PUBLIC_MANAGER_AUTH_PATHS = [
-  "/ai/manager/api/auth/bootstrap/status",
-  "/ai/manager/api/auth/bootstrap",
-  "/ai/manager/api/auth/login/password",
-  "/ai/manager/api/auth/login/totp",
-  "/ai/manager/api/auth/recovery/start",
-  "/ai/manager/api/auth/recovery/confirm",
-  "/ai/manager/api/auth/access",
-  "/ai/manager/api/auth/logout",
+  "/api/auth/bootstrap/status",
+  "/api/auth/bootstrap",
+  "/api/auth/login/password",
+  "/api/auth/login/totp",
+  "/api/auth/recovery/start",
+  "/api/auth/recovery/confirm",
+  "/api/auth/access",
+  "/api/auth/logout",
 ];
 
 export function isPublicManagerAuthRequest(
@@ -185,7 +197,7 @@ export function isPublicManagerAuthRequest(
 function isManagerAuthPost(request: RetriableHttpRequest): boolean {
   return (
     (request.method ?? "get").toLowerCase() === "post" &&
-    (request.url ?? "").startsWith("/ai/manager/api/auth/")
+    (request.url ?? "").startsWith("/api/")
   );
 }
 
@@ -194,12 +206,14 @@ export function applyManagerAuthBrowserHeaders(
 ): void {
   if (!isManagerAuthPost(request)) return;
   setRequestHeader(request, "Content-Type", "application/json");
-  setRequestHeader(request, "X-Cyder-Manager-Auth", "1");
+  setRequestHeader(request, "X-Cyder-Auth", "1");
 }
 
 function isProtectedManagerRequest(request: RetriableHttpRequest): boolean {
   return (
-    (request.url ?? "").startsWith("/ai/manager/api/") &&
+    ((request.url ?? "").startsWith("/api/admin/") ||
+      (request.url ?? "").startsWith("/api/me") ||
+      (request.url ?? "").startsWith("/api/auth/")) &&
     !isPublicManagerAuthRequest(request)
   );
 }
@@ -207,13 +221,15 @@ function isProtectedManagerRequest(request: RetriableHttpRequest): boolean {
 export function createProtectedManagerRequestGate(
   deps: Pick<
     HttpAuthRefreshDependencies,
-    "getAccessToken" | "getLifecycle" | "restoreSession"
+    "getAccessToken" | "getLifecycle" | "getRole" | "getEnabled" | "restoreSession"
   >,
 ) {
   return async function gateProtectedManagerRequest(
     request: RetriableHttpRequest,
   ): Promise<RetriableHttpRequest> {
     if (!isProtectedManagerRequest(request)) return request;
+
+    await waitForAccountVerification(request.signal);
 
     const lifecycle = deps.getLifecycle();
     if (
@@ -224,6 +240,10 @@ export function createProtectedManagerRequestGate(
     }
     if (deps.getLifecycle() === "anonymous") {
       throw new ManagerAuthenticationRequiredError();
+    }
+    if (deps.getEnabled?.() === false) throw new ManagerAuthorizationRequiredError();
+    if ((request.url ?? "").startsWith("/api/admin/") && deps.getRole?.() === "user") {
+      throw new ManagerAuthorizationRequiredError();
     }
 
     const token = deps.getAccessToken();
@@ -274,20 +294,17 @@ export function createProtectedManagerRequestRecovery(
     error: HttpAuthRefreshError,
   ): Promise<string> {
     const originalRequest = error.config;
-    const decodedError = await hydrateBoundedManagerError(error);
-    const code = decodedError?.code ?? authErrorCode(error);
+    await hydrateBoundedManagerError(error);
 
     if (
       error.response?.status !== 401 ||
       !originalRequest ||
       originalRequest._retry ||
       originalRequest._skipAuthRetry ||
-      isPublicManagerAuthRequest(originalRequest)
+      !isProtectedManagerRequest(originalRequest)
     ) {
       throw error;
     }
-
-    if (![1432, 1433, 1435].includes(code ?? -1)) throw error;
 
     originalRequest._retry = true;
     try {
@@ -295,7 +312,7 @@ export function createProtectedManagerRequestRecovery(
       setAuthorizationHeader(originalRequest, token);
       return token;
     } catch (recoveryError) {
-      if ([1441, 1444].includes(authErrorCode(recoveryError) ?? -1)) {
+      if ([1401, 1402, 1410].includes(authErrorCode(recoveryError) ?? -1)) {
         invalidateSession();
       }
       throw recoveryError;

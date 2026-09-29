@@ -17,7 +17,8 @@ use cyder_database::{
     api_key::{ApiKeyIssuance, generate_api_key_secret},
     runtime::DatabaseRuntime,
     startup::StartupDatabaseConnection,
-    user::{CreateUserInput, CreateUserKeyInput, UserKeyRepository, UserRepository},
+    user::{CreateUserKeyInput, UserKeyRepository},
+    user_auth::{CreateAuthenticatedUserInput, UserAuthRepository},
 };
 use cyder_domain::{
     credit::{AccountCurrency, ManagerAmountMicros},
@@ -32,6 +33,7 @@ const TEST_ENCRYPTION_KEY: &str =
 const TEST_REQUEST_BODY_CANARY: &str = "R93_REQUEST_BODY_MUST_NOT_BE_LOGGED";
 const TEST_URL_CANARY: &str = "R93_URL_MUST_NOT_BE_LOGGED";
 const TEST_OBJECT_KEY_CANARY: &str = "R93_OBJECT_KEY_MUST_NOT_BE_LOGGED";
+const FIXTURE_PASSWORD_VERIFIER: &str = "$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00";
 const STARTUP_WATCHDOG: Duration = Duration::from_secs(30);
 const EXIT_WATCHDOG: Duration = Duration::from_secs(30);
 
@@ -337,14 +339,17 @@ fn seed_api_key(database_path: &Path) -> String {
         )
         .await
         .expect("seed database runtime should connect");
-        let user = UserRepository::create_with_account(
+        let user = UserAuthRepository::create_user(
             &database,
-            CreateUserInput {
+            CreateAuthenticatedUserInput {
                 username: "process_partial_body_user".to_owned(),
                 nickname: "Process Partial Body User".to_owned(),
                 currency: AccountCurrency::Cny,
                 opening_balance: ManagerAmountMicros::try_new(0).unwrap(),
-                created_at: 1_700_000_000_000,
+                password_verifier: FIXTURE_PASSWORD_VERIFIER.to_owned(),
+                credential_epoch: "018fa7d8-6a00-7c9a-8f7e-555555555555".to_owned(),
+                now_ms: 1_700_000_000_000,
+                now_sec: 1_700_000_000,
             },
         )
         .await
@@ -354,7 +359,7 @@ fn seed_api_key(database_path: &Path) -> String {
         UserKeyRepository::issue(
             &database,
             CreateUserKeyInput {
-                user_id: user.user.id(),
+                user_id: user.user_id,
                 name: "process-partial-body-key".to_owned(),
                 description: None,
                 default_action: Action::Allow,

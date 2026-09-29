@@ -364,13 +364,13 @@ mod tests {
         .expect("manager Rate Card OpenAPI should parse");
         assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.10"));
         for (path, method) in [
-            ("/ai/manager/api/rate-card", "post"),
-            ("/ai/manager/api/rate-card/list", "get"),
-            ("/ai/manager/api/rate-card/legacy-schedule-check", "get"),
-            ("/ai/manager/api/rate-card/{id}", "get"),
-            ("/ai/manager/api/rate-card/{id}/version", "post"),
+            ("/api/admin/rate-card", "post"),
+            ("/api/admin/rate-card/list", "get"),
+            ("/api/admin/rate-card/legacy-schedule-check", "get"),
+            ("/api/admin/rate-card/{id}", "get"),
+            ("/api/admin/rate-card/{id}/version", "post"),
             (
-                "/ai/manager/api/rate-card/{id}/version/{version_id}/cancel",
+                "/api/admin/rate-card/{id}/version/{version_id}/cancel",
                 "post",
             ),
         ] {

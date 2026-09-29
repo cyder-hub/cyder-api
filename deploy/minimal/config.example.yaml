@@ -2,9 +2,10 @@
 # restrict it to mode 0600 owned by 1000:1000, then run `check config`.
 host: 0.0.0.0
 port: 8000
-base_path: /ai
 jwt_secret: REPLACE_WITH_RANDOM_JWT_SECRET
 db_url: /data/cyder/db/cyder.sqlite
+wallet:
+  default_currency: USD # Change to CNY only for new wallets.
 request_artifact:
   backend:
     type: LOCAL

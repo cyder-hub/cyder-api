@@ -10,9 +10,9 @@ Cyder 提供两条相互独立的余额能力：管理员在 Provider 页面手�
 
 管理员可以在 Provider 编辑页的“余额查询”区域保存配置。保存不访问上游；Provider 列表的“查询余额”按钮才会触发一次完整批次。对应 Manager API 为：
 
-- `GET {base_path}/manager/api/provider/balance-query/options`：返回完整鉴权枚举和冻结币种注册表，不访问上游；
-- `PUT {base_path}/manager/api/provider/{id}`：`balance_query_config` 省略表示保留，`null` 表示清除，对象表示完整替换；
-- `POST {base_path}/manager/api/provider/balances/query`：请求体必须是 `{}`，目标只能由服务端选择。
+- `GET /api/admin/provider/balance-query/options`：返回完整鉴权枚举和冻结币种注册表，不访问上游；
+- `PUT /api/admin/provider/{id}`：`balance_query_config` 省略表示保留，`null` 表示清除，对象表示完整替换；
+- `POST /api/admin/provider/balances/query`：请求体必须是 `{}`，目标只能由服务端选择。
 
 Provider 只有同时满足以下条件时才进入批次：Provider 当前启用、根上存在有效配置，并且至少有一个启用且未删除的 Provider Credential。Channel 类型、生成 API 与 Channel 的代理设置均不参与余额查询。
 
@@ -122,18 +122,18 @@ OpenRouter 官方 Credits 接口是 `GET https://openrouter.ai/api/v1/credits`�
 
 当前官方接口要求 Management Key；普通 Key 可能返回 403。Cyder 仍只查询 Provider 已有的启用 Credential，不新增另一套管理 Key 字段，也不会从 OpenRouter 账户自动发现凭证。参见 [OpenRouter Get remaining credits](https://openrouter.ai/docs/api/api-reference/credits/get-remaining-credits)。
 
-一个 Cyder 实例也可以作为另一个实例的只读余额上游：将完整 URL 配为 `https://gateway.example{base_path}/account/balance`，使用 `BEARER_API_KEY`，把 B 实例发行的下游 API Key 保存为 A 的普通 Provider Credential，并使用 `num("/balance")`。显示币种仍由 A 手工配置，必须与 B 返回账户币种保持一致；Channel 不参与这条调用。
+一个 Cyder 实例也可以作为另一个实例的只读余额上游：将完整 URL 配为 `https://gateway.example/ai/account/balance`，使用 `BEARER_API_KEY`，把 B 实例发行的下游 API Key 保存为 A 的普通 Provider Credential，并使用 `num("/balance")`。显示币种仍由 A 手工配置，必须与 B 返回账户币种保持一致；Channel 不参与这条调用。
 
 ## 本平台 User 钱包自助余额
 
 下游调用方使用自己的当前 API Key：
 
 ```http
-GET {base_path}/account/balance
+GET /ai/account/balance
 Authorization: Bearer cyder-...
 ```
 
-该路由独立于 `/openai`、`/responses`、`/anthropic` 和 `/gemini`，不接受账户 ID、另一个 Key ID 或非空 query 参数，也不开放公共 CORS。默认 `base_path` 为 `/ai`。
+该路由独立于 `/ai/openai`、`/ai/responses`、`/ai/anthropic` 和 `/ai/gemini`，不接受账户 ID、另一个 Key ID 或非空 query 参数，也不开放公共 CORS；路径固定为 `/ai/account/balance`。
 
 成功响应直接返回 JSON，不使用 Manager envelope：
 

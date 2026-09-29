@@ -13,14 +13,18 @@ servers:
   - url: /
 security:
   - managerAccessToken: []
+x-cyder-admin-authorization: Access JWT plus current User/session/epoch check requires role=admin; ordinary Users receive HTTP 403.
+x-cyder-admin-errors:
+  '401': absent, invalid, expired, or revoked access credential
+  '403': authenticated User lacks administrator role or required action approval
 paths:
-  /ai/manager/api/cost-analysis/status:
+  /api/admin/cost-analysis/status:
     get:
       operationId: getCostAnalysisStatus
       responses:
         "200": { $ref: "#/components/responses/StatusSuccess" }
         default: { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/cost-analysis/reconciliation/run:
+  /api/admin/cost-analysis/reconciliation/run:
     post:
       operationId: runCostAnalysisReconciliation
       requestBody:
@@ -31,7 +35,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/ReconciliationSuccess" }
         default: { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/cost-analysis/usd-backfill:
+  /api/admin/cost-analysis/usd-backfill:
     get:
       operationId: getUsdBackfillStatus
       responses:

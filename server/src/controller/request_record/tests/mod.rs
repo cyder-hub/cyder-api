@@ -16,14 +16,14 @@ fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
         Some("1.0.0-home-usage")
     );
     for path in [
-        "/ai/manager/api/request-evidence/runtime",
-        "/ai/manager/api/request-artifacts/runtime",
-        "/ai/manager/api/request-records",
-        "/ai/manager/api/request-records/{request_id}",
-        "/ai/manager/api/request-records/{request_id}/cost-facts",
-        "/ai/manager/api/request-records/{request_id}/diagnostics",
-        "/ai/manager/api/request-records/{request_id}/artifacts",
-        "/ai/manager/api/request-records/{request_id}/artifacts/{artifact_kind}/content",
+        "/api/admin/request-evidence/runtime",
+        "/api/admin/request-artifacts/runtime",
+        "/api/admin/request-records",
+        "/api/admin/request-records/{request_id}",
+        "/api/admin/request-records/{request_id}/cost-facts",
+        "/api/admin/request-records/{request_id}/diagnostics",
+        "/api/admin/request-records/{request_id}/artifacts",
+        "/api/admin/request-records/{request_id}/artifacts/{artifact_kind}/content",
     ] {
         assert!(document["paths"][path]["get"].is_mapping());
     }
@@ -43,7 +43,7 @@ fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
         assert!(image_fields.contains(field));
         assert!(schemas["ImageResult"]["properties"][field].is_mapping());
     }
-    let list_parameters = document["paths"]["/ai/manager/api/request-records"]["get"]["parameters"]
+    let list_parameters = document["paths"]["/api/admin/request-records"]["get"]["parameters"]
         .as_sequence()
         .expect("request list parameters should be explicit");
     let parameter_names = list_parameters
@@ -194,12 +194,10 @@ fn cost_analysis_openapi_retains_operational_contract_without_period_view() {
         document["info"]["version"].as_str(),
         Some("1.0.0-home-usage")
     );
-    assert!(document["paths"]["/ai/manager/api/cost-analysis/dashboard-period"].is_null());
-    assert!(document["paths"]["/ai/manager/api/cost-analysis/status"]["get"].is_mapping());
-    assert!(
-        document["paths"]["/ai/manager/api/cost-analysis/reconciliation/run"]["post"].is_mapping()
-    );
-    assert!(document["paths"]["/ai/manager/api/cost-analysis/usd-backfill"]["post"].is_mapping());
+    assert!(document["paths"]["/api/admin/cost-analysis/dashboard-period"].is_null());
+    assert!(document["paths"]["/api/admin/cost-analysis/status"]["get"].is_mapping());
+    assert!(document["paths"]["/api/admin/cost-analysis/reconciliation/run"]["post"].is_mapping());
+    assert!(document["paths"]["/api/admin/cost-analysis/usd-backfill"]["post"].is_mapping());
     let schemas = &document["components"]["schemas"];
     assert!(schemas["DashboardPeriodOverview"].is_null());
     assert!(schemas["ReconciliationResult"].is_mapping());

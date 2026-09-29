@@ -97,11 +97,7 @@ async fn send_direct(app_state: &Arc<AppState>, request: Request<Body>) -> Respo
         .unwrap()
 }
 
-async fn send_application(
-    app_state: &Arc<AppState>,
-    base_path: &str,
-    mut request: Request<Body>,
-) -> Response {
+async fn send_application(app_state: &Arc<AppState>, mut request: Request<Body>) -> Response {
     request
         .extensions_mut()
         .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
@@ -111,7 +107,6 @@ async fn send_application(
     crate::controller::create_application_router(
         Arc::clone(app_state),
         Arc::new(ClientIdentityResolver::new(&ClientIdentityConfig::default())),
-        base_path,
     )
     .with_state(Arc::clone(app_state))
     .oneshot(request)
@@ -230,20 +225,22 @@ fn response_number_preserves_zero_negative_twelve_digits_and_integer_boundaries(
 }
 
 #[tokio::test]
-async fn application_route_exists_only_at_the_configured_base_path() {
+async fn application_balance_route_exists_only_at_the_fixed_ai_root() {
     let (_database, app_state) = candidate_state("account-balance-http-routes.sqlite").await;
     let (_, key) = create_key(&app_state, "http_routes", true, None).await;
     let authorization = format!("Bearer {}", key.api_key);
 
-    for (base_path, path) in [
-        ("/ai", "/ai/account/balance"),
-        ("/gateway", "/gateway/account/balance"),
-        ("/", "/account/balance"),
-    ] {
-        let response =
-            send_application(&app_state, base_path, request(path, Some(&authorization))).await;
-        assert_eq!(response.status(), StatusCode::OK, "route {path}");
-        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let response = send_application(
+        &app_state,
+        request("/ai/account/balance", Some(&authorization)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+
+    for path in ["/gateway/account/balance", "/account/balance"] {
+        let response = send_application(&app_state, request(path, Some(&authorization))).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "route {path}");
     }
 
     for path in [
@@ -252,8 +249,7 @@ async fn application_route_exists_only_at_the_configured_base_path() {
         "/ai/anthropic/account/balance",
         "/ai/gemini/account/balance",
     ] {
-        let response =
-            send_application(&app_state, "/ai", request(path, Some(&authorization))).await;
+        let response = send_application(&app_state, request(path, Some(&authorization))).await;
         assert_ne!(
             response.status(),
             StatusCode::OK,
@@ -315,7 +311,7 @@ fn openapi_pins_the_independent_path_exact_number_and_public_errors() {
         "../../../../docs/openapi/account-balance.openapi.yaml"
     ))
     .unwrap();
-    let path = &document["paths"]["/account/balance"]["get"];
+    let path = &document["paths"]["/ai/account/balance"]["get"];
     assert!(path.is_mapping());
     assert_eq!(
         path["security"][0]["DownstreamApiKey"]

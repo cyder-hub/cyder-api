@@ -1,5 +1,6 @@
 import { reactive } from "vue";
 import { toast } from "@/components/ui/toast";
+import { dismissAll } from "@/components/ui/toast/use-toast";
 
 interface ConfirmOptions {
   title: string;
@@ -81,6 +82,12 @@ export function handleOpenChange(open: boolean) {
 
 export function useConfirmState() {
   return state;
+}
+
+export function clearAccountFeedback(): void {
+  settle(false);
+  state.options = { title: "", description: "" };
+  dismissAll();
 }
 
 export const toastController = {

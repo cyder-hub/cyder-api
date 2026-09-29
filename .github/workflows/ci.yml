@@ -106,7 +106,7 @@ jobs:
               esac
 
               case "$file" in
-                Cargo.toml|Cargo.lock|crates/domain/*|crates/database/*|.github/workflows/ci.yml)
+                Cargo.toml|Cargo.lock|crates/domain/*|crates/database/*|server/src/service/auth/*|server/src/controller/web_auth.rs|server/src/controller/user/*|server/src/controller/me.rs|server/tests/user_login*|.github/workflows/ci.yml)
                   run_migration_smoke=true
                   ;;
               esac
@@ -289,6 +289,19 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      user_login_postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: cyder_user_login_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: cyder_user_login_test
+        ports:
+          - 5434:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cyder_user_login_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -344,6 +357,27 @@ jobs:
           cargo test --locked -p cyder-database --test user_foundation_replenishment postgres17_ -- --ignored --test-threads=1
           cargo test --locked -p cyder-database --test user_foundation_statistics postgres17_ -- --ignored --test-threads=1
           cargo test --locked -p cyder-database --test user_foundation_startup postgres17_production_startup_migrates_latest_source_once -- --ignored --exact --test-threads=1
+
+      - name: Run User login PostgreSQL 17 contracts
+        env:
+          CYDER_TEST_POSTGRES_URL: postgres://postgres:cyder_user_login_test@127.0.0.1:5434/cyder_user_login_test
+        shell: bash
+        run: |
+          set -euo pipefail
+          for target in user_login_baseline user_login_migration user_login_repository user_login_session user_login_schema; do
+            listing="$(cargo test --locked -p cyder-database --test "$target" -- --ignored --list)"
+            if ! grep -Eq 'postgres17_.*: test' <<< "$listing"; then
+              echo "No ignored PostgreSQL 17 tests were selected in $target" >&2
+              exit 1
+            fi
+            cargo test --locked -p cyder-database --test "$target" -- --ignored --test-threads=1
+          done
+          listing="$(cargo test --locked -p cyder-api service::auth::tests::postgres17 -- --ignored --list)"
+          if ! grep -Eq 'postgres17_.*: test' <<< "$listing"; then
+            echo "No User Auth PostgreSQL 17 tests were selected" >&2
+            exit 1
+          fi
+          cargo test --locked -p cyder-api service::auth::tests::postgres17 -- --ignored --test-threads=1
 
   s3-conformance:
     needs: detect-changes
@@ -460,6 +494,47 @@ jobs:
 
       - name: Check frontend web security
         run: npm run security:check
+
+  user-login-browser:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.run_migration_smoke == 'true' || needs.detect-changes.outputs.run_frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: front/package-lock.json
+
+      - name: Install and build frontend
+        run: |
+          npm --prefix front ci
+          npm --prefix front run build
+
+      - name: Build real server
+        run: cargo build --locked -p cyder-api
+
+      - name: Run User login migration and browser smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          chrome_bin="$(command -v google-chrome || command -v chromium || true)"
+          if [[ -z "$chrome_bin" ]]; then
+            echo "Chrome is required for the real User login browser gate" >&2
+            exit 1
+          fi
+          CHROME_BIN="$chrome_bin" node front/tests/browser/user-login-routing-smoke.mjs
 
   docker-smoke:
     needs: detect-changes

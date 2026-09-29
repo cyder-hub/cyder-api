@@ -310,12 +310,22 @@ mod tests {
     use tower::ServiceExt;
 
     use crate::{
-        config::ClientIdentityConfig, controller::create_manager_router,
+        config::ClientIdentityConfig, controller::create_application_router,
         ingress::client_identity::ClientIdentityResolver,
         service::app_state::create_test_app_state,
     };
 
     use super::*;
+
+    fn upgrade_to_user_schema(database: &TestDatabase) {
+        drop(
+            cyder_database::startup::StartupDatabaseConnection::establish(
+                database.database_url(),
+                std::time::Duration::from_secs(5),
+            )
+            .expect("diagnostic fixture should migrate to User schema"),
+        );
+    }
 
     #[test]
     fn settings_payload_requires_explicit_nullable_key_and_rejects_unknown_fields() {
@@ -422,9 +432,9 @@ mod tests {
         .expect("manager model diagnostics OpenAPI should parse");
         let paths = document["paths"].as_mapping().unwrap();
         for path in [
-            "/ai/manager/api/model-diagnostics/settings",
-            "/ai/manager/api/provider/{provider_id}/diagnostics/plan",
-            "/ai/manager/api/provider/{provider_id}/diagnostics/execute",
+            "/api/admin/model-diagnostics/settings",
+            "/api/admin/provider/{provider_id}/diagnostics/plan",
+            "/api/admin/provider/{provider_id}/diagnostics/execute",
         ] {
             assert!(paths.contains_key(serde_yaml::Value::String(path.to_string())));
         }
@@ -433,7 +443,7 @@ mod tests {
     fn diagnostic_request(method: Method, path: &str, body: Value) -> Request<Body> {
         Request::builder()
             .method(method)
-            .uri(format!("/manager/api{path}"))
+            .uri(format!("/api/admin{path}"))
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(serde_json::to_vec(&body).unwrap()))
             .unwrap()
@@ -446,7 +456,7 @@ mod tests {
         request
             .extensions_mut()
             .insert(ConnectInfo(SocketAddr::from(([192, 0, 2, 10], 31_000))));
-        let response = create_manager_router(
+        let response = create_application_router(
             Arc::clone(app_state),
             Arc::new(ClientIdentityResolver::new(&ClientIdentityConfig::default())),
         )
@@ -484,11 +494,11 @@ mod tests {
     #[tokio::test]
     async fn diagnostic_routes_require_access_bearer_even_with_a_valid_session_cookie() {
         let database = TestDatabase::new_sqlite_default("model-diagnostic-auth.sqlite").await;
+        upgrade_to_user_schema(&database);
         let app_state = create_test_app_state(database).await;
         let tokens = app_state
-            .admin()
-            .auth
-            .bootstrap("model diagnostic manager password")
+            .auth()
+            .bootstrap_admin("model diagnostic manager password")
             .await
             .unwrap();
 
@@ -499,22 +509,22 @@ mod tests {
             (Method::POST, "/provider/7/diagnostics/execute"),
         ] {
             for (name, value, code) in [
-                ("x-cyder-manager-auth", "1".to_string(), 1431),
+                ("x-cyder-auth", "1".to_string(), 1410),
                 (
                     "cookie",
-                    format!("cyder_manager_session_dev={}", tokens.mediator_token),
-                    1431,
+                    format!("cyder_session_dev={}", tokens.mediator_token),
+                    1410,
                 ),
                 (
                     "cookie",
-                    format!("__Secure-cyder_manager_session={}", tokens.mediator_token),
-                    1431,
+                    format!("__Secure-cyder_session={}", tokens.mediator_token),
+                    1410,
                 ),
-                ("authorization", "Bearer invalid".to_string(), 1432),
+                ("authorization", "Bearer invalid".to_string(), 1410),
                 (
                     "authorization",
                     format!("Bearer {}", tokens.mediator_token),
-                    1432,
+                    1410,
                 ),
             ] {
                 let mut request = diagnostic_request(method.clone(), path, json!({}));
@@ -532,7 +542,7 @@ mod tests {
             assert_response(
                 send(&app_state, diagnostic_request(method, path, json!({}))).await,
                 StatusCode::UNAUTHORIZED,
-                1431,
+                1410,
             )
             .await;
         }
@@ -541,11 +551,11 @@ mod tests {
     #[tokio::test]
     async fn diagnostic_routes_accept_access_bearer_without_auth_browser_headers() {
         let database = TestDatabase::new_sqlite_default("model-diagnostic-bearer.sqlite").await;
+        upgrade_to_user_schema(&database);
         let app_state = create_test_app_state(database).await;
         let tokens = app_state
-            .admin()
-            .auth
-            .bootstrap("model diagnostic manager password")
+            .auth()
+            .bootstrap_admin("model diagnostic manager password")
             .await
             .unwrap();
 
@@ -625,7 +635,7 @@ mod tests {
         ] {
             let request = Request::builder()
                 .method(Method::OPTIONS)
-                .uri(format!("/manager/api{path}"))
+                .uri(format!("/api/admin{path}"))
                 .header(header::ORIGIN, "https://cross-origin.invalid")
                 .header(header::ACCESS_CONTROL_REQUEST_METHOD, method)
                 .header(
@@ -637,7 +647,7 @@ mod tests {
             assert_response(
                 send(&app_state, request).await,
                 StatusCode::UNAUTHORIZED,
-                1431,
+                1410,
             )
             .await;
         }

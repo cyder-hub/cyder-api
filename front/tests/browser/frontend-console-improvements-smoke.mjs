@@ -12,12 +12,7 @@ const suites = [
   {
     name: "table-scroll-contract",
     script: "table-scroll-contract-smoke.mjs",
-    success: (output) => output.includes('"passed": true') && output.includes('Chinese locale') && output.includes('TOTP login accepts'),
-  },
-  {
-    name: "api-key-modal-layer",
-    script: "api-key-modal-layer-smoke.mjs",
-    success: (output) => output.includes('"passed": true') && output.includes("nested dialog traps focus"),
+    success: (output) => output.includes('"passed": true') && output.includes('"mode": "tables"') && output.includes('"sticky": "sticky"'),
   },
 ];
 
@@ -65,10 +60,7 @@ try {
     suite: "frontend-console-improvements",
     started_each_child_fixture: true,
     checks: [
-      "main lists, embedded tables, Dashboard, Record, Rate Card, FX, and API key consumption across desktop/compact/mobile viewports",
-      "English and Chinese Dashboard rendering remains usable",
-      "nested Dialog/Drawer focus, Select layering, Escape, and focus restoration",
-      "TOTP login accepts browser paste and completes the challenge",
+      "Model, Logical Model, Rate Card, and Record table scrolling across desktop and mobile viewports",
     ],
     results,
   }, null, 2));

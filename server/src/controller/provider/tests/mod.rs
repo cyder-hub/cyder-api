@@ -192,17 +192,17 @@ fn manager_provider_openapi_matches_channel_routes_and_strict_fields() {
     );
 
     for path in [
-        "/ai/manager/api/provider/channel-definitions",
-        "/ai/manager/api/provider/",
-        "/ai/manager/api/provider/bootstrap",
-        "/ai/manager/api/provider/{id}/channel-switch/preview",
-        "/ai/manager/api/provider/{id}/check",
-        "/ai/manager/api/provider/{id}/credentials/{key_id}/reveal",
-        "/ai/manager/api/model/",
-        "/ai/manager/api/model/{id}/channel",
-        "/ai/manager/api/model/{id}/billing-profile/{scene}",
-        "/ai/manager/api/provider/{provider_id}/request-patches",
-        "/ai/manager/api/provider/{provider_id}/models/{model_id}/request-patches",
+        "/api/admin/provider/channel-definitions",
+        "/api/admin/provider/",
+        "/api/admin/provider/bootstrap",
+        "/api/admin/provider/{id}/channel-switch/preview",
+        "/api/admin/provider/{id}/check",
+        "/api/admin/provider/{id}/credentials/{key_id}/reveal",
+        "/api/admin/model/",
+        "/api/admin/model/{id}/channel",
+        "/api/admin/model/{id}/billing-profile/{scene}",
+        "/api/admin/provider/{provider_id}/request-patches",
+        "/api/admin/provider/{provider_id}/models/{model_id}/request-patches",
     ] {
         assert!(
             document["paths"][path].is_mapping(),
@@ -210,7 +210,7 @@ fn manager_provider_openapi_matches_channel_routes_and_strict_fields() {
         );
     }
     assert_eq!(
-        document["paths"]["/ai/manager/api/provider/{id}"]["delete"]["operationId"].as_str(),
+        document["paths"]["/api/admin/provider/{id}"]["delete"]["operationId"].as_str(),
         Some("deleteProvider")
     );
 

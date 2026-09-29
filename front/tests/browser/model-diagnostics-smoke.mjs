@@ -90,26 +90,27 @@ const mime = new Map([[".html", "text/html; charset=utf-8"], [".js", "text/javas
 const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const path = url.pathname;
-  if (path === "/ai/manager/api/auth/bootstrap/status") return json(res, 200, { state: "ready" });
-  if (path === "/ai/manager/api/auth/access") return json(res, 200, { access_token: "browser-token", totp_state: "disabled", reauth: { scope: "secret_governance", method: "password", verified_until: 4_000_000_000 } });
-  if (path === "/ai/manager/api/provider/channel-definitions") return json(res, 200, [definition]);
-  if (path === "/ai/manager/api/provider/summary/list") return json(res, 200, [{ id: 7, provider_key: provider.provider_key, name: provider.name, is_enabled: true, channel_type: "OPENAI", balance_query_available: false }]);
-  if (path === "/ai/manager/api/provider/balance-query/options") return json(res, 200, { auth_types: ["BEARER_API_KEY"], currency_registry: { published_at: "2026-09-22T00:00:00Z", snapshot_at: "2026-09-22T00:00:00Z", active_codes: ["USD"] } });
-  if (path === "/ai/manager/api/provider/7/detail") return json(res, 200, { provider, models, provider_credentials: credentials, request_patch_variants: [] });
-  if (path === "/ai/manager/api/model/list") return json(res, 200, models);
-  if (path === "/ai/manager/api/api_key/list") return json(res, 200, consumerKeys);
-  if (path === "/ai/manager/api/model-diagnostics/settings" && req.method === "GET") return json(res, 200, state.settings);
-  if (path === "/ai/manager/api/model-diagnostics/settings" && req.method === "PUT") {
+  if (path === "/api/auth/bootstrap/status") return json(res, 200, { initialized: true });
+  if (path === "/api/auth/access") return json(res, 200, { access_token: "browser-token", subject: { user_id: 1, username: "admin", nickname: "Administrator", role: "admin", is_enabled: true }, reauth: { scope: "secret_governance", method: "password", verified_until: 4_000_000_000 } });
+  if (path === "/api/admin/provider/channel-definitions") return json(res, 200, [definition]);
+  if (path === "/api/admin/provider/summary/list") return json(res, 200, [{ id: 7, provider_key: provider.provider_key, name: provider.name, is_enabled: true, channel_type: "OPENAI", balance_query_available: false }]);
+  if (path === "/api/admin/provider/balance-query/options") return json(res, 200, { auth_types: ["BEARER_API_KEY"], currency_registry: { published_at: "2026-09-22T00:00:00Z", snapshot_at: "2026-09-22T00:00:00Z", active_codes: ["USD"] } });
+  if (path === "/api/admin/provider/7/detail") return json(res, 200, { provider, models, provider_credentials: credentials, request_patch_variants: [] });
+  if (path === "/api/admin/model/list") return json(res, 200, models);
+  if (path === "/api/admin/user") return json(res, 200, { items: [{ id: 11, username: "diagnostics", nickname: "Diagnostics", role: "user", has_password: true, credential_revision: 1, is_enabled: true, wallet: { currency_code: "USD", available_amount_micros: 1_000_000 } }], total: 1 });
+  if (path === "/api/admin/user/11/keys") return json(res, 200, { items: [{ ...consumerKeys[0], user_id: 11, credential_id: 311, default_action: "ALLOW", can_reveal: false }], total: 1 });
+  if (path === "/api/admin/model-diagnostics/settings" && req.method === "GET") return json(res, 200, state.settings);
+  if (path === "/api/admin/model-diagnostics/settings" && req.method === "PUT") {
     const body = await readBody(req);
     state.settings = { default_api_key_id: body.default_api_key_id, default_api_key: consumerKeys[0], availability: "AVAILABLE", revision: state.settings.revision + 1, updated_at: Date.now() };
     return json(res, 200, state.settings);
   }
-  if (path === "/ai/manager/api/provider/7/diagnostics/plan") {
+  if (path === "/api/admin/provider/7/diagnostics/plan") {
     const body = await readBody(req);
     state.planIntents.push(body.intent);
     return json(res, 200, plan(body));
   }
-  if (path === "/ai/manager/api/provider/7/diagnostics/execute") {
+  if (path === "/api/admin/provider/7/diagnostics/execute") {
     const body = await readBody(req);
     state.active += 1; state.executeCount += 1; state.maximum = Math.max(state.maximum, state.active);
     const executionIndex = state.executeCount;
@@ -128,8 +129,8 @@ const server = createServer(async (req, res) => {
     const caseId = body.execution_credential.split(":")[1];
     return json(res, 200, { case_id: caseId, result: { status: "SUCCEEDED", assertion_status: "PASSED", request_ids: [`request-${executionIndex}`], request_statuses: ["SUCCESS"], persistence_statuses: ["INSERTED"], billing_confirmed: true, known_costs: [{ currency: "USD", amount_picos: executionIndex === 1 ? "1" : "900719925474099300000" }], unknown_cost_request_count: executionIndex % 4 === 0 ? 1 : 0, component_count: 1, input_tokens: 2, output_tokens: 1, elapsed_ms: state.executeDelay, error: null, failure_code: null } });
   }
-  if (path.startsWith("/ai/manager/api/")) return json(res, 200, []);
-  const prefix = "/ai/manager/ui/";
+  if (path.startsWith("/api/")) return json(res, 200, []);
+  const prefix = "/app/";
   if (path.startsWith(prefix) && path !== prefix) {
     const candidate = join(distRoot, normalize(path.slice(prefix.length)));
     try { if (statSync(candidate).isFile()) { res.writeHead(200, { "content-type": mime.get(extname(candidate)) ?? "application/octet-stream" }); return res.end(readFileSync(candidate)); } } catch {}
@@ -156,7 +157,7 @@ let cdp;
 const evidence = {};
 try {
   await poll("/json/version");
-  const target = await poll(`/json/new?${encodeURIComponent(`http://127.0.0.1:${appPort}/ai/manager/ui/provider/edit/7`)}`, { method: "PUT" });
+  const target = await poll(`/json/new?${encodeURIComponent(`http://127.0.0.1:${appPort}/app/admin/provider/edit/7`)}`, { method: "PUT" });
   cdp = new Cdp(target.webSocketDebuggerUrl);
   await Promise.all([cdp.send("Page.enable"), cdp.send("Runtime.enable"), cdp.send("Network.enable")]);
   const evaluate = async (expression) => { const result = await cdp.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }); if (result.exceptionDetails) throw new Error(result.exceptionDetails.text); return result.result.value; };
@@ -172,7 +173,7 @@ try {
   const clickText = (selector, text) => click(textNode(selector, text));
   const key = async (name, code, number) => { await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: name, code, windowsVirtualKeyCode: number }); await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: name, code, windowsVirtualKeyCode: number }); };
   const viewport = (width, height, mobile) => Promise.all([cdp.send("Emulation.setDeviceMetricsOverride", { width, height, screenWidth: width, screenHeight: height, deviceScaleFactor: 1, mobile }), cdp.send("Emulation.setTouchEmulationEnabled", { enabled: mobile, maxTouchPoints: 1 })]);
-  const navigate = async (path, width = 1440, height = 900, mobile = false) => { await viewport(width, height, mobile); await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/ai/manager/ui/${path}` }); await waitFor("document.readyState === 'complete'", path); };
+  const navigate = async (path, width = 1440, height = 900, mobile = false) => { await viewport(width, height, mobile); await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/app/admin/${path}` }); await waitFor("document.readyState === 'complete'", path); };
 
   await navigate("settings#model-diagnostics", 390, 844, true);
   await waitFor("document.body.innerText.includes('Diagnostic consumer')", "settings diagnostics");
@@ -187,8 +188,10 @@ try {
   evidence.settings = { saved: true, viewport: 390 };
 
   await navigate("provider/edit/7", 1440, 900, false);
-  await waitFor(`Boolean(${textNode("button", "Models")})`, "provider tabs");
-  await clickText("button", "Models");
+  await waitFor("location.pathname === '/app/admin/provider/edit/7' && document.body.innerText.includes('Provider configuration')", "provider detail loaded");
+  await waitFor(`Boolean(${textNode("[role=tab]", "Models")})`, "provider tabs");
+  await evaluate(`(() => { const tab=${textNode("[role=tab]", "Models")}; if (!tab) return false; tab.focus(); return true; })()`);
+  await key("Enter", "Enter", 13);
   await waitFor(`Boolean(${textNode("button", "Check all models")})`, "bulk model diagnostic");
   await clickText("button", "Check all models");
   await waitFor("document.body.innerText.includes('Maximum requests') && document.body.innerText.includes('5')", "bulk preview");

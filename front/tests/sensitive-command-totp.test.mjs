@@ -1,6 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { createPinia, setActivePinia } from "pinia";
+import { useAuthStore } from "../src/store/authStore.ts";
+import {
+  approvalRequestConfig,
+  registerManagerReauthPresenter,
+  runWithManagerReauth,
+  runWithSecretGovernanceReauth,
+} from "../src/services/managerReauth.ts";
 
 const ROOT = new URL("../", import.meta.url);
 const source = (path) => readFile(new URL(path, ROOT), "utf8");
@@ -12,64 +20,48 @@ function functionSource(contents, name) {
   return contents.slice(start, next === -1 ? contents.length : next);
 }
 
-test("API key and Provider business services carry no password or TOTP proof", async () => {
-  const [apiKeys, providers] = await Promise.all([
-    source("src/services/apiKeys.ts"),
+test("User Key and Provider business services carry no password or TOTP proof", async () => {
+  const [users, providers] = await Promise.all([
+    source("src/services/users.ts"),
     source("src/services/providers.ts"),
   ]);
 
   for (const name of [
-    "createApiKey",
-    "rotateApiKey",
-    "setApiKeySecret",
-    "revealApiKey",
-    "deleteApiKey",
+    "issueUserKey",
+    "rotateUserKey",
+    "setUserKeySecret",
+    "revealUserKey",
+    "revokeUserKey",
   ]) {
-    const body = functionSource(apiKeys, name);
+    const body = users.slice(users.indexOf(`export const ${name}`), users.indexOf(";", users.indexOf(`export const ${name}`)) + 1);
     assert.doesNotMatch(body, /totp|password|sensitiveTotpRequestConfig/i);
   }
 
   const reveal = functionSource(providers, "revealProviderCredential");
   assert.doesNotMatch(reveal, /totp|password|sensitiveTotpRequestConfig/i);
   assert.doesNotMatch(
-    `${apiKeys}\n${providers}`,
+    `${users}\n${providers}`,
     /X-Cyder-TOTP-Code|totp_code|[?&]totp/i,
   );
 });
 
-test("exactly the low-risk Secret governance actions use the shared reauthentication gate", async () => {
-  const [governance, detail, provider] = await Promise.all([
-    source("src/pages/api-key/composables/useApiKeyGovernance.ts"),
-    source("src/pages/api-key/composables/useApiKeyDetail.ts"),
+test("active Provider and User key commands carry a scoped one-use approval", async () => {
+  const [provider, providers, users] = await Promise.all([
     source("src/pages/provider-edit/components/ProviderCredentialList.vue"),
+    source("src/services/providers.ts"),
+    source("src/services/users.ts"),
   ]);
 
-  for (const call of [
-    "createApiKey",
-    "rotateApiKey",
-    "setApiKeySecret",
-    "deleteApiKey",
-  ]) {
-    assert.match(
-      governance,
-      new RegExp(
-        `runWithSecretGovernanceReauth\\(\\(\\) =>[\\s\\S]*?${call}\\(`,
-      ),
-    );
-  }
-  assert.match(
-    detail,
-    /runWithSecretGovernanceReauth\(\(\) =>[\s\S]*?revealApiKey\(/,
-  );
   assert.match(
     provider,
-    /runWithSecretGovernanceReauth\(\(\) =>[\s\S]*?revealProviderCredential\(/,
+    /runWithSecretGovernanceReauth\(\(ticket\) =>[\s\S]*?revealProviderCredential\([\s\S]*?ticket/,
   );
+  assert.match(providers, /revealProviderCredential\([\s\S]*approvalRequestConfig\(approvalTicket\)/);
+  for (const name of ["issueUserKey", "updateUserKey", "rotateUserKey", "setUserKeySecret", "revealUserKey", "revokeUserKey"]) {
+    const body = users.slice(users.indexOf(`export const ${name}`), users.indexOf(";", users.indexOf(`export const ${name}`)) + 1);
+    assert.match(body, /approvalRequestConfig\(ticket\)/);
+  }
 
-  assert.doesNotMatch(
-    functionSource(governance, "useApiKeyEditDialog"),
-    /runWithSecretGovernanceReauth[\s\S]*updateApiKey\(/,
-  );
   for (const mutation of [
     "createProviderCredential",
     "updateProviderCredential",
@@ -83,26 +75,59 @@ test("exactly the low-risk Secret governance actions use the shared reauthentica
   }
 });
 
-test("the action gate accepts a current grant and retries at most once after explicit reauthentication", async () => {
-  const gate = await source("src/services/managerReauth.ts");
+test("the action gate consumes each ticket once and never replays a command", async () => {
+  setActivePinia(createPinia());
+  const store = useAuthStore();
+  store.setAuthenticated("test-access", { user_id: 1, username: "admin", nickname: "Admin", role: "admin", is_enabled: true });
+  const expires = Math.ceil(Date.now() / 1000) + 60;
+  store.setReauth({ scope: "secret_governance", method: "password", approval_ticket: "first", verified_until: expires });
+  let calls = 0;
+  const first = await runWithSecretGovernanceReauth(async (ticket) => {
+    calls += 1;
+    return approvalRequestConfig(ticket);
+  });
+  assert.equal(first.headers["X-Cyder-Approval"], "first");
+  assert.equal(first._skipAuthRetry, true);
+  assert.equal(store.reauth, null);
+  const unregister = registerManagerReauthPresenter(async () => {
+    store.setReauth({ scope: "secret_governance", method: "password", approval_ticket: "second", verified_until: expires });
+    return true;
+  });
+  const failure = new Error("response lost");
+  try {
+    await assert.rejects(runWithSecretGovernanceReauth(async (ticket) => {
+      calls += 1;
+      assert.equal(ticket, "second");
+      throw failure;
+    }), (error) => error === failure);
+    assert.equal(calls, 2);
+    assert.equal(store.reauth, null);
+  } finally {
+    unregister();
+  }
+});
 
-  assert.match(gate, /reauth\?\.scope === "secret_governance"/);
-  assert.match(gate, /reauth\.verified_until \* 1000 > nowMs/);
-  assert.match(gate, /pendingPrompt \?\?= presenter\(\)/);
-  assert.match(
-    gate,
-    /if \(authErrorCode\(error\) !== MANAGER_REAUTH_REQUIRED_CODE\) throw error/,
-  );
-  assert.match(
-    gate,
-    /store\.clearReauth\(\)[\s\S]*await ensureSecretGovernanceReauth\(\)[\s\S]*return action\(\)/,
-  );
-  assert.equal(
-    (gate.match(/return action\(\)/g) ?? []).length,
-    1,
-    "the post-reauth branch must replay the action exactly once",
-  );
-  assert.doesNotMatch(gate, /setTimeout|setInterval|localStorage|sessionStorage/);
+test("create and reset require separate one-use approvals and do not retry a lost response", async () => {
+  setActivePinia(createPinia());
+  const store = useAuthStore();
+  store.setAuthenticated("test-access", { user_id: 1, username: "admin", nickname: "Admin", role: "admin", is_enabled: true });
+  const scopes = [];
+  const unregister = registerManagerReauthPresenter(async (scope) => {
+    scopes.push(scope);
+    store.setReauth({ scope, method: "password", approval_ticket: `ticket-${scopes.length}`, verified_until: Math.ceil(Date.now() / 1000) + 60 });
+    return true;
+  });
+  try {
+    let dispatches = 0;
+    const lost = new Error("response lost");
+    await assert.rejects(runWithManagerReauth("user_create", async (ticket) => { dispatches++; assert.equal(ticket, "ticket-1"); throw lost; }), (error) => error === lost);
+    assert.equal(dispatches, 1);
+    assert.equal(store.reauth, null);
+    const resetTicket = await runWithManagerReauth("user_password_reset", async (ticket) => ticket);
+    assert.equal(resetTicket, "ticket-2");
+    assert.deepEqual(scopes, ["user_create", "user_password_reset"]);
+    assert.equal(store.reauth, null);
+  } finally { unregister(); }
 });
 
 test("the global dialog stays above business modals, enforces state-selected credentials, and clears every exit", async () => {
@@ -132,11 +157,9 @@ test("the global dialog stays above business modals, enforces state-selected cre
   assert.match(dialog, /authStore\.totpState !== "unavailable"/);
   assert.match(dialog, /password\.value = ""/);
   assert.match(dialog, /totpCode\.value = ""/);
-  assert.match(dialog, /announceAuthorizationChanged\(\)/);
-  assert.match(
-    dialog,
-    /MANAGER_REAUTH_METHOD_CHANGED_CODE[\s\S]*await recoverAccess\(\)/,
-  );
+  assert.match(dialog, /authStore\.setReauth\(reauth\)/);
+  assert.match(dialog, /code === 1410/);
+  assert.doesNotMatch(dialog, /announceAuthorizationChanged|recoverAccess\(/);
   assert.match(auth, /auth\/reauth/);
   assert.match(auth, /auth\/reauth[\s\S]*noAuthRetry/);
   assert.doesNotMatch(
@@ -145,31 +168,19 @@ test("the global dialog stays above business modals, enforces state-selected cre
   );
 });
 
-test("API Key child modals use the nested layer above the detail Drawer", async () => {
-  const files = await Promise.all([
+test("nested and system modal layers stay above the base Drawer", async () => {
+  const [layers, drawer, detail] = await Promise.all([
     source("src/components/ui/dialog/layers.ts"),
     source("src/components/ui/drawer/DrawerContent.vue"),
-    source("src/pages/api-key/components/ApiKeyDetailDrawer.vue"),
-    source("src/pages/api-key/components/ApiKeyEditDialog.vue"),
-    source("src/pages/api-key/components/ApiKeySensitiveActionDialog.vue"),
-    source("src/pages/api-key/components/ApiKeySetSecretDialog.vue"),
-    source("src/pages/api-key/components/ApiKeySecretDialog.vue"),
-    source("src/pages/api-key/components/CreditAdjustmentDialog.vue"),
-    source("src/pages/api-key/components/CreditCurrencyDialog.vue"),
-    source("src/pages/api-key/components/CreditPlanDialog.vue"),
-    source("src/pages/api-key/components/ApiKeyCreditPanel.vue"),
+    source("src/pages/user/UserDetailPage.vue"),
   ]);
-  const [layers, drawer, detail, ...childModals] = files;
 
   assert.match(layers, /base:[\s\S]*overlay: "z-50"[\s\S]*content: "z-\[51\]"/);
   assert.match(layers, /nested:[\s\S]*overlay: "z-\[60\]"[\s\S]*content: "z-\[61\]"/);
   assert.match(layers, /system:[\s\S]*overlay: "z-\[200\]"[\s\S]*content: "z-\[201\]"/);
   assert.match(drawer, /dialogLayerClasses\[props\.layer\]\.overlay/);
   assert.match(drawer, /dialogLayerClasses\[props\.layer\]\.content/);
-  assert.match(detail, /<DrawerContent/);
-  for (const modal of childModals) {
-    assert.match(modal, /layer="nested"/);
-  }
+  assert.match(detail, /<DialogContent layer="nested"/);
 });
 
 test("popup primitives use a layer above Dialog and Drawer content", async () => {
@@ -189,24 +200,19 @@ test("popup primitives use a layer above Dialog and Drawer content", async () =>
   assert.match(content, /hasOpenPopupLayer\(document\)/);
 });
 
-test("high-risk auth commands keep direct per-command TOTP while Logout All always carries the password", async () => {
+test("high-risk auth commands use scoped one-time approval tickets", async () => {
   const [auth, passwordDialog, logoutAllDialog] = await Promise.all([
     source("src/services/auth.ts"),
-    source("src/components/manager/RotatePasswordDialog.vue"),
+    source("src/components/account/ChangePasswordDialog.vue"),
     source("src/pages/security/components/LogoutAllDialog.vue"),
   ]);
 
-  assert.match(
-    auth,
-    /password\/rotate[\s\S]*totpCode \? sensitiveTotpRequestConfig\(totpCode\)/,
-  );
-  assert.match(
-    auth,
-    /auth\/logout_all[\s\S]*current_password: currentPassword[\s\S]*totpCode \? sensitiveTotpRequestConfig\(totpCode\)/,
-  );
-  assert.match(passwordDialog, /totpState === "enabled"/);
+  assert.match(auth, /scope: "change_password"[\s\S]*\/api\/me\/password/);
+  assert.match(auth, /scope: "logout_all"[\s\S]*\/api\/auth\/logout_all", \{ approval_ticket \}, noAuthRetry/);
+  assert.doesNotMatch(auth, /X-Cyder-TOTP-Code|sensitiveTotpRequestConfig/);
+  assert.match(passwordDialog, /effectiveTotpState\.value === "enabled"/);
   assert.match(logoutAllDialog, /<PasswordField/);
-  assert.match(logoutAllDialog, /currentPassword\.value\.length === 0/);
+  assert.match(logoutAllDialog, /totpState === "disabled" && currentPassword\.value\.length === 0/);
   assert.match(logoutAllDialog, /totpState === "enabled"/);
   assert.match(logoutAllDialog, /currentPassword\.value = ""/);
   assert.match(logoutAllDialog, /totpCode\.value = ""/);

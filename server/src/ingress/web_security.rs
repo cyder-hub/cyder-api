@@ -65,7 +65,7 @@ fn manager_cache_control(
     status: StatusCode,
     content_type: Option<&HeaderValue>,
 ) -> &'static str {
-    if manager_route_suffix(path, "/manager/api").is_some() {
+    if path == "/api" || path.starts_with("/api/") {
         return NO_STORE;
     }
     if !status.is_success() {
@@ -82,19 +82,10 @@ fn manager_cache_control(
     {
         return HTML_NO_CACHE;
     }
-    if manager_route_suffix(path, "/manager/ui/assets")
-        .is_some_and(|suffix| suffix.starts_with('/'))
-    {
+    if path.starts_with("/app/assets/") {
         return IMMUTABLE_ASSET;
     }
     STATIC_NO_CACHE
-}
-
-fn manager_route_suffix<'a>(path: &'a str, route: &str) -> Option<&'a str> {
-    path.rmatch_indices(route).find_map(|(index, matched)| {
-        let suffix = &path[index + matched.len()..];
-        (suffix.is_empty() || suffix.starts_with('/')).then_some(suffix)
-    })
 }
 
 #[cfg(test)]
@@ -121,24 +112,24 @@ mod tests {
         let javascript = HeaderValue::from_static("text/javascript");
 
         assert_eq!(
-            manager_cache_control("/manager/api/test", StatusCode::OK, Some(&html)),
+            manager_cache_control("/api/test", StatusCode::OK, Some(&html)),
             NO_STORE
         );
         assert_eq!(
             manager_cache_control(
-                "/ai/manager/api/auth/login/password",
+                "/api/auth/login/password",
                 StatusCode::OK,
                 Some(&HeaderValue::from_static("application/json"))
             ),
             NO_STORE
         );
         assert_eq!(
-            manager_cache_control("/manager/ui/route", StatusCode::OK, Some(&html)),
+            manager_cache_control("/app/route", StatusCode::OK, Some(&html)),
             HTML_NO_CACHE
         );
         assert_eq!(
             manager_cache_control(
-                "/manager/ui/assets/app-ABC123.js",
+                "/app/assets/app-ABC123.js",
                 StatusCode::OK,
                 Some(&javascript)
             ),
@@ -146,7 +137,7 @@ mod tests {
         );
         assert_eq!(
             manager_cache_control(
-                "/ai/manager/ui/assets/app-ABC123.js",
+                "/app/assets/vendor-ABC123.js",
                 StatusCode::OK,
                 Some(&javascript)
             ),
@@ -154,7 +145,7 @@ mod tests {
         );
         assert_eq!(
             manager_cache_control(
-                "/manager/ui/robots.txt",
+                "/app/robots.txt",
                 StatusCode::OK,
                 Some(&HeaderValue::from_static("text/plain"))
             ),
@@ -162,7 +153,7 @@ mod tests {
         );
         assert_eq!(
             manager_cache_control(
-                "/manager/ui/assets/missing.js",
+                "/app/assets/missing.js",
                 StatusCode::NOT_FOUND,
                 Some(&javascript)
             ),

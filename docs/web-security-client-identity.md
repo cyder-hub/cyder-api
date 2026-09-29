@@ -1,40 +1,42 @@
 # Web Security and Client Identity Living Contract
 
-This document defines the browser boundary and client-IP trust contract for the single-admin Cyder gateway. It applies to the default `base_path: /ai`; substitute a configured base path without changing the relative route semantics.
+This document defines the browser boundary and client-IP trust contract for the single-administrator Cyder gateway, including ordinary User login. Public roots are fixed at `/app`, `/api`, and `/ai`; `base_path` is retired.
 
 ## Route ownership
 
 | Surface | Routes | Browser contract | Client identity |
 | --- | --- | --- | --- |
-| Manager | `/ai/manager/ui`, `/ai/manager/api/*` | Same-origin only; no CORS headers | Required before auth/UI handling |
+| Browser UI | `/app`, `/app/*` | Same-origin only; no CORS headers | Not needed for static files |
+| Web authentication and personal account | `/api/auth/*`, `/api/me`, `/api/me/*` | Same-origin only; no CORS headers | Required before authenticated handling |
+| Administrator API | `/api/admin/*` | Same-origin only; no CORS headers | Required before admin authorization |
 | Public AI proxy | explicit `/ai/openai/*`, `/ai/anthropic/*`, `/ai/gemini/*` and aggregate operations/fallback under `/ai/*` | Fixed public CORS | Required before proxy auth/routing |
 | Account balance | `/ai/account/balance` | No public Proxy CORS | Independently resolved |
-| System | `/ai/health`, `/ai/ready` | No CORS added by this contract | Not resolved |
-| Listener root / outside base | `/metrics`, other paths outside `/ai` | No Proxy CORS | Not resolved by Proxy |
+| System | `/api/health`, `/api/ready` | No CORS added by this contract | Not resolved |
+| Listener root | `/metrics`, `/` and unknown paths | Metrics has separate optional Bearer auth; root is 404 | Not resolved by Proxy |
 
-Manager remains same-origin and now enforces the R2.11 browser Auth boundary described below. This does not make Manager cross-origin.
+The browser UI and management API remain same-origin. Ordinary Users cannot access `/api/admin/*`.
 
-Manager business APIs authenticate through the shared Access Bearer middleware; the Mediator Cookie alone cannot authorize a business request. Model diagnostic settings, plan, and execute use this common contract and do not require the Auth-specific `X-Cyder-Manager-Auth`, `Origin`, or `Sec-Fetch-Site` headers. Browser callers still use the same-origin UI/API: Manager does not grant cross-origin CORS access, including preflight requests for `Authorization` and JSON. The Auth browser boundary below remains specific to authentication commands.
+Administrator APIs authenticate through Access Bearer middleware that joins the current database User/session/epoch state and requires the admin role. The Mediator Cookie alone cannot authorize business requests. Model diagnostic settings, plan, and execute use this common contract. The browser API does not grant cross-origin CORS access, including preflight requests for `Authorization` and JSON. The stricter browser boundary below applies to `/api/auth/*` and `/api/me/*` commands.
 
-## Manager Auth browser boundary
+## Browser Auth boundary
 
-Every state-changing or Cookie-consuming Manager Auth command is covered:
+Every state-changing or Cookie-consuming browser Auth command is covered:
 
-- `POST /ai/manager/api/auth/bootstrap`
-- `POST /ai/manager/api/auth/login/password`
-- `POST /ai/manager/api/auth/login/totp`
-- `POST /ai/manager/api/auth/reauth`
-- `POST /ai/manager/api/auth/recovery/start`
-- `POST /ai/manager/api/auth/recovery/confirm`
-- `POST /ai/manager/api/auth/totp/enroll/start`
-- `POST /ai/manager/api/auth/totp/enroll/confirm`
-- `POST /ai/manager/api/auth/totp/replace/start`
-- `POST /ai/manager/api/auth/totp/replace/confirm`
-- `POST /ai/manager/api/auth/totp/disable`
-- `POST /ai/manager/api/auth/access`
-- `POST /ai/manager/api/auth/password/rotate`
-- `POST /ai/manager/api/auth/logout`
-- `POST /ai/manager/api/auth/logout_all`
+- `POST /api/auth/bootstrap`
+- `POST /api/auth/login/password`
+- `POST /api/auth/login/totp`
+- `POST /api/auth/reauth`
+- `POST /api/auth/recovery/start`
+- `POST /api/auth/recovery/confirm`
+- `POST /api/auth/totp/enroll/start`
+- `POST /api/auth/totp/enroll/confirm`
+- `POST /api/auth/totp/replace/start`
+- `POST /api/auth/totp/replace/confirm`
+- `POST /api/auth/totp/disable`
+- `POST /api/auth/access`
+- `POST /api/me/password`
+- `POST /api/auth/logout`
+- `POST /api/auth/logout_all`
 
 Before body parsing, authentication, rate-limit accounting, or database mutation, every command requires:
 
@@ -42,10 +44,10 @@ Before body parsing, authentication, rate-limit accounting, or database mutation
 Origin: <exact configured browser origin>
 Sec-Fetch-Site: same-origin
 Content-Type: application/json
-X-Cyder-Manager-Auth: 1
+X-Cyder-Auth: 1
 ```
 
-The Origin comparison uses only the request `Origin`. It never derives trust from `Host`, `Forwarded`, `X-Forwarded-Host`, or `X-Forwarded-Proto`. A boundary failure returns `403` with Manager error code `1461`. `GET /auth/bootstrap/status` is a public, read-only probe and does not consume the Mediator Cookie.
+The Origin comparison uses only the request `Origin`. It never derives trust from `Host`, `Forwarded`, `X-Forwarded-Host`, or `X-Forwarded-Proto`. A boundary failure returns `403` with code `1403`. `GET /api/auth/bootstrap/status` is a public, read-only probe and does not consume the Mediator Cookie.
 
 Configure one exact origin:
 
@@ -56,13 +58,13 @@ manager_auth:
 
 `CYDER_MANAGER_AUTH_BROWSER_ORIGIN` is the allowlisted environment override. The value cannot contain a path, query, fragment, userinfo, wildcard, or list. Non-loopback values must use HTTPS. When omitted, Auth commands are allowed only if the TCP peer and the request Origin are both explicitly loopback; forwarding metadata cannot create this exception.
 
-The production Cookie is `__Secure-cyder_manager_session`; explicit loopback development uses `cyder_manager_session_dev`. Both are `HttpOnly`, `SameSite=Strict`, omit `Domain`, and use `Path=<base_path>/manager/api/auth`; production additionally uses `Secure`. The Cookie represents only a purpose-limited Mediator JWT. It contains no Access/Refresh JTI, password, permission, or administrator data. Refresh JWTs stay entirely inside the server and Access JWTs stay only in page memory.
+The production Cookie is `__Secure-cyder_session`; explicit loopback development uses `cyder_session_dev`. Both are `HttpOnly`, `SameSite=Strict`, omit `Domain`, and use `Path=/api/auth`; production additionally uses `Secure`. The Cookie represents only a purpose-limited Mediator JWT. It contains no Access/Refresh JTI, password, permission, or administrator data. Refresh JWTs stay entirely inside the server and Access JWTs stay only in page memory.
 
-Current logout is Cookie-only and idempotent. Its `503` response still deletes the calling browser Cookie because local logout has completed but persistent revocation is unconfirmed. Password rotation and logout-all require a matching Access Bearer plus Mediator Cookie; their `503` responses preserve the Cookie and current page state because the transaction outcome was not confirmed.
+Current-session logout requires Access Bearer, revokes only that session, and deletes its browser Cookie. Administrator logout-all and sensitive changes consume one-use reauth tickets bound to User, session, credential epoch, and scope. Self password change verifies the current password; the administrator also needs a `change_password` approval ticket.
 
-## Manager response security
+## Web response security
 
-Every Manager HTML, static, API, error, and Manager-local 404 response overrides these headers:
+Every `/app` and `/api` HTML, static, API, error, and local 404 response overrides these headers:
 
 ```http
 X-Content-Type-Options: nosniff
@@ -74,17 +76,17 @@ Content-Security-Policy: default-src 'none'; base-uri 'none'; connect-src 'self'
 
 `unsafe-inline` is limited to style directives for the current Vue runtime. Scripts must be same-origin external files; inline scripts and `unsafe-eval` are forbidden. Record Payload analysis uses a Vite-generated same-origin module Worker asset. `worker-src` does not allow `blob:`, `data:`, or cross-origin sources.
 
-Manager cache behavior is status and content aware:
+Web cache behavior is status and content aware:
 
 | Response | Cache-Control |
 | --- | --- |
-| `/manager/api/*`, every status | `no-store` |
+| `/api/*`, every status | `no-store` |
 | HTML and SPA fallback | `no-cache, no-store, must-revalidate` |
-| Successful `/manager/ui/assets/*` | `public, max-age=31536000, immutable` |
+| Successful `/app/assets/*` | `public, max-age=31536000, immutable` |
 | Other successful static files | `no-cache` |
 | Any unsuccessful static/Manager fallback | `no-store` |
 
-Manager never returns `Access-Control-Allow-Origin` or `Access-Control-Allow-Credentials` from this contract.
+The web surface never returns `Access-Control-Allow-Origin` or `Access-Control-Allow-Credentials` from this contract.
 
 ## Public proxy CORS
 
@@ -102,7 +104,7 @@ version aliases, methods, and endpoint ownership are defined by the generated
 
 This browser policy does not narrow the existing non-browser Axum method routers. A preflight requesting PUT, PATCH, or DELETE does not receive that method in `Access-Control-Allow-Methods`, so the browser rejects it.
 
-Ordinary success, authentication/governance rejection, parameter error, and Proxy 404 responses under the base path receive the public CORS policy. Every Proxy response also overrides:
+Ordinary success, authentication/governance rejection, parameter error, and Proxy 404 responses under `/ai` receive the public CORS policy. Every Proxy response also overrides:
 
 ```http
 Cache-Control: no-store
@@ -203,12 +205,12 @@ For multiple trusted hops, each controlled proxy must append only after its inbo
 ## Verification and troubleshooting
 
 - Generate the frontend first, then run `npm --prefix front run security:check`. The check requires the Record Payload module Worker reference and asset, and scans that Worker chunk with the same no-`eval`/no-`new Function` rules as every other JavaScript asset.
-- A Manager CSP failure usually means the build introduced inline script/style elements, `eval`, or an asset outside `/ai/manager/ui/`; do not weaken `script-src`.
+- A browser CSP failure usually means the build introduced inline script/style elements, `eval`, or an asset outside `/app/`; do not weaken `script-src`.
 - A 400 at a trusted proxy boundary means malformed, conflicting, unsupported, or overlong forwarding metadata. Inspect proxy configuration and stable server reason fields; do not log raw headers.
 - If every request resolves to the TCP proxy address, confirm the exact proxy CIDR is configured canonically and the server restarted.
 - If requests from an untrusted direct client appear to honor forwarding headers, treat it as a security defect.
-- A Manager Auth `403/1461` means Origin, Fetch Metadata, JSON Content-Type, or `X-Cyder-Manager-Auth` failed before authentication. Compare the browser-visible origin with the exact startup configuration; do not relax CORS or trust forwarded host/proto.
-- A production response setting `cyder_manager_session_dev`, omitting `Secure`, or using a Cookie Path outside `<base_path>/manager/api/auth` is a security defect.
+- A browser Auth `403/1403` means Origin, Fetch Metadata, JSON Content-Type, or `X-Cyder-Auth` failed before authentication. Compare the browser-visible origin with the exact startup configuration; do not relax CORS or trust forwarded host/proto.
+- A production response setting `cyder_session_dev`, omitting `Secure`, or using a Cookie Path outside `/api/auth` is a security defect.
 
 Router/parser matrices remain the deterministic regression mechanism. R9.7
 also provides a local, non-CI Chrome/CDP acceptance against both real Compose

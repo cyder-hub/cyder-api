@@ -555,13 +555,14 @@ async fn downstream_api_execution_controller_boundaries_remain_outside_proxy_adm
     let router = create_application_router(
         Arc::clone(fixture.app_state()),
         Arc::new(ClientIdentityResolver::new(&ClientIdentityConfig::default())),
-        "/ai",
     )
     .with_state(Arc::clone(fixture.app_state()));
     for (path, expected_status) in [
-        ("/ai/health", StatusCode::OK),
-        ("/ai/ready", StatusCode::OK),
-        ("/ai/manager/api/provider/list", StatusCode::UNAUTHORIZED),
+        ("/api/health", StatusCode::OK),
+        ("/api/ready", StatusCode::OK),
+        ("/api/admin/provider/list", StatusCode::UNAUTHORIZED),
+        ("/ai/health", StatusCode::NOT_FOUND),
+        ("/ai/manager/api/provider/list", StatusCode::NOT_FOUND),
         ("/metrics", StatusCode::NOT_FOUND),
     ] {
         let mut request = Request::builder()
@@ -574,13 +575,16 @@ async fn downstream_api_execution_controller_boundaries_remain_outside_proxy_adm
         ));
         let response = router.clone().oneshot(request).await.unwrap();
         assert_eq!(response.status(), expected_status, "{path}");
-        assert!(!response.headers().contains_key("x-request-id"), "{path}");
-        assert!(
-            !response
-                .headers()
-                .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN),
-            "{path}"
-        );
+        if !path.starts_with("/ai/") {
+            assert!(!response.headers().contains_key("x-request-id"), "{path}");
+            assert!(
+                !response
+                    .headers()
+                    .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN),
+                "{path}"
+            );
+        }
+        assert!(!response.headers().contains_key(header::LOCATION), "{path}");
     }
     let mut balance = Request::builder()
         .method(Method::GET)

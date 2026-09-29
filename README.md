@@ -5,6 +5,7 @@ Cyder API is a single-admin LLM gateway built with Rust and Vue. It sits between
 The project is already suitable for:
 
 - self-hosted usage by one administrator
+- ordinary User browser sign-in for identity, sign-out, and self-password change
 - issuing multiple downstream API Keys under Users with shared governance limits
 - proxying multiple upstream providers behind a unified gateway
 - operating the system through a management console
@@ -46,11 +47,11 @@ Current code already provides:
 - versioned Rate Cards, FX and promotion inputs, immutable CostFacts, cost analysis, and User-wallet monetary governance
 - provider runtime aggregation and operational status views
 - optional current-process Prometheus/OpenMetrics export at fixed root `/metrics`
-- minimal `/ai/health` liveness and Database/Evidence-aware `/ai/ready` readiness
+- minimal `/api/health` liveness and Database/Evidence-aware `/api/ready` readiness
 - an explicit unsupported tracing boundary that strips `traceparent`, `tracestate`, and `baggage` before upstream dispatch
 - request patch rules with inheritance, conflict detection, and runtime trace
 - request-level log persistence with status, timing, and token summaries
-- dashboard, provider runtime, Record, Usage Statistics, and User management pages
+- dashboard, provider runtime, Record, Usage Statistics, and User management pages, plus a minimal personal account page for ordinary Users
 - manual, session-only Provider balance queries plus a read-only Key-authenticated User wallet endpoint
 
 R7.1 deliberately removed the legacy Cost Catalog, pricing/rating/ledger
@@ -125,7 +126,7 @@ Cyder has exactly three configuration layers, from lowest to highest priority:
 1. strongly typed defaults compiled into `cyder-api`
 2. one selected YAML file: `${CYDER_DATA_DIR}/config/config.yaml`, or the file
    named by `CYDER_CONFIG_PATH`
-3. the six allowlisted configuration environment variables listed below
+3. the five allowlisted configuration environment variables listed below
 
 `config.example.yaml` is generated from the same in-code specification as the
 loader. It is documentation, not a runtime source. The retired
@@ -213,8 +214,9 @@ environment variable, validate it, and restart the server.
 
 Important config areas include:
 
-- server bind settings: `host`, `port`, `base_path`
+- server bind settings: `host`, `port`; routes are fixed at `/app`, `/api`, and `/ai`
 - manager auth: initialize the password in Web Bootstrap; configure a 32-byte-or-longer `jwt_secret` and an exact `manager_auth.browser_origin` for non-loopback browser access
+- wallet: `wallet.default_currency` is USD unless YAML explicitly selects CNY; it affects only new wallets and has no environment override
 - trusted reverse proxies: `client_identity` (empty trust list by default)
 - database: `db_url`
 - downstream secret handling: `secret_encryption`
@@ -226,7 +228,9 @@ Important config areas include:
 
 Current built-in database backends are SQLite and PostgreSQL; other database URL schemes are not supported.
 
-Default `base_path` is `/ai`.
+`base_path` and `CYDER_BASE_PATH` are retired inputs and fail validation. The
+browser UI uses `/app`, account and management APIs use `/api`, and downstream
+proxy operations use `/ai`.
 
 ### Balance Queries
 
@@ -236,7 +240,7 @@ Provider credential in one bounded batch. This configuration is current state,
 not ProviderVersion history; results remain only in the current browser
 session and are never persisted. Downstream callers can independently read
 their owning User's settled wallet balance at `GET
-{base_path}/account/balance` with their issued Bearer API key. That read does
+/ai/account/balance` with their issued Bearer API key. That read does
 not consume generation governance or create request, usage, cost, credit, or
 Evidence facts.
 
@@ -284,7 +288,7 @@ overlay as execution. It does not select or decrypt a Provider credential,
 consume governance capacity, probe runtime health, send a network request, or
 persist a trace. Stale or inconsistent snapshots fail closed.
 
-The Manager UI route is `/ai/manager/ui/logical-model`. Current Manager
+The Manager UI route is `/app/admin/logical-model`. Current Manager
 contracts provide create, list, get, revision-checked update and delete,
 public-name registry inspection, and per-Logical availability:
 [`docs/openapi/manager-logical-model.openapi.yaml`](docs/openapi/manager-logical-model.openapi.yaml).
@@ -387,10 +391,10 @@ typed capture/lifecycle metadata, sizes, integrity hashes, and the storage
 backend without exposing local paths, S3 endpoints, buckets, credentials,
 upload IDs, or object keys.
 
-Manager request endpoints are `GET /ai/manager/api/request-records`,
-`GET /ai/manager/api/request-records/{request_id}`, lazy diagnostics and
+Manager request endpoints are `GET /api/admin/request-records`,
+`GET /api/admin/request-records/{request_id}`, lazy diagnostics and
 Artifact metadata endpoints below that request, fixed-kind Artifact content,
-and `GET /ai/manager/api/request-artifacts/runtime`. The complete DTO and error
+and `GET /api/admin/request-artifacts/runtime`. The complete DTO and error
 contract is in
 [`docs/openapi/manager-request-record.openapi.yaml`](docs/openapi/manager-request-record.openapi.yaml).
 The management Record page presents the same current graph and loads payload
@@ -504,7 +508,6 @@ The only environment variables that can override final config fields are:
 
 - `CYDER_HOST`
 - `CYDER_PORT`
-- `CYDER_BASE_PATH`
 - `CYDER_LOG_LEVEL`
 - `CYDER_TIMEZONE`
 - `CYDER_MANAGER_AUTH_BROWSER_ORIGIN`
@@ -515,18 +518,19 @@ Startup path environment variables are separate:
 - `CYDER_CONFIG_PATH`: optional explicit external base config file. It changes only the selected YAML path; SQLite and Artifact data still belong to the data directory.
 
 Database URLs, secrets, Redis/cache, runtime state, proxy settings, and governance settings are configured through YAML, not environment variables. `CYDER_LOG_THIRD_PARTY_DEBUG` remains a logging diagnostic switch and is not part of `FinalConfig`.
+Any present `CYDER_BASE_PATH`, even an empty value, is a retired-input error.
 
 Before 1.0, Cyder supports exactly one running server instance and does not consider multi-instance compatibility. Redis remains optional and can preserve short-lived runtime state across process restarts, but it does not enable a supported multi-instance deployment. Do not add shared Manager sessions, distributed locks, cross-node singleflight, Pub/Sub invalidation, sticky-session requirements, or other multi-instance scaffolding.
 
-### Manager Browser Authentication
+### Browser Authentication
 
-Manager authentication uses three purpose-isolated JWT domains:
+User authentication uses three purpose-isolated JWT domains:
 
-- a 10-minute Access JWT, held only in the current page's JavaScript memory and sent as a Bearer credential to ordinary Manager APIs
+- a 10-minute Access JWT, held only in the current page's JavaScript memory and sent as a Bearer credential to `/api/me` or, for the sole administrator, `/api/admin/*`
 - a single-use Refresh JWT Family held only inside the server, with a 30-day absolute lifetime and a 7-day idle lifetime
-- a Mediator Session JWT sent only as an `HttpOnly`, `SameSite=Strict` Cookie on `<base_path>/manager/api/auth`
+- a Mediator Session JWT sent only as an `HttpOnly`, `SameSite=Strict` Cookie on `/api/auth`
 
-The browser never receives the Refresh JWT. Login, bootstrap, password rotation, and `POST <base_path>/manager/api/auth/access` return JSON containing only `access_token`. Access is never written to `localStorage`, `sessionStorage`, IndexedDB, a Cookie, or a URL. On first load, the frontend removes only the legacy `auth_token` key from local and session storage, then asks `/auth/access` whether the HttpOnly session is usable.
+The browser never receives the Refresh JWT. Login, bootstrap, password change, and `POST /api/auth/access` return JSON containing the current subject and `access_token`. Access is never written to `localStorage`, `sessionStorage`, IndexedDB, a Cookie, or a URL.
 
 Set an independent, random root secret of at least 32 bytes and, outside loopback development, configure the exact HTTPS origin that serves both the Manager UI and API:
 
@@ -538,11 +542,18 @@ manager_auth:
 
 `CYDER_MANAGER_AUTH_BROWSER_ORIGIN` is the only environment override for this field. The value must be one exact `http(s)://host[:port]` origin with no path, query, fragment, userinfo, wildcard, or list. A non-loopback origin must use HTTPS. If the field is omitted, browser Auth commands are accepted only when both the TCP peer and request Origin are loopback.
 
-Production uses `__Secure-cyder_manager_session` with `Secure`; explicit loopback development uses `cyder_manager_session_dev` without the `__Secure-` prefix. Both are `HttpOnly`, `SameSite=Strict`, omit `Domain`, and use `Path=<base_path>/manager/api/auth`. A reverse proxy must preserve the browser's real `Origin`, terminate TLS for production, and must not rely on `Host`, `Forwarded`, or `X-Forwarded-Proto` to infer the Manager origin.
+Production uses `__Secure-cyder_session` with `Secure`; explicit loopback development uses `cyder_session_dev` without the `__Secure-` prefix. Both are `HttpOnly`, `SameSite=Strict`, omit `Domain`, and use `Path=/api/auth`. Browser Auth POSTs require exact `Origin`, `Sec-Fetch-Site: same-origin`, `Content-Type: application/json`, and `X-Cyder-Auth: 1`. A reverse proxy must preserve the browser's real `Origin`, terminate TLS for production, and must not rely on `Host`, `Forwarded`, or `X-Forwarded-Proto` to infer the browser origin.
 
-Changing `jwt_secret` is an intentional hard cutover: all Manager sessions become invalid and every browser must log in again. There is no previous-secret overlap or gradual JWT rotation. This does not invalidate downstream Proxy API keys, whose authentication is independent.
+Changing `jwt_secret` is an intentional hard cutover: all browser sessions become invalid and every User must log in again. There is no previous-secret overlap or gradual JWT rotation. This does not invalidate downstream Proxy API keys, whose authentication is independent.
 
-The R2.11 pre-1.0 migration clears historical Manager session rows while preserving the Manager password verifier. After upgrading, remove any stale `auth_token` storage through the current UI load and log in again. Do not attempt to preserve or import old Access/Refresh Token Pair data.
+The current step-18 login migration creates the sole `admin` User, retains the
+previous administrator password verifier and TOTP/recovery state, and invalidates
+old Manager sessions. Sign in again with username `admin`. Historical ordinary
+Users need individual password initialization by the administrator. See the
+[deployment cutover](docs/deployment.md#current-user-login-and-fixed-route-upgrade)
+for backups, rehearsal, fixed routes, and the rollback boundary. An older
+R2.11 migration also cleared its own historical session format; those old
+tokens are not compatible with the current login flow.
 
 ### Secret Encryption and Provider Credentials
 
@@ -626,12 +637,14 @@ and `cargo bench --locked -p cyder-transform --bench transform_benchmark`.
 
 ## Main Routes
 
-Assuming `base_path: /ai`:
+The listener uses fixed route roots:
 
 ### Management Console
 
-- UI: `/ai/manager/ui`
-- API: `/ai/manager/api/*`
+- UI: `/app` and `/app/*`
+- Auth and personal account: `/api/auth/*` and `/api/me`
+- Administrator API: `/api/admin/*`
+- Health and readiness: `/api/health` and `/api/ready`
 
 ### Gateway Endpoints
 
@@ -720,9 +733,9 @@ image/tool ownership, local pricing, and formal diagnostic boundaries are in
 
 ### System Endpoints
 
-- `GET /ai/health` is dependency-free liveness and always returns HTTP 200 with
+- `GET /api/health` is dependency-free liveness and always returns HTTP 200 with
   `{"status":"ok"}` while the process can serve the handler.
-- `GET /ai/ready` returns HTTP 200 with `{"status":"ok"}` only when the
+- `GET /api/ready` returns HTTP 200 with `{"status":"ok"}` only when the
   Database immediate readiness probe succeeds and the Evidence Writer lifecycle
   is `OPEN`; otherwise it returns HTTP 503 with `{"status":"error"}`.
 

@@ -284,18 +284,18 @@ fn spawn_manager_session_cleanup(lifecycle: &AppLifecycle, app_state: &Arc<AppSt
 }
 
 pub(super) async fn tick_manager_session_cleanup(app_state: &AppState) -> Option<usize> {
-    match app_state.admin().auth.cleanup_expired_instances().await {
+    match app_state.auth().cleanup_expired_sessions().await {
         Ok(removed) => {
             if removed > 0 {
                 crate::debug_event!(
-                    "manager.auth.session_cleanup_completed",
+                    "user.auth.session_cleanup_completed",
                     removed_sessions = removed
                 );
             }
             Some(removed)
         }
         Err(_) => {
-            crate::warn_event!("manager.auth.session_cleanup_failed", reason = "storage");
+            crate::warn_event!("user.auth.session_cleanup_failed", reason = "storage");
             None
         }
     }

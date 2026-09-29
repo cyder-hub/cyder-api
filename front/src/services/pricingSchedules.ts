@@ -5,7 +5,7 @@ import type {
 } from "./types/pricingSchedules";
 import type { SchedulePayload } from "@/pages/pricing-schedule/composables/scheduleEditor";
 
-const BASE = "/ai/manager/api/pricing-schedule";
+const BASE = "/api/admin/pricing-schedule";
 
 export function listPricingSchedules(query: { page?: number; page_size?: number; name?: string; include_archived?: boolean } = {}, signal?: AbortSignal): Promise<PricingScheduleListPage> {
   const params = new URLSearchParams();

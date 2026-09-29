@@ -945,31 +945,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn statistics_manager_route_requires_existing_manager_auth() {
+    async fn statistics_manager_route_requires_current_admin_access() {
         let database = TestDatabase::new_sqlite_default("statistics-manager-auth.sqlite").await;
         upgrade_to_user_schema(&database);
         let app_state = create_test_app_state(database.clone()).await;
         let tokens = app_state
-            .admin()
-            .auth
-            .bootstrap("statistics manager password")
+            .auth()
+            .bootstrap_admin("statistics manager password")
             .await
             .unwrap();
         for (method, uri, body) in [
-            (Method::GET, "/manager/api/statistics/context", None),
+            (Method::GET, "/api/admin/statistics/context", None),
             (
                 Method::POST,
-                "/manager/api/statistics/resolve-range",
+                "/api/admin/statistics/resolve-range",
                 Some(json!({"kind":"PRESET","preset":"TODAY"})),
             ),
+            (Method::POST, "/api/admin/statistics/home", Some(json!({}))),
             (
                 Method::POST,
-                "/manager/api/statistics/home",
-                Some(json!({})),
-            ),
-            (
-                Method::POST,
-                "/manager/api/statistics/usage",
+                "/api/admin/statistics/usage",
                 Some(json!({"range":{"start_ms":0,"end_ms":300_000}})),
             ),
         ] {
@@ -994,7 +989,7 @@ mod tests {
                         [127, 0, 0, 1],
                         31_300,
                     ))));
-                let response = crate::controller::create_manager_router(
+                let response = crate::controller::create_application_router(
                     Arc::clone(&app_state),
                     Arc::new(ClientIdentityResolver::new(&ClientIdentityConfig::default())),
                 )

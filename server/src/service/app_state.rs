@@ -12,6 +12,7 @@ use crate::service::artifact::{
     ArtifactReader, ArtifactReconciler, ArtifactRuntimeLifecycle, ArtifactRuntimeSnapshot,
     ArtifactWriter,
 };
+use crate::service::auth::AuthService;
 use crate::service::cache::CacheError;
 use crate::service::catalog::CatalogService;
 use crate::service::cost_analysis::{
@@ -70,6 +71,7 @@ pub(super) struct ServiceContext {
     pub(super) fx_rate: Arc<FxRateService>,
     pub(super) credit_replenishment: Arc<UserCreditReplenishmentService>,
     pub(super) admin: Arc<AdminServices>,
+    pub(super) auth: Arc<AuthService>,
     pub(super) metrics: Arc<MetricsService>,
     pub(super) cost_analysis: Arc<CostAnalysisService>,
     pub(super) secret_encryption: Arc<SecretEncryptionService>,
@@ -92,7 +94,6 @@ pub(super) struct RuntimeContext {
 #[derive(Clone)]
 pub(super) struct RequestSettings {
     pub(super) manager_auth_browser_origin: Option<String>,
-    pub(super) base_path: String,
     pub(super) max_body_size: usize,
     pub(super) timezone: Option<String>,
     pub(super) cost_analysis_timezone: CostAnalysisTimezone,
@@ -299,6 +300,10 @@ impl AppState {
         &self.services.admin
     }
 
+    pub(crate) fn auth(&self) -> &Arc<AuthService> {
+        &self.services.auth
+    }
+
     pub(crate) fn provider_key_selector(&self) -> &Arc<ProviderKeySelector> {
         &self.runtime.provider_key_selector
     }
@@ -373,8 +378,9 @@ impl AppState {
         self.settings.manager_auth_browser_origin.as_deref()
     }
 
+    #[cfg(test)]
     pub(crate) fn base_path(&self) -> &str {
-        &self.settings.base_path
+        "/ai"
     }
 
     pub(crate) const fn max_body_size(&self) -> usize {

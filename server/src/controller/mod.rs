@@ -4,8 +4,12 @@ use crate::ingress::{
 };
 use crate::proxy::create_proxy_router_for_app_state;
 use crate::service::app_state::{AppState, StateRouter, create_state_router};
+#[cfg(test)]
 use crate::utils::auth::authorization_access_middleware;
+#[cfg(not(test))]
+use crate::utils::auth::authorization_user_admin_middleware as authorization_access_middleware;
 use account_balance::create_account_balance_router;
+#[cfg(test)]
 use auth::create_auth_router;
 use axum::{
     body::Body,
@@ -36,10 +40,17 @@ use std::{
 };
 use tower_http::services::{ServeDir, ServeFile};
 use user::create_user_router;
+#[cfg(not(test))]
+use web_auth::create_web_auth_router as create_auth_router;
 
+#[cfg(test)]
 mod auth;
+#[cfg(not(test))]
+use web_auth as auth;
 mod error;
+mod me;
 mod metrics;
+pub(crate) mod web_auth;
 
 mod account_balance;
 mod cost_analysis;
@@ -69,30 +80,104 @@ pub use system::create_system_router;
 pub fn create_application_router(
     app_state: Arc<AppState>,
     client_identity_resolver: Arc<ClientIdentityResolver>,
-    base_path: &str,
 ) -> StateRouter {
-    let application = create_state_router()
-        .merge(create_system_router())
+    create_application_router_with_public_dir(app_state, client_identity_resolver, "public")
+}
+
+pub(crate) fn create_application_router_with_public_dir(
+    app_state: Arc<AppState>,
+    client_identity_resolver: Arc<ClientIdentityResolver>,
+    public_dir: impl AsRef<Path>,
+) -> StateRouter {
+    let ai = create_state_router()
         .merge(create_account_balance_router())
-        .merge(create_manager_router(
-            Arc::clone(&app_state),
-            Arc::clone(&client_identity_resolver),
-        ))
         .merge(create_proxy_router_for_app_state(
-            client_identity_resolver,
+            Arc::clone(&client_identity_resolver),
             &app_state,
         ));
-    let mut router = if base_path == "/" {
-        create_state_router().merge(application)
-    } else {
-        create_state_router().nest(base_path, application)
-    };
+    let mut router =
+        create_state_router()
+            .nest("/ai", ai)
+            .merge(create_web_router_with_public_dir(
+                Arc::clone(&app_state),
+                client_identity_resolver,
+                public_dir,
+            ));
     if let Some(exporter) = app_state.prometheus_exporter() {
         router = router.merge(create_prometheus_router(Arc::clone(exporter)));
     }
-    router
+    router.fallback(handle_404)
 }
 
+pub(crate) fn create_web_router_with_public_dir(
+    app_state: Arc<AppState>,
+    client_identity_resolver: Arc<ClientIdentityResolver>,
+    public_dir: impl AsRef<Path>,
+) -> StateRouter {
+    let public_dir = PathBuf::from(public_dir.as_ref());
+    let app_static =
+        ServeDir::new(&public_dir).fallback(ServeFile::new(public_dir.join("index.html")));
+    let app_router = create_state_router()
+        .nest_service("/app", app_static)
+        .layer(middleware::from_fn(reject_asset_html_fallback));
+    let admin_router = create_state_router()
+        .merge(create_request_record_router())
+        .merge(create_cost_analysis_router())
+        .merge(create_user_router())
+        .merge(create_fx_rate_router())
+        .merge(create_provider_router())
+        .merge(create_provider_runtime_router())
+        .merge(create_portable_config_router())
+        .merge(create_rate_card_router())
+        .merge(create_pricing_schedule_router())
+        .merge(create_pricing_adjustment_router())
+        .merge(create_logical_model_router())
+        .merge(create_model_controller_router())
+        .merge(create_model_diagnostics_router())
+        .merge(create_request_patch_router())
+        .merge(create_metrics_router())
+        .merge(create_stat_router())
+        .merge(create_statistics_router())
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&app_state),
+            crate::utils::auth::authorization_user_admin_middleware,
+        ));
+    let authenticated_api = create_state_router()
+        .nest("/admin", admin_router)
+        .merge(web_auth::create_web_auth_router(Arc::clone(&app_state)))
+        .merge(me::create_me_router(Arc::clone(&app_state)))
+        .layer(middleware::from_fn_with_state(
+            client_identity_resolver,
+            manager_client_identity_middleware,
+        ));
+    let api_router = create_state_router()
+        .merge(create_system_router())
+        .merge(authenticated_api);
+    create_state_router()
+        .nest("/api", api_router)
+        .merge(app_router)
+        .layer(middleware::from_fn(manager_web_security_middleware))
+}
+
+async fn reject_asset_html_fallback(request: Request<Body>, next: Next) -> Response {
+    let path = request.uri().path().to_string();
+    let response = next.run(request).await;
+    let filename = path.rsplit('/').next().unwrap_or_default();
+    let asset_path =
+        path.starts_with("/app/assets/") || (filename.contains('.') && path != "/app/index.html");
+    let html = response
+        .headers()
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("text/html"));
+    if asset_path && html {
+        http::StatusCode::NOT_FOUND.into_response()
+    } else {
+        response
+    }
+}
+
+#[cfg(test)]
 pub fn create_manager_router(
     app_state: Arc<AppState>,
     client_identity_resolver: Arc<ClientIdentityResolver>,
@@ -100,6 +185,7 @@ pub fn create_manager_router(
     create_manager_router_with_public_dir(app_state, client_identity_resolver, "public")
 }
 
+#[cfg(test)]
 pub(crate) fn create_manager_router_with_public_dir(
     app_state: Arc<AppState>,
     client_identity_resolver: Arc<ClientIdentityResolver>,
@@ -115,6 +201,8 @@ pub(crate) fn create_manager_router_with_public_dir(
         .nest_service("/ui/assets", serve_vendor_dir);
 
     let auth_router = create_auth_router(Arc::clone(&app_state));
+    #[cfg(not(test))]
+    let auth_router = auth_router.merge(me::create_me_router(Arc::clone(&app_state)));
     let api_router = create_state_router().nest(
         "/api",
         create_state_router()
@@ -194,3 +282,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "tests/route_matrix.rs"]
+mod route_matrix_tests;

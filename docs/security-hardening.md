@@ -30,11 +30,11 @@ origin in `manager_auth.browser_origin` or the one allowlisted
 `CYDER_MANAGER_AUTH_BROWSER_ORIGIN` override. Manager UI and API stay
 same-origin and never emit CORS allow headers. State-changing or
 Cookie-consuming Auth requests require the exact Origin, same-origin Fetch
-Metadata, JSON content type, and `X-Cyder-Manager-Auth: 1` before credentials
+Metadata, JSON content type, and `X-Cyder-Auth: 1` before credentials
 or request bodies are processed.
 
 The production mediator cookie is Secure, HttpOnly, SameSite=Strict, has no
-Domain attribute, and is scoped to `<base_path>/manager/api/auth`. It carries
+Domain attribute, and is scoped to `/api/auth`. It carries
 no Access or Refresh JTI. Refresh material remains server-side; Access tokens
 and five-minute `secret_governance` grants exist only in page memory. Do not
 put either in LocalStorage, SessionStorage, IndexedDB, URLs, logs, screenshots,

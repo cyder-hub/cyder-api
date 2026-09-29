@@ -76,6 +76,19 @@ pub(super) fn resolve_config(
     }
 
     collect_missing_required(&document, artifact_s3, &mut diagnostics);
+    if !matches!(
+        value_at_path(&document, "wallet.default_currency").and_then(Value::as_str),
+        Some("USD" | "CNY")
+    ) {
+        diagnostics.push(ConfigDiagnostic {
+            severity: DiagnosticSeverity::Error,
+            code: DiagnosticCode::InvalidValue,
+            field: Some("wallet.default_currency".to_string()),
+            source: None,
+            message: "wallet.default_currency must be USD or CNY".to_string(),
+            remediation: "set wallet.default_currency to USD or CNY".to_string(),
+        });
+    }
 
     normalize_facts(
         &mut provenance,
@@ -237,7 +250,20 @@ fn load_error_diagnostic(error: &ConfigLoadError, paths: &ConfigPaths) -> Config
 }
 
 fn environment_error_diagnostic(error: EnvironmentConfigError) -> ConfigDiagnostic {
+    if let EnvironmentConfigError::Retired { name } = error {
+        return ConfigDiagnostic {
+            severity: DiagnosticSeverity::Error,
+            code: DiagnosticCode::RetiredField,
+            field: Some("base_path".to_string()),
+            source: Some(name.to_string()),
+            message: format!("retired environment variable {name} is not supported"),
+            remediation:
+                "remove CYDER_BASE_PATH; UI, management API, and proxy routes are fixed at /app, /api, and /ai"
+                    .to_string(),
+        };
+    }
     let name = match error {
+        EnvironmentConfigError::Retired { .. } => unreachable!("handled above"),
         EnvironmentConfigError::NonUnicode { name }
         | EnvironmentConfigError::InvalidValue { name, .. } => name,
     };
@@ -402,7 +428,10 @@ fn apply_yaml_mapping(
                 field: Some(path.clone()),
                 source: Some(source.to_string()),
                 message: format!("retired configuration field '{path}' is not supported"),
-                remediation: format!("use '{replacement}'"),
+                remediation: replacement.map_or_else(
+                    || "remove base_path; UI, management API, and proxy routes are fixed at /app, /api, and /ai".to_string(),
+                    |replacement| format!("use '{replacement}'"),
+                ),
             });
             continue;
         }
@@ -624,7 +653,7 @@ fn apply_environment(
             field: None,
             source: Some(ignored.name),
             message: ignored.reason.to_string(),
-            remediation: "use config.yaml or one of the six allowlisted configuration variables"
+            remediation: "use config.yaml or one of the five allowlisted configuration variables"
                 .to_string(),
         });
     }
@@ -670,16 +699,19 @@ fn known_prefix(path: &str) -> bool {
         .any(|field| field.path.starts_with(&prefix))
 }
 
-fn retired_replacement(path: &str) -> Option<&'static str> {
+fn retired_replacement(path: &str) -> Option<Option<&'static str>> {
     match path {
-        "proxy_request.connect_timeout_seconds" => Some("outbound_http.connect_timeout_seconds"),
-        "proxy_request.first_byte_timeout_seconds" => {
-            Some("proxy_request.timeouts.first_byte_seconds")
+        "base_path" => Some(None),
+        "proxy_request.connect_timeout_seconds" => {
+            Some(Some("outbound_http.connect_timeout_seconds"))
         }
-        "proxy_request.total_timeout_seconds" => Some("proxy_request.timeouts.total_seconds"),
+        "proxy_request.first_byte_timeout_seconds" => {
+            Some(Some("proxy_request.timeouts.first_byte_seconds"))
+        }
+        "proxy_request.total_timeout_seconds" => Some(Some("proxy_request.timeouts.total_seconds")),
         "request_artifact.local_root"
         | "request_artifact.min_free_bytes"
-        | "request_artifact.min_free_percent" => Some("request_artifact.backend"),
+        | "request_artifact.min_free_percent" => Some(Some("request_artifact.backend")),
         _ => None,
     }
 }
@@ -923,6 +955,31 @@ mod tests {
             "use 'outbound_http.connect_timeout_seconds'"
         );
         assert!(!format!("{diagnostic:?}").contains(canary));
+    }
+
+    #[test]
+    fn base_path_is_retired_for_every_yaml_value_including_null() {
+        for value in ["null", "/ai", "/gateway"] {
+            let temp_dir = tempfile::tempdir().unwrap();
+            let paths = ConfigPaths::new(temp_dir.path().join("config.yaml"));
+            write_user_config(&paths, &format!("base_path: {value}\n"));
+            let resolution = resolve_config(
+                &paths,
+                ConfigLoadOptions {
+                    include_environment: false,
+                },
+            )
+            .unwrap();
+            assert!(resolution.config.is_none());
+            let retired = resolution
+                .diagnostics
+                .iter()
+                .find(|item| item.field.as_deref() == Some("base_path"))
+                .unwrap();
+            assert_eq!(retired.code, DiagnosticCode::RetiredField);
+            assert!(retired.remediation.contains("/app, /api, and /ai"));
+            assert!(!retired.remediation.contains("use '"));
+        }
     }
 
     #[test]

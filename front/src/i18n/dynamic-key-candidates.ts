@@ -116,53 +116,6 @@ export const DYNAMIC_I18N_KEY_SOURCES = [
       "front/src/components/request-patch/RequestPatchVariantEditor.vue dynamic placement/operation labels",
   },
   {
-    id: "api-key-governance",
-    keyTemplates: [
-      "apiKeyPage.status.{lifecycle}",
-      "apiKeyPage.runtimeRejection.{reason}",
-    ],
-    values: [
-      "active",
-      "disabled",
-      "expired",
-      "expiringSoon",
-      "none",
-      "rpm",
-      "concurrency",
-      "dailyRequests",
-      "dailyTokens",
-      "monthlyTokens",
-    ],
-    placeholders: {
-      lifecycle: ["active", "disabled", "expired", "expiringSoon"],
-      reason: [
-        "none",
-        "disabled",
-        "expired",
-        "rpm",
-        "concurrency",
-        "dailyRequests",
-        "dailyTokens",
-        "monthlyTokens",
-      ],
-    },
-    valueSource:
-      "front/src/pages/api-key/** lifecycle and runtime rejection values",
-  },
-  {
-    id: "api-key-edit-modal",
-    keyTemplates: [
-      "apiKeyEditModal.action.{action}",
-      "apiKeyEditModal.scope.{scope}",
-    ],
-    values: ["ALLOW", "DENY", "PROVIDER", "MODEL"],
-    placeholders: {
-      action: ["ALLOW", "DENY"],
-      scope: ["PROVIDER", "MODEL"],
-    },
-    valueSource: "front/src/pages/api-key/components/ApiKeyEditDialog.vue",
-  },
-  {
     id: "model-kind",
     keyTemplates: ["modelKinds.{kind}"],
     values: ["CHAT", "EMBEDDING", "RERANK"],

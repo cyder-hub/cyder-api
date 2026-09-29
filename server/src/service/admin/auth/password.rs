@@ -1,10 +1,3 @@
-use std::sync::Arc;
-
-use argon2::{
-    Algorithm, Argon2, Params, Version,
-    password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString, rand_core::OsRng},
-};
-use tokio::sync::Semaphore;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -14,19 +7,9 @@ use cyder_database::manager_auth::{ManagerCredential, ManagerCredentialRepositor
 use cyder_database::runtime::DatabaseRuntime;
 use cyder_domain::auth::{MANAGER_ID, MANAGER_SUBJECT};
 
-pub(crate) const ARGON2_MEMORY_KIB: u32 = 65_536;
-pub(crate) const ARGON2_ITERATIONS: u32 = 3;
-pub(crate) const ARGON2_LANES: u32 = 4;
-pub(crate) const ARGON2_OUTPUT_LEN: usize = 32;
-pub(crate) const ARGON2_SALT_LEN: usize = 16;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PasswordOperationError {
-    Busy,
-    IncorrectPassword,
-    InvalidVerifier,
-    Runtime,
-}
+pub(crate) use crate::service::auth::password::{
+    PasswordEngine, PasswordOperationError, validate_verifier,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CredentialUnavailableReason {
@@ -212,114 +195,6 @@ impl ManagerCredentialSnapshot {
             Err(_) => Self::Unavailable(CredentialUnavailableReason::Storage),
         }
     }
-}
-
-pub(crate) struct PasswordEngine {
-    semaphore: Arc<Semaphore>,
-}
-
-impl Default for PasswordEngine {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl PasswordEngine {
-    pub(crate) fn new() -> Self {
-        Self {
-            semaphore: Arc::new(Semaphore::new(1)),
-        }
-    }
-
-    pub(crate) async fn hash(
-        &self,
-        password: Zeroizing<String>,
-    ) -> Result<Zeroizing<String>, PasswordOperationError> {
-        let permit = self
-            .semaphore
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| PasswordOperationError::Busy)?;
-
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let salt = SaltString::generate(&mut OsRng);
-            let verifier = configured_argon2()
-                .hash_password(password.as_bytes(), &salt)
-                .map_err(|_| PasswordOperationError::Runtime)?
-                .to_string();
-            validate_verifier(&verifier)?;
-            Ok(Zeroizing::new(verifier))
-        })
-        .await
-        .map_err(|_| PasswordOperationError::Runtime)?
-    }
-
-    pub(crate) async fn verify(
-        &self,
-        password: Zeroizing<String>,
-        verifier: Zeroizing<String>,
-    ) -> Result<(), PasswordOperationError> {
-        validate_verifier(&verifier)?;
-        let permit = self
-            .semaphore
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| PasswordOperationError::Busy)?;
-
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let parsed = PasswordHash::new(&verifier)
-                .map_err(|_| PasswordOperationError::InvalidVerifier)?;
-            configured_argon2()
-                .verify_password(password.as_bytes(), &parsed)
-                .map_err(|error| match error {
-                    argon2::password_hash::Error::Password => {
-                        PasswordOperationError::IncorrectPassword
-                    }
-                    _ => PasswordOperationError::Runtime,
-                })
-        })
-        .await
-        .map_err(|_| PasswordOperationError::Runtime)?
-    }
-}
-
-pub(crate) fn validate_verifier(verifier: &str) -> Result<(), PasswordOperationError> {
-    let parsed =
-        PasswordHash::new(verifier).map_err(|_| PasswordOperationError::InvalidVerifier)?;
-    if parsed.algorithm.as_str() != "argon2id"
-        || parsed.version != Some(19)
-        || parsed.params.get_decimal("m") != Some(ARGON2_MEMORY_KIB)
-        || parsed.params.get_decimal("t") != Some(ARGON2_ITERATIONS)
-        || parsed.params.get_decimal("p") != Some(ARGON2_LANES)
-        || parsed.hash.as_ref().map(|hash| hash.len()) != Some(ARGON2_OUTPUT_LEN)
-    {
-        return Err(PasswordOperationError::InvalidVerifier);
-    }
-
-    let Some(salt) = parsed.salt else {
-        return Err(PasswordOperationError::InvalidVerifier);
-    };
-    let mut decoded_salt = [0_u8; 64];
-    let decoded_salt = salt
-        .decode_b64(&mut decoded_salt)
-        .map_err(|_| PasswordOperationError::InvalidVerifier)?;
-    if decoded_salt.len() != ARGON2_SALT_LEN {
-        return Err(PasswordOperationError::InvalidVerifier);
-    }
-    Ok(())
-}
-
-fn configured_argon2() -> Argon2<'static> {
-    let params = Params::new(
-        ARGON2_MEMORY_KIB,
-        ARGON2_ITERATIONS,
-        ARGON2_LANES,
-        Some(ARGON2_OUTPUT_LEN),
-    )
-    .expect("fixed Argon2id parameters should be valid");
-    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
 }
 
 #[cfg(test)]

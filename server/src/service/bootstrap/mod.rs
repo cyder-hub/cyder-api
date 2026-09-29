@@ -19,6 +19,7 @@ use crate::service::artifact::{
     ArtifactObjectBackend, ArtifactObjectStoreAdapterError, ArtifactReader, ArtifactReconciler,
     ArtifactReconcilerError, ArtifactWriter, artifact_namespace_marker,
 };
+use crate::service::auth::{AuthService, PublishUser};
 use crate::service::catalog::CatalogService;
 use crate::service::cost_analysis::{
     CostAnalysisService, CostAnalysisTimezone, CostAnalysisTimezoneError,
@@ -350,6 +351,23 @@ impl AppStateBuilder {
             cost_analysis_timezone.timezone(),
             runtime_backend.credit_runtime.clone(),
         ));
+        let publish_governance = Arc::clone(&runtime_backend.user_governance);
+        let publish_user: PublishUser = Arc::new(move |user_id| {
+            let governance = Arc::clone(&publish_governance);
+            Box::pin(async move {
+                governance
+                    .reconcile_user(user_id)
+                    .await
+                    .map_err(|error| error.to_string())
+            })
+        });
+        let auth = Arc::new(AuthService::new_candidate(
+            Arc::clone(&database),
+            config.wallet.default_currency,
+            publish_user,
+            config.jwt_secret.expose().as_bytes(),
+            Arc::clone(&secret_encryption),
+        ));
         let admin = Arc::new(
             AdminServices::new_with_runtimes(
                 Arc::clone(&catalog),
@@ -358,6 +376,8 @@ impl AppStateBuilder {
                 cost_analysis_timezone,
                 Arc::clone(&runtime_backend.credit_runtime),
                 Arc::clone(&runtime_backend.user_governance),
+                #[cfg(not(test))]
+                Arc::clone(&auth),
             )
             .await,
         );
@@ -395,6 +415,7 @@ impl AppStateBuilder {
             fx_rate,
             credit_replenishment,
             admin,
+            auth,
             metrics,
             cost_analysis,
             secret_encryption,
@@ -417,7 +438,6 @@ impl AppStateBuilder {
         };
         let settings = RequestSettings {
             manager_auth_browser_origin: config.manager_auth.browser_origin.clone(),
-            base_path: config.base_path.clone(),
             max_body_size: config.max_body_size,
             timezone: config.timezone.clone(),
             cost_analysis_timezone,

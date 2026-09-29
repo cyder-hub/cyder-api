@@ -16,7 +16,7 @@ services:
     stop_signal: SIGTERM
     stop_grace_period: "${CYDER_STOP_GRACE_PERIOD:-330s}"
     healthcheck:
-      test: ["CMD", "wget", "-q", "-T", "5", "-O", "/dev/null", "http://127.0.0.1:8000/ai/ready"]
+      test: ["CMD", "wget", "-q", "-T", "5", "-O", "/dev/null", "http://127.0.0.1:8000/api/ready"]
       interval: 30s
       timeout: 5s
       retries: 5

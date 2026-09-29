@@ -22,6 +22,25 @@ use crate::{
 };
 use cyder_domain::credit::CreditReplenishmentPlanPayload;
 
+#[cfg(not(test))]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateLoginUserRequest {
+    username: String,
+    nickname: String,
+    currency_code: Option<cyder_domain::credit::AccountCurrency>,
+    opening_balance_micros: i64,
+    approval_ticket: String,
+}
+
+#[cfg(not(test))]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResetLoginUserPasswordRequest {
+    expected_credential_revision: i64,
+    approval_ticket: String,
+}
+
 use super::{ManagerApiError, auth::authorize_secret_governance_command};
 
 fn payload<T>(input: Result<Json<T>, JsonRejection>) -> Result<T, Response> {
@@ -67,6 +86,7 @@ struct SetSecretRequest {
     api_key: String,
 }
 
+#[cfg(test)]
 async fn create_user(
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<ManagerAuthContext>,
@@ -81,6 +101,78 @@ async fn create_user(
         .await
         .map(HttpResult::new)
         .map_err(|error| ManagerApiError::from(error).into_response())
+}
+
+#[cfg(not(test))]
+async fn user_defaults(State(state): State<Arc<AppState>>) -> Response {
+    super::web_auth::no_store(
+        HttpResult::new(serde_json::json!({
+            "default_currency": state.admin().user.default_currency(),
+        }))
+        .into_response(),
+    )
+}
+
+#[cfg(not(test))]
+async fn reset_login_user_password(
+    State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<ManagerAuthContext>,
+    Path(user_id): Path<i64>,
+    body: Result<Json<ResetLoginUserPasswordRequest>, JsonRejection>,
+) -> Result<Response, Response> {
+    let request = payload(body)?;
+    let ticket = super::web_auth::parse_uuid(&request.approval_ticket)?;
+    state
+        .auth()
+        .consume_admin_approval(
+            &auth.token,
+            crate::service::auth::AdminReauthScope::UserPasswordReset,
+            ticket,
+        )
+        .await
+        .map_err(super::web_auth::session_error)?;
+    let reset = state
+        .admin()
+        .user
+        .reset_login_user_password(user_id, request.expected_credential_revision)
+        .await
+        .map_err(|error| ManagerApiError::from(error).into_response())?;
+    Ok(super::web_auth::no_store(
+        HttpResult::new(reset).into_response(),
+    ))
+}
+
+#[cfg(not(test))]
+async fn create_user(
+    State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<ManagerAuthContext>,
+    body: Result<Json<CreateLoginUserRequest>, JsonRejection>,
+) -> Result<Response, Response> {
+    let request = payload(body)?;
+    let ticket = super::web_auth::parse_uuid(&request.approval_ticket)?;
+    state
+        .auth()
+        .consume_admin_approval(
+            &auth.token,
+            crate::service::auth::AdminReauthScope::UserCreate,
+            ticket,
+        )
+        .await
+        .map_err(super::web_auth::session_error)?;
+    let created = state
+        .admin()
+        .user
+        .create_login_user(crate::service::auth::CreateLoginUser {
+            username: request.username,
+            nickname: request.nickname,
+            currency: request.currency_code,
+            opening_balance_micros: request.opening_balance_micros,
+        })
+        .await
+        .map_err(|error| ManagerApiError::from(error).into_response())?;
+    Ok(super::web_auth::no_store(
+        HttpResult::new(created).into_response(),
+    ))
 }
 
 async fn list_users(
@@ -324,7 +416,7 @@ async fn revoke_key(
 }
 
 pub(super) fn create_user_router() -> StateRouter {
-    create_state_router()
+    let router = create_state_router()
         .route("/user/", get(list_users).post(create_user))
         .nest(
             "/user",
@@ -342,7 +434,13 @@ pub(super) fn create_user_router() -> StateRouter {
                 .route("/{user_id}/keys/{key_id}/secret", post(set_key_secret))
                 .route("/{user_id}/keys/{key_id}/reveal", post(reveal_key))
                 .route("/{user_id}/keys/{key_id}/revoke", post(revoke_key)),
-        )
+        );
+    #[cfg(not(test))]
+    let router = router.route("/user/defaults", get(user_defaults)).route(
+        "/user/{user_id}/password/reset",
+        post(reset_login_user_password),
+    );
+    router
 }
 
 #[cfg(test)]
@@ -353,6 +451,24 @@ mod tests {
         http::{Method, Request, StatusCode},
     };
     use tower::ServiceExt;
+
+    #[test]
+    fn user_login_openapi_has_defaults_one_time_password_and_revision_reset() {
+        let document: serde_yaml::Value = serde_yaml::from_str(include_str!(
+            "../../../../docs/openapi/manager-user.openapi.yaml"
+        ))
+        .unwrap();
+        assert!(document["paths"]["/api/admin/user/defaults"]["get"].is_mapping());
+        assert!(document["paths"]["/api/admin/user"]["post"].is_mapping());
+        assert!(document["paths"]["/api/admin/user/{user_id}/password/reset"]["post"].is_mapping());
+        assert!(document["paths"]["/ai/manager/api/user"].is_null());
+        assert!(
+            document["components"]["schemas"]["User"]["properties"]["has_password"].is_mapping()
+        );
+        assert!(
+            document["components"]["schemas"]["CreateUser"]["properties"]["password"].is_null()
+        );
+    }
 
     #[tokio::test]
     async fn user_foundation_candidate_routes_have_no_user_delete_and_reject_invalid_secret_context()
@@ -390,6 +506,7 @@ mod tests {
             expires_at: i64::MAX,
             credential_epoch: uuid::Uuid::nil(),
             token: "invalid".into(),
+            secret_governance_approved: false,
         });
         let response = router.oneshot(reveal).await.unwrap();
         assert_eq!(response.status(), StatusCode::CONFLICT);
@@ -424,12 +541,11 @@ mod tests {
         .await;
         let state = crate::service::app_state::create_test_app_state(database.clone()).await;
         let user = state
-            .admin()
-            .user
-            .create_user(CreateUserRequest {
+            .auth()
+            .create_user(crate::service::auth::CreateLoginUser {
                 username: "linked_owner".into(),
                 nickname: "Linked Owner".into(),
-                currency_code: AccountCurrency::Cny,
+                currency: Some(AccountCurrency::Cny),
                 opening_balance_micros: 0,
             })
             .await
@@ -438,7 +554,7 @@ mod tests {
             .admin()
             .user
             .issue_key(
-                user.id,
+                user.user_id,
                 CreateUserKeyRequest {
                     name: "linked-key".into(),
                     description: None,
@@ -477,7 +593,7 @@ mod tests {
             .unwrap();
         assert_eq!(owner.status(), StatusCode::OK);
         let body = axum::body::to_bytes(owner.into_body(), 1024).await.unwrap();
-        assert!(String::from_utf8_lossy(&body).contains(&format!("\"data\":{}", user.id)));
+        assert!(String::from_utf8_lossy(&body).contains(&format!("\"data\":{}", user.user_id)));
         let missing = router
             .oneshot(
                 Request::builder()

@@ -12,8 +12,12 @@ servers:
   - url: /
 security:
   - managerAccessToken: []
+x-cyder-admin-authorization: Access JWT plus current User/session/epoch check requires role=admin; ordinary Users receive HTTP 403.
+x-cyder-admin-errors:
+  '401': absent, invalid, expired, or revoked access credential
+  '403': authenticated User lacks administrator role or required action approval
 paths:
-  /ai/manager/api/statistics/context:
+  /api/admin/statistics/context:
     get:
       operationId: getStatisticsContext
       parameters:
@@ -24,7 +28,7 @@ paths:
       responses:
         '200': { $ref: '#/components/responses/ContextSuccess' }
         default: { $ref: '#/components/responses/ManagerError' }
-  /ai/manager/api/statistics/resolve-range:
+  /api/admin/statistics/resolve-range:
     post:
       operationId: resolveStatisticsRange
       description: >-
@@ -38,7 +42,7 @@ paths:
         '200': { $ref: '#/components/responses/ResolveSuccess' }
         '400': { $ref: '#/components/responses/RangeError' }
         default: { $ref: '#/components/responses/ManagerError' }
-  /ai/manager/api/statistics/home:
+  /api/admin/statistics/home:
     post:
       operationId: getHomeStatistics
       description: >-
@@ -51,7 +55,7 @@ paths:
         '200': { $ref: '#/components/responses/PageSuccess' }
         '503': { $ref: '#/components/responses/CapacityError' }
         default: { $ref: '#/components/responses/ManagerError' }
-  /ai/manager/api/statistics/usage:
+  /api/admin/statistics/usage:
     post:
       operationId: getUsageStatistics
       description: >-

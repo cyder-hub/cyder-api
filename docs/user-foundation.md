@@ -1,16 +1,19 @@
 # Downstream User foundation
 
-Cyder remains a single-administrator gateway. The Manager issues API Keys for
-downstream callers. A downstream **User** is an ownership and governance
-aggregate, without a login, Manager role, team, workspace, or self-service
-portal. The current Manager contract is
+Cyder remains a single-administrator gateway. The administrator issues API Keys
+for downstream callers. A downstream **User** is an ownership and governance
+aggregate with a browser login and a minimal personal account page, without
+administrator access, a Key self-service portal, team, or workspace. The current administrator contract is
 [User OpenAPI](openapi/manager-user.openapi.yaml).
 
 ## Ownership and request behavior
 
 Each User has an immutable, unique username of 1–64 ASCII lowercase letters,
 digits, underscores or hyphens (`^[a-z0-9_-]{1,64}$`), an editable nickname
-and enabled state. Each User owns one CNY or USD wallet and can own multiple
+and enabled state. The sole administrator is a separate User with role `admin`;
+role is not inferred from username, and management cannot disable or reset its
+password. Ordinary Users have role `user` and may change their own passwords.
+Each User owns one CNY or USD wallet and can own multiple
 Keys. Username, wallet currency and Key ownership cannot be changed through
 the Manager API. Key names, masked credential identifiers, enabled/expiry
 state and physical/Logical Model ACL remain on each Key. A Key can be rotated,
@@ -56,15 +59,21 @@ See [Home and usage accounting](home-usage-accounting.md) and
 In **Users**, create a User with currency and opening balance; search by
 name or Key prefix/last four; edit nickname, state and shared RPM/concurrency;
 inspect/adjust the wallet through the User-scoped
-`/ai/manager/api/user/{user_id}/wallet` routes; review its last-30-day request, known-token and
+`/api/admin/user/{user_id}/wallet` routes; review its last-30-day request, known-token and
 wallet-debit summary; manage the plan; then issue and maintain subordinate
 Keys. The wallet retains a stable `account_id` internally and the service
 checks its User ownership. The summary uses the application timezone and links to the full
 User-filtered Usage Statistics page. A former Key deep link resolves its owner with
-`GET /ai/manager/api/user/keys/{key_id}/owner` before opening that User.
-Creation of a User and Key issue, update, rotate, secret replacement, reveal
-and revoke require the current Manager secret-governance reauthentication
-context. Plaintext Key material returned by issue/rotate/set/reveal is treated
+`GET /api/admin/user/keys/{key_id}/owner` before opening that User.
+Creating a User requires a one-use `user_create` approval and atomically
+returns a generated password once; the form reads the configured default wallet
+currency (USD unless YAML selects CNY) and permits an explicit choice. Historical
+Users with no password show `has_password=false` and can be initialized one at
+a time with a `user_password_reset` approval and credential-revision CAS.
+The same reset is the recovery path if a create/reset response is lost after
+commit. It returns a fresh password once and revokes only that User's sessions.
+Key issue, update, rotate, secret replacement, reveal and revoke require a
+separate one-use `secret_governance` approval. Plaintext Key material returned by issue/rotate/set/reveal is treated
 as a secret by the browser. User metadata changes, wallet adjustments and plan
 edits still require Manager authentication and their normal revision or
 idempotency checks. A malformed command returns Manager code `1001`; a
@@ -76,14 +85,28 @@ a committed User mutation whose runtime publication failed as code `1200`;
 operator recovery must inspect current User state before retrying a command.
 
 The global `/ai/manager/api/api_key` and
-`/ai/manager/api/credit-accounts` trees are closed. Their former OpenAPI
+`/ai/manager/api/credit-accounts` trees remain closed historical routes. Their former OpenAPI
 document names are [tombstones](openapi/manager-api-key.openapi.yaml) and
 [tombstones](openapi/manager-credit-account.openapi.yaml). The downstream
-`GET {base_path}/account/balance` route remains: a Key authenticates the
+`GET /ai/account/balance` route remains: a Key authenticates the
 caller and the response reads its owning User wallet, without a separate Key
 account. This read does not consume RPM/concurrency or create request evidence.
 
-## Upgrade and rollback
+## Current login upgrade
+
+Step 18 adds browser credentials and the sole `admin` User to the paired
+SQLite/PostgreSQL chain. Supported sources are the prior 16-step baseline,
+17-step User foundation, and current 18-step database. Historical ordinary
+Users retain their IDs, Keys, wallets, limits, plans, and immutable facts; they
+have no password until an administrator individually initializes one. The
+old administrator password verifier, TOTP state and unused recovery codes move
+to the fixed `admin` User. Old Manager sessions are invalid; sign in again with
+username `admin`. The new admin wallet starts at zero in the configured default
+currency (USD unless YAML selects CNY). No existing wallet is converted and no
+downstream API Key requires reissue. See [Deployment](deployment.md) for the
+stop/backup/copy verification, fixed-route cutover and rollback boundary.
+
+## Historical User foundation upgrade
 
 Schedule a maintenance window and stop proxy traffic before upgrading. Back
 up the entire database with its native backup tool, selected Secret-bearing

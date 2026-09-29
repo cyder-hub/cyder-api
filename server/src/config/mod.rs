@@ -12,6 +12,7 @@ mod runtime;
 mod security;
 mod shutdown;
 pub mod spec;
+mod wallet;
 
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -33,17 +34,19 @@ pub use report::*;
 pub use runtime::*;
 pub use security::*;
 pub use shutdown::*;
+pub use wallet::*;
 
 #[derive(Clone, Deserialize)]
 pub struct FinalConfig {
     pub host: String,
     pub port: u16,
-    pub base_path: String,
     pub jwt_secret: JwtSecret,
     pub db_url: String,
     pub proxy: Option<ProxyConfigUrl>,
     pub log_level: String,
     pub timezone: Option<String>,
+    #[serde(default)]
+    pub wallet: WalletConfig,
     pub max_body_size: usize,
     #[serde(default)]
     pub metrics: MetricsConfig,

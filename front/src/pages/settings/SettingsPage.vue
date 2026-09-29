@@ -5,6 +5,7 @@ import { useRoute, useRouter } from "vue-router";
 import { ArrowLeft } from "lucide-vue-next";
 
 import { Button } from "@/components/ui/button";
+import IdentityMenu from "@/components/account/IdentityMenu.vue";
 import SecurityPage from "@/pages/security/SecurityPage.vue";
 import PortableConfigSettingsSection from "./components/PortableConfigSettingsSection.vue";
 import SettingsCostAnalysisSection from "./components/SettingsCostAnalysisSection.vue";
@@ -32,6 +33,7 @@ onMounted(revealSection);
         <ArrowLeft />
       </Button>
       <h1 class="text-lg font-semibold tracking-tight">{{ t("settingsPage.title") }}</h1>
+      <div class="ml-auto"><IdentityMenu /></div>
     </header>
 
     <main class="min-h-0 flex-1 overflow-y-auto">

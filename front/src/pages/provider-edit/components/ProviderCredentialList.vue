@@ -517,10 +517,11 @@ const performReveal = async (key: LocalProviderCredentialItem) => {
   busyKeyId.value = key.id;
   try {
     secretState.setRevealed(
-      await runWithSecretGovernanceReauth(() =>
+      await runWithSecretGovernanceReauth((ticket) =>
         providerService.revealProviderCredential(
           editingData.value.id as number,
           key.id,
+          ticket,
         ),
       ),
     );

@@ -9,33 +9,37 @@ security:
   - managerAccessToken: []
 x-cyder-default-cache-control: no-store
 x-cyder-web-security-client-identity-contract: ../web-security-client-identity.md
-x-cyder-access-guard-error-codes: [1431, 1432, 1433, 1434, 1435, 1436]
+x-cyder-access-guard-error-codes: [1410, 1411, 1414]
+x-cyder-admin-authorization: Access JWT plus current User/session/epoch check requires role=admin; ordinary Users receive HTTP 403.
+x-cyder-admin-errors:
+  '401': absent, invalid, expired, or revoked access credential
+  '403': authenticated User lacks administrator role or required action approval
 paths:
-  /ai/manager/api/fx-rates/status:
+  /api/admin/fx-rates/status:
     get:
       operationId: getFxRateStatus
       description: Returns source state, latest immutable fact identity, and health projected at server time. Staleness never invalidates facts.
-      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1526]
+      x-cyder-error-codes: [1100, 1410, 1411, 1414, 1526]
       responses:
         "200": { $ref: "#/components/responses/FxRateStatusSuccess" }
         "401": { $ref: "#/components/responses/ManagerError" }
         "500": { $ref: "#/components/responses/ManagerError" }
         "503": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/fx-rates/current:
+  /api/admin/fx-rates/current:
     get:
       operationId: getCurrentFxRates
       description: Returns the four server-selected USD display pairs. Each pair independently excludes future effective or unobserved facts, prefers the newest valid orientation, and includes at most five facts from that same orientation.
-      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1526]
+      x-cyder-error-codes: [1100, 1410, 1411, 1414, 1526]
       responses:
         "200": { $ref: "#/components/responses/FxCurrentRatesSuccess" }
         "401": { $ref: "#/components/responses/ManagerError" }
         "500": { $ref: "#/components/responses/ManagerError" }
         "503": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/fx-rates/facts:
+  /api/admin/fx-rates/facts:
     get:
       operationId: listFxRateFacts
       description: Lists immutable facts by the descending (observed_at,id) keyset. Both cursor fields are required together and must identify a persisted fact.
-      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1522, 1523, 1526]
+      x-cyder-error-codes: [1100, 1410, 1411, 1414, 1522, 1523, 1526]
       parameters:
         - name: cursor_observed_at
           in: query
@@ -52,7 +56,7 @@ paths:
         "401": { $ref: "#/components/responses/ManagerError" }
         "500": { $ref: "#/components/responses/ManagerError" }
         "503": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/fx-rates/facts/{id}:
+  /api/admin/fx-rates/facts/{id}:
     parameters:
       - name: id
         in: path
@@ -61,7 +65,7 @@ paths:
     get:
       operationId: getFxRateFact
       description: Loads one immutable FX fact directly so evidence deep links do not depend on list pagination.
-      x-cyder-error-codes: [1002, 1100, 1431, 1432, 1433, 1434, 1435, 1436, 1522, 1526]
+      x-cyder-error-codes: [1002, 1100, 1410, 1411, 1414, 1522, 1526]
       responses:
         "200": { $ref: "#/components/responses/FxRateFactSuccess" }
         "400": { $ref: "#/components/responses/ManagerError" }
@@ -69,11 +73,11 @@ paths:
         "404": { $ref: "#/components/responses/ManagerError" }
         "500": { $ref: "#/components/responses/ManagerError" }
         "503": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/fx-rates/manual:
+  /api/admin/fx-rates/manual:
     post:
       operationId: recordManualFxRate
       description: Appends one direct and one inverse manual fact. A byte-identical replay returns the original observation; differing content for the same operation id conflicts.
-      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1522, 1524, 1526]
+      x-cyder-error-codes: [1100, 1410, 1411, 1414, 1522, 1524, 1526]
       requestBody:
         required: true
         content:
@@ -86,11 +90,11 @@ paths:
         "409": { $ref: "#/components/responses/ManagerError" }
         "500": { $ref: "#/components/responses/ManagerError" }
         "503": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/fx-rates/automatic-source:
+  /api/admin/fx-rates/automatic-source:
     put:
       operationId: configureAutomaticFxSource
       description: Enables or disables the closed ECB source with optimistic revision matching. Enabling owns one immediate single-flight refresh.
-      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1522, 1524, 1525, 1526]
+      x-cyder-error-codes: [1100, 1410, 1411, 1414, 1522, 1524, 1525, 1526]
       requestBody:
         required: true
         content:
@@ -103,11 +107,11 @@ paths:
         "409": { $ref: "#/components/responses/ManagerError" }
         "500": { $ref: "#/components/responses/ManagerError" }
         "503": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/fx-rates/refresh:
+  /api/admin/fx-rates/refresh:
     post:
       operationId: refreshFxRates
       description: Attempts one immediate refresh. Disabled sources return DISABLED without network access; an existing refresh returns a stable conflict.
-      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1524, 1525, 1526]
+      x-cyder-error-codes: [1100, 1410, 1411, 1414, 1524, 1525, 1526]
       responses:
         "200": { $ref: "#/components/responses/FxRefreshSuccess" }
         "401": { $ref: "#/components/responses/ManagerError" }
@@ -119,7 +123,7 @@ components:
     managerAccessToken:
       type: http
       scheme: bearer
-      bearerFormat: opaque-manager-access-token
+      bearerFormat: JWT
   headers:
     NoStore:
       description: Manager API responses must not be cached.

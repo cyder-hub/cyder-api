@@ -1,7 +1,7 @@
 # Cyder reference configuration. Generated from ConfigSpec; do not edit this tracked copy.
 # Copy this output to the selected config.yaml, replace every REPLACE_* placeholder,
 # restrict file permissions, then run `cyder-api check config`.
-# Runtime priority: code defaults < selected config.yaml < six allowlisted CYDER_* variables.
+# Runtime priority: code defaults < selected config.yaml < five allowlisted CYDER_* variables.
 # This file is documentation only and is never an implicit runtime source.
 # Generate jwt_secret with `openssl rand -base64 48`.
 # Generate secret_encryption.encryption_key with `openssl rand -hex 32`.
@@ -10,8 +10,6 @@
 host: 0.0.0.0
 # Field: port — HTTP listener port; environment override: CYDER_PORT
 port: 8000
-# Field: base_path — Public API base path; environment override: CYDER_BASE_PATH
-base_path: /ai
 # Field: jwt_secret — Manager JWT root secret; required before serve
 jwt_secret: REPLACE_ME
 # Field: db_url — SQLite path or PostgreSQL URL
@@ -22,6 +20,9 @@ proxy: null
 log_level: info
 # Field: timezone — Optional IANA timezone; environment override: CYDER_TIMEZONE
 timezone: null
+wallet:
+  # Field: wallet.default_currency — Default currency for new User wallets (USD or CNY)
+  default_currency: USD
 # Field: max_body_size — Maximum downstream request body bytes
 max_body_size: 104857600
 metrics:

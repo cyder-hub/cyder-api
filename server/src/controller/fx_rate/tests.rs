@@ -232,11 +232,17 @@ async fn fx_rate_controller_manual_idempotency_cursor_and_negative_contracts_wor
 #[tokio::test]
 async fn manager_fx_route_enforces_auth_no_store_and_web_security() {
     let database = TestDatabase::new_sqlite_default("r76-fx-manager-security.sqlite").await;
+    drop(
+        cyder_database::startup::StartupDatabaseConnection::establish(
+            database.database_url(),
+            std::time::Duration::from_secs(5),
+        )
+        .unwrap(),
+    );
     let app_state = create_test_app_state(database.clone()).await;
     let tokens = app_state
-        .admin()
-        .auth
-        .bootstrap("manager FX security password")
+        .auth()
+        .bootstrap_admin("manager FX security password")
         .await
         .unwrap();
     let send = |token: Option<String>| {
@@ -244,7 +250,7 @@ async fn manager_fx_route_enforces_auth_no_store_and_web_security() {
         async move {
             let mut builder = Request::builder()
                 .method(Method::GET)
-                .uri("/manager/api/fx-rates/status");
+                .uri("/api/admin/fx-rates/status");
             if let Some(token) = token {
                 builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
             }
@@ -252,7 +258,7 @@ async fn manager_fx_route_enforces_auth_no_store_and_web_security() {
             request
                 .extensions_mut()
                 .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 31_260))));
-            super::super::create_manager_router(
+            super::super::create_application_router(
                 Arc::clone(&app_state),
                 Arc::new(ClientIdentityResolver::new(&ClientIdentityConfig::default())),
             )
@@ -292,43 +298,43 @@ fn manager_fx_openapi_matches_routes_dtos_and_error_registry() {
     );
     let expected = [
         (
-            "/ai/manager/api/fx-rates/status",
+            "/api/admin/fx-rates/status",
             "get",
             "getFxRateStatus",
             vec![],
         ),
         (
-            "/ai/manager/api/fx-rates/current",
+            "/api/admin/fx-rates/current",
             "get",
             "getCurrentFxRates",
             vec![],
         ),
         (
-            "/ai/manager/api/fx-rates/facts",
+            "/api/admin/fx-rates/facts",
             "get",
             "listFxRateFacts",
             vec![1522, 1523],
         ),
         (
-            "/ai/manager/api/fx-rates/facts/{id}",
+            "/api/admin/fx-rates/facts/{id}",
             "get",
             "getFxRateFact",
             vec![1522],
         ),
         (
-            "/ai/manager/api/fx-rates/manual",
+            "/api/admin/fx-rates/manual",
             "post",
             "recordManualFxRate",
             vec![1522, 1524],
         ),
         (
-            "/ai/manager/api/fx-rates/automatic-source",
+            "/api/admin/fx-rates/automatic-source",
             "put",
             "configureAutomaticFxSource",
             vec![1522, 1524, 1525],
         ),
         (
-            "/ai/manager/api/fx-rates/refresh",
+            "/api/admin/fx-rates/refresh",
             "post",
             "refreshFxRates",
             vec![1524, 1525],
@@ -347,7 +353,7 @@ fn manager_fx_openapi_matches_routes_dtos_and_error_registry() {
             .iter()
             .filter_map(serde_yaml::Value::as_u64)
             .collect::<Vec<_>>();
-        for access_code in 1431..=1436 {
+        for access_code in [1410, 1411, 1414] {
             assert!(codes.contains(&access_code));
         }
         assert!(codes.contains(&1100));

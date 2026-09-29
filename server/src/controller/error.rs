@@ -100,6 +100,7 @@ impl From<crate::service::app_state::AppStoreError> for ManagerApiError {
     }
 }
 
+#[cfg(test)]
 impl From<crate::service::admin::auth::AccessCredentialError> for ManagerApiError {
     fn from(error: crate::service::admin::auth::AccessCredentialError) -> Self {
         use crate::service::admin::auth::AccessCredentialError;
@@ -220,6 +221,58 @@ impl From<crate::service::admin::user::UserAdminError> for ManagerApiError {
             }
         }
         match error {
+            #[cfg(not(test))]
+            UserAdminError::Credential(error) => {
+                use crate::service::auth::CredentialMutationError;
+                match error {
+                    CredentialMutationError::InvalidInput => {
+                        Self::ParamInvalid(Some("invalid User creation input".into()))
+                    }
+                    CredentialMutationError::Repository(
+                        cyder_database::user_auth::UserAuthRepositoryError::UsernameConflict,
+                    ) => Self::DatabaseDup(Some("username already exists".into())),
+                    CredentialMutationError::Repository(
+                        cyder_database::user_auth::UserAuthRepositoryError::CredentialRevisionConflict
+                        | cyder_database::user_auth::UserAuthRepositoryError::UserRevisionConflict,
+                    ) => Self::DatabaseDup(Some("User credential revision changed".into())),
+                    CredentialMutationError::Repository(
+                        cyder_database::user_auth::UserAuthRepositoryError::AdministratorTarget,
+                    ) => Self::Forbidden(Some("administrator password reset is not permitted".into())),
+                    CredentialMutationError::Repository(
+                        cyder_database::user_auth::UserAuthRepositoryError::NotFound(_),
+                    ) => Self::NotFound(Some("User was not found".into())),
+                    CredentialMutationError::Repository(_) => {
+                        Self::DatabaseFatal(Some("User credential mutation failed".into()))
+                    }
+                    CredentialMutationError::Busy => {
+                        Self::StoreError(Some("password hashing is busy".into()))
+                    }
+                    CredentialMutationError::CommittedButUnpublished { .. }
+                    | CredentialMutationError::OutcomeUnknown { .. }
+                    | CredentialMutationError::Unavailable => Self::StoreError(Some(
+                        "credential mutation outcome requires inspection".into(),
+                    )),
+                }
+            }
+            #[cfg(not(test))]
+            UserAdminError::AuthRepository(error) => {
+                use cyder_database::user_auth::UserAuthRepositoryError;
+                match error {
+                    UserAuthRepositoryError::CredentialRevisionConflict
+                    | UserAuthRepositoryError::UserRevisionConflict
+                    | UserAuthRepositoryError::SessionConflict
+                    | UserAuthRepositoryError::UsernameConflict => {
+                        Self::DatabaseDup(Some("User credential state changed".into()))
+                    }
+                    UserAuthRepositoryError::AdministratorTarget => {
+                        Self::Forbidden(Some("administrator target is not permitted".into()))
+                    }
+                    UserAuthRepositoryError::NotFound(_) => {
+                        Self::NotFound(Some("User was not found".into()))
+                    }
+                    _ => Self::DatabaseFatal(Some("User credential query failed".into())),
+                }
+            }
             UserAdminError::Repository(error) => repository(error),
             UserAdminError::Persistence(error) => error.into(),
             UserAdminError::Replenishment(error) => replenishment(error),

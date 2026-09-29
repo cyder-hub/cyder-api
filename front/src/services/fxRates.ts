@@ -10,18 +10,18 @@ import type {
 } from "./types";
 
 export function getCurrentFxRates(signal?: AbortSignal): Promise<FxCurrentRates> {
-  return request.get("/ai/manager/api/fx-rates/current", { signal });
+  return request.get("/api/admin/fx-rates/current", { signal });
 }
 
 export function getFxRateStatus(): Promise<FxRateStatus> {
-  return request.get("/ai/manager/api/fx-rates/status");
+  return request.get("/api/admin/fx-rates/status");
 }
 
 export function getFxRateFacts(
   cursor: { observedAt: number; id: number } | null = null,
   limit = 50,
 ): Promise<FxRateFactPage> {
-  return request.get("/ai/manager/api/fx-rates/facts", {
+  return request.get("/api/admin/fx-rates/facts", {
     params: {
       ...(cursor
         ? { cursor_observed_at: cursor.observedAt, cursor_id: cursor.id }
@@ -32,25 +32,25 @@ export function getFxRateFacts(
 }
 
 export function getFxRateFact(id: number): Promise<FxRateFact> {
-  return request.get(`/ai/manager/api/fx-rates/facts/${id}`);
+  return request.get(`/api/admin/fx-rates/facts/${id}`);
 }
 
 export function recordManualFxRate(
   payload: ManualFxRatePayload,
 ): Promise<ManualFxRateResult> {
-  return request.post("/ai/manager/api/fx-rates/manual", payload);
+  return request.post("/api/admin/fx-rates/manual", payload);
 }
 
 export function configureAutomaticFxSource(
   expectedRevision: number,
   enabled: boolean,
 ): Promise<FxRefreshResult> {
-  return request.put("/ai/manager/api/fx-rates/automatic-source", {
+  return request.put("/api/admin/fx-rates/automatic-source", {
     expected_revision: expectedRevision,
     enabled,
   });
 }
 
 export function refreshFxRates(): Promise<FxRefreshResult> {
-  return request.post("/ai/manager/api/fx-rates/refresh");
+  return request.post("/api/admin/fx-rates/refresh");
 }

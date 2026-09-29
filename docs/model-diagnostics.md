@@ -2,7 +2,7 @@
 
 Model diagnostics are administrator-initiated, formally billed gateway calls against saved Provider, Model, upstream credential, and Channel API objects. They are intended for bounded compatibility checks, not load testing or model evaluation.
 
-The settings, plan, and execute endpoints use the shared Manager Access Bearer authentication middleware. Clients send `Authorization: Bearer <access-token>` and JSON for mutations; a session Cookie alone cannot authorize diagnostics. These business endpoints do not require `X-Cyder-Manager-Auth`, `Origin`, or `Sec-Fetch-Site`. The browser UI uses the same-origin Manager API, which does not allow cross-origin CORS access. The separate [Manager Auth browser boundary](web-security-client-identity.md#manager-auth-browser-boundary) continues to protect authentication and Cookie-consuming commands.
+The settings, plan, and execute endpoints use the shared Manager Access Bearer authentication middleware. Clients send `Authorization: Bearer <access-token>` and JSON for mutations; a session Cookie alone cannot authorize diagnostics. These business endpoints do not require `X-Cyder-Auth`, `Origin`, or `Sec-Fetch-Site`. The browser UI uses the same-origin Manager API, which does not allow cross-origin CORS access. The separate [Manager Auth browser boundary](web-security-client-identity.md#manager-auth-browser-boundary) continues to protect authentication and Cookie-consuming commands.
 
 ## Configure the consumer identity
 
@@ -77,4 +77,4 @@ Request failures in diagnostics also identify the step and execution stage.
 Upstream failures include the HTTP status and a bounded provider error message;
 local final-request validation retains its static field path and reason.
 
-The legacy `POST /ai/manager/api/provider/{id}/check` route has two intentionally different modes: saved-object input delegates to this formal path; `draft_channel` input remains a temporary, non-wallet connection probe for unsaved configuration.
+The legacy `POST /api/admin/provider/{id}/check` route has two intentionally different modes: saved-object input delegates to this formal path; `draft_channel` input remains a temporary, non-wallet connection probe for unsaved configuration.

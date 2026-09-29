@@ -70,6 +70,36 @@ fn effective_config_ignores_unknown_top_level_fields() {
 }
 
 #[test]
+fn wallet_currency_defaults_to_usd_accepts_cny_and_rejects_other_values() {
+    let default = load_user_yaml("").unwrap();
+    assert_eq!(
+        default.wallet.default_currency,
+        cyder_domain::credit::AccountCurrency::Usd
+    );
+    let cny = load_user_yaml("wallet:\n  default_currency: CNY\n").unwrap();
+    assert_eq!(
+        cny.wallet.default_currency,
+        cyder_domain::credit::AccountCurrency::Cny
+    );
+    assert_eq!(
+        serde_json::to_value(&cny).unwrap()["wallet"]["default_currency"],
+        "CNY"
+    );
+    for invalid in ["EUR", "usd", "", "null", "123"] {
+        let document = if invalid == "null" || invalid == "123" {
+            format!("wallet:\n  default_currency: {invalid}\n")
+        } else {
+            format!("wallet:\n  default_currency: '{invalid}'\n")
+        };
+        let error = load_user_yaml(&document).expect_err("recognized invalid currency must fail");
+        assert!(
+            error.to_string().contains("wallet.default_currency"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn prometheus_config_defaults_to_disabled_and_accepts_anonymous_enablement() {
     let omitted = load_user_yaml("").expect("legacy config without Prometheus should load");
     assert!(!omitted.prometheus.enabled);

@@ -142,3 +142,23 @@ path = "tests/user_foundation_startup.rs"
 [[test]]
 name = "user_foundation_schema"
 path = "tests/user_foundation_schema.rs"
+
+[[test]]
+name = "user_login_baseline"
+path = "tests/user_login_baseline.rs"
+
+[[test]]
+name = "user_login_migration"
+path = "tests/user_login_migration.rs"
+
+[[test]]
+name = "user_login_repository"
+path = "tests/user_login_repository.rs"
+
+[[test]]
+name = "user_login_session"
+path = "tests/user_login_session.rs"
+
+[[test]]
+name = "user_login_schema"
+path = "tests/user_login_schema.rs"

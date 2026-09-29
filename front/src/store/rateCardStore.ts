@@ -15,5 +15,9 @@ export const useRateCardStore = defineStore("rate-card", () => {
     },
     state,
   );
-  return { ...toRefs(state), ...controller };
+  function clearSession() {
+    controller.stop();
+    Object.assign(state, createRateCardStoreState());
+  }
+  return { ...toRefs(state), ...controller, clearSession };
 });

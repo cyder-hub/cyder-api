@@ -7,8 +7,12 @@ servers:
   - url: /
 security:
   - managerAccessToken: []
+x-cyder-admin-authorization: Access JWT plus current User/session/epoch check requires role=admin; ordinary Users receive HTTP 403.
+x-cyder-admin-errors:
+  '401': absent, invalid, expired, or revoked access credential
+  '403': authenticated User lacks administrator role or required action approval
 paths:
-  /ai/manager/api/logical_model/list:
+  /api/admin/logical_model/list:
     get:
       operationId: listLogicalModels
       parameters:
@@ -18,7 +22,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/LogicalModelListSuccess" }
         default: { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/logical_model/:
+  /api/admin/logical_model/:
     post:
       operationId: createLogicalModel
       requestBody:
@@ -29,7 +33,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/LogicalModelSuccess" }
         default: { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/logical_model/public-name-registry:
+  /api/admin/logical_model/public-name-registry:
     get:
       operationId: getLogicalPublicNameRegistry
       responses:
@@ -40,7 +44,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/LogicalPublicNameRegistryEnvelope" }
         default: { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/logical_model/{id}:
+  /api/admin/logical_model/{id}:
     parameters:
       - { $ref: "#/components/parameters/LogicalModelId" }
     get:
@@ -73,7 +77,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/EmptyEnvelope" }
         default: { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/logical_model/{id}/availability:
+  /api/admin/logical_model/{id}/availability:
     parameters:
       - { $ref: "#/components/parameters/LogicalModelId" }
     get:

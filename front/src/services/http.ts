@@ -20,6 +20,12 @@ import {
   type RetriableHttpRequest,
 } from "./httpAuthRefresh.ts";
 import { getAccessToken } from "./authTokens.ts";
+import {
+  accountRequestSignal,
+  assertAccountGeneration,
+  currentAccountGeneration,
+  currentAccountSubject,
+} from "./accountScope.ts";
 
 const apiClient = axios.create({
   headers: {
@@ -43,11 +49,15 @@ export interface RawManagerHttpResponse<T> {
 const authHttpDependencies = {
   getAccessToken,
   getLifecycle: () => useAuthStore().lifecycle,
+  getRole: () => useAuthStore().subject?.role ?? null,
+  getEnabled: () => useAuthStore().subject?.is_enabled ?? null,
   restoreSession: restoreManagerSession,
   recoverAccess: recoverManagerAccess,
   revokeSession: revokeManagerSession,
-  retryRequest: (originalRequest: RetriableHttpRequest) =>
-    apiClient(originalRequest),
+  retryRequest: (originalRequest: RetriableHttpRequest) => {
+    assertAccountGeneration(originalRequest._accountGeneration ?? -1);
+    return apiClient(originalRequest);
+  },
 } satisfies HttpAuthRefreshDependencies;
 
 export const gateProtectedManagerRequest = createProtectedManagerRequestGate(
@@ -63,8 +73,17 @@ const handleAuthRefresh = createHttpAuthRefreshHandler(
 apiClient.interceptors.request.use(
   async (config) => {
     const request = config as unknown as RetriableHttpRequest;
+    const existingGeneration = request._accountGeneration;
+    const startedGeneration = currentAccountGeneration();
+    const hadSubject = currentAccountSubject() !== null;
+    if (existingGeneration !== undefined) assertAccountGeneration(existingGeneration);
+    config.signal = accountRequestSignal(config.signal as AbortSignal | undefined);
+    request.signal = config.signal as AbortSignal;
     applyManagerAuthBrowserHeaders(request);
     await gateProtectedManagerRequest(request);
+    if (existingGeneration !== undefined) assertAccountGeneration(existingGeneration);
+    else if (hadSubject) assertAccountGeneration(startedGeneration);
+    request._accountGeneration = currentAccountGeneration();
     return config;
   },
   (error) => Promise.reject(error),
@@ -72,6 +91,7 @@ apiClient.interceptors.request.use(
 
 apiClient.interceptors.response.use(
   (response) => {
+    assertAccountGeneration((response.config as unknown as RetriableHttpRequest)._accountGeneration ?? -1);
     if (
       (response.config as RawManagerHttpRequestConfig)[PRESERVE_RAW_RESPONSE]
     ) {
@@ -92,7 +112,14 @@ apiClient.interceptors.response.use(
     }
     return response.data;
   },
-  (error) => handleAuthRefresh(error as HttpAuthRefreshError),
+  (error) => {
+    const generation = (error as HttpAuthRefreshError).config?._accountGeneration;
+    if (generation !== undefined) assertAccountGeneration(generation);
+    return handleAuthRefresh(error as HttpAuthRefreshError).then((result) => {
+      if (generation !== undefined) assertAccountGeneration(generation);
+      return result;
+    });
+  },
 );
 
 export const request = apiClient;

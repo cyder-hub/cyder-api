@@ -66,6 +66,17 @@ export const useLogicalModelStore = defineStore("logical-model", () => {
     }
   }
 
+  function clearSession() {
+    listGeneration += 1;
+    items.value = [];
+    models.value = [];
+    providers.value = [];
+    loading.value = false;
+    targetsLoading.value = false;
+    error.value = null;
+    targetError.value = null;
+  }
+
   return {
     items,
     models,
@@ -76,5 +87,6 @@ export const useLogicalModelStore = defineStore("logical-model", () => {
     targetError,
     fetchList,
     fetchTargets,
+    clearSession,
   };
 });

@@ -9,7 +9,7 @@ import type {
   StatisticsUsageRequest,
 } from "./types/statistics";
 
-const BASE = "/ai/manager/api/statistics";
+const BASE = "/api/admin/statistics";
 
 export function getStatisticsContext(
   query: {

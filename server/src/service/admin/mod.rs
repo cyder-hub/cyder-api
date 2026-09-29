@@ -1,5 +1,7 @@
 use std::{future::Future, sync::Arc};
 
+#[cfg(not(test))]
+use crate::service::auth::AuthService;
 use crate::service::catalog::CatalogService;
 use crate::service::cost_analysis::CostAnalysisTimezone;
 use crate::service::fx_rate::FxRateService;
@@ -9,6 +11,7 @@ use crate::service::secret_encryption::SecretEncryptionService;
 
 #[cfg(test)]
 use self::api_key::ApiKeyAdminService;
+#[cfg(test)]
 use self::auth::ManagerAuthService;
 use self::cost_fact::CostFactAdminService;
 #[cfg(test)]
@@ -28,6 +31,7 @@ use self::user::UserAdminService;
 
 #[cfg(test)]
 pub mod api_key;
+#[cfg(test)]
 pub mod auth;
 pub mod cost_fact;
 pub mod credit_account;
@@ -57,6 +61,7 @@ where
 // shape responses, but cache invalidation, mutation event emission, and write orchestration
 // must stay inside service/admin to avoid owner drift back into handlers.
 pub struct AdminServices {
+    #[cfg(test)]
     pub auth: Arc<ManagerAuthService>,
     pub provider: Arc<ProviderAdminService>,
     pub cost_fact: Arc<CostFactAdminService>,
@@ -78,6 +83,7 @@ pub struct AdminServices {
 }
 
 impl AdminServices {
+    #[cfg(test)]
     pub async fn new(
         catalog: Arc<CatalogService>,
         secret_encryption: Arc<SecretEncryptionService>,
@@ -98,6 +104,7 @@ impl AdminServices {
         .await
     }
 
+    #[cfg(test)]
     pub async fn new_with_credit_runtime(
         catalog: Arc<CatalogService>,
         secret_encryption: Arc<SecretEncryptionService>,
@@ -125,10 +132,12 @@ impl AdminServices {
         timezone: CostAnalysisTimezone,
         credit_runtime: Arc<CreditRuntimeService>,
         user_governance: Arc<UserGovernanceService>,
+        #[cfg(not(test))] auth: Arc<AuthService>,
     ) -> Self {
         let database = catalog.database();
         let mutation_runner = Arc::new(AdminMutationRunner::new(Arc::clone(&catalog)));
         Self {
+            #[cfg(test)]
             auth: Arc::new(
                 ManagerAuthService::new(Arc::clone(&database), Arc::clone(&secret_encryption))
                     .await,
@@ -163,6 +172,8 @@ impl AdminServices {
                 credit_runtime,
                 Arc::clone(&secret_encryption),
                 timezone.timezone(),
+                #[cfg(not(test))]
+                auth,
             )),
             logical_model: Arc::new(LogicalModelAdminService::new(Arc::clone(&mutation_runner))),
             model: Arc::new(ModelAdminService::new(Arc::clone(&mutation_runner))),

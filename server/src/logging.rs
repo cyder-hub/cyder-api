@@ -606,7 +606,9 @@ mod tests {
         let message = crate::__event_message!(
             "startup.server_started",
             target_addr = "127.0.0.1:8080",
-            base_path = "/ai",
+            ui_root = "/app",
+            management_api_root = "/api",
+            proxy_root = "/ai",
             log_level = "debug",
         )
         .to_string();
@@ -620,7 +622,7 @@ mod tests {
         let rendered = format_log_line(&record, "2026-04-23T10:00:00.000+08:00");
         assert_eq!(
             rendered,
-            "[2026-04-23T10:00:00.000+08:00]  INFO target=cyder_api::main event=startup.server_started target_addr=127.0.0.1:8080 base_path=/ai log_level=debug"
+            "[2026-04-23T10:00:00.000+08:00]  INFO target=cyder_api::main event=startup.server_started target_addr=127.0.0.1:8080 ui_root=/app management_api_root=/api proxy_root=/ai log_level=debug"
         );
     }
 

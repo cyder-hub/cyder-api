@@ -1,0 +1,51 @@
+openapi: 3.1.0
+info:
+  title: Cyder Self Account API
+  version: 1.0.0-user-login
+  description: >-
+    Minimal account surface shared by the administrator and ordinary Users.
+    Responses use {code: 0, data} and Cache-Control: no-store.
+servers:
+  - url: /
+security:
+  - userAccessToken: []
+x-cyder-browser-boundary:
+  requiredHeaders: [Origin, Sec-Fetch-Site, X-Cyder-Auth]
+  authHeaderValue: '1'
+  postContentType: application/json
+x-cyder-error-status:
+  unauthenticated: 401
+  authenticatedWithoutAdminApproval: 403
+  credentialRevisionConflict: 409
+paths:
+  /api/me:
+    get:
+      operationId: getOwnAccount
+      description: Returns only the currently authenticated subject. No target User ID is accepted and no wallet, Key, verifier, epoch, or TOTP envelope is exposed.
+      responses:
+        '200': { description: Current subject, content: { application/json: { schema: { $ref: '#/components/schemas/MeEnvelope' } } } }
+        '401': { $ref: '#/components/responses/Error' }
+  /api/me/password:
+    post:
+      operationId: changeOwnPassword
+      description: Verifies the current password and atomically rotates the credential epoch, revokes old sessions, and creates a replacement session. Administrator also needs one-use change_password approval from /api/auth/reauth; ordinary User cannot supply admin approval.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChangePasswordRequest' }
+      responses:
+        '200': { description: New access token, current subject, and HttpOnly mediator cookie, content: { application/json: { schema: { $ref: '#/components/schemas/AuthenticatedEnvelope' } } } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    userAccessToken: { type: http, scheme: bearer, bearerFormat: JWT }
+  responses:
+    Error: { description: Authentication or authorization failure, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  schemas:
+    Error: { type: object, required: [code, msg], properties: { code: { type: integer }, msg: { type: string } } }
+    Me: { type: object, required: [user_id, username, nickname, role, is_enabled], properties: { user_id: { type: integer, format: int64, minimum: 1 }, username: { type: string }, nickname: { type: string }, role: { type: string, enum: [admin, user] }, is_enabled: { type: boolean } } }
+    MeEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/Me' } } }
+    ChangePasswordRequest: { type: object, additionalProperties: false, required: [current_password, new_password], properties: { current_password: { type: string, writeOnly: true }, new_password: { type: string, writeOnly: true }, approval_ticket: { type: string, format: uuid, writeOnly: true } } }
+    AuthenticatedEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { type: object, required: [access_token, subject], properties: { access_token: { type: string }, subject: { $ref: '#/components/schemas/Me' } } } } }

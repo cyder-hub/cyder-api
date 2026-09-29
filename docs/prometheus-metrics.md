@@ -23,7 +23,7 @@ prometheus:
 - `enabled=false` is the default and does not register the route; `GET
   /metrics` returns `404`.
 - `enabled=true` registers `GET /metrics` at the listener root. The path is
-  fixed and is not nested under `base_path`.
+  fixed and is outside `/app`, `/api`, and `/ai`.
 - A configured `secret` must contain 32 through 256 bytes of non-whitespace
   printable ASCII. The only accepted credential form is exactly one
   `Authorization: Bearer <secret>` header. Manager credentials, downstream API
@@ -268,8 +268,8 @@ rollup buckets, or arbitrary diagnostic context as labels or values. It adds no
 Manager Metrics UI/API, alert rules, notification delivery, reset endpoint,
 dynamic configuration, database table, trace, or OTLP exporter.
 
-R8.3 owns liveness/readiness and dependency criticality through `/health` and
-`/ready`. A scrape never invokes either endpoint or its Database probe. The
+R8.3 owns liveness/readiness and dependency criticality through `/api/health` and
+`/api/ready`. A scrape never invokes either endpoint or its Database probe. The
 Runtime values here remain raw component observations and must not be treated
 as a universal `healthy` or `ready` result: readiness uses only an immediate
 Database probe and Evidence Writer `OPEN`, not queue depth, counters, Artifact

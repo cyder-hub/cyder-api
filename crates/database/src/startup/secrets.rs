@@ -2,7 +2,10 @@ use crate::{
     StoredProviderSecretEnvelope, StoredProviderSecretEnvelopeState, StoredSecretEnvelope,
     StoredSecretEnvelopeState,
 };
-use diesel::{Connection, PgConnection, SqliteConnection};
+use diesel::{
+    Connection, PgConnection, QueryableByName, SqliteConnection,
+    sql_types::{BigInt, Binary, Integer, Nullable, Text},
+};
 
 use crate::error::PersistenceError;
 
@@ -56,6 +59,43 @@ pub struct StoredManagerTotpSecret {
     pub enabled_at: Option<i64>,
 }
 
+pub struct StoredUserTotpSecret {
+    pub user_id: i64,
+    pub binding_version: String,
+    pub secret: StoredSecretEnvelopeState,
+    pub format_version_hint: Option<i32>,
+    pub key_fingerprint_hint: Option<String>,
+    pub last_accepted_step: i64,
+    pub enabled_at: i64,
+}
+
+#[derive(QueryableByName)]
+struct UserTotpSecretRow {
+    #[diesel(sql_type = BigInt)]
+    user_id: i64,
+    #[diesel(sql_type = Nullable<Binary>)]
+    secret_ciphertext: Option<Vec<u8>>,
+    #[diesel(sql_type = Nullable<Binary>)]
+    secret_nonce: Option<Vec<u8>>,
+    #[diesel(sql_type = Nullable<Integer>)]
+    secret_format_version: Option<i32>,
+    #[diesel(sql_type = Nullable<Text>)]
+    secret_key_fingerprint: Option<String>,
+    #[diesel(sql_type = BigInt)]
+    last_accepted_step: i64,
+    #[diesel(sql_type = BigInt)]
+    enabled_at: i64,
+    #[diesel(sql_type = Text)]
+    binding_version: String,
+}
+
+#[cfg(feature = "test-support")]
+#[derive(QueryableByName)]
+struct MigrationCountRow {
+    #[diesel(sql_type = BigInt)]
+    value: i64,
+}
+
 pub struct DownstreamSecretRotation {
     pub id: i64,
     pub expected: StoredSecretEnvelope,
@@ -64,6 +104,15 @@ pub struct DownstreamSecretRotation {
 
 pub struct ManagerTotpSecretRotation {
     pub expected_epoch: String,
+    pub expected: StoredSecretEnvelope,
+    pub expected_last_accepted_step: i64,
+    pub expected_enabled_at: i64,
+    pub replacement: StoredSecretEnvelope,
+}
+
+pub struct UserTotpSecretRotation {
+    pub user_id: i64,
+    pub expected_binding_version: String,
     pub expected: StoredSecretEnvelope,
     pub expected_last_accepted_step: i64,
     pub expected_enabled_at: i64,
@@ -151,6 +200,63 @@ pub fn with_startup_secret_transaction<T, E>(
 }
 
 impl StartupSecretStore<'_> {
+    #[cfg(feature = "test-support")]
+    pub fn user_login_schema_present(&mut self) -> Result<bool, PersistenceError> {
+        startup_secret_execute!(self, connection, {
+            let count = diesel::sql_query("SELECT COUNT(*) AS value FROM __diesel_schema_migrations WHERE version='20260928120000'")
+                .get_result::<MigrationCountRow>(&mut **connection)
+                .map_err(PersistenceError::from)?
+                .value;
+            Ok(count == 1)
+        })
+    }
+
+    /// Candidate User-login table. Called only after its migration is applied.
+    pub fn load_user_totp_secret(
+        &mut self,
+    ) -> Result<Option<StoredUserTotpSecret>, PersistenceError> {
+        startup_secret_execute!(self, connection, {
+            let row = diesel::sql_query("SELECT t.user_id,t.secret_ciphertext,t.secret_nonce,t.secret_format_version,t.secret_key_fingerprint,t.last_accepted_step,t.enabled_at,t.binding_version FROM user_totp t JOIN users u ON u.id=t.user_id WHERE u.role='admin' ORDER BY t.user_id LIMIT 1")
+                .get_result::<UserTotpSecretRow>(&mut **connection)
+                .optional().map_err(PersistenceError::from)?;
+            Ok(row.map(|row| StoredUserTotpSecret {
+                user_id: row.user_id,
+                binding_version: row.binding_version,
+                secret: StoredSecretEnvelopeState::classify(
+                    row.secret_ciphertext,
+                    row.secret_nonce,
+                    row.secret_format_version,
+                    row.secret_key_fingerprint.clone(),
+                ),
+                format_version_hint: row.secret_format_version,
+                key_fingerprint_hint: row.secret_key_fingerprint,
+                last_accepted_step: row.last_accepted_step,
+                enabled_at: row.enabled_at,
+            }))
+        })
+    }
+
+    pub fn rotate_user_totp_secret(
+        &mut self,
+        rotation: UserTotpSecretRotation,
+    ) -> Result<usize, PersistenceError> {
+        let (old_ciphertext, old_nonce, old_format, old_fingerprint) =
+            rotation.expected.into_parts();
+        let (new_ciphertext, new_nonce, new_format, new_fingerprint) =
+            rotation.replacement.into_parts();
+        startup_secret_execute!(self, connection, {
+            diesel::sql_query("UPDATE user_totp SET secret_ciphertext=$1,secret_nonce=$2,secret_format_version=$3,secret_key_fingerprint=$4,binding_version='USER_V1' WHERE user_id=$5 AND binding_version=$6 AND secret_ciphertext=$7 AND secret_nonce=$8 AND secret_format_version=$9 AND secret_key_fingerprint=$10 AND last_accepted_step=$11 AND enabled_at=$12")
+                .bind::<Binary,_>(new_ciphertext).bind::<Binary,_>(new_nonce)
+                .bind::<Integer,_>(new_format).bind::<Text,_>(new_fingerprint)
+                .bind::<BigInt,_>(rotation.user_id).bind::<Text,_>(rotation.expected_binding_version)
+                .bind::<Binary,_>(old_ciphertext).bind::<Binary,_>(old_nonce)
+                .bind::<Integer,_>(old_format).bind::<Text,_>(old_fingerprint)
+                .bind::<BigInt,_>(rotation.expected_last_accepted_step)
+                .bind::<BigInt,_>(rotation.expected_enabled_at)
+                .execute(&mut **connection).map_err(PersistenceError::from)
+        })
+    }
+
     pub fn load_downstream_secrets(
         &mut self,
     ) -> Result<Vec<StoredDownstreamSecret>, PersistenceError> {
@@ -238,6 +344,7 @@ impl StartupSecretStore<'_> {
         })
     }
 
+    #[cfg(feature = "test-support")]
     pub fn load_manager_totp_secret(
         &mut self,
     ) -> Result<Option<StoredManagerTotpSecret>, PersistenceError> {
@@ -286,6 +393,7 @@ impl StartupSecretStore<'_> {
         })
     }
 
+    #[cfg(feature = "test-support")]
     pub fn rotate_manager_totp_secret(
         &mut self,
         rotation: ManagerTotpSecretRotation,

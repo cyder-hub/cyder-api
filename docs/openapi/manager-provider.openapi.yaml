@@ -14,14 +14,18 @@ security:
 x-cyder-default-cache-control: no-store
 x-cyder-secret-governance-reauth-operation-ids: [revealProviderCredentialSecret]
 
+x-cyder-admin-authorization: Access JWT plus current User/session/epoch check requires role=admin; ordinary Users receive HTTP 403.
+x-cyder-admin-errors:
+  '401': absent, invalid, expired, or revoked access credential
+  '403': authenticated User lacks administrator role or required action approval
 paths:
-  /ai/manager/api/provider/channel-definitions:
+  /api/admin/provider/channel-definitions:
     get:
       operationId: listChannelDefinitions
       summary: List the sixteen code-owned Channel definitions and their APIs
       responses:
         "200": { $ref: "#/components/responses/ChannelDefinitions" }
-  /ai/manager/api/provider/:
+  /api/admin/provider/:
     post:
       operationId: createProvider
       requestBody:
@@ -32,7 +36,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/Provider" }
         "422": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/provider/bootstrap:
+  /api/admin/provider/bootstrap:
     post:
       operationId: bootstrapProvider
       summary: Atomically create one Provider and initial credential
@@ -44,32 +48,32 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/DataObject" }
         "422": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/provider/list:
+  /api/admin/provider/list:
     get:
       operationId: listProviders
       responses:
         "200": { $ref: "#/components/responses/DataArray" }
-  /ai/manager/api/provider/summary/list:
+  /api/admin/provider/summary/list:
     get:
       operationId: listProviderSummaries
       responses:
         "200": { $ref: "#/components/responses/DataArray" }
-  /ai/manager/api/provider/detail/list:
+  /api/admin/provider/detail/list:
     get:
       operationId: listProviderDetails
       responses:
         "200": { $ref: "#/components/responses/DataArray" }
-  /ai/manager/api/provider/balance-query/options:
+  /api/admin/provider/balance-query/options:
     get:
       operationId: getProviderBalanceQueryOptions
       responses:
         "200": { $ref: "#/components/responses/DataObject" }
-  /ai/manager/api/provider/balances/query:
+  /api/admin/provider/balances/query:
     post:
       operationId: queryProviderBalances
       responses:
         "200": { $ref: "#/components/responses/DataObject" }
-  /ai/manager/api/provider/{id}:
+  /api/admin/provider/{id}:
     parameters:
       - $ref: "#/components/parameters/ProviderId"
     get:
@@ -92,14 +96,14 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/DataObject" }
         "409": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/provider/{id}/detail:
+  /api/admin/provider/{id}/detail:
     parameters:
       - $ref: "#/components/parameters/ProviderId"
     get:
       operationId: getProviderDetail
       responses:
         "200": { $ref: "#/components/responses/DataObject" }
-  /ai/manager/api/provider/{id}/channel-switch/preview:
+  /api/admin/provider/{id}/channel-switch/preview:
     parameters:
       - $ref: "#/components/parameters/ProviderId"
     post:
@@ -134,7 +138,7 @@ paths:
                         type: array
                         items: { $ref: "#/components/schemas/ChannelSwitchPatchImpact" }
         "422": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/provider/{id}/check:
+  /api/admin/provider/{id}/check:
     parameters:
       - $ref: "#/components/parameters/ProviderId"
     post:
@@ -149,7 +153,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/DataObject" }
         "422": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/provider/{id}/credentials:
+  /api/admin/provider/{id}/credentials:
     parameters:
       - $ref: "#/components/parameters/ProviderId"
     get:
@@ -165,7 +169,7 @@ paths:
             schema: { $ref: "#/components/schemas/ProviderCredentialCreate" }
       responses:
         "200": { $ref: "#/components/responses/DataObject" }
-  /ai/manager/api/provider/{id}/credentials/{key_id}:
+  /api/admin/provider/{id}/credentials/{key_id}:
     parameters:
       - $ref: "#/components/parameters/ProviderId"
       - $ref: "#/components/parameters/CredentialId"
@@ -186,7 +190,7 @@ paths:
       operationId: deleteProviderCredential
       responses:
         "200": { $ref: "#/components/responses/DataObject" }
-  /ai/manager/api/provider/{id}/credentials/{key_id}/reveal:
+  /api/admin/provider/{id}/credentials/{key_id}/reveal:
     parameters:
       - $ref: "#/components/parameters/ProviderId"
       - $ref: "#/components/parameters/CredentialId"
@@ -196,7 +200,7 @@ paths:
         "200": { $ref: "#/components/responses/DataObject" }
         "401": { $ref: "#/components/responses/ManagerError" }
 
-  /ai/manager/api/model/:
+  /api/admin/model/:
     post:
       operationId: createModel
       requestBody:
@@ -206,17 +210,17 @@ paths:
             schema: { $ref: "#/components/schemas/ModelCreate" }
       responses:
         "200": { $ref: "#/components/responses/DataObject" }
-  /ai/manager/api/model/list:
+  /api/admin/model/list:
     get:
       operationId: listModels
       responses:
         "200": { $ref: "#/components/responses/DataArray" }
-  /ai/manager/api/model/summary/list:
+  /api/admin/model/summary/list:
     get:
       operationId: listModelSummaries
       responses:
         "200": { $ref: "#/components/responses/DataArray" }
-  /ai/manager/api/model/{id}:
+  /api/admin/model/{id}:
     parameters:
       - $ref: "#/components/parameters/ModelId"
     put:
@@ -242,21 +246,21 @@ paths:
                 expected_revision: { type: integer, format: int64, minimum: 0 }
       responses:
         "200": { $ref: "#/components/responses/DataObject" }
-  /ai/manager/api/model/{id}/detail:
+  /api/admin/model/{id}/detail:
     parameters:
       - $ref: "#/components/parameters/ModelId"
     get:
       operationId: getModelDetail
       responses:
         "200": { $ref: "#/components/responses/DataObject" }
-  /ai/manager/api/model/{id}/channel:
+  /api/admin/model/{id}/channel:
     parameters:
       - $ref: "#/components/parameters/ModelId"
     get:
       operationId: getModelChannel
       responses:
         "200": { $ref: "#/components/responses/ModelChannel" }
-  /ai/manager/api/model/{id}/billing-profile/{scene}:
+  /api/admin/model/{id}/billing-profile/{scene}:
     parameters:
       - $ref: "#/components/parameters/ModelId"
       - name: scene
@@ -273,25 +277,25 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/DataObject" }
 
-  /ai/manager/api/provider/{provider_id}/request-patches:
+  /api/admin/provider/{provider_id}/request-patches:
     $ref: "#/components/pathItems/ProviderPatches"
-  /ai/manager/api/provider/{provider_id}/request-patches/preview:
+  /api/admin/provider/{provider_id}/request-patches/preview:
     $ref: "#/components/pathItems/PatchPreview"
-  /ai/manager/api/provider/{provider_id}/request-patches/apply:
+  /api/admin/provider/{provider_id}/request-patches/apply:
     $ref: "#/components/pathItems/PatchApply"
-  /ai/manager/api/provider/{provider_id}/request-patches/explain:
+  /api/admin/provider/{provider_id}/request-patches/explain:
     $ref: "#/components/pathItems/PatchExplain"
-  /ai/manager/api/provider/{provider_id}/request-patches/{variant_id}:
+  /api/admin/provider/{provider_id}/request-patches/{variant_id}:
     $ref: "#/components/pathItems/PatchVariant"
-  /ai/manager/api/provider/{provider_id}/models/{model_id}/request-patches:
+  /api/admin/provider/{provider_id}/models/{model_id}/request-patches:
     $ref: "#/components/pathItems/ModelPatches"
-  /ai/manager/api/provider/{provider_id}/models/{model_id}/request-patches/preview:
+  /api/admin/provider/{provider_id}/models/{model_id}/request-patches/preview:
     $ref: "#/components/pathItems/PatchPreview"
-  /ai/manager/api/provider/{provider_id}/models/{model_id}/request-patches/apply:
+  /api/admin/provider/{provider_id}/models/{model_id}/request-patches/apply:
     $ref: "#/components/pathItems/PatchApply"
-  /ai/manager/api/provider/{provider_id}/models/{model_id}/request-patches/explain:
+  /api/admin/provider/{provider_id}/models/{model_id}/request-patches/explain:
     $ref: "#/components/pathItems/PatchExplain"
-  /ai/manager/api/provider/{provider_id}/models/{model_id}/request-patches/{variant_id}:
+  /api/admin/provider/{provider_id}/models/{model_id}/request-patches/{variant_id}:
     $ref: "#/components/pathItems/PatchVariant"
 
 components:

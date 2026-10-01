@@ -107,9 +107,11 @@ const {
               v-model:editing-data="editingData"
               :models="modelStore.models"
               :channel-type="currentProvider?.channel_type"
+              :provider-key="currentProvider?.provider_key ?? ''"
             />
             <ModelRateCardPanel
               :model-id="editingData.id"
+              :model-revision="editingData.revision"
               :capabilities="editingData.capabilities"
               :billing-profiles="editingData.billing_profiles"
               @refresh="fetchData"

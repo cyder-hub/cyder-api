@@ -181,6 +181,14 @@ fn v5_cost_retains_schedule_version_even_when_default_price_is_selected() {
     assert_eq!(first_card.pricing.digest(), second_card.pricing.digest());
     let first = rate_cost_fact_v5(&usage(), &context(FrozenRateCardAny::V3(first_card))).unwrap();
     let second = rate_cost_fact_v5(&usage(), &context(FrozenRateCardAny::V3(second_card))).unwrap();
+    assert_eq!(
+        serde_json::to_value(&first).unwrap(),
+        serde_json::from_str::<serde_json::Value>(include_str!(
+            "../goldens/v5-price-calculation.json"
+        ))
+        .unwrap(),
+        "pre-extraction retained fact, including canonical digests"
+    );
     assert_eq!(first.schema_version(), 5);
     assert_eq!(first.engine_version(), 5);
     assert_eq!(first.components()[0].cost.lines[0].amount_picos, 60);

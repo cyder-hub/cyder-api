@@ -3,7 +3,9 @@ import { RouteName } from "@/router/route-names";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
-import { ArrowLeft, Eye, EyeOff, Loader2, Plus, Save } from "lucide-vue-next";
+import { ArrowLeft, Calculator, Eye, EyeOff, Loader2, Plus, Save } from "lucide-vue-next";
+import PriceSimulationDialog from "@/components/pricing/PriceSimulationDialog.vue";
+import type { PriceSimulationTarget } from "@/services/priceSimulation";
 import CrudPageLayout from "@/components/CrudPageLayout.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -22,6 +24,7 @@ import {
 } from "./composables/rateCardEditState";
 import {
   buildPricingV3Payload,
+  buildPricingV3Structure,
   createEmptyPricingV3Editor,
   hydratePricingV3Editor,
 } from "./composables/pricingProfileV3Editor";
@@ -35,6 +38,12 @@ const editor = ref<ReturnType<typeof createEmptyPricingV3Editor> | null>(null);
 const baseline = ref("");
 const editorOpen = ref(false);
 const previewOpen = ref(false);
+const simulationOpen = ref(false);
+const simulationTarget = computed<PriceSimulationTarget | null>(() => {
+  if (!editor.value || !detail.value) return null;
+  const structure = buildPricingV3Structure(editor.value, detail.value.scene);
+  return { kind: "DRAFT", scene: detail.value.scene, currency: detail.value.currency_code, pricing: structure.ok ? structure.pricing : null };
+});
 const issues = ref<{ path: string; code: string; message: string }[]>([]);
 const id = computed(() => Number(route.params.id));
 const detail = computed(() => store.detail);
@@ -260,6 +269,7 @@ onBeforeRouteLeave(
             {{ $t("rateCardEditPage.editor.title") }}
           </h2>
           <div class="flex gap-2">
+            <Button variant="outline" size="sm" @click="simulationOpen = true"><Calculator />{{ $t("priceSimulation.run") }}</Button>
             <Button
               variant="outline"
               size="sm"
@@ -320,6 +330,7 @@ onBeforeRouteLeave(
         @reuse-version="openEditor"
         @cancel-version="cancelVersion"
       />
+      <PriceSimulationDialog v-model:open="simulationOpen" :target="simulationTarget" />
       <p
         v-if="store.mutationError"
         role="alert"

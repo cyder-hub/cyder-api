@@ -12,6 +12,36 @@ use cyder_domain::{
     },
 };
 
+#[test]
+fn group_explanation_matches_every_final_authorization_result() {
+    for physical in [
+        LayerDecision::ExplicitDeny,
+        LayerDecision::ExplicitAllow,
+        LayerDecision::DefaultAllow,
+        LayerDecision::Deny,
+    ] {
+        for logical in [
+            None,
+            Some(LayerDecision::ExplicitDeny),
+            Some(LayerDecision::ExplicitAllow),
+            Some(LayerDecision::DefaultAllow),
+            Some(LayerDecision::Deny),
+        ] {
+            let decision = ModelAccessDecision { physical, logical };
+            let reason = group_reason(decision);
+            assert_eq!(
+                decision.is_allowed(),
+                matches!(
+                    reason,
+                    AvailabilityReasonCode::GroupAccessAllowedByRule
+                        | AvailabilityReasonCode::GroupAccessAllowedByDefault
+                ),
+                "{decision:?}: {reason:?}"
+            );
+        }
+    }
+}
+
 fn public_name(
     logical_model_id: i64,
     base_name: &str,
@@ -505,7 +535,7 @@ fn disabling_one_generation_api_preserves_base_directory_and_group_access() {
 }
 
 #[test]
-fn logical_target_switch_and_provider_blacklist_share_the_physical_group_gate() {
+fn logical_target_switch_passes_silent_denial_but_preserves_provider_blacklist() {
     let mut catalog = catalog(ChannelType::Openai);
     let key = api_key(true, None);
     let mut access = group_snapshot(GroupAction::Deny);
@@ -558,10 +588,17 @@ fn logical_target_switch_and_provider_blacklist_share_the_physical_group_gate() 
     catalog.logical_models[0].target_model_id = 4;
     let switched = evaluate(&catalog, &access);
     assert!(switched.cell.plan_executable);
-    assert_eq!(switched.cell.request_directory_visible, Some(false));
-    assert_eq!(switched.cell.request_usable, Some(false));
+    assert_eq!(switched.cell.request_directory_visible, Some(true));
+    assert_eq!(switched.cell.request_usable, Some(true));
+    assert!(switched.cell.primary_blocker.is_none());
+    let group_stage = switched
+        .cell
+        .trace
+        .iter()
+        .find(|stage| stage.stage == AvailabilityStage::GroupAccess)
+        .unwrap();
     assert_eq!(
-        switched.cell.primary_blocker.unwrap().reason_code,
-        AvailabilityReasonCode::GroupAccessDeniedByDefault
+        group_stage.reason_code,
+        AvailabilityReasonCode::GroupAccessAllowedByRule
     );
 }

@@ -158,9 +158,7 @@ impl CatalogV2Repository {
         let (expected_revision, new_revision, version) =
             (*expected_revision, *new_revision, version.clone());
         database.run_domain_error(DatabaseWorkload::Foreground,move |connection|Box::pin(async move {
-            async_db_execute!(connection as conn,no_models,{
-                use diesel_async::AsyncConnection;
-                conn.transaction(async move |conn| {
+            async_db_execute!(connection as conn,no_models,write_transaction(CatalogV2PersistenceError),async move |conn| {
                     let row=diesel_async::RunQueryDsl::get_result::<BillingRow>(diesel::sql_query(format!("{PROFILE_SELECT} WHERE p.id=$1")).bind::<BigInt,_>(version.profile_id),&mut *conn).await.map_err(PersistenceError::from)?;
                     accounting_from_row(row)?.validate_plan(&plan,now).map_err(|error|match error{CapabilityContractError::RevisionConflict=>CatalogV2PersistenceError::RevisionConflict,_=>CatalogV2PersistenceError::Inconsistent})?;
                     let changed=diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE model_billing_profile SET current_version_id=$1,revision=$2,updated_at=$3 WHERE id=$4 AND model_id=$5 AND revision=$6")
@@ -168,7 +166,6 @@ impl CatalogV2Repository {
                     if changed!=1{return Err(CatalogV2PersistenceError::RevisionConflict);}
                     insert_accounting_version(conn,&version).await?;
                     Ok(Some(version.id))
-                }).await
             })
         })).await
     }

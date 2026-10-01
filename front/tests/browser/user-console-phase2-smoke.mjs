@@ -214,7 +214,7 @@ try {
   const visibleModelCount = await tab.eval("document.querySelectorAll('[data-self-models] article').length");
   const paidModelCount = aliceModels.items.filter((item) => item.billing === "PAID").length;
   const priceEntryCount = await tab.eval("[...document.querySelectorAll('[data-self-models] article button')].filter((node) => node.textContent.trim() === 'Price details').length");
-  assert.equal(priceEntryCount, paidModelCount, "free models have no price details entry");
+  assert.equal(priceEntryCount, visibleModelCount, "every visible model exposes the main-call and tool wallet explanation");
   if (visibleModelCount > 0) {
     await tab.eval("Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (value) => { window.__copiedModelName = value; } } })");
     await tab.eval("[...document.querySelectorAll('[data-self-models] article:first-child button')].find((node) => node.textContent.trim() === 'Copy').click()");

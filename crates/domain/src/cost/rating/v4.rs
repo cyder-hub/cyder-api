@@ -7,23 +7,15 @@ use thiserror::Error;
 
 use crate::{
     canonical::{CanonicalJsonCodec, ContentDigest, MAX_CANONICAL_JSON_DEPTH},
-    cost::{
-        checked_divide_half_up,
-        rate_card::{
-            CurrencyCode,
-            v2::{
-                PriceSelectionError, PriceSelectorV2, SelectedUnitPriceSourceV2,
-                ValidatedPricingPayloadV2,
-            },
-        },
+    cost::rate_card::{
+        CurrencyCode,
+        v2::{PriceSelectorV2, SelectedUnitPriceSourceV2, ValidatedPricingPayloadV2},
     },
     enums::BillingMode,
     fx::FxRatio,
     model::BillingScene,
     usage::v2::{
-        IMAGE_OUTPUT_FINAL, ImageResultFact, RequestUsageFact, TOKEN_INPUT_TOTAL,
-        UsageAccountingRole, UsageCache, UsageComponentIdentity, UsageComponentRole,
-        UsageFactApplicability, UsageQuantity, UsageQuantityKey, UsageQuantityValue,
+        RequestUsageFact, UsageComponentIdentity, UsageComponentRole, UsageFactApplicability,
     },
 };
 
@@ -716,9 +708,8 @@ fn rate_component(
     }
 }
 
-/// Pure valuation arithmetic shared with V6. It has no BillingMode, account
-/// currency or FX input; the retained V4 caller adds its historical FX issue
-/// only after this calculation returns.
+/// Adapt production observations to identity-free arithmetic, then attach the
+/// frozen component ID to issues. The retained V4 caller adds its FX issue.
 pub(super) struct ComponentPriceCalculation {
     pub pre_adjustment_amount_picos: Option<i64>,
     pub adjusted_amount_picos: Option<i64>,
@@ -734,307 +725,70 @@ pub(super) fn calculate_component_price(
     rate_card: &FrozenRateCardV2,
     adjustment: Option<FrozenPricingAdjustmentV2>,
 ) -> Result<ComponentPriceCalculation, RatingV4Error> {
-    let mut issues = Vec::new();
-    let basis_key = rate_card
-        .pricing
-        .tier_basis_at(pricing_at)
-        .map_err(map_selection_error)?;
-    let basis_quantity = basis_key.and_then(|key| tier_basis_quantity(usage.quantities(), key));
-    if basis_key.is_some() && basis_quantity.is_none() {
-        issues.push(issue(
-            identity.component_id,
-            CostIssueCodeV4::TierBasisUnknown,
-            basis_key.map(|key| PriceSelectorV2::Usage { key }),
-        ));
-    }
-    let mut lines = Vec::new();
-    for quantity in usage
-        .quantities()
+    use crate::cost::price_calculation::{
+        PriceCalculationImage, PriceCalculationInput, calculate_price,
+    };
+    let images = usage
+        .image_results()
         .iter()
-        .filter(|quantity| quantity.accounting_role == UsageAccountingRole::Chargeable)
-    {
-        rate_quantity(
-            identity.component_id,
-            &rate_card.pricing,
-            pricing_at,
-            basis_quantity,
-            quantity,
-            usage.image_results(),
-            &mut lines,
-            &mut issues,
-        )?;
-    }
-    if identity.role == UsageComponentRole::Primary {
-        match rate_card.pricing.selected_items(pricing_at, basis_quantity) {
-            Ok(items)
-                if items
-                    .iter()
-                    .any(|item| item.selector == PriceSelectorV2::RequestCount) =>
-            {
-                rate_known_quantity(
-                    &rate_card.pricing,
-                    pricing_at,
-                    PriceSelectorV2::RequestCount,
-                    1,
-                    basis_quantity,
-                    None,
-                    None,
-                    &mut lines,
-                    &mut issues,
-                    identity.component_id,
-                )?;
-            }
-            Ok(_) => {}
-            Err(error) => push_selection_issue(&mut issues, identity.component_id, None, error),
-        }
-    }
-    if lines.len() > MAX_COST_LINES_V4 {
-        return Err(RatingV4Error::LineLimitExceeded);
-    }
-    let pre_adjustment = checked_line_sum(&lines);
-    let (pre_adjustment_amount_picos, adjusted_amount_picos, overflowed) = match pre_adjustment {
-        Ok(amount) => {
-            let factor = adjustment
-                .map(|value| value.factor_ppm)
-                .unwrap_or(1_000_000);
-            match apply_factor(amount, factor) {
-                Ok(adjusted) => (Some(amount), Some(adjusted), false),
-                Err(_) => (Some(amount), None, true),
-            }
-        }
-        Err(_) => (None, None, true),
-    };
-    if overflowed {
-        issues.push(issue(
-            identity.component_id,
-            CostIssueCodeV4::Overflow,
-            None,
-        ));
-    }
-    deduplicate_issues(&mut issues);
-    Ok(ComponentPriceCalculation {
-        pre_adjustment_amount_picos,
-        adjusted_amount_picos,
-        lines,
-        issues,
-        overflowed,
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn rate_quantity(
-    component_id: u16,
-    pricing: &ValidatedPricingPayloadV2,
-    pricing_at: i64,
-    basis_quantity: Option<u64>,
-    quantity: &UsageQuantity,
-    image_results: &[ImageResultFact],
-    lines: &mut Vec<CostLineV4>,
-    issues: &mut Vec<CostIssueV4>,
-) -> Result<(), RatingV4Error> {
-    let selector = PriceSelectorV2::Usage { key: quantity.key };
-    let UsageQuantityValue::Known { quantity, .. } = quantity.value else {
-        if matches!(quantity.value, UsageQuantityValue::Unknown { .. }) {
-            issues.push(issue(
-                component_id,
-                CostIssueCodeV4::MissingUsage,
-                Some(selector),
-            ));
-        }
-        return Ok(());
-    };
-    if quantity == 0 {
-        // A known zero quantity cannot add a charge, even when its selector
-        // has no price in the current Rate Card.
-        return Ok(());
-    }
-    if selector
-        == (PriceSelectorV2::Usage {
-            key: IMAGE_OUTPUT_FINAL,
+        .map(|result| PriceCalculationImage {
+            final_output: result.class == crate::usage::v2::ImageResultClass::Final,
+            upstream_produced: result.upstream_produced,
+            spec: result.spec.as_ref(),
+            native_id: Some(result.identity.native_id.as_str()),
         })
-    {
-        match pricing.select_price(pricing_at, selector, basis_quantity, None) {
-            Ok(_) => {
-                return rate_known_quantity(
-                    pricing,
-                    pricing_at,
-                    selector,
-                    quantity,
-                    basis_quantity,
-                    None,
-                    None,
-                    lines,
-                    issues,
-                    component_id,
-                );
-            }
-            Err(PriceSelectionError::UnknownSpec) => {
-                let final_results = image_results
-                    .iter()
-                    .filter(|result| {
-                        result.class == crate::usage::v2::ImageResultClass::Final
-                            && result.upstream_produced
-                    })
-                    .collect::<Vec<_>>();
-                if usize::try_from(quantity).ok() != Some(final_results.len()) {
-                    issues.push(issue(
-                        component_id,
-                        CostIssueCodeV4::ImageQuantityConflict,
-                        Some(selector),
-                    ));
-                }
-                for result in final_results {
-                    rate_known_quantity(
-                        pricing,
-                        pricing_at,
-                        selector,
-                        1,
-                        basis_quantity,
-                        result.spec.as_ref(),
-                        Some(result.identity.native_id.as_str()),
-                        lines,
-                        issues,
-                        component_id,
-                    )?;
-                }
-                return Ok(());
-            }
-            Err(error) => {
-                push_selection_issue(issues, component_id, Some(selector), error);
-                return Ok(());
-            }
-        }
-    }
-    rate_known_quantity(
-        pricing,
+        .collect::<Vec<_>>();
+    let result = calculate_price(PriceCalculationInput {
+        currency: &rate_card.currency,
+        pricing: &rate_card.pricing,
+        scene: identity.scene,
+        primary: identity.role == UsageComponentRole::Primary,
+        quantities: usage.quantities(),
+        image_results: &images,
         pricing_at,
-        selector,
-        quantity,
-        basis_quantity,
-        None,
-        None,
-        lines,
-        issues,
-        component_id,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn rate_known_quantity(
-    pricing: &ValidatedPricingPayloadV2,
-    pricing_at: i64,
-    selector: PriceSelectorV2,
-    quantity: u64,
-    basis_quantity: Option<u64>,
-    image_spec: Option<&crate::usage::v2::ImageSpec>,
-    image_result_native_id: Option<&str>,
-    lines: &mut Vec<CostLineV4>,
-    issues: &mut Vec<CostIssueV4>,
-    component_id: u16,
-) -> Result<(), RatingV4Error> {
-    let selected = match pricing.select_price(pricing_at, selector, basis_quantity, image_spec) {
-        Ok(selected) => selected,
-        Err(error) => {
-            push_selection_issue(issues, component_id, Some(selector), error);
-            return Ok(());
-        }
-    };
-    let amount = calculate_line_amount(selected.amount_picos, quantity, selected.pricing_quantity);
-    let amount_picos = match amount {
-        Ok(value) => value,
-        Err(_) => {
-            issues.push(issue(
-                component_id,
-                CostIssueCodeV4::Overflow,
-                Some(selector),
-            ));
-            return Ok(());
-        }
-    };
-    let ordinal = u16::try_from(lines.len()).map_err(|_| RatingV4Error::LineLimitExceeded)?;
-    lines.push(CostLineV4 {
-        ordinal,
-        selector,
-        quantity,
-        unit_amount_picos: selected.amount_picos,
-        pricing_quantity: selected.pricing_quantity,
-        amount_picos,
-        price_source: selected.source,
-        image_result_native_id: image_result_native_id.map(str::to_owned),
-    });
-    Ok(())
-}
-
-fn calculate_line_amount(
-    unit_amount_picos: i64,
-    quantity: u64,
-    pricing_quantity: i64,
-) -> Result<i64, RatingV4Error> {
-    if unit_amount_picos < 0 || pricing_quantity <= 0 || quantity > i64::MAX as u64 {
-        return Err(RatingV4Error::ArithmeticOverflow);
-    }
-    let numerator = i128::from(unit_amount_picos)
-        .checked_mul(i128::from(quantity))
-        .ok_or(RatingV4Error::ArithmeticOverflow)?;
-    checked_divide_half_up(numerator, i128::from(pricing_quantity))
-        .and_then(|value| i64::try_from(value).ok())
-        .ok_or(RatingV4Error::ArithmeticOverflow)
-}
-
-fn apply_factor(amount_picos: i64, factor_ppm: i64) -> Result<i64, RatingV4Error> {
-    if amount_picos < 0 || !(0..=10_000_000).contains(&factor_ppm) {
-        return Err(RatingV4Error::ArithmeticOverflow);
-    }
-    let numerator = i128::from(amount_picos)
-        .checked_mul(i128::from(factor_ppm))
-        .ok_or(RatingV4Error::ArithmeticOverflow)?;
-    checked_divide_half_up(numerator, 1_000_000)
-        .and_then(|value| i64::try_from(value).ok())
-        .ok_or(RatingV4Error::ArithmeticOverflow)
-}
-
-fn checked_line_sum(lines: &[CostLineV4]) -> Result<i64, RatingV4Error> {
-    lines.iter().try_fold(0_i64, |sum, line| {
-        sum.checked_add(line.amount_picos)
-            .ok_or(RatingV4Error::ArithmeticOverflow)
+        adjustment_factor_ppm: adjustment.map(|value| value.factor_ppm),
+    })?;
+    Ok(ComponentPriceCalculation {
+        pre_adjustment_amount_picos: result.pre_adjustment_amount_picos,
+        adjusted_amount_picos: result.adjusted_amount_picos,
+        lines: result.lines,
+        issues: result
+            .issues
+            .into_iter()
+            .map(|value| CostIssueV4 {
+                component_id: identity.component_id,
+                code: value.code,
+                selector: value.selector,
+            })
+            .collect(),
+        overflowed: result.overflowed,
     })
 }
 
-fn known_quantity(quantities: &[UsageQuantity], key: UsageQuantityKey) -> Option<u64> {
-    quantities
-        .iter()
-        .find(|quantity| quantity.key == key)
-        .and_then(|quantity| quantity.value.quantity())
-}
+pub use crate::cost::price_calculation::apply_pricing_adjustment;
 
-fn tier_basis_quantity(quantities: &[UsageQuantity], key: UsageQuantityKey) -> Option<u64> {
-    if let Some(quantity) = quantities.iter().find(|quantity| quantity.key == key) {
-        return quantity.value.quantity();
-    }
-    if key != TOKEN_INPUT_TOTAL {
-        return None;
-    }
+#[cfg(test)]
+mod adjustment_contract_tests {
+    use super::*;
 
-    let mut applicable = false;
-    let mut total = 0_u64;
-    for cache in [UsageCache::Uncached, UsageCache::Read, UsageCache::Write] {
-        let partition = UsageQuantityKey {
-            cache,
-            ..TOKEN_INPUT_TOTAL
-        };
-        let Some(quantity) = quantities.iter().find(|quantity| quantity.key == partition) else {
-            continue;
-        };
-        match quantity.value {
-            UsageQuantityValue::Known { quantity, .. } => {
-                applicable = true;
-                total = total.checked_add(quantity)?;
-            }
-            UsageQuantityValue::Unknown { .. } => return None,
-            UsageQuantityValue::NotApplicable => {}
+    #[test]
+    fn frozen_adjustment_consistency_uses_production_rounding_and_overflow_limits() {
+        assert_eq!(apply_pricing_adjustment(1, 500_000).unwrap(), 1);
+        assert_eq!(apply_pricing_adjustment(100, 900_000).unwrap(), 90);
+        assert_eq!(
+            apply_pricing_adjustment(i64::MAX, 1_000_000).unwrap(),
+            i64::MAX
+        );
+        assert_eq!(apply_pricing_adjustment(i64::MAX, 0).unwrap(), 0);
+        for (amount, factor) in [
+            (-1, 1_000_000),
+            (1, -1),
+            (1, 10_000_001),
+            (i64::MAX, 10_000_000),
+        ] {
+            assert!(apply_pricing_adjustment(amount, factor).is_err());
         }
     }
-    applicable.then_some(total)
 }
 
 fn issue(
@@ -1046,29 +800,6 @@ fn issue(
         component_id,
         code,
         selector,
-    }
-}
-
-fn push_selection_issue(
-    issues: &mut Vec<CostIssueV4>,
-    component_id: u16,
-    selector: Option<PriceSelectorV2>,
-    error: PriceSelectionError,
-) {
-    let code = match error {
-        PriceSelectionError::UnknownTierBasis => CostIssueCodeV4::TierBasisUnknown,
-        PriceSelectionError::MissingPrice => CostIssueCodeV4::MissingPrice,
-        PriceSelectionError::UnknownSpec => CostIssueCodeV4::UnknownSpec,
-        PriceSelectionError::UnmatchedSpec => CostIssueCodeV4::UnmatchedSpec,
-        PriceSelectionError::InvalidTimestamp => CostIssueCodeV4::MissingPrice,
-    };
-    issues.push(issue(component_id, code, selector));
-}
-
-fn map_selection_error(error: PriceSelectionError) -> RatingV4Error {
-    match error {
-        PriceSelectionError::InvalidTimestamp => RatingV4Error::InvalidContext,
-        _ => RatingV4Error::InvalidRateCard,
     }
 }
 
@@ -1233,6 +964,11 @@ pub enum RatingV4Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cost::price_calculation::tier_basis_quantity;
+    use crate::usage::v2::{
+        IMAGE_OUTPUT_FINAL, UsageAccountingRole, UsageCache, UsageQuantity, UsageQuantityKey,
+        UsageQuantityValue,
+    };
     use crate::{
         cost::rate_card::v2::{
             PriceBandV2, PriceItemV2, PriceProfileV2, PricingPayloadV2, UnitPriceV2,
@@ -1603,6 +1339,14 @@ mod tests {
         let context = context(true, true, false, false);
         assert!(context.is_dispatch_ready());
         let cost = rate_cost_fact_v4(&usage, &context).unwrap();
+        assert_eq!(
+            serde_json::to_value(&cost).unwrap(),
+            serde_json::from_str::<serde_json::Value>(include_str!(
+                "goldens/v4-price-calculation.json"
+            ))
+            .unwrap(),
+            "pre-extraction retained fact, including canonical digests"
+        );
         assert_eq!(cost.status(), CostFactStatusV4::Rated);
         assert_eq!(cost.components()[0].pre_adjustment_amount_picos, Some(8));
         assert_eq!(cost.components()[0].adjusted_amount_picos, Some(4));

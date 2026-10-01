@@ -24,7 +24,9 @@ use crate::service::{
 
 use super::mutation::{AdminCatalogWriteError, AdminModelsCatalogWriter, AdminMutationRunner};
 
+pub(crate) mod batch;
 pub mod capability_v2;
+pub(crate) mod import_models;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ModelAdminCommitReceipt {
@@ -144,10 +146,16 @@ impl ModelAdminService {
         &self.mutation_runner
     }
 
-    pub async fn create_model(
+    fn prepare_create_model(
         &self,
         input: CreateModelInput,
-    ) -> Result<CapabilityModelView, ModelAdminError> {
+    ) -> Result<
+        (
+            VersionedCapabilityModel,
+            Vec<VersionedModelAccountingProfile>,
+        ),
+        ModelAdminError,
+    > {
         let database = self.mutation_runner.database();
         let now = chrono::Utc::now().timestamp_millis().max(0);
         let model_id = database.id_generator().generate_id();
@@ -178,7 +186,6 @@ impl ModelAdminService {
             },
         };
         aggregate.validate()?;
-        self.validate_default_tool(&aggregate).await?;
         let mut billing_profiles = input.billing_profiles;
         let configured_scenes = billing_profiles
             .iter()
@@ -196,6 +203,13 @@ impl ModelAdminService {
                     rate_card_id: None,
                 }),
         );
+        for profile in &billing_profiles {
+            ModelAccountingProfileDraft {
+                accounting_mode: profile.accounting_mode,
+                rate_card_id: profile.rate_card_id,
+            }
+            .validate_admin_binding()?;
+        }
         let profiles = billing_profiles
             .into_iter()
             .map(|input| {
@@ -223,13 +237,23 @@ impl ModelAdminService {
                 }
             })
             .collect::<Vec<_>>();
+        Ok((aggregate, profiles))
+    }
+
+    pub async fn create_model(
+        &self,
+        input: CreateModelInput,
+    ) -> Result<CapabilityModelView, ModelAdminError> {
+        let database = self.mutation_runner.database();
+        let provider_id = input.provider_id;
+        let (aggregate, profiles) = self.prepare_create_model(input)?;
+        self.validate_default_tool(&aggregate).await?;
+        let model_id = aggregate.root.id;
         let returned = aggregate.clone();
         let returned_profiles = profiles.clone();
         let (model, profiles) = self
             .run_write(
-                AdminModelsCatalogWriter::ModelCreate {
-                    provider_id: input.provider_id,
-                },
+                AdminModelsCatalogWriter::ModelCreate { provider_id },
                 async move {
                     CatalogV2Repository::insert_model_with_accounting_profiles(
                         &database, aggregate, profiles,
@@ -394,90 +418,91 @@ impl ModelAdminService {
         scene: BillingScene,
         input: UpdateBillingProfileInput,
     ) -> Result<BillingProfileView, ModelAdminError> {
+        input.draft.validate_admin_binding()?;
         let database = self.mutation_runner.database();
-        CatalogV2Repository::get_model(&database, model_id).await?;
-        let existing = CatalogV2Repository::list_accounting_profiles(&database, Some(model_id))
-            .await?
-            .into_iter()
-            .find(|profile| profile.root.scene == scene);
-        let now = chrono::Utc::now().timestamp_millis().max(0);
-        let (projected, plan) = match existing {
-            Some(existing) => {
-                let plan = existing.plan_update(
-                    input.expected_revision,
-                    database.id_generator().generate_id(),
-                    now,
-                    input.draft,
-                )?;
-                let projected = match &plan {
-                    cyder_domain::model::ModelAccountingProfileMutationPlan::Noop => existing,
-                    cyder_domain::model::ModelAccountingProfileMutationPlan::AppendVersion {
-                        new_revision,
-                        version,
-                        ..
-                    } => VersionedModelAccountingProfile {
-                        root: ModelBillingProfileRoot {
-                            current_version_id: version.id,
-                            revision: *new_revision,
-                            updated_at: now,
-                            ..existing.root
-                        },
-                        current: version.clone(),
-                    },
-                };
-                (projected, Some(plan))
-            }
-            None if input.expected_revision == 0 => {
-                let id = database.id_generator().generate_id();
-                let version_id = database.id_generator().generate_id();
-                let profile = VersionedModelAccountingProfile {
-                    root: ModelBillingProfileRoot {
-                        id,
-                        model_id,
-                        scene,
-                        current_version_id: version_id,
-                        revision: 0,
-                        created_at: now,
-                        updated_at: now,
-                    },
-                    current: ModelAccountingProfileVersion {
-                        id: version_id,
-                        profile_id: id,
-                        model_id,
-                        version_no: 1,
-                        accounting_mode: input.draft.accounting_mode,
-                        rate_card_id: input.draft.rate_card_id,
-                        created_at: now,
-                    },
-                };
-                profile.validate()?;
-                (profile, None)
-            }
-            None => return Err(CapabilityContractError::RevisionConflict.into()),
-        };
-        let returned = projected.clone();
-        let revision = projected.root.revision;
         let profile = self
-            .run_write(
+            .mutation_runner
+            .run_models_catalog_write(
                 AdminModelsCatalogWriter::ModelRateCardGovernance { model_id },
                 async move {
-                    match plan {
-                        Some(plan) => {
+                    let model = CatalogV2Repository::get_model(&database, model_id).await?;
+                    if !model
+                        .current
+                        .capabilities
+                        .billing_scenes()
+                        .any(|value| value == scene)
+                    {
+                        return Err(CapabilityContractError::InvalidValue.into());
+                    }
+                    let existing =
+                        CatalogV2Repository::list_accounting_profiles(&database, Some(model_id))
+                            .await?
+                            .into_iter()
+                            .find(|profile| profile.root.scene == scene);
+                    let now = chrono::Utc::now().timestamp_millis().max(0);
+                    match existing {
+                        Some(existing) => {
+                            let plan = existing.plan_update(
+                                input.expected_revision,
+                                database.id_generator().generate_id(),
+                                now,
+                                input.draft,
+                            )?;
+                            let changed = !matches!(
+                                plan,
+                                cyder_domain::model::ModelAccountingProfileMutationPlan::Noop
+                            );
+                            let projected = batch::project_profile(&existing, &plan, now);
                             CatalogV2Repository::commit_accounting_profile(&database, plan, now)
                                 .await?;
+                            Ok::<_, ModelAdminError>((projected, changed))
                         }
-                        None => {
-                            CatalogV2Repository::insert_accounting_profile(&database, projected)
-                                .await?;
+                        None if input.expected_revision == 0 => {
+                            let id = database.id_generator().generate_id();
+                            let version_id = database.id_generator().generate_id();
+                            let profile = VersionedModelAccountingProfile {
+                                root: ModelBillingProfileRoot {
+                                    id,
+                                    model_id,
+                                    scene,
+                                    current_version_id: version_id,
+                                    revision: 0,
+                                    created_at: now,
+                                    updated_at: now,
+                                },
+                                current: ModelAccountingProfileVersion {
+                                    id: version_id,
+                                    profile_id: id,
+                                    model_id,
+                                    version_no: 1,
+                                    accounting_mode: input.draft.accounting_mode,
+                                    rate_card_id: input.draft.rate_card_id,
+                                    created_at: now,
+                                },
+                            };
+                            profile.validate()?;
+                            CatalogV2Repository::insert_accounting_profile(
+                                &database,
+                                profile.clone(),
+                            )
+                            .await?;
+                            Ok((profile, true))
                         }
+                        None => Err(CapabilityContractError::RevisionConflict.into()),
                     }
-                    Ok(returned)
                 },
-                model_id,
-                Some(revision),
+                |(_, changed)| *changed,
+                move |(profile, _)| {
+                    crate::service::catalog::ModelsCatalogCommittedResource::new(
+                        "model",
+                        model_id,
+                        Some(profile.root.revision),
+                    )
+                },
             )
-            .await?;
-        Ok(BillingProfileView::from(&profile))
+            .await
+            .map_err(map_write_error)?;
+        Ok(BillingProfileView::from(&profile.0))
     }
 
     pub async fn delete_model(

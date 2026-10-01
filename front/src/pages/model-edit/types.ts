@@ -3,13 +3,12 @@ import type {
   ModelCapability,
   ModelChannelOperation,
 } from "@/services/types";
+import type { ModelNameState } from "./composables/modelNameState";
 
-export interface EditingModelData {
+export interface EditingModelData extends ModelNameState {
   id: number;
   revision: number;
   provider_id: number;
-  public_name: string;
-  upstream_model_name: string;
   capabilities: ModelCapability[];
   default_image_tool_model_id: number | null;
   billing_profiles: ModelBillingProfile[];

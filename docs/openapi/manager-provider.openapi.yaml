@@ -19,13 +19,203 @@ x-cyder-admin-errors:
   '401': absent, invalid, expired, or revoked access credential
   '403': authenticated User lacks administrator role or required action approval
 paths:
+  /api/admin/model/batch-update/preview:
+    post:
+      operationId: previewModelBatchUpdate
+      summary: Preview selected model switches without writing
+      description: "Strict 256 KiB request, 1 to 100 distinct explicit model IDs.
+        Choose MODEL_STATE or ACCOUNTING for one supported scene; the two classes
+        cannot mix. At least one boolean switch must be present, omission
+        preserves it, and null is invalid. Every target requires a model revision;
+        ACCOUNTING also requires the profile revision. No name, capability,
+        Logical target or Rate Card binding patch is accepted.
+        AccountingMode.from_switches combines selected and retained switches,
+        preserving the card and other scenes. Wallet-enabled target configurations
+        require a bound card, sharing the single-item Manager validation; retained
+        bad configurations remain readable and dispatch keeps effective-price
+        checks. Read-only: no catalog publication, business writes or upstream
+        calls. READY, NOOP or FAILED. Predicted revisions are advisory; preview
+        neither locks nor authorizes apply."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ModelBatchRequest"
+      responses:
+        "200":
+          description: Ordered per-item preview
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - code
+                  - data
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  data:
+                    $ref: "#/components/schemas/ModelBatchResponse"
+        "400":
+          $ref: "#/components/responses/ManagerError"
+        "401":
+          $ref: "#/components/responses/ManagerError"
+        "403":
+          $ref: "#/components/responses/ManagerError"
+        "413":
+          $ref: "#/components/responses/ManagerError"
+  /api/admin/model/batch-update:
+    post:
+      operationId: applyModelBatchUpdate
+      summary: Apply selected switches with per-item revision checks
+      description: Strict 256 KiB request, 1 to 100 distinct explicit model IDs.
+        Choose MODEL_STATE or ACCOUNTING for one supported scene; the two classes
+        cannot mix. At least one boolean switch must be present, omission
+        preserves it, and null is invalid. Every target requires a model revision;
+        ACCOUNTING also requires the profile revision. No name, capability,
+        Logical target or Rate Card binding patch is accepted.
+        AccountingMode.from_switches combines selected and retained switches,
+        preserving the card and other scenes. Wallet-enabled target configurations
+        require a bound card, sharing the single-item Manager validation; retained
+        bad configurations remain readable and dispatch keeps effective-price
+        checks. Each item re-reads current models/profiles inside the existing
+        Accounting/Catalog writer fences and revalidates revisions, scene and
+        binding. One existing entity transaction per item. APPLIED, NOOP, FAILED
+        or COMMITTED_SYNC_FAILED. NOOP appends no version; changing two accounting
+        switches appends one profile version. Successes survive later failures.
+        Owned writer finishes a started item after disconnect, while subsequent
+        items stop. No background job or whole-batch transaction.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ModelBatchRequest"
+      responses:
+        "200":
+          description: Ordered per-item results, including committed synchronization failures
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - code
+                  - data
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  data:
+                    $ref: "#/components/schemas/ModelBatchResponse"
+        "400":
+          $ref: "#/components/responses/ManagerError"
+        "401":
+          $ref: "#/components/responses/ManagerError"
+        "403":
+          $ref: "#/components/responses/ManagerError"
+        "413":
+          $ref: "#/components/responses/ManagerError"
+  /api/admin/provider/{id}/models/import:
+    parameters: [{ $ref: "#/components/parameters/ProviderId" }]
+    post:
+      operationId: importDefaultProviderModels
+      summary: Create selected exact upstream IDs with the fixed initial configuration
+      description: >-
+        Strict 512 KiB request, 1 to 100 input IDs, duplicate IDs processed once
+        in their first input order. Independent administrator default-create
+        command: no directory receipt, credential, network call or upstream
+        existence/permission proof is required. Every item rechecks the current
+        Provider revision and live upstream/public names after acquiring the
+        existing Catalog and Accounting writer fences. Disabled live models
+        match; deleted models do not. An existing upstream returns EXISTS without
+        writing versions; a public name collision fails without overwriting.
+        CREATED is enabled, direct access enabled, CONVERSATION only, COST_ONLY
+        with no Rate Card and no default image tool. Existing User Group rules
+        govern immediate visibility/calling; the primary does not debit wallets,
+        and its unbound internal amounts remain unknown. Model and default
+        profile commit in one item transaction. Failed items preserve preceding
+        successes. COMMITTED_SYNC_FAILED retains committed ID/revision and the
+        existing fail-closed recovery state; refresh before retrying. The owned
+        writer finishes any started item after disconnect, while the caller
+        stops starting subsequent items. No global upstream unique constraint or
+        persistent import job/idempotency token is introduced.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ImportModelsRequest" }
+      responses:
+        "200":
+          description: Ordered per-item results; failures do not roll back successes
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [code, data]
+                properties:
+                  code: { type: integer, const: 0 }
+                  data: { $ref: "#/components/schemas/ImportModelsResponse" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "403": { $ref: "#/components/responses/ManagerError" }
+        "413": { $ref: "#/components/responses/ManagerError" }
+  /api/admin/provider/{id}/model-discovery:
+    parameters: [{ $ref: "#/components/parameters/ProviderId" }]
+    post:
+      operationId: readProviderModelDirectory
+      summary: Read the fixed directory using one saved enabled credential
+      description: >-
+        Strict 4 KiB request; accepts no URL or Secret. Global concurrency 2,
+        per Provider 1, immediate busy response. Fixed paths, no redirects or
+        retries. All pages share the existing auxiliary HTTP deadline. Raw and
+        decoded limits are independently 4 MiB per page and 16 MiB overall;
+        at most 50 pages, 5000 unique IDs, 4096 bytes per ID, and a 16 MiB public
+        response projection. Identity/gzip decoding is explicit. Upstream errors
+        return safe structured reasons without raw bodies. COMPLETE includes an
+        empty directory and indicates only that the directory was read fully;
+        it proves neither generation support nor account/plan permissions.
+        CLINEPASS uses only its public clinePass recommendations and never
+        decrypts or sends the selected Secret. VERTEX_AI returns INCOMPLETE /
+        UNSUPPORTED; its existing manual configuration remains available.
+        Invalid names remain exact and unselectable; missing IDs are counted.
+        Matching includes disabled live models of the same Provider, excludes
+        deleted models, and is advisory. Import rechecks independently.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ModelDiscoveryRequest" }
+      responses:
+        "200":
+          description: Complete or explicitly incomplete safe directory projection
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [code, data]
+                properties:
+                  code: { type: integer, const: 0 }
+                  data: { $ref: "#/components/schemas/ModelDiscoveryResponse" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "403": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "413": { $ref: "#/components/responses/ManagerError" }
+        "429": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
   /api/admin/provider/channel-definitions:
     get:
       operationId: listChannelDefinitions
       summary: List the sixteen code-owned Channel definitions and their APIs
       responses:
         "200": { $ref: "#/components/responses/ChannelDefinitions" }
-  /api/admin/provider/:
+  /api/admin/provider:
     post:
       operationId: createProvider
       requestBody:
@@ -200,7 +390,7 @@ paths:
         "200": { $ref: "#/components/responses/DataObject" }
         "401": { $ref: "#/components/responses/ManagerError" }
 
-  /api/admin/model/:
+  /api/admin/model:
     post:
       operationId: createModel
       requestBody:
@@ -210,6 +400,26 @@ paths:
             schema: { $ref: "#/components/schemas/ModelCreate" }
       responses:
         "200": { $ref: "#/components/responses/DataObject" }
+  /api/admin/model/{id}/price-simulation:
+    parameters: [{ $ref: "#/components/parameters/ModelId" }]
+    post:
+      operationId: simulateSavedModelPrice
+      summary: Calculate the current saved scene price, including its active model adjustment
+      description: Administrator-only read, permitted for disabled models. Uses the current binding at the supplied epoch-millisecond price time, never a historical binding reconstruction. Model/profile revision and pricing/accounting publication generation conflicts return HTTP 409, symbol PRICE_SIMULATION_CONTEXT_CONFLICT. No wallet, cost, FX, writes, or upstream generation. Maximum body 4 MiB.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "manager-rate-card.openapi.yaml#/components/schemas/ModelPriceSimulationRequest" }
+      responses:
+        "200": { $ref: "manager-rate-card.openapi.yaml#/components/responses/PriceSimulation" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "403": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "409": { $ref: "#/components/responses/ManagerError" }
+        "413": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
   /api/admin/model/list:
     get:
       operationId: listModels
@@ -269,6 +479,11 @@ paths:
         schema: { $ref: "#/components/schemas/BillingScene" }
     put:
       operationId: updateModelBillingProfile
+      description: >-
+        Manager writes require a bound Rate Card whenever the resulting policy
+        debits wallets. This is shared with create and batch writes; retained
+        configurations remain readable. Effective prices and FX are still checked
+        by dispatch. No-op updates append no profile version.
       requestBody:
         required: true
         content:
@@ -312,6 +527,202 @@ components:
     ModelRouteId: { name: model_id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
     VariantId: { name: variant_id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
   schemas:
+    AccountingMode:
+      type: string
+      enum:
+        - VALUATION_ONLY
+        - WALLET_ONLY
+        - COST_ONLY
+        - WALLET_AND_COST
+    ModelBatchTarget:
+      type: object
+      additionalProperties: false
+      required:
+        - model_id
+        - expected_revision
+      properties:
+        model_id: &a1
+          type: integer
+          format: int64
+          minimum: 1
+        expected_revision: &a2
+          type: integer
+          format: int64
+          minimum: 0
+    ModelBatchProfileTarget:
+      type: object
+      additionalProperties: false
+      required:
+        - model_id
+        - expected_revision
+        - expected_profile_revision
+      properties:
+        model_id: *a1
+        expected_revision: *a2
+        expected_profile_revision: *a2
+    ModelBatchStatePatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        is_enabled:
+          type: boolean
+        direct_access_enabled:
+          type: boolean
+    ModelBatchAccountingPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        wallet_debit_enabled:
+          type: boolean
+        cost_included:
+          type: boolean
+    ModelBatchRequest:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - targets
+            - patch
+          properties:
+            kind:
+              const: MODEL_STATE
+            targets:
+              type: array
+              minItems: 1
+              maxItems: 100
+              items:
+                $ref: "#/components/schemas/ModelBatchTarget"
+            patch:
+              $ref: "#/components/schemas/ModelBatchStatePatch"
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - targets
+            - scene
+            - patch
+          properties:
+            kind:
+              const: ACCOUNTING
+            targets:
+              type: array
+              minItems: 1
+              maxItems: 100
+              items:
+                $ref: "#/components/schemas/ModelBatchProfileTarget"
+            scene:
+              $ref: "#/components/schemas/BillingScene"
+            patch:
+              $ref: "#/components/schemas/ModelBatchAccountingPatch"
+    ModelBatchProfile:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - revision
+        - scene
+        - accounting_mode
+        - rate_card_id
+      properties:
+        id: *a1
+        revision: *a2
+        scene:
+          $ref: "#/components/schemas/BillingScene"
+        accounting_mode:
+          $ref: "#/components/schemas/AccountingMode"
+        rate_card_id:
+          anyOf:
+            - *a1
+            - type: "null"
+    ModelBatchValues:
+      type: object
+      additionalProperties: false
+      required:
+        - model_revision
+        - is_enabled
+        - direct_access_enabled
+        - profile
+      properties:
+        model_revision: *a2
+        is_enabled:
+          type: boolean
+        direct_access_enabled:
+          type: boolean
+        profile:
+          anyOf:
+            - $ref: "#/components/schemas/ModelBatchProfile"
+            - type: "null"
+    ModelBatchResult:
+      type: object
+      additionalProperties: false
+      required:
+        - model_id
+        - public_name
+        - provider_id
+        - status
+        - reason
+        - before
+        - after
+      properties:
+        model_id: *a1
+        public_name:
+          anyOf:
+            - type: string
+            - type: "null"
+        provider_id:
+          anyOf:
+            - *a1
+            - type: "null"
+        status:
+          type: string
+          enum:
+            - READY
+            - APPLIED
+            - NOOP
+            - FAILED
+            - COMMITTED_SYNC_FAILED
+        reason:
+          anyOf:
+            - type: string
+              enum:
+                - MODEL_NOT_FOUND
+                - MODEL_REVISION_CONFLICT
+                - PROFILE_REVISION_CONFLICT
+                - SCENE_UNSUPPORTED
+                - PROFILE_MISSING
+                - WALLET_REQUIRES_RATE_CARD
+                - INVALID_CONFIGURATION
+                - PERSISTENCE
+                - RUNTIME_SYNC
+                - UNAVAILABLE
+            - type: "null"
+        before:
+          anyOf:
+            - $ref: "#/components/schemas/ModelBatchValues"
+            - type: "null"
+        after:
+          anyOf:
+            - $ref: "#/components/schemas/ModelBatchValues"
+            - type: "null"
+      description: FAILED has null before/after and a safe reason.
+        COMMITTED_SYNC_FAILED retains the exact committed projection, including the
+        actual profile revision; refresh before retrying. Preview returns no
+        synthetic future version ID.
+    ModelBatchResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - results
+      properties:
+        results:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/ModelBatchResult"
     ChannelType:
       type: string
       enum: [OPENAI, ANTHROPIC, GEMINI, VERTEX_AI, OPENAI_COMPATIBLE, RESPONSES_COMPATIBLE, ANTHROPIC_COMPATIBLE, GEMINI_COMPATIBLE, DEEPSEEK, CLINEPASS, CLIPROXYAPI, SILICONFLOW, OPENROUTER, OPENCODE_ZEN, XAI, NEW_API]
@@ -354,10 +765,89 @@ components:
         endpoint: { type: string }
         constraint_policy: { type: string }
         response_adapter: { type: string }
+    ImportModelsRequest:
+      type: object
+      additionalProperties: false
+      required: [expected_provider_revision, upstream_ids]
+      properties:
+        expected_provider_revision: { type: integer, minimum: 0 }
+        upstream_ids:
+          type: array
+          minItems: 1
+          maxItems: 100
+          description: Exact case-sensitive IDs. No trimming, price/capability input, or automatic name repair; invalid names fail individually.
+          items: { type: string }
+    ImportModelsResponse:
+      type: object
+      additionalProperties: false
+      required: [provider_id, expected_provider_revision, results]
+      properties:
+        provider_id: { type: integer }
+        expected_provider_revision: { type: integer, minimum: 0 }
+        results:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: { $ref: "#/components/schemas/ImportModelResult" }
+    ImportModelResult:
+      type: object
+      additionalProperties: false
+      required: [upstream_id, status, reason, model_id, model_revision]
+      properties:
+        upstream_id: { type: string }
+        status: { type: string, enum: [CREATED, EXISTS, FAILED, COMMITTED_SYNC_FAILED] }
+        reason: { type: [string, "null"], enum: [null, INVALID_NAME, PUBLIC_NAME_CONFLICT, PROVIDER_NOT_FOUND, PROVIDER_REVISION_CONFLICT, PERSISTENCE, RUNTIME_SYNC, UNAVAILABLE] }
+        model_id: { type: [integer, "null"] }
+        model_revision: { type: [integer, "null"], minimum: 0 }
+      allOf:
+        - if: { properties: { status: { enum: [CREATED, EXISTS] } } }
+          then: { properties: { reason: { type: "null" }, model_id: { type: integer }, model_revision: { type: integer } } }
+        - if: { properties: { status: { const: COMMITTED_SYNC_FAILED } } }
+          then: { properties: { reason: { const: RUNTIME_SYNC }, model_id: { type: integer }, model_revision: { type: integer } } }
+        - if: { properties: { status: { const: FAILED } } }
+          then: { properties: { reason: { type: string }, model_id: { type: "null" }, model_revision: { type: "null" } } }
+    ModelDiscoveryRequest:
+      type: object
+      additionalProperties: false
+      required: [credential_id]
+      properties:
+        credential_id: { type: integer, minimum: 1 }
+    ModelDiscoveryResponse:
+      type: object
+      additionalProperties: false
+      required: [provider_id, provider_revision, credential_id, channel_type, public_catalog, completeness, reason, upstream_status, pages_read, duplicates, missing_ids, models]
+      properties:
+        provider_id: { type: integer }
+        provider_revision: { type: integer, minimum: 0 }
+        credential_id: { type: integer }
+        channel_type: { $ref: "#/components/schemas/ChannelType" }
+        public_catalog: { type: boolean }
+        completeness: { type: string, enum: [COMPLETE, INCOMPLETE] }
+        reason:
+          type: [string, "null"]
+          enum: [null, UNSUPPORTED, INVALID_CONFIGURATION, INVALID_CREDENTIAL, INVALID_STRUCTURE, ID_TOO_LONG, INVALID_CURSOR, REPEATED_CURSOR, NO_PROGRESS, PAGE_LIMIT, ENTRY_LIMIT, TIMEOUT, TRANSPORT, UPSTREAM_HTTP, INVALID_JSON, INVALID_BODY, RAW_BODY_LIMIT, DECODED_BODY_LIMIT, TOTAL_RAW_BODY_LIMIT, TOTAL_DECODED_BODY_LIMIT, PROJECTION_LIMIT, CONTEXT_CHANGED]
+        upstream_status: { type: [integer, "null"], minimum: 100, maximum: 599 }
+        pages_read: { type: integer, minimum: 0, maximum: 50 }
+        duplicates: { type: integer, minimum: 0 }
+        missing_ids: { type: integer, minimum: 0 }
+        models:
+          type: array
+          maxItems: 5000
+          items: { $ref: "#/components/schemas/ModelDiscoveryEntry" }
+    ModelDiscoveryEntry:
+      type: object
+      additionalProperties: false
+      required: [id, issue, existing_model_id, existing_model_revision, public_name_conflict]
+      properties:
+        id: { type: string, maxLength: 4096, description: Exact upstream ID after stripping only one Gemini models/ resource prefix. Maximum UTF-8 byte length 4096; invalid names are never trimmed or repaired. }
+        issue: { type: [string, "null"], enum: [null, INVALID_NAME] }
+        existing_model_id: { type: [integer, "null"] }
+        existing_model_revision: { type: [integer, "null"], minimum: 0 }
+        public_name_conflict: { type: boolean }
     ChannelDefinition:
       type: object
       additionalProperties: false
-      required: [config_structure_version, channel_type, rules_version, credential_form, config_shape, options_shape, default_base_url, allows_base_url_override, apis, generation_api_priority]
+      required: [config_structure_version, channel_type, rules_version, credential_form, config_shape, options_shape, default_base_url, allows_base_url_override, model_discovery, apis, generation_api_priority]
       properties:
         config_structure_version: { type: integer, const: 2 }
         channel_type: { $ref: "#/components/schemas/ChannelType" }
@@ -367,6 +857,13 @@ components:
         options_shape: { $ref: "#/components/schemas/ChannelOptionsShape" }
         default_base_url: { type: [string, "null"], format: uri }
         allows_base_url_override: { type: boolean }
+        model_discovery:
+          type: object
+          additionalProperties: false
+          required: [supported, public_catalog]
+          properties:
+            supported: { type: boolean, description: Fixed directory contract. False only for VERTEX_AI; manual configuration and execution remain available. }
+            public_catalog: { type: boolean, description: True only for CLINEPASS. Its public recommendation directory receives no credential secret and does not prove plan access. }
         apis:
           type: array
           items: { $ref: "#/components/schemas/ChannelApiDefinition" }
@@ -511,7 +1008,7 @@ components:
       additionalProperties: false
       required: [expected_revision, name, is_enabled, credential_selection_mode, channel_type, channel_config]
       properties:
-        expected_revision: { type: integer, format: int64, minimum: 1 }
+        expected_revision: { type: integer, format: int64, minimum: 0 }
         name: { type: string }
         is_enabled: { type: boolean }
         credential_selection_mode: { type: string, enum: [QUEUE, RANDOM] }
@@ -546,13 +1043,14 @@ components:
         description: { type: [string, "null"] }
         is_enabled: { type: boolean }
     ModelCreate:
+      description: Missing supported scene profiles default to COST_ONLY with no card. Any explicitly wallet-enabled profile must bind a Rate Card.
       type: object
       additionalProperties: false
       required: [provider_id, public_name, upstream_model_name, capabilities]
       properties:
         provider_id: { type: integer, format: int64, minimum: 1 }
-        public_name: { type: string }
-        upstream_model_name: { type: string }
+        public_name: { type: string, minLength: 1, maxLength: 255 }
+        upstream_model_name: { type: string, minLength: 1, maxLength: 1024 }
         capabilities:
           type: array
           uniqueItems: true
@@ -566,11 +1064,11 @@ components:
     ModelUpdate:
       type: object
       additionalProperties: false
-      required: [expected_revision, public_name, upstream_model_name, capabilities, default_image_tool_model_id, is_enabled, direct_access_enabled]
+      required: [expected_revision, public_name, upstream_model_name, capabilities, is_enabled, direct_access_enabled]
       properties:
-        expected_revision: { type: integer, format: int64, minimum: 1 }
-        public_name: { type: string }
-        upstream_model_name: { type: string }
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+        public_name: { type: string, minLength: 1, maxLength: 255 }
+        upstream_model_name: { type: string, minLength: 1, maxLength: 1024 }
         capabilities:
           type: array
           uniqueItems: true
@@ -587,19 +1085,19 @@ components:
     ModelBillingProfile:
       type: object
       additionalProperties: false
-      required: [scene, mode, rate_card_id]
+      required: [scene, accounting_mode]
       properties:
         scene: { $ref: "#/components/schemas/BillingScene" }
-        mode: { type: string, enum: [FREE, METERED] }
-        rate_card_id: { type: [integer, "null"], format: int64, minimum: 1, description: Stable Rate Card root. The effective immutable Version is resolved at request dispatch. }
+        accounting_mode: { $ref: "#/components/schemas/AccountingMode" }
+        rate_card_id: { type: [integer, "null"], format: int64, minimum: 1, description: Stable Rate Card root; omitted or null means unbound. Wallet-enabled writes require a binding. The effective immutable Version is resolved at dispatch. }
     ModelBillingProfileUpdate:
       type: object
       additionalProperties: false
-      required: [expected_revision, mode, rate_card_id]
+      required: [expected_revision, accounting_mode]
       properties:
-        expected_revision: { type: integer, format: int64, minimum: 1 }
-        mode: { type: string, enum: [FREE, METERED] }
-        rate_card_id: { type: [integer, "null"], format: int64, minimum: 1, description: Stable Rate Card root. METERED requests fail closed when no Version is effective at dispatch time. }
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+        accounting_mode: { $ref: "#/components/schemas/AccountingMode" }
+        rate_card_id: { type: [integer, "null"], format: int64, minimum: 1, description: Stable Rate Card root; omitted or null clears the binding and is rejected for wallet-enabled policy. Dispatch also requires an effective Version. }
     ModelChannelSummary:
       type: object
       additionalProperties: false
@@ -649,7 +1147,7 @@ components:
     ManagerError:
       type: object
       additionalProperties: true
-      required: [code, symbol, msg]
+      required: [code, msg]
       properties:
         code: { type: integer }
         symbol: { type: string }

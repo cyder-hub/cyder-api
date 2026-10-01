@@ -39,6 +39,7 @@ pub(crate) struct SelfModelQuery {
 pub(crate) enum ModelBillingClass {
     Free,
     Paid,
+    Unknown,
 }
 
 impl ModelBillingClass {
@@ -343,6 +344,12 @@ pub(super) fn build_visible_model_rows(
                             .is_some_and(|profile| profile.accounting_mode.requires_wallet()))
             }) {
                 row.billing = ModelBillingClass::Paid;
+            } else if row
+                .scenes
+                .iter()
+                .any(|scene| model.billing_profile(scene.scene).is_none())
+            {
+                row.billing = ModelBillingClass::Unknown;
             }
             row
         })
@@ -540,7 +547,9 @@ mod tests {
 
     #[test]
     fn logical_only_row_hides_unauthorized_alias_and_upstream_name() {
-        let (catalog, access) = fixture();
+        let (mut catalog, mut access) = fixture();
+        catalog.models[0].is_direct_access_enabled = true;
+        access.groups[0].rules.remove(0);
         let rows = build_visible_model_rows(&catalog, &access, 7);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].direct_name, None);
@@ -559,5 +568,49 @@ mod tests {
         let (catalog, mut access) = fixture();
         access.groups[0].rules[0].effect = GroupAction::Deny;
         assert!(build_visible_model_rows(&catalog, &access, 7).is_empty());
+    }
+
+    #[test]
+    fn missing_main_profile_is_unknown_and_a_priced_tool_does_not_change_main_wallet_class() {
+        let (mut catalog, access) = fixture();
+        catalog.models[0].billing_profiles.clear();
+        let rows = build_visible_model_rows(&catalog, &access, 7);
+        assert_eq!(rows[0].billing, ModelBillingClass::Unknown);
+        assert_eq!(rows[0].scenes[0].status, "PRICE_UNAVAILABLE");
+        let (mut catalog, access) = fixture();
+        catalog.models[0].billing_profiles[0].accounting_mode = AccountingMode::CostOnly;
+        catalog.models[0].default_image_tool_model_id = Some(4);
+        let mut tool = catalog.models[0].clone();
+        tool.id = 4;
+        tool.version_id = 40;
+        tool.capabilities = vec!["HOSTED_IMAGE_TOOL".into()];
+        tool.billing_profiles[0].billing_scene = "HOSTED_IMAGE_TOOL".into();
+        tool.billing_profiles[0].accounting_mode = AccountingMode::WalletOnly;
+        tool.billing_profiles[0].rate_card_id = Some(99);
+        tool.default_image_tool_model_id = None;
+        catalog.models.push(tool);
+        let rows = build_visible_model_rows(&catalog, &access, 7);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].billing, ModelBillingClass::Free);
+        assert_eq!(rows[0].scenes.len(), 1);
+        assert_eq!(rows[0].scenes[0].scene, BillingScene::Conversation);
+    }
+
+    #[test]
+    fn logical_passthrough_keeps_provider_model_and_logical_enablement_gates() {
+        for disabled in ["provider", "model", "logical"] {
+            let (mut catalog, mut access) = fixture();
+            access.groups[0].rules.remove(0);
+            match disabled {
+                "provider" => catalog.providers[0].is_enabled = false,
+                "model" => catalog.models[0].is_enabled = false,
+                "logical" => catalog.logical_models[0].is_enabled = false,
+                _ => unreachable!(),
+            }
+            assert!(
+                build_visible_model_rows(&catalog, &access, 7).is_empty(),
+                "{disabled}"
+            );
+        }
     }
 }

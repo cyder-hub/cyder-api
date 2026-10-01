@@ -132,6 +132,8 @@ pub enum CapabilityContractError {
     InvalidOwnership,
     #[error("model execution value is invalid")]
     InvalidValue,
+    #[error("wallet deduction requires a bound Rate Card")]
+    WalletRequiresRateCard,
     #[error("model execution revision conflict")]
     RevisionConflict,
     #[error("model execution revision or version overflow")]

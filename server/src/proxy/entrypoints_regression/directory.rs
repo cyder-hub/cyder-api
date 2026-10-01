@@ -16,7 +16,161 @@ use cyder_domain::{
 };
 
 #[tokio::test]
-async fn logical_target_switch_removes_group_denied_directory_and_execution() {
+async fn logical_only_access_matches_four_protocol_directories_execution_and_deny_rules() {
+    let upstream = MockUpstream::spawn(serde_json::json!({
+        "id":"chat_1","object":"chat.completion","created":1,"model":"upstream-image-model",
+        "choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],
+        "usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}
+    })).await;
+    let fixture = ImageRouterFixture::new_for_conversation_api_with_capabilities(
+        "logical-only-four-protocols.sqlite",
+        ChannelType::NewApi,
+        ChannelApiId::ChatCompletions,
+        &upstream.base_url,
+        ModelCapabilitySet::from_array([ModelCapability::Conversation]),
+    )
+    .await;
+    let mut logicals = Vec::new();
+    for name in ["logical-only-public", "ungranted-sibling"] {
+        logicals.push(
+            fixture
+                .app_state()
+                .admin()
+                .logical_model
+                .create(CreateLogicalModelInput {
+                    public_name: name.into(),
+                    description: None,
+                    target_model_id: fixture.physical_model_id(),
+                    is_enabled: true,
+                    capability_policy: LogicalCapabilityPolicy::FollowTarget,
+                })
+                .await
+                .unwrap(),
+        );
+    }
+    let allow = GroupModelRule {
+        effect: GroupAction::Allow,
+        target: GroupRuleTarget::LogicalModel(logicals[0].id),
+    };
+    fixture
+        .replace_access_group(GroupAction::Deny, vec![allow.clone()])
+        .await;
+    let cases = [
+        (
+            DownstreamProtocol::Openai,
+            "/openai/chat/completions",
+            serde_json::json!({"model":"logical-only-public","messages":[{"role":"user","content":"hello"}]}),
+        ),
+        (
+            DownstreamProtocol::Responses,
+            "/responses",
+            serde_json::json!({"model":"logical-only-public","input":"hello"}),
+        ),
+        (
+            DownstreamProtocol::Anthropic,
+            "/anthropic/messages",
+            serde_json::json!({"model":"logical-only-public","max_tokens":64,"messages":[{"role":"user","content":"hello"}]}),
+        ),
+        (
+            DownstreamProtocol::Gemini,
+            "/gemini/models/logical-only-public:generateContent",
+            serde_json::json!({"contents":[{"role":"user","parts":[{"text":"hello"}]}]}),
+        ),
+    ];
+    for (protocol, path, body) in &cases {
+        let (response, _) = directory_request(
+            &fixture,
+            *protocol,
+            "/models",
+            bearer_headers(fixture.downstream_key()),
+            None,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let directory = json_body(response).await.to_string();
+        assert!(
+            directory.contains("logical-only-public"),
+            "{protocol:?}: {directory}"
+        );
+        assert!(!directory.contains("ungranted-sibling"));
+        assert!(!directory.contains(fixture.requested_model()));
+        let (response, request_id) = fixture.post_json(path, body.clone()).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "{protocol:?}: {}",
+            json_body(response).await
+        );
+        fixture
+            .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
+            .await;
+    }
+    assert_eq!(upstream.requests().await.len(), 4);
+    for target in [
+        GroupRuleTarget::Provider(fixture.provider_id()),
+        GroupRuleTarget::Model(fixture.physical_model_id()),
+        GroupRuleTarget::LogicalModel(logicals[0].id),
+    ] {
+        fixture
+            .replace_access_group(
+                GroupAction::Deny,
+                vec![
+                    allow.clone(),
+                    GroupModelRule {
+                        effect: GroupAction::Deny,
+                        target,
+                    },
+                ],
+            )
+            .await;
+        for (protocol, path, body) in &cases {
+            let (response, _) = directory_request(
+                &fixture,
+                *protocol,
+                "/models",
+                bearer_headers(fixture.downstream_key()),
+                None,
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert!(
+                !json_body(response)
+                    .await
+                    .to_string()
+                    .contains("logical-only-public")
+            );
+            let (response, _) = fixture.post_json(path, body.clone()).await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{protocol:?}");
+        }
+    }
+    // A physical grant never grants the Logical name in reverse.
+    fixture
+        .replace_access_group(
+            GroupAction::Deny,
+            vec![GroupModelRule {
+                effect: GroupAction::Allow,
+                target: GroupRuleTarget::Model(fixture.physical_model_id()),
+            }],
+        )
+        .await;
+    let (denied, _) = fixture.post_json(cases[0].1, cases[0].2.clone()).await;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    fixture
+        .replace_access_group(GroupAction::Deny, vec![allow])
+        .await;
+    let (direct, _) = fixture.post_json("/openai/chat/completions", serde_json::json!({"model":fixture.requested_model(),"messages":[{"role":"user","content":"direct"}]})).await;
+    assert_eq!(direct.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        upstream.requests().await.len(),
+        4,
+        "denied calls must never dispatch"
+    );
+    fixture.close().await;
+    upstream.stop().await;
+}
+
+#[tokio::test]
+async fn logical_target_switch_passes_silent_denial_until_explicit_target_deny() {
     let upstream = MockUpstream::spawn(serde_json::json!({
         "id":"chat_1","object":"chat.completion","created":1,
         "model":"upstream-image-model",
@@ -67,16 +221,10 @@ async fn logical_target_switch_removes_group_denied_directory_and_execution() {
                 description: group.state.description,
                 default_action: GroupAction::Deny,
                 is_enabled: true,
-                rules: vec![
-                    GroupModelRule {
-                        effect: GroupAction::Allow,
-                        target: GroupRuleTarget::Model(fixture.physical_model_id()),
-                    },
-                    GroupModelRule {
-                        effect: GroupAction::Allow,
-                        target: GroupRuleTarget::LogicalModel(logical.id),
-                    },
-                ],
+                rules: vec![GroupModelRule {
+                    effect: GroupAction::Allow,
+                    target: GroupRuleTarget::LogicalModel(logical.id),
+                }],
             },
             chrono::Utc::now().timestamp_millis(),
         )
@@ -167,7 +315,69 @@ async fn logical_target_switch_removes_group_denied_directory_and_execution() {
         )
         .await
         .unwrap();
-    assert_eq!(after_explain.group_access_allowed, Some(false));
+    assert_eq!(after_explain.group_access_allowed, Some(true));
+    let (listed, _) = directory_request(
+        &fixture,
+        DownstreamProtocol::Openai,
+        path,
+        bearer_headers(fixture.downstream_key()),
+        None,
+    )
+    .await;
+    assert_eq!(listed.status(), StatusCode::OK);
+    let (accepted, request_id) = fixture.post_json("/openai/v1/chat/completions",
+        serde_json::json!({"model":"group-switch-public","messages":[{"role":"user","content":"new target"}]})).await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let _ = json_body(accepted).await;
+    assert_eq!(fixture.request_summary(&request_id).await.status, "SUCCESS");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&upstream.requests().await[1].body).unwrap()["model"],
+        "upstream-new-target"
+    );
+    let group = fixture
+        .app_state()
+        .user_group_admin()
+        .get(group.state.id)
+        .await
+        .unwrap();
+    fixture
+        .app_state()
+        .user_group_admin()
+        .update(
+            group.state.id,
+            group.state.revision,
+            GroupDraft {
+                name: group.state.name,
+                description: group.state.description,
+                default_action: GroupAction::Deny,
+                is_enabled: true,
+                rules: vec![
+                    GroupModelRule {
+                        effect: GroupAction::Allow,
+                        target: GroupRuleTarget::LogicalModel(logical.id),
+                    },
+                    GroupModelRule {
+                        effect: GroupAction::Deny,
+                        target: GroupRuleTarget::Model(target.id),
+                    },
+                ],
+            },
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await
+        .unwrap();
+    let denied_explain = fixture
+        .app_state()
+        .admin()
+        .logical_model
+        .availability(
+            fixture.app_state().user_model_access(),
+            logical.id,
+            Some(fixture.downstream_key_id()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(denied_explain.group_access_allowed, Some(false));
     let (hidden, _) = directory_request(
         &fixture,
         DownstreamProtocol::Openai,
@@ -186,7 +396,7 @@ async fn logical_target_switch_removes_group_denied_directory_and_execution() {
         )
         .await;
     assert_eq!(denied.status(), StatusCode::FORBIDDEN);
-    assert_eq!(upstream.requests().await.len(), 1);
+    assert_eq!(upstream.requests().await.len(), 2);
     fixture.close().await;
     upstream.stop().await;
 }

@@ -3,6 +3,7 @@ import { useI18n } from "vue-i18n";
 import { MoreHorizontal } from "lucide-vue-next";
 
 import MobileCrudCard from "@/components/MobileCrudCard.vue";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -14,11 +15,13 @@ import type { QuickDiagnosticDisplay } from "@/pages/provider-edit/types";
 
 const props = defineProps<{
   models: ModelSummaryItem[];
+  selectedIds?: Set<number>;
   logicalNamesByModelId: Map<number, string[]>;
   rateCardNameById: Map<number, string>;
   diagnosticStates: Record<number, QuickDiagnosticDisplay | undefined>;
 }>();
 defineEmits<{
+  toggle: [id: number, checked: boolean];
   open: [id: number];
   quick: [model: ModelSummaryItem];
   advanced: [model: ModelSummaryItem];
@@ -37,6 +40,7 @@ const billing = (model: ModelSummaryItem) =>
       :title="model.public_name"
       :description="model.upstream_model_name || t('modelPage.noMappedModel')"
     >
+      <template #header><Checkbox :model-value="selectedIds?.has(model.id) ?? false" :aria-label="t('modelBatch.selectModel',{name:model.public_name})" @update:model-value="$emit('toggle',model.id,$event===true)" /></template>
       <div class="flex flex-col gap-3 text-sm">
         <div>
           <span class="text-xs text-muted-foreground">{{ t("modelPage.table.capabilities") }}</span>

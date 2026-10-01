@@ -19,10 +19,19 @@ import {
   setModelCapability,
 } from "../composables/modelCapabilities";
 import type { EditingModelData } from "../types";
+import { modelCallingName, modelNameError, setCustomCallName, setMainModelName } from "../composables/modelNameState";
 
-const props = defineProps<{ models: ModelSummaryItem[]; channelType?: ChannelType }>();
+const props = defineProps<{ models: ModelSummaryItem[]; channelType?: ChannelType; providerKey: string }>();
 const editingData = defineModel<EditingModelData>("editingData", { required: true });
 const { t } = useI18n();
+const nameError = computed(() => modelNameError(editingData.value));
+const mainName = computed({
+  get: () => editingData.value.upstream_model_name,
+  set: (value: string) => Object.assign(editingData.value, setMainModelName(editingData.value, value)),
+});
+function toggleCustomName(enabled: boolean | "indeterminate"): void {
+  Object.assign(editingData.value, setCustomCallName(editingData.value, enabled === true));
+}
 
 const toolCandidates = computed(() =>
   props.models
@@ -58,19 +67,25 @@ function toggle(capability: ModelCapability, value: boolean | "indeterminate"): 
 
 <template>
   <section class="space-y-6">
-    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-      <div class="grid gap-1.5">
-        <Label for="public_name" class="text-gray-700">
-          {{ t("modelEditPage.labelModelName") }}<span class="ml-0.5 text-red-500">*</span>
-        </Label>
-        <Input id="public_name" v-model="editingData.public_name" />
-      </div>
+    <div class="flex flex-col gap-3">
       <div class="grid gap-1.5">
         <Label for="upstream_model_name" class="text-gray-700">
-          {{ t("modelEditPage.labelRealModelName") }}<span class="ml-0.5 text-red-500">*</span>
+          {{ t("modelEditPage.labelModelName") }}<span class="ml-0.5 text-red-500">*</span>
         </Label>
-        <Input id="upstream_model_name" v-model="editingData.upstream_model_name" />
+        <Input id="upstream_model_name" v-model="mainName" :aria-invalid="Boolean(mainName && nameError)" aria-describedby="model-name-error" />
       </div>
+      <div class="flex items-center gap-3">
+        <Checkbox id="custom-call-name" :model-value="editingData.custom_call_name" @update:model-value="toggleCustomName" />
+        <Label for="custom-call-name">{{ t("modelNaming.custom") }}</Label>
+      </div>
+      <div v-if="editingData.custom_call_name" class="grid gap-1.5">
+        <Label for="public_name" class="text-gray-700">
+          {{ t("modelNaming.public") }}<span class="ml-0.5 text-red-500">*</span>
+        </Label>
+        <Input id="public_name" v-model="editingData.public_name" :aria-invalid="Boolean(nameError)" aria-describedby="model-name-error" />
+      </div>
+      <p class="break-all text-xs text-gray-500">{{ t("modelNaming.preview") }}: <code>{{ modelCallingName(providerKey, editingData) }}</code></p>
+      <p v-if="nameError && (mainName || editingData.public_name)" id="model-name-error" role="alert" class="text-xs text-red-700">{{ t(`modelNaming.errors.${nameError}`) }}</p>
     </div>
 
     <fieldset class="space-y-3">

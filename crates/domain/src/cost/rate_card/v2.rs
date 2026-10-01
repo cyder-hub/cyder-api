@@ -47,7 +47,7 @@ pub enum PriceSelectorV2 {
 }
 
 impl PriceSelectorV2 {
-    fn validate(self, scene: BillingScene) -> Result<(), RateCardV2Error> {
+    pub fn validate_for_scene(self, scene: BillingScene) -> Result<(), RateCardV2Error> {
         match self {
             Self::RequestCount if scene == BillingScene::HostedImageTool => {
                 Err(RateCardV2Error::RequestCountOwnedByPrimary)
@@ -640,7 +640,7 @@ impl ValidatedPricingPayloadV2 {
 }
 
 impl PriceProfileV2 {
-    fn select_band(
+    pub(crate) fn select_band(
         &self,
         tier_basis_quantity: Option<u64>,
     ) -> Result<&PriceBandV2, PriceSelectionError> {
@@ -1093,7 +1093,7 @@ fn validate_band(scene: BillingScene, band: &PriceBandV2) -> Result<(), RateCard
     }
     let mut selectors = BTreeSet::new();
     for item in &band.items {
-        item.selector.validate(scene)?;
+        item.selector.validate_for_scene(scene)?;
         if !selectors.insert(item.selector) {
             return Err(RateCardV2Error::OverlappingSelector);
         }

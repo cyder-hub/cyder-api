@@ -2,6 +2,23 @@ use super::*;
 use crate::enums::{RequestOperation, UpstreamProtocol};
 
 #[test]
+fn model_directory_capability_is_code_owned_and_separate_from_generation() {
+    assert_eq!(ChannelType::ALL.len(), 16);
+    for channel in ChannelType::ALL {
+        let definition = channel.definition();
+        assert_eq!(
+            definition.model_discovery.supported,
+            channel != ChannelType::VertexAi
+        );
+        assert_eq!(
+            definition.model_discovery.public_catalog,
+            channel == ChannelType::Clinepass
+        );
+        assert!(!definition.apis.is_empty());
+    }
+}
+
+#[test]
 fn request_contracts_expose_explicit_multi_operation_sets() {
     assert_eq!(
         ApiRequestContractId::ChatCompletions.implemented_operations(),

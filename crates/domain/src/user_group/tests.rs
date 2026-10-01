@@ -33,6 +33,80 @@ fn physical() -> PhysicalModelIdentity {
 }
 
 #[test]
+fn logical_passthrough_truth_table_preserves_direct_and_explicit_deny_boundaries() {
+    use LayerDecision::{DefaultAllow, Deny, ExplicitAllow, ExplicitDeny};
+    for physical in [ExplicitDeny, ExplicitAllow, DefaultAllow, Deny] {
+        assert_eq!(
+            ModelAccessDecision {
+                physical,
+                logical: None
+            }
+            .is_allowed(),
+            matches!(physical, ExplicitAllow | DefaultAllow),
+        );
+        for logical in [ExplicitDeny, ExplicitAllow, DefaultAllow, Deny] {
+            assert_eq!(
+                ModelAccessDecision {
+                    physical,
+                    logical: Some(logical)
+                }
+                .is_allowed(),
+                physical != ExplicitDeny && matches!(logical, ExplicitAllow | DefaultAllow),
+                "physical={physical:?}, logical={logical:?}",
+            );
+        }
+    }
+}
+
+#[test]
+fn logical_only_grant_cannot_authorize_direct_other_alias_or_independent_tool() {
+    let groups = [group(
+        1,
+        GroupAction::Deny,
+        vec![rule(GroupAction::Allow, GroupRuleTarget::LogicalModel(33))],
+    )];
+    let evaluate = |target| evaluate_user_model_access(7, &members(&[1]), &groups, target);
+    assert!(evaluate(ModelAccessTarget::logical(33, physical()).unwrap()).is_allowed());
+    for target in [
+        ModelAccessTarget::Direct(physical()),
+        ModelAccessTarget::logical(34, physical()).unwrap(),
+        ModelAccessTarget::Direct(PhysicalModelIdentity::try_new(11, 23).unwrap()),
+    ] {
+        assert!(!evaluate(target).is_allowed());
+    }
+    for target in [
+        ModelAccessTarget::Direct(physical()),
+        ModelAccessTarget::logical(33, physical()).unwrap(),
+    ] {
+        assert!(!evaluate_user_model_access(7, &[], &groups, target).is_allowed());
+        let mut disabled = groups.clone();
+        disabled[0].state.is_enabled = false;
+        assert!(!evaluate_user_model_access(7, &members(&[1]), &disabled, target).is_allowed());
+    }
+    for target in [
+        GroupRuleTarget::Provider(11),
+        GroupRuleTarget::Model(22),
+        GroupRuleTarget::LogicalModel(33),
+    ] {
+        let mut denied = groups.to_vec();
+        denied.push(group(
+            2,
+            GroupAction::Allow,
+            vec![rule(GroupAction::Deny, target)],
+        ));
+        assert!(
+            !evaluate_user_model_access(
+                7,
+                &members(&[1, 2]),
+                &denied,
+                ModelAccessTarget::logical(33, physical()).unwrap()
+            )
+            .is_allowed()
+        );
+    }
+}
+
+#[test]
 fn explicit_deny_beats_allow_and_default_across_groups_and_targets() {
     let allow = group(
         1,
@@ -103,9 +177,10 @@ fn logical_and_physical_layers_can_be_granted_by_different_groups() {
     assert_eq!(both.physical, LayerDecision::ExplicitAllow);
     assert!(both.is_allowed());
 
-    for only_one in [members(&[1]), members(&[2])] {
-        assert!(!evaluate_user_model_access(7, &only_one, &groups, target).is_allowed());
-    }
+    let logical_only = evaluate_user_model_access(7, &members(&[1]), &groups, target);
+    assert_eq!(logical_only.physical, LayerDecision::Deny);
+    assert!(logical_only.is_allowed());
+    assert!(!evaluate_user_model_access(7, &members(&[2]), &groups, target).is_allowed());
 
     let mut blocked = groups.to_vec();
     blocked.push(group(

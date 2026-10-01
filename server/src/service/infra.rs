@@ -31,6 +31,8 @@ impl fmt::Display for ProviderHttpClientError {
 pub struct HttpClientBundle {
     pub client: Arc<Client>,
     proxy_client: Option<Arc<Client>>,
+    auxiliary_client: Arc<Client>,
+    auxiliary_proxy_client: Option<Arc<Client>>,
     pub outbound_http: OutboundHttpConfig,
     pub proxy_request: ProxyRequestConfig,
 }
@@ -71,6 +73,16 @@ impl HttpClientBundle {
         Ok(HttpClientBundle {
             client,
             proxy_client,
+            auxiliary_client: Arc::new(build_auxiliary_http_client(
+                &outbound_http,
+                &proxy_request,
+                None,
+            )?),
+            auxiliary_proxy_client: proxy_url
+                .as_ref()
+                .map(|url| build_auxiliary_http_client(&outbound_http, &proxy_request, Some(url)))
+                .transpose()?
+                .map(Arc::new),
             outbound_http,
             proxy_request,
         })
@@ -91,6 +103,12 @@ impl HttpClientBundle {
         Ok(HttpClientBundle {
             client,
             proxy_client: None,
+            auxiliary_client: Arc::new(build_auxiliary_http_client(
+                &outbound_http,
+                &proxy_request,
+                None,
+            )?),
+            auxiliary_proxy_client: None,
             outbound_http,
             proxy_request,
         })
@@ -138,6 +156,29 @@ impl HttpClientBundle {
         Ok(HttpClientBundle {
             client,
             proxy_client,
+            auxiliary_client: Arc::new(
+                configured_http_client_builder("auxiliary", &outbound_http, &proxy_request, None)?
+                    .retry(reqwest::retry::never())
+                    .dns_resolver2(Arc::clone(&resolver))
+                    .build()
+                    .map_err(|_| "failed to build auxiliary client".to_string())?,
+            ),
+            auxiliary_proxy_client: proxy_url
+                .as_ref()
+                .map(|url| {
+                    configured_http_client_builder(
+                        "auxiliary-proxy",
+                        &outbound_http,
+                        &proxy_request,
+                        Some(url),
+                    )?
+                    .retry(reqwest::retry::never())
+                    .dns_resolver2(Arc::clone(&resolver))
+                    .build()
+                    .map_err(|_| "failed to build auxiliary proxy client".to_string())
+                })
+                .transpose()?
+                .map(Arc::new),
             outbound_http,
             proxy_request,
         })
@@ -159,6 +200,7 @@ impl HttpClientBundle {
 }
 
 pub struct AppInfra {
+    model_discovery_admission: Arc<super::model_discovery::service::DirectoryAdmission>,
     http_clients: Arc<HttpClientBundle>,
     #[cfg(test)]
     provider_url_rewrite: Mutex<Option<(String, String)>>,
@@ -178,6 +220,9 @@ impl AppInfra {
         );
         Self {
             http_clients,
+            model_discovery_admission: Arc::new(
+                super::model_discovery::service::DirectoryAdmission::default(),
+            ),
             #[cfg(test)]
             provider_url_rewrite: Mutex::new(None),
             request_cleanup_accepting: AtomicBool::new(true),
@@ -199,6 +244,9 @@ impl AppInfra {
         );
         Self {
             http_clients,
+            model_discovery_admission: Arc::new(
+                super::model_discovery::service::DirectoryAdmission::default(),
+            ),
             provider_url_rewrite: Mutex::new(None),
             request_cleanup_accepting: AtomicBool::new(true),
             request_cleanup_tasks: Mutex::new(Vec::new()),
@@ -207,6 +255,12 @@ impl AppInfra {
 
     pub(crate) async fn client_bundle(&self) -> Arc<HttpClientBundle> {
         Arc::clone(&self.http_clients)
+    }
+
+    pub(crate) fn model_discovery_admission(
+        &self,
+    ) -> &Arc<super::model_discovery::service::DirectoryAdmission> {
+        &self.model_discovery_admission
     }
 
     #[cfg(test)]
@@ -246,7 +300,15 @@ impl AppInfra {
     ) -> Result<Arc<Client>, ProviderHttpClientError> {
         // Auxiliary requests share the same direct/proxy transport selection,
         // while their total lifetime is enforced by auxiliary_http helpers.
-        self.http_clients.provider_client(use_proxy)
+        if use_proxy {
+            self.http_clients
+                .auxiliary_proxy_client
+                .as_ref()
+                .map(Arc::clone)
+                .ok_or(ProviderHttpClientError::ProxyNotConfigured)
+        } else {
+            Ok(Arc::clone(&self.http_clients.auxiliary_client))
+        }
     }
 
     pub(crate) fn auxiliary_total_timeout(&self) -> Duration {
@@ -421,6 +483,17 @@ fn build_http_client(
                 "failed to build default reqwest client".to_string()
             }
         })
+}
+
+fn build_auxiliary_http_client(
+    outbound_http: &OutboundHttpConfig,
+    proxy_request: &ProxyRequestConfig,
+    proxy_url: Option<&Url>,
+) -> Result<Client, String> {
+    configured_http_client_builder("auxiliary", outbound_http, proxy_request, proxy_url)?
+        .retry(reqwest::retry::never())
+        .build()
+        .map_err(|_| "failed to build auxiliary HTTP client".to_string())
 }
 
 #[cfg(test)]

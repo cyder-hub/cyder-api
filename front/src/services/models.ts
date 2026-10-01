@@ -1,5 +1,7 @@
 import { request } from "./http";
 import type {
+  ModelBatchRequest,
+  ModelBatchResponse,
   ModelDetailResponse,
   ModelItem,
   CapabilityModelView,
@@ -10,8 +12,8 @@ import type {
   UpdateModelPayload,
 } from "./types";
 
-export function getModelSummaryList(): Promise<CapabilityModelView[]> {
-  return request.get("/api/admin/model/list");
+export function getModelSummaryList(signal?: AbortSignal): Promise<CapabilityModelView[]> {
+  return request.get("/api/admin/model/list", { signal });
 }
 
 export function createModel(payload: CreateModelPayload): Promise<ModelItem> {
@@ -49,4 +51,11 @@ export function updateModelBillingProfile(
     `/api/admin/model/${id}/billing-profile/${scene}`,
     payload,
   );
+}
+
+export function previewModelBatch(payload: ModelBatchRequest, signal?: AbortSignal): Promise<ModelBatchResponse> {
+  return request.post("/api/admin/model/batch-update/preview", payload, { signal });
+}
+export function applyModelBatch(payload: ModelBatchRequest, signal?: AbortSignal): Promise<ModelBatchResponse> {
+  return request.post("/api/admin/model/batch-update", payload, { signal });
 }

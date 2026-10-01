@@ -19,6 +19,13 @@ Provider keeps its exclusion; a new Provider with the same name has a new ID
 and is included. Saved exclusions that are now invisible or deleted remain
 removable without granting access to that Provider.
 
+The choices use the same visible model directory as ordinary calls, including
+a Provider visible through an allowed Logical target. Rebinding that Logical
+from Provider A to B does not transfer A's exclusion to B. A retained A ID can
+still be removed after it becomes invisible. Current renames, bindings or
+wallet policy changes do not rewrite a historical protection summary or its
+frozen wallet explanation. See [Model management](model-management.md).
+
 Exact entries use case-sensitive literal substrings in decoded text. Cyder
 does not trim, normalize Unicode, fold case, tokenize, or join separate fields.
 There can be at most **100 entries, including disabled entries**. Original and

@@ -30,18 +30,19 @@ export function createEmptyPricingV3Editor(scene: BillingScene): PricingProfileV
   };
 }
 
-export function buildPricingV3Payload(state: PricingProfileV3EditorState, scene: BillingScene, now = Date.now()): BuildPricingV3Result {
+export type BuildPricingV3StructureResult =
+  | { ok: true; pricing: PricingPayloadV3 }
+  | { ok: false; issues: PricingEditorIssue[] };
+
+export function buildPricingV3Structure(state: PricingProfileV3EditorState, scene: BillingScene): BuildPricingV3StructureResult {
   const issues: PricingEditorIssue[] = [];
-  let effectiveFrom = now;
-  try { effectiveFrom = parseEffectiveFrom(state.effectiveFromUtc, now); }
-  catch (error) { issues.push({ path: "effective_from", code: "invalid_time", message: error instanceof Error ? error.message : String(error) }); }
   const primary: PriceProfile = buildProfile(state, scene, false, issues);
   let pricing: PricingPayloadV3;
   if (state.mode === "STANDARD") {
     pricing = { standard: primary, scheduled: null };
   } else {
     if (!Number.isSafeInteger(state.scheduleId) || !state.scheduleId || state.scheduleId <= 0) {
-      issues.push({ path: "scheduled.schedule_id", code: "schedule_required", message: "Select a shared Pricing Schedule before publishing scheduled prices" });
+      issues.push({ path: "scheduled.schedule_id", code: "schedule_required", message: "Select a shared Pricing Schedule for scheduled prices" });
     }
     pricing = {
       standard: null,
@@ -52,7 +53,16 @@ export function buildPricingV3Payload(state: PricingProfileV3EditorState, scene:
       },
     };
   }
-  return issues.length ? { ok: false, issues } : { ok: true, effectiveFrom, pricing };
+  return issues.length ? { ok: false, issues } : { ok: true, pricing };
+}
+
+export function buildPricingV3Payload(state: PricingProfileV3EditorState, scene: BillingScene, now = Date.now()): BuildPricingV3Result {
+  const structure = buildPricingV3Structure(state, scene);
+  const issues: PricingEditorIssue[] = structure.ok ? [] : [...structure.issues];
+  let effectiveFrom = now;
+  try { effectiveFrom = parseEffectiveFrom(state.effectiveFromUtc, now); }
+  catch (error) { issues.unshift({ path: "effective_from", code: "invalid_time", message: error instanceof Error ? error.message : String(error) }); }
+  return issues.length || !structure.ok ? { ok: false, issues } : { ok: true, effectiveFrom, pricing: structure.pricing };
 }
 
 export function hydratePricingV3Editor(version: RateCardVersionDetail): PricingProfileV3EditorState {

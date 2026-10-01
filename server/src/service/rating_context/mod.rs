@@ -48,7 +48,16 @@ pub(crate) async fn resolve_valuation_price(
     rate_card_id: i64,
     pricing_at: i64,
 ) -> Result<ValuationPriceResolution, ValuationPriceFailure> {
-    resolve_valuation_price_inner(catalog, database, identity, rate_card_id, pricing_at, None).await
+    resolve_valuation_price_inner(
+        catalog,
+        database,
+        identity.scene,
+        identity.model_id,
+        rate_card_id,
+        pricing_at,
+        None,
+    )
+    .await
 }
 
 pub(crate) async fn resolve_valuation_price_from_adjustments(
@@ -62,7 +71,8 @@ pub(crate) async fn resolve_valuation_price_from_adjustments(
     resolve_valuation_price_inner(
         catalog,
         database,
-        identity,
+        identity.scene,
+        identity.model_id,
         rate_card_id,
         pricing_at,
         Some(adjustments),
@@ -70,10 +80,72 @@ pub(crate) async fn resolve_valuation_price_from_adjustments(
     .await
 }
 
+pub(crate) async fn resolve_valuation_price_for_model(
+    catalog: &CatalogService,
+    database: &cyder_database::runtime::DatabaseRuntime,
+    scene: cyder_domain::model::BillingScene,
+    model_id: i64,
+    rate_card_id: i64,
+    pricing_at: i64,
+) -> Result<ValuationPriceResolution, ValuationPriceFailure> {
+    resolve_valuation_price_inner(
+        catalog,
+        database,
+        scene,
+        model_id,
+        rate_card_id,
+        pricing_at,
+        None,
+    )
+    .await
+}
+
+/// Shared saved-schedule selection for production and hypothetical V3 drafts.
+pub(crate) async fn resolve_price_schedule(
+    catalog: &CatalogService,
+    schedule_id: i64,
+    pricing_at: i64,
+) -> Result<
+    (
+        cyder_domain::cost::pricing_schedule::PricingScheduleVersionV1,
+        i64,
+    ),
+    ValuationPriceFailure,
+> {
+    let (timeline, _) = catalog
+        .get_pricing_schedule_timeline(schedule_id, pricing_at)
+        .await
+        .map_err(|_| ValuationPriceFailure {
+            kind: RatingContextFailureKind::ScheduleUnavailable,
+            valid_until: None,
+        })?;
+    let next = timeline
+        .versions
+        .iter()
+        .filter(|v| v.cancelled_at.is_none() && v.effective_from > pricing_at)
+        .map(|v| v.effective_from)
+        .min();
+    let version = timeline
+        .effective_version(pricing_at)
+        .map_err(|_| ValuationPriceFailure {
+            kind: RatingContextFailureKind::MissingEffectiveScheduleVersion,
+            valid_until: next,
+        })?
+        .clone();
+    let boundary = timeline
+        .next_safe_boundary(pricing_at)
+        .map_err(|_| ValuationPriceFailure {
+            kind: RatingContextFailureKind::ScheduleUnavailable,
+            valid_until: next,
+        })?;
+    Ok((version, next.map_or(boundary, |value| value.min(boundary))))
+}
+
 async fn resolve_valuation_price_inner(
     catalog: &CatalogService,
     database: &cyder_database::runtime::DatabaseRuntime,
-    identity: &UsageComponentIdentity,
+    scene: cyder_domain::model::BillingScene,
+    model_id: i64,
     rate_card_id: i64,
     pricing_at: i64,
     supplied_adjustments: Option<&[PricingAdjustmentV2]>,
@@ -84,7 +156,7 @@ async fn resolve_valuation_price_inner(
             CatalogV2Repository::get_rate_card_for_pricing(database, rate_card_id, pricing_at)
                 .await
                 .map_err(|_| RatingContextFailureKind::RateCardStore)?;
-        if snapshot.root.scene != identity.scene {
+        if snapshot.root.scene != scene {
             return Err(RatingContextFailureKind::BillingSceneMismatch);
         }
         valid_until = snapshot.next_effective_from;
@@ -108,7 +180,7 @@ async fn resolve_valuation_price_inner(
                         value.effective_from,
                         snapshot.root.currency_code.clone(),
                         pricing,
-                        identity.scene,
+                        scene,
                     )
                     .map_err(|_| RatingContextFailureKind::InvalidRateCardSnapshot)?,
                 )
@@ -121,30 +193,17 @@ async fn resolve_valuation_price_inner(
                 )
                 .map_err(|_| RatingContextFailureKind::InvalidRateCardSnapshot)?;
                 let schedule = if let Some(schedule_id) = pricing.schedule_id() {
-                    let (timeline, _) = catalog
-                        .get_pricing_schedule_timeline(schedule_id, pricing_at)
-                        .await
-                        .map_err(|_| RatingContextFailureKind::ScheduleUnavailable)?;
-                    valid_until = valid_until
-                        .into_iter()
-                        .chain(
-                            timeline
-                                .versions
-                                .iter()
-                                .filter(|v| {
-                                    v.cancelled_at.is_none() && v.effective_from > pricing_at
-                                })
-                                .map(|v| v.effective_from),
-                        )
-                        .min();
-                    let version = timeline
-                        .effective_version(pricing_at)
-                        .map_err(|_| RatingContextFailureKind::MissingEffectiveScheduleVersion)?;
-                    let boundary = timeline
-                        .next_safe_boundary(pricing_at)
-                        .map_err(|_| RatingContextFailureKind::ScheduleUnavailable)?;
+                    let (version, boundary) =
+                        match resolve_price_schedule(catalog, schedule_id, pricing_at).await {
+                            Ok(selection) => selection,
+                            Err(failure) => {
+                                valid_until =
+                                    valid_until.into_iter().chain(failure.valid_until).min();
+                                return Err(failure.kind);
+                            }
+                        };
                     valid_until = Some(valid_until.map_or(boundary, |at| at.min(boundary)));
-                    Some(version.clone())
+                    Some(version)
                 } else {
                     None
                 };
@@ -157,7 +216,7 @@ async fn resolve_valuation_price_inner(
                         snapshot.root.currency_code.clone(),
                         pricing,
                         schedule.as_ref(),
-                        identity.scene,
+                        scene,
                         pricing_at,
                     )
                     .map_err(|_| RatingContextFailureKind::InvalidRateCardSnapshot)?,
@@ -167,7 +226,7 @@ async fn resolve_valuation_price_inner(
         let adjustments = match supplied_adjustments {
             Some(adjustments) => Cow::Borrowed(adjustments),
             None => Cow::Owned(
-                CatalogV2Repository::list_adjustments(database, Some(identity.model_id))
+                CatalogV2Repository::list_adjustments(database, Some(model_id))
                     .await
                     .map_err(|_| RatingContextFailureKind::PricingAdjustmentStore)?,
             ),

@@ -179,16 +179,27 @@ fn sensitive_content_openapi_details_share_closed_summary_and_historical_null() 
 
 #[test]
 fn current_manager_openapi_local_references_are_closed() {
-    fn walk(value: &serde_yaml::Value, root: &serde_yaml::Value, count: &mut usize) {
+    fn walk(
+        value: &serde_yaml::Value,
+        root_name: &str,
+        documents: &std::collections::BTreeMap<&str, serde_yaml::Value>,
+        count: &mut usize,
+    ) {
         match value {
             serde_yaml::Value::Mapping(mapping) => {
                 if let Some(reference) = mapping
                     .get(serde_yaml::Value::String("$ref".to_string()))
                     .and_then(serde_yaml::Value::as_str)
                 {
-                    assert!(reference.starts_with("#/"));
-                    let mut target = root;
-                    for part in reference[2..].split('/') {
+                    let (file, pointer) = reference
+                        .split_once('#')
+                        .unwrap_or_else(|| panic!("reference needs a local fragment: {reference}"));
+                    assert!(pointer.starts_with('/'));
+                    let name = if file.is_empty() { root_name } else { file };
+                    let mut target = documents
+                        .get(name)
+                        .unwrap_or_else(|| panic!("unknown local OpenAPI file: {reference}"));
+                    for part in pointer[1..].split('/') {
                         let key = part.replace("~1", "/").replace("~0", "~");
                         target = target
                             .get(key.as_str())
@@ -198,31 +209,67 @@ fn current_manager_openapi_local_references_are_closed() {
                     *count += 1;
                 }
                 for child in mapping.values() {
-                    walk(child, root, count);
+                    walk(child, root_name, documents, count);
                 }
             }
             serde_yaml::Value::Sequence(items) => {
                 for child in items {
-                    walk(child, root, count);
+                    walk(child, root_name, documents, count);
                 }
             }
             _ => {}
         }
     }
-    for source in [
-        include_str!("../../../../../docs/openapi/manager-provider.openapi.yaml"),
-        include_str!("../../../../../docs/openapi/manager-request-record.openapi.yaml"),
-        include_str!("../../../../../docs/openapi/manager-logical-model.openapi.yaml"),
-        include_str!("../../../../../docs/openapi/manager-rate-card.openapi.yaml"),
-        include_str!("../../../../../docs/openapi/manager-cost-analysis.openapi.yaml"),
-        include_str!("../../../../../docs/openapi/manager-user.openapi.yaml"),
-        include_str!("../../../../../docs/openapi/manager-statistics.openapi.yaml"),
-        include_str!("../../../../../docs/openapi/manager-system.openapi.yaml"),
-    ] {
-        let document: serde_yaml::Value = serde_yaml::from_str(source).unwrap();
+    let sources = [
+        (
+            "manager-provider.openapi.yaml",
+            include_str!("../../../../../docs/openapi/manager-provider.openapi.yaml"),
+        ),
+        (
+            "manager-request-record.openapi.yaml",
+            include_str!("../../../../../docs/openapi/manager-request-record.openapi.yaml"),
+        ),
+        (
+            "manager-logical-model.openapi.yaml",
+            include_str!("../../../../../docs/openapi/manager-logical-model.openapi.yaml"),
+        ),
+        (
+            "manager-rate-card.openapi.yaml",
+            include_str!("../../../../../docs/openapi/manager-rate-card.openapi.yaml"),
+        ),
+        (
+            "manager-cost-analysis.openapi.yaml",
+            include_str!("../../../../../docs/openapi/manager-cost-analysis.openapi.yaml"),
+        ),
+        (
+            "manager-user.openapi.yaml",
+            include_str!("../../../../../docs/openapi/manager-user.openapi.yaml"),
+        ),
+        (
+            "manager-statistics.openapi.yaml",
+            include_str!("../../../../../docs/openapi/manager-statistics.openapi.yaml"),
+        ),
+        (
+            "manager-system.openapi.yaml",
+            include_str!("../../../../../docs/openapi/manager-system.openapi.yaml"),
+        ),
+        (
+            "manager-user-group.openapi.yaml",
+            include_str!("../../../../../docs/openapi/manager-user-group.openapi.yaml"),
+        ),
+        (
+            "self-account.openapi.yaml",
+            include_str!("../../../../../docs/openapi/self-account.openapi.yaml"),
+        ),
+    ];
+    let documents: std::collections::BTreeMap<_, serde_yaml::Value> = sources
+        .into_iter()
+        .map(|(name, source)| (name, serde_yaml::from_str(source).unwrap()))
+        .collect();
+    for (name, document) in &documents {
         let mut count = 0;
-        walk(&document, &document, &mut count);
-        assert!(count > 0);
+        walk(document, name, &documents, &mut count);
+        assert!(count > 0, "{name} should contain checked references");
     }
 }
 

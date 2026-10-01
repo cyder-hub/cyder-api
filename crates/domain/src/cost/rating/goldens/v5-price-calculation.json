@@ -1,0 +1,91 @@
+{
+  "schema_version": 5,
+  "engine_version": 5,
+  "request_id": "00000000-0000-0000-0000-000000001001",
+  "pricing_at": 1790128800000,
+  "status": "PARTIALLY_RATED",
+  "components": [
+    {
+      "cost": {
+        "component_id": 1,
+        "role": "PRIMARY",
+        "scene": "CONVERSATION",
+        "model_id": 10,
+        "model_version_id": 11,
+        "billing_mode": "METERED",
+        "status": "PARTIALLY_RATED",
+        "currency": "USD",
+        "pre_adjustment_amount_picos": 60,
+        "adjustment_factor_ppm": null,
+        "adjusted_amount_picos": 60,
+        "lines": [
+          {
+            "ordinal": 0,
+            "selector": {
+              "kind": "REQUEST_COUNT"
+            },
+            "quantity": 1,
+            "unit_amount_picos": 60,
+            "pricing_quantity": 1,
+            "amount_picos": 60,
+            "price_source": "FLAT",
+            "image_result_native_id": null
+          }
+        ],
+        "issues": [
+          {
+            "component_id": 1,
+            "code": "MISSING_USAGE",
+            "selector": {
+              "kind": "USAGE",
+              "key": {
+                "measure": "TOKEN",
+                "direction": "OUTPUT",
+                "modality": "TEXT",
+                "cache": "NOT_APPLICABLE",
+                "purpose": "STANDARD",
+                "scope": "COMPONENT"
+              }
+            }
+          }
+        ]
+      },
+      "rate_card_kind": "V3",
+      "rate_card_id": 100,
+      "rate_card_version_id": 101,
+      "schedule": {
+        "schedule_id": 50,
+        "version_id": 101,
+        "version_no": 1,
+        "effective_from": 1789862400000,
+        "digest": "a2bf0247052f88781c3fbb9a01b0b148eac10b4e68bc31d29a4b6471602324d6",
+        "matched": true,
+        "reason": "BASE_RULE"
+      }
+    }
+  ],
+  "original_currency_subtotals": [
+    {
+      "currency": "USD",
+      "amount_picos": 60
+    }
+  ],
+  "issues": [
+    {
+      "component_id": 1,
+      "code": "MISSING_USAGE",
+      "selector": {
+        "kind": "USAGE",
+        "key": {
+          "measure": "TOKEN",
+          "direction": "OUTPUT",
+          "modality": "TEXT",
+          "cache": "NOT_APPLICABLE",
+          "purpose": "STANDARD",
+          "scope": "COMPONENT"
+        }
+      }
+    }
+  ],
+  "input_digest": "48a28085438d3c7251164286f061ff47effedd3886647c7c14ed55bed6765212"
+}

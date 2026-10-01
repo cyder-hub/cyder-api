@@ -10,7 +10,7 @@ export interface SelfModelRow {
   direct_name: string | null;
   direct_names: string[];
   logical_names: string[];
-  billing: "FREE" | "PAID";
+  billing: "FREE" | "PAID" | "UNKNOWN";
   scenes: Array<{ scene: BillingScene; status: "FREE" | "METERED" | "PRICE_UNAVAILABLE" }>;
 }
 

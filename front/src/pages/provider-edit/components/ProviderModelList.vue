@@ -1,12 +1,15 @@
 <template>
   <section class="space-y-4 rounded-xl border border-gray-200 bg-white p-4 sm:p-5">
-    <div class="flex items-center justify-between gap-3">
+    <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
       <SectionHeader
         :title="$t('providerEditPage.sectionModels')"
         :help="$t('providerEditPage.sections.modelsDescription')"
         :help-label="$t('providerEditPage.sectionModels')"
       />
-      <div class="flex items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2">
+        <Button v-if="canDiscover" variant="outline" size="sm" @click="isDiscoveryOpen = true">
+          <Download class="mr-1.5 h-4 w-4" />{{ $t("modelDiscovery.open") }}
+        </Button>
         <Button variant="outline" size="sm" :disabled="diagnosticsBusy || !editingData.id" @click="emit('checkAll')">
           <Activity class="mr-1.5 h-4 w-4" />
           {{ $t("providerEditPage.diagnostics.checkAllModels") }}
@@ -18,6 +21,8 @@
       </div>
     </div>
 
+    <ModelBatchSelectionBar v-if="editingData.id && editingData.models.length" v-model:page="batchPage" v-model:page-size="batchPageSize" :selected="batchSelected.size" :all="batchAll" :total="editingData.models.length" :limit="batchLimit" prefix="provider-models" @select-page="batchSelectPage" @open="batchOpen=true" />
+
     <div
       v-if="editingData.models.length === 0"
       class="flex items-center justify-center border border-dashed border-gray-200 py-10 text-sm text-gray-500"
@@ -27,7 +32,7 @@
 
     <div v-else class="space-y-3 md:hidden">
       <MobileCrudCard
-        v-for="(model, index) in editingData.models"
+        v-for="(model, index) in shownModels"
         :key="model.id ?? index"
         :title="model.public_name || $t('providerEditPage.placeholderModelId')"
         :description="model.upstream_model_name || undefined"
@@ -51,6 +56,7 @@
         </div>
 
         <template #header>
+          <Checkbox v-if="model.id" :model-value="batchSelected.has(model.id)" :aria-label="$t('modelBatch.selectModel',{name:model.public_name})" @update:model-value="batchToggle(model.id,$event===true)" />
           <Badge :variant="model.is_enabled ? 'secondary' : 'outline'">
             {{ model.is_enabled ? $t("common.enabled") : $t("common.disabled") }}
           </Badge>
@@ -76,7 +82,7 @@
                 <DropdownMenuItem @select="emit('advanced', model.id)">
                   {{ $t("providerEditPage.diagnostics.advancedAction") }}
                 </DropdownMenuItem>
-                <DropdownMenuItem variant="destructive" @select="handleDeleteModel(index)">
+                <DropdownMenuItem variant="destructive" @select="handleDeleteModel(editingData.models.indexOf(model))">
                   {{ $t("common.delete") }}
                 </DropdownMenuItem>
               </DropdownMenuContent>
@@ -90,6 +96,7 @@
       <Table scroll container-class="h-auto max-h-[32rem]">
         <TableHeader sticky>
           <TableRow class="bg-gray-50/80 hover:bg-gray-50/80">
+            <TableHead class="w-12">{{ $t("modelBatch.select") }}</TableHead>
             <TableHead>{{ $t("providerEditPage.tableHeaderModelId") }}</TableHead>
             <TableHead>{{ $t("providerEditPage.tableHeaderMappedModelId") }}</TableHead>
             <TableHead>{{ $t("modelPage.table.capabilities") }}</TableHead>
@@ -100,7 +107,8 @@
           </TableRow>
         </TableHeader>
         <TableBody>
-          <TableRow v-for="(model, index) in editingData.models" :key="model.id ?? index">
+          <TableRow v-for="(model, index) in shownModels" :key="model.id ?? index" :data-model-id="model.id">
+            <TableCell><Checkbox v-if="model.id" :model-value="batchSelected.has(model.id)" :aria-label="$t('modelBatch.selectModel',{name:model.public_name})" @update:model-value="batchToggle(model.id,$event===true)" /></TableCell>
             <TableCell class="max-w-52 truncate font-mono text-sm font-medium">
               {{ model.public_name }}
             </TableCell>
@@ -160,7 +168,7 @@
                     <DropdownMenuItem @select="emit('advanced', model.id)">
                       {{ $t("providerEditPage.diagnostics.advancedAction") }}
                     </DropdownMenuItem>
-                    <DropdownMenuItem variant="destructive" @select="handleDeleteModel(index)">
+                    <DropdownMenuItem variant="destructive" @select="handleDeleteModel(editingData.models.indexOf(model))">
                       {{ $t("common.delete") }}
                     </DropdownMenuItem>
                   </DropdownMenuContent>
@@ -181,12 +189,19 @@
   <ModelCreateSheet
     v-model:open="isCreateSheetOpen"
     :provider-id="editingData.id"
+    :provider-key="editingData.provider_key"
     :channel-type="editingData.channel_type"
     @saved="handleCreateModelSaved"
   />
+  <ModelBatchDialog v-model:open="batchOpen" :models="batchModels" :context-key="batchContext" @refreshed="refreshBatchModels" />
+  <ProviderModelDiscoveryDialog
+    v-model:open="isDiscoveryOpen"
+    :provider-id="editingData.id"
+    @refreshed="handleDiscoveryRefresh"
+  />
 </template>
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import * as modelService from "@/services/models";
 import { confirm, toastController } from "@/services/uiFeedback";
@@ -195,9 +210,17 @@ import type { EditingProviderData } from "../types";
 import type { EditingModelData } from "@/pages/model-edit/types";
 import ModelEditSheet from "@/pages/model-edit/components/ModelEditSheet.vue";
 import ModelCreateSheet from "@/pages/model-edit/components/ModelCreateSheet.vue";
+import ProviderModelDiscoveryDialog from "./ProviderModelDiscoveryDialog.vue";
+import { useChannelDefinitionStore } from "@/store/channelDefinitionStore";
+import type { ProviderListItem } from "@/services/types";
 import ProviderModelLogicalLinks from "./ProviderModelLogicalLinks.vue";
 import MobileCrudCard from "@/components/MobileCrudCard.vue";
 import SectionHeader from "@/components/SectionHeader.vue";
+import ModelBatchDialog from "@/components/model/ModelBatchDialog.vue";
+import ModelBatchSelectionBar from "@/components/model/ModelBatchSelectionBar.vue";
+import { useModelBatchSelection } from "@/components/model/useModelBatchSelection";
+import { Checkbox } from "@/components/ui/checkbox";
+import { getProviderDetail } from "@/services/providers";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -207,7 +230,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Activity, Plus } from "lucide-vue-next";
+import { Activity, Download, Plus } from "lucide-vue-next";
 import DiagnosticStatusButton from "./DiagnosticStatusButton.vue";
 import type { QuickDiagnosticDisplay } from "../types";
 
@@ -217,9 +240,27 @@ defineProps<{
   diagnosticStates: Record<number, QuickDiagnosticDisplay | undefined>;
   diagnosticsBusy?: boolean;
 }>();
+const batchPage = ref(1);
+const batchPageSize = ref(50);
+const shownModels = computed(() => editingData.value.models.slice((batchPage.value - 1) * batchPageSize.value, batchPage.value * batchPageSize.value));
+const batchVisible = computed(() => shownModels.value.flatMap(model => model.id === null ? [] : [{ ...model, id: model.id, provider_id: editingData.value.id! }]));
+const batchContext = computed(() => JSON.stringify([editingData.value.id, batchPage.value, batchPageSize.value]));
+const { selected: batchSelected, selectedModels: batchModels, all: batchAll, limit: batchLimit, open: batchOpen, toggle: batchToggle, selectPage: batchSelectPage } = useModelBatchSelection(batchVisible, batchContext);
+watch(() => editingData.value.id, () => { batchPage.value = 1; });
+watch(() => editingData.value.models.length, count => { batchPage.value = Math.min(batchPage.value, Math.max(1, Math.ceil(count / batchPageSize.value))); });
+const refreshBatchModels = async () => {
+  const id = editingData.value.id;
+  if (!id) return;
+  try { const detail = await getProviderDetail(id); if (editingData.value.id === id) handleDiscoveryRefresh(detail); }
+  catch { toastController.warn($t("modelBatch.refreshFailed")); }
+};
+
 const isSheetOpen = ref(false);
 const sheetModelId = ref<number | null>(null);
 const isCreateSheetOpen = ref(false);
+const isDiscoveryOpen = ref(false);
+const channelDefinitions = useChannelDefinitionStore();
+const canDiscover = computed(() => !!editingData.value.id && channelDefinitions.byType.get(editingData.value.channel_type)?.model_discovery.supported === true);
 const { logicalModelStore, refreshCatalogStores } = useCatalogStoreRefresh();
 
 onMounted(() => {
@@ -264,6 +305,18 @@ const handleCreateModelSaved = (savedModel: EditingModelData) => {
     checkStatus: "unchecked",
   };
   editingData.value.models.push(model);
+};
+
+const handleDiscoveryRefresh = (detail: ProviderListItem) => {
+  if (detail.provider.id !== editingData.value.id) return;
+  editingData.value.models = detail.models.map(model => ({
+    id: model.id, revision: model.revision, public_name: model.public_name,
+    upstream_model_name: model.upstream_model_name, capabilities: [...model.capabilities],
+    default_image_tool_model_id: model.default_image_tool_model_id,
+    billing_profiles: [...model.billing_profiles], channel_operations: [...model.channel_operations],
+    is_enabled: model.is_enabled, direct_access_enabled: model.direct_access_enabled,
+    isEditing: false, checkStatus: "unchecked" as const,
+  }));
 };
 
 const emit = defineEmits<{

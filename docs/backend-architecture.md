@@ -225,8 +225,10 @@ for the maintenance and restore boundary.
    selects finite or SSE transport. Direct resolution and directory projection
    require the physical Model's `is_direct_access_enabled`; Logical resolution
    deliberately ignores that flag. Current User Group authorization requires
-   the physical Provider/Model decision for every request, plus a Logical
-   decision for Logical names. Usage, Cost, credit, and upstream Artifact
+   a physical Provider/Model grant for direct names. Logical names require their
+   own grant and pass through a target's silent denial, while explicit
+   Provider/Model denial still blocks them. Independent hosted-image tools
+   continue to require their own physical grant. Usage, Cost, credit, and upstream Artifact
    ownership remain physical.
 5. Authenticated registered operations accumulate terminal facts through the
    request evidence handle. The finalizer resolves Artifact captures and submits
@@ -614,6 +616,31 @@ without reading any as a fallback. User Group writes publish a separate trusted
 access snapshot under their admission fence. Current Key credential mutations
 use the shared Key command path; retained Key ACL rows do not authorize access.
 
+Model discovery is an ephemeral administrator read under
+`service/model_discovery`: code-owned Channel adapters use one saved compatible
+credential or the ClinePass public catalog, fixed paths, bounded auxiliary HTTP,
+one total deadline, and process/Provider admission permits. Network reads do
+not hold Catalog mutation fences and create no persistent discovery session.
+Default model import and limited batch commands use the existing owned admin
+writer, recheck revisions and duplicates under Accounting/Catalog fences, and
+commit each item independently. No-op creates no version; committed publication
+failure returns the actual committed identity rather than claiming rollback.
+SQLite profile persistence acquires its existing immediate write transaction
+before reading the CAS snapshot, avoiding a deferred read-to-write lock upgrade;
+PostgreSQL keeps its ordinary transactional path. No migration or supervisor
+task is added.
+
+`cyder-domain::cost::price_calculation` owns identity-free integer math,
+rounding and price coverage. Production rating adapters attach their original
+frozen identities and facts. `service/price_simulation` uses the same math and
+effective price/schedule selection for saved model bindings or V3 drafts, with
+trusted-generation checks and no business writes or upstream generation. The
+frontend displays original-currency results and invalidates stale contexts;
+it does not implement a second calculator. Personal history queries belong to
+`cyder-database::query_v2::self_wallet_pricing`, bind the persisted User owner,
+and project only frozen wallet-participating evidence through `self_account`.
+See [Model management](model-management.md) for operation contracts and limits.
+
 Pricing Schedule root/version persistence belongs to `cyder-domain::cost::pricing_schedule`
 and `cyder-database::pricing_schedule`. A Rate Card V3 periodic version stores
 default and alternate prices plus a `schedule_id`; it never embeds a copy of
@@ -642,9 +669,12 @@ mutating or stale Catalog/Group snapshot fails closed; `r10407:` is the only cac
 
 At request time, an exact Registry lookup freezes the full requested Logical
 name, base identity, suffix, physical target, selected Channel API, and evaluated
-Patch plan. User Group authorization requires both the Logical and merged
-Provider/physical-Model decisions; a direct name requires only the physical
-decision and the direct-access flag. A Registry miss never falls back to physical resolution, and a
+Patch plan. User Group authorization requires the Logical decision to allow
+and the merged Provider/physical-Model decision to have no explicit denial;
+a silent physical denial passes through only for that Logical call. A direct
+name requires a physical grant and the direct-access flag. Independent hosted
+image tools still require a physical grant, and physical grants do not grant
+Logical names in reverse. A Registry miss never falls back to physical resolution, and a
 request never re-evaluates live Patch state after the plan is frozen. Responses
 retain the full public identity and Evidence V20 records both public and
 physical facts.

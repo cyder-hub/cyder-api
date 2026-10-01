@@ -12,6 +12,24 @@ x-cyder-admin-errors:
   '401': absent, invalid, expired, or revoked access credential
   '403': authenticated User lacks administrator role or required action approval
 paths:
+  /api/admin/rate-card/price-simulation:
+    post:
+      operationId: simulateDraftPrice
+      summary: Calculate an unsaved V3 price draft for one hypothetical successful component
+      description: Read-only, administrator-only. Body limit 4 MiB; canonical pricing limit 3 MiB. Uses saved schedule versions at pricing_at, with no model adjustment, wallet/cost policy, FX, generation, or business writes. Publication timing constraints do not apply to this structural draft validation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DraftPriceSimulationRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/PriceSimulation" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "403": { $ref: "#/components/responses/ManagerError" }
+        "409": { $ref: "#/components/responses/ManagerError" }
+        "413": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
   /api/admin/rate-card:
     post:
       operationId: createRateCard
@@ -90,6 +108,16 @@ components:
       required: true
       schema: { type: integer, format: int64, minimum: 1 }
   responses:
+    PriceSimulation:
+      description: Original-currency price estimate; UNKNOWN or FAILED amounts are null. Context publication conflicts use HTTP 409, symbol PRICE_SIMULATION_CONTEXT_CONFLICT (1240); unavailable reads 503/1241; body limit 413/1242.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code, data]
+            properties:
+              code: { type: integer, const: 0 }
+              data: { $ref: "#/components/schemas/PriceSimulationResponse" }
     RateCardSuccess:
       description: Current Rate Card detail.
       headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
@@ -115,6 +143,133 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/ManagerError" }
   schemas:
+    SimulationQuantityValue:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [state, quantity]
+          properties:
+            state: { type: string, const: KNOWN }
+            quantity: { type: string, pattern: '^[0-9]{1,19}$', description: Nonnegative integer no larger than 9223372036854775807. }
+        - type: object
+          additionalProperties: false
+          required: [state]
+          properties: { state: { type: string, const: UNKNOWN } }
+    SimulationImage:
+      type: object
+      additionalProperties: false
+      description: Assumed final upstream image specification; pixel dimensions must occur together. Null image entries explicitly leave the specification unknown. These assumptions do not claim model support or create evidence.
+      properties:
+        width: { type: [integer, "null"], minimum: 1, maximum: 4294967295 }
+        height: { type: [integer, "null"], minimum: 1, maximum: 4294967295 }
+        resolution_tier: { oneOf: [{ $ref: "#/components/schemas/SpecLabel" }, { type: "null" }] }
+        quality: { oneOf: [{ $ref: "#/components/schemas/SpecLabel" }, { type: "null" }] }
+    SimulationUsage:
+      type: object
+      additionalProperties: false
+      description: At most 32 unique scene-valid quantity keys and 32 final image specifications. Omitted billable quantities are zero; unknown must be explicit. Aggregate standard text input is only a tier basis, never an extra billed line. Primary request count is fixed at one; hosted tools have no request fee.
+      properties:
+        quantities:
+          type: array
+          maxItems: 32
+          items:
+            type: object
+            additionalProperties: false
+            required: [key, value]
+            properties:
+              key: { $ref: "#/components/schemas/UsageQuantityKey" }
+              value: { $ref: "#/components/schemas/SimulationQuantityValue" }
+        images:
+          type: array
+          maxItems: 32
+          items: { oneOf: [{ $ref: "#/components/schemas/SimulationImage" }, { type: "null" }] }
+    ModelPriceSimulationRequest:
+      type: object
+      additionalProperties: false
+      required: [expected_model_revision, expected_profile_revision, scene, pricing_at, usage]
+      properties:
+        expected_model_revision: { type: integer, format: int64, minimum: 0 }
+        expected_profile_revision: { type: integer, format: int64, minimum: 0 }
+        scene: { $ref: "#/components/schemas/BillingScene" }
+        pricing_at: { type: integer, format: int64, minimum: 0, description: Epoch milliseconds for price version/schedule/adjustment selection; current saved binding is used. }
+        usage: { $ref: "#/components/schemas/SimulationUsage" }
+    DraftPriceSimulationRequest:
+      type: object
+      additionalProperties: false
+      required: [scene, currency, pricing_at, pricing_payload, usage]
+      properties:
+        scene: { $ref: "#/components/schemas/BillingScene" }
+        currency: { type: string, description: Supported CurrencyCode; whitespace is trimmed and letters normalized to uppercase. }
+        pricing_at: { type: integer, format: int64, minimum: 0 }
+        pricing_payload: { $ref: "#/components/schemas/PricingPayloadV3" }
+        usage: { $ref: "#/components/schemas/SimulationUsage" }
+    SimulationSchedule:
+      type: object
+      additionalProperties: false
+      required: [schedule_id, version_id, version_no, effective_from, digest, matched, reason]
+      properties:
+        schedule_id: { type: integer, format: int64 }
+        version_id: { type: integer, format: int64 }
+        version_no: { type: integer, format: int64 }
+        effective_from: { type: integer, format: int64 }
+        digest: { type: string, pattern: '^[a-f0-9]{64}$' }
+        matched: { type: boolean }
+        reason: { type: string, enum: [EXCLUDED_DATE, INCLUDED_DATE, BASE_RULE, NO_MATCH] }
+    PriceSimulationContext:
+      type: object
+      additionalProperties: false
+      required: [kind, model_id, model_revision, profile_revision, pricing_generation, accounting_generation, rate_card_id, rate_card_version_id, rate_card_schema_version, pricing_digest, selected_profile, schedule, valid_until]
+      properties:
+        kind: { type: string, enum: [MODEL_BINDING, DRAFT] }
+        model_id: { type: [integer, "null"], format: int64 }
+        model_revision: { type: [integer, "null"], format: int64 }
+        profile_revision: { type: [integer, "null"], format: int64 }
+        pricing_generation: { type: integer, minimum: 0 }
+        accounting_generation: { type: [integer, "null"], minimum: 0 }
+        rate_card_id: { type: [integer, "null"], format: int64 }
+        rate_card_version_id: { type: [integer, "null"], format: int64 }
+        rate_card_schema_version: { type: [integer, "null"], enum: [2, 3, null] }
+        pricing_digest: { type: [string, "null"] }
+        selected_profile: { type: [string, "null"], enum: [STANDARD, PERIODIC_DEFAULT, PERIODIC_ALTERNATE, null] }
+        schedule: { oneOf: [{ $ref: "#/components/schemas/SimulationSchedule" }, { type: "null" }] }
+        valid_until: { type: [integer, "null"], format: int64 }
+    PriceSimulationLine:
+      type: object
+      additionalProperties: false
+      required: [ordinal, selector, quantity, unit_amount_picos, pricing_quantity, amount_picos, price_source]
+      properties:
+        ordinal: { type: integer, minimum: 0 }
+        selector: { $ref: "#/components/schemas/PriceSelector" }
+        quantity: { type: string, pattern: '^[0-9]+$' }
+        unit_amount_picos: { type: string, pattern: '^[0-9]+$' }
+        pricing_quantity: { type: string, pattern: '^[0-9]+$' }
+        amount_picos: { type: string, pattern: '^[0-9]+$' }
+        price_source: { type: string, enum: [FLAT, SPEC_ROW, UNMATCHED_SPEC_DEFAULT] }
+    PriceSimulationIssue:
+      type: object
+      additionalProperties: false
+      required: [code, selector]
+      properties:
+        code: { type: string, enum: [MISSING_USAGE, MISSING_PRICE, UNKNOWN_SPEC, UNMATCHED_SPEC, TIER_BASIS_UNKNOWN, IMAGE_QUANTITY_CONFLICT, OVERFLOW] }
+        selector: { oneOf: [{ $ref: "#/components/schemas/PriceSelector" }, { type: "null" }] }
+    PriceSimulationResponse:
+      type: object
+      additionalProperties: false
+      required: [scene, pricing_at, context, currency, coverage, unavailable_reason, tier_basis_quantity, selected_tier_min_quantity, subtotal_before_adjustment_picos, adjustment_factor_ppm, subtotal_after_adjustment_picos, lines, issues]
+      properties:
+        scene: { $ref: "#/components/schemas/BillingScene" }
+        pricing_at: { type: integer, format: int64 }
+        context: { $ref: "#/components/schemas/PriceSimulationContext" }
+        currency: { type: [string, "null"] }
+        coverage: { type: string, enum: [COMPLETE, PARTIAL, UNKNOWN, FAILED] }
+        unavailable_reason: { type: [string, "null"], enum: [MISSING_BINDING, MISSING_EFFECTIVE_RATE_CARD_VERSION, INVALID_PRICE, SCENE_MISMATCH, SCHEDULE_UNAVAILABLE, MISSING_EFFECTIVE_SCHEDULE_VERSION, null] }
+        tier_basis_quantity: { type: [string, "null"], pattern: '^[0-9]+$' }
+        selected_tier_min_quantity: { type: [string, "null"], pattern: '^[0-9]+$' }
+        subtotal_before_adjustment_picos: { type: [string, "null"], pattern: '^[0-9]+$' }
+        adjustment_factor_ppm: { type: [integer, "null"], minimum: 0, maximum: 10000000 }
+        subtotal_after_adjustment_picos: { type: [string, "null"], pattern: '^[0-9]+$' }
+        lines: { type: array, items: { $ref: "#/components/schemas/PriceSimulationLine" } }
+        issues: { type: array, items: { $ref: "#/components/schemas/PriceSimulationIssue" } }
     BillingScene:
       type: string
       enum: [CONVERSATION, IMAGE_GENERATION, IMAGE_EDIT, EMBEDDING, RERANK, COUNT_TOKENS, HOSTED_IMAGE_TOOL]
@@ -399,8 +554,9 @@ components:
         data: { $ref: "#/components/schemas/LegacyScheduleCheck" }
     ManagerError:
       type: object
-      additionalProperties: false
+      additionalProperties: true
       required: [code, msg]
       properties:
         code: { type: integer }
+        symbol: { type: string }
         msg: { type: string }

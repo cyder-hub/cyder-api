@@ -222,6 +222,14 @@ impl fmt::Debug for SelectedProviderCredential {
 }
 
 impl ProviderCredential {
+    /// A saved, explicitly selected API-key credential. Selection and enabled
+    /// membership must have been checked before its secret is decrypted.
+    pub(crate) fn from_saved_api_key(key_id: i64, request_secret: SensitiveSecret) -> Self {
+        Self {
+            key_id,
+            request_secret,
+        }
+    }
     pub fn key_id(&self) -> i64 {
         self.key_id
     }

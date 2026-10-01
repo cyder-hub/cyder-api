@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { RouteName } from "@/router/route-names";
-import { computed, onMounted, reactive, watch } from "vue";
+import { computed, onMounted, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { ExternalLink, Loader2, Save, Search, Unlink } from "lucide-vue-next";
+import { Calculator, ExternalLink, Loader2, Save, Search, Unlink } from "lucide-vue-next";
+import PriceSimulationDialog from "@/components/pricing/PriceSimulationDialog.vue";
+import type { PriceSimulationTarget } from "@/services/priceSimulation";
 import { useRouter } from "vue-router";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -36,6 +38,7 @@ import {
 
 const props = defineProps<{
   modelId: number;
+  modelRevision: number;
   capabilities: ModelCapability[];
   billingProfiles: ModelBillingProfile[];
 }>();
@@ -53,6 +56,16 @@ interface Draft {
 }
 const drafts = reactive<Record<string, Draft>>({});
 const scenes = computed(() => billingScenesForCapabilities(props.capabilities));
+const simulationOpen = ref(false);
+const simulationScene = ref<BillingScene | null>(null);
+const simulationTarget = computed<PriceSimulationTarget | null>(() => {
+  if (!simulationScene.value) return null;
+  const profile = profileForScene(props.billingProfiles, simulationScene.value);
+  if (!profile) return null;
+  const card = drafts[simulationScene.value]?.cards.find(card => card.id === profile.rate_card_id);
+  return { kind: "MODEL_BINDING", modelId: props.modelId, modelRevision: props.modelRevision, profileRevision: profile.revision, scene: simulationScene.value, versions: card?.versions ?? [] };
+});
+function openSimulation(scene: BillingScene): void { simulationScene.value = scene; simulationOpen.value = true; }
 function ensure(scene: BillingScene): Draft {
   const profile = profileForScene(props.billingProfiles, scene);
   const existing = drafts[scene];
@@ -207,6 +220,8 @@ onMounted(() => {
             }}</Badge>
           </div>
         </div>
+        <div class="flex flex-wrap items-center gap-1">
+        <Button variant="outline" size="sm" :disabled="!profileForScene(billingProfiles, scene)" @click="openSimulation(scene)"><Calculator />{{ $t("priceSimulation.run") }}</Button>
         <Button
           v-if="selectedCard(scene)"
           variant="ghost"
@@ -220,6 +235,7 @@ onMounted(() => {
           "
           ><ExternalLink />{{ $t("common.open") }}</Button
         >
+        </div>
       </div>
       <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div class="space-y-3 rounded-lg border border-gray-200 p-3" data-accounting-switches>
@@ -308,4 +324,5 @@ onMounted(() => {
       </div>
     </article>
   </section>
+  <PriceSimulationDialog v-model:open="simulationOpen" :target="simulationTarget" layer="nested" />
 </template>

@@ -22,7 +22,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/LogicalModelListSuccess" }
         default: { $ref: "#/components/responses/ManagerError" }
-  /api/admin/logical_model/:
+  /api/admin/logical_model:
     post:
       operationId: createLogicalModel
       requestBody:
@@ -183,17 +183,17 @@ components:
     CreateLogicalModelRequest:
       type: object
       additionalProperties: false
-      required: [public_name, description, target_model_id, is_enabled, capability_policy]
+      required: [public_name, target_model_id, capability_policy]
       properties:
         public_name: { type: string, minLength: 1, maxLength: 128 }
         description: { type: [string, "null"], maxLength: 500 }
         target_model_id: { type: integer, format: int64, minimum: 1 }
-        is_enabled: { type: boolean }
+        is_enabled: { type: boolean, default: true }
         capability_policy: { $ref: "#/components/schemas/LogicalCapabilityPolicy" }
     UpdateLogicalModelRequest:
       type: object
       additionalProperties: false
-      required: [expected_revision, public_name, description, target_model_id, is_enabled, capability_policy]
+      required: [expected_revision, public_name, target_model_id, is_enabled, capability_policy]
       properties:
         expected_revision: { type: integer, format: int64, minimum: 0 }
         public_name: { type: string, minLength: 1, maxLength: 128 }
@@ -215,7 +215,7 @@ components:
         logical_model: { $ref: "#/components/schemas/LogicalModel" }
         api_key_id: { type: [integer, "null"], format: int64, minimum: 1 }
         api_key_active: { type: [boolean, "null"] }
-        group_access_allowed: { type: [boolean, "null"], description: Whether the Key owner's effective User groups allow both Logical and physical target layers. }
+        group_access_allowed: { type: [boolean, "null"], description: Whether the Key owner's effective User groups grant the Logical name and do not explicitly deny its Provider or physical target. A silent physical denial passes through only for this Logical call. }
     LogicalModelEnvelope:
       type: object
       additionalProperties: false
@@ -296,8 +296,9 @@ components:
         data: { type: "null" }
     ManagerError:
       type: object
-      additionalProperties: false
+      additionalProperties: true
       required: [code, msg]
       properties:
         code: { type: integer }
+        symbol: { type: string }
         msg: { type: string }

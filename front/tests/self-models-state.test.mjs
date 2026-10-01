@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { accountViewPreferenceKey, callableNames, hasPriceDetails, priceState } from "../src/pages/account-model/modelState.ts";
+import { accountViewPreferenceKey, callableNames, priceState } from "../src/pages/account-model/modelState.ts";
 import { selectorId } from "../src/pages/rate-card/composables/pricingProfileEditor.ts";
 
 const row = (overrides = {}) => ({
@@ -21,12 +21,10 @@ test("callable names copy exact authorized direct and logical identities", () =>
   ]);
 });
 
-test("free models have no price entry, and price availability stays distinct from billing", () => {
+test("free models retain the main-call/tool explanation, and missing price stays distinct from zero", () => {
   assert.equal(priceState([{ status: "FREE" }]), "FREE");
   assert.equal(priceState([{ status: "METERED" }]), "METERED");
   assert.equal(priceState([{ status: "METERED" }, { status: "PRICE_UNAVAILABLE" }]), "PRICE_UNAVAILABLE");
-  assert.equal(hasPriceDetails(row({ billing: "FREE" })), false);
-  assert.equal(hasPriceDetails(row({ billing: "PAID" })), true);
   assert.notEqual(accountViewPreferenceKey(11), accountViewPreferenceKey(12));
   assert.equal(selectorId({ kind: "REQUEST_COUNT" }), "request");
   assert.equal(selectorId({
@@ -49,7 +47,10 @@ test("personal model view filters self catalog and clears stale quote content", 
   assert.match(page, /only_logical: onlyLogical\.value/);
   assert.match(page, /onAccountScopeChange\(clearScope\)/);
   assert.match(page, /priceEpoch\.value \+= 1/);
-  assert.match(page, /v-if="hasPriceDetails\(row\)"/);
+  assert.match(page, /<SelfPricePopover/);
+  assert.doesNotMatch(page, /hasPriceDetails|v-if="row.billing === 'PAID'"/);
+  assert.match(price, /t\("selfModels.priceNote"\)/);
+  assert.doesNotMatch(price, /v-if="data.scenes.some/);
   assert.match(price, /result\.access_revision !== props\.accessRevision/);
   assert.match(price, /<SelfPriceMatrix :scene="scene"/);
   assert.doesNotMatch(price + matrix, /JSON\.stringify|describePriceObject/);

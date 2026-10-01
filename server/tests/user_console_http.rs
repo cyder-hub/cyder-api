@@ -33,6 +33,13 @@ use diesel::{Connection, connection::SimpleConnection};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+#[path = "user_console_http/model_discovery.rs"]
+mod model_discovery;
+#[path = "user_console_http/price_simulation.rs"]
+mod price_simulation;
+#[path = "user_console_http/wallet_pricing.rs"]
+mod wallet_pricing;
+
 const ADMIN_PASSWORD: &str = "a sufficiently long admin password 123";
 const USER_PASSWORD: &str = "a sufficiently long user password 456";
 // A full day of five-minute home statistics buckets can exceed 64 KiB.
@@ -112,6 +119,11 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
         std::env::set_var("CYDER_CONFIG_PATH", &config_path);
     }
     let generator = Arc::new(IdGenerator::new(31));
+    assert!(
+        cyder_api::service::id_generator::install_process_id_generator(Arc::clone(&generator))
+            .is_ok(),
+        "formal HTTP fixture owns its process ID generator"
+    );
     let db_url = db_path.to_string_lossy().into_owned();
     drop(
         StartupDatabaseConnection::establish_with_id_generator(
@@ -230,6 +242,8 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
     .await;
     assert_eq!(status, StatusCode::OK, "{logged_in}");
     let user_access = logged_in["data"]["access_token"].as_str().unwrap();
+    price_simulation::verify(&router, admin_access, user_access).await;
+    model_discovery::verify(&router, admin_access, user_access).await;
     let (status, own, no_store) = send(
         &router,
         request(Method::GET, "/api/me", Some(user_access), None),
@@ -1055,4 +1069,17 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
         assert!(no_store);
     }
+    wallet_pricing::verify(
+        &router,
+        database.as_ref(),
+        &db_url,
+        user_access,
+        user.user_id,
+        (
+            downstream_key.id,
+            downstream_key.current_version_id,
+            downstream_key.credential_id,
+        ),
+    )
+    .await;
 }

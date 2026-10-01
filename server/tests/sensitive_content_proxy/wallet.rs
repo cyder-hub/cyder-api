@@ -19,6 +19,43 @@ async fn wallet(router: &Router, admin: &str, user: i64) -> Value {
     value["data"].clone()
 }
 
+async fn self_detail(router: &Router, access: &str, request_id: &str) -> Value {
+    let (status, value, _) = send(
+        router,
+        request(
+            Method::GET,
+            &format!("/api/me/request-records/{request_id}"),
+            Some(access),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert!(value["data"].get("valuation_lines").is_none());
+    for forbidden in [
+        "cost_attribution",
+        "credit_account_id",
+        "fx_rate_fact_id",
+        "billing_mode",
+    ] {
+        assert!(
+            !value.to_string().contains(forbidden),
+            "{forbidden}: {value}"
+        );
+    }
+    value["data"].clone()
+}
+
+fn assert_priced_wallet_detail(detail: &Value) {
+    assert_eq!(detail["summary"]["consumption"]["state"], "DEBITED");
+    assert_eq!(detail["summary"]["consumption"]["amount"], "0.0001");
+    let components = detail["wallet_pricing_components"].as_array().unwrap();
+    assert_eq!(components.len(), 1);
+    assert_eq!(components[0]["lines"][0]["amount"], "0.0001");
+    assert_eq!(components[0]["settlement"]["converted_amount"], "0.0001");
+}
+
 pub(super) async fn verify(
     router: &Router,
     state: &AppState,
@@ -78,6 +115,9 @@ pub(super) async fn verify(
             assert_eq!(value["choices"][0]["message"]["content"], original);
             let (record, rows) = wait_artifacts(state, db, &label).await;
             assert_eq!(record.status, "SUCCESS");
+            let detail = self_detail(router, access, &record.request_id).await;
+            assert_priced_wallet_detail(&detail);
+            assert_eq!(detail["sensitive_content"]["status"], "EVALUATED");
             let actual = capture.requests.lock().unwrap();
             assert_eq!(actual.len(), before + 1);
             let upstream: Value = serde_json::from_slice(&actual.last().unwrap().1).unwrap();
@@ -206,6 +246,10 @@ pub(super) async fn verify(
         assert_eq!(error["error"]["code"], code, "{label}");
         let (record, rows) = wait_artifacts(state, db, label).await;
         assert_eq!(capture.requests.lock().unwrap().len(), before);
+        let detail = self_detail(router, access, &record.request_id).await;
+        assert_eq!(detail["wallet_pricing_components"], json!([]));
+        assert_ne!(detail["summary"]["consumption"]["state"], "DEBITED");
+        assert!(!detail["sensitive_content"].is_null());
         assert!(
             rows.iter()
                 .all(|row| row.0 != "UPSTREAM_REQUEST" && row.0 != "UPSTREAM_RESPONSE")
@@ -250,6 +294,10 @@ pub(super) async fn verify(
     assert_eq!(error["error"]["code"], "SENSITIVE_CONTENT_LIMIT_EXCEEDED");
     let (record, rows) = wait_artifacts(state, db, "wallet-local-response-failure").await;
     assert_eq!(record.upstream_outcome, "SUCCEEDED");
+    let detail = self_detail(router, access, &record.request_id).await;
+    assert_priced_wallet_detail(&detail);
+    assert_eq!(detail["summary"]["status"], "ERROR");
+    assert_eq!(detail["sensitive_content"]["status"], "FAILED");
     assert_eq!(capture.requests.lock().unwrap().len(), before + 1);
     assert_eq!(
         artifact_bytes(root, &rows, "UPSTREAM_RESPONSE"),

@@ -116,3 +116,25 @@ export interface UpdateModelPayload {
   is_enabled: boolean;
   direct_access_enabled: boolean;
 }
+
+export type ModelBatchRequest =
+  | { kind: "MODEL_STATE"; targets: { model_id: number; expected_revision: number }[]; patch: { is_enabled?: boolean; direct_access_enabled?: boolean } }
+  | { kind: "ACCOUNTING"; targets: { model_id: number; expected_revision: number; expected_profile_revision: number }[]; scene: BillingScene; patch: { wallet_debit_enabled?: boolean; cost_included?: boolean } };
+export type ModelBatchStatus = "READY" | "APPLIED" | "NOOP" | "FAILED" | "COMMITTED_SYNC_FAILED";
+export type ModelBatchReason = "MODEL_NOT_FOUND" | "MODEL_REVISION_CONFLICT" | "PROFILE_REVISION_CONFLICT" | "SCENE_UNSUPPORTED" | "PROFILE_MISSING" | "WALLET_REQUIRES_RATE_CARD" | "INVALID_CONFIGURATION" | "PERSISTENCE" | "RUNTIME_SYNC" | "UNAVAILABLE";
+export interface ModelBatchValues {
+  model_revision: number;
+  is_enabled: boolean;
+  direct_access_enabled: boolean;
+  profile: Omit<ModelBillingProfile, "version_id"> | null;
+}
+export interface ModelBatchResult {
+  model_id: number;
+  public_name: string | null;
+  provider_id: number | null;
+  status: ModelBatchStatus;
+  reason: ModelBatchReason | null;
+  before: ModelBatchValues | null;
+  after: ModelBatchValues | null;
+}
+export interface ModelBatchResponse { results: ModelBatchResult[] }

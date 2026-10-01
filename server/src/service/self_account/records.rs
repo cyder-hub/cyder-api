@@ -2,8 +2,6 @@
 //! attribution, so revoking a Key or changing today's Catalog cannot erase a
 //! User's retained evidence.
 
-use std::collections::HashMap;
-
 use chrono::Utc;
 use cyder_database::{
     error::PersistenceError,
@@ -15,6 +13,8 @@ use cyder_domain::credit::format_picos_decimal;
 use serde::Serialize;
 
 use super::{SelfAccountError, SelfAccountService, SelfSubject};
+mod wallet_pricing;
+use wallet_pricing::SelfWalletPricingComponent;
 
 #[derive(Clone, Debug)]
 pub(crate) struct SelfRecordFilters {
@@ -88,7 +88,7 @@ pub(crate) struct SelfRecordConsumption {
 pub(crate) struct SelfRecordDetail {
     pub summary: SelfRecordSummary,
     pub usage_quantities: Vec<SelfUsageQuantity>,
-    pub valuation_lines: Vec<SelfValuationLine>,
+    pub wallet_pricing_components: Vec<SelfWalletPricingComponent>,
     pub sensitive_content: Option<cyder_domain::sensitive_content::SensitiveContentSummaryV1>,
 }
 
@@ -102,22 +102,6 @@ pub(crate) struct SelfUsageQuantity {
     pub purpose: String,
     pub availability: String,
     pub quantity: Option<i64>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub(crate) struct SelfValuationLine {
-    pub component_ordinal: i64,
-    pub currency: String,
-    pub selector_kind: String,
-    pub measure: Option<String>,
-    pub direction: Option<String>,
-    pub modality: Option<String>,
-    pub cache_kind: Option<String>,
-    pub purpose: Option<String>,
-    pub quantity: i64,
-    pub pricing_quantity: i64,
-    pub unit_amount: String,
-    pub amount: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -226,45 +210,19 @@ impl SelfAccountService {
         .map_err(read_error)?
         .ok_or(SelfAccountError::NotFound)?;
         // Ownership has been proved by the User-bound request query above.
-        let (quantities, components, lines, sensitive_content) = tokio::try_join!(
+        let (quantities, components, sensitive_content) = tokio::try_join!(
             QueryV2Repository::load_usage_quantities(&self.database, request.record_id),
-            QueryV2Repository::load_cost_components(&self.database, request.record_id),
-            QueryV2Repository::load_cost_lines(&self.database, request.record_id),
+            QueryV2Repository::load_user_wallet_pricing_components(
+                &self.database,
+                subject.user_id(),
+                request.record_id
+            ),
             crate::service::request_evidence::sensitive_content::load_summary(
                 &self.database,
                 request_id
             ),
         )
         .map_err(read_error)?;
-        let currency_by_component = components
-            .into_iter()
-            .filter(|component| component.valuation_applicable)
-            .filter_map(|component| {
-                component
-                    .source_currency_code
-                    .map(|currency| (component.component_ordinal, currency))
-            })
-            .collect::<HashMap<_, _>>();
-        let valuation_lines = lines
-            .into_iter()
-            .filter_map(|line| {
-                let currency = currency_by_component.get(&line.component_ordinal)?.clone();
-                Some(SelfValuationLine {
-                    component_ordinal: line.component_ordinal,
-                    currency,
-                    selector_kind: line.selector_kind,
-                    measure: line.measure,
-                    direction: line.direction,
-                    modality: line.modality,
-                    cache_kind: line.cache_kind,
-                    purpose: line.purpose,
-                    quantity: line.quantity,
-                    pricing_quantity: line.pricing_quantity,
-                    unit_amount: format_picos_decimal(line.unit_amount_picos),
-                    amount: format_picos_decimal(line.amount_picos),
-                })
-            })
-            .collect();
         Ok(SelfRecordDetail {
             summary: project_summary(request),
             usage_quantities: quantities
@@ -280,7 +238,10 @@ impl SelfAccountService {
                     quantity: item.quantity,
                 })
                 .collect(),
-            valuation_lines,
+            wallet_pricing_components: components
+                .into_iter()
+                .map(wallet_pricing::project)
+                .collect(),
             sensitive_content,
         })
     }

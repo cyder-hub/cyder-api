@@ -27,6 +27,17 @@ pub struct ModelAccountingProfileDraft {
     pub rate_card_id: Option<i64>,
 }
 
+impl ModelAccountingProfileDraft {
+    /// Manager write validation only. Retained configurations remain readable;
+    /// effective prices, schedules and FX remain dispatch responsibilities.
+    pub fn validate_admin_binding(&self) -> Result<(), CapabilityContractError> {
+        if self.accounting_mode.requires_wallet() && self.rate_card_id.is_none() {
+            return Err(CapabilityContractError::WalletRequiresRateCard);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VersionedModelAccountingProfile {
     pub root: ModelAccountingProfileRoot,
@@ -191,6 +202,36 @@ mod tests {
         enums::BillingMode,
         model::{BillingScene, ModelBillingProfileVersion},
     };
+
+    #[test]
+    fn manager_binding_validation_covers_four_modes_without_rejecting_retained_snapshots() {
+        for mode in AccountingMode::ALL {
+            for card in [None, Some(40)] {
+                let draft = ModelAccountingProfileDraft {
+                    accounting_mode: mode,
+                    rate_card_id: card,
+                };
+                assert_eq!(
+                    draft.validate_admin_binding().is_ok(),
+                    !mode.requires_wallet() || card.is_some()
+                );
+                let retained = VersionedModelAccountingProfile::upgrade_legacy(
+                    &old(BillingMode::Metered, card),
+                    12,
+                    3,
+                )
+                .unwrap();
+                assert!(retained.validate().is_ok());
+            }
+        }
+        for wallet in [false, true] {
+            for cost in [false, true] {
+                let mode = AccountingMode::from_switches(wallet, cost);
+                assert_eq!(mode.requires_wallet(), wallet);
+                assert_eq!(mode.includes_cost(), cost);
+            }
+        }
+    }
 
     fn old(mode: BillingMode, card: Option<i64>) -> VersionedModelBillingProfile {
         VersionedModelBillingProfile {

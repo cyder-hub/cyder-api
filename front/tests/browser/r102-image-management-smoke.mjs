@@ -1030,7 +1030,7 @@ try {
     await waitFor("!document.querySelector('[role=option]')", "provider selector closed");
     assert.equal(await evaluate(`(() => { const button = ${createAction}; button?.click(); return Boolean(button); })()`), true);
     await waitFor("Boolean(document.querySelector('[data-create-accounting]'))", "create accounting controls");
-    assert.equal(await evaluate("(() => { const input = document.querySelector('#public_name'); if (!input) return false; input.value = 'accounting-created'; input.dispatchEvent(new Event('input', { bubbles: true })); return true; })()"), true);
+    assert.equal(await evaluate("(() => { const input = document.querySelector('#upstream_model_name'); if (!input) return false; input.value = 'accounting-created'; input.dispatchEvent(new Event('input', { bubbles: true })); return true; })()"), true);
     assert.equal(await evaluate("(() => { const wallet = document.querySelector('#create-wallet-CONVERSATION'); const cost = document.querySelector('#create-cost-CONVERSATION'); if (wallet?.getAttribute('aria-checked') !== 'false' || cost?.getAttribute('aria-checked') !== 'true') return false; wallet.click(); cost.click(); return true; })()"), true);
     await waitFor("document.querySelector('#create-wallet-CONVERSATION')?.getAttribute('aria-checked') === 'true' && document.querySelector('#create-cost-CONVERSATION')?.getAttribute('aria-checked') === 'false'", "WALLET_ONLY create switches");
     assert.equal(await evaluate("(() => { const button = [...document.querySelectorAll('[role=dialog] button')].find((node) => node.textContent?.includes('Save')); button?.click(); return Boolean(button); })()"), true);
@@ -1053,11 +1053,12 @@ try {
     while (state.modelCreates.length < 1 && Date.now() < createdDeadline) await delay(25);
     assert.equal(state.modelCreates.length, 1);
     assert.equal(state.modelCreates[0].public_name, "accounting-created");
+    assert.equal(state.modelCreates[0].upstream_model_name, "accounting-created");
     assert.deepEqual(state.modelCreates[0].billing_profiles, [{
       scene: "CONVERSATION", accounting_mode: "WALLET_ONLY", rate_card_id: 302,
     }]);
     await navigate("model?edit=301");
-    await waitFor("document.body?.innerText.includes('Edit Model') && Boolean(document.querySelector('#public_name'))", "created model readback");
+    await waitFor("document.body?.innerText.includes('Edit Model') && Boolean(document.querySelector('#upstream_model_name'))", "created model readback");
     assert.equal(await evaluate(`(() => { const button = ${textNode("button", "Billing by scene")}; button?.focus(); return document.activeElement === button; })()`), true);
     await pressKey("Enter", "Enter", 13);
     await waitFor("document.querySelector('#wallet-CONVERSATION')?.getAttribute('aria-checked') === 'true' && document.querySelector('#cost-CONVERSATION')?.getAttribute('aria-checked') === 'false'", "created WALLET_ONLY policy readback");

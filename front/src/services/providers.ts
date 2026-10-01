@@ -19,6 +19,8 @@ import type {
   ProviderListItem,
   ProviderSummaryItem,
   ProviderUpdatePayload,
+  ModelDiscoveryResponse,
+  ImportModelsResponse,
 } from "./types";
 
 export function getProviderDetailList(): Promise<ProviderListItem[]> {
@@ -70,8 +72,17 @@ export function deleteProvider(id: number | string): Promise<void> {
 
 export function getProviderDetail(
   id: number | string,
+  signal?: AbortSignal,
 ): Promise<ProviderListItem> {
-  return request.get(`/api/admin/provider/${id}/detail`);
+  return request.get(`/api/admin/provider/${id}/detail`, signal ? { signal } : undefined);
+}
+
+export function readProviderModelDirectory(id: number | string, credentialId: number, signal?: AbortSignal): Promise<ModelDiscoveryResponse> {
+  return request.post(`/api/admin/provider/${id}/model-discovery`, { credential_id: credentialId }, signal ? { signal } : undefined);
+}
+
+export function importProviderModels(id: number | string, revision: number, upstreamIds: string[], signal?: AbortSignal): Promise<ImportModelsResponse> {
+  return request.post(`/api/admin/provider/${id}/models/import`, { expected_provider_revision: revision, upstream_ids: upstreamIds }, signal ? { signal } : undefined);
 }
 
 export function previewProviderChannelSwitch(

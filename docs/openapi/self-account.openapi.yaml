@@ -138,7 +138,7 @@ paths:
   /api/me/models:
     get:
       operationId: listOwnVisibleModels
-      description: A current Catalog and trusted group-access projection. Each visible physical model appears once with only its authorized public names; Provider options come from all currently visible rows. No wallet or upstream is contacted.
+      description: A current Catalog and trusted group-access projection. Each visible physical model appears once with only its authorized public names; Provider options come from all currently visible rows. A Logical grant passes through silent physical denial while explicit Provider/Model DENY still blocks it; physical names and other aliases are not granted by this. No wallet or upstream is contacted.
       parameters:
         - { name: search, in: query, schema: { type: string, maxLength: 100 } }
         - { name: provider_ids, in: query, description: Comma-separated positive Provider IDs; OR within this dimension., schema: { type: string } }
@@ -213,7 +213,8 @@ paths:
       description: >-
         Returns the complete plaintext policy of the live User, revision, static
         preset catalog, visible Provider options, fixed limits and validation
-        hints. Missing policy is revision 0 without inserting a row. Query
+        hints. Provider options use the authorized directory, including Logical-only
+        targets. Rebinding does not transfer or remove saved numeric Provider exclusions. Missing policy is revision 0 without inserting a row. Query
         parameters are rejected. Secrets may be displayed only in this session;
         clients must keep them in page memory and discard stale account responses.
       responses:
@@ -395,7 +396,7 @@ components:
         direct_name: { type: [string, 'null'], description: Null when direct entry is disabled or unauthorized. }
         direct_names: { type: array, items: { type: string }, description: Authorized direct base and exposed callable suffix names. }
         logical_names: { type: array, items: { type: string } }
-        billing: { type: string, enum: [FREE, PAID] }
+        billing: { type: string, enum: [FREE, PAID, UNKNOWN], description: Main-call wallet policy only; independent image tools are separate. Missing main-scene policy is UNKNOWN and never enters FREE filtering. }
         scenes: { type: array, items: { type: object, required: [scene, status], properties: { scene: { type: string }, status: { type: string, enum: [FREE, METERED, PRICE_UNAVAILABLE] } } } }
     ModelPage:
       type: object
@@ -518,17 +519,60 @@ components:
         total: { type: integer, format: int64, minimum: 0 }
         limit: { type: integer, format: int64 }
         offset: { type: integer, format: int64 }
+    WalletPricingComponent:
+      type: object
+      additionalProperties: false
+      required: [component_ordinal, scene, currency, lines, subtotal_before_adjustment, subtotal_after_adjustment, adjustment_factor_ppm, settlement, explanation_state, explanation_reason]
+      properties:
+        component_ordinal: { type: integer, format: int64, minimum: 0 }
+        scene: { type: string, enum: [CONVERSATION, IMAGE_GENERATION, IMAGE_EDIT, HOSTED_IMAGE_TOOL, EMBEDDING, RERANK, COUNT_TOKENS] }
+        currency: { type: [string, 'null'] }
+        lines: { type: array, items: { $ref: '#/components/schemas/WalletPricingLine' } }
+        subtotal_before_adjustment: { type: [string, 'null'], description: Exact recorded original-currency decimal; absent evidence stays null. }
+        subtotal_after_adjustment: { type: [string, 'null'], description: Exact recorded original-currency decimal after the frozen adjustment. }
+        adjustment_factor_ppm: { type: [integer, 'null'], format: int64, description: Recorded factor only; absence is never synthesized as one. }
+        settlement:
+          oneOf: [{ type: 'null' }, { $ref: '#/components/schemas/WalletPricingSettlement' }]
+        explanation_state: { type: string, enum: [COMPLETE, PARTIAL, UNKNOWN] }
+        explanation_reason: { type: [string, 'null'], enum: [EVIDENCE_INCONSISTENT, PRICE_EVIDENCE_UNAVAILABLE, PRICE_EVIDENCE_PARTIAL, SETTLEMENT_EVIDENCE_PARTIAL, FX_EVIDENCE_UNAVAILABLE, null] }
+    WalletPricingLine:
+      type: object
+      additionalProperties: false
+      required: [selector_kind, measure, direction, modality, cache_kind, purpose, quantity, pricing_quantity, unit_amount, amount]
+      properties:
+        selector_kind: { type: string }
+        measure: { type: [string, 'null'] }
+        direction: { type: [string, 'null'] }
+        modality: { type: [string, 'null'] }
+        cache_kind: { type: [string, 'null'] }
+        purpose: { type: [string, 'null'] }
+        quantity: { type: integer, format: int64, minimum: 0 }
+        pricing_quantity: { type: integer, format: int64, minimum: 1 }
+        unit_amount: { type: string, description: Exact original-currency decimal. }
+        amount: { type: string, description: Frozen calculation amount; no per-line allocation of the ledger debit. }
+    WalletPricingSettlement:
+      type: object
+      additionalProperties: false
+      required: [status, source_currency, source_amount, wallet_currency, converted_amount, fx_numerator, fx_denominator]
+      properties:
+        status: { type: [string, 'null'], enum: [SETTLED, PARTIALLY_SETTLED, UNSETTLED, null], description: Recorded request settlement status. }
+        source_currency: { type: [string, 'null'] }
+        source_amount: { type: [string, 'null'] }
+        wallet_currency: { type: [string, 'null'] }
+        converted_amount: { type: [string, 'null'], description: Recorded component conversion; not a separate ledger transaction. }
+        fx_numerator: { type: [string, 'null'], description: Exact recorded ratio integer; no current FX lookup. }
+        fx_denominator: { type: [string, 'null'], description: Exact recorded ratio integer; null is never inferred as one. }
     RecordDetail:
       type: object
       additionalProperties: false
-      required: [summary, usage_quantities, valuation_lines, sensitive_content]
+      required: [summary, usage_quantities, wallet_pricing_components, sensitive_content]
       properties:
         summary: { $ref: '#/components/schemas/RecordSummary' }
         sensitive_content:
           description: Immutable safe request evaluation; null means retained history has no protection record.
           oneOf: [{ type: 'null' }, { $ref: '#/components/schemas/SensitiveContentSummaryV1' }]
         usage_quantities: { type: array, items: { type: object, required: [component_ordinal, measure, direction, modality, cache_kind, purpose, availability, quantity], properties: { component_ordinal: { type: integer, format: int64 }, measure: { type: string }, direction: { type: string }, modality: { type: string }, cache_kind: { type: string }, purpose: { type: string }, availability: { type: string }, quantity: { type: [integer, 'null'], format: int64 } } } }
-        valuation_lines: { type: array, description: Frozen original-currency valuation, not an allocation of the wallet debit., items: { type: object, required: [component_ordinal, currency, selector_kind, measure, direction, modality, cache_kind, purpose, quantity, pricing_quantity, unit_amount, amount], properties: { component_ordinal: { type: integer, format: int64 }, currency: { type: string }, selector_kind: { type: string }, measure: { type: [string, 'null'] }, direction: { type: [string, 'null'] }, modality: { type: [string, 'null'] }, cache_kind: { type: [string, 'null'] }, purpose: { type: [string, 'null'] }, quantity: { type: integer, format: int64 }, pricing_quantity: { type: integer, format: int64 }, unit_amount: { type: string }, amount: { type: string } } } }
+        wallet_pricing_components: { type: array, description: Frozen wallet-participating components only. Calculation lines and converted component amounts are not independent ledger debits; summary.consumption is the actual wallet debit., items: { $ref: '#/components/schemas/WalletPricingComponent' } }
     RecordPageEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/RecordPage' } } }
     RecordOptionsEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/RecordOptions' } } }
     RecordDetailEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/RecordDetail' } } }

@@ -3,7 +3,9 @@ import { RouteName } from "@/router/route-names";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
-import { ArrowLeft, Eye, Loader2, Save } from "lucide-vue-next";
+import { ArrowLeft, Calculator, Eye, Loader2, Save } from "lucide-vue-next";
+import PriceSimulationDialog from "@/components/pricing/PriceSimulationDialog.vue";
+import type { PriceSimulationTarget } from "@/services/priceSimulation";
 import CrudPageLayout from "@/components/CrudPageLayout.vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -26,6 +28,7 @@ import {
 } from "./composables/rateCardCreateState";
 import {
   buildPricingV3Payload,
+  buildPricingV3Structure,
   createEmptyPricingV3Editor,
 } from "./composables/pricingProfileV3Editor";
 
@@ -37,6 +40,11 @@ const issues = ref<{ path: string; code: string; message: string }[]>([]);
 const error = ref<string | null>(null);
 const submitting = ref(false);
 const previewOpen = ref(false);
+const simulationOpen = ref(false);
+const simulationTarget = computed<PriceSimulationTarget>(() => {
+  const structure = buildPricingV3Structure(editor.value, form.value.scene);
+  return { kind: "DRAFT", scene: form.value.scene, currency: form.value.currency, pricing: structure.ok ? structure.pricing : null };
+});
 const previewPricing = ref<ReturnType<typeof buildPricingV3Payload> | null>(null);
 const scenes: BillingScene[] = [
   "CONVERSATION",
@@ -184,6 +192,7 @@ async function submit(): Promise<void> {
       {{ error }}
     </p>
     <div class="flex flex-col gap-2 sm:flex-row sm:justify-end">
+      <Button variant="outline" @click="simulationOpen = true"><Calculator />{{ $t("priceSimulation.run") }}</Button>
       <Button variant="outline" @click="preview"
         ><Eye />{{ $t("rateCardNewPage.review") }}</Button
       ><Button :disabled="submitting || !validation.valid" @click="submit"
@@ -198,5 +207,6 @@ async function submit(): Promise<void> {
       :pricing="previewPricing.pricing"
       :currency="form.currency"
     />
+    <PriceSimulationDialog v-model:open="simulationOpen" :target="simulationTarget" />
   </CrudPageLayout>
 </template>

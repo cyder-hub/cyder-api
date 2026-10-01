@@ -530,7 +530,7 @@ fn group_reason(decision: ModelAccessDecision) -> AvailabilityReasonCode {
     ];
     if layers.contains(&LayerDecision::ExplicitDeny) {
         AvailabilityReasonCode::GroupAccessDeniedByRule
-    } else if layers.contains(&LayerDecision::Deny) {
+    } else if !decision.is_allowed() {
         AvailabilityReasonCode::GroupAccessDeniedByDefault
     } else if layers.contains(&LayerDecision::ExplicitAllow) {
         AvailabilityReasonCode::GroupAccessAllowedByRule

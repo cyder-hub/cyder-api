@@ -38,6 +38,8 @@ use super::{ManagerApiError, auth::authorize_secret_governance_command};
 
 mod balance;
 mod check;
+mod model_discovery;
+mod model_import;
 
 #[derive(Serialize)]
 struct ChannelDefinitionResponse {
@@ -386,6 +388,8 @@ pub(super) fn create_provider_router() -> StateRouter {
     create_state_router().nest(
         "/provider",
         create_state_router()
+            .merge(model_discovery::router())
+            .merge(model_import::router())
             .route("/", post(insert))
             .route("/bootstrap", post(check::bootstrap_provider))
             .route("/channel-definitions", get(list_channel_definitions))

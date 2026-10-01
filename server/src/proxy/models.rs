@@ -695,7 +695,7 @@ mod channel_tests {
     }
 
     #[test]
-    fn logical_directory_requires_both_group_layers_and_preserves_physical_target_identity() {
+    fn logical_directory_passes_silent_physical_denial_and_preserves_target_identity() {
         let mut catalog = catalog(ChannelType::Openai, "CONVERSATION");
         catalog.request_patch_variants.extend([
             suffix_variant(50, ApiRequestContractId::Responses, true, true),
@@ -705,16 +705,10 @@ mod channel_tests {
         let key = api_key();
         let mut access = test_allow_group_snapshot();
         access.groups[0].state.default_action = GroupAction::Deny;
-        access.groups[0].rules = vec![
-            GroupModelRule {
-                effect: GroupAction::Allow,
-                target: GroupRuleTarget::Model(3),
-            },
-            GroupModelRule {
-                effect: GroupAction::Allow,
-                target: GroupRuleTarget::LogicalModel(41),
-            },
-        ];
+        access.groups[0].rules = vec![GroupModelRule {
+            effect: GroupAction::Allow,
+            target: GroupRuleTarget::LogicalModel(41),
+        }];
         let models = collect_accessible_models_from_snapshots(
             &catalog,
             &catalog.logical_models,

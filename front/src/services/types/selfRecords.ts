@@ -1,4 +1,5 @@
 import type { SensitiveContentSummaryV1 } from "./sensitiveContentSummary";
+import type { BillingScene } from "./models";
 /** Self-only retained request evidence. These are not Manager record DTOs. */
 export interface SelfRecordUsage {
   completeness: string | null;
@@ -71,9 +72,28 @@ export interface SelfRecordDetail {
     availability: string;
     quantity: number | null;
   }>;
-  valuation_lines: Array<{
-    component_ordinal: number;
-    currency: string;
+  wallet_pricing_components: SelfWalletPricingComponent[];
+}
+
+export interface SelfWalletPricingComponent {
+  component_ordinal: number;
+  scene: BillingScene;
+  currency: string | null;
+  subtotal_before_adjustment: string | null;
+  subtotal_after_adjustment: string | null;
+  adjustment_factor_ppm: number | null;
+  explanation_state: "COMPLETE" | "PARTIAL" | "UNKNOWN";
+  explanation_reason: "EVIDENCE_INCONSISTENT" | "PRICE_EVIDENCE_UNAVAILABLE" | "PRICE_EVIDENCE_PARTIAL" | "SETTLEMENT_EVIDENCE_PARTIAL" | "FX_EVIDENCE_UNAVAILABLE" | null;
+  settlement: {
+    status: string | null;
+    source_currency: string | null;
+    source_amount: string | null;
+    wallet_currency: string | null;
+    converted_amount: string | null;
+    fx_numerator: string | null;
+    fx_denominator: string | null;
+  } | null;
+  lines: Array<{
     selector_kind: string;
     measure: string | null;
     direction: string | null;

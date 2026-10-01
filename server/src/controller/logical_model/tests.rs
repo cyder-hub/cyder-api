@@ -13,7 +13,7 @@ fn r102_logical_model_openapi_matches_current_routes_and_capability_dto() {
     .expect("manager Logical Model OpenAPI should parse");
     assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.10"));
     for (path, methods) in [
-        ("/api/admin/logical_model/", &["post"][..]),
+        ("/api/admin/logical_model", &["post"][..]),
         ("/api/admin/logical_model/list", &["get"][..]),
         (
             "/api/admin/logical_model/public-name-registry",

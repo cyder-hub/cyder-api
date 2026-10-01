@@ -5,7 +5,9 @@
 use std::collections::BTreeMap;
 
 mod accounting;
+mod model_directory;
 pub use accounting::RetainedModelAccountingProfileVersion;
+pub use model_directory::CurrentModelDirectoryName;
 
 use cyder_domain::{
     cost::rate_card::v2::{
@@ -471,7 +473,10 @@ impl CatalogV2Repository {
                             &mut **conn,
                         )
                         .await
-                        .map_err(PersistenceError::from)?;
+                        .map_err(|error| match error {
+                            diesel::result::Error::NotFound => PersistenceError::NotFound(None),
+                            error => PersistenceError::from(error),
+                        })?;
                         let capabilities = diesel_async::RunQueryDsl::load::<CapabilityRow>(
                             diesel::sql_query("SELECT capability FROM model_version_capability WHERE model_version_id=$1 ORDER BY capability")
                                 .bind::<BigInt, _>(row.version_id),

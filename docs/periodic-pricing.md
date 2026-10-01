@@ -93,9 +93,9 @@ legacy blockers do not prevent deploying this transition.
 
 ## API and ownership
 
-All paths below are under the configured Manager API base (normally
-`/api/admin`) and require Manager authentication. The schedule API offers
-`GET /pricing-schedule/list`, `POST /pricing-schedule/`,
+All paths below are under the fixed `/api/admin` root and require administrator
+authentication. The schedule API offers
+`GET /pricing-schedule/list`, `POST /pricing-schedule`,
 `GET|PUT /pricing-schedule/{id}`, `POST /pricing-schedule/{id}/version`,
 `POST /pricing-schedule/{id}/version/{version_id}/cancel`, and
 `POST /pricing-schedule/preview`. The Rate Card API writes
@@ -126,3 +126,23 @@ new traffic, restore the complete pre-upgrade set to roll back; after new
 traffic, stop admission and use a separately validated repair that preserves
 all new request and ledger facts. Do not point an old binary at the upgraded
 database. There is no automatic downgrade or historical-table cleanup.
+
+## Test a price without publishing
+
+Use the shared price simulation dialog in a saved model's scenario panel or
+the new/edit V3 Rate Card editor. A saved-model simulation selects the effective
+card, schedule and adjustments at one absolute `pricing_at`, and rejects stale
+model/profile revisions or changed read context. The V3 draft entry uses the
+unsaved price structure while resolving a referenced saved schedule at that
+same instant. The time input is converted from browser local time to an
+absolute timestamp; the schedule's IANA timezone controls matching, including
+DST and `[start, end)` boundaries. A cancelled future version is not selected.
+
+Enter usage or choose an editable preset and inspect original-currency lines,
+selected default/alternate profile, adjustment and coverage. The calculation
+uses production integer pricing and rounding; no generation, publication,
+wallet conversion, settlement or request fact is created. Draft structural
+validation is separate from publication-time validation. Editing inputs or
+bindings invalidates a prior result. Retained V2 saved cards keep their original
+pricing semantics. See [Model management](model-management.md) and the
+[Rate Card simulation API](openapi/manager-rate-card.openapi.yaml).

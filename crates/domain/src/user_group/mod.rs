@@ -237,13 +237,18 @@ pub struct ModelAccessDecision {
 
 impl ModelAccessDecision {
     pub fn is_allowed(self) -> bool {
-        self.physical.is_allowed() && self.logical.is_none_or(LayerDecision::is_allowed)
+        match self.logical {
+            Some(logical) => logical.is_allowed() && self.physical != LayerDecision::ExplicitDeny,
+            None => self.physical.is_allowed(),
+        }
     }
 }
 
 /// Evaluate an already identified User against one consistent group/member snapshot.
 /// Provider and physical Model matches share one precedence decision; a logical
-/// entry has a second, independently granted layer over the same physical target.
+/// entry must be independently granted and then passes through a target's silent
+/// denial. Explicit Provider/Model denial still blocks it; direct access and
+/// independently selected tools receive no grant from a Logical entry.
 pub fn evaluate_user_model_access(
     user_id: i64,
     members: &[UserGroupMember],

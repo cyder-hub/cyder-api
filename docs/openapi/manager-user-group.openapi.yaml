@@ -8,6 +8,10 @@ info:
     access revision. A 503 RUNTIME_SYNC_FAILED response means the database
     committed but the process snapshot remains fail-closed; read current state
     before retrying. Ordinary Users cannot access any route in this document.
+    A Logical name requires its own ALLOW and passes through silent physical
+    denial; explicit Provider/Model DENY still blocks it. Physical ALLOW does
+    not grant Logical names, and Logical ALLOW does not grant direct calls or
+    independent hosted-image tools.
 servers:
   - url: /
 security:

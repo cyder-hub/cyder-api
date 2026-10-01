@@ -3,6 +3,22 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 const read = (path) => readFile(new URL(path, import.meta.url), "utf8");
 
+test("shared price simulation exposes labelled presets, quantities, dimensions and mobile footer actions", async () => {
+  const dialog=await read("../src/components/pricing/PriceSimulationDialog.vue");
+  for(const id of ["simulation-preset","simulation-time","simulation-size"]) {
+    assert.match(dialog,new RegExp(`for="${id}"`));
+    assert.match(dialog,new RegExp(`id="${id}"`));
+  }
+  assert.match(dialog,/:for="`simulation-\$\{quantity\.id\}`"/);
+  assert.match(dialog,/:for="`simulation-unknown-\$\{quantity\.id\}`"/);
+  assert.match(dialog,/:for="`simulation-width-\$\{index\}`"/);
+  assert.match(dialog,/:for="`simulation-height-\$\{index\}`"/);
+  assert.match(dialog,/:aria-label="\$t\('priceSimulation.removeImage'\)"/);
+  assert.match(dialog,/DialogHeader/);assert.match(dialog,/DialogDescription/);assert.match(dialog,/DialogFooter/);
+  assert.match(dialog,/sm:max-w-3xl/);assert.match(dialog,/app-scroll-x/);
+  assert.doesNotMatch(dialog,/<input\b|<select\b|<button\b|<table\b/);
+});
+
 test("Rate Card icon controls expose names and every top-level field is labelled", async () => {
   const [editor, specEditor, list, create, schedulePicker] = await Promise.all([
     read("../src/pages/rate-card/components/RateCardVersionEditor.vue"),

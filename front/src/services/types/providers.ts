@@ -150,6 +150,7 @@ export interface ChannelDefinition {
   options_shape: ChannelOptionsShape;
   default_base_url: string | null;
   allows_base_url_override: boolean;
+  model_discovery: { supported: boolean; public_catalog: boolean };
   apis: ChannelApiDefinition[];
 }
 
@@ -261,6 +262,46 @@ export interface ProviderListItem {
   models: ProviderModelDetail[];
   provider_credentials: ProviderCredentialSummary[];
   request_patch_variants: RequestPatchVariantAggregate[];
+}
+
+export type ModelDiscoveryReason = "UNSUPPORTED" | "INVALID_CONFIGURATION" | "INVALID_CREDENTIAL" | "INVALID_STRUCTURE" | "ID_TOO_LONG" | "INVALID_CURSOR" | "REPEATED_CURSOR" | "NO_PROGRESS" | "PAGE_LIMIT" | "ENTRY_LIMIT" | "TIMEOUT" | "TRANSPORT" | "UPSTREAM_HTTP" | "INVALID_JSON" | "INVALID_BODY" | "RAW_BODY_LIMIT" | "DECODED_BODY_LIMIT" | "TOTAL_RAW_BODY_LIMIT" | "TOTAL_DECODED_BODY_LIMIT" | "PROJECTION_LIMIT" | "CONTEXT_CHANGED";
+
+export interface ModelDiscoveryEntry {
+  id: string;
+  issue: "INVALID_NAME" | null;
+  existing_model_id: number | null;
+  existing_model_revision: number | null;
+  public_name_conflict: boolean;
+}
+
+export interface ModelDiscoveryResponse {
+  provider_id: number;
+  provider_revision: number;
+  credential_id: number;
+  channel_type: ChannelType;
+  public_catalog: boolean;
+  completeness: "COMPLETE" | "INCOMPLETE";
+  reason: ModelDiscoveryReason | null;
+  upstream_status: number | null;
+  pages_read: number;
+  duplicates: number;
+  missing_ids: number;
+  models: ModelDiscoveryEntry[];
+}
+
+export type ImportModelStatus = "CREATED" | "EXISTS" | "FAILED" | "COMMITTED_SYNC_FAILED";
+export type ImportModelReason = "INVALID_NAME" | "PUBLIC_NAME_CONFLICT" | "PROVIDER_NOT_FOUND" | "PROVIDER_REVISION_CONFLICT" | "PERSISTENCE" | "RUNTIME_SYNC" | "UNAVAILABLE";
+export interface ImportModelResult {
+  upstream_id: string;
+  status: ImportModelStatus;
+  reason: ImportModelReason | null;
+  model_id: number | null;
+  model_revision: number | null;
+}
+export interface ImportModelsResponse {
+  provider_id: number;
+  expected_provider_revision: number;
+  results: ImportModelResult[];
 }
 
 export interface ChannelSwitchModelImpact {

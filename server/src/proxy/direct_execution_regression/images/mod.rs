@@ -75,6 +75,8 @@ use crate::{
 };
 
 mod accounting;
+mod logical_access;
+mod model_import;
 #[path = "../periodic_pricing.rs"]
 mod periodic_pricing;
 mod r102_postgres;
@@ -1109,16 +1111,10 @@ impl ImageRouterFixture {
         use cyder_domain::model::CapabilityModelDraft;
         self.replace_access_group(
             GroupAction::Deny,
-            vec![
-                GroupModelRule {
-                    effect: GroupAction::Allow,
-                    target: GroupRuleTarget::Model(self.physical_model_id),
-                },
-                GroupModelRule {
-                    effect: GroupAction::Allow,
-                    target: GroupRuleTarget::LogicalModel(logical_model_id),
-                },
-            ],
+            vec![GroupModelRule {
+                effect: GroupAction::Allow,
+                target: GroupRuleTarget::LogicalModel(logical_model_id),
+            }],
         )
         .await;
         let model = self
@@ -1152,7 +1148,11 @@ impl ImageRouterFixture {
         self.app_state.catalog().reload().await;
     }
 
-    async fn replace_access_group(&self, default_action: GroupAction, rules: Vec<GroupModelRule>) {
+    pub(in crate::proxy) async fn replace_access_group(
+        &self,
+        default_action: GroupAction,
+        rules: Vec<GroupModelRule>,
+    ) {
         let membership = self
             .app_state
             .user_group_admin()

@@ -2,6 +2,7 @@
 import { useI18n } from "vue-i18n";
 import { MoreHorizontal } from "lucide-vue-next";
 
+import { Checkbox } from "@/components/ui/checkbox";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -14,12 +15,14 @@ import type { QuickDiagnosticDisplay } from "@/pages/provider-edit/types";
 
 const props = defineProps<{
   models: ModelSummaryItem[];
+  selectedIds?: Set<number>;
   logicalNamesByModelId: Map<number, string[]>;
   rateCardNameById: Map<number, string>;
   diagnosticStates: Record<number, QuickDiagnosticDisplay | undefined>;
 }>();
 
 defineEmits<{
+  toggle: [id: number, checked: boolean];
   open: [id: number];
   quick: [model: ModelSummaryItem];
   advanced: [model: ModelSummaryItem];
@@ -36,6 +39,7 @@ const billing = (model: ModelSummaryItem) =>
     <Table scroll>
       <TableHeader sticky>
         <TableRow class="bg-muted/50 hover:bg-muted/50">
+          <TableHead class="w-12">{{ t("modelBatch.select") }}</TableHead>
           <TableHead>{{ t("modelPage.table.model") }}</TableHead>
           <TableHead>{{ t("modelPage.table.realModel") }}</TableHead>
           <TableHead>{{ t("modelPage.table.capabilities") }}</TableHead>
@@ -46,7 +50,8 @@ const billing = (model: ModelSummaryItem) =>
         </TableRow>
       </TableHeader>
       <TableBody>
-        <TableRow v-for="model in models" :key="model.id">
+        <TableRow v-for="model in models" :key="model.id" :data-model-id="model.id">
+          <TableCell><Checkbox :model-value="selectedIds?.has(model.id) ?? false" :aria-label="t('modelBatch.selectModel', {name:model.public_name})" @update:model-value="$emit('toggle',model.id,$event===true)" /></TableCell>
           <TableCell class="font-mono text-sm font-medium">{{ model.public_name }}</TableCell>
           <TableCell class="font-mono text-xs text-muted-foreground">
             {{ model.upstream_model_name || t("common.notAvailable") }}

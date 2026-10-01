@@ -321,6 +321,12 @@ pub struct ChannelApiDefinition {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct ModelDiscoveryCapability {
+    pub supported: bool,
+    pub public_catalog: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct ChannelDefinition {
     pub channel_type: ChannelType,
     pub rules_version: ChannelRulesVersion,
@@ -329,6 +335,7 @@ pub struct ChannelDefinition {
     pub options_shape: ChannelOptionsShape,
     pub default_base_url: Option<&'static str>,
     pub allows_base_url_override: bool,
+    pub model_discovery: ModelDiscoveryCapability,
     pub apis: &'static [ChannelApiDefinition],
     pub generation_api_priority: &'static [ChannelApiId],
 }
@@ -1292,6 +1299,10 @@ impl ChannelType {
             options_shape: self.options_shape(),
             default_base_url,
             allows_base_url_override,
+            model_discovery: ModelDiscoveryCapability {
+                supported: !matches!(self, ChannelType::VertexAi),
+                public_catalog: matches!(self, ChannelType::Clinepass),
+            },
             apis,
             generation_api_priority: self.generation_api_priority(),
         }

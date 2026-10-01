@@ -10,6 +10,7 @@ import { useModelStore } from "@/store/modelStore";
 import { useProviderStore } from "@/store/providerStore";
 import { normalizeError } from "@/utils/error";
 import type { EditingModelData } from "../types";
+import { hydrateModelNames, modelNameError, normalizedModelNames } from "./modelNameState";
 
 export function useModelEdit(
   propsModelId?: Ref<number | null>,
@@ -39,8 +40,7 @@ export function useModelEdit(
       id: detail.id,
       revision: detail.revision,
       provider_id: detail.provider_id,
-      public_name: detail.public_name,
-      upstream_model_name: detail.upstream_model_name,
+      ...hydrateModelNames(detail),
       capabilities: [...detail.capabilities],
       default_image_tool_model_id: detail.default_image_tool_model_id,
       billing_profiles: [...detail.billing_profiles],
@@ -114,17 +114,16 @@ export function useModelEdit(
   async function handleSaveModel(): Promise<boolean> {
     const draft = editingData.value;
     if (!draft || isSaving.value) return false;
-    if (!draft.public_name.trim()) {
-      toastController.warn(t("modelEditPage.alert.nameRequired"));
+    const nameError = modelNameError(draft);
+    if (nameError) {
+      toastController.warn(t(`modelNaming.errors.${nameError}`));
       return false;
     }
     isSaving.value = true;
     try {
       await modelService.updateModel(draft.id, {
         expected_revision: draft.revision,
-        public_name: draft.public_name.trim(),
-        upstream_model_name:
-          draft.upstream_model_name.trim() || draft.public_name.trim(),
+        ...normalizedModelNames(draft),
         capabilities: draft.capabilities,
         default_image_tool_model_id: draft.default_image_tool_model_id,
         is_enabled: draft.is_enabled,

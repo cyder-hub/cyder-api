@@ -1,0 +1,45 @@
+#[path = "fixtures/pre1_model_management/mod.rs"]
+mod fixture;
+
+#[tokio::test]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_pre1_model_management_test"]
+async fn postgres17_own_wallet_pricing_uses_frozen_evidence_and_user_ownership() {
+    let url = fixture::dedicated_postgres_url();
+    cyder_database::TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        fixture::POSTGRES_DATABASE,
+        "postgres",
+    );
+    let database = cyder_database::TestDatabase::new_postgres(&url).await;
+    fixture::wallet_matrix(&database).await;
+    database.runtime().close_and_drain().await;
+}
+
+#[tokio::test]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_pre1_model_management_test"]
+async fn postgres17_default_import_model_and_profile_are_atomic_without_upstream_unique_constraints()
+ {
+    let url = fixture::dedicated_postgres_url();
+    cyder_database::TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        fixture::POSTGRES_DATABASE,
+        "postgres",
+    );
+    let database = cyder_database::TestDatabase::new_postgres(&url).await;
+    fixture::import_atomic_matrix(&database).await;
+    database.runtime().close_and_drain().await;
+}
+
+#[tokio::test]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_pre1_model_management_test"]
+async fn postgres17_batch_model_and_profile_cas_preserve_unselected_fields_and_rollback() {
+    let url = fixture::dedicated_postgres_url();
+    cyder_database::TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        fixture::POSTGRES_DATABASE,
+        "postgres",
+    );
+    let database = cyder_database::TestDatabase::new_postgres(&url).await;
+    fixture::batch_cas_matrix(&database).await;
+    database.runtime().close_and_drain().await;
+}

@@ -57,6 +57,14 @@ async fn channel_definition_endpoint_is_code_owned_and_has_one_generation_defaul
     assert_eq!(definitions.len(), ChannelType::ALL.len());
     for definition in definitions {
         assert_eq!(
+            definition["model_discovery"]["supported"],
+            definition["channel_type"] != "VERTEX_AI"
+        );
+        assert_eq!(
+            definition["model_discovery"]["public_catalog"],
+            definition["channel_type"] == "CLINEPASS"
+        );
+        assert_eq!(
             definition["config_structure_version"],
             CHANNEL_CONFIG_STRUCTURE_VERSION
         );
@@ -193,12 +201,12 @@ fn manager_provider_openapi_matches_channel_routes_and_strict_fields() {
 
     for path in [
         "/api/admin/provider/channel-definitions",
-        "/api/admin/provider/",
+        "/api/admin/provider",
         "/api/admin/provider/bootstrap",
         "/api/admin/provider/{id}/channel-switch/preview",
         "/api/admin/provider/{id}/check",
         "/api/admin/provider/{id}/credentials/{key_id}/reveal",
-        "/api/admin/model/",
+        "/api/admin/model",
         "/api/admin/model/{id}/channel",
         "/api/admin/model/{id}/billing-profile/{scene}",
         "/api/admin/provider/{provider_id}/request-patches",

@@ -5,10 +5,12 @@
 //! contributes exactly one request to pagination and statistics.
 
 mod self_records;
+mod self_wallet_pricing;
 pub use self_records::{
     UserRequestFilterOptionV1, UserRequestFilterOptionsV1, UserRequestFiltersV1, UserRequestPageV1,
     UserRequestRawV1, UserRequestReadCursorV1,
 };
+pub use self_wallet_pricing::{UserWalletPricingComponentV1, UserWalletPricingLineV1};
 
 use std::collections::BTreeMap;
 

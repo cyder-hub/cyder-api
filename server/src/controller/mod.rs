@@ -61,6 +61,7 @@ mod logical_model;
 mod model;
 mod model_diagnostics;
 mod portable_config;
+mod price_simulation;
 mod pricing_adjustment;
 mod pricing_schedule;
 mod prometheus;
@@ -135,6 +136,7 @@ pub(crate) fn create_web_router_with_public_dir(
         .merge(create_provider_runtime_router())
         .merge(create_portable_config_router())
         .merge(create_rate_card_router())
+        .merge(price_simulation::create_price_simulation_router())
         .merge(create_pricing_schedule_router())
         .merge(create_pricing_adjustment_router())
         .merge(create_logical_model_router())
@@ -222,6 +224,7 @@ pub(crate) fn create_manager_router_with_public_dir(
             .merge(create_provider_runtime_router())
             .merge(create_portable_config_router())
             .merge(create_rate_card_router())
+            .merge(price_simulation::create_price_simulation_router())
             .merge(create_pricing_schedule_router())
             .merge(create_pricing_adjustment_router())
             .merge(create_logical_model_router())

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { RouteName } from "@/router/route-names";
-import { onBeforeUnmount, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
 import { ArrowLeftRight, Loader2, Plus, Search } from "lucide-vue-next";
 
@@ -10,6 +10,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import ModelBatchDialog from "@/components/model/ModelBatchDialog.vue";
+import ModelBatchSelectionBar from "@/components/model/ModelBatchSelectionBar.vue";
+import { useModelBatchSelection } from "@/components/model/useModelBatchSelection";
 import ModelCards from "./components/ModelCards.vue";
 import ModelTable from "./components/ModelTable.vue";
 import { useModelList } from "./composables/useModelList";
@@ -60,6 +63,15 @@ const {
   modelStore,
   modelPageState,
 } = useModelList();
+
+const batchPage = ref(1);
+const batchPageSize = ref(50);
+const batchFilterContext = computed(() => JSON.stringify([query.value, providerFilter.value, capabilityFilter.value, enabledFilter.value]));
+const batchContext = computed(() => JSON.stringify([batchFilterContext.value, batchPage.value, batchPageSize.value]));
+const shownModels = computed(() => modelPageState.value.filteredItems.slice((batchPage.value - 1) * batchPageSize.value, batchPage.value * batchPageSize.value));
+const { selected: batchSelected, selectedModels: batchModels, all: batchAll, limit: batchLimit, open: batchOpen, toggle: batchToggle, selectPage: batchSelectPage } = useModelBatchSelection(shownModels, batchContext);
+watch(batchFilterContext, () => { batchPage.value = 1; });
+watch(() => modelPageState.value.filteredItems.length, (count) => { batchPage.value = Math.min(batchPage.value, Math.max(1, Math.ceil(count / batchPageSize.value))); });
 
 void providerStore.fetchProviders().catch(() => undefined);
 
@@ -193,9 +205,12 @@ watch(editorOpen, (open) => {
       </div>
 
       <template v-else>
+        <ModelBatchSelectionBar v-model:page="batchPage" v-model:page-size="batchPageSize" :selected="batchSelected.size" :all="batchAll" :total="modelPageState.filteredItems.length" :limit="batchLimit" prefix="model-library" @select-page="batchSelectPage" @open="batchOpen=true" />
         <ModelCards
           class="md:hidden"
-          :models="modelPageState.filteredItems"
+          :models="shownModels"
+          :selected-ids="batchSelected"
+          @toggle="batchToggle"
           :logical-names-by-model-id="logicalNamesByModelId"
           :rate-card-name-by-id="rateCardNameById"
           :diagnostic-states="diagnosticStates"
@@ -205,7 +220,9 @@ watch(editorOpen, (open) => {
         />
         <ModelTable
           class="hidden md:block"
-          :models="modelPageState.filteredItems"
+          :models="shownModels"
+          :selected-ids="batchSelected"
+          @toggle="batchToggle"
           :logical-names-by-model-id="logicalNamesByModelId"
           :rate-card-name-by-id="rateCardNameById"
           :diagnostic-states="diagnosticStates"
@@ -217,10 +234,13 @@ watch(editorOpen, (open) => {
     </template>
   </CrudPageLayout>
 
+  <ModelBatchDialog v-model:open="batchOpen" :models="batchModels" :context-key="batchContext" />
   <ModelEditSheet v-model:open="editorOpen" :model-id="editingModelId" />
   <ModelCreateSheet
     v-model:open="creatorOpen"
     :provider-id="createProviderId === 'NONE' ? null : Number(createProviderId)"
+    :provider-key="providerStore.getProviderById(createProviderId)?.provider_key ?? ''"
+    :channel-type="providerStore.getProviderById(createProviderId)?.channel_type"
   />
   <ProviderQuickDiagnosticDialog
     v-if="quickTarget"

@@ -57,6 +57,14 @@ pub enum ManagerApiError {
     DiagnosticBusy,
     PricingScheduleReferenced(Vec<cyder_database::pricing_schedule::ReferencingRateCardVersion>),
     PricingScheduleRevisionConflict,
+    PriceSimulationContextConflict,
+    PriceSimulationUnavailable,
+    PriceSimulationTooLarge,
+    ModelDiscoveryBusy,
+    ModelDiscoveryUnavailable,
+    ModelDiscoveryTooLarge,
+    ModelImportTooLarge,
+    ModelBatchTooLarge,
     RuntimeSyncFailed(ManagerRuntimeSyncResource),
     UserGroupRevisionConflict,
     UserGroupNameConflict,
@@ -784,6 +792,21 @@ impl IntoResponse for ManagerApiError {
             _ => {}
         }
         match self {
+            ManagerApiError::ModelDiscoveryBusy => {
+                return (StatusCode::TOO_MANY_REQUESTS, Json(json!({"code":1243,"symbol":"MODEL_DISCOVERY_BUSY","msg":"model directory read capacity is busy; retry after the active read finishes"}))).into_response();
+            }
+            ManagerApiError::ModelDiscoveryUnavailable => {
+                return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"code":1244,"symbol":"MODEL_DISCOVERY_UNAVAILABLE","msg":"saved model directory context is unavailable"}))).into_response();
+            }
+            ManagerApiError::ModelDiscoveryTooLarge => {
+                return (StatusCode::PAYLOAD_TOO_LARGE, Json(json!({"code":1245,"symbol":"MODEL_DISCOVERY_BODY_TOO_LARGE","msg":"model directory request exceeds its body limit"}))).into_response();
+            }
+            ManagerApiError::ModelBatchTooLarge => {
+                return (StatusCode::PAYLOAD_TOO_LARGE, Json(json!({"code":1247,"symbol":"MODEL_BATCH_BODY_TOO_LARGE","msg":"model batch exceeds its body limit"}))).into_response();
+            }
+            ManagerApiError::ModelImportTooLarge => {
+                return (StatusCode::PAYLOAD_TOO_LARGE, Json(json!({"code":1246,"symbol":"MODEL_IMPORT_BODY_TOO_LARGE","msg":"default model import exceeds its body limit"}))).into_response();
+            }
             ManagerApiError::UserKeyPolicyRevisionConflict => {
                 return (
                     StatusCode::CONFLICT,
@@ -865,6 +888,15 @@ impl IntoResponse for ManagerApiError {
                     })),
                 )
                     .into_response();
+            }
+            ManagerApiError::PriceSimulationContextConflict => {
+                return (StatusCode::CONFLICT, Json(json!({"code":1240,"symbol":"PRICE_SIMULATION_CONTEXT_CONFLICT","msg":"price context changed; reload saved configuration and retry"}))).into_response();
+            }
+            ManagerApiError::PriceSimulationUnavailable => {
+                return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"code":1241,"symbol":"PRICE_SIMULATION_UNAVAILABLE","msg":"price simulation read unavailable"}))).into_response();
+            }
+            ManagerApiError::PriceSimulationTooLarge => {
+                return (StatusCode::PAYLOAD_TOO_LARGE, Json(json!({"code":1242,"symbol":"PRICE_SIMULATION_BODY_TOO_LARGE","msg":"price simulation body exceeds 4 MiB"}))).into_response();
             }
             ManagerApiError::PricingScheduleReferenced(references) => {
                 return (StatusCode::CONFLICT, Json(json!({
@@ -1196,6 +1228,14 @@ fn simple_manager_error_response(error: ManagerApiError) -> Response {
             | ManagerApiError::DiagnosticBusy
             | ManagerApiError::PricingScheduleReferenced(_)
             | ManagerApiError::PricingScheduleRevisionConflict
+            | ManagerApiError::PriceSimulationContextConflict
+            | ManagerApiError::PriceSimulationUnavailable
+            | ManagerApiError::PriceSimulationTooLarge
+            | ManagerApiError::ModelDiscoveryBusy
+            | ManagerApiError::ModelDiscoveryUnavailable
+            | ManagerApiError::ModelDiscoveryTooLarge
+            | ManagerApiError::ModelBatchTooLarge
+            | ManagerApiError::ModelImportTooLarge
             | ManagerApiError::RuntimeSyncFailed(_)
             | ManagerApiError::UserGroupRevisionConflict
             | ManagerApiError::UserGroupNameConflict

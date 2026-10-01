@@ -14,10 +14,6 @@ export function priceState(scenes: Pick<SelfScenePrice, "status">[]): "FREE" | "
   return "FREE";
 }
 
-export function hasPriceDetails(row: Pick<SelfModelRow, "billing">): boolean {
-  return row.billing === "PAID";
-}
-
 export function accountViewPreferenceKey(userId: number): string {
   return `cyder:self-model-view:${userId}`;
 }

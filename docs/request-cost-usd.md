@@ -45,6 +45,23 @@ when that exact debit is present in the ledger. If only the second is cost
 included, cost is 2 USD. These three totals cannot be substituted for each
 other. Partial or unavailable components remain visible in coverage counts.
 
+The administrator's saved-model and unsaved V3 Rate Card simulations use the
+same integer pricing calculation as production. They return original-currency
+valuation and coverage, without FX, wallet/cost policy simulation, generation,
+or persisted financial facts. Changing the accounting mode does not change
+this price calculation. Enabling wallet debit in either single-model or batch
+management requires an already-bound Rate Card; batch commands cannot change
+that binding. See [Model management](model-management.md).
+
+Ordinary User detail has a narrower contract: `wallet_pricing_components`
+contains only the historical components participating in that User's wallet
+policy, with frozen original-currency lines, adjustments and available recorded
+FX/settlement evidence. It excludes internal valuation and cost-only lines.
+Component conversions explain pricing rather than separate debit transactions;
+only actual ledger-backed consumption represents wallet debit. Current model,
+price or accounting edits cannot change that explanation. See
+[self account OpenAPI](openapi/self-account.openapi.yaml).
+
 ## Immutable evidence and USD kinds
 
 RatingContext V5 freezes the pricing instant, component identities, Rate Card
@@ -91,10 +108,11 @@ error. See [Cost Analysis OpenAPI](openapi/manager-cost-analysis.openapi.yaml).
 The earlier R10.2 cutover rebuilt its owned cost/evidence/analysis graph and
 is a historical migration boundary; see [R10.2 operator cutover](r10.2-operator-cutover.md).
 The later shared Pricing Schedule migration retained its prior facts. The
-current dual-database registration has 19 ordered steps: step 14 adds the new
+current dual-database registration has 20 ordered steps: step 14 adds the new
 accounting/evidence graph, step 15 adds USD amount kinds, and step 16 adds
 rebuildable statistics; step 17 adds User ownership, step 18 browser login,
-and step 19 the User console, Groups and Key-count policy. These steps do not delete
+step 19 the User console, Groups and Key-count policy, and step 20 User sensitive
+content policy and immutable request summaries. These steps do not delete
 or reinterpret retained V17–V19 financial facts.
 
 Before upgrading, preserve a complete, tested backup of the database and

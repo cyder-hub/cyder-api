@@ -4,11 +4,27 @@ import {
   addTier, buildPricingPayload, createEmptyPricingEditor,
 } from "../src/pages/rate-card/composables/pricingProfileEditor.ts";
 import {
-  buildPricingV3Payload, createEmptyPricingV3Editor, hydratePricingV3Editor,
+  buildPricingV3Payload, buildPricingV3Structure, createEmptyPricingV3Editor, hydratePricingV3Editor,
 } from "../src/pages/rate-card/composables/pricingProfileV3Editor.ts";
 
 const NOW = Date.UTC(2030, 0, 1);
 const future = () => new Date(NOW + 120_000).toISOString();
+
+test("simulation validates unsaved V3 structure independently from future publication time", () => {
+  const editor = createEmptyPricingV3Editor("CONVERSATION");
+  priceAll(editor);
+  editor.effectiveFromUtc = new Date(NOW - 60_000).toISOString();
+  const before = JSON.stringify(editor);
+  assert.equal(buildPricingV3Structure(editor, "CONVERSATION").ok, true);
+  assert.equal(buildPricingV3Payload(editor, "CONVERSATION", NOW).ok, false);
+  assert.equal(JSON.stringify(editor), before);
+  editor.effectiveFromUtc = "unfinished publication date";
+  assert.equal(buildPricingV3Structure(editor, "CONVERSATION").ok, true);
+  editor.mode = "SCHEDULED";
+  assert.equal(buildPricingV3Structure(editor, "CONVERSATION").ok, false, "simulation still needs a saved schedule reference");
+  editor.scheduleId = 51;
+  assert.equal(buildPricingV3Structure(editor, "CONVERSATION").ok, true);
+});
 function priceAll(editor, primary = "0.000000000001", alternate = "0.000000000002") {
   for (const band of [editor.base, ...editor.tiers]) for (const item of band.items) {
     item.flatPrimaryAmount = primary;

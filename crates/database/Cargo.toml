@@ -40,6 +40,14 @@ tempfile = "3.24.0"
 tokio = { version = "1.49.0", features = ["full", "test-util"] }
 
 [[test]]
+name = "pre1_model_management"
+path = "tests/pre1_model_management.rs"
+
+[[test]]
+name = "pre1_model_management_postgres"
+path = "tests/pre1_model_management_postgres.rs"
+
+[[test]]
 name = "r102_query_v2"
 path = "tests/r102_query_v2.rs"
 

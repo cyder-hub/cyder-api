@@ -69,6 +69,8 @@ const MAX_BODY: usize = 2 * 1024 * 1024;
 mod diagnostics;
 #[path = "sensitive_content_proxy/matrix.rs"]
 mod matrix;
+#[path = "sensitive_content_proxy/model_access.rs"]
+mod model_access;
 #[path = "sensitive_content_proxy/wallet.rs"]
 mod wallet;
 
@@ -701,6 +703,17 @@ async fn run_production_fixture() {
     assert_eq!(status, StatusCode::OK, "{login}");
     let access = login["data"]["access_token"].as_str().unwrap();
     let mut revision = 0;
+    model_access::verify(
+        &router,
+        &state,
+        &db,
+        &capture,
+        admin_access,
+        access,
+        group["state"]["id"].as_i64().unwrap(),
+        &mut revision,
+    )
+    .await;
 
     // Missing/disabled policy preserves the original generation behavior.
     let original = conversation(MODEL, "synthetic-disabled-secret");

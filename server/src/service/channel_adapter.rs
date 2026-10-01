@@ -108,7 +108,10 @@ impl ChannelRequestTarget {
     }
 }
 
-fn append_segments(root: &mut Url, segments: &[&str]) -> Result<(), ChannelAdapterError> {
+pub(crate) fn append_segments(
+    root: &mut Url,
+    segments: &[&str],
+) -> Result<(), ChannelAdapterError> {
     let mut path = root
         .path_segments_mut()
         .map_err(|_| ChannelAdapterError::InvalidApiRoot)?;

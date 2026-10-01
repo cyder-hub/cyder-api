@@ -105,7 +105,7 @@ function tierBasisLabel(scene: SelfScenePrice): string | null {
             <SelfPriceMatrix :scene="scene" />
           </template>
         </section>
-        <p v-if="data.scenes.some((scene) => scene.status === 'METERED')" class="border-t border-gray-100 pt-2 text-xs text-gray-500">{{ t("selfModels.priceNote") }}</p>
+        <p class="border-t border-gray-100 pt-2 text-xs text-gray-500">{{ t("selfModels.priceNote") }}</p>
       </template>
     </PopoverContent>
   </Popover>

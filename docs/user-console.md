@@ -20,8 +20,12 @@ an active Group's `ALLOW` default grants access; otherwise access is denied.
 Rule order does not matter. Provider and physical Model matches share one
 physical decision. A direct name requires that physical decision and the
 physical Model's direct-access flag. A Logical name, including a derived
-suffix, requires **both** its Logical decision and its target's physical
-decision, though different Groups may grant the two layers. A User with no
+suffix, requires its own explicit or effective default `ALLOW`. It passes
+through a target's silent denial, but an explicit Provider or physical Model
+`DENY` still blocks it. A physical grant never grants a Logical name in reverse;
+a Logical grant never opens physical direct access or independently authorizes
+an image tool. Rebinding follows the new target for new requests while dispatched
+requests retain their frozen identity. A User with no
 active Group is denied model access. Current authorization never reads the
 retained historical per-Key ACL rows.
 
@@ -84,9 +88,22 @@ is a convenience, not a credential or proof of public reachability.
 My records reads retained requests by current User identity, even when the
 Key is revoked or a current model is deleted or no longer authorized. Its
 filters and detail are historical evidence, not a current access decision.
-A missing record and another User's record both return 404. Token and cost
-evidence retain explicit unknown states; actual wallet debit is distinguished
-from frozen original-currency valuation.
+A missing record and another User's record both return 404. Token and wallet
+evidence retain explicit unknown states. Detail returns only frozen
+wallet-participating `wallet_pricing_components`, with original-currency lines,
+adjustment subtotals and recorded settlement/FX evidence. Internal valuation and
+cost-only lines are absent. Lines explain pricing, not per-line debit allocations;
+converted component amounts are not separate ledger transactions. Only
+`summary.consumption` represents the actual wallet debit. Missing or inconsistent
+evidence remains partial/unknown, with known values retained. Current Catalog,
+price, FX or Key changes never rewrite this historical explanation.
+
+The model directory classifies only authorized main-call scenes. A free label means
+**no wallet debit for the main call**; image tools follow their own configuration
+separately, without promising tool availability, authorization or a mandatory fee.
+Free rows also expose this price explanation. A wallet-enabled scene without a
+usable price remains price-unavailable, and a missing main-scene policy is unknown;
+neither is converted to a free price or zero charge.
 
 Record detail also shows the immutable sensitive-content summary when present:
 frozen policy revision, safe rule IDs, actual replacement/restoration counts and
@@ -114,3 +131,7 @@ Artifact storage.
 For deployment and migration, see [Deployment](deployment.md) and
 [User foundation](user-foundation.md). API details, response shapes and errors
 are in [self account OpenAPI](openapi/self-account.openapi.yaml).
+
+Administrator discovery, default model addition, name editing, price simulation
+and limited batch switches are described in [Model management](model-management.md).
+They require `/api/admin/*` access and are not personal-console operations.

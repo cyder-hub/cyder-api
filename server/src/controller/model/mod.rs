@@ -25,6 +25,8 @@ use cyder_domain::{
     },
 };
 
+mod batch;
+
 fn default_true() -> bool {
     true
 }
@@ -210,6 +212,7 @@ pub(super) fn create_model_controller_router() -> StateRouter {
     create_state_router().nest(
         "/model",
         create_state_router()
+            .merge(batch::router())
             .route("/", post(insert_model))
             .route("/list", get(list_models))
             .route(

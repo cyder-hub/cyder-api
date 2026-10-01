@@ -149,6 +149,20 @@ pub(crate) fn usage(input: Option<u64>, output: Option<u64>) -> RequestUsageFact
 }
 
 #[test]
+fn retained_price_calculation_canonical_golden() {
+    let fact =
+        rate_cost_fact_v6(&usage(Some(7), Some(3)), &context(AccountingMode::CostOnly)).unwrap();
+    assert_eq!(
+        serde_json::to_value(&fact).unwrap(),
+        serde_json::from_str::<serde_json::Value>(include_str!(
+            "../goldens/v6-price-calculation.json"
+        ))
+        .unwrap(),
+        "pre-extraction retained fact, including canonical digests"
+    );
+}
+
+#[test]
 fn all_modes_value_identically_without_wallet_fx_and_keep_different_fingerprints() {
     let mut digests = BTreeSet::new();
     for mode in AccountingMode::ALL {

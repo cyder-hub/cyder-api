@@ -492,12 +492,16 @@ async fn timeout_keeps_permit_in_blocking_job_until_actual_completion_then_recov
     assert_eq!(overloaded.status(), StatusCode::SERVICE_UNAVAILABLE);
     control.release();
     finished_rx.await.expect("blocking encoder should finish");
-    for _ in 0..100 {
-        if exporter.available_encode_permits() == 1 {
-            break;
+    // The encoder sends finished before its caller drops the owned permit.
+    // Yield counts do not synchronize with that separate OS thread under load.
+    tokio::time::resume();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while exporter.available_encode_permits() == 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
-        tokio::task::yield_now().await;
-    }
+    })
+    .await
+    .expect("completed blocking job should release its permit");
     assert_eq!(exporter.available_encode_permits(), 1);
     let recovered = app
         .oneshot(request("/metrics"))

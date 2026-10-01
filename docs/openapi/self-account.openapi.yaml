@@ -1,12 +1,18 @@
 openapi: 3.1.0
 info:
   title: Cyder Self Account API
-  version: 2.0.0-self-boundary
+  version: 2.2.0-sensitive-content-summary
   description: >-
     Session-bound account surface shared by the administrator and ordinary Users.
     Every self resource is scoped to the live access session and current User row;
     clients cannot choose an owner. Responses use {code: 0, data} and
     Cache-Control: no-store.
+    Sensitive-content policies are plaintext only within the owning browser
+    session, shared by all that User's Keys, and disabled by default. Preview
+    uses the submitted draft without Provider calls or persisted request facts.
+externalDocs:
+  description: Coverage, marker ambiguity, fixed budgets, encrypted policy and actual Artifact boundaries
+  url: ../sensitive-content.md
 servers:
   - url: /
 security:
@@ -15,6 +21,8 @@ x-cyder-browser-boundary:
   requiredHeaders: [Origin, Sec-Fetch-Site, X-Cyder-Auth]
   authHeaderValue: '1'
   postContentType: application/json
+  mutatingMethods: [POST, PUT, PATCH, DELETE]
+  mutatingContentType: application/json
 x-cyder-self-scope:
   subject: live access session joined to current enabled User
   ownerParameters: forbidden
@@ -198,6 +206,73 @@ paths:
         '400': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/me/sensitive-content:
+    get:
+      operationId: getOwnSensitiveContent
+      description: >-
+        Returns the complete plaintext policy of the live User, revision, static
+        preset catalog, visible Provider options, fixed limits and validation
+        hints. Missing policy is revision 0 without inserting a row. Query
+        parameters are rejected. Secrets may be displayed only in this session;
+        clients must keep them in page memory and discard stale account responses.
+      responses:
+        '200': { description: Own policy, content: { application/json: { schema: { $ref: '#/components/schemas/SensitivePolicyEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+    put:
+      operationId: saveOwnSensitiveContent
+      x-cyder-body-limit-bytes: 1048576
+      x-cyder-no-automatic-replay: true
+      description: >-
+        Full draft with revision CAS. The session chooses the User; owner fields
+        and query parameters are forbidden. Existing entries keep their UUID;
+        new entries omit id or use null for a server UUID. The server derives
+        final_target and rejects client-supplied targets. On 409 reload before
+        editing again. On an uncertain 503 read back revision before another
+        manual save; do not automatically replay. Browser boundary headers also
+        apply to PUT. Other self/auth routes keep their 4096-byte body limit.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SaveSensitivePolicy' }
+      responses:
+        '200': { description: Committed and published policy, content: { application/json: { schema: { $ref: '#/components/schemas/SensitivePolicyEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '413': { $ref: '#/components/responses/Error' }
+        '500': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/me/sensitive-content/preview:
+    post:
+      operationId: previewOwnSensitiveContent
+      x-cyder-body-limit-bytes: 2097152
+      description: >-
+        Runs the same matching, conflict, replacement and request-local restore
+        core on the submitted draft and text. provider_id null simulates an
+        included Provider; a positive id only evaluates the draft exclusion set.
+        No Provider connection, policy save, request/usage/cost fact or Artifact
+        is created. BLOCKED is a successful preview result with no result text.
+        Invalid policy, overlap, collision or processing limits are safe 400
+        errors; capacity/busy is 503. Result text is at most 1 MiB UTF-8. The
+        returned restored text demonstrates current-map restoration, including
+        CUSTOM ambiguity; it cannot prove model preservation of the marker.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PreviewSensitivePolicy' }
+      responses:
+        '200': { description: Current draft simulation, content: { application/json: { schema: { $ref: '#/components/schemas/SensitivePreviewEnvelope' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '413': { $ref: '#/components/responses/Error' }
+        '500': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
@@ -446,12 +521,242 @@ components:
     RecordDetail:
       type: object
       additionalProperties: false
-      required: [summary, usage_quantities, valuation_lines]
+      required: [summary, usage_quantities, valuation_lines, sensitive_content]
       properties:
         summary: { $ref: '#/components/schemas/RecordSummary' }
+        sensitive_content:
+          description: Immutable safe request evaluation; null means retained history has no protection record.
+          oneOf: [{ type: 'null' }, { $ref: '#/components/schemas/SensitiveContentSummaryV1' }]
         usage_quantities: { type: array, items: { type: object, required: [component_ordinal, measure, direction, modality, cache_kind, purpose, availability, quantity], properties: { component_ordinal: { type: integer, format: int64 }, measure: { type: string }, direction: { type: string }, modality: { type: string }, cache_kind: { type: string }, purpose: { type: string }, availability: { type: string }, quantity: { type: [integer, 'null'], format: int64 } } } }
         valuation_lines: { type: array, description: Frozen original-currency valuation, not an allocation of the wallet debit., items: { type: object, required: [component_ordinal, currency, selector_kind, measure, direction, modality, cache_kind, purpose, quantity, pricing_quantity, unit_amount, amount], properties: { component_ordinal: { type: integer, format: int64 }, currency: { type: string }, selector_kind: { type: string }, measure: { type: [string, 'null'] }, direction: { type: [string, 'null'] }, modality: { type: [string, 'null'] }, cache_kind: { type: [string, 'null'] }, purpose: { type: [string, 'null'] }, quantity: { type: integer, format: int64 }, pricing_quantity: { type: integer, format: int64 }, unit_amount: { type: string }, amount: { type: string } } } }
     RecordPageEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/RecordPage' } } }
     RecordOptionsEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/RecordOptions' } } }
     RecordDetailEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/RecordDetail' } } }
     EmptyEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { type: 'null' } } }
+    SensitiveContentSummaryV1:
+      type: object
+      additionalProperties: false
+      required: [schema_version, request_id, user_id, provider_id, policy_revision, catalog_version, status, candidates, replacements, mappings, restorations, failure_reason, rules]
+      description: Independently hashed adjunct, at most 64 KiB; contains no word, marker, original, target, affix or free text.
+      properties:
+        schema_version: { const: 1 }
+        request_id: { type: string, format: uuid }
+        user_id: { type: integer, format: int64, minimum: 1 }
+        provider_id: { type: [integer, 'null'], format: int64, minimum: 1 }
+        policy_revision: { type: [integer, 'null'], format: int64, minimum: 0 }
+        catalog_version: { type: integer, minimum: 1 }
+        status: { type: string, enum: [NOT_APPLICABLE, NOT_EVALUATED, DISABLED, PROVIDER_EXCLUDED, EVALUATED, BLOCKED, FAILED, CANCELLED] }
+        candidates: { type: integer, minimum: 0, maximum: 65536 }
+        replacements: { type: integer, minimum: 0, maximum: 65536 }
+        mappings: { type: integer, minimum: 0, maximum: 4096 }
+        restorations: { type: integer, format: uint64, minimum: 0 }
+        failure_reason:
+          type: [string, 'null']
+          enum: [null, SENSITIVE_CONTENT_BLOCKED, SENSITIVE_CONTENT_RULE_CONFLICT, SENSITIVE_CONTENT_REPLACEMENT_COLLISION, SENSITIVE_CONTENT_LIMIT_EXCEEDED, SENSITIVE_CONTENT_POLICY_UNAVAILABLE, SENSITIVE_CONTENT_BUSY, SENSITIVE_CONTENT_PROCESSING_FAILED]
+        rules:
+          type: array
+          maxItems: 107
+          items:
+            type: object
+            additionalProperties: false
+            required: [rule_id, action, candidates, replacements]
+            properties:
+              rule_id:
+                oneOf:
+                  - type: object
+                    additionalProperties: false
+                    required: [kind, id]
+                    properties:
+                      kind: { const: PRESET }
+                      id: { $ref: '#/components/schemas/SensitivePresetId' }
+                  - type: object
+                    additionalProperties: false
+                    required: [kind, id]
+                    properties:
+                      kind: { const: EXACT }
+                      id: { type: string, format: uuid }
+              action: { type: string, enum: [BLOCK, REPLACE] }
+              candidates: { type: integer, minimum: 0, maximum: 65536 }
+              replacements: { type: integer, minimum: 0, maximum: 65536 }
+    SensitivePresetId:
+      type: string
+      enum: [private_key, openai_api_key, anthropic_api_key, google_api_key, github_token, gitlab_token, aws_access_key_id]
+    SensitiveHash:
+      type: object
+      additionalProperties: false
+      description: Unsalted SHA-256 lowercase hex prefix. Both affixes blank select the preset defaults (exact default TEXT_HIDDEN_BY_CYDER_ and _END); otherwise both submitted affixes are used literally. Final target at most 256 UTF-8 bytes.
+      properties:
+        prefix: { type: string, default: '', x-cyder-max-utf8-bytes: 128 }
+        suffix: { type: string, default: '', x-cyder-max-utf8-bytes: 128 }
+        digest_length: { type: integer, enum: [8, 16, 24, 32, 64], default: 16 }
+    SensitiveReplacement:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [mode, text]
+          properties:
+            mode: { const: CUSTOM }
+            text: { type: string, minLength: 1, x-cyder-max-utf8-bytes: 256 }
+        - type: object
+          additionalProperties: false
+          required: [mode]
+          properties:
+            mode: { const: HASH }
+            prefix: { type: string, default: '', x-cyder-max-utf8-bytes: 128 }
+            suffix: { type: string, default: '', x-cyder-max-utf8-bytes: 128 }
+            digest_length: { type: integer, enum: [8, 16, 24, 32, 64], default: 16 }
+      description: CUSTOM has no hash fields and is exact-rule-only. Empty or ASCII alphanumeric original/custom text shorter than 8 bytes is rejected; other low complexity text is allowed with hints. Matching is case-sensitive literal substring without trimming or normalization.
+    SensitivePresetRule:
+      type: object
+      additionalProperties: false
+      required: [rule_id]
+      properties:
+        rule_id: { $ref: '#/components/schemas/SensitivePresetId' }
+        enabled: { type: boolean, default: false }
+        action: { type: string, enum: [BLOCK, REPLACE], default: REPLACE }
+        hash: { $ref: '#/components/schemas/SensitiveHash' }
+    SensitiveExactDraft:
+      type: object
+      additionalProperties: false
+      required: [original]
+      properties:
+        id: { type: [string, 'null'], format: uuid, description: Canonical non-nil UUID of an existing entry or null for a new entry }
+        enabled: { type: boolean, default: true }
+        action: { type: string, enum: [BLOCK, REPLACE], default: REPLACE }
+        original: { type: string, minLength: 1, x-cyder-max-utf8-bytes: 256 }
+        replacement: { $ref: '#/components/schemas/SensitiveReplacement' }
+    SensitiveExactSaved:
+      type: object
+      additionalProperties: false
+      required: [id, enabled, action, original, replacement, final_target]
+      properties:
+        id: { type: string, format: uuid }
+        enabled: { type: boolean }
+        action: { type: string, enum: [BLOCK, REPLACE] }
+        original: { type: string, x-cyder-max-utf8-bytes: 256 }
+        replacement: { $ref: '#/components/schemas/SensitiveReplacement' }
+        final_target: { type: string, x-cyder-max-utf8-bytes: 256, readOnly: true }
+    SensitiveDraft:
+      type: object
+      additionalProperties: false
+      required: [presets, exact_rules, excluded_provider_ids]
+      properties:
+        presets: { type: array, minItems: 7, maxItems: 7, items: { $ref: '#/components/schemas/SensitivePresetRule' }, description: Each of the seven supported IDs exactly once }
+        exact_rules: { type: array, maxItems: 100, items: { $ref: '#/components/schemas/SensitiveExactDraft' }, description: Includes disabled entries; unique original text and identities }
+        excluded_provider_ids: { type: array, uniqueItems: true, items: { type: integer, format: int64, minimum: 1 } }
+    SensitiveSavedPolicy:
+      type: object
+      additionalProperties: false
+      required: [format_version, presets, exact_rules, excluded_provider_ids]
+      properties:
+        format_version: { const: 1 }
+        presets: { type: array, minItems: 7, maxItems: 7, items: { $ref: '#/components/schemas/SensitivePresetRule' } }
+        exact_rules: { type: array, maxItems: 100, items: { $ref: '#/components/schemas/SensitiveExactSaved' } }
+        excluded_provider_ids: { type: array, uniqueItems: true, items: { type: integer, format: int64, minimum: 1 } }
+    SaveSensitivePolicy:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, draft_policy]
+      properties:
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+        draft_policy: { $ref: '#/components/schemas/SensitiveDraft' }
+    PreviewSensitivePolicy:
+      type: object
+      additionalProperties: false
+      required: [text, draft_policy]
+      properties:
+        text: { type: string, x-cyder-max-utf8-bytes: 65536 }
+        draft_policy: { $ref: '#/components/schemas/SensitiveDraft' }
+        provider_id: { type: [integer, 'null'], format: int64, minimum: 1, default: null }
+    SensitiveWarning:
+      type: object
+      additionalProperties: false
+      required: [rule_id, field, code]
+      properties:
+        rule_id: { type: string, format: uuid }
+        field: { type: string, enum: [ORIGINAL, CUSTOM_TARGET] }
+        code: { type: string, enum: [SHORT_UNICODE, ALL_WHITESPACE, FEW_DISTINCT_CHARACTERS, ALL_LETTERS, ALL_DIGITS, TARGET_CONTAINS_ORIGINAL] }
+    SensitivePresetDescriptor:
+      type: object
+      additionalProperties: false
+      required: [rule_id, description, format, default_prefix, default_suffix, example]
+      properties:
+        rule_id: { $ref: '#/components/schemas/SensitivePresetId' }
+        description: { type: string }
+        format: { type: string }
+        default_prefix: { type: string }
+        default_suffix: { type: string }
+        example: { type: string, description: Static synthetic example }
+    SensitiveLimits:
+      type: object
+      additionalProperties: false
+      required: [exact_rules, exact_text_bytes, target_bytes, affix_bytes, candidates, mappings, mapping_bytes, preview_input_bytes, preview_output_bytes, policy_http_body_bytes, preview_http_body_bytes, digest_lengths, exact_default_prefix, default_suffix, default_digest_length]
+      properties:
+        exact_rules: { const: 100 }
+        exact_text_bytes: { const: 256 }
+        target_bytes: { const: 256 }
+        affix_bytes: { const: 128 }
+        candidates: { const: 65536 }
+        mappings: { const: 4096 }
+        mapping_bytes: { const: 8388608 }
+        preview_input_bytes: { const: 65536 }
+        preview_output_bytes: { const: 1048576 }
+        policy_http_body_bytes: { const: 1048576 }
+        preview_http_body_bytes: { const: 2097152 }
+        digest_lengths: { type: array, items: { type: integer, enum: [8, 16, 24, 32, 64] } }
+        exact_default_prefix: { const: TEXT_HIDDEN_BY_CYDER_ }
+        default_suffix: { const: _END }
+        default_digest_length: { const: 16 }
+    SensitivePolicyView:
+      type: object
+      additionalProperties: false
+      required: [revision, policy, catalog_version, catalog, providers, limits, warnings]
+      properties:
+        revision: { type: integer, format: int64, minimum: 0 }
+        policy: { $ref: '#/components/schemas/SensitiveSavedPolicy' }
+        catalog_version: { const: 1 }
+        catalog: { type: array, minItems: 7, maxItems: 7, items: { $ref: '#/components/schemas/SensitivePresetDescriptor' } }
+        providers: { type: array, items: { type: object, additionalProperties: false, required: [id, key, name], properties: { id: { type: integer, format: int64 }, key: { type: string }, name: { type: string } } } }
+        limits: { $ref: '#/components/schemas/SensitiveLimits' }
+        warnings: { type: array, items: { $ref: '#/components/schemas/SensitiveWarning' } }
+    SensitiveRuleIdentity:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [kind, id]
+          properties:
+            kind: { const: PRESET }
+            id: { $ref: '#/components/schemas/SensitivePresetId' }
+        - type: object
+          additionalProperties: false
+          required: [kind, id]
+          properties:
+            kind: { const: EXACT }
+            id: { type: string, format: uuid }
+    SensitiveRuleCount:
+      type: object
+      additionalProperties: false
+      required: [rule_id, action, candidates, replacements]
+      properties:
+        rule_id: { $ref: '#/components/schemas/SensitiveRuleIdentity' }
+        action: { type: string, enum: [BLOCK, REPLACE] }
+        candidates: { type: integer, minimum: 0 }
+        replacements: { type: integer, minimum: 0 }
+    SensitivePreview:
+      type: object
+      additionalProperties: false
+      required: [outcome, status, result_text, restored_text, candidates, replacements, mappings, restorations, rules, warnings, failure_reason]
+      properties:
+        outcome: { type: string, enum: [DISABLED, PROVIDER_EXCLUDED, UNMATCHED, REPLACED, BLOCKED] }
+        status: { type: string, enum: [DISABLED, PROVIDER_EXCLUDED, EVALUATED, BLOCKED] }
+        result_text: { type: [string, 'null'], x-cyder-max-utf8-bytes: 1048576 }
+        restored_text: { type: [string, 'null'], x-cyder-max-utf8-bytes: 1048576 }
+        candidates: { type: integer, minimum: 0, maximum: 65536 }
+        replacements: { type: integer, minimum: 0 }
+        mappings: { type: integer, minimum: 0, maximum: 4096 }
+        restorations: { type: integer, minimum: 0 }
+        rules: { type: array, maxItems: 107, items: { $ref: '#/components/schemas/SensitiveRuleCount' } }
+        warnings: { type: array, items: { $ref: '#/components/schemas/SensitiveWarning' } }
+        failure_reason: { type: [string, 'null'], enum: [SENSITIVE_CONTENT_BLOCKED, null] }
+    SensitivePolicyEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/SensitivePolicyView' } } }
+    SensitivePreviewEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/SensitivePreview' } } }

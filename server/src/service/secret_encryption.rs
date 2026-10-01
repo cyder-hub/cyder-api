@@ -54,10 +54,13 @@ pub struct SecretPreparationSummary {
     pub downstream: SecretRotationSummary,
     pub provider: SecretRotationSummary,
     pub manager_totp: ManagerTotpPreparationSummary,
+    pub sensitive_content: SecretRotationSummary,
 }
 
 #[derive(Error)]
 pub enum SecretPreparationError {
+    #[error("sensitive policy preparation failed for user_id={user_id}, reason={reason}")]
+    SensitivePolicy { user_id: i64, reason: &'static str },
     #[error("Secret preparation failed: current key unavailable")]
     CurrentKeyUnavailable,
     #[error("failed to re-encrypt downstream API key secret")]
@@ -170,6 +173,11 @@ pub enum SecretDomain {
     ProviderApiKey(i64),
     UserTotp(i64),
     ManagerTotp(i64),
+    UserSensitiveContentPolicy {
+        user_id: i64,
+        policy_revision: i64,
+        payload_format_version: u32,
+    },
 }
 
 impl SecretDomain {
@@ -189,6 +197,11 @@ impl SecretDomain {
                 Ok(Zeroizing::new(b"cyder-secret:v1:manager-totp:0".to_vec()))
             }
             Self::ManagerTotp(_) => Err(SecretEncryptionError::InvalidDomain),
+            Self::UserSensitiveContentPolicy { user_id, policy_revision, payload_format_version }
+                if user_id > 0 && policy_revision > 0 && payload_format_version > 0 => Ok(Zeroizing::new(
+                    format!("cyder-secret:v1:user-sensitive-content-policy:{user_id}:{policy_revision}:{payload_format_version}").into_bytes()
+                )),
+            Self::UserSensitiveContentPolicy { .. } => Err(SecretEncryptionError::InvalidDomain),
         }
     }
 }
@@ -816,10 +829,32 @@ pub fn prepare_secrets_before_startup(
             provider.rotated += 1;
         }
 
+        #[cfg(test)]
+        let sensitive_content = if transaction.sensitive_content_schema_present()? {
+            prepare_sensitive_content_in_transaction(
+                transaction,
+                &current_key,
+                &current_fingerprint,
+                previous_key.as_ref(),
+                previous_fingerprint.as_ref(),
+            )?
+        } else {
+            SecretRotationSummary::default()
+        };
+        #[cfg(not(test))]
+        let sensitive_content = prepare_sensitive_content_in_transaction(
+            transaction,
+            &current_key,
+            &current_fingerprint,
+            previous_key.as_ref(),
+            previous_fingerprint.as_ref(),
+        )?;
+
         Ok(SecretPreparationSummary {
             downstream,
             provider,
             manager_totp,
+            sensitive_content,
         })
     });
     match result {
@@ -830,6 +865,77 @@ pub fn prepare_secrets_before_startup(
         Err(StartupSecretTransactionError::Persistence(error)) => Err(error.into()),
         Err(StartupSecretTransactionError::Operation(error)) => Err(error),
     }
+}
+
+fn prepare_sensitive_content_in_transaction(
+    transaction: &mut cyder_database::startup::StartupSecretStore<'_>,
+    current_key: &SecretEncryptionKey,
+    current_fingerprint: &KeyFingerprint,
+    previous_key: Option<&SecretEncryptionKey>,
+    previous_fingerprint: Option<&KeyFingerprint>,
+) -> Result<SecretRotationSummary, SecretTransactionError> {
+    let mut summary = SecretRotationSummary::default();
+    let mut last_user_id = 0;
+    loop {
+        let rows = transaction.load_sensitive_content_policies_after(last_user_id)?;
+        if rows.is_empty() {
+            break;
+        }
+        for row in rows {
+            let user_id = row.user_id;
+            last_user_id = user_id;
+            let failure = |reason| {
+                SecretTransactionError::Operation(SecretPreparationError::SensitivePolicy {
+                    user_id,
+                    reason,
+                })
+            };
+            let domain = SecretDomain::UserSensitiveContentPolicy {
+                user_id,
+                policy_revision: row.policy_revision,
+                payload_format_version: row.payload_format_version as u32,
+            };
+            let encrypted = EncryptedSecret::from_stored_envelope(row.secret.clone())
+                .map_err(|_| failure("invalid_format"))?;
+            let (key, rotate) = if row.secret.key_fingerprint() == current_fingerprint.as_str() {
+                (current_key, false)
+            } else if let Some(key) = previous_key.filter(|_| {
+                previous_fingerprint.is_some_and(|fp| fp.as_str() == row.secret.key_fingerprint())
+            }) {
+                (key, true)
+            } else {
+                return Err(failure("unknown_key"));
+            };
+            let plaintext =
+                decrypt_with_key(key, domain, &encrypted).map_err(|_| failure("decrypt_failed"))?;
+            // Disabled policies are checked too; corrupt dictionaries never
+            // become default-empty policies or unavailable-preserved credentials.
+            cyder_domain::sensitive_content::SensitivePolicy::decode(plaintext.expose().as_bytes())
+                .map_err(|_| failure("invalid_policy"))?;
+            if !rotate {
+                summary.current += 1;
+                continue;
+            }
+            let replacement = encrypt_with_key(current_key, domain, &plaintext)
+                .map_err(|_| failure("encrypt_failed"))?;
+            let changed = transaction
+                .rotate_sensitive_content_policy(
+                    cyder_database::startup::SensitivePolicySecretRotation {
+                        user_id,
+                        policy_revision: row.policy_revision,
+                        payload_format_version: row.payload_format_version,
+                        expected: row.secret,
+                        replacement: replacement.to_stored_envelope(),
+                    },
+                )
+                .map_err(|_| failure("write_failed"))?;
+            if changed != 1 {
+                return Err(failure("concurrent_change"));
+            }
+            summary.rotated += 1;
+        }
+    }
+    Ok(summary)
 }
 
 /// Isolated User TOTP preparation for migration tests. Production runs the
@@ -1166,6 +1272,71 @@ mod tests {
             service.decrypt_current(SecretDomain::DownstreamApiKey(42), &first),
             Err(SecretEncryptionError::DecryptFailed)
         ));
+    }
+
+    #[test]
+    fn sensitive_content_aad_binds_user_revision_format_and_secret_domain() {
+        let service = SecretEncryptionService::from_config(&recoverable_config());
+        let domain = SecretDomain::UserSensitiveContentPolicy {
+            user_id: 41,
+            policy_revision: 2,
+            payload_format_version: 1,
+        };
+        let plain = SensitiveSecret::new("synthetic-sensitive-policy-payload".into());
+        let encrypted = service.encrypt_current(domain, &plain).unwrap();
+        assert_eq!(
+            service
+                .decrypt_current(domain, &encrypted)
+                .unwrap()
+                .expose(),
+            plain.expose()
+        );
+        for domain in [
+            SecretDomain::UserSensitiveContentPolicy {
+                user_id: 42,
+                policy_revision: 2,
+                payload_format_version: 1,
+            },
+            SecretDomain::UserSensitiveContentPolicy {
+                user_id: 41,
+                policy_revision: 3,
+                payload_format_version: 1,
+            },
+            SecretDomain::UserSensitiveContentPolicy {
+                user_id: 41,
+                policy_revision: 2,
+                payload_format_version: 2,
+            },
+            SecretDomain::ProviderApiKey(41),
+        ] {
+            assert_eq!(
+                service.decrypt_current(domain, &encrypted).unwrap_err(),
+                SecretEncryptionError::DecryptFailed
+            );
+        }
+        for domain in [
+            SecretDomain::UserSensitiveContentPolicy {
+                user_id: 0,
+                policy_revision: 2,
+                payload_format_version: 1,
+            },
+            SecretDomain::UserSensitiveContentPolicy {
+                user_id: 41,
+                policy_revision: 0,
+                payload_format_version: 1,
+            },
+            SecretDomain::UserSensitiveContentPolicy {
+                user_id: 41,
+                policy_revision: 2,
+                payload_format_version: 0,
+            },
+        ] {
+            assert_eq!(
+                service.encrypt_current(domain, &plain).unwrap_err(),
+                SecretEncryptionError::InvalidDomain
+            );
+        }
+        assert!(!format!("{domain:?} {plain:?} {encrypted:?}").contains(plain.expose()));
     }
 
     #[test]

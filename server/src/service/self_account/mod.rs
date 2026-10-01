@@ -12,7 +12,8 @@ use thiserror::Error;
 use crate::service::auth::{AuthService, UserMeView, UserSessionError};
 use crate::service::{
     catalog::CatalogService, secret_encryption::SecretEncryptionService,
-    user_keys::UserKeyCommandService, user_model_access::UserModelAccessService,
+    sensitive_content::SensitiveContentService, user_keys::UserKeyCommandService,
+    user_model_access::UserModelAccessService,
 };
 
 mod catalog;
@@ -20,11 +21,13 @@ mod home;
 mod keys;
 mod pricing;
 mod records;
+mod sensitive_content;
 pub(crate) use catalog::{ModelBillingClass, SelfModelPage, SelfModelQuery};
 pub(crate) use home::{SelfHomeStatistics, SelfOverview};
 pub(crate) use keys::{CreateSelfKey, SelfKeyError, SelfKeyIssued, SelfKeyPage};
 pub(crate) use pricing::SelfModelPrices;
 pub(crate) use records::{SelfRecordDetail, SelfRecordFilters, SelfRecordOptions, SelfRecordPage};
+pub(crate) use sensitive_content::SelfSensitiveContentError;
 
 #[derive(Clone, Debug)]
 pub(crate) struct SelfSubject {
@@ -61,6 +64,7 @@ pub(crate) struct SelfAccountService {
     key_commands: UserKeyCommandService,
     catalog: Arc<CatalogService>,
     model_access: Arc<UserModelAccessService>,
+    sensitive_content: Arc<SensitiveContentService>,
 }
 
 impl SelfAccountService {
@@ -71,6 +75,7 @@ impl SelfAccountService {
         key_commands: UserKeyCommandService,
         catalog: Arc<CatalogService>,
         model_access: Arc<UserModelAccessService>,
+        sensitive_content: Arc<SensitiveContentService>,
     ) -> Self {
         Self {
             database,
@@ -79,6 +84,7 @@ impl SelfAccountService {
             key_commands,
             catalog,
             model_access,
+            sensitive_content,
         }
     }
 

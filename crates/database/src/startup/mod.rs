@@ -8,6 +8,7 @@ pub(crate) use connection::StartupDatabaseBackend;
 pub use connection::StartupDatabaseConnection;
 pub use secrets::{
     DownstreamSecretRotation, ManagerTotpSecretRotation, ProviderSecretRotation,
-    StartupSecretStore, StartupSecretTransactionError, StoredManagerTotpSecret,
-    StoredUserTotpSecret, UserTotpSecretRotation, with_startup_secret_transaction,
+    SensitivePolicySecretRotation, StartupSecretStore, StartupSecretTransactionError,
+    StoredManagerTotpSecret, StoredUserTotpSecret, UserTotpSecretRotation,
+    with_startup_secret_transaction,
 };

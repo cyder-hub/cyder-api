@@ -498,6 +498,11 @@ pub(crate) fn request_completion_level(
             | ProxyErrorCode::RequestBodyTooLargeError
             | ProxyErrorCode::UnsupportedCapabilityError
             | ProxyErrorCode::RequestPatchConflictError
+            | ProxyErrorCode::SensitiveContentBlocked
+            | ProxyErrorCode::SensitiveContentRuleConflict
+            | ProxyErrorCode::SensitiveContentReplacementCollision
+            | ProxyErrorCode::SensitiveContentLimitExceeded
+            | ProxyErrorCode::SensitiveContentBusy
             | ProxyErrorCode::RateLimitError
             | ProxyErrorCode::ConcurrencyLimitError
             | ProxyErrorCode::QuotaExhaustedError
@@ -507,11 +512,12 @@ pub(crate) fn request_completion_level(
             | ProxyErrorCode::GatewayShutdownError
             | ProxyErrorCode::ImageCapacityUnavailable,
         )) => StructuredEventLevel::Info,
-        Some(RequestCompletionError::Proxy(ProxyErrorCode::ServerError)) => {
-            StructuredEventLevel::Error
-        }
+        Some(RequestCompletionError::Proxy(
+            ProxyErrorCode::ServerError | ProxyErrorCode::SensitiveContentProcessingFailed,
+        )) => StructuredEventLevel::Error,
         Some(RequestCompletionError::Proxy(
             ProxyErrorCode::BillingServiceUnavailable
+            | ProxyErrorCode::SensitiveContentPolicyUnavailable
             | ProxyErrorCode::ProtocolTransformError
             | ProxyErrorCode::ProviderConfigurationError
             | ProxyErrorCode::DownstreamSendError

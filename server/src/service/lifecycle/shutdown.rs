@@ -129,12 +129,23 @@ pub(super) async fn run(
     };
 
     phase_started(lifecycle, PersistenceShutdownPhase::RequestCleanup);
-    let cleanup = ComponentDrainReport::from(
+    let mut cleanup = ComponentDrainReport::from(
         app_state
             .infra()
             .drain_request_cleanup_tasks_until(cleanup_deadline)
             .await,
     );
+    // Sensitive-content jobs are owned by AppState, including saves whose
+    // browser waiter disappeared. Drain them before persistence and DB closure.
+    if !app_state
+        .sensitive_content()
+        .close_and_drain_until(cleanup_deadline)
+        .await
+    {
+        cleanup.completed = false;
+        cleanup.timed_out = true;
+        cleanup.unfinished = cleanup.unfinished.saturating_add(1);
+    }
     phase_completed(lifecycle, PersistenceShutdownPhase::RequestCleanup, cleanup);
     report.record(cleanup);
 

@@ -3,6 +3,8 @@
 use cyder_domain::request_evidence::*;
 
 mod completion;
+pub(crate) mod sensitive_content;
+pub(crate) use sensitive_content::SensitiveEvaluation;
 pub(crate) mod finalizer;
 pub(crate) mod handle;
 pub(crate) mod transform;

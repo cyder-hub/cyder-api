@@ -6,6 +6,7 @@ pub mod images_bridge;
 pub mod newapi_images;
 pub mod openrouter_images;
 pub mod responses_image_tool;
+pub mod sensitive_content;
 pub mod siliconflow_images;
 mod sse;
 mod transform;

@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Cyder Manager Request Record API
-  version: 1.0.0-home-usage
-  description: Current RequestRecord query for retained V17–V19 and newly written V20 User-attributed evidence, diagnostics V3, exact valuation and ledger debit, USD amount kinds, image specification provenance, and Artifact V4 contract.
+  version: 1.1.0-sensitive-content-summary
+  description: Current RequestRecord query for retained V17–V19 and newly written V20 User-attributed evidence, diagnostics V3, exact valuation and ledger debit, USD amount kinds, image specification provenance, Artifact V4, and the independently hashed SensitiveContentSummaryV1 adjunct. Historical absence is null; no policy plaintext or restore map is exposed.
 x-cyder-diagnostics-event-limit: 128
 servers:
   - url: /
@@ -403,7 +403,7 @@ components:
       allOf:
         - { $ref: "#/components/schemas/RequestSummary" }
         - type: object
-          required: [usage_quantities, image_results, cost_components, cost_lines, credit_settlement, wallet_debit, valuation_usd, wallet_usd, diagnostics]
+          required: [usage_quantities, image_results, cost_components, cost_lines, credit_settlement, wallet_debit, valuation_usd, wallet_usd, diagnostics, sensitive_content]
           properties:
             usage_quantities: { type: array, items: { $ref: "#/components/schemas/UsageQuantity" } }
             image_results: { type: array, items: { $ref: "#/components/schemas/ImageResult" } }
@@ -418,7 +418,58 @@ components:
             wallet_usd:
               oneOf: [{ $ref: "#/components/schemas/UsdProjection" }, { type: "null" }]
             diagnostics: { type: array, items: { $ref: "#/components/schemas/Diagnostic" } }
+            sensitive_content:
+              description: Frozen request fact shared with the self detail. Null means no retained protection record, not disabled or evaluated. Current policy changes do not alter it.
+              oneOf: [{ type: "null" }, { $ref: "#/components/schemas/SensitiveContentSummaryV1" }]
       unevaluatedProperties: false
+    SensitiveContentSummaryV1:
+      type: object
+      additionalProperties: false
+      required: [schema_version, request_id, user_id, provider_id, policy_revision, catalog_version, status, candidates, replacements, mappings, restorations, failure_reason, rules]
+      description: Independently hashed adjunct, at most 64 KiB; contains no word, marker, original, target, affix or free text.
+      properties:
+        schema_version: { const: 1 }
+        request_id: { type: string, format: uuid }
+        user_id: { type: integer, format: int64, minimum: 1 }
+        provider_id: { type: [integer, 'null'], format: int64, minimum: 1 }
+        policy_revision: { type: [integer, 'null'], format: int64, minimum: 0 }
+        catalog_version: { type: integer, minimum: 1 }
+        status: { type: string, enum: [NOT_APPLICABLE, NOT_EVALUATED, DISABLED, PROVIDER_EXCLUDED, EVALUATED, BLOCKED, FAILED, CANCELLED] }
+        candidates: { type: integer, minimum: 0, maximum: 65536 }
+        replacements: { type: integer, minimum: 0, maximum: 65536 }
+        mappings: { type: integer, minimum: 0, maximum: 4096 }
+        restorations: { type: integer, format: uint64, minimum: 0 }
+        failure_reason:
+          type: [string, 'null']
+          enum: [null, SENSITIVE_CONTENT_BLOCKED, SENSITIVE_CONTENT_RULE_CONFLICT, SENSITIVE_CONTENT_REPLACEMENT_COLLISION, SENSITIVE_CONTENT_LIMIT_EXCEEDED, SENSITIVE_CONTENT_POLICY_UNAVAILABLE, SENSITIVE_CONTENT_BUSY, SENSITIVE_CONTENT_PROCESSING_FAILED]
+        rules:
+          type: array
+          maxItems: 107
+          items:
+            type: object
+            additionalProperties: false
+            required: [rule_id, action, candidates, replacements]
+            properties:
+              rule_id:
+                oneOf:
+                  - type: object
+                    additionalProperties: false
+                    required: [kind, id]
+                    properties:
+                      kind: { const: PRESET }
+                      id: { $ref: '#/components/schemas/SensitivePresetId' }
+                  - type: object
+                    additionalProperties: false
+                    required: [kind, id]
+                    properties:
+                      kind: { const: EXACT }
+                      id: { type: string, format: uuid }
+              action: { type: string, enum: [BLOCK, REPLACE] }
+              candidates: { type: integer, minimum: 0, maximum: 65536 }
+              replacements: { type: integer, minimum: 0, maximum: 65536 }
+    SensitivePresetId:
+      type: string
+      enum: [private_key, openai_api_key, anthropic_api_key, google_api_key, github_token, gitlab_token, aws_access_key_id]
     RequestRecordList:
       type: object
       additionalProperties: false

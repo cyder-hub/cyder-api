@@ -233,7 +233,7 @@ struct ExpectedProxyContract {
     retry_after: Option<&'static str>,
 }
 
-const EXPECTED_PROXY_CONTRACTS: [ExpectedProxyContract; 31] = [
+const EXPECTED_PROXY_CONTRACTS: [ExpectedProxyContract; 38] = [
     ExpectedProxyContract {
         code: ProxyErrorCode::AuthenticationError,
         stable_code: "authentication_error",
@@ -593,6 +593,89 @@ const EXPECTED_PROXY_CONTRACTS: [ExpectedProxyContract; 31] = [
         upstream: None,
         retry_after: None,
     },
+    ExpectedProxyContract {
+        code: ProxyErrorCode::SensitiveContentBlocked,
+        stable_code: "SENSITIVE_CONTENT_BLOCKED",
+        status: 400,
+        message: "The request was blocked by your sensitive content policy.",
+        categories: [
+            "invalid_request_error",
+            "invalid_request_error",
+            "invalid_request_error",
+            "INVALID_ARGUMENT",
+        ],
+        upstream: None,
+        retry_after: None,
+    },
+    ExpectedProxyContract {
+        code: ProxyErrorCode::SensitiveContentRuleConflict,
+        stable_code: "SENSITIVE_CONTENT_RULE_CONFLICT",
+        status: 400,
+        message: "Sensitive content rules overlap without containment.",
+        categories: [
+            "invalid_request_error",
+            "invalid_request_error",
+            "invalid_request_error",
+            "INVALID_ARGUMENT",
+        ],
+        upstream: None,
+        retry_after: None,
+    },
+    ExpectedProxyContract {
+        code: ProxyErrorCode::SensitiveContentReplacementCollision,
+        stable_code: "SENSITIVE_CONTENT_REPLACEMENT_COLLISION",
+        status: 400,
+        message: "Sensitive content replacements are ambiguous.",
+        categories: [
+            "invalid_request_error",
+            "invalid_request_error",
+            "invalid_request_error",
+            "INVALID_ARGUMENT",
+        ],
+        upstream: None,
+        retry_after: None,
+    },
+    ExpectedProxyContract {
+        code: ProxyErrorCode::SensitiveContentLimitExceeded,
+        stable_code: "SENSITIVE_CONTENT_LIMIT_EXCEEDED",
+        status: 400,
+        message: "The sensitive content processing limit was exceeded.",
+        categories: [
+            "invalid_request_error",
+            "invalid_request_error",
+            "invalid_request_error",
+            "INVALID_ARGUMENT",
+        ],
+        upstream: None,
+        retry_after: None,
+    },
+    ExpectedProxyContract {
+        code: ProxyErrorCode::SensitiveContentPolicyUnavailable,
+        stable_code: "SENSITIVE_CONTENT_POLICY_UNAVAILABLE",
+        status: 503,
+        message: "The sensitive content policy is temporarily unavailable.",
+        categories: ["server_error", "server_error", "api_error", "UNAVAILABLE"],
+        upstream: None,
+        retry_after: None,
+    },
+    ExpectedProxyContract {
+        code: ProxyErrorCode::SensitiveContentBusy,
+        stable_code: "SENSITIVE_CONTENT_BUSY",
+        status: 503,
+        message: "Sensitive content processing is temporarily at capacity.",
+        categories: ["server_error", "server_error", "api_error", "UNAVAILABLE"],
+        upstream: None,
+        retry_after: None,
+    },
+    ExpectedProxyContract {
+        code: ProxyErrorCode::SensitiveContentProcessingFailed,
+        stable_code: "SENSITIVE_CONTENT_PROCESSING_FAILED",
+        status: 500,
+        message: "The gateway could not process sensitive content.",
+        categories: ["server_error", "server_error", "api_error", "INTERNAL"],
+        upstream: None,
+        retry_after: None,
+    },
 ];
 
 #[derive(Clone, Copy)]
@@ -837,7 +920,7 @@ async fn assert_exact_contract(
 }
 
 #[tokio::test]
-async fn protocol_error_contracts_cover_all_124_proxy_and_8_router_combinations() {
+async fn protocol_error_contracts_cover_all_152_proxy_and_8_router_combinations() {
     assert_eq!(EXPECTED_PROXY_CONTRACTS.len(), ProxyErrorCode::ALL.len());
     assert_eq!(EXPECTED_ROUTER_CONTRACTS.len(), RouterRejection::ALL.len());
     assert_eq!(DownstreamProtocol::ALL.len(), 4);
@@ -866,7 +949,7 @@ async fn protocol_error_contracts_cover_all_124_proxy_and_8_router_combinations(
             proxy_combinations += 1;
         }
     }
-    assert_eq!(proxy_combinations, 124);
+    assert_eq!(proxy_combinations, 152);
 
     let mut router_combinations = 0;
     for (expected, actual_rejection) in EXPECTED_ROUTER_CONTRACTS.iter().zip(RouterRejection::ALL) {

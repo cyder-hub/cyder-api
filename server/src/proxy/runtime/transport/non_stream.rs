@@ -494,6 +494,7 @@ fn record_non_stream_response_transform_diagnostics(
 
 pub(super) async fn handle_non_streaming_response(
     transform_context: &TransformContext,
+    sensitive_service: &crate::service::sensitive_content::SensitiveContentService,
     cancellation: &ProxyCancellationContext,
     evidence_context: Arc<TokioMutex<RequestEvidenceContext>>,
     artifact_store: &dyn ArtifactStore,
@@ -508,6 +509,9 @@ pub(super) async fn handle_non_streaming_response(
     response_visibility: ResponseVisibilityTracker,
     proxy_timeouts: &ProxyTimeoutConfig,
 ) -> Result<ProxyRequestOutcome, ProxyRequestFailure> {
+    let _sensitive_release = crate::proxy::runtime::sensitive_content::SensitiveContentReleaseGuard(
+        evidence_context.lock().await.sensitive_content.clone(),
+    );
     let status_code = response.status();
     let response_headers = response.headers().clone();
     let artifact_content_type = upstream_response_content_type(&response_headers);
@@ -979,7 +983,7 @@ pub(super) async fn handle_non_streaming_response(
                 }
             }
         };
-        let (final_body, application_outcome, mut transform_summary) = match transformed {
+        let (mut final_body, application_outcome, mut transform_summary) = match transformed {
             Ok(output) => output,
             Err(failure) => {
                 let proxy_error =
@@ -1011,6 +1015,62 @@ pub(super) async fn handle_non_streaming_response(
             }
         };
 
+        {
+            let context = evidence_context.lock().await;
+            match application_outcome {
+                ResponseApplicationOutcome::Success => {
+                    context
+                        .evidence
+                        .record_upstream_outcome(cyder_domain::enums::UpstreamOutcome::Succeeded);
+                }
+                ResponseApplicationOutcome::Failed => {
+                    context
+                        .evidence
+                        .record_upstream_outcome(cyder_domain::enums::UpstreamOutcome::Failed);
+                }
+                ResponseApplicationOutcome::Indeterminate => {}
+            }
+        }
+        let sensitive = evidence_context.lock().await.sensitive_content.clone();
+        if let Some(sensitive) = sensitive {
+            match sensitive
+                .restore_body(
+                    sensitive_service,
+                    final_body,
+                    response_mode.protocols().0,
+                    non_stream_response_limits.decoded_body_limit_bytes,
+                    &cancellation,
+                    response_visibility.current(),
+                )
+                .await
+            {
+                Ok(body) => final_body = body,
+                Err(proxy_error) => {
+                    cancellation.try_terminate_error(&proxy_error);
+                    let mut context = evidence_context.lock().await;
+                    context.request_url = Some(url.to_string());
+                    context.llm_status = Some(status_code);
+                    context.completed_at = Some(completed_at);
+                    context.overall_status = if proxy_error.code().is_cancellation() {
+                        RequestEvidenceStatus::Cancelled
+                    } else {
+                        RequestEvidenceStatus::Error
+                    };
+                    apply_final_error_fact(&mut context, &proxy_error);
+                    record_non_stream_response_transform_diagnostics(
+                        &context,
+                        &transform_summary,
+                        None,
+                    );
+                    api_key_request_lease.release().await;
+                    return Err(ProxyRequestFailure {
+                        error: proxy_error,
+                        evidence_context: context.clone(),
+                        final_response_attempted: false,
+                    });
+                }
+            }
+        }
         if buffered_images_json_to_sse {
             downstream_response_headers.insert(
                 CONTENT_TYPE,
@@ -1034,19 +1094,6 @@ pub(super) async fn handle_non_streaming_response(
 
         let mut context = evidence_context.lock().await;
         record_non_stream_response_transform_diagnostics(&context, &transform_summary, None);
-        match application_outcome {
-            ResponseApplicationOutcome::Success => {
-                context
-                    .evidence
-                    .record_upstream_outcome(cyder_domain::enums::UpstreamOutcome::Succeeded);
-            }
-            ResponseApplicationOutcome::Failed => {
-                context
-                    .evidence
-                    .record_upstream_outcome(cyder_domain::enums::UpstreamOutcome::Failed);
-            }
-            ResponseApplicationOutcome::Indeterminate => {}
-        }
         let overall_status = match application_outcome {
             ResponseApplicationOutcome::Success => RequestEvidenceStatus::Success,
             ResponseApplicationOutcome::Failed | ResponseApplicationOutcome::Indeterminate => {

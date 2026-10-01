@@ -13,7 +13,7 @@ fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
     .expect("manager RequestRecord OpenAPI should parse");
     assert_eq!(
         document["info"]["version"].as_str(),
-        Some("1.0.0-home-usage")
+        Some("1.1.0-sensitive-content-summary")
     );
     for path in [
         "/api/admin/request-evidence/runtime",
@@ -97,6 +97,7 @@ fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
         "cost_lines",
         "credit_settlement",
         "diagnostics",
+        "sensitive_content",
     ] {
         assert!(schemas["RequestRecordDetail"]["allOf"][1]["properties"][field].is_mapping());
     }
@@ -133,6 +134,47 @@ fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
     ] {
         assert!(!serialized.contains(retired));
     }
+}
+
+#[test]
+fn sensitive_content_openapi_details_share_closed_summary_and_historical_null() {
+    let manager: serde_yaml::Value = serde_yaml::from_str(include_str!(
+        "../../../../../docs/openapi/manager-request-record.openapi.yaml"
+    ))
+    .unwrap();
+    let own: serde_yaml::Value = serde_yaml::from_str(include_str!(
+        "../../../../../docs/openapi/self-account.openapi.yaml"
+    ))
+    .unwrap();
+    let schemas = &manager["components"]["schemas"];
+    for name in ["SensitiveContentSummaryV1", "SensitivePresetId"] {
+        assert_eq!(schemas[name], own["components"]["schemas"][name]);
+    }
+    assert_eq!(
+        schemas["SensitiveContentSummaryV1"]["additionalProperties"].as_bool(),
+        Some(false)
+    );
+    let detail = &schemas["RequestRecordDetail"]["allOf"][1];
+    assert!(
+        detail["required"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .any(|field| field.as_str() == Some("sensitive_content"))
+    );
+    let variants = detail["properties"]["sensitive_content"]["oneOf"]
+        .as_sequence()
+        .unwrap();
+    assert_eq!(variants.len(), 2);
+    assert!(
+        variants
+            .iter()
+            .any(|value| value["type"].as_str() == Some("null"))
+    );
+    assert!(
+        variants.iter().any(|value| value["$ref"].as_str()
+            == Some("#/components/schemas/SensitiveContentSummaryV1"))
+    );
 }
 
 #[test]

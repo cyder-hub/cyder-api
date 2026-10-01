@@ -43,6 +43,8 @@ pub(crate) struct RequestEvidenceContext {
     pub final_error_stage: Option<ExecutionStage>,
     pub response_visibility: ResponseVisibility,
     pub(crate) terminal_error: Option<crate::proxy::ProxyError>,
+    pub(crate) sensitive_content:
+        Option<std::sync::Arc<crate::proxy::runtime::sensitive_content::RequestSensitiveContent>>,
 }
 
 impl RequestEvidenceContext {
@@ -80,6 +82,7 @@ impl RequestEvidenceContext {
             final_error_stage: None,
             response_visibility: request_context.response_visibility.current(),
             terminal_error: None,
+            sensitive_content: None,
         }
     }
 

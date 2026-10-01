@@ -42,6 +42,7 @@ use crate::service::runtime::{
 };
 use crate::service::secret_encryption::SecretEncryptionService;
 use crate::service::self_account::SelfAccountService;
+use crate::service::sensitive_content::SensitiveContentService;
 use crate::service::user_keys::UserKeyCommandService;
 use crate::service::user_model_access::UserModelAccessService;
 use cyder_database::runtime::DatabaseRuntime;
@@ -79,6 +80,7 @@ pub(super) struct ServiceContext {
     pub(super) metrics: Arc<MetricsService>,
     pub(super) cost_analysis: Arc<CostAnalysisService>,
     pub(super) secret_encryption: Arc<SecretEncryptionService>,
+    pub(super) sensitive_content: Arc<SensitiveContentService>,
     pub(super) provider_balance: Arc<ProviderBalanceService>,
     pub(super) account_balance: Arc<AccountBalanceService>,
     pub(super) model_diagnostics: Arc<ModelDiagnosticsRuntime>,
@@ -240,6 +242,7 @@ impl AppState {
             self.user_keys(),
             Arc::clone(&self.services.catalog),
             Arc::clone(&self.services.user_model_access),
+            Arc::clone(&self.services.sensitive_content),
         )
     }
 
@@ -384,6 +387,9 @@ impl AppState {
 
     pub(crate) fn secret_encryption(&self) -> &Arc<SecretEncryptionService> {
         &self.services.secret_encryption
+    }
+    pub(crate) fn sensitive_content(&self) -> &Arc<SensitiveContentService> {
+        &self.services.sensitive_content
     }
 
     pub(crate) fn provider_balance(&self) -> &Arc<ProviderBalanceService> {

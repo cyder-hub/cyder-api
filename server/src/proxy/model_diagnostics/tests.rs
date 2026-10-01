@@ -457,7 +457,9 @@ async fn consumer_change_between_sequence_steps_rejects_the_second_dispatch() {
         ),
     );
 
-    entered.notified().await;
+    tokio::time::timeout(Duration::from_secs(10), entered.notified())
+        .await
+        .expect("diagnostic should reach the explicit sequence gate");
     let settings = DiagnosticSettingsRepository::get(fixture.database())
         .await
         .unwrap();
@@ -1539,7 +1541,9 @@ async fn cancelling_an_inflight_image_diagnostic_releases_the_image_capacity_lea
         )
         .await
     });
-    started.notified().await;
+    tokio::time::timeout(Duration::from_secs(10), started.notified())
+        .await
+        .expect("diagnostic should reach the owned upstream before cancellation");
     assert_eq!(fixture.app_state().image_generation_admission().active(), 1);
     assert!(cancellation_owner.cancel());
     let outcome = tokio::time::timeout(Duration::from_secs(3), task)
@@ -1848,7 +1852,9 @@ async fn request_level_cancellation_stops_an_inflight_stream_and_persists_cancel
         )
         .await
     });
-    started.notified().await;
+    tokio::time::timeout(Duration::from_secs(10), started.notified())
+        .await
+        .expect("diagnostic should reach the owned upstream before cancellation");
     assert!(cancellation_owner.cancel());
     let outcome = tokio::time::timeout(Duration::from_secs(3), task)
         .await
@@ -1972,7 +1978,9 @@ async fn dropping_the_execution_future_cancels_body_and_releases_lifecycle_owner
         )
         .await
     });
-    started.notified().await;
+    tokio::time::timeout(Duration::from_secs(10), started.notified())
+        .await
+        .expect("diagnostic should reach the owned upstream before cancellation");
     cancellation.wait_until_response_body_ready().await;
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
@@ -2131,7 +2139,9 @@ async fn disconnect_http_case_when(
         .write_all(b"POST /run HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
         .await
         .unwrap();
-    entered.notified().await;
+    tokio::time::timeout(Duration::from_secs(10), entered.notified())
+        .await
+        .expect("diagnostic should reach the explicit sequence gate");
     drop(client);
     tokio::time::timeout(Duration::from_secs(1), server)
         .await
@@ -2458,7 +2468,9 @@ async fn real_http_disconnect_cancels_diagnostic_stream_and_releases_global_perm
         .write_all(b"POST /run HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
         .await
         .unwrap();
-    started.notified().await;
+    tokio::time::timeout(Duration::from_secs(10), started.notified())
+        .await
+        .expect("diagnostic should reach the owned upstream before cancellation");
     drop(client);
 
     tokio::time::timeout(Duration::from_secs(3), async {

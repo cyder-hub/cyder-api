@@ -89,6 +89,7 @@ pub(crate) struct SelfRecordDetail {
     pub summary: SelfRecordSummary,
     pub usage_quantities: Vec<SelfUsageQuantity>,
     pub valuation_lines: Vec<SelfValuationLine>,
+    pub sensitive_content: Option<cyder_domain::sensitive_content::SensitiveContentSummaryV1>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -216,16 +217,23 @@ impl SelfAccountService {
         subject: &SelfSubject,
         request_id: String,
     ) -> Result<SelfRecordDetail, SelfAccountError> {
-        let request =
-            QueryV2Repository::get_user_request(&self.database, subject.user_id(), request_id)
-                .await
-                .map_err(read_error)?
-                .ok_or(SelfAccountError::NotFound)?;
+        let request = QueryV2Repository::get_user_request(
+            &self.database,
+            subject.user_id(),
+            request_id.clone(),
+        )
+        .await
+        .map_err(read_error)?
+        .ok_or(SelfAccountError::NotFound)?;
         // Ownership has been proved by the User-bound request query above.
-        let (quantities, components, lines) = tokio::try_join!(
+        let (quantities, components, lines, sensitive_content) = tokio::try_join!(
             QueryV2Repository::load_usage_quantities(&self.database, request.record_id),
             QueryV2Repository::load_cost_components(&self.database, request.record_id),
             QueryV2Repository::load_cost_lines(&self.database, request.record_id),
+            crate::service::request_evidence::sensitive_content::load_summary(
+                &self.database,
+                request_id
+            ),
         )
         .map_err(read_error)?;
         let currency_by_component = components
@@ -273,6 +281,7 @@ impl SelfAccountService {
                 })
                 .collect(),
             valuation_lines,
+            sensitive_content,
         })
     }
 }

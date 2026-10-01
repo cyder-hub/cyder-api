@@ -5,7 +5,8 @@ single-administrator LLM gateway: downstream callers use issued API keys, while
 one operator manages providers, models, governance, evidence, cost controls,
 and runtime health. The backend is not a tenant, workspace, or end-user portal.
 That operator is the sole `admin` User. Ordinary Users can sign in to a
-four-page personal console and manage only their own Keys; they never reach
+five-page personal console and manage their own Keys and sensitive-content
+policy; they never reach
 `/api/admin`. Downstream requests continue to authenticate with API Keys.
 The cross-owner security and local acceptance summary is maintained in
 [Security hardening and acceptance](security-hardening.md).
@@ -104,6 +105,42 @@ domain types. Application-owned configuration loading, secret encryption and
 startup rotation orchestration remain in `cyder-api`; the database crate
 receives narrow configuration, secret-transform and ID-generation contracts.
 
+### User sensitive-content protection
+
+`cyder-domain::sensitive_content` owns the encrypted-payload business contract,
+fixed preset catalog, validation/budgets, pure match/replace/restore core, and
+closed SummaryV1. `cyder-database::sensitive_content` owns policy CAS, encrypted
+envelope storage/rotation access, and immutable request-summary persistence; it
+never decrypts. `cyder-transform::sensitive_content` owns the four wire-field
+whitelists, raw-byte response projection and bounded semantic stream state.
+`service/sensitive_content` owns AppState-local compiled snapshots, per-User
+publication, Secret encryption, offline preview, four immediate CPU permits,
+and owned-job cancellation/drain. It does not use Redis plaintext or add a
+supervisor task. `controller/me` and `service/self_account` bind plaintext policy
+access to the current browser User; no administrator API manages another User's
+policy.
+
+Conversation execution freezes the actual Evidence User and physical Provider.
+After all Transform, Request Patch and Provider preparation, protection processes
+the final owned JSON tree. The borrowed final request shape is validated again
+before bounded serialization, actual upstream capture, and the unique dispatch.
+Finite/stream transport captures original upstream bytes and observes native
+usage before projecting/restoring supported downstream fields; capture and send
+share the final restored bytes. Disabled/excluded warm policies bypass matching,
+while invalid policies fail closed. Non-conversation operations do not load a
+policy. Maps are request-owned and release through normal completion/cancellation;
+response transport does not retain the full compiled policy.
+
+Finalizer owns only the sealed safe SummaryV1, never a map or policy. Its
+independent digest and presence/absence join the existing V20 graph and optional
+model-diagnostic context in one Writer transaction and idempotency comparison.
+The original V20 main canonical bytes/digest remain unchanged. Both self and
+administrator details read the same immutable safe adjunct, with null for
+historical absence. Shutdown drains owned protection work during the existing
+RequestCleanup phase before persistence/database closure. See
+[Sensitive content](sensitive-content.md) for exact coverage, limits, storage
+disclosure, errors, and verification scope.
+
 ## Owner map
 
 | Path | Owner and responsibility |
@@ -111,7 +148,8 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `crates/domain/src` | `cyder-domain`: User ownership/governance, User Group access and Key-count policy, subordinate API Key, auth, provider/model, single-target Logical Model and its pure public-name Registry/impact contracts, request patch, Usage, cost/rating, FX, credit, Request Evidence, and shared ID contracts |
 | `crates/database/src` | `cyder-database`: SQLite/PostgreSQL repositories, connection-scoped public-name state loading/final-state validation, private Diesel enum adapters/schema, atomic evidence persistence, immutable USD CostFact/backfill storage, runtime admission, and startup DB access |
 | `crates/database/src/query_v2.rs` | Current request, component Usage/Cost, settlement, USD projection and bounded backfill read/write projections over the current graph |
-| `crates/database/migrations` | One ordered 19-step SQLite/PostgreSQL chain: User foundation is step 17, User login is step 18, and User console/Groups/Key policy is step 19. Startup supports empty and contiguous supported 16-, 17-, 18-, or 19-step sources; it applies pending versions transactionally and rejects other starts or non-contiguous registrations |
+| `crates/database/migrations` | One ordered 20-step SQLite/PostgreSQL chain: User foundation is step 17, User login is step 18, User console/Groups/Key policy is step 19, and encrypted sensitive-content policy/request summary is step 20. Startup supports empty and contiguous supported 16-, 17-, 18-, 19-, or 20-step sources; it applies pending versions transactionally and rejects other starts or non-contiguous registrations |
+| `crates/domain/src/sensitive_content`, `crates/database/src/sensitive_content`, `crates/transform/src/sensitive_content` | Pure protection policy/core/summary; encrypted CAS and immutable adjunct transactions; protocol field access and bounded response restoration, respectively |
 | `crates/database/tests` | Terminal schema, repository, capacity and dedicated PostgreSQL integration contracts; PostgreSQL cases require the explicit test database |
 | `crates/transform/src` | `cyder-transform`: four-protocol request/response/stream transforms, unified IR, diagnostics, and transform quality contracts |
 | `crates/transform/src/bin`, `crates/transform/benches` | Transform quality gate and development-only benchmark; neither depends back on `cyder-api` |
@@ -121,6 +159,7 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `server/src/logging.rs`, `server/src/logging/contract.rs` | Line-oriented structured event formatting, request observation scope, monotonic typed identities, strict Proxy event schemas, level dispatch, and the exactly-once request completion latch; not a persistence or production subscription layer |
 | `server/src/service/admin` | Current Manager use cases for User/Key/wallet/plan, User Groups and Key-count policy, Provider/Channel, capability Models, single-target Logical Models, Request Patch, Pricing Schedules, Rate Cards and FX; controllers should call these services instead of assembling repository workflows |
 | `server/src/service/user_model_access`, `server/src/service/user_keys`, `server/src/service/self_account` | Trusted current Group snapshot and admission fence; shared administrator/self Key commands with atomic policy enforcement; session-bound self read models and ownership checks |
+| `server/src/service/sensitive_content`, `server/src/proxy/runtime/sensitive_content` | AppState-owned encrypted policy publication/cache, preview and bounded CPU/drain; final Conversation protection, request-local maps, response restoration and safe evaluation collection, respectively |
 | `server/src/service/auth` | Shared User-ID login, password/TOTP, session, current-subject and scoped administrator reauthentication owner; business services do not infer role from username or a browser token alone |
 | `server/src/service/bootstrap` | `AppState` construction and dependency wiring |
 | `server/src/service/provider_balance`, `server/src/service/account_balance` | Shared bounded current-Provider balance orchestration and Key-authenticated owning-User wallet snapshot read; neither owns generation routing, historical evidence, balance-result persistence, or a background worker |
@@ -142,10 +181,10 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `server/src/controller` | Fixed `/app`, `/api/auth`, `/api/me`, `/api/admin`, `/api/health`, `/api/ready` Web/Manager routes, authorization and response mapping, fixed `/metrics`, independent `/ai/account/balance`, and the real-wire Provider Channel Check adapter |
 | `server/src/controller/portable_config` | Temporary authenticated `503 PORTABLE_CONFIG_UNAVAILABLE` boundary on the five original paths; no input extraction, package DTO, KDF, database orchestration, or restart latch |
 
-The current relational schema is reached by the 19-step chain on SQLite and
+The current relational schema is reached by the 20-step chain on SQLite and
 PostgreSQL. Root/Version/Credential ownership, typed immutable Evidence, and
 narrow rebuildable projections replace retired wide tables. Startup accepts
-empty registration or the supported 16-, 17-, 18- and 19-step sources. Unknown,
+empty registration or the supported 16-, 17-, 18-, 19- and 20-step sources. Unknown,
 unsupported intermediate, and non-contiguous registrations are rejected.
 See [User console](user-console.md) and [User foundation](user-foundation.md)
 for the maintenance and restore boundary.
@@ -196,7 +235,9 @@ for the maintenance and restore boundary.
    Diagnostic V5 events, Usage V2, RatingContext V5, CostFact V6, Settlement V3,
    and four Artifact V4 manifests. Retained V17/CostFact V4 facts remain readable
    with their original digests and settled amounts; V18/V19/CostFact V5 have the
-   same retained read boundary.
+   same retained read boundary. The independently hashed SensitiveContentSummaryV1
+   adjunct is sealed once and participates in the same transaction/reservation,
+   without modifying that main graph digest or Diagnostic V5 semantics.
 6. `service/lifecycle` owns task registration, execution-state supervision,
    critical-fault notification, periodic workers, and the ordered drain of
    workers, analysis rebuilds, request cleanup, Artifact work, evidence

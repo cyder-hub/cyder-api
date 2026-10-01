@@ -1360,6 +1360,29 @@ diesel::table! {
 }
 
 diesel::table! {
+    user_sensitive_content_policy (user_id) {
+        user_id -> BigInt,
+        policy_revision -> BigInt,
+        payload_format_version -> Integer,
+        ciphertext -> Binary,
+        nonce -> Binary,
+        secret_format_version -> Integer,
+        key_fingerprint -> Text,
+        created_at -> BigInt,
+        updated_at -> BigInt,
+    }
+}
+
+diesel::table! {
+    request_sensitive_content_summary (request_record_id) {
+        request_record_id -> BigInt,
+        schema_version -> Integer,
+        summary_payload -> Text,
+        summary_sha256 -> Binary,
+    }
+}
+
+diesel::table! {
     user_key_policy (id) {
         id -> Integer,
         max_keys_per_user -> Integer,
@@ -1447,7 +1470,12 @@ diesel::joinable!(user_model_access_policy -> user_group (default_group_id));
 diesel::joinable!(user_totp -> users (user_id));
 diesel::joinable!(user_totp_recovery_code -> user_totp (user_id));
 
+diesel::joinable!(user_sensitive_content_policy -> users (user_id));
+diesel::joinable!(request_sensitive_content_summary -> request_record (request_record_id));
+
 diesel::allow_tables_to_appear_in_same_query!(
+    user_sensitive_content_policy,
+    request_sensitive_content_summary,
     api_key,
     api_key_credential,
     api_key_version,

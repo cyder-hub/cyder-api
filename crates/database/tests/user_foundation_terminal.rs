@@ -54,7 +54,11 @@ fn v20(graph: TerminalRequestInputV19, identity: UserIdentity) -> TerminalReques
         graph: envelope_input(&graph.envelope),
     })
     .unwrap();
-    TerminalRequestInputV20 { graph, envelope }
+    TerminalRequestInputV20 {
+        graph,
+        envelope,
+        sensitive_content_summary: None,
+    }
 }
 
 fn with_terminal(
@@ -77,6 +81,7 @@ async fn assert_terminal_v20(database: &TestDatabase) {
     let old_digest = old_v19.envelope.content_digest().to_owned();
     assert!(transition::apply(database, false).unwrap());
     transition::install_key_policy_for_test(database, 100).await;
+    transition::install_sensitive_content_for_test(database).await;
     assert_eq!(
         TerminalStoreV19::persist(database, old_v19.clone())
             .await

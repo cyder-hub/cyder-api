@@ -306,6 +306,9 @@ pub(super) async fn run_guarded_stream_worker(
     worker_completed: oneshot::Sender<()>,
 ) {
     let worker_completion = StreamWorkerCompletion(Some(worker_completed));
+    let _sensitive_release = crate::proxy::runtime::sensitive_content::SensitiveContentReleaseGuard(
+        evidence_context.lock().await.sensitive_content.clone(),
+    );
     run_guarded_stream_worker_body(
         app_state,
         cancellation,
@@ -379,6 +382,39 @@ async fn run_guarded_stream_worker_body(
         downstream_response,
         sse_response_limits.downstream_body_limit_bytes,
     );
+    let sensitive_context = evidence_context.lock().await.sensitive_content.clone();
+    let mut sensitive = match sensitive_context
+        .map(|context| {
+            crate::proxy::runtime::sensitive_content::SensitiveContentStreamRestoration::new(
+                context,
+                downstream_protocol,
+                &sse_response_limits,
+            )
+        })
+        .transpose()
+    {
+        Ok(sensitive) => sensitive,
+        Err(proxy_error) => {
+            upstream_capture.finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
+            finalize_guarded_transform_failure(
+                &app_state,
+                &cancellation,
+                &coordinator,
+                &sender,
+                &mut downstream_capture,
+                &evidence_context,
+                &url,
+                status_code,
+                &response_visibility,
+                api_key_request_lease,
+                downstream_protocol,
+                &request_id,
+                &proxy_error,
+            )
+            .await;
+            return;
+        }
+    };
     debug_assert!(
         response_visibility.current() >= ResponseVisibility::HeadersCommitted,
         "guarded stream worker must not consume upstream bytes before downstream headers commit"
@@ -664,6 +700,9 @@ async fn run_guarded_stream_worker_body(
             };
 
             if let SseFrame::Event(event) = frame {
+                let source_done = matches!(response_mode, ProxyResponseMode::Conversation { .. })
+                    && upstream_protocol == UpstreamProtocol::Openai
+                    && is_sse_done_sentinel(&event);
                 let transform_output = match native_usage
                     .observe_event(&event)
                     .and_then(|()| transformer.transform_event_with_observation(event))
@@ -740,7 +779,13 @@ async fn run_guarded_stream_worker_body(
                 let transformed_events = transform_output.value.events;
                 sync_stream_usage_to_evidence_context(&evidence_context, &mut transformer, false)
                     .await;
-                let source_termination = transformer.source_termination();
+                // Generic OpenAI has no declared channel usage profile. Its
+                // validated DONE still ends the source: entering the EOF exit
+                // after sending it can produce a second terminal target frame
+                // and strand finalization when the completed Body rejects it.
+                let source_termination = transformer
+                    .source_termination()
+                    .or_else(|| source_done.then_some(SourceStreamTermination::Succeeded));
                 if let Some(source_termination) = source_termination {
                     native_usage.apply_once(&evidence_context).await;
                     sync_stream_usage_to_evidence_context(
@@ -765,7 +810,60 @@ async fn run_guarded_stream_worker_body(
                 if source_termination.is_some() && !upstream_limit_exceeded {
                     upstream_capture.finish_complete();
                 }
-                let transformed_event_count = transformed_events.len();
+                let transformed_events = match sensitive.as_mut() {
+                    Some(sensitive) => match sensitive
+                        .process(
+                            app_state.sensitive_content().as_ref(),
+                            transformed_events,
+                            false,
+                            &cancellation,
+                            response_visibility.current(),
+                        )
+                        .await
+                    {
+                        Ok(events) => events,
+                        Err(proxy_error) => {
+                            parser.finish_abnormally();
+                            if source_termination.is_some() {
+                                upstream_capture.finish_complete();
+                            } else {
+                                upstream_capture
+                                    .finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
+                            }
+                            snapshot_and_record_stream_transform_summary_once(
+                                &evidence_context,
+                                &transformer,
+                            )
+                            .await;
+                            finalize_guarded_transform_failure(
+                                &app_state,
+                                &cancellation,
+                                &coordinator,
+                                &sender,
+                                &mut downstream_capture,
+                                &evidence_context,
+                                &url,
+                                status_code,
+                                &response_visibility,
+                                api_key_request_lease,
+                                downstream_protocol,
+                                &request_id,
+                                &proxy_error,
+                            )
+                            .await;
+                            return;
+                        }
+                    },
+                    None => {
+                        crate::proxy::runtime::sensitive_content::RestoredEvents(transformed_events)
+                    }
+                };
+                if source_termination.is_some() {
+                    if let Some(sensitive) = &mut sensitive {
+                        sensitive.close();
+                    }
+                }
+                let transformed_event_count = transformed_events.0.len();
                 let produced_terminal_event_index = source_termination
                     .is_some()
                     .then(|| transformed_event_count.checked_sub(1))
@@ -1129,7 +1227,7 @@ async fn run_guarded_stream_worker_body(
         .await
         .evidence
         .record_upstream_outcome(cyder_domain::enums::UpstreamOutcome::Succeeded);
-    let eof_events = match transformer.finalize_source_eof_events() {
+    let mut eof_events = match transformer.finalize_source_eof_events() {
         Ok(success) => success.value,
         Err(failure) => {
             let proxy_error =
@@ -1159,9 +1257,65 @@ async fn run_guarded_stream_worker_body(
             return;
         }
     };
-    let eof_emitted_openai_done = eof_events
-        .iter()
-        .any(|event| is_downstream_openai_done_event(downstream_protocol, event));
+    // Keep the legacy Gemini/OpenAI EOF sentinel inside the same restoration
+    // and byte/frame budget boundary as every other downstream event.
+    if downstream_protocol == DownstreamProtocol::Openai
+        && upstream_protocol == UpstreamProtocol::Gemini
+        && !eof_events
+            .iter()
+            .any(|event| is_downstream_openai_done_event(downstream_protocol, event))
+    {
+        crate::debug_event!(
+            "proxy.stream_done_synthesized",
+            request_id = &request_id,
+            log_id = log_id,
+            downstream_protocol = format!("{downstream_protocol:?}"),
+            upstream_protocol = format!("{upstream_protocol:?}"),
+        );
+        eof_events.push(SseEvent {
+            data: "[DONE]".into(),
+            ..Default::default()
+        });
+    }
+    let eof_events = match sensitive.as_mut() {
+        Some(sensitive) => match sensitive
+            .process(
+                app_state.sensitive_content().as_ref(),
+                eof_events,
+                true,
+                &cancellation,
+                response_visibility.current(),
+            )
+            .await
+        {
+            Ok(events) => events,
+            Err(proxy_error) => {
+                snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer)
+                    .await;
+                finalize_guarded_transform_failure(
+                    &app_state,
+                    &cancellation,
+                    &coordinator,
+                    &sender,
+                    &mut downstream_capture,
+                    &evidence_context,
+                    &url,
+                    status_code,
+                    &response_visibility,
+                    api_key_request_lease,
+                    downstream_protocol,
+                    &request_id,
+                    &proxy_error,
+                )
+                .await;
+                return;
+            }
+        },
+        None => crate::proxy::runtime::sensitive_content::RestoredEvents(eof_events),
+    };
+    if let Some(sensitive) = &mut sensitive {
+        sensitive.close();
+    }
     for event in eof_events {
         downstream_terminal_observed |= is_downstream_terminal_event(downstream_protocol, &event);
         let downstream_terminal = is_sse_done_sentinel(&event);
@@ -1198,83 +1352,6 @@ async fn run_guarded_stream_worker_body(
         } else {
             send_body_frame(&sender, Ok(event_bytes), &cancellation, &coordinator).await
         };
-        if let Err(delivery_error) = delivery {
-            downstream_capture.finish_partial(partial_reason_for_delivery_error(delivery_error));
-            match delivery_error {
-                FrameDeliveryError::ClientCancelled | FrameDeliveryError::DownstreamDropped => {
-                    snapshot_and_record_stream_transform_summary_once(
-                        &evidence_context,
-                        &transformer,
-                    )
-                    .await;
-                    cancellation.cancel_now("downstream stopped consuming the guarded stream body");
-                }
-                FrameDeliveryError::GatewayShutdown => {}
-                FrameDeliveryError::Timeout { phase } => {
-                    let proxy_error = ProxyError::upstream_timeout(
-                        phase,
-                        ExecutionStage::DownstreamSend,
-                        response_visibility.current(),
-                        format!("guarded stream body exceeded the {phase:?} timeout"),
-                    );
-                    snapshot_and_record_stream_transform_summary_once(
-                        &evidence_context,
-                        &transformer,
-                    )
-                    .await;
-                    coordinator.try_terminate_error(&proxy_error);
-                    finalize_streaming_error_and_release(
-                        &app_state,
-                        &cancellation,
-                        &coordinator,
-                        &evidence_context,
-                        &url,
-                        status_code,
-                        api_key_request_lease,
-                        &proxy_error,
-                    )
-                    .await;
-                }
-            }
-            return;
-        }
-    }
-    if downstream_protocol == DownstreamProtocol::Openai
-        && upstream_protocol == UpstreamProtocol::Gemini
-        && !eof_emitted_openai_done
-    {
-        crate::debug_event!(
-            "proxy.stream_done_synthesized",
-            request_id = &request_id,
-            log_id = log_id,
-            downstream_protocol = format!("{downstream_protocol:?}"),
-            upstream_protocol = format!("{upstream_protocol:?}"),
-        );
-        let done = Bytes::from_static(b"data: [DONE]\n\n");
-        downstream_terminal_observed = true;
-        if let Err(proxy_error) = downstream_capture
-            .append_event_when_available(&done, true, &cancellation, &response_visibility)
-            .await
-        {
-            snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer)
-                .await;
-            finalize_guarded_stream_failure(
-                &app_state,
-                &cancellation,
-                &coordinator,
-                &sender,
-                &mut downstream_capture,
-                &evidence_context,
-                &url,
-                status_code,
-                &response_visibility,
-                api_key_request_lease,
-                &proxy_error,
-            )
-            .await;
-            return;
-        }
-        let delivery = send_terminal_body_event(&sender, done, &cancellation, &coordinator).await;
         if let Err(delivery_error) = delivery {
             downstream_capture.finish_partial(partial_reason_for_delivery_error(delivery_error));
             match delivery_error {

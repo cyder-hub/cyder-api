@@ -312,10 +312,24 @@ pub enum ProxyErrorCode {
     UpstreamRequestError,
     UpstreamResponseError,
     ImageCapacityUnavailable,
+    #[serde(rename = "SENSITIVE_CONTENT_BLOCKED")]
+    SensitiveContentBlocked,
+    #[serde(rename = "SENSITIVE_CONTENT_RULE_CONFLICT")]
+    SensitiveContentRuleConflict,
+    #[serde(rename = "SENSITIVE_CONTENT_REPLACEMENT_COLLISION")]
+    SensitiveContentReplacementCollision,
+    #[serde(rename = "SENSITIVE_CONTENT_LIMIT_EXCEEDED")]
+    SensitiveContentLimitExceeded,
+    #[serde(rename = "SENSITIVE_CONTENT_POLICY_UNAVAILABLE")]
+    SensitiveContentPolicyUnavailable,
+    #[serde(rename = "SENSITIVE_CONTENT_BUSY")]
+    SensitiveContentBusy,
+    #[serde(rename = "SENSITIVE_CONTENT_PROCESSING_FAILED")]
+    SensitiveContentProcessingFailed,
 }
 
 impl ProxyErrorCode {
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 38] = [
         Self::AuthenticationError,
         Self::ApiKeyDisabledError,
         Self::ApiKeyExpiredError,
@@ -347,6 +361,13 @@ impl ProxyErrorCode {
         Self::UpstreamRequestError,
         Self::UpstreamResponseError,
         Self::ImageCapacityUnavailable,
+        Self::SensitiveContentBlocked,
+        Self::SensitiveContentRuleConflict,
+        Self::SensitiveContentReplacementCollision,
+        Self::SensitiveContentLimitExceeded,
+        Self::SensitiveContentPolicyUnavailable,
+        Self::SensitiveContentBusy,
+        Self::SensitiveContentProcessingFailed,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -382,6 +403,13 @@ impl ProxyErrorCode {
             Self::UpstreamRequestError => "upstream_request_error",
             Self::UpstreamResponseError => "upstream_response_error",
             Self::ImageCapacityUnavailable => "image_capacity_unavailable",
+            Self::SensitiveContentBlocked => "SENSITIVE_CONTENT_BLOCKED",
+            Self::SensitiveContentRuleConflict => "SENSITIVE_CONTENT_RULE_CONFLICT",
+            Self::SensitiveContentReplacementCollision => "SENSITIVE_CONTENT_REPLACEMENT_COLLISION",
+            Self::SensitiveContentLimitExceeded => "SENSITIVE_CONTENT_LIMIT_EXCEEDED",
+            Self::SensitiveContentPolicyUnavailable => "SENSITIVE_CONTENT_POLICY_UNAVAILABLE",
+            Self::SensitiveContentBusy => "SENSITIVE_CONTENT_BUSY",
+            Self::SensitiveContentProcessingFailed => "SENSITIVE_CONTENT_PROCESSING_FAILED",
         }
     }
 

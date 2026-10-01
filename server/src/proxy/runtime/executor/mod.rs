@@ -25,8 +25,8 @@ use {
             },
             materializer::{
                 apply_gateway_request_identity, apply_provider_authentication,
-                materialize_generation_request, materialize_images_request,
-                materialize_utility_request,
+                materialize_images_request, materialize_utility_request,
+                prepare_generation_request,
             },
             request_patch::{
                 record_runtime_request_patch_diagnostics, runtime_request_patch_trace_from_plan,
@@ -102,6 +102,9 @@ async fn fail_before_send(
     mut context: crate::proxy::logging::RequestEvidenceContext,
     error: ProxyError,
 ) -> Result<Response<Body>, ProxyError> {
+    if let Some(sensitive) = &context.sensitive_content {
+        sensitive.release();
+    }
     let materialized = materialize_error_response(
         app_state.artifact_writer().as_ref(),
         &context.evidence,
@@ -217,8 +220,48 @@ pub(in crate::proxy) async fn execute_request(
     cancellation.set_stage(ExecutionStage::Materialize);
     let mut materialized = match kind {
         RequestExecutionKind::Conversation { is_stream, .. } => {
-            match materialize_generation_request(&target, is_stream, &original_headers).await {
-                Ok(request) => request,
+            let Some(evaluation) = evidence_context.evidence.sensitive_evaluation() else {
+                return fail_before_send(
+                    &app_state,
+                    evidence_context,
+                    super::sensitive_content::missing_user_error(),
+                )
+                .await;
+            };
+            let sensitive = match super::sensitive_content::RequestSensitiveContent::from_evaluation(
+                evaluation,
+                target.frozen_channel_api.provider_id(),
+            ) {
+                Ok(sensitive) => sensitive,
+                Err(error) => return fail_before_send(&app_state, evidence_context, error).await,
+            };
+            evidence_context.sensitive_content = Some(Arc::clone(&sensitive));
+            if let Err(error) = sensitive
+                .freeze(app_state.sensitive_content().as_ref(), &cancellation)
+                .await
+            {
+                return fail_before_send(&app_state, evidence_context, error).await;
+            }
+            match prepare_generation_request(&target, is_stream, &original_headers).await {
+                Ok(mut prepared) => {
+                    let body = prepared.take_body();
+                    match sensitive
+                        .protect_body(
+                            app_state.sensitive_content().as_ref(),
+                            body,
+                            target.channel_api.identity(),
+                            target.downstream_protocol,
+                            app_state.max_body_size(),
+                            &cancellation,
+                        )
+                        .await
+                    {
+                        Ok(bytes) => prepared.finish(bytes),
+                        Err(error) => {
+                            return fail_before_send(&app_state, evidence_context, error).await;
+                        }
+                    }
+                }
                 Err(error) => return fail_before_send(&app_state, evidence_context, error).await,
             }
         }

@@ -65,6 +65,36 @@ pub(in crate::proxy) struct MaterializedRequest {
     pub channel_target: ChannelRequestTarget,
 }
 
+/// Final protocol/Patch/provider preparation, with a body that has not crossed
+/// the capture or serialization boundary. Production protects this owned Value.
+pub(in crate::proxy) struct PreparedGenerationRequest {
+    body: Value,
+    final_url: String,
+    final_headers: HeaderMap,
+    response_mode: ProxyResponseMode,
+    usage_profile: WireUsageProfile,
+    input_image_count: i64,
+    known_price_facts: Vec<KnownDispatchPriceFactV3>,
+    channel_target: ChannelRequestTarget,
+}
+impl PreparedGenerationRequest {
+    pub(in crate::proxy) fn take_body(&mut self) -> Value {
+        self.body.take()
+    }
+    pub(in crate::proxy) fn finish(self, final_body: Bytes) -> MaterializedRequest {
+        MaterializedRequest {
+            final_body,
+            final_url: self.final_url,
+            final_headers: self.final_headers,
+            response_mode: self.response_mode,
+            usage_profile: self.usage_profile,
+            input_image_count: self.input_image_count,
+            known_price_facts: self.known_price_facts,
+            channel_target: self.channel_target,
+        }
+    }
+}
+
 /// OpenRouter's image schema accepts a normalized tier (`512`/`1K`/`2K`/`4K`)
 /// as well as explicit pixels, and carries the tier in its own `resolution`
 /// field. A tier is recorded as a request-declared tier, never converted into
@@ -287,11 +317,21 @@ fn serialize_body(body: &Value) -> Result<Bytes, ProxyError> {
     })
 }
 
+#[cfg(test)]
 pub(in crate::proxy) async fn materialize_generation_request(
     target: &ExecutionTarget,
     is_stream: bool,
     original_headers: &HeaderMap,
 ) -> Result<MaterializedRequest, ProxyError> {
+    let prepared = prepare_generation_request(target, is_stream, original_headers).await?;
+    let bytes = serialize_body(&prepared.body)?;
+    Ok(prepared.finish(bytes))
+}
+pub(in crate::proxy) async fn prepare_generation_request(
+    target: &ExecutionTarget,
+    is_stream: bool,
+    original_headers: &HeaderMap,
+) -> Result<PreparedGenerationRequest, ProxyError> {
     let assessment = target.channel_api.generation_assessment().ok_or_else(|| {
         ProxyError::gateway(
             ProxyErrorCode::ProviderConfigurationError,
@@ -458,10 +498,10 @@ pub(in crate::proxy) async fn materialize_generation_request(
     .map_err(|error| usage_profile_error(error.to_string()))?;
     let usage_profile = WireUsageProfile::for_channel_api(&target.channel_api.identity())
         .map_err(|error| usage_profile_error(error.to_string()))?;
-    Ok(MaterializedRequest {
+    Ok(PreparedGenerationRequest {
         final_url: url.to_string(),
         final_headers: headers,
-        final_body: serialize_body(&body)?,
+        body,
         response_mode: ProxyResponseMode::Conversation {
             downstream_protocol: target.downstream_protocol,
             upstream_protocol,

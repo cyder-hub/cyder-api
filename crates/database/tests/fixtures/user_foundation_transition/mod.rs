@@ -2,6 +2,23 @@
 
 pub mod v19;
 
+/// Current V20 adjunct dependency for tests deliberately retaining their
+/// frozen 17-step accounting baseline. Production never probes or adapts it.
+pub async fn install_sensitive_content_for_test(database: &cyder_database::TestDatabase) {
+    let sql = match database.backend() {
+        cyder_database::runtime::DatabaseBackendKind::Sqlite => include_str!(
+            "../../../migrations/sqlite_r102/2026-09-30-120000_sensitive_content/up.sql"
+        ),
+        cyder_database::runtime::DatabaseBackendKind::Postgres => include_str!(
+            "../../../migrations/postgres_r102/2026-09-30-120000_sensitive_content/up.sql"
+        ),
+    };
+    database
+        .execute_batch(sql)
+        .await
+        .expect("current V20 sensitive summary fixture");
+}
+
 /// Legacy source-Schema tests exercise current User Key commands without
 /// upgrading their frozen migration baseline. Install only the new singleton
 /// policy table those commands require; this is never a production fallback.

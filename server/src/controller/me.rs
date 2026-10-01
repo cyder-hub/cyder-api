@@ -26,6 +26,7 @@ mod home;
 mod keys;
 mod models;
 mod records;
+mod sensitive_content;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -112,6 +113,7 @@ pub(crate) fn create_me_router(state: Arc<AppState>) -> StateRouter {
         .route("/me/request-records/filters", get(records::options))
         .route("/me/request-records/{request_id}", get(records::detail))
         .layer(DefaultBodyLimit::max(4096))
+        .merge(sensitive_content::router())
         .layer(middleware::from_fn_with_state(state, browser_boundary))
 }
 
@@ -137,6 +139,33 @@ mod contract_tests {
         assert!(document["paths"]["/api/me/request-records"]["get"].is_mapping());
         assert!(document["paths"]["/api/me/request-records/filters"]["get"].is_mapping());
         assert!(document["paths"]["/api/me/request-records/{request_id}"]["get"].is_mapping());
+        for (path, method) in [
+            ("/api/me/sensitive-content", "get"),
+            ("/api/me/sensitive-content", "put"),
+            ("/api/me/sensitive-content/preview", "post"),
+        ] {
+            assert!(document["paths"][path][method].is_mapping());
+        }
+        assert_eq!(
+            document["paths"]["/api/me/sensitive-content"]["put"]["x-cyder-body-limit-bytes"]
+                .as_u64(),
+            Some(1_048_576)
+        );
+        assert_eq!(document["paths"]["/api/me/sensitive-content/preview"]["post"]["x-cyder-body-limit-bytes"].as_u64(), Some(2_097_152));
+        for name in [
+            "SaveSensitivePolicy",
+            "PreviewSensitivePolicy",
+            "SensitiveDraft",
+            "SensitiveExactDraft",
+        ] {
+            assert_eq!(
+                document["components"]["schemas"][name]["additionalProperties"].as_bool(),
+                Some(false)
+            );
+            for field in ["user_id", "owner", "final_target"] {
+                assert!(document["components"]["schemas"][name]["properties"][field].is_null());
+            }
+        }
         assert_eq!(
             document["components"]["schemas"]["ChangePasswordRequest"]["additionalProperties"]
                 .as_bool(),

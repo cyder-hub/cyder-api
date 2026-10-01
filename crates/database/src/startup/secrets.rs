@@ -126,6 +126,15 @@ pub struct ProviderSecretRotation {
     pub replacement: StoredProviderSecretEnvelope,
 }
 
+#[derive(Debug)]
+pub struct SensitivePolicySecretRotation {
+    pub user_id: i64,
+    pub policy_revision: i64,
+    pub payload_format_version: i32,
+    pub expected: StoredSecretEnvelope,
+    pub replacement: StoredSecretEnvelope,
+}
+
 enum StartupSecretTransaction<'a> {
     Postgres(&'a mut PgConnection),
     Sqlite(&'a mut SqliteConnection),
@@ -154,6 +163,18 @@ impl<E> From<diesel::result::Error> for StartupSecretTransactionError<E> {
 }
 
 macro_rules! startup_secret_execute {
+    ($store:expr, $conn:ident, no_models, $block:block) => {{
+        match &mut $store.transaction {
+            StartupSecretTransaction::Postgres($conn) => {
+                use diesel::prelude::*;
+                $block
+            }
+            StartupSecretTransaction::Sqlite($conn) => {
+                use diesel::prelude::*;
+                $block
+            }
+        }
+    }};
     ($store:expr, $conn:ident, $block:block) => {{
         match &mut $store.transaction {
             StartupSecretTransaction::Postgres($conn) => {
@@ -200,6 +221,71 @@ pub fn with_startup_secret_transaction<T, E>(
 }
 
 impl StartupSecretStore<'_> {
+    #[cfg(feature = "test-support")]
+    pub fn sensitive_content_schema_present(&mut self) -> Result<bool, PersistenceError> {
+        startup_secret_execute!(self, connection, no_models, {
+            let count = diesel::sql_query("SELECT COUNT(*) AS value FROM __diesel_schema_migrations WHERE version='20260930120000'")
+                .get_result::<MigrationCountRow>(&mut **connection).map_err(PersistenceError::from)?.value;
+            Ok(count == 1)
+        })
+    }
+
+    /// Rotation works on a small ordered batch rather than retaining every
+    /// policy envelope until the last User has been checked.
+    pub fn load_sensitive_content_policies_after(
+        &mut self,
+        last_user_id: i64,
+    ) -> Result<Vec<crate::sensitive_content::StoredSensitivePolicy>, PersistenceError> {
+        startup_secret_execute!(self, connection, no_models, {
+            let rows = diesel::sql_query("SELECT user_id,policy_revision,payload_format_version,ciphertext,nonce,secret_format_version,key_fingerprint,created_at,updated_at FROM user_sensitive_content_policy WHERE user_id>$1 ORDER BY user_id LIMIT 16")
+                .bind::<BigInt,_>(last_user_id).load::<crate::sensitive_content::SensitivePolicyRow>(&mut **connection).map_err(PersistenceError::from)?;
+            rows.into_iter()
+                .map(|row| {
+                    row.decode().map_err(|_| {
+                        PersistenceError::DatabaseFatal(Some(
+                            "Saved sensitive policy envelope is invalid".into(),
+                        ))
+                    })
+                })
+                .collect()
+        })
+    }
+    /// Includes every saved policy, even when all of its rules are disabled.
+    pub fn load_sensitive_content_policies(
+        &mut self,
+    ) -> Result<Vec<crate::sensitive_content::StoredSensitivePolicy>, PersistenceError> {
+        startup_secret_execute!(self, connection, no_models, {
+            let rows = diesel::sql_query("SELECT user_id,policy_revision,payload_format_version,ciphertext,nonce,secret_format_version,key_fingerprint,created_at,updated_at FROM user_sensitive_content_policy ORDER BY user_id")
+                .load::<crate::sensitive_content::SensitivePolicyRow>(&mut **connection).map_err(PersistenceError::from)?;
+            rows.into_iter()
+                .map(|row| {
+                    row.decode().map_err(|_| {
+                        PersistenceError::DatabaseFatal(Some(
+                            "Saved sensitive policy envelope is invalid".into(),
+                        ))
+                    })
+                })
+                .collect()
+        })
+    }
+
+    pub fn rotate_sensitive_content_policy(
+        &mut self,
+        rotation: SensitivePolicySecretRotation,
+    ) -> Result<usize, PersistenceError> {
+        // Logical revision, payload version, and timestamps never change here.
+        let (old_ciphertext, old_nonce, old_format, old_fingerprint) =
+            rotation.expected.into_parts();
+        let (new_ciphertext, new_nonce, new_format, new_fingerprint) =
+            rotation.replacement.into_parts();
+        startup_secret_execute!(self, connection, no_models, {
+            diesel::sql_query("UPDATE user_sensitive_content_policy SET ciphertext=$1,nonce=$2,secret_format_version=$3,key_fingerprint=$4 WHERE user_id=$5 AND policy_revision=$6 AND payload_format_version=$7 AND ciphertext=$8 AND nonce=$9 AND secret_format_version=$10 AND key_fingerprint=$11")
+                .bind::<Binary,_>(new_ciphertext).bind::<Binary,_>(new_nonce).bind::<Integer,_>(new_format).bind::<Text,_>(new_fingerprint)
+                .bind::<BigInt,_>(rotation.user_id).bind::<BigInt,_>(rotation.policy_revision).bind::<Integer,_>(rotation.payload_format_version)
+                .bind::<Binary,_>(old_ciphertext).bind::<Binary,_>(old_nonce).bind::<Integer,_>(old_format).bind::<Text,_>(old_fingerprint)
+                .execute(&mut **connection).map_err(PersistenceError::from)
+        })
+    }
     #[cfg(feature = "test-support")]
     pub fn user_login_schema_present(&mut self) -> Result<bool, PersistenceError> {
         startup_secret_execute!(self, connection, {

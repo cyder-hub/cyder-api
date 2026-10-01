@@ -3,9 +3,9 @@
 Cyder R4.8 stores complete application-Body evidence and readable atomic stream prefixes in exactly one startup-selected Artifact backend: Local or S3. R4.9 analyzes that evidence on demand in the administrator's browser without adding a server-side analyzer, index, or derived Artifact. Artifact schema v4 has four canonical stages:
 
 1. `DOWNSTREAM_REQUEST`: exact application bytes collected after downstream API-key authentication and before protocol parsing.
-2. `UPSTREAM_REQUEST`: final serialized bytes passed to the selected upstream transport after Transform, Request Patch, and validation.
+2. `UPSTREAM_REQUEST`: final serialized bytes passed to the selected upstream transport after Transform, Request Patch, Conversation sensitive-content protection, and final shape validation.
 3. `UPSTREAM_RESPONSE`: a finite decoded application Body, or the exact accepted upstream SSE records and normal-EOF tail.
-4. `DOWNSTREAM_RESPONSE`: a finite Body materialized by the gateway, or the exact serialized downstream events accepted before guarded delivery.
+4. `DOWNSTREAM_RESPONSE`: a finite Body materialized by the gateway, or the exact serialized downstream events accepted before guarded delivery, after any supported current-request marker restoration.
 
 Conversation, independent image generation/edit, Embedding, Rerank, and CountTokens attempt the stages they reach. JSON, multipart attachments, Base64 content, and streaming image events remain byte-transparent application bodies; the Artifact subsystem never fetches a referenced remote image. A legal zero-length Body is `COMPLETE`; a stage that never forms has no placeholder row. Models List is a local authenticated operation and creates no Artifact. Actual response shape, not request `stream` intent, owns response capture. A normal terminal forms `COMPLETE`, an atomically readable prefix may form `PARTIAL`, and a capture failure forms `FAILED`.
 
@@ -16,6 +16,7 @@ Artifact failure is evidence degradation, not an execution dependency. Admission
 Captured bodies can contain prompts, tool arguments, embedded media, application secrets, generated content, and complete Provider error details. Cyder preserves those application bytes without field deletion, reserialization, or sanitization.
 
 - Artifact gzip is compression, not encryption or sanitization. Protect the Local root or S3 bucket, backups, and Manager Session as sensitive data.
+- [Sensitive-content protection](sensitive-content.md) encrypts saved User policies, not Artifact content. A Conversation's downstream request retains the original, upstream request retains the actual protected body, upstream response retains original Provider output, and downstream response retains the actual restored body/error/prefix. Pre-dispatch blocking creates no fabricated upstream stages. An ordinary User's safe protection summary does not grant Artifact-body access.
 - Body bytes exist only in the selected object backend. They are not stored in RequestRecord, Request Diagnostic, receipt, metrics, ordinary logs, browser storage, or Pinia.
 - The relational database stores closed typed metadata, including logical `objects/v1/...` identity, sizes, hashes, and `LOCAL | S3`; it never stores a Local absolute path or physical S3 endpoint, bucket, prefix, credential, upload ID, or fully joined key.
 - Authentication headers, cookies, query parameters, original URLs, downstream API keys, Provider credentials, and upstream response headers are outside all four capture points.

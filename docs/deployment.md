@@ -408,9 +408,9 @@ does not provide or validate an Nginx/Caddy configuration.
 
 ## Current User console and Group-access upgrade
 
-The paired SQLite/PostgreSQL chain has **19 ordered steps**. Step 19 accepts
-the supported contiguous 16-, 17-, or 18-step source, or an existing 19-step
-database; it migrates a supported source through all pending steps in one
+The paired SQLite/PostgreSQL chain has **20 ordered steps**. Current startup accepts
+the supported contiguous 16-, 17-, 18-, 19-, or 20-step registration, plus empty
+databases; it migrates a supported source through all pending steps in one
 transaction. Rehearse the exact binary and selected YAML on a disposable
 restored copy before live startup. Stop new proxy/browser traffic and all old
 writers, take a native database backup with the selected YAML, JWT/encryption
@@ -419,6 +419,15 @@ verify an isolated restore. Run `cyder-api check config` against the proposed
 configuration. The new Key limit is a dedicated database policy, **not** a
 YAML or environment override; do not add one to the three configuration
 layers.
+
+Step 20 adds encrypted User sensitive-content policies and immutable request
+summaries, with no rules enabled by default. Include saved policies in native
+database backups and preserve the matching Secret key. Startup key rotation
+validates every saved policy, including disabled ones; an invalid policy stops
+startup rather than disabling protection. Check the personal page, offline
+preview, current-request restoration and historical null summary in rehearsal.
+Policy encryption does not encrypt existing Local/S3 Artifact bodies. See
+[Sensitive content](sensitive-content.md).
 
 After migration, compare User/Key counts, ownership, wallets, Group/default
 rows, policy value/revision and immutable request, usage, cost and settlement

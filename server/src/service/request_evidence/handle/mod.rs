@@ -121,6 +121,7 @@ struct RequestEvidenceInner {
     writer: Arc<EvidenceWriter>,
     finalizer: Arc<EvidenceFinalizer>,
     completion: Mutex<RequestCompletionSlot>,
+    sensitive_evaluation: Option<Arc<super::SensitiveEvaluation>>,
 }
 
 #[derive(Default)]
@@ -237,6 +238,13 @@ impl RequestEvidenceHandle {
         debug_assert_eq!(start.request_id, start.observation.request_id());
         let request_id = RequestRecordId::parse(start.request_id)?;
         let diagnostics = DiagnosticCollectorV5::new(request_id.clone());
+        let sensitive_evaluation = start.user_identity.as_ref().map(|identity| {
+            Arc::new(super::SensitiveEvaluation::new(
+                request_id.clone(),
+                identity.user_id(),
+                start.operation,
+            ))
+        });
         Ok(Self {
             inner: Arc::new(RequestEvidenceInner {
                 terminal: AtomicBool::new(false),
@@ -278,6 +286,7 @@ impl RequestEvidenceHandle {
                 writer,
                 finalizer,
                 completion: Mutex::new(RequestCompletionSlot::default()),
+                sensitive_evaluation,
             }),
         })
     }
@@ -296,6 +305,11 @@ impl RequestEvidenceHandle {
 
     pub(crate) fn request_record_id(&self) -> RequestRecordId {
         self.lock_draft().request_id.clone()
+    }
+    /// Includes the authenticated consumption User, including diagnostics.
+    /// This collector never contains a policy, plaintext or a restore map.
+    pub(crate) fn sensitive_evaluation(&self) -> Option<Arc<super::SensitiveEvaluation>> {
+        self.inner.sensitive_evaluation.clone()
     }
 
     pub(crate) fn bind_diagnostic_context(
@@ -1117,8 +1131,26 @@ impl RequestEvidenceHandle {
             .expect("request credit lease lock poisoned")
             .take();
 
-        let terminal_stage = outcome.stage;
         let draft = self.lock_draft().clone();
+        let sensitive_content_summary = self
+            .inner
+            .sensitive_evaluation
+            .as_ref()
+            .map(|evaluation| {
+                evaluation.seal(
+                    outcome.status,
+                    draft.target.as_ref().map(|target| target.provider.id),
+                )
+            })
+            .transpose()
+            .map_err(|_| {
+                self.invalid_domain_snapshot(
+                    &draft.request_id,
+                    "sensitive_content_summary",
+                    "invalid safe evaluation",
+                )
+            })?;
+        let terminal_stage = outcome.stage;
         let completion = self.take_completion_notifier(
             &draft.request_id,
             outcome.status,
@@ -1272,6 +1304,7 @@ impl RequestEvidenceHandle {
             dispatch_pricing: draft.dispatch_pricing,
             billing_profiles: draft.billing_profiles,
             diagnostic_context: draft.diagnostic_context,
+            sensitive_content_summary,
             completion,
         })
     }

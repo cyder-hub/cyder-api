@@ -223,6 +223,7 @@ pub(crate) struct RequestRecordDetailView {
     valuation_usd: Option<RequestUsdProjectionV3>,
     wallet_usd: Option<RequestUsdProjectionV3>,
     diagnostics: Vec<RequestDiagnosticV2>,
+    sensitive_content: Option<cyder_domain::sensitive_content::SensitiveContentSummaryV1>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -373,6 +374,7 @@ impl RequestRecordReadService {
             valuation_usd,
             wallet_usd,
             diagnostics,
+            sensitive_content,
         ) = tokio::try_join!(
             QueryV2Repository::load_usage_quantities(&self.database, request.record_id),
             QueryV2Repository::load_image_results(&self.database, request.record_id),
@@ -387,6 +389,10 @@ impl RequestRecordReadService {
                 "WALLET_DEBIT"
             ),
             QueryV2Repository::load_diagnostics(&self.database, request.record_id),
+            crate::service::request_evidence::sensitive_content::load_summary(
+                &self.database,
+                request_id.to_owned()
+            ),
         )?;
         let mut projected = self.with_user_attribution(vec![request]).await?;
         Ok(RequestRecordDetailView {
@@ -400,6 +406,7 @@ impl RequestRecordReadService {
             valuation_usd,
             wallet_usd,
             diagnostics,
+            sensitive_content,
         })
     }
 

@@ -883,6 +883,10 @@ impl ImageRouterFixture {
             user_transition::apply(&database, false)
                 .expect("User migration should apply to the fixture")
         );
+        // Retain the frozen financial/User baseline; current runtime requests
+        // still require their new adjunct dependency. This is test-only DDL,
+        // without changing old migrations, digests or production startup.
+        user_transition::install_sensitive_content_for_test(&database).await;
         let downstream_user_id = cyder_database::user::UserKeyRepository::get_by_id(
             database.runtime().as_ref(),
             key.detail.id,

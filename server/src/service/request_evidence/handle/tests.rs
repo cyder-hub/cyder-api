@@ -68,6 +68,7 @@ async fn user_foundation_finalizer_persists_v20_user_identity_on_a_rejected_requ
     let database = TestDatabase::new_sqlite_default("user-foundation-finalizer-v20.sqlite").await;
     assert!(user_transition::apply(&database, false).unwrap());
     user_transition::install_key_policy_for_test(&database, 100).await;
+    user_transition::install_sensitive_content_for_test(&database).await;
     let user = UserRepository::create_with_account(
         database.runtime().as_ref(),
         CreateUserInput {
@@ -123,6 +124,25 @@ async fn user_foundation_finalizer_persists_v20_user_identity_on_a_rejected_requ
     let flush = writer.flush().await.unwrap();
     assert_eq!(flush.inserted, 1);
     assert_eq!(flush.gaps, 0);
+    let safe = cyder_database::sensitive_content::SensitiveSummaryRepository::load_by_request_id(
+        database.runtime().as_ref(),
+        request_id.into(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(safe.input().user_id, user.user.id());
+    assert_eq!(
+        safe.input().status,
+        cyder_domain::sensitive_content::EvaluationStatus::NotEvaluated
+    );
+    assert!(
+        handle
+            .sensitive_evaluation()
+            .unwrap()
+            .update(|facts| facts.restorations = 1)
+            .is_err()
+    );
     let summary = TerminalStoreV19::load_summary(database.runtime().as_ref(), request_id.into())
         .await
         .unwrap();

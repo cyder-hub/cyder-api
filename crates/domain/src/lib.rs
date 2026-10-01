@@ -18,6 +18,7 @@ pub mod payload;
 pub mod provider;
 pub mod request_evidence;
 pub mod request_patch;
+pub mod sensitive_content;
 pub mod statistics;
 pub mod transform_diagnostics;
 pub mod usage;

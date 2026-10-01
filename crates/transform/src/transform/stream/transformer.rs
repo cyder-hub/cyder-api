@@ -724,14 +724,15 @@ impl StreamTransformer {
             }
         }
         if self.downstream_protocol == DownstreamProtocol::Responses
-            && matches!(
-                self.usage_reducer.declared_channel_profile(),
-                Some(
-                    crate::wire_usage::WireUsageProfile::ClinepassChatConversation
-                        | crate::wire_usage::WireUsageProfile::DeepseekChatConversation
-                        | crate::wire_usage::WireUsageProfile::DeepseekMessagesConversation
-                )
-            )
+            && (self.upstream_protocol == UpstreamProtocol::Anthropic
+                || matches!(
+                    self.usage_reducer.declared_channel_profile(),
+                    Some(
+                        crate::wire_usage::WireUsageProfile::ClinepassChatConversation
+                            | crate::wire_usage::WireUsageProfile::DeepseekChatConversation
+                            | crate::wire_usage::WireUsageProfile::DeepseekMessagesConversation
+                    )
+                ))
         {
             if self.upstream_protocol == UpstreamProtocol::Anthropic {
                 // Native Messages blocks are projected by their semantic

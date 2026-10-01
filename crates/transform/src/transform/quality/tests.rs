@@ -1,9 +1,11 @@
 use crate::SseEvent;
 use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
+use serde_json::Value;
 
 use super::replay::{
-    build_replay_regression_report, replay_report_emitted_all_frames, replay_summary_passed,
-    stage2_replay_fixture_cases, validate_provider_native_schema,
+    build_replay_regression_report, load_sse_fixture, replay_fixture_through_transformer,
+    replay_report_emitted_all_frames, replay_summary_passed, stage2_replay_fixture_cases,
+    validate_provider_native_schema,
 };
 use super::*;
 
@@ -105,6 +107,50 @@ fn test_stage2_replay_regression_summary_matches_expected_counts() {
     assert_eq!(summary.preserved_usage_count, 9);
     assert_eq!(summary.preserved_reasoning_count, 9);
     assert_eq!(summary.preserved_binary_payload_count, 9);
+    assert!(summary.passed);
+}
+
+#[test]
+fn sensitive_content_native_anthropic_replay_has_one_tool_lifecycle() {
+    let case = stage2_replay_fixture_cases()
+        .into_iter()
+        .find(|case| case.fixture_name == "anthropic_tool_use_json_delta")
+        .unwrap();
+    let fixture = load_sse_fixture(case.fixture_json);
+    let transformed = replay_fixture_through_transformer(
+        &crate::test_transform_context(),
+        case.upstream_protocol,
+        case.downstream_protocol,
+        &fixture,
+    );
+    assert_eq!(transformed.len(), 9);
+    let frames = transformed
+        .iter()
+        .map(|event| serde_json::from_str::<Value>(&event.data).unwrap())
+        .collect::<Vec<_>>();
+    for kind in ["response.output_item.added", "response.output_item.done"] {
+        let items = frames
+            .iter()
+            .filter(|frame| frame["type"] == kind && frame["item"]["type"] == "function_call")
+            .collect::<Vec<_>>();
+        assert_eq!(
+            items.len(),
+            1,
+            "{kind}: native mirror must not duplicate a tool"
+        );
+        assert_eq!(items[0]["item"]["call_id"], "toolu_01");
+        assert_eq!(items[0]["item"]["name"], "lookup_weather");
+    }
+    let arguments = frames
+        .iter()
+        .filter(|frame| frame["type"] == "response.function_call_arguments.delta")
+        .map(|frame| frame["delta"].as_str().unwrap())
+        .collect::<String>();
+    assert_eq!(
+        serde_json::from_str::<Value>(&arguments).unwrap(),
+        serde_json::json!({"city":"Boston","unit":"celsius"})
+    );
+    let summary = build_stage2_replay_regression_summary(&crate::test_transform_context());
     assert!(summary.passed);
 }
 

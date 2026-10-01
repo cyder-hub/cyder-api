@@ -38,6 +38,7 @@ pub mod query_v2;
 pub mod request_artifact;
 pub mod request_patch;
 pub mod runtime;
+pub mod sensitive_content;
 pub mod startup;
 pub mod statistics;
 pub mod terminal_v17;

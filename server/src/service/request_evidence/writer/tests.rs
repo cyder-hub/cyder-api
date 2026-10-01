@@ -1554,7 +1554,7 @@ impl RequestRecordPersistedSink for UserAccountSink {
 }
 
 #[tokio::test]
-async fn v20_writer_persists_once_and_notifies_the_user_wallet() {
+async fn sensitive_content_v20_writer_reserves_summary_rolls_back_faults_and_notifies_once() {
     use cyder_domain::request_evidence::{
         v19::EvidenceEnvelopeV19Input,
         v20::{EvidenceEnvelopeV20, EvidenceEnvelopeV20Input},
@@ -1564,6 +1564,7 @@ async fn v20_writer_persists_once_and_notifies_the_user_wallet() {
     let sources = user_foundation_baseline::seed(&database).await;
     user_foundation_transition::v19::seed(&database, &sources).await;
     assert!(user_foundation_transition::apply(&database, false).unwrap());
+    user_foundation_transition::install_sensitive_content_for_test(&database).await;
     let profile = CatalogV2Repository::get_accounting_profile(&database, 42)
         .await
         .unwrap();
@@ -1593,19 +1594,120 @@ async fn v20_writer_persists_once_and_notifies_the_user_wallet() {
         },
     })
     .unwrap();
-    let input = TerminalRequestInputV20 { graph, envelope };
+    let mut input = TerminalRequestInputV20 {
+        graph,
+        envelope,
+        sensitive_content_summary: None,
+    };
+    let base_bytes = input.canonical_size_bytes();
+    let provider_id = input
+        .envelope
+        .request_record()
+        .execution
+        .as_ref()
+        .unwrap()
+        .components
+        .iter()
+        .find(|c| c.role == cyder_domain::usage::v2::UsageComponentRole::Primary)
+        .unwrap()
+        .provider_id;
+    let evaluation = crate::service::request_evidence::SensitiveEvaluation::new(
+        input.envelope.request_id().clone(),
+        owner_id,
+        cyder_domain::enums::RequestOperation::Conversation,
+    );
+    evaluation
+        .update(|facts| {
+            facts.status = cyder_domain::sensitive_content::EvaluationStatus::Disabled;
+            facts.policy_revision = Some(0);
+        })
+        .unwrap();
+    let summary = evaluation
+        .seal(
+            cyder_domain::enums::RequestRecordStatus::Success,
+            Some(provider_id),
+        )
+        .unwrap();
+    input.sensitive_content_summary = Some(
+        cyder_database::sensitive_content::PreparedSensitiveContentSummaryV1::try_new(&summary)
+            .unwrap(),
+    );
+    let exact_bytes = input.canonical_size_bytes();
+    assert!(exact_bytes > base_bytes);
     let sink = Arc::new(UserAccountSink::default());
+    let budget_writer = EvidenceWriter::with_config_and_sink(
+        database.runtime(),
+        EvidenceWriterConfig {
+            max_buffered_bytes: base_bytes,
+            ..Default::default()
+        },
+        sink.clone(),
+    );
+    assert!(matches!(
+        budget_writer.admit_input(input.clone()).await,
+        EvidenceAdmissionResult::Gap {
+            reason: EvidenceGapReason::EnvelopeExceedsBufferBudget,
+            ..
+        }
+    ));
+    assert_eq!(budget_writer.snapshot().buffered_bytes, 0);
+    assert!(budget_writer.close_and_drain().await.completed);
+    let before = user_foundation_baseline::accounting::snapshot::finance(&database);
+    database.execute_batch("CREATE TRIGGER test_writer_sensitive_summary_failure BEFORE INSERT ON request_sensitive_content_summary BEGIN SELECT RAISE(ABORT,'synthetic writer summary failure'); END;").await.unwrap();
+    let failed_writer =
+        EvidenceWriter::with_config_and_sink(database.runtime(), Default::default(), sink.clone());
+    assert!(failed_writer.admit_input(input.clone()).await.accepted());
+    let fault = failed_writer.flush().await.unwrap();
+    assert_eq!(fault.gaps, 1);
+    assert_eq!(failed_writer.snapshot().permanent_failures, 1);
+    assert_eq!(failed_writer.snapshot().buffered_bytes, 0);
+    assert_eq!(
+        user_foundation_baseline::accounting::snapshot::finance(&database),
+        before
+    );
+    assert!(sink.0.lock().unwrap().is_empty());
+    assert!(
+        cyder_database::sensitive_content::SensitiveSummaryRepository::load_by_request_id(
+            &database.runtime(),
+            input.envelope.request_id().as_str().into()
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+    assert!(failed_writer.close_and_drain().await.completed);
+    database
+        .execute_batch("DROP TRIGGER test_writer_sensitive_summary_failure")
+        .await
+        .unwrap();
     let writer = EvidenceWriter::with_config_and_sink(
         database.runtime(),
-        EvidenceWriterConfig::default(),
+        EvidenceWriterConfig {
+            max_buffered_bytes: exact_bytes,
+            ..Default::default()
+        },
         sink.clone(),
     );
     assert!(writer.admit_input(input.clone()).await.accepted());
     assert_eq!(writer.flush().await.unwrap().inserted, 1);
-    assert!(writer.admit_input(input).await.accepted());
+    assert!(writer.admit_input(input.clone()).await.accepted());
     let replay = writer.flush().await.unwrap();
     assert_eq!(replay.inserted, 1);
     assert_eq!(replay.already_persisted, 1);
+    let mut absent = input.clone();
+    absent.sensitive_content_summary = None;
+    assert!(writer.admit_input(absent).await.accepted());
+    assert_eq!(writer.flush().await.unwrap().conflicts, 1);
+    assert_eq!(writer.snapshot().buffered_bytes, 0);
+    assert_eq!(
+        cyder_database::sensitive_content::SensitiveSummaryRepository::load_by_request_id(
+            &database.runtime(),
+            input.envelope.request_id().as_str().into()
+        )
+        .await
+        .unwrap(),
+        Some(summary)
+    );
     let contexts = sink.0.lock().unwrap();
     assert_eq!(contexts.len(), 1);
     assert!(contexts[0].credit_account.is_none());

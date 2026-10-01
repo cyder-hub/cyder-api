@@ -82,7 +82,9 @@ pub(super) fn stage2_replay_fixture_cases() -> Vec<ReplayFixtureCase> {
             fixture_name: "anthropic_tool_use_json_delta",
             upstream_protocol: UpstreamProtocol::Anthropic,
             downstream_protocol: DownstreamProtocol::Responses,
-            expected_min_transformed_frame_count: 11,
+            // Nine semantic frames: the native Anthropic ItemAdded/ItemDone
+            // mirrors must not create two additional Responses tool frames.
+            expected_min_transformed_frame_count: 9,
             expect_reasoning_preserved: true,
             fixture_json: include_str!("../testdata/anthropic_tool_use_json_delta.json"),
         },

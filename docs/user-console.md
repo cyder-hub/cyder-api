@@ -1,9 +1,10 @@
 # User console, model access and Key capacity
 
 Cyder has one administrator. Ordinary Users sign in to `/app/account` and use
-four personal pages: **Home** (`/app/account`), **My records**
+five personal pages: **Home** (`/app/account`), **My records**
 (`/app/account/records`), **Channels and models** (`/app/account/models`), and
-**API Keys** (`/app/account/keys`). Their profile/password page is
+**API Keys** (`/app/account/keys`), and **Sensitive content**
+(`/app/account/sensitive-content`). Their profile/password page is
 `/app/account/profile`. These pages and `/api/me/*` bind to the current browser
 session; a caller cannot select another User. The administrator alone uses
 `/app/admin` and `/api/admin/*` to manage Users, Groups, wallets and policy.
@@ -87,12 +88,28 @@ A missing record and another User's record both return 404. Token and cost
 evidence retain explicit unknown states; actual wallet debit is distinguished
 from frozen original-currency valuation.
 
+Record detail also shows the immutable sensitive-content summary when present:
+frozen policy revision, safe rule IDs, actual replacement/restoration counts and
+closed failure reasons. Historical absence is explicitly **No protection record**,
+not disabled or evaluated. Deleting a current rule does not change its historical
+ID. The ordinary User gains no Artifact-body or other User's policy access.
+
 Channels and models lists only currently authorized physical rows and public
 names, with Provider, billing and Logical filters. Opening a price rechecks
 current visibility and selects the effective Rate Card, scheduled profile and
 adjustment at quote time. The quote shows exact original-currency conditions,
 including free or unavailable pricing, and is not a final charge or wallet
 conversion. Actual usage, tiers and rounding can change the final amount.
+
+Sensitive content edits the signed-in User's policy shared by all their Keys.
+Seven known-format presets start disabled; exact entries support block, custom
+replacement, or stable unsalted SHA-256 markers. The whole draft is saved with
+revision CAS, and backend text preview does not call a Provider or create request
+evidence. Account changes and leaving the page clear plaintext drafts/results.
+The administrator uses this personal page only for their own User. See
+[Sensitive content](sensitive-content.md) for covered fields, exclusions, fixed
+limits, restoration ambiguity and the distinction between policy encryption and
+Artifact storage.
 
 For deployment and migration, see [Deployment](deployment.md) and
 [User foundation](user-foundation.md). API details, response shapes and errors

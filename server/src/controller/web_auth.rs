@@ -718,8 +718,10 @@ pub(crate) async fn browser_boundary(
     request: Request,
     next: Next,
 ) -> Response {
-    if request.method() == Method::POST
-        && !browser_origin_allowed(&state, &client, request.headers())
+    if matches!(
+        *request.method(),
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    ) && !browser_origin_allowed(&state, &client, request.headers())
     {
         return error(StatusCode::FORBIDDEN, 1403, "browser origin rejected");
     }

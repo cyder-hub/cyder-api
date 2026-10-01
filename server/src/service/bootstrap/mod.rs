@@ -359,6 +359,12 @@ impl AppStateBuilder {
         let secret_encryption = Arc::new(SecretEncryptionService::from_config(
             &config.secret_encryption,
         ));
+        let sensitive_content = Arc::new(
+            crate::service::sensitive_content::SensitiveContentService::new(
+                Arc::clone(&database),
+                Arc::clone(&secret_encryption),
+            ),
+        );
         let provider_balance =
             Arc::new(crate::service::provider_balance::ProviderBalanceService::new());
         let account_balance = Arc::new(
@@ -452,6 +458,7 @@ impl AppStateBuilder {
             metrics,
             cost_analysis,
             secret_encryption,
+            sensitive_content,
             provider_balance,
             account_balance,
             model_diagnostics: Arc::new(

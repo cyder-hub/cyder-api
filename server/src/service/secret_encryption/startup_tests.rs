@@ -27,6 +27,209 @@ const KEY_C: &str = "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3
 const POSTGRES_SMOKE_URL_ENV: &str = "CYDER_TEST_POSTGRES_URL";
 const POSTGRES_SMOKE_DATABASE: &str = "cyder_schema_test";
 
+async fn sensitive_content_database(name: &str) -> TestDatabase {
+    let database = TestDatabase::new_sqlite_default(name).await;
+    drop(
+        StartupDatabaseConnection::establish_with_id_generator_and_currency(
+            database.database_url(),
+            std::time::Duration::from_secs(5),
+            database.runtime().id_generator().as_ref(),
+            AccountCurrency::Usd,
+        )
+        .unwrap(),
+    );
+    database
+}
+async fn sensitive_content_user(database: &TestDatabase, username: &str) -> i64 {
+    cyder_database::user_auth::UserAuthRepository::create_user(&database.runtime(), cyder_database::user_auth::CreateAuthenticatedUserInput {
+        username: username.into(), nickname: username.into(), currency: AccountCurrency::Usd,
+        opening_balance: cyder_domain::credit::ManagerAmountMicros::try_new(0).unwrap(),
+        password_verifier: "$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00".into(),
+        credential_epoch: uuid::Uuid::new_v4().to_string(), now_ms: 1_800_000_000_000, now_sec: 1_800_000_000,
+    }).await.unwrap().user_id
+}
+async fn sensitive_content_save(
+    database: &TestDatabase,
+    user_id: i64,
+    key: &str,
+    payload: String,
+) -> cyder_database::sensitive_content::StoredSensitivePolicy {
+    let encrypted = service_for_key(key)
+        .encrypt_current(
+            SecretDomain::UserSensitiveContentPolicy {
+                user_id,
+                policy_revision: 1,
+                payload_format_version: 1,
+            },
+            &SensitiveSecret::new(payload),
+        )
+        .unwrap();
+    cyder_database::sensitive_content::SensitivePolicyRepository::compare_and_swap(
+        &database.runtime(),
+        cyder_database::sensitive_content::SensitivePolicyWrite {
+            user_id,
+            expected_revision: 0,
+            payload_format_version: 1,
+            secret: encrypted.to_stored_envelope(),
+            now_ms: 1_800_000_000_000,
+        },
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn sensitive_content_startup_rotates_disabled_policies_without_changing_targets_or_revision()
+{
+    use cyder_database::sensitive_content::SensitivePolicyRepository;
+    use cyder_domain::sensitive_content::{
+        ExactRuleDraft, PolicyDraft, Replacement, RuleAction, SensitivePolicy,
+    };
+    let database = sensitive_content_database("sensitive-rotation.sqlite").await;
+    let first = sensitive_content_user(&database, "first_policy_user").await;
+    let second = sensitive_content_user(&database, "second_policy_user").await;
+    let (policy, _) = SensitivePolicy::from_draft(PolicyDraft {
+        exact_rules: vec![ExactRuleDraft {
+            id: None,
+            enabled: false,
+            action: RuleAction::Replace,
+            original: "synthetic-private-word".into(),
+            replacement: Replacement::default(),
+        }],
+        ..PolicyDraft::default()
+    })
+    .unwrap();
+    assert!(!policy.is_enabled());
+    let before = sensitive_content_save(
+        &database,
+        first,
+        KEY_B,
+        serde_json::to_string(&policy).unwrap(),
+    )
+    .await;
+    sensitive_content_save(
+        &database,
+        second,
+        KEY_A,
+        serde_json::to_string(&SensitivePolicy::empty()).unwrap(),
+    )
+    .await;
+    let config = rotation_config(DownstreamSecretMode::OneTime);
+    let mut connection = StartupDatabaseConnection::establish_with_id_generator_and_currency(
+        database.database_url(),
+        std::time::Duration::from_secs(5),
+        database.runtime().id_generator().as_ref(),
+        AccountCurrency::Usd,
+    )
+    .unwrap();
+    let summary = prepare_secrets_before_startup(&config, &mut connection).unwrap();
+    assert_eq!(summary.sensitive_content.rotated, 1);
+    assert_eq!(summary.sensitive_content.current, 1);
+    assert_eq!(summary.sensitive_content.unavailable_preserved, 0);
+    assert!(!config.has_previous_encryption_key());
+    let after = SensitivePolicyRepository::load(&database.runtime(), first)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(after.secret.nonce(), before.secret.nonce());
+    assert_eq!(after.policy_revision, before.policy_revision);
+    assert_eq!(after.created_at, before.created_at);
+    assert_eq!(after.updated_at, before.updated_at);
+    let plain = service_for_key(KEY_A)
+        .decrypt_current(
+            SecretDomain::UserSensitiveContentPolicy {
+                user_id: first,
+                policy_revision: 1,
+                payload_format_version: 1,
+            },
+            &EncryptedSecret::from_stored_envelope(after.secret).unwrap(),
+        )
+        .unwrap();
+    let decoded = SensitivePolicy::decode(plain.expose().as_bytes()).unwrap();
+    assert_eq!(decoded, policy);
+    assert_eq!(
+        decoded.exact_rules()[0].final_target,
+        policy.exact_rules()[0].final_target
+    );
+    let again = prepare_secrets_before_startup(&config, &mut connection).unwrap();
+    assert_eq!(again.sensitive_content.current, 2);
+    assert_eq!(again.sensitive_content.rotated, 0);
+    database.runtime().close_and_drain().await;
+}
+
+#[tokio::test]
+async fn sensitive_content_bad_ciphertext_or_invalid_policy_aborts_all_rotations() {
+    use cyder_database::sensitive_content::{SensitivePolicyRepository, SensitivePolicyWrite};
+    use cyder_domain::sensitive_content::SensitivePolicy;
+    for bad_cipher in [true, false] {
+        let database =
+            sensitive_content_database(&format!("sensitive-bad-{bad_cipher}.sqlite")).await;
+        let first = sensitive_content_user(&database, "valid_policy_user").await;
+        let second = sensitive_content_user(&database, "bad_policy_user").await;
+        let before = sensitive_content_save(
+            &database,
+            first,
+            KEY_B,
+            serde_json::to_string(&SensitivePolicy::empty()).unwrap(),
+        )
+        .await;
+        if bad_cipher {
+            SensitivePolicyRepository::compare_and_swap(
+                &database.runtime(),
+                SensitivePolicyWrite {
+                    user_id: second,
+                    expected_revision: 0,
+                    payload_format_version: 1,
+                    secret: StoredSecretEnvelope::new(
+                        vec![0; 32],
+                        vec![0; 24],
+                        1,
+                        service_for_key(KEY_A)
+                            .current_fingerprint()
+                            .unwrap()
+                            .as_str()
+                            .into(),
+                    ),
+                    now_ms: 1_800_000_000_000,
+                },
+            )
+            .await
+            .unwrap();
+        } else {
+            sensitive_content_save(
+                &database,
+                second,
+                KEY_A,
+                "invalid-policy-synthetic-secret".into(),
+            )
+            .await;
+        }
+        let config = rotation_config(DownstreamSecretMode::OneTime);
+        let mut connection = StartupDatabaseConnection::establish_with_id_generator_and_currency(
+            database.database_url(),
+            std::time::Duration::from_secs(5),
+            database.runtime().id_generator().as_ref(),
+            AccountCurrency::Usd,
+        )
+        .unwrap();
+        let error = prepare_secrets_before_startup(&config, &mut connection).unwrap_err();
+        assert!(matches!(
+            error,
+            SecretPreparationError::SensitivePolicy { .. }
+        ));
+        assert!(!format!("{error:?} {error}").contains("invalid-policy-synthetic-secret"));
+        assert!(config.has_previous_encryption_key());
+        assert_eq!(
+            SensitivePolicyRepository::load(&database.runtime(), first)
+                .await
+                .unwrap()
+                .unwrap(),
+            before
+        );
+        database.runtime().close_and_drain().await;
+    }
+}
+
 fn rotation_config(mode: DownstreamSecretMode) -> SecretEncryptionConfig {
     serde_yaml::from_str(&format!(
         "downstream_mode: {}\nencryption_key: '{KEY_A}'\nprevious_encryption_key: '{KEY_B}'\n",

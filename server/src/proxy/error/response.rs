@@ -536,6 +536,10 @@ const fn openai_error_type(code: ProxyErrorCode) -> &'static str {
         | ProxyErrorCode::ApiKeyExpiredError
         | ProxyErrorCode::PermissionError => "permission_error",
         ProxyErrorCode::InvalidRequestError
+        | ProxyErrorCode::SensitiveContentBlocked
+        | ProxyErrorCode::SensitiveContentRuleConflict
+        | ProxyErrorCode::SensitiveContentReplacementCollision
+        | ProxyErrorCode::SensitiveContentLimitExceeded
         | ProxyErrorCode::UnsupportedCapabilityError
         | ProxyErrorCode::UpstreamInvalidRequestError
         | ProxyErrorCode::RequestBodyTooLargeError
@@ -547,6 +551,9 @@ const fn openai_error_type(code: ProxyErrorCode) -> &'static str {
         | ProxyErrorCode::CreditBalanceExhausted
         | ProxyErrorCode::UpstreamRateLimitError => "rate_limit_error",
         ProxyErrorCode::RequestPatchConflictError
+        | ProxyErrorCode::SensitiveContentPolicyUnavailable
+        | ProxyErrorCode::SensitiveContentBusy
+        | ProxyErrorCode::SensitiveContentProcessingFailed
         | ProxyErrorCode::BillingServiceUnavailable
         | ProxyErrorCode::ConfigurationRestartRequiredError
         | ProxyErrorCode::GatewayShutdownError
@@ -572,6 +579,10 @@ const fn anthropic_error_type(code: ProxyErrorCode) -> &'static str {
         | ProxyErrorCode::ApiKeyExpiredError
         | ProxyErrorCode::PermissionError => "permission_error",
         ProxyErrorCode::InvalidRequestError
+        | ProxyErrorCode::SensitiveContentBlocked
+        | ProxyErrorCode::SensitiveContentRuleConflict
+        | ProxyErrorCode::SensitiveContentReplacementCollision
+        | ProxyErrorCode::SensitiveContentLimitExceeded
         | ProxyErrorCode::UnsupportedCapabilityError
         | ProxyErrorCode::UpstreamInvalidRequestError
         | ProxyErrorCode::ClientCancelledError => "invalid_request_error",
@@ -584,6 +595,9 @@ const fn anthropic_error_type(code: ProxyErrorCode) -> &'static str {
         | ProxyErrorCode::CreditBalanceExhausted
         | ProxyErrorCode::UpstreamRateLimitError => "rate_limit_error",
         ProxyErrorCode::RequestPatchConflictError
+        | ProxyErrorCode::SensitiveContentPolicyUnavailable
+        | ProxyErrorCode::SensitiveContentBusy
+        | ProxyErrorCode::SensitiveContentProcessingFailed
         | ProxyErrorCode::BillingServiceUnavailable
         | ProxyErrorCode::ConfigurationRestartRequiredError
         | ProxyErrorCode::GatewayShutdownError
@@ -609,6 +623,10 @@ const fn gemini_error_status(code: ProxyErrorCode) -> &'static str {
         | ProxyErrorCode::ApiKeyExpiredError
         | ProxyErrorCode::PermissionError => "PERMISSION_DENIED",
         ProxyErrorCode::InvalidRequestError
+        | ProxyErrorCode::SensitiveContentBlocked
+        | ProxyErrorCode::SensitiveContentRuleConflict
+        | ProxyErrorCode::SensitiveContentReplacementCollision
+        | ProxyErrorCode::SensitiveContentLimitExceeded
         | ProxyErrorCode::UnsupportedCapabilityError
         | ProxyErrorCode::UpstreamInvalidRequestError
         | ProxyErrorCode::RequestBodyTooLargeError
@@ -620,11 +638,14 @@ const fn gemini_error_status(code: ProxyErrorCode) -> &'static str {
         | ProxyErrorCode::UpstreamRateLimitError => "RESOURCE_EXHAUSTED",
         ProxyErrorCode::ClientCancelledError => "CANCELLED",
         ProxyErrorCode::RequestPatchConflictError
+        | ProxyErrorCode::SensitiveContentProcessingFailed
         | ProxyErrorCode::ServerError
         | ProxyErrorCode::ProtocolTransformError
         | ProxyErrorCode::ProviderConfigurationError
         | ProxyErrorCode::DownstreamSendError => "INTERNAL",
         ProxyErrorCode::BillingServiceUnavailable
+        | ProxyErrorCode::SensitiveContentPolicyUnavailable
+        | ProxyErrorCode::SensitiveContentBusy
         | ProxyErrorCode::ConfigurationRestartRequiredError
         | ProxyErrorCode::GatewayShutdownError
         | ProxyErrorCode::ImageCapacityUnavailable => "UNAVAILABLE",

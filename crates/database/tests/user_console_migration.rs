@@ -33,10 +33,10 @@ async fn install_eighteen_steps(database: &TestDatabase) {
 async fn assert_upgrade(database: &TestDatabase) {
     install_eighteen_steps(database).await;
     let old_graph = fixture::source_graph(database);
-    drop(start(database).expect("18-to-19 migration should succeed"));
+    drop(start(database).expect("18-to-20 migration should succeed"));
     let markers = fixture::foundation::markers(database);
-    assert_eq!(markers.len(), 19);
-    assert_eq!(markers.last().unwrap(), "20260929120000");
+    assert_eq!(markers.len(), 20);
+    assert_eq!(markers.last().unwrap(), "20260930120000");
     let graph = fixture::source_graph(database);
     for (table, snapshot) in &old_graph {
         assert_eq!(graph.get(table), Some(snapshot), "retained {table} changed");
@@ -65,7 +65,7 @@ async fn assert_upgrade(database: &TestDatabase) {
         ),
         ["1:5:0"]
     );
-    drop(start(database).expect("19-step restart should be idempotent"));
+    drop(start(database).expect("20-step restart should be idempotent"));
     assert_eq!(fixture::foundation::markers(database), markers);
     assert_eq!(fixture::source_graph(database), graph);
 
@@ -105,7 +105,7 @@ async fn assert_failed_tail_rolls_back(database: &TestDatabase) {
         .unwrap();
     assert_eq!(fixture::source_graph(database), old_graph);
     drop(start(database).expect("tail should recover after the conflicting object is removed"));
-    assert_eq!(fixture::foundation::markers(database).len(), 19);
+    assert_eq!(fixture::foundation::markers(database).len(), 20);
     database.runtime().close_and_drain().await;
 }
 

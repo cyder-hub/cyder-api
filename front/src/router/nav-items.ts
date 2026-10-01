@@ -8,6 +8,7 @@ import {
   KeyRound,
   House,
   Server,
+  ShieldCheck,
 } from "lucide-vue-next";
 import { RouteName } from "./route-names.ts";
 
@@ -33,6 +34,7 @@ export const selfNavItems: NavItem[] = [
   { name: RouteName.SelfRecords, navKey: "selfRecords", i18nKey: "selfConsole.records", icon: ClipboardList, section: "operations" },
   { name: RouteName.SelfModels, navKey: "selfModels", i18nKey: "selfConsole.models", icon: Server, section: "operations" },
   { name: RouteName.SelfKeys, navKey: "selfKeys", i18nKey: "selfConsole.keys", icon: KeyRound, section: "operations" },
+  { name: RouteName.SelfSensitiveContent, navKey: "selfSensitiveContent", i18nKey: "sensitiveContent.title", icon: ShieldCheck, section: "operations" },
 ];
 
 export const navItems: NavItem[] = [

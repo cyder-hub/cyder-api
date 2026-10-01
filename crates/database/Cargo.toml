@@ -178,3 +178,15 @@ path = "tests/user_key_policy.rs"
 [[test]]
 name = "user_console_reads"
 path = "tests/user_console_reads.rs"
+
+[[test]]
+name = "sensitive_content_repository"
+path = "tests/sensitive_content_repository.rs"
+
+[[test]]
+name = "sensitive_content_migration"
+path = "tests/sensitive_content_migration.rs"
+
+[[test]]
+name = "sensitive_content_postgres"
+path = "tests/sensitive_content_postgres.rs"

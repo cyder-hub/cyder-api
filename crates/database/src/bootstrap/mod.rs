@@ -38,6 +38,7 @@ pub(crate) const STATISTICS_ROLLUPS_VERSION: &str = "20260924140000";
 pub(crate) const USER_FOUNDATION_VERSION: &str = "20260926120000";
 pub(crate) const USER_LOGIN_VERSION: &str = "20260928120000";
 pub(crate) const USER_CONSOLE_PHASE2_VERSION: &str = "20260929120000";
+pub(crate) const SENSITIVE_CONTENT_VERSION: &str = "20260930120000";
 pub(crate) const SQLITE_R102_MIGRATIONS: EmbeddedMigrations =
     embed_migrations!("migrations/sqlite_r102");
 pub(crate) const POSTGRES_R102_MIGRATIONS: EmbeddedMigrations =
@@ -80,6 +81,7 @@ enum MigrationState {
     SourceCurrent,
     UserFoundation,
     UserLogin,
+    UserConsole,
     Current,
 }
 
@@ -93,7 +95,7 @@ impl fmt::Display for MigrationRegistrationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} database has an unknown or non-contiguous migration registration {:?}; expected an empty registration or a prefix of [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}]",
+            "{} database has an unknown or non-contiguous migration registration {:?}; expected an empty registration or a prefix of [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}]",
             self.backend,
             self.versions,
             R101_BASELINE_VERSION,
@@ -114,7 +116,8 @@ impl fmt::Display for MigrationRegistrationError {
             STATISTICS_ROLLUPS_VERSION,
             USER_FOUNDATION_VERSION,
             USER_LOGIN_VERSION,
-            USER_CONSOLE_PHASE2_VERSION
+            USER_CONSOLE_PHASE2_VERSION,
+            SENSITIVE_CONTENT_VERSION
         )
     }
 }
@@ -165,7 +168,8 @@ fn classify_versions(
         (STATISTICS_ROLLUPS_VERSION, MigrationState::SourceCurrent),
         (USER_FOUNDATION_VERSION, MigrationState::UserFoundation),
         (USER_LOGIN_VERSION, MigrationState::UserLogin),
-        (USER_CONSOLE_PHASE2_VERSION, MigrationState::Current),
+        (USER_CONSOLE_PHASE2_VERSION, MigrationState::UserConsole),
+        (SENSITIVE_CONTENT_VERSION, MigrationState::Current),
     ];
     if versions.len() > CHAIN.len()
         || versions
@@ -255,11 +259,12 @@ fn require_supported_origin(state: MigrationState) -> MigrationBootstrapResult {
             | MigrationState::SourceCurrent
             | MigrationState::UserFoundation
             | MigrationState::UserLogin
+            | MigrationState::UserConsole
             | MigrationState::Current
     ) {
         Ok(())
     } else {
-        Err(std::io::Error::other("User console migration requires an empty database or the exact 16-, 17-, 18-, or 19-step registration").into())
+        Err(std::io::Error::other("Current migration requires an empty database or the exact 16-, 17-, 18-, 19-, or 20-step registration").into())
     }
 }
 
@@ -321,6 +326,17 @@ pub(crate) fn run_sqlite_migrations_with_generator_and_currency(
                     migration.name().version().to_string() == USER_CONSOLE_PHASE2_VERSION
                 })
                 .ok_or_else(|| std::io::Error::other("User console migration asset is missing"))?;
+            tx.run_migration(migration.as_ref())?;
+        }
+        if sqlite_migration_state(tx)? == MigrationState::UserConsole {
+            let migration = pending
+                .iter()
+                .find(|migration| {
+                    migration.name().version().to_string() == SENSITIVE_CONTENT_VERSION
+                })
+                .ok_or_else(|| {
+                    std::io::Error::other("Sensitive content migration asset is missing")
+                })?;
             tx.run_migration(migration.as_ref())?;
         }
         if sqlite_migration_state(tx)? != MigrationState::Current {
@@ -395,6 +411,17 @@ pub(crate) fn run_postgres_migrations_with_generator_and_currency(
                     migration.name().version().to_string() == USER_CONSOLE_PHASE2_VERSION
                 })
                 .ok_or_else(|| std::io::Error::other("User console migration asset is missing"))?;
+            tx.run_migration(migration.as_ref())?;
+        }
+        if postgres_migration_state(tx)? == MigrationState::UserConsole {
+            let migration = pending
+                .iter()
+                .find(|migration| {
+                    migration.name().version().to_string() == SENSITIVE_CONTENT_VERSION
+                })
+                .ok_or_else(|| {
+                    std::io::Error::other("Sensitive content migration asset is missing")
+                })?;
             tx.run_migration(migration.as_ref())?;
         }
         if postgres_migration_state(tx)? != MigrationState::Current {
@@ -755,6 +782,7 @@ mod tests {
                 USER_FOUNDATION_VERSION,
                 USER_LOGIN_VERSION,
                 USER_CONSOLE_PHASE2_VERSION,
+                SENSITIVE_CONTENT_VERSION,
             ];
             assert_eq!(
                 classify_versions(backend, current.into_iter().map(str::to_owned).collect())

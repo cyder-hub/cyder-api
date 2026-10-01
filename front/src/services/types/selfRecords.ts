@@ -1,3 +1,4 @@
+import type { SensitiveContentSummaryV1 } from "./sensitiveContentSummary";
 /** Self-only retained request evidence. These are not Manager record DTOs. */
 export interface SelfRecordUsage {
   completeness: string | null;
@@ -58,6 +59,7 @@ export interface SelfRecordOptions {
 }
 
 export interface SelfRecordDetail {
+  sensitive_content: SensitiveContentSummaryV1 | null;
   summary: SelfRecordSummary;
   usage_quantities: Array<{
     component_ordinal: number;

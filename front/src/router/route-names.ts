@@ -4,6 +4,7 @@ export const RouteName = {
   SelfRecords: "SelfRecords",
   SelfModels: "SelfModels",
   SelfKeys: "SelfKeys",
+  SelfSensitiveContent: "SelfSensitiveContent",
   AccountProfile: "AccountProfile",
   Forbidden: "Forbidden",
   Dashboard: "Dashboard",

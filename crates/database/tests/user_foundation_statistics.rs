@@ -259,6 +259,7 @@ async fn assert_multi_key_user_rank_and_recovery(database: &TestDatabase) {
     transition::v19::seed(database, &sources).await;
     assert!(transition::apply(database, false).unwrap());
     transition::install_key_policy_for_test(database, 100).await;
+    transition::install_sensitive_content_for_test(database).await;
     let user_id = owner(database, 50);
     let issuance = ApiKeyIssuance::new(
         database.runtime().id_generator().generate_id(),
@@ -342,7 +343,11 @@ async fn assert_multi_key_user_rank_and_recovery(database: &TestDatabase) {
         },
     })
     .unwrap();
-    let terminal = TerminalRequestInputV20 { graph, envelope };
+    let terminal = TerminalRequestInputV20 {
+        graph,
+        envelope,
+        sensitive_content_summary: None,
+    };
     assert_eq!(
         TerminalStoreV20::persist(database.runtime().as_ref(), terminal.clone())
             .await

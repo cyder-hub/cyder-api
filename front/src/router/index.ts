@@ -43,6 +43,12 @@ const router = createRouter({
           meta: { titleKey: "selfConsole.keys", navKey: "selfKeys" },
         },
         {
+          path: "sensitive-content",
+          name: RouteName.SelfSensitiveContent,
+          component: () => import("@/pages/account-sensitive-content/SelfSensitiveContentPage.vue"),
+          meta: { titleKey: "sensitiveContent.title", navKey: "selfSensitiveContent" },
+        },
+        {
           path: "profile",
           name: RouteName.AccountProfile,
           component: () => import("@/pages/account/AccountPage.vue"),

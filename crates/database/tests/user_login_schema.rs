@@ -19,11 +19,11 @@ async fn assert_formal_upgrade(database: &TestDatabase) {
             database.runtime().id_generator().as_ref(),
             AccountCurrency::Cny,
         )
-        .expect("formal 17-to-19 startup migration should succeed"),
+        .expect("formal 17-to-20 startup migration should succeed"),
     );
     let markers = fixture::foundation::markers(database);
-    assert_eq!(markers.len(), 19);
-    assert_eq!(markers.last().unwrap(), "20260929120000");
+    assert_eq!(markers.len(), 20);
+    assert_eq!(markers.last().unwrap(), "20260930120000");
     assert_eq!(
         rows(
             database,
@@ -59,7 +59,7 @@ async fn assert_formal_upgrade(database: &TestDatabase) {
             database.runtime().id_generator().as_ref(),
             AccountCurrency::Usd,
         )
-        .expect("19-step restart should be idempotent"),
+        .expect("20-step restart should be idempotent"),
     );
     assert_eq!(fixture::source_graph(database), after);
     database.runtime().close_and_drain().await;
@@ -98,11 +98,11 @@ async fn assert_formal_sixteen_step_upgrade(database: &TestDatabase) {
             database.runtime().id_generator().as_ref(),
             AccountCurrency::Usd,
         )
-        .expect("formal 16-to-19 upgrade must succeed"),
+        .expect("formal 16-to-20 upgrade must succeed"),
     );
     let markers = fixture::foundation::markers(database);
-    assert_eq!(markers.len(), 19);
-    assert_eq!(markers.last().unwrap(), "20260929120000");
+    assert_eq!(markers.len(), 20);
+    assert_eq!(markers.last().unwrap(), "20260930120000");
     assert_eq!(
         rows(
             database,

@@ -15,6 +15,10 @@ use thiserror::Error;
 use crate::{
     error::PersistenceError,
     runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute},
+    sensitive_content::{
+        PreparedSensitiveContentSummaryV1, SensitiveSummaryRepository,
+        SensitiveSummaryRepositoryError,
+    },
     terminal_v19::{
         TerminalRequestInputV19, TerminalStoreV19Error, decode_digest, insert_terminal_graph,
         load_existing_digest, validate_input,
@@ -25,6 +29,7 @@ use crate::{
 pub struct TerminalRequestInputV20 {
     pub graph: TerminalRequestInputV19,
     pub envelope: EvidenceEnvelopeV20,
+    pub sensitive_content_summary: Option<PreparedSensitiveContentSummaryV1>,
 }
 
 impl TerminalRequestInputV20 {
@@ -35,6 +40,10 @@ impl TerminalRequestInputV20 {
                 .diagnostic_context
                 .as_ref()
                 .map_or(0, |context| context.canonical_size_bytes())
+            + self
+                .sensitive_content_summary
+                .as_ref()
+                .map_or(0, |summary| summary.canonical_size_bytes())
     }
 }
 
@@ -63,6 +72,14 @@ impl From<diesel::result::Error> for TerminalStoreV20Error {
         Self::Persistence(value.into())
     }
 }
+impl From<SensitiveSummaryRepositoryError> for TerminalStoreV20Error {
+    fn from(error: SensitiveSummaryRepositoryError) -> Self {
+        match error {
+            SensitiveSummaryRepositoryError::Invalid => Self::InvalidInput,
+            SensitiveSummaryRepositoryError::Persistence(error) => Self::Persistence(error),
+        }
+    }
+}
 
 #[derive(QueryableByName)]
 struct OwnerRow {
@@ -81,6 +98,36 @@ impl TerminalStoreV20 {
         if input.graph.envelope != *input.envelope.graph() {
             return Err(TerminalStoreV20Error::InvalidInput);
         }
+        if let Some(prepared) = &input.sensitive_content_summary {
+            let summary = prepared.validate()?;
+            let facts = summary.input();
+            if summary.request_id() != input.envelope.request_id()
+                || facts.user_id != input.envelope.user_identity().user_id()
+                || input
+                    .envelope
+                    .request_record()
+                    .execution
+                    .as_ref()
+                    .is_some_and(|execution| {
+                        execution
+                            .components
+                            .iter()
+                            .find(|component| {
+                                component.role
+                                    == cyder_domain::usage::v2::UsageComponentRole::Primary
+                            })
+                            .is_none_or(|component| {
+                                facts.provider_id != Some(component.provider_id)
+                            })
+                    })
+                || (input.envelope.request_record().operation
+                    != cyder_domain::enums::RequestOperation::Conversation
+                    && facts.status
+                        != cyder_domain::sensitive_content::EvaluationStatus::NotApplicable)
+            {
+                return Err(TerminalStoreV20Error::InvalidInput);
+            }
+        }
         let digest = decode_digest(input.envelope.content_digest())?;
         let request_id = input.envelope.request_id().as_str().to_owned();
         let transaction_id = input
@@ -98,6 +145,12 @@ impl TerminalStoreV20 {
                         write_transaction(TerminalStoreV20Error),
                         async move |conn| {
                             if let Some(existing) = load_existing_digest(conn, &request_id).await? {
+                                let sensitive_digest =
+                                    SensitiveSummaryRepository::digest_in_transaction(
+                                        conn,
+                                        &request_id,
+                                    )
+                                    .await?;
                                 let diagnostic_digest = input
                                     .graph
                                     .diagnostic_context
@@ -106,6 +159,11 @@ impl TerminalStoreV20 {
                                 return if existing.evidence_content_sha256 == digest
                                     && existing.diagnostic_context_sha256.as_deref()
                                         == diagnostic_digest
+                                    && sensitive_digest.as_deref()
+                                        == input
+                                            .sensitive_content_summary
+                                            .as_ref()
+                                            .map(|summary| summary.digest.as_slice())
                                 {
                                     Ok(TerminalPersistOutcomeV20::Existing)
                                 } else {
@@ -140,6 +198,14 @@ impl TerminalStoreV20 {
                                 Some(identity),
                             )
                             .await?;
+                            if let Some(summary) = &input.sensitive_content_summary {
+                                SensitiveSummaryRepository::insert_in_transaction(
+                                    conn,
+                                    input.graph.record_id,
+                                    summary,
+                                )
+                                .await?;
+                            }
                             Ok(TerminalPersistOutcomeV20::Inserted)
                         }
                     )

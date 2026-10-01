@@ -42,12 +42,13 @@ test("navigation starts with Dashboard and uses operator workflow groups", () =>
   assert.equal(navItems.some((item) => item.section === "advanced"), false);
 });
 
-test("personal navigation has exactly four self routes and no administrator links", () => {
+test("personal navigation includes sensitive content and no administrator links", () => {
   assert.deepEqual(selfNavItems.map((item) => item.name), [
     RouteName.Account, RouteName.SelfRecords, RouteName.SelfModels, RouteName.SelfKeys,
+    RouteName.SelfSensitiveContent,
   ]);
-  assert.equal(new Set(selfNavItems.map((item) => item.navKey)).size, 4);
-  assert.ok(selfNavItems.every((item) => item.i18nKey.startsWith("selfConsole.")));
+  assert.equal(new Set(selfNavItems.map((item) => item.navKey)).size, 5);
+  assert.ok(selfNavItems.every((item) => item.i18nKey.startsWith("selfConsole.") || item.i18nKey === "sensitiveContent.title"));
   assert.ok(selfNavItems.every((item) => !navItems.some((adminItem) => adminItem.name === item.name)));
 });
 

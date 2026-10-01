@@ -158,6 +158,7 @@ export interface RequestRecordListPage {
 }
 
 export interface RequestRecordDetail extends RequestRecordListItem {
+  sensitive_content: import("./sensitiveContentSummary").SensitiveContentSummaryV1 | null;
   usage_quantities: RequestUsageQuantity[];
   image_results: RequestImageResult[];
   cost_components: RequestCostComponent[];

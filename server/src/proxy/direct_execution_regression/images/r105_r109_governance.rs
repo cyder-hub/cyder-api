@@ -452,18 +452,19 @@ async fn r105_r109_upgrade_keeps_retained_key_and_diagnostic_selection_executabl
     fixture
         .database
         .execute_batch(
-            "DROP TABLE user_group_member; DROP TABLE user_group_model_rule; \
+            "DROP TABLE request_sensitive_content_summary; DROP TABLE user_sensitive_content_policy; \
+         DROP TABLE user_group_member; DROP TABLE user_group_model_rule; \
          DROP TABLE user_model_access_policy; DROP TABLE user_key_policy; DROP TABLE user_group;",
         )
         .await
-        .expect("retained migration fixture should remove its temporary group tables");
+        .expect("retained migration fixture should remove its temporary current adjunct/group tables");
     drop(
         cyder_database::startup::StartupDatabaseConnection::establish_with_id_generator(
             fixture.database.database_url(),
             cyder_database::DatabaseIoConfig::default().sqlite_busy_timeout(),
             &cyder_domain::id::IdGenerator::new(0),
         )
-        .expect("retained 17-step fixture should reach the current 19-step schema"),
+        .expect("retained 17-step fixture should reach the current 20-step schema"),
     );
     fixture
         .app_state

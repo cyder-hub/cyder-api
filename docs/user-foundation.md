@@ -3,7 +3,7 @@
 Cyder remains a single-administrator gateway. The administrator and ordinary
 Users can issue API Keys for downstream callers, subject to one global
 per-User Key-count policy. A downstream **User** is an ownership and governance
-aggregate with a browser login, four personal console pages, and no
+aggregate with a browser login, five personal console pages, and no
 administrator access, team, or workspace. The current contracts are
 [Manager User OpenAPI](openapi/manager-user.openapi.yaml),
 [self account OpenAPI](openapi/self-account.openapi.yaml), and the
@@ -116,7 +116,7 @@ stop/backup/copy verification, fixed-route cutover and rollback boundary.
 
 ## Current User console upgrade (step 19)
 
-The paired chain now has 19 steps. Step 19 adds Groups, membership/default
+The paired chain now has 20 steps. Step 19 adds Groups, membership/default
 policy and a singleton Key-count policy without changing User/Key identity,
 wallets or immutable request/ledger facts. Existing Users have no Group
 membership and old per-Key model ACL rows do not authorize requests. Assign
@@ -126,6 +126,13 @@ The policy starts at five non-revoked Key roots per User and never revokes
 existing Keys. See [Deployment](deployment.md) for the backup, rehearsal and
 rollback sequence, and [User console](user-console.md) for access precedence,
 Key capacity and personal-page behavior.
+
+Step 20 adds encrypted User sensitive-content policies and immutable request
+summary adjuncts. It enables no rules automatically and leaves prior evidence
+digests and settled amounts unchanged. Current startup accepts the supported
+contiguous 16-, 17-, 18-, 19-, or 20-step registration, plus empty databases.
+See [Sensitive content](sensitive-content.md) for policy ownership, rotation,
+coverage and fixed resource limits.
 
 ## Historical User foundation upgrade
 

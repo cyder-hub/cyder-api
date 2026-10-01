@@ -31,6 +31,8 @@ pub(crate) struct FrozenRequestEvidence {
     pub(crate) diagnostic_context:
         Option<cyder_domain::model_diagnostics::DiagnosticRequestContext>,
     pub(crate) completion: Option<RequestCompletionNotifier>,
+    pub(crate) sensitive_content_summary:
+        Option<cyder_domain::sensitive_content::SensitiveContentSummaryV1>,
 }
 
 impl FrozenRequestEvidence {
@@ -53,6 +55,7 @@ impl FrozenRequestEvidence {
             dispatch_pricing,
             billing_profiles,
             diagnostic_context,
+            sensitive_content_summary,
             mut completion,
         } = self;
         let mut artifact_initial_manifests = Vec::with_capacity(artifact_captures.len());
@@ -97,23 +100,25 @@ impl FrozenRequestEvidence {
         }
         process_metrics.record_terminal_graph_v19(&input.envelope, &diagnostic_events);
         let input = match user_identity {
-            Some(identity) => match build_terminal_input_v20(input, identity) {
-                Ok(value) => super::writer::TerminalRequestInput::from(value),
-                Err(reason) => {
-                    crate::error_event!(
-                        "persistence.request_record_freeze_failed",
-                        field = "v20_envelope",
-                        reason = reason,
-                    );
-                    writer.complete_freeze_gap(
-                        sequence,
-                        &request_id,
-                        EvidenceGapReason::FreezeInvalid,
-                        EvidenceErrorCategory::Validation,
-                    );
-                    return RequestEvidenceFinish::InvalidSnapshot;
+            Some(identity) => {
+                match build_terminal_input_v20(input, identity, sensitive_content_summary) {
+                    Ok(value) => super::writer::TerminalRequestInput::from(value),
+                    Err(reason) => {
+                        crate::error_event!(
+                            "persistence.request_record_freeze_failed",
+                            field = "v20_envelope",
+                            reason = reason,
+                        );
+                        writer.complete_freeze_gap(
+                            sequence,
+                            &request_id,
+                            EvidenceGapReason::FreezeInvalid,
+                            EvidenceErrorCategory::Validation,
+                        );
+                        return RequestEvidenceFinish::InvalidSnapshot;
+                    }
                 }
-            },
+            }
             None => {
                 #[cfg(test)]
                 {
@@ -167,6 +172,7 @@ impl FrozenRequestEvidence {
 fn build_terminal_input_v20(
     graph: cyder_database::terminal_v19::TerminalRequestInputV19,
     user_identity: cyder_domain::user::UserIdentity,
+    sensitive_content_summary: Option<cyder_domain::sensitive_content::SensitiveContentSummaryV1>,
 ) -> Result<cyder_database::terminal_v20::TerminalRequestInputV20, &'static str> {
     use cyder_domain::request_evidence::{
         v19::EvidenceEnvelopeV19Input,
@@ -186,7 +192,15 @@ fn build_terminal_input_v20(
         },
     })
     .map_err(|_| "invalid V20 evidence graph")?;
-    Ok(cyder_database::terminal_v20::TerminalRequestInputV20 { graph, envelope })
+    Ok(cyder_database::terminal_v20::TerminalRequestInputV20 {
+        graph,
+        envelope,
+        sensitive_content_summary: sensitive_content_summary
+            .as_ref()
+            .map(cyder_database::sensitive_content::PreparedSensitiveContentSummaryV1::try_new)
+            .transpose()
+            .map_err(|_| "invalid sensitive content summary")?,
+    })
 }
 
 fn build_terminal_input_v19(

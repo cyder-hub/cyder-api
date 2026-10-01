@@ -711,6 +711,7 @@ pub(in crate::proxy) async fn send_materialized_request(
     } else {
         handle_non_streaming_response(
             app_state.transform_context(),
+            app_state.sensitive_content().as_ref(),
             &cancellation,
             evidence_context,
             app_state.artifact_writer().as_ref(),

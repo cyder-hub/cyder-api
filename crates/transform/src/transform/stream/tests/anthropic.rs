@@ -1,6 +1,121 @@
 use super::*;
 
 #[test]
+fn sensitive_content_matrix_native_anthropic_blocks_project_once_with_stable_responses_identity() {
+    let events = vec![
+        anthropic_message_start(),
+        anthropic_event(
+            "content_block_start",
+            json!({"index":0,"content_block":{"type":"text","text":""}}),
+        ),
+        anthropic_event(
+            "content_block_delta",
+            json!({"index":0,"delta":{"type":"text_delta","text":"first-"}}),
+        ),
+        anthropic_event(
+            "content_block_delta",
+            json!({"index":0,"delta":{"type":"text_delta","text":"second"}}),
+        ),
+        anthropic_event("content_block_stop", json!({"index":0})),
+        anthropic_event(
+            "content_block_start",
+            json!({"index":1,"content_block":{"type":"tool_use","id":"tool-native","name":"lookup","input":{}}}),
+        ),
+        anthropic_event(
+            "content_block_delta",
+            json!({"index":1,"delta":{"type":"input_json_delta","partial_json":"{\"value\":\"tool-target\"}"}}),
+        ),
+        anthropic_event("content_block_stop", json!({"index":1})),
+        anthropic_event(
+            "content_block_start",
+            json!({"index":2,"content_block":{"type":"text","text":""}}),
+        ),
+        anthropic_event(
+            "content_block_delta",
+            json!({"index":2,"delta":{"type":"text_delta","text":"third"}}),
+        ),
+        anthropic_event("content_block_stop", json!({"index":2})),
+        anthropic_event(
+            "message_delta",
+            json!({"delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":2}}),
+        ),
+        anthropic_event("message_stop", json!({})),
+    ];
+    let context = crate::test_transform_context();
+    let mut transformer = StreamTransformer::new(
+        &context,
+        UpstreamProtocol::Anthropic,
+        DownstreamProtocol::Responses,
+    );
+    let mut frames = Vec::new();
+    for event in events {
+        frames.extend(
+            transformer
+                .transform_event(event)
+                .unwrap()
+                .value
+                .events
+                .into_iter()
+                .map(|frame| serde_json::from_str::<Value>(&frame.data).unwrap()),
+        );
+    }
+    assert_eq!(
+        transformer.source_termination(),
+        Some(SourceStreamTermination::Succeeded)
+    );
+    let deltas = frames
+        .iter()
+        .filter(|frame| frame["type"] == "response.output_text.delta")
+        .collect::<Vec<_>>();
+    assert_eq!(
+        deltas
+            .iter()
+            .map(|frame| frame["delta"].as_str().unwrap())
+            .collect::<String>(),
+        "first-secondthird"
+    );
+    let item_id = deltas[0]["item_id"].as_str().unwrap();
+    assert!(deltas.iter().all(|frame| frame["item_id"] == item_id));
+    assert_eq!(
+        deltas
+            .iter()
+            .map(|frame| frame["content_index"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        vec![0, 0, 1]
+    );
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|frame| frame["type"] == "response.output_item.added"
+                && frame["item"]["type"] == "message")
+            .count(),
+        1
+    );
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|frame| frame["type"] == "response.output_item.done"
+                && frame["item"]["type"] == "message")
+            .count(),
+        1
+    );
+    let completed = frames
+        .iter()
+        .find(|frame| frame["type"] == "response.completed")
+        .unwrap();
+    let output = completed["response"]["output"].as_array().unwrap();
+    assert_eq!(output.len(), 2);
+    assert_eq!(output[0]["id"], item_id);
+    assert_eq!(output[0]["content"][0]["text"], "first-second");
+    assert_eq!(output[0]["content"][1]["text"], "third");
+    assert_eq!(output[1]["call_id"], "tool-native");
+    assert_eq!(
+        serde_json::from_str::<Value>(output[1]["arguments"].as_str().unwrap()).unwrap(),
+        json!({"value":"tool-target"})
+    );
+}
+
+#[test]
 fn test_anthropic_stream_event_bridge_matches_legacy_text_delta_output() {
     let raw_event = anthropic::AnthropicEvent::ContentBlockDelta {
         index: 0,

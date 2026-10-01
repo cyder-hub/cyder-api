@@ -5,7 +5,7 @@ Cyder API is a single-admin LLM gateway built with Rust and Vue. It sits between
 The project is already suitable for:
 
 - self-hosted usage by one administrator
-- ordinary User browser sign-in with a four-page personal console, self-issued Keys, sign-out, and password change
+- ordinary User browser sign-in with a five-page personal console, self-issued Keys, sensitive-content policy/preview, sign-out, and password change
 - issuing multiple downstream API Keys under Users with shared governance limits
 - proxying multiple upstream providers behind a unified gateway
 - operating the system through a management console
@@ -335,8 +335,8 @@ semantics, and troubleshooting workflow are documented in the
 
 ### RequestRecord evidence and operations
 
-The current terminal schema uses an ordered 19-step SQLite/PostgreSQL chain
-ending in User console, Group authorization and Key-count policy. A new database runs the
+The current terminal schema uses an ordered 20-step SQLite/PostgreSQL chain
+ending in encrypted User sensitive-content policy and immutable request summaries. A new database runs the
 full chain; an existing database at a supported contiguous prefix runs its pending
 increments in one outer transaction. The historical R10.2 increment retained Manager authentication,
 all downstream API Keys and their then-current governance state, Provider/Model/Logical/Patch
@@ -361,6 +361,12 @@ binary rejects that upgraded database. Steps 18 and 19 added browser login,
 then the personal console, User Groups and Key-count policy. See
 [User foundation](docs/user-foundation.md) and [User console](docs/user-console.md)
 for the current contract and backup/restore procedure.
+
+Step 20 adds [sensitive-content protection](docs/sensitive-content.md), disabled
+by default, without rewriting prior migrations or historical evidence. Each User
+can block or replace supported conversation fields across all their Keys, preview
+the whole draft, and inspect safe immutable request summaries. Saved policies are
+encrypted; existing four-stage Artifact content remains actual application bytes.
 
 The six registered business operations are `CONVERSATION`,
 `IMAGE_GENERATION`, `IMAGE_EDIT`, `EMBEDDING`, `RERANK`, and `COUNT_TOKENS`.
@@ -559,12 +565,14 @@ for backups, rehearsal, fixed routes, and the rollback boundary. An older
 R2.11 migration also cleared its own historical session format; those old
 tokens are not compatible with the current login flow.
 
-The current paired database chain has **19 steps**. Step 19 introduces User
+The current paired database chain has **20 steps**. Step 19 introduces User
 Groups and the Key-count policy. Existing Users receive no automatic group;
 configure and assign their groups before expecting model access. Retained Key
 ACL rows remain historical evidence and no longer authorize requests. Existing
 Keys stay valid when the new default limit of five is lower than their count.
 See the [User console and group-access guide](docs/user-console.md).
+Step 20 adds encrypted personal sensitive-content policies and immutable summary
+adjuncts; defaults enable no rules. See the [sensitive-content guide](docs/sensitive-content.md).
 
 ### Secret Encryption and Provider Credentials
 
@@ -583,7 +591,7 @@ Downstream API keys always authenticate through a stored SHA-256 hash. `one_time
 
 Provider credentials use the same master key with a separate authenticated-encryption domain. Manager list/detail responses, runtime caches, and normal logs contain only identifiers, masks, or ciphertext—not usable plaintext. Create and Replace accept a new secret, Reveal is an explicit POST action, and disabled or deleted Provider keys are not selected. Vertex and Vertex OpenAI credentials must be complete Google service-account JSON; the service account is decrypted only long enough to obtain an OAuth token.
 
-To replace a configured master key, set the new value as `encryption_key` and the existing value as `previous_encryption_key`, then restart. Before Axum begins serving requests, Cyder processes downstream and Provider ciphertext in one database transaction. Matching Previous ciphertext is re-encrypted with Current; every non-deleted Provider credential must also authenticate, decrypt, and match its keyed fingerprint. Remove `previous_encryption_key` only after a successful startup. Unknown or damaged downstream ciphertext is preserved and becomes unavailable to Reveal, but an unknown, incomplete, damaged, or mismatched Provider credential rolls back the whole rotation and prevents startup.
+To replace a configured master key, set the new value as `encryption_key` and the existing value as `previous_encryption_key`, then restart. Before Axum begins serving requests, Cyder processes downstream, Provider, and User sensitive-content policy ciphertext in one database transaction. Matching Previous ciphertext is re-encrypted with Current; every non-deleted Provider credential must also authenticate, decrypt, and match its keyed fingerprint. All saved sensitive-content policies, including disabled ones, must decrypt and validate while preserving their logical revision and derived markers. Remove `previous_encryption_key` only after a successful startup. Unknown or damaged downstream ciphertext is preserved and becomes unavailable to Reveal, but an unknown, incomplete, damaged, or mismatched Provider credential or invalid saved sensitive-content policy rolls back the whole rotation and prevents startup.
 
 Losing the master key does not invalidate downstream callers because their authentication remains hash-based, but it does make encrypted downstream plaintext unavailable and prevents Provider credentials from being used. Restore the correct key configuration; after startup, rotate affected downstream keys and Replace affected Provider credentials as necessary.
 
@@ -654,7 +662,7 @@ The listener uses fixed route roots:
 
 - UI: `/app` and `/app/*`
 - Auth and personal account: `/api/auth/*`, `/api/me`, and `/api/me/*`
-- Personal console: `/app/account`, `/app/account/records`, `/app/account/models`, `/app/account/keys`; profile at `/app/account/profile`
+- Personal console: `/app/account`, `/app/account/records`, `/app/account/models`, `/app/account/keys`, `/app/account/sensitive-content`; profile at `/app/account/profile`
 - Self API: `/api/me/overview`, `/api/me/statistics/home`, `/api/me/request-records*`, `/api/me/models*`, and `/api/me/keys*`
 - Administrator API: `/api/admin/*`
 - Health and readiness: `/api/health` and `/api/ready`

@@ -92,6 +92,10 @@ impl ProxyErrorCodeExt for ProxyErrorCode {
                 StatusCode::FORBIDDEN
             }
             Self::InvalidRequestError
+            | Self::SensitiveContentBlocked
+            | Self::SensitiveContentRuleConflict
+            | Self::SensitiveContentReplacementCollision
+            | Self::SensitiveContentLimitExceeded
             | Self::UnsupportedCapabilityError
             | Self::UpstreamInvalidRequestError => StatusCode::BAD_REQUEST,
             Self::RequestBodyTooLargeError | Self::UpstreamPayloadTooLargeError => {
@@ -103,6 +107,8 @@ impl ProxyErrorCodeExt for ProxyErrorCode {
             | Self::CreditBalanceExhausted
             | Self::UpstreamRateLimitError => StatusCode::TOO_MANY_REQUESTS,
             Self::BillingServiceUnavailable
+            | Self::SensitiveContentPolicyUnavailable
+            | Self::SensitiveContentBusy
             | Self::ConfigurationRestartRequiredError
             | Self::GatewayShutdownError
             | Self::ImageCapacityUnavailable => StatusCode::SERVICE_UNAVAILABLE,
@@ -110,6 +116,7 @@ impl ProxyErrorCodeExt for ProxyErrorCode {
                 StatusCode::from_u16(499).expect("499 should be a valid status code")
             }
             Self::RequestPatchConflictError
+            | Self::SensitiveContentProcessingFailed
             | Self::ServerError
             | Self::ProtocolTransformError
             | Self::ProviderConfigurationError
@@ -127,6 +134,27 @@ impl ProxyErrorCodeExt for ProxyErrorCode {
     fn default_public_message(self) -> &'static str {
         match self {
             Self::AuthenticationError => "Authentication failed.",
+            Self::SensitiveContentBlocked => {
+                "The request was blocked by your sensitive content policy."
+            }
+            Self::SensitiveContentRuleConflict => {
+                "Sensitive content rules overlap without containment."
+            }
+            Self::SensitiveContentReplacementCollision => {
+                "Sensitive content replacements are ambiguous."
+            }
+            Self::SensitiveContentLimitExceeded => {
+                "The sensitive content processing limit was exceeded."
+            }
+            Self::SensitiveContentPolicyUnavailable => {
+                "The sensitive content policy is temporarily unavailable."
+            }
+            Self::SensitiveContentBusy => {
+                "Sensitive content processing is temporarily at capacity."
+            }
+            Self::SensitiveContentProcessingFailed => {
+                "The gateway could not process sensitive content."
+            }
             Self::ApiKeyDisabledError => "The API key is disabled.",
             Self::ApiKeyExpiredError => "The API key has expired.",
             Self::InvalidRequestError => "The request is invalid.",
@@ -181,6 +209,11 @@ impl ProxyErrorCodeExt for ProxyErrorCode {
     fn operator_log_level(self) -> ProxyLogLevel {
         match self {
             Self::AuthenticationError
+            | Self::SensitiveContentBlocked
+            | Self::SensitiveContentRuleConflict
+            | Self::SensitiveContentReplacementCollision
+            | Self::SensitiveContentLimitExceeded
+            | Self::SensitiveContentBusy
             | Self::ApiKeyDisabledError
             | Self::ApiKeyExpiredError
             | Self::InvalidRequestError
@@ -196,6 +229,8 @@ impl ProxyErrorCodeExt for ProxyErrorCode {
             | Self::GatewayShutdownError
             | Self::ImageCapacityUnavailable => ProxyLogLevel::Debug,
             Self::RequestPatchConflictError
+            | Self::SensitiveContentPolicyUnavailable
+            | Self::SensitiveContentProcessingFailed
             | Self::ServerError
             | Self::BillingServiceUnavailable
             | Self::ProtocolTransformError
@@ -520,7 +555,7 @@ mod tests {
 
     #[test]
     fn stable_error_metadata_is_exhaustive_and_unique() {
-        assert_eq!(ProxyErrorCode::ALL.len(), 31);
+        assert_eq!(ProxyErrorCode::ALL.len(), 38);
         let codes = ProxyErrorCode::ALL
             .iter()
             .map(|code| code.as_str())
@@ -530,6 +565,7 @@ mod tests {
         for code in ProxyErrorCode::ALL {
             assert!(
                 code.as_str().ends_with("_error")
+                    || code.as_str().starts_with("SENSITIVE_CONTENT_")
                     || matches!(
                         code,
                         ProxyErrorCode::CreditBalanceExhausted
@@ -749,6 +785,34 @@ mod tests {
             (
                 ProxyErrorCode::ImageCapacityUnavailable,
                 StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                ProxyErrorCode::SensitiveContentBlocked,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                ProxyErrorCode::SensitiveContentRuleConflict,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                ProxyErrorCode::SensitiveContentReplacementCollision,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                ProxyErrorCode::SensitiveContentLimitExceeded,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                ProxyErrorCode::SensitiveContentPolicyUnavailable,
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                ProxyErrorCode::SensitiveContentBusy,
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                ProxyErrorCode::SensitiveContentProcessingFailed,
+                StatusCode::INTERNAL_SERVER_ERROR,
             ),
         ];
 

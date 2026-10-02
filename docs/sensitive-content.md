@@ -261,8 +261,9 @@ remain within the existing request-cleanup ownership and fixed 11-task superviso
 
 The incremental **20th migration** adds one encrypted policy per User and one
 immutable summary adjunct per request on SQLite and PostgreSQL. Empty and
-supported contiguous 16-, 17-, 18-, 19-, or 20-step registrations reach the
-current schema. Existing migrations and historical evidence digests are
+supported contiguous 16- through 22-step registrations reach the
+current schema; steps 21/22 add roles/User TOTP and reset only rebuildable
+statistics. They preserve policies, summaries and historical source facts. Existing migrations and historical evidence digests are
 unchanged. To roll back a database upgrade, restore a database backup matching
 the old binary; there is no destructive downgrade path.
 

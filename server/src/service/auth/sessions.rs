@@ -13,11 +13,11 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::{
-    AdminReauthEvidence, AdminReauthScope, AuthService, PasswordAuthenticatedUser,
-    PasswordLoginError, UserMeView,
+    AuthService, PasswordAuthenticatedUser, PasswordLoginError, UserMeView, UserReauthEvidence,
+    UserReauthScope,
     password::PasswordOperationError,
     tokens::{REFRESH_ABSOLUTE_SEC, REFRESH_IDLE_SEC},
-    totp::AdminTotpChallengeView,
+    totp::UserTotpChallengeView,
 };
 
 pub(crate) struct UserAuthTokenPair {
@@ -35,7 +35,7 @@ impl std::fmt::Debug for UserAuthTokenPair {
 
 pub(crate) enum PasswordLoginResult {
     Authenticated(UserAuthTokenPair),
-    AdminSecondFactorRequired(AdminTotpChallengeView),
+    SecondFactorRequired(UserTotpChallengeView),
 }
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
@@ -60,9 +60,9 @@ pub(crate) enum UserSessionError {
     Invalid,
     #[error("refresh token replay revoked the session")]
     Replay,
-    #[error("administrator secondary verification is required")]
+    #[error("secondary verification for the current account is required")]
     SecondFactorRequired,
-    #[error("administrator permission is required")]
+    #[error("the current account lacks permission for this action")]
     Forbidden,
     #[error("new password is invalid or unchanged")]
     PasswordPolicy,
@@ -232,19 +232,17 @@ impl AuthService {
         password: &str,
     ) -> Result<PasswordLoginResult, UserSessionError> {
         let verified = self.verify_password(source, username, password).await?;
-        if verified.role.is_admin() {
-            if self.admin_totp_enabled(verified.user_id).await? {
-                return self
-                    .begin_admin_totp_challenge(source, verified)
-                    .map(PasswordLoginResult::AdminSecondFactorRequired);
-            }
+        if self.user_totp_enabled(verified.user_id).await? {
+            return self
+                .begin_user_totp_challenge(source, verified)
+                .map(PasswordLoginResult::SecondFactorRequired);
         }
         self.login_verified_after_second_factor(&verified)
             .await
             .map(PasswordLoginResult::Authenticated)
     }
 
-    /// Task 9 calls this only after administrator TOTP (when enabled).
+    /// Password verification plus the User's TOTP, when bound, precede this call.
     pub(super) async fn login_verified_after_second_factor(
         &self,
         verified: &PasswordAuthenticatedUser,
@@ -399,13 +397,13 @@ impl AuthService {
         }
     }
 
-    pub(crate) async fn logout_all_admin_after_reauth(
+    pub(crate) async fn logout_all_user_after_reauth(
         &self,
         access_token: &str,
-        approval: &AdminReauthEvidence,
+        approval: &UserReauthEvidence,
     ) -> Result<usize, UserSessionError> {
         let context = self.validate_access(access_token).await?;
-        if !approval.matches(&context, AdminReauthScope::LogoutAll, (self.now)()) {
+        if !approval.matches(&context, UserReauthScope::LogoutAll, (self.now)()) {
             return Err(UserSessionError::Forbidden);
         }
         UserSessionRepository::revoke_all(
@@ -433,7 +431,7 @@ impl AuthService {
         access_token: &str,
         current_password: &str,
         next_password: &str,
-        approval: Option<AdminReauthEvidence>,
+        approval: Option<UserReauthEvidence>,
     ) -> Result<UserAuthTokenPair, UserSessionError> {
         let service = self.clone();
         let access_token = access_token.to_owned();
@@ -453,12 +451,14 @@ impl AuthService {
         access_token: &str,
         current_password: Zeroizing<String>,
         next_password: Zeroizing<String>,
-        approval: Option<AdminReauthEvidence>,
+        approval: Option<UserReauthEvidence>,
     ) -> Result<UserAuthTokenPair, UserSessionError> {
         let context = self.validate_access(access_token).await?;
-        if context.role == UserRole::Admin
+        if (context.role == UserRole::Admin
+            || self.user_totp_enabled(context.user_id).await?
+            || approval.is_some())
             && !approval.as_ref().is_some_and(|value| {
-                value.matches(&context, AdminReauthScope::ChangePassword, (self.now)())
+                value.matches(&context, UserReauthScope::ChangePassword, (self.now)())
             })
         {
             return Err(UserSessionError::SecondFactorRequired);

@@ -147,6 +147,7 @@ export function useLoginForm(
 
   const submitRecoveryCredentials = async (): Promise<void> => {
     const setup = await options.startRecovery(
+      username.value,
       recoveryPassword.value,
       recoveryCode.value,
     );

@@ -17,11 +17,16 @@ use crate::service::{
 };
 
 mod catalog;
+mod connection;
+mod credit;
 mod home;
 mod keys;
 mod pricing;
 mod records;
+mod safe_error;
+pub(crate) use safe_error::SelfQueryError;
 mod sensitive_content;
+pub(crate) mod statistics;
 pub(crate) use catalog::{ModelBillingClass, SelfModelPage, SelfModelQuery};
 pub(crate) use home::{SelfHomeStatistics, SelfOverview};
 pub(crate) use keys::{CreateSelfKey, SelfKeyError, SelfKeyIssued, SelfKeyPage};
@@ -32,6 +37,7 @@ pub(crate) use sensitive_content::SelfSensitiveContentError;
 #[derive(Clone, Debug)]
 pub(crate) struct SelfSubject {
     view: UserMeView,
+    credential_epoch: String,
 }
 
 impl SelfSubject {
@@ -41,6 +47,10 @@ impl SelfSubject {
 
     pub(crate) fn view(&self) -> UserMeView {
         self.view.clone()
+    }
+
+    pub(crate) fn credential_epoch(&self) -> &str {
+        &self.credential_epoch
     }
 }
 
@@ -95,6 +105,7 @@ impl SelfAccountService {
         let context = self.auth.validate_access(access_token).await?;
         Ok(SelfSubject {
             view: UserMeView::from(&context),
+            credential_epoch: context.credential_epoch,
         })
     }
 

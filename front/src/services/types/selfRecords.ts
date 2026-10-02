@@ -1,4 +1,5 @@
 import type { SensitiveContentSummaryV1 } from "./sensitiveContentSummary";
+import type { SelfRecordError } from "./selfErrors";
 import type { BillingScene } from "./models";
 /** Self-only retained request evidence. These are not Manager record DTOs. */
 export interface SelfRecordUsage {
@@ -31,7 +32,7 @@ export interface SelfRecordSummary {
   downstream_protocol: string;
   request_source: "STANDARD" | "ADMIN_DIAGNOSTIC";
   status: "SUCCESS" | "ERROR" | "CANCELLED";
-  error: { category: string; description: string } | null;
+  error: SelfRecordError | null;
   total_duration_ms: number;
   first_token_after_ms: number | null;
   usage: SelfRecordUsage;

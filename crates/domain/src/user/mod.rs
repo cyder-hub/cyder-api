@@ -6,10 +6,17 @@ use std::{fmt, str::FromStr, time::Duration};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use thiserror::Error;
 
+mod authorization;
+mod role_change;
+
+pub use authorization::{UserOperation, UserReauthScope};
+pub use role_change::{ExpectedUserRevisions, UserRoleChangePlan};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UserRole {
     Admin,
+    Manager,
     User,
 }
 
@@ -17,12 +24,17 @@ impl UserRole {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Admin => "admin",
+            Self::Manager => "manager",
             Self::User => "user",
         }
     }
 
     pub const fn is_admin(self) -> bool {
         matches!(self, Self::Admin)
+    }
+
+    pub const fn can_enter_management(self) -> bool {
+        matches!(self, Self::Admin | Self::Manager)
     }
 }
 
@@ -32,6 +44,7 @@ impl FromStr for UserRole {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "admin" => Ok(Self::Admin),
+            "manager" => Ok(Self::Manager),
             "user" => Ok(Self::User),
             _ => Err(UserError::InvalidRole),
         }
@@ -541,12 +554,16 @@ pub enum UserError {
     InvalidId,
     #[error("username must match [a-z0-9_-]{{1,64}} exactly")]
     InvalidUsername,
-    #[error("User role must be admin or user")]
+    #[error("User role must be admin, manager or user")]
     InvalidRole,
     #[error("the sole administrator cannot be disabled")]
     AdminCannotBeDisabled,
     #[error("User role cannot be changed")]
     RoleImmutable,
+    #[error("the sole administrator cannot be a role-change target")]
+    AdministratorTarget,
+    #[error("User credential revision conflict")]
+    CredentialRevisionConflict,
     #[error("nickname must contain non-whitespace text")]
     InvalidNickname,
     #[error("User RPM limit must be a positive integer")]

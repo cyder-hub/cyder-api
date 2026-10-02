@@ -45,12 +45,16 @@ test("User credential commands use their own approval scopes, body tickets, CAS 
   ]);
   assert.match(service, /runWithManagerReauth\("user_create"[\s\S]*approval_ticket: ticket[\s\S]*noCredentialReplay/);
   assert.match(service, /runWithManagerReauth\("user_password_reset"[\s\S]*expected_credential_revision: expectedCredentialRevision, approval_ticket: ticket[\s\S]*noCredentialReplay/);
+  assert.match(service, /runWithManagerReauth\("user_role_change"[\s\S]*\/role[\s\S]*\.\.\.expected, role, approval_ticket: ticket[\s\S]*noCredentialReplay/);
+  assert.match(service, /runWithManagerReauth\("user_totp_clear"[\s\S]*\/totp\/clear[\s\S]*\.\.\.expected, approval_ticket: ticket[\s\S]*noCredentialReplay/);
+  assert.match(types, /interface ExpectedUserSecurityRevisions[\s\S]*expected_revision: number;[\s\S]*expected_credential_revision: number;/);
+  assert.match(types, /interface UserSecurityMutationResult[\s\S]*role: "manager" \| "user";[\s\S]*changed: boolean;/);
   assert.match(service, /getUserDefaults[\s\S]*\/defaults/);
-  assert.match(types, /role: "admin" \| "user";[\s\S]*has_password: boolean;[\s\S]*credential_revision: number/);
+  assert.match(types, /role: "admin" \| "manager" \| "user";[\s\S]*has_password: boolean;[\s\S]*credential_revision: number/);
   assert.match(page, /validatedDefaultCurrency\(\(await getUserDefaults\(\)\)\.default_currency\)/);
   assert.match(page, /createUncertain\.value = true;[\s\S]*await checkCreateOutcome\(\)/);
   assert.match(page, /:disabled="saving \|\| !currency \|\| createUncertain"/);
-  assert.match(detail, /resetUserPassword\(user\.value\.id, user\.value\.credential_revision\)/);
+  assert.match(detail, /resetUserPassword\(target\.id, target\.credential_revision\)/);
   assert.match(detail, /await reloadUser\(\)/);
   assert.match(detail, /v-if="user\.role !== 'admin'"/);
   assert.match(result, /navigator\.clipboard\.writeText\(props\.password\)/);

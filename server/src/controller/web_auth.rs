@@ -17,8 +17,8 @@ use crate::{
     service::{
         app_state::{AppState, StateRouter, create_state_router},
         auth::{
-            AdminReauthCredential, AdminReauthScope, BootstrapError, PasswordLoginResult,
-            UserAuthTokenPair, UserMeView, UserSessionError,
+            BootstrapError, PasswordLoginResult, UserAuthTokenPair, UserMeView,
+            UserReauthCredential, UserReauthScope, UserSessionError,
         },
     },
     utils::{HttpResult, auth::extract_bearer_token_from_headers},
@@ -58,6 +58,7 @@ struct TotpLoginRequest {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RecoveryStartRequest {
+    username: String,
     password: String,
     recovery_code: String,
 }
@@ -129,24 +130,27 @@ pub(crate) fn invalid_request() -> Response {
 }
 
 pub(crate) fn session_error(error_value: UserSessionError) -> Response {
+    let (status, code, message) = session_error_parts(error_value);
+    error(status, code, message)
+}
+
+fn session_error_parts(error_value: UserSessionError) -> (StatusCode, usize, &'static str) {
     match error_value {
         UserSessionError::Invalid | UserSessionError::Replay => {
-            error(StatusCode::UNAUTHORIZED, 1410, "invalid login credential")
+            (StatusCode::UNAUTHORIZED, 1410, "invalid login credential")
         }
-        UserSessionError::Forbidden | UserSessionError::SecondFactorRequired => error(
+        UserSessionError::Forbidden | UserSessionError::SecondFactorRequired => (
             StatusCode::FORBIDDEN,
             1411,
-            "administrator approval required",
+            "approval for the current account and action required",
         ),
-        UserSessionError::PasswordPolicy => {
-            error(StatusCode::BAD_REQUEST, 1412, "invalid password")
-        }
-        UserSessionError::Busy => error(
+        UserSessionError::PasswordPolicy => (StatusCode::BAD_REQUEST, 1412, "invalid password"),
+        UserSessionError::Busy => (
             StatusCode::TOO_MANY_REQUESTS,
             1413,
             "authentication is busy",
         ),
-        UserSessionError::Unavailable | UserSessionError::OutcomeUnknown => error(
+        UserSessionError::Unavailable | UserSessionError::OutcomeUnknown => (
             StatusCode::SERVICE_UNAVAILABLE,
             1414,
             "authentication unavailable",
@@ -154,20 +158,32 @@ pub(crate) fn session_error(error_value: UserSessionError) -> Response {
     }
 }
 
+pub(crate) fn self_query_error(status: StatusCode, code: usize, message: &'static str) -> Response {
+    let safe = crate::service::self_account::SelfQueryError::from_code(code);
+    no_store(
+        (
+            status,
+            Json(json!({ "code": code, "msg": message, "error": safe })),
+        )
+            .into_response(),
+    )
+}
+
 pub(crate) fn self_account_error(
     error_value: crate::service::self_account::SelfAccountError,
 ) -> Response {
     use crate::service::self_account::SelfAccountError;
-    match error_value {
-        SelfAccountError::Session(error) => session_error(error),
-        SelfAccountError::NotFound => error(StatusCode::NOT_FOUND, 1424, "resource not found"),
-        SelfAccountError::Invalid => invalid_request(),
-        SelfAccountError::Unavailable => error(
+    let (status, code, message) = match error_value {
+        SelfAccountError::Session(error) => session_error_parts(error),
+        SelfAccountError::NotFound => (StatusCode::NOT_FOUND, 1424, "resource not found"),
+        SelfAccountError::Invalid => (StatusCode::BAD_REQUEST, 1400, "invalid request"),
+        SelfAccountError::Unavailable => (
             StatusCode::SERVICE_UNAVAILABLE,
             1425,
             "self account unavailable",
         ),
-    }
+    };
+    self_query_error(status, code, message)
 }
 
 pub(crate) async fn self_subject(
@@ -225,13 +241,17 @@ pub(crate) fn authorize_secret_governance_command(
     _state: &AppState,
     context: &crate::utils::auth::ManagerAuthContext,
 ) -> Result<(), Response> {
-    if context.secret_governance_approved {
+    if context
+        .role
+        .allows(cyder_domain::user::UserOperation::SecretReveal)
+        && context.secret_governance_approved
+    {
         Ok(())
     } else {
         Err(error(
             StatusCode::FORBIDDEN,
             1411,
-            "administrator approval required",
+            "approval for this management session required",
         ))
     }
 }
@@ -375,7 +395,7 @@ async fn login_password(
             set_cookie(&state, &mut response, Some(&tokens.mediator_token));
             response
         }
-        Ok(PasswordLoginResult::AdminSecondFactorRequired(challenge)) => {
+        Ok(PasswordLoginResult::SecondFactorRequired(challenge)) => {
             let mut response = no_store(
                 HttpResult::new(PasswordLoginResponse::TotpRequired {
                     login_challenge: challenge.challenge.to_string(),
@@ -405,7 +425,7 @@ async fn login_totp(
     };
     match state
         .auth()
-        .verify_admin_totp_challenge(client.peer_addr.ip(), challenge, &request.totp_code)
+        .verify_user_totp_challenge(client.peer_addr.ip(), challenge, &request.totp_code)
         .await
     {
         Ok(tokens) => authenticated_response(&state, tokens)
@@ -444,14 +464,16 @@ async fn logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
     }
 }
 
-fn reauth_scope(value: &str) -> Result<AdminReauthScope, Response> {
+fn reauth_scope(value: &str) -> Result<UserReauthScope, Response> {
     match value {
-        "logout_all" => Ok(AdminReauthScope::LogoutAll),
-        "change_password" => Ok(AdminReauthScope::ChangePassword),
-        "user_create" => Ok(AdminReauthScope::UserCreate),
-        "user_password_reset" => Ok(AdminReauthScope::UserPasswordReset),
-        "totp_manage" => Ok(AdminReauthScope::TotpManage),
-        "secret_governance" => Ok(AdminReauthScope::SecretGovernance),
+        "logout_all" => Ok(UserReauthScope::LogoutAll),
+        "change_password" => Ok(UserReauthScope::ChangePassword),
+        "user_create" => Ok(UserReauthScope::UserCreate),
+        "user_password_reset" => Ok(UserReauthScope::UserPasswordReset),
+        "user_role_change" => Ok(UserReauthScope::UserRoleChange),
+        "user_totp_clear" => Ok(UserReauthScope::UserTotpClear),
+        "totp_manage" => Ok(UserReauthScope::TotpManage),
+        "secret_governance" => Ok(UserReauthScope::SecretGovernance),
         _ => Err(error(StatusCode::BAD_REQUEST, 1400, "invalid request")),
     }
 }
@@ -479,13 +501,13 @@ async fn reauth(
         request.password.as_deref(),
         request.totp_code.as_deref(),
     ) {
-        ("password", Some(password), None) => AdminReauthCredential::Password(password),
-        ("totp", None, Some(code)) => AdminReauthCredential::Totp(code),
+        ("password", Some(password), None) => UserReauthCredential::Password(password),
+        ("totp", None, Some(code)) => UserReauthCredential::Totp(code),
         _ => return error(StatusCode::BAD_REQUEST, 1400, "invalid request"),
     };
     match state
         .auth()
-        .reauthenticate_admin_ticket(client.peer_addr.ip(), access, scope, credential)
+        .reauthenticate_user_ticket(client.peer_addr.ip(), access, scope, credential)
         .await
     {
         Ok(ticket) => no_store(
@@ -515,7 +537,7 @@ async fn logout_all(
     };
     let approval = match state
         .auth()
-        .consume_admin_approval(access, AdminReauthScope::LogoutAll, ticket)
+        .consume_user_approval(access, UserReauthScope::LogoutAll, ticket)
         .await
     {
         Ok(approval) => approval,
@@ -523,7 +545,7 @@ async fn logout_all(
     };
     match state
         .auth()
-        .logout_all_admin_after_reauth(access, &approval)
+        .logout_all_user_after_reauth(access, &approval)
         .await
     {
         Ok(revoked_sessions) => {
@@ -560,8 +582,9 @@ async fn recovery_start(
     };
     match state
         .auth()
-        .start_admin_totp_recovery(
+        .start_user_totp_recovery(
             client.peer_addr.ip(),
+            &request.username,
             &request.password,
             &request.recovery_code,
         )
@@ -592,7 +615,7 @@ async fn totp_setup_start(
     };
     let approval = match state
         .auth()
-        .consume_admin_approval(access, AdminReauthScope::TotpManage, ticket)
+        .consume_user_approval(access, UserReauthScope::TotpManage, ticket)
         .await
     {
         Ok(approval) => approval,
@@ -600,7 +623,7 @@ async fn totp_setup_start(
     };
     match state
         .auth()
-        .begin_admin_totp_setup(client.peer_addr.ip(), access, &approval)
+        .begin_user_totp_setup(client.peer_addr.ip(), access, &approval)
         .await
     {
         Ok(setup) => setup_response(setup),
@@ -623,7 +646,7 @@ async fn totp_setup_confirm(
     };
     match state
         .auth()
-        .confirm_admin_totp_setup(client.peer_addr.ip(), challenge, &request.totp_code)
+        .confirm_user_totp_setup(client.peer_addr.ip(), challenge, &request.totp_code)
         .await
     {
         Ok(result) => {
@@ -648,7 +671,7 @@ async fn totp_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
         Ok(access) => access,
         Err(response) => return response,
     };
-    match state.auth().admin_totp_status(access).await {
+    match state.auth().user_totp_status(access).await {
         Ok(enabled) => no_store(HttpResult::new(json!({"enabled": enabled})).into_response()),
         Err(error_value) => session_error(error_value),
     }
@@ -673,13 +696,13 @@ async fn totp_disable(
     };
     let approval = match state
         .auth()
-        .consume_admin_approval(access, AdminReauthScope::TotpManage, ticket)
+        .consume_user_approval(access, UserReauthScope::TotpManage, ticket)
         .await
     {
         Ok(approval) => approval,
         Err(error_value) => return session_error(error_value),
     };
-    match state.auth().disable_admin_totp(access, &approval).await {
+    match state.auth().disable_user_totp(access, &approval).await {
         Ok(tokens) => authenticated_response(&state, tokens)
             .await
             .unwrap_or_else(|error| error),
@@ -1003,14 +1026,16 @@ mod tests {
             HeaderValue::from_str(&format!("Bearer {new_access}")).unwrap(),
         );
         assert_eq!(send(&state, new_user_me).await.status(), StatusCode::OK);
-        let mut admin_only = request(Method::GET, "/auth/totp/status", None);
-        admin_only.headers_mut().insert(
+        let mut own_totp = request(Method::GET, "/auth/totp/status", None);
+        own_totp.headers_mut().insert(
             header::AUTHORIZATION,
             HeaderValue::from_str(&format!("Bearer {new_access}")).unwrap(),
         );
+        let status = send(&state, own_totp).await;
+        assert_eq!(status.status(), StatusCode::OK);
         assert_eq!(
-            send(&state, admin_only).await.status(),
-            StatusCode::FORBIDDEN
+            response_json(status).await["data"],
+            json!({"enabled":false})
         );
         let mut missing_origin = request(
             Method::POST,
@@ -1095,6 +1120,18 @@ mod tests {
             );
         }
         assert!(document["paths"]["/ai/manager/api/auth/login/password"].is_null());
+        let recovery = &document["components"]["schemas"]["RecoveryStartRequest"];
+        assert_eq!(recovery["additionalProperties"].as_bool(), Some(false));
+        assert_eq!(
+            recovery["required"],
+            serde_yaml::to_value(["username", "password", "recovery_code"]).unwrap()
+        );
+        for invalid in [
+            json!({"password": "synthetic", "recovery_code": "synthetic"}),
+            json!({"username": "alice", "password": "synthetic", "recovery_code": "synthetic", "user_id": 7}),
+        ] {
+            assert!(serde_json::from_value::<RecoveryStartRequest>(invalid).is_err());
+        }
     }
 
     #[tokio::test]

@@ -17,16 +17,18 @@ use crate::{
     },
     service::{
         app_state::{AppState, StateRouter, create_state_router},
-        auth::AdminReauthScope,
+        auth::UserReauthScope,
     },
     utils::HttpResult,
 };
 
+mod credit;
 mod home;
 mod keys;
 mod models;
 mod records;
 mod sensitive_content;
+mod statistics;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -72,7 +74,7 @@ async fn change_password(
         };
         match state
             .auth()
-            .consume_admin_approval(access, AdminReauthScope::ChangePassword, ticket)
+            .consume_user_approval(access, UserReauthScope::ChangePassword, ticket)
             .await
         {
             Ok(approval) => Some(approval),
@@ -103,11 +105,16 @@ pub(crate) fn create_me_router(state: Arc<AppState>) -> StateRouter {
         .route("/me", get(me))
         .route("/me/overview", get(home::overview))
         .route("/me/statistics/home", get(home::statistics))
+        .route("/me/statistics/usage", post(statistics::usage))
+        .route("/me/statistics/context", get(statistics::context))
+        .route("/me/credit-account", get(credit::summary))
+        .route("/me/credit-account/transactions", get(credit::transactions))
         .route("/me/password", post(change_password))
         .route("/me/keys", get(keys::list).post(keys::issue))
         .route("/me/keys/{key_id}/rotate", post(keys::rotate))
         .route("/me/keys/{key_id}/revoke", post(keys::revoke))
         .route("/me/models", get(models::list))
+        .route("/me/models/connection", get(models::connection))
         .route("/me/models/{model_id}/prices", get(models::prices))
         .route("/me/request-records", get(records::list))
         .route("/me/request-records/filters", get(records::options))
@@ -129,6 +136,117 @@ mod contract_tests {
         assert!(document["paths"]["/api/me"]["get"].is_mapping());
         assert!(document["paths"]["/api/me/overview"]["get"].is_mapping());
         assert!(document["paths"]["/api/me/statistics/home"]["get"].is_mapping());
+        assert!(document["paths"]["/api/me/statistics/usage"]["post"].is_mapping());
+        assert!(document["paths"]["/api/me/statistics/context"]["get"].is_mapping());
+        for name in [
+            "SelfStatisticsUsageRequest",
+            "SelfStatisticsFilters",
+            "SelfStatisticsPageInput",
+            "SelfStatisticsProjection",
+        ] {
+            assert_eq!(
+                document["components"]["schemas"][name]["additionalProperties"].as_bool(),
+                Some(false)
+            );
+            for field in [
+                "user_id",
+                "owner",
+                "provider_id",
+                "cost",
+                "cursor_received_at",
+                "upper_request_record_id",
+                "credential_epoch",
+            ] {
+                assert!(document["components"]["schemas"][name]["properties"][field].is_null());
+            }
+        }
+        assert_eq!(
+            document["components"]["schemas"]["SelfStatisticsPreset"]["enum"]
+                .as_sequence()
+                .unwrap()
+                .len(),
+            6
+        );
+        assert_eq!(document["components"]["schemas"]["SelfStatisticsUsage"]["properties"]["trend"]["maxItems"].as_u64(),Some(1000));
+        let record_parameters = document["paths"]["/api/me/request-records"]["get"]["parameters"]
+            .as_sequence()
+            .unwrap();
+        assert!(
+            record_parameters
+                .iter()
+                .any(|value| value["name"].as_str() == Some("api_key_id")
+                    && value["schema"]["minimum"].as_i64() == Some(1))
+        );
+        for denied in ["user_id", "owner", "credential_epoch"] {
+            assert!(
+                !record_parameters
+                    .iter()
+                    .any(|value| value["name"].as_str() == Some(denied))
+            );
+        }
+        assert!(document["paths"]["/api/me/models/connection"]["get"].is_mapping());
+        assert!(document["paths"]["/api/me/models/connection"]["post"].is_null());
+        let query = document["paths"]["/api/me/models/connection"]["get"]["parameters"]
+            .as_sequence()
+            .unwrap();
+        assert_eq!(query.len(), 1);
+        assert_eq!(query[0]["name"].as_str(), Some("name"));
+        for schema in [
+            "SelfModelConnection",
+            "SelfConnectionCell",
+            "SelfConnectionShape",
+            "SelfConnectionVersions",
+        ] {
+            assert_eq!(
+                document["components"]["schemas"][schema]["additionalProperties"].as_bool(),
+                Some(false)
+            );
+            for hidden in [
+                "api_key",
+                "api_key_id",
+                "user_id",
+                "upstream_url",
+                "channel_config",
+                "credentials",
+                "wallet",
+            ] {
+                assert!(document["components"]["schemas"][schema]["properties"][hidden].is_null());
+            }
+        }
+        for (path, schema) in [
+            ("/api/me/credit-account", "SelfCreditSummary"),
+            (
+                "/api/me/credit-account/transactions",
+                "SelfCreditTransactions",
+            ),
+        ] {
+            assert!(document["paths"][path]["get"].is_mapping());
+            assert!(document["paths"][path]["post"].is_null());
+            assert_eq!(
+                document["components"]["schemas"][schema]["additionalProperties"].as_bool(),
+                Some(false)
+            );
+        }
+        for schema in [
+            "SelfCreditSummary",
+            "SelfCreditTransaction",
+            "SelfCreditPlan",
+            "SelfCreditCycle",
+        ] {
+            for denied in [
+                "user_id",
+                "credit_account_id",
+                "operator",
+                "reason",
+                "manager_operation_id",
+                "balance_after",
+                "revision",
+            ] {
+                assert!(document["components"]["schemas"][schema]["properties"][denied].is_null());
+            }
+        }
+        assert_eq!(document["components"]["schemas"]["SelfCreditTransaction"]["properties"]["kind"]["enum"].as_sequence().unwrap().len(), 6);
+        assert_eq!(document["components"]["schemas"]["SelfCreditTransactions"]["properties"]["items"]["maxItems"].as_u64(), Some(100));
         assert!(document["paths"]["/api/me/password"]["post"].is_mapping());
         assert!(document["paths"]["/api/me/keys"]["get"].is_mapping());
         assert!(document["paths"]["/api/me/keys"]["post"].is_mapping());
@@ -186,5 +304,62 @@ mod contract_tests {
             );
         }
         assert!(document["components"]["schemas"]["Key"]["properties"]["api_key"].is_null());
+    }
+
+    #[test]
+    fn self_errors_openapi_is_closed_and_distinguishes_history_from_console_reads() {
+        let document: serde_yaml::Value = serde_yaml::from_str(include_str!(
+            "../../../docs/openapi/self-account.openapi.yaml"
+        ))
+        .unwrap();
+        let schemas = &document["components"]["schemas"];
+        assert_eq!(
+            schemas["SelfErrorCategory"]["enum"]
+                .as_sequence()
+                .unwrap()
+                .len(),
+            10
+        );
+        assert_eq!(
+            schemas["SelfErrorAction"]["enum"]
+                .as_sequence()
+                .unwrap()
+                .len(),
+            6
+        );
+        assert_eq!(
+            schemas["SelfQueryReason"]["enum"]
+                .as_sequence()
+                .unwrap()
+                .len(),
+            7
+        );
+        for (name, count) in [("SelfRecordError", 3), ("SelfQueryError", 2)] {
+            assert_eq!(schemas[name]["additionalProperties"].as_bool(), Some(false));
+            assert_eq!(
+                schemas[name]["properties"].as_mapping().unwrap().len(),
+                count
+            );
+            for hidden in [
+                "request_id",
+                "user_id",
+                "provider_error",
+                "upstream_url",
+                "route",
+                "notes",
+                "operator",
+                "raw_error",
+                "retry_url",
+            ] {
+                assert!(
+                    schemas[name]["properties"][hidden].is_null(),
+                    "{name}/{hidden}"
+                );
+            }
+        }
+        assert_eq!(
+            schemas["RecordSummary"]["properties"]["error"]["oneOf"][1]["$ref"].as_str(),
+            Some("#/components/schemas/SelfRecordError")
+        );
     }
 }

@@ -1121,7 +1121,18 @@ fn sqlite_startup_runs_the_registered_chain_without_catalog_fingerprinting() {
             .get_result::<IntegerValue>(&mut fixture)
             .unwrap()
             .value,
-        20
+        22
+    );
+    assert_eq!(
+        diesel::sql_query(
+            "SELECT version AS value FROM __diesel_schema_migrations ORDER BY version DESC LIMIT 2"
+        )
+        .load::<TextValue>(&mut fixture)
+        .unwrap()
+        .into_iter()
+        .map(|row| row.value)
+        .collect::<Vec<_>>(),
+        ["20261001130000", "20261001120000"]
     );
     assert_eq!(
         diesel::sql_query("SELECT value FROM unrelated_data WHERE id=1")

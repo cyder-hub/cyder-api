@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, watch } from "vue";
 import { useMediaQuery } from "@vueuse/core";
 import { useAppI18n } from "@/i18n";
 import { Badge } from "@/components/ui/badge";
@@ -7,21 +7,25 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Drawer, DrawerContent, DrawerFooter, DrawerHeader, DrawerTitle } from "@/components/ui/drawer";
 import { getUserGroupMembership, listAllUserGroups, replaceUserGroupMembership } from "@/services/userGroups";
-import type { UserGroupMembership, UserGroupState } from "@/services/types/userGroups";
 import { confirm, toastController } from "@/services/uiFeedback";
-import { isRevisionConflict, selectedGroupIds } from "./groupState";
+import { selectedGroupIds } from "./groupState";
+import { createGroupMembershipState } from "./membershipState";
 
 const props = defineProps<{ userId: number }>();
 const { t } = useAppI18n();
 const isDesktop = useMediaQuery("(min-width: 768px)");
-const membership = ref<UserGroupMembership | null>(null);
-const groups = ref<UserGroupState[]>([]);
-const selected = ref<number[]>([]);
-const open = ref(false);
-const busy = ref(false);
-const loading = ref(true);
-const error = ref(false);
-let controller: AbortController | null = null;
+const { membership, groups, selected, open, busy, loading, error, load, save: saveMembership, reset, dispose } = createGroupMembershipState(() => props.userId, {
+  membership: getUserGroupMembership,
+  groups: listAllUserGroups,
+  replace: replaceUserGroupMembership,
+  confirm: () => confirm({ title: t("userGroups.membershipConfirm"),
+    description: t("userGroups.membershipImpact"), confirmText: t("userGroups.saveMembership") }),
+  notify: (outcome) => {
+    if (outcome === "saved") toastController.success(t("userGroups.membershipSaved"));
+    else if (outcome === "conflict") toastController.warn(t("userGroups.conflict"));
+    else toastController.error(t("userGroups.membershipFailed"));
+  },
+});
 const entries = computed(() => {
   const known = new Set(groups.value.map((group) => group.id));
   return [
@@ -32,22 +36,6 @@ const entries = computed(() => {
 });
 const memberNames = computed(() => entries.value.filter((entry) => membership.value?.group_ids.includes(entry.id)));
 
-async function load(): Promise<void> {
-  controller?.abort();
-  const current = new AbortController();
-  controller = current;
-  loading.value = true;
-  error.value = false;
-  try {
-    const [next, nextGroups] = await Promise.all([
-      getUserGroupMembership(props.userId, current.signal), listAllUserGroups(current.signal),
-    ]);
-    if (current.signal.aborted || next.user_id !== props.userId) return;
-    membership.value = next;
-    groups.value = nextGroups;
-  } catch { if (!current.signal.aborted) error.value = true; }
-  finally { if (!current.signal.aborted) loading.value = false; }
-}
 function startEdit(): void {
   selected.value = [...(membership.value?.group_ids ?? [])];
   open.value = true;
@@ -56,30 +44,15 @@ function toggle(id: number, value: boolean | "indeterminate"): void {
   selected.value = selectedGroupIds(selected.value, id, value === true);
 }
 async function save(): Promise<void> {
-  if (!membership.value || busy.value) return;
   if (entries.value.some((entry) => entry.missing && selected.value.includes(entry.id))) {
     toastController.error(t("userGroups.removeUnavailableMembership"));
     return;
   }
-  const accepted = await confirm({ title: t("userGroups.membershipConfirm"),
-    description: t("userGroups.membershipImpact"), confirmText: t("userGroups.saveMembership") });
-  if (!accepted) return;
-  busy.value = true;
-  try {
-    membership.value = await replaceUserGroupMembership(props.userId, membership.value.access_revision, selected.value);
-    open.value = false;
-    toastController.success(t("userGroups.membershipSaved"));
-  } catch (cause) {
-    if (isRevisionConflict(cause)) {
-      open.value = false;
-      await load();
-      toastController.warn(t("userGroups.conflict"));
-    } else toastController.error(t("userGroups.membershipFailed"));
-  } finally { busy.value = false; }
+  await saveMembership();
 }
-watch(() => props.userId, () => { membership.value = null; groups.value = []; open.value = false; void load(); });
+watch(() => props.userId, () => { reset(); void load(); });
 onMounted(() => { void load(); });
-onBeforeUnmount(() => { controller?.abort(); });
+onBeforeUnmount(dispose);
 </script>
 
 <template>

@@ -1,25 +1,27 @@
 import type {
   LogoutAllResult,
-  ManagerAuthAccess,
-  ManagerPasswordLoginResult,
+  UserAuthAccess,
+  UserPasswordLoginResult,
   ManagerReauthStatus,
-  ManagerTotpLifecycleResult,
-  ManagerTotpRecoveryResult,
-  ManagerTotpRecoverySetup,
-  ManagerTotpState,
+  UserTotpLifecycleResult,
+  UserTotpRecoveryResult,
+  UserTotpRecoverySetup,
+  UserTotpState,
+  UserTotpStatus,
 } from "./types";
 import { authErrorCode } from "./authErrors.ts";
-import { acceptAccountSubject, clearAccountSubject, currentAccountSubject, type AccountSubject } from "./accountScope.ts";
+import { acceptAccountSubject, assertAccountGeneration, clearAccountSubject, currentAccountGeneration, currentAccountSubject, type AccountSubject } from "./accountScope.ts";
 
 export interface AuthSessionStore {
   lifecycle: "unknown" | "restoring" | "authenticated" | "anonymous";
   subject: AccountSubject | null;
-  totpState: ManagerTotpState | null;
+  totpState: UserTotpState | null;
   reauth: ManagerReauthStatus | null;
   setRestoring: () => void;
   setUnknown: () => void;
   setAuthenticated: (token: string, subject: AccountSubject) => void;
-  setTotpState: (value: ManagerTotpState) => void;
+  setTotpState: (value: UserTotpState) => void;
+  clearReauth: () => void;
   setAnonymous: () => void;
 }
 
@@ -29,35 +31,37 @@ export interface AuthSessionDependencies {
   setAccessToken: (token: string) => void;
   clearAccessToken: () => void;
   clearLegacyAuthStorage: () => void;
-  requestAccess: () => Promise<ManagerAuthAccess>;
-  loginWithPassword: (username: string, password: string) => Promise<ManagerPasswordLoginResult>;
+  requestAccess: () => Promise<UserAuthAccess>;
+  getTotpStatusRequest: () => Promise<UserTotpStatus>;
+  loginWithPassword: (username: string, password: string) => Promise<UserPasswordLoginResult>;
   loginWithTotp: (
     loginChallenge: string,
     totpCode: string,
-  ) => Promise<ManagerAuthAccess>;
+  ) => Promise<UserAuthAccess>;
   startTotpRecovery: (
+    username: string,
     password: string,
     recoveryCode: string,
-  ) => Promise<ManagerTotpRecoverySetup>;
+  ) => Promise<UserTotpRecoverySetup>;
   confirmTotpRecovery: (
     recoveryChallenge: string,
     totpCode: string,
-  ) => Promise<ManagerTotpRecoveryResult>;
+  ) => Promise<UserTotpRecoveryResult>;
   confirmTotpEnrollmentRequest: (
     setupChallenge: string,
     totpCode: string,
-  ) => Promise<ManagerTotpLifecycleResult>;
+  ) => Promise<UserTotpLifecycleResult>;
   confirmTotpReplacementRequest: (
     setupChallenge: string,
     totpCode: string,
-  ) => Promise<ManagerTotpLifecycleResult>;
-  disableTotpRequest: (currentTotpCode: string) => Promise<ManagerTotpLifecycleResult>;
-  bootstrapWithPassword: (password: string) => Promise<ManagerAuthAccess>;
-  rotateManagerPassword: (
+  ) => Promise<UserTotpLifecycleResult>;
+  disableTotpRequest: (currentTotpCode: string) => Promise<UserTotpLifecycleResult>;
+  bootstrapWithPassword: (password: string) => Promise<UserAuthAccess>;
+  rotateUserPassword: (
     currentPassword: string,
     newPassword: string,
     totpCode?: string,
-  ) => Promise<ManagerAuthAccess>;
+  ) => Promise<UserAuthAccess>;
   logoutRequest: (token: string) => Promise<void>;
   logoutAllRequest: (
     currentPassword: string,
@@ -87,11 +91,11 @@ function isDefinitiveSessionFailure(error: unknown): boolean {
 export function createAuthSessionActions(deps: AuthSessionDependencies) {
   let accessPromise: Promise<string> | null = null;
   let lifecycleGeneration = 0;
-  let pendingRecovery: ManagerTotpRecoveryResult | null = null;
+  let pendingRecovery: UserTotpRecoveryResult | null = null;
   let logoutInProgress = false;
   deps.clearLegacyAuthStorage();
 
-  const installAccess = (access: ManagerAuthAccess): string => {
+  const installAccess = (access: UserAuthAccess): string => {
     const previous = currentAccountSubject();
     const changed = previous?.user_id !== access.subject.user_id ||
       previous.role !== access.subject.role || previous.is_enabled !== access.subject.is_enabled;
@@ -111,9 +115,10 @@ export function createAuthSessionActions(deps: AuthSessionDependencies) {
     if (started !== lifecycleGeneration) throw new AuthLifecycleSupersededError();
   };
 
-  const replaceAccess = (access: ManagerAuthAccess): string => {
+  const replaceAccess = (access: UserAuthAccess): string => {
     pendingRecovery = null;
     invalidateAccessRecovery();
+    deps.getAuthStore().clearReauth();
     return installAccess(access);
   };
 
@@ -205,10 +210,23 @@ export function createAuthSessionActions(deps: AuthSessionDependencies) {
     }
   };
 
+  const getTotpStatus = async (): Promise<UserTotpStatus> => {
+    const generation = currentAccountGeneration();
+    const started = lifecycleGeneration;
+    const status = await deps.getTotpStatusRequest();
+    assertAccountGeneration(generation);
+    // Routine Access refresh preserves this lifecycle; credential mutations
+    // replace it and may already have installed newer binding knowledge.
+    if (started === lifecycleGeneration) {
+      deps.getAuthStore().setTotpState(status.enabled ? "enabled" : "disabled");
+    }
+    return status;
+  };
+
   const login = async (
     username: string,
     password: string,
-  ): Promise<ManagerPasswordLoginResult> => {
+  ): Promise<UserPasswordLoginResult> => {
     invalidateAccessRecovery();
     const started = lifecycleGeneration;
     const result = await deps.loginWithPassword(username, password);
@@ -234,13 +252,14 @@ export function createAuthSessionActions(deps: AuthSessionDependencies) {
   };
 
   const startRecovery = async (
+    username: string,
     password: string,
     recoveryCode: string,
-  ): Promise<ManagerTotpRecoverySetup> => {
+  ): Promise<UserTotpRecoverySetup> => {
     pendingRecovery = null;
     invalidateAccessRecovery();
     const started = lifecycleGeneration;
-    const setup = await deps.startTotpRecovery(password, recoveryCode);
+    const setup = await deps.startTotpRecovery(username, password, recoveryCode);
     ensureCurrent(started);
     clearSession();
     deps.announceSessionRevoked();
@@ -250,7 +269,7 @@ export function createAuthSessionActions(deps: AuthSessionDependencies) {
   const confirmRecovery = async (
     recoveryChallenge: string,
     totpCode: string,
-  ): Promise<ManagerTotpRecoveryResult> => {
+  ): Promise<UserTotpRecoveryResult> => {
     const started = lifecycleGeneration;
     const result = await deps.confirmTotpRecovery(recoveryChallenge, totpCode);
     ensureCurrent(started);
@@ -270,10 +289,12 @@ export function createAuthSessionActions(deps: AuthSessionDependencies) {
   const pendingRecoveryCodes = (): string[] | null =>
     pendingRecovery ? [...pendingRecovery.recovery_codes] : null;
 
+  const discardPendingRecovery = (): void => { pendingRecovery = null; invalidateAccessRecovery(); };
+
   const installTotpLifecycle = (
-    result: ManagerTotpLifecycleResult,
-    state: ManagerTotpState,
-  ): ManagerTotpLifecycleResult => {
+    result: UserTotpLifecycleResult,
+    state: UserTotpState,
+  ): UserTotpLifecycleResult => {
     replaceAccess(result);
     deps.getAuthStore().setTotpState(state);
     deps.announceSessionChanged();
@@ -283,7 +304,7 @@ export function createAuthSessionActions(deps: AuthSessionDependencies) {
   const confirmTotpEnrollment = async (
     setupChallenge: string,
     totpCode: string,
-  ): Promise<ManagerTotpLifecycleResult> => {
+  ): Promise<UserTotpLifecycleResult> => {
     const started = lifecycleGeneration;
     const result = await deps.confirmTotpEnrollmentRequest(setupChallenge, totpCode);
     ensureCurrent(started);
@@ -293,7 +314,7 @@ export function createAuthSessionActions(deps: AuthSessionDependencies) {
   const confirmTotpReplacement = async (
     setupChallenge: string,
     totpCode: string,
-  ): Promise<ManagerTotpLifecycleResult> => {
+  ): Promise<UserTotpLifecycleResult> => {
     const started = lifecycleGeneration;
     const result = await deps.confirmTotpReplacementRequest(setupChallenge, totpCode);
     ensureCurrent(started);
@@ -323,7 +344,7 @@ export function createAuthSessionActions(deps: AuthSessionDependencies) {
     totpCode?: string,
   ): Promise<void> => {
     const started = lifecycleGeneration;
-    const result = await deps.rotateManagerPassword(currentPassword, newPassword, totpCode);
+    const result = await deps.rotateUserPassword(currentPassword, newPassword, totpCode);
     ensureCurrent(started);
     replaceAccess(result);
     deps.announceSessionChanged();
@@ -372,6 +393,7 @@ export function createAuthSessionActions(deps: AuthSessionDependencies) {
   };
 
   return {
+    getTotpStatus,
     restoreSession,
     recoverAccess,
     invalidateAccessRecovery,
@@ -384,6 +406,7 @@ export function createAuthSessionActions(deps: AuthSessionDependencies) {
     confirmRecovery,
     finishRecovery,
     pendingRecoveryCodes,
+    discardPendingRecovery,
     confirmTotpEnrollment,
     confirmTotpReplacement,
     disableTotp,

@@ -11,8 +11,67 @@ use diesel::{
 use super::{
     ComponentPolicyRow, DatabaseRuntime, DatabaseWorkload, FingerprintRow, PersistenceError,
     ReadScope, RequestSourceRow, StatisticsIngestOutcome, StatisticsRepository, async_db_execute,
-    read::ReadPlan,
+    read::ReadPlan, statistics_epoch,
 };
+
+fn personal_tokens(leaves: &[UsageLeafRow]) -> Result<TokenTotals, PersistenceError> {
+    use cyder_domain::{
+        statistics::self_statistics::{
+            SelfStatisticsUsageQuantity, SelfStatisticsUsageRole, self_token_totals,
+        },
+        usage::v2::{
+            TOKEN_INPUT_STANDARD, TOKEN_OUTPUT_STANDARD, UsageCache, UsageQuantitySource,
+            UsageQuantityValue, UsageUnknownReason,
+        },
+    };
+    let quantities = leaves
+        .iter()
+        .map(|row| {
+            let mut key = match row.direction.as_str() {
+                "INPUT" => TOKEN_INPUT_STANDARD,
+                "OUTPUT" => TOKEN_OUTPUT_STANDARD,
+                _ => {
+                    return Err(PersistenceError::DatabaseFatal(Some(
+                        "invalid personal token direction".into(),
+                    )));
+                }
+            };
+            key.cache = match row.cache_kind.as_str() {
+                "UNCACHED" => UsageCache::Uncached,
+                "READ" => UsageCache::Read,
+                "WRITE" => UsageCache::Write,
+                "NOT_APPLICABLE" => UsageCache::NotApplicable,
+                _ => UsageCache::Aggregate,
+            };
+            let value = match (row.availability.as_str(), row.quantity) {
+                ("KNOWN", Some(quantity)) if quantity >= 0 => UsageQuantityValue::Known {
+                    quantity: quantity as u64,
+                    source: UsageQuantitySource::ProviderReported,
+                },
+                ("UNKNOWN", None) => UsageQuantityValue::Unknown {
+                    reason: UsageUnknownReason::NotObserved,
+                },
+                ("NOT_APPLICABLE", None) => UsageQuantityValue::NotApplicable,
+                _ => {
+                    return Err(PersistenceError::DatabaseFatal(Some(
+                        "invalid personal token availability".into(),
+                    )));
+                }
+            };
+            Ok(SelfStatisticsUsageQuantity {
+                component_ordinal: u16::try_from(row.component_ordinal).map_err(|_| {
+                    PersistenceError::DatabaseFatal(Some(
+                        "invalid personal component ordinal".into(),
+                    ))
+                })?,
+                key,
+                role: SelfStatisticsUsageRole::Chargeable,
+                value,
+            })
+        })
+        .collect::<Result<Vec<_>, PersistenceError>>()?;
+    self_token_totals(quantities).map_err(super::self_projection::integrity)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, QueryableByName)]
 pub struct StatisticsUsageRollup {
@@ -573,20 +632,26 @@ impl StatisticsRepository {
                 "invalid statistics usage ingest identity".into(),
             )));
         }
+        let statistics_epoch = statistics_epoch(database);
         database.run_projection_db(move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, write_transaction(PersistenceError), async move |conn| {
                     let source = diesel_async::RunQueryDsl::get_result::<RequestSourceRow>(diesel::sql_query("SELECT record_id,api_key_id,downstream_protocol,operation,status,received_at,total_duration_ms,first_token_after_ms,evidence_content_sha256 FROM request_record WHERE record_id=$1").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
-                    let claimed = diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE statistics_ingest_state SET status='INGESTED',ingested_at=$1 WHERE request_record_id=$2 AND family='USAGE' AND amount_kind='NONE' AND schema_epoch=1 AND status='PENDING' AND source_fingerprint=$3").bind::<BigInt,_>(ingested_at).bind::<BigInt,_>(request_record_id).bind::<Binary,_>(&source.evidence_content_sha256), &mut *conn).await.map_err(PersistenceError::from)?;
+                    let claimed = diesel_async::RunQueryDsl::execute(diesel::sql_query(format!("UPDATE statistics_ingest_state SET status='INGESTED',ingested_at=$1 WHERE request_record_id=$2 AND family='USAGE' AND amount_kind='NONE' AND schema_epoch={statistics_epoch} AND status='PENDING' AND source_fingerprint=$3")).bind::<BigInt,_>(ingested_at).bind::<BigInt,_>(request_record_id).bind::<Binary,_>(&source.evidence_content_sha256), &mut *conn).await.map_err(PersistenceError::from)?;
                     let inserted = if claimed > 0 { claimed } else {
-                        diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO statistics_ingest_state(request_record_id,family,amount_kind,schema_epoch,source_fingerprint,status,ingested_at) VALUES($1,'USAGE','NONE',1,$2,'INGESTED',$3) ON CONFLICT(request_record_id,family,amount_kind,schema_epoch) DO NOTHING").bind::<BigInt,_>(request_record_id).bind::<Binary,_>(&source.evidence_content_sha256).bind::<BigInt,_>(ingested_at), &mut *conn).await.map_err(PersistenceError::from)?
+                        diesel_async::RunQueryDsl::execute(diesel::sql_query(format!("INSERT INTO statistics_ingest_state(request_record_id,family,amount_kind,schema_epoch,source_fingerprint,status,ingested_at) VALUES($1,'USAGE','NONE',{statistics_epoch},$2,'INGESTED',$3) ON CONFLICT(request_record_id,family,amount_kind,schema_epoch) DO NOTHING")).bind::<BigInt,_>(request_record_id).bind::<Binary,_>(&source.evidence_content_sha256).bind::<BigInt,_>(ingested_at), &mut *conn).await.map_err(PersistenceError::from)?
                     };
                     if inserted == 0 {
-                        let existing = diesel_async::RunQueryDsl::get_result::<FingerprintRow>(diesel::sql_query("SELECT source_fingerprint FROM statistics_ingest_state WHERE request_record_id=$1 AND family='USAGE' AND amount_kind='NONE' AND schema_epoch=1").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
+                        let existing = diesel_async::RunQueryDsl::get_result::<FingerprintRow>(diesel::sql_query(format!("SELECT source_fingerprint FROM statistics_ingest_state WHERE request_record_id=$1 AND family='USAGE' AND amount_kind='NONE' AND schema_epoch={statistics_epoch}")).bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
                         return if existing.source_fingerprint == source.evidence_content_sha256 { Ok(StatisticsIngestOutcome::Existing) }
                             else { Err(PersistenceError::DatabaseDup(Some("statistics usage source fingerprint conflict".into()))) };
                     }
                     let components = diesel_async::RunQueryDsl::load::<ComponentPolicyRow>(diesel::sql_query("SELECT e.component_ordinal,e.provider_id,e.model_id,p.current_name AS provider_name,e.public_name AS model_name,c.billing_mode FROM request_execution_component e JOIN provider p ON p.id=e.provider_id LEFT JOIN cost_component c ON c.request_record_id=e.request_record_id AND c.component_ordinal=e.component_ordinal WHERE e.request_record_id=$1 ORDER BY e.component_ordinal").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
                     let leaves = diesel_async::RunQueryDsl::load::<UsageLeafRow>(diesel::sql_query("SELECT component_ordinal,direction,cache_kind,availability,quantity FROM request_usage_quantity WHERE request_record_id=$1 AND measure='TOKEN' AND modality='TEXT' AND purpose='STANDARD' AND observation_scope='COMPONENT' AND accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') ORDER BY component_ordinal,quantity_ordinal").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
+                    if statistics_epoch == super::STATISTICS_SCHEMA_EPOCH {
+                        let personal = super::self_projection::load_source(conn, request_record_id).await?;
+                        let delta = super::self_projection::usage_delta(personal_tokens(&leaves)?);
+                        super::self_projection::write_delta(conn, &personal, delta, ingested_at).await?;
+                    }
                     let mut by_component: BTreeMap<i64,ComponentLeaves> = BTreeMap::new();
                     for row in leaves {
                         by_component.entry(row.component_ordinal).or_default().add(row)?;

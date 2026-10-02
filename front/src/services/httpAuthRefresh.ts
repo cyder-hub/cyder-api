@@ -36,7 +36,7 @@ export interface HttpAuthRefreshError {
 export interface HttpAuthRefreshDependencies {
   getAccessToken: () => string | null;
   getLifecycle: () => AuthLifecycle;
-  getRole?: () => "admin" | "user" | null;
+  getRole?: () => "admin" | "manager" | "user" | null;
   getEnabled?: () => boolean | null;
   restoreSession: () => Promise<boolean>;
   recoverAccess: () => Promise<string>;
@@ -244,6 +244,17 @@ export function createProtectedManagerRequestGate(
     if (deps.getEnabled?.() === false) throw new ManagerAuthorizationRequiredError();
     if ((request.url ?? "").startsWith("/api/admin/") && deps.getRole?.() === "user") {
       throw new ManagerAuthorizationRequiredError();
+    }
+    if (deps.getRole?.() === "manager") {
+      const url = (request.url ?? "").split("?")[0]!;
+      const accountApi = /^\/api\/admin\/user(?:\/|$)/.test(url);
+      const groupMembership = /^\/api\/admin\/user\/[1-9]\d*\/groups$/.test(url)
+        && ["get", "put"].includes((request.method ?? "get").toLowerCase());
+      const diagnosticWrite = url === "/api/admin/model-diagnostics/settings"
+        && !["get", "head"].includes((request.method ?? "get").toLowerCase());
+      if ((accountApi && !groupMembership) || url === "/api/admin/user-key-policy" || diagnosticWrite) {
+        throw new ManagerAuthorizationRequiredError();
+      }
     }
 
     const token = deps.getAccessToken();

@@ -26,6 +26,7 @@ pub(crate) mod price_simulation;
 pub(crate) mod provider_balance;
 pub mod provider_credential;
 pub(crate) mod provider_http;
+pub(crate) mod public_model_name;
 pub(crate) mod rating_context;
 pub mod redis;
 pub(crate) mod request_evidence;

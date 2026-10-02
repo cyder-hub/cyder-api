@@ -11,6 +11,7 @@ x-cyder-admin-authorization: Access JWT plus current User/session/epoch check re
 x-cyder-admin-errors:
   '401': absent, invalid, expired, or revoked access credential
   '403': authenticated User lacks administrator role or required action approval
+x-cyder-roles: [admin]
 paths:
   /api/admin/portable-config/status:
     get:

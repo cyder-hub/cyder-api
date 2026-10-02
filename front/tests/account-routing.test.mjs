@@ -9,7 +9,7 @@ const read = (path) => readFile(new URL(path, root), "utf8");
 const admin = { user_id: 1, username: "admin", nickname: "Admin", role: "admin", is_enabled: true };
 const user = { user_id: 2, username: "alice", nickname: "Alice", role: "user", is_enabled: true };
 
-test("all authenticated logins enter Account; only enabled admins pass manager routes", () => {
+test("all authenticated logins enter Account; administrator guards remain exact", () => {
   for (const routeKind of ["login", "bootstrap"]) {
     assert.equal(decideAuthRoute({ bootstrapState: "ready", routeKind, lifecycle: "authenticated" }), "account");
   }
@@ -38,13 +38,15 @@ test("the browser base, menu, shared shell, and personal routes keep ordinary us
   assert.match(vite, /base: '\/app\/'/);
   assert.match(vite, /'\/api':/);
   assert.match(router, /path: "\/account"/);
-  for (const child of ["records", "models", "keys", "profile"]) {
+  for (const child of ["statistics", "credit", "records", "models", "keys", "profile"]) {
     assert.match(router, new RegExp(`path: "${child}"`));
   }
   assert.match(router, /name: RouteName.AccountProfile/);
-  assert.match(router, /path: "\/admin"[\s\S]*requiresAdmin: true/);
+  assert.match(router, /path: "\/admin"[\s\S]*requiresManagement: true/);
+  assert.match(router, /name: RouteName.User,[\s\S]*?requiresAdmin: true/);
+  assert.match(router, /mayEnterManagementRoute\(authStore\.subject, requiresManagement, to\.name\)/);
   assert.match(router, /name: RouteName.Forbidden/);
-  assert.match(menu, /auth\.subject\?\.role === 'admin'/);
+  assert.match(menu, /mayEnterManagementRoute\(auth\.subject, true, RouteName\.Dashboard\)/);
   assert.match(menu, /name: RouteName.Dashboard/);
   assert.match(menu, /name: RouteName.AccountProfile/);
   assert.match(login, /onSuccess: \(\) => router\.replace\(\{ name: RouteName.Account \}\)/);

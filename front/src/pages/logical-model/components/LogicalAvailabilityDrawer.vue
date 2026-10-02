@@ -24,6 +24,7 @@ import type { LogicalModelAvailabilityData } from "@/services/types";
 import type { UserKeyOption } from "@/services/types/users";
 
 const props = defineProps<{
+  canSelectKey: boolean;
   open: boolean;
   apiKeyId: number | null;
   apiKeys: UserKeyOption[];
@@ -55,7 +56,7 @@ const selectedKey = computed({
         <DrawerDescription>{{ data?.logical_model.public_name }}</DrawerDescription>
       </DrawerHeader>
       <div class="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-5 sm:px-6" :aria-busy="loading">
-        <div class="space-y-1.5">
+        <div v-if="canSelectKey" class="space-y-1.5">
           <p class="text-sm font-medium text-gray-900">{{ $t("logicalModelPage.availability.apiKey") }}</p>
           <Select v-model="selectedKey" :disabled="apiKeysLoading">
             <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>

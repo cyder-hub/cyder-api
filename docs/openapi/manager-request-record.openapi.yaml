@@ -8,10 +8,11 @@ servers:
   - url: /
 security:
   - managerAccessToken: []
-x-cyder-admin-authorization: Access JWT plus current User/session/epoch check requires role=admin; ordinary Users receive HTTP 403.
+x-cyder-admin-authorization: Access JWT plus current User/session/epoch check permits admin or manager for the documented operations; ordinary Users receive HTTP 403. Unclassified operations remain admin-only.
 x-cyder-admin-errors:
   '401': absent, invalid, expired, or revoked access credential
-  '403': authenticated User lacks administrator role or required action approval
+  '403': authenticated User lacks the required operation permission or action approval
+x-cyder-roles: [admin, manager]
 paths:
   /api/admin/request-evidence/runtime:
     get:

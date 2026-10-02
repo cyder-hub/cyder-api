@@ -3,7 +3,7 @@ info:
   title: Cyder Manager Provider, Model, and Request Patch API
   version: 1.0.0-r10.5-r10.9
   description: >
-    Living contract for the single-administrator Channel-based Provider and
+    Living contract for admin/manager Channel-based Provider and
     Model control plane. Channel APIs are code-owned and read-only. There is no
     Source/Profile CRUD, utility API enable switch, request-path override, or
     reported-cost input. Each instance configures one enabled default generation API and its disabled generation APIs.
@@ -13,11 +13,12 @@ security:
   - managerAccessToken: []
 x-cyder-default-cache-control: no-store
 x-cyder-secret-governance-reauth-operation-ids: [revealProviderCredentialSecret]
-
-x-cyder-admin-authorization: Access JWT plus current User/session/epoch check requires role=admin; ordinary Users receive HTTP 403.
+x-cyder-secret-governance-authorization: Admin or manager must consume their own current one-use secret_governance ticket; User, role, session, epoch and scope are bound. An administrator ticket cannot approve another manager.
+x-cyder-admin-authorization: Access JWT plus current User/session/epoch check permits admin or manager for the documented operations; ordinary Users receive HTTP 403. Unclassified operations remain admin-only.
 x-cyder-admin-errors:
   '401': absent, invalid, expired, or revoked access credential
-  '403': authenticated User lacks administrator role or required action approval
+  '403': authenticated User lacks the required operation permission or action approval
+x-cyder-roles: [admin, manager]
 paths:
   /api/admin/model/batch-update/preview:
     post:
@@ -126,7 +127,7 @@ paths:
       summary: Create selected exact upstream IDs with the fixed initial configuration
       description: >-
         Strict 512 KiB request, 1 to 100 input IDs, duplicate IDs processed once
-        in their first input order. Independent administrator default-create
+        in their first input order. Independent management default-create
         command: no directory receipt, credential, network call or upstream
         existence/permission proof is required. Every item rechecks the current
         Provider revision and live upstream/public names after acquiring the
@@ -405,7 +406,7 @@ paths:
     post:
       operationId: simulateSavedModelPrice
       summary: Calculate the current saved scene price, including its active model adjustment
-      description: Administrator-only read, permitted for disabled models. Uses the current binding at the supplied epoch-millisecond price time, never a historical binding reconstruction. Model/profile revision and pricing/accounting publication generation conflicts return HTTP 409, symbol PRICE_SIMULATION_CONTEXT_CONFLICT. No wallet, cost, FX, writes, or upstream generation. Maximum body 4 MiB.
+      description: Read-only; admin and manager may execute, including for disabled models. Uses the current binding at the supplied epoch-millisecond price time, never a historical binding reconstruction. Model/profile revision and pricing/accounting publication generation conflicts return HTTP 409, symbol PRICE_SIMULATION_CONTEXT_CONFLICT. No wallet, cost, FX, writes, or upstream generation. Maximum body 4 MiB.
       requestBody:
         required: true
         content:
@@ -425,14 +426,13 @@ paths:
       operationId: listModels
       responses:
         "200": { $ref: "#/components/responses/DataArray" }
-  /api/admin/model/summary/list:
-    get:
-      operationId: listModelSummaries
-      responses:
-        "200": { $ref: "#/components/responses/DataArray" }
   /api/admin/model/{id}:
     parameters:
       - $ref: "#/components/parameters/ModelId"
+    get:
+      operationId: getModelDetail
+      responses:
+        "200": { $ref: "#/components/responses/DataObject" }
     put:
       operationId: updateModel
       requestBody:
@@ -456,20 +456,6 @@ paths:
                 expected_revision: { type: integer, format: int64, minimum: 0 }
       responses:
         "200": { $ref: "#/components/responses/DataObject" }
-  /api/admin/model/{id}/detail:
-    parameters:
-      - $ref: "#/components/parameters/ModelId"
-    get:
-      operationId: getModelDetail
-      responses:
-        "200": { $ref: "#/components/responses/DataObject" }
-  /api/admin/model/{id}/channel:
-    parameters:
-      - $ref: "#/components/parameters/ModelId"
-    get:
-      operationId: getModelChannel
-      responses:
-        "200": { $ref: "#/components/responses/ModelChannel" }
   /api/admin/model/{id}/billing-profile/{scene}:
     parameters:
       - $ref: "#/components/parameters/ModelId"
@@ -1098,24 +1084,6 @@ components:
         expected_revision: { type: integer, format: int64, minimum: 0 }
         accounting_mode: { $ref: "#/components/schemas/AccountingMode" }
         rate_card_id: { type: [integer, "null"], format: int64, minimum: 1, description: Stable Rate Card root; omitted or null clears the binding and is rejected for wallet-enabled policy. Dispatch also requires an effective Version. }
-    ModelChannelSummary:
-      type: object
-      additionalProperties: false
-      required: [provider_id, channel_type, channel_apis]
-      properties:
-        provider_id: { type: integer, format: int64 }
-        channel_type: { $ref: "#/components/schemas/ChannelType" }
-        channel_apis:
-          type: array
-          items:
-            type: object
-            required: [api_id, request_contract, operation, supports_streaming, is_default_generation]
-            properties:
-              api_id: { type: string }
-              request_contract: { $ref: "#/components/schemas/ApiRequestContractId" }
-              operation: { type: string }
-              supports_streaming: { type: boolean }
-              is_default_generation: { type: boolean }
     RequestPatchVariantInput:
       type: object
       additionalProperties: false
@@ -1189,11 +1157,6 @@ components:
       content:
         application/json:
           schema: { type: object, required: [data], properties: { data: { type: object } } }
-    ModelChannel:
-      description: Model execution view derived from its Provider Channel
-      content:
-        application/json:
-          schema: { type: object, required: [data], properties: { data: { $ref: "#/components/schemas/ModelChannelSummary" } } }
     DataObject:
       description: Authenticated Manager data envelope
       content:

@@ -8,6 +8,7 @@ import { useAuthStore } from "@/store/authStore";
 import { getBootstrapStatus, restoreSession } from "@/services/auth";
 import { registerLoginNavigation, registerSubjectNavigation } from "@/services/authRuntime";
 import { decideAuthRoute, mayEnterAdminRoute, type AuthRouteKind } from "./auth-state";
+import { mayEnterManagementRoute } from "./management-permissions";
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -23,6 +24,18 @@ const router = createRouter({
           name: RouteName.Account,
           component: () => import("@/pages/account-home/SelfHomePage.vue"),
           meta: { titleKey: "selfConsole.home", navKey: "selfHome" },
+        },
+        {
+          path: "credit",
+          name: RouteName.SelfCredit,
+          component: () => import("@/pages/account-credit/SelfCreditPage.vue"),
+          meta: { titleKey: "selfConsole.credit", navKey: "selfCredit" },
+        },
+        {
+          path: "statistics",
+          name: RouteName.SelfStatistics,
+          component: () => import("@/pages/account-statistics/SelfStatisticsPage.vue"),
+          meta: { titleKey: "selfConsole.statistics", navKey: "selfStatistics" },
         },
         {
           path: "records",
@@ -69,7 +82,7 @@ const router = createRouter({
     {
       path: "/admin",
       component: DefaultLayout,
-      meta: { requiresAuth: true, requiresAdmin: true },
+      meta: { requiresAuth: true, requiresManagement: true },
       children: [
         {
           path: "",
@@ -102,6 +115,7 @@ const router = createRouter({
           name: RouteName.User,
           component: () => import("@/pages/user/UserPage.vue"),
           meta: {
+            requiresAdmin: true,
             titleKey: "userPage.title",
             navKey: "user",
             navGroup: "resources",
@@ -113,6 +127,7 @@ const router = createRouter({
           name: RouteName.UserDetail,
           component: () => import("@/pages/user/UserDetailPage.vue"),
           meta: {
+            requiresAdmin: true,
             titleKey: "userPage.detail",
             navKey: "userDetail",
             parentNavKey: "user",
@@ -125,8 +140,8 @@ const router = createRouter({
           name: RouteName.UserGroups,
           component: () => import("@/pages/user-group/UserGroupPage.vue"),
           meta: {
-            titleKey: "userPage.title",
-            navKey: "user",
+            titleKey: "userGroups.title",
+            navKey: "userGroups",
             navGroup: "resources",
             operatorPriority: "secondary",
           },
@@ -171,11 +186,13 @@ const router = createRouter({
         {
           path: "security",
           name: RouteName.Security,
+          meta: { requiresAdmin: true },
           redirect: { name: RouteName.Settings, hash: "#security" },
         },
         {
           path: "portable-config",
           name: RouteName.PortableConfig,
+          meta: { requiresAdmin: true },
           redirect: { name: RouteName.Settings, hash: "#portable-config" },
         },
         {
@@ -338,7 +355,7 @@ const router = createRouter({
     {
       path: "/admin/settings",
       component: SettingsLayout,
-      meta: { requiresAuth: true, requiresAdmin: true },
+      meta: { requiresAuth: true, requiresManagement: true },
       children: [
         {
           path: "",
@@ -394,7 +411,7 @@ registerSubjectNavigation((_subject) => {
   const current = router.currentRoute.value;
   if (current.name === RouteName.Login) {
     void router.replace({ name: RouteName.Account });
-  } else if (current.matched.some((record) => record.meta.requiresAdmin)) {
+  } else if (current.matched.some((record) => record.meta.requiresManagement)) {
     void router.replace({ name: RouteName.Account });
   }
 });
@@ -404,6 +421,9 @@ router.beforeEach(async (to, _from, next) => {
   const bootstrapState = await authStore.resolveBootstrapState(getBootstrapStatus);
   const requiresAuth = to.matched.some((record) => record.meta.requiresAuth);
   const requiresAdmin = to.matched.some((record) => record.meta.requiresAdmin);
+  const requiresManagement = to.matched.some((record) => record.meta.requiresManagement);
+  const permitted = () => mayEnterAdminRoute(authStore.subject, requiresAdmin)
+    && mayEnterManagementRoute(authStore.subject, requiresManagement, to.name);
   const routeKind: AuthRouteKind =
     to.name === RouteName.Bootstrap
       ? "bootstrap"
@@ -440,7 +460,7 @@ router.beforeEach(async (to, _from, next) => {
       }
       return;
     }
-    if (!mayEnterAdminRoute(authStore.subject, requiresAdmin)) {
+    if (!permitted()) {
       next({ name: RouteName.Forbidden });
       return;
     }
@@ -451,7 +471,7 @@ router.beforeEach(async (to, _from, next) => {
     }
     return;
   }
-  if (!mayEnterAdminRoute(authStore.subject, requiresAdmin)) {
+  if (!permitted()) {
     next({ name: RouteName.Forbidden });
     return;
   }

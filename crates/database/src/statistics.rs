@@ -23,6 +23,9 @@ mod options;
 mod read;
 mod recovery;
 mod self_home;
+mod self_projection;
+mod self_usage;
+pub use self_usage::*;
 mod snapshot;
 mod usage;
 pub use money::{StatisticsMoneyKind, StatisticsMoneyRollup, StatisticsMoneyTotals};
@@ -38,6 +41,32 @@ pub use snapshot::{
     StatisticsUserView,
 };
 pub use usage::StatisticsUsageRollup;
+
+/// All runtime statistics marker writers and readers share this epoch.
+/// Change only together with the registered projection migration and writers.
+pub const STATISTICS_SCHEMA_EPOCH: i64 = 2;
+
+pub(crate) fn statistics_epoch(_database: &DatabaseRuntime) -> i64 {
+    #[cfg(any(test, feature = "test-support"))]
+    if _database.is_historical_statistics_fixture() {
+        // Pinned pre-personal Schema fixtures retain their original epoch 1.
+        return 1;
+    }
+    STATISTICS_SCHEMA_EPOCH
+}
+
+pub(super) fn validate_statistics_epoch(
+    expected_epoch: i64,
+    epoch: i64,
+) -> Result<(), PersistenceError> {
+    if epoch == expected_epoch {
+        Ok(())
+    } else {
+        Err(PersistenceError::DatabaseFatal(Some(
+            "unsupported statistics schema epoch".into(),
+        )))
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatisticsIngestOutcome {
@@ -402,20 +431,25 @@ impl StatisticsRepository {
                 "invalid statistics ingest identity".into(),
             )));
         }
+        let statistics_epoch = statistics_epoch(database);
         database.run_projection_db(move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, write_transaction(PersistenceError), async move |conn| {
                     let source = diesel_async::RunQueryDsl::get_result::<RequestSourceRow>(diesel::sql_query("SELECT record_id,api_key_id,downstream_protocol,operation,status,received_at,total_duration_ms,first_token_after_ms,evidence_content_sha256 FROM request_record WHERE record_id=$1").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
                     if source.record_id != request_record_id || source.received_at < 0 || source.total_duration_ms < 0 || source.first_token_after_ms.is_some_and(|v| v < 0) {
                         return Err(PersistenceError::DatabaseFatal(Some("invalid request timing for statistics".into())));
                     }
-                    let claimed = diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE statistics_ingest_state SET status='INGESTED',ingested_at=$1 WHERE request_record_id=$2 AND family='REQUEST' AND amount_kind='NONE' AND schema_epoch=1 AND status='PENDING' AND source_fingerprint=$3").bind::<BigInt,_>(ingested_at).bind::<BigInt,_>(request_record_id).bind::<Binary,_>(&source.evidence_content_sha256), &mut *conn).await.map_err(PersistenceError::from)?;
+                    let claimed = diesel_async::RunQueryDsl::execute(diesel::sql_query(format!("UPDATE statistics_ingest_state SET status='INGESTED',ingested_at=$1 WHERE request_record_id=$2 AND family='REQUEST' AND amount_kind='NONE' AND schema_epoch={statistics_epoch} AND status='PENDING' AND source_fingerprint=$3")).bind::<BigInt,_>(ingested_at).bind::<BigInt,_>(request_record_id).bind::<Binary,_>(&source.evidence_content_sha256), &mut *conn).await.map_err(PersistenceError::from)?;
                     let inserted = if claimed > 0 { claimed } else {
-                        diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO statistics_ingest_state(request_record_id,family,amount_kind,schema_epoch,source_fingerprint,status,ingested_at) VALUES($1,'REQUEST','NONE',1,$2,'INGESTED',$3) ON CONFLICT(request_record_id,family,amount_kind,schema_epoch) DO NOTHING").bind::<BigInt,_>(request_record_id).bind::<Binary,_>(&source.evidence_content_sha256).bind::<BigInt,_>(ingested_at), &mut *conn).await.map_err(PersistenceError::from)?
+                        diesel_async::RunQueryDsl::execute(diesel::sql_query(format!("INSERT INTO statistics_ingest_state(request_record_id,family,amount_kind,schema_epoch,source_fingerprint,status,ingested_at) VALUES($1,'REQUEST','NONE',{statistics_epoch},$2,'INGESTED',$3) ON CONFLICT(request_record_id,family,amount_kind,schema_epoch) DO NOTHING")).bind::<BigInt,_>(request_record_id).bind::<Binary,_>(&source.evidence_content_sha256).bind::<BigInt,_>(ingested_at), &mut *conn).await.map_err(PersistenceError::from)?
                     };
                     if inserted == 0 {
-                        let existing = diesel_async::RunQueryDsl::get_result::<FingerprintRow>(diesel::sql_query("SELECT source_fingerprint FROM statistics_ingest_state WHERE request_record_id=$1 AND family='REQUEST' AND amount_kind='NONE' AND schema_epoch=1").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
+                        let existing = diesel_async::RunQueryDsl::get_result::<FingerprintRow>(diesel::sql_query(format!("SELECT source_fingerprint FROM statistics_ingest_state WHERE request_record_id=$1 AND family='REQUEST' AND amount_kind='NONE' AND schema_epoch={statistics_epoch}")).bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
                         return if existing.source_fingerprint == source.evidence_content_sha256 { Ok(StatisticsIngestOutcome::Existing) }
                             else { Err(PersistenceError::DatabaseDup(Some("statistics request source fingerprint conflict".into()))) };
+                    }
+                    if statistics_epoch == STATISTICS_SCHEMA_EPOCH {
+                        let personal = self_projection::load_source(conn, request_record_id).await?;
+                        self_projection::write_delta(conn, &personal, personal.request_delta()?, ingested_at).await?;
                     }
                     let components = diesel_async::RunQueryDsl::load::<ComponentPolicyRow>(diesel::sql_query("SELECT e.component_ordinal,e.provider_id,e.model_id,pv.name AS provider_name,e.public_name AS model_name,c.billing_mode FROM request_execution_component e JOIN provider_version pv ON pv.id=e.provider_version_id LEFT JOIN cost_component c ON c.request_record_id=e.request_record_id AND c.component_ordinal=e.component_ordinal WHERE e.request_record_id=$1 ORDER BY e.component_ordinal").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
                     let mut scopes: BTreeMap<(&'static str,i64),(String,PolicySignature)> = BTreeMap::new();

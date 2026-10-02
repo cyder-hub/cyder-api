@@ -2,6 +2,7 @@ import { request } from "./http";
 import type {
   DefaultUserGroupPolicy,
   GroupDraft,
+  GroupUserPage,
   UserGroup,
   UserGroupMembership,
   UserGroupPage,
@@ -9,6 +10,10 @@ import type {
 } from "./types/userGroups";
 
 const GROUPS = "/api/admin/user-groups";
+
+export function listGroupUserOptions(limit = 20, offset = 0, signal?: AbortSignal): Promise<GroupUserPage> {
+  return request.get(`${GROUPS}/users`, { params: { limit, offset }, signal });
+}
 
 export function listUserGroups(limit = 25, offset = 0, signal?: AbortSignal): Promise<UserGroupPage> {
   return request.get(GROUPS, { params: { limit, offset }, signal });

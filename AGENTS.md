@@ -2,11 +2,26 @@
 
 This repository is a single-admin LLM gateway. It is not a multi-tenant SaaS control plane.
 
-The sole administrator and ordinary downstream Users have browser accounts.
-Ordinary Users can sign in, view their own identity and usage, inspect their
-historical requests and visible models, create/rotate/revoke their own Keys,
-sign out, and change their password. They cannot use administrator APIs or
-manage groups, wallet funding, or shared admission limits.
+The unique, enabled `admin` User, fixed-role `manager` Users, and ordinary
+`user` Users have browser accounts. Admin and manager can enter management;
+a closed permission matrix authorizes each HTTP method and matched route.
+Managers manage Providers/upstream credentials, physical/Logical Models,
+Request Patch rules, pricing, Groups and memberships, and read operational
+records, saved Artifact bodies, statistics and cost. They can run formal
+diagnostics with the admin-selected consumer Key and read that setting.
+Only admin governs accounts/roles/other Users' TOTP, wallets/plans/shared
+admission limits/Keys, the global Key-count policy, and diagnostic selection.
+Managers cannot read general User details or other Users' Key options; Group
+membership uses its separate six-field User selector. See
+[the fixed permission and identity contract](docs/user-foundation.md).
+
+Every enabled identity has the same session-bound personal console, own Key
+create/rotate/revoke, password and TOTP maintenance/recovery. Ordinary Users
+cannot enter management. Personal statistics, credit, historical records,
+model connection guides and sensitive-content policies always bind to the
+current User. Role conversion preserves User/Key/Group/wallet/history/TOTP
+ownership while invalidating that User's browser sessions, challenges and
+approval tickets. There are no editable permissions, tenants or teams.
 
 Use that assumption when making product and engineering decisions:
 
@@ -26,8 +41,10 @@ The codebase already has:
 - provider/model/User management, with API Keys issued beneath Users
 - single-target Logical Models with renameable public names, four-protocol base-name directory/execution, group-based logical/physical authorization, and immutable Evidence V13 identity snapshots
 - User governance with shared RPM/concurrency, a shared wallet and replenishment plan; Key expiry and credential state remain Key-scoped
-- administrator-managed User Groups with DENY-precedence Provider/physical/Logical Model rules, one optional default group for newly created Users, and a database-backed global Key-count policy (default 5)
-- four ordinary-User console pages at `/app/account`, `/app/account/records`, `/app/account/models`, and `/app/account/keys`, plus a personal profile page
+- admin/manager-managed User Groups with DENY-precedence Provider/physical/Logical Model rules and one optional default group for newly created Users; admin governs the database-backed global Key-count policy (default 5)
+- seven personal console pages: Home, Records, Statistics, Credit, Models, Keys and Sensitive content under `/app/account`, plus Profile; all three identities share their own User-bound views
+- whole-request personal statistics on epoch 2, exact posted wallet transactions, call-name-specific cURL/Python/TypeScript connection examples, and closed safe failure categories/actions
+- a 22-step paired SQLite/PostgreSQL migration chain; step 21 adds fixed roles/User TOTP and step 22 resets only rebuildable statistics, preserving source and financial facts
 - immutable UsageFact evidence for billable gateway operations, with current Evidence V20 User attribution
 - versioned Rate Cards, FX and Pricing Adjustment inputs, immutable CostFacts, cost analysis, and User-wallet monetary governance
 - provider runtime aggregation and dashboard operational signals
@@ -126,7 +143,7 @@ the deleted tables, DTOs, configuration, or UI.
 
 Poor default investments:
 
-- multi-user admin systems
+- additional admin identities or arbitrary permission editing
 - tenant models
 - team/project/workspace hierarchies
 - end-user billing or administration portals
@@ -161,14 +178,14 @@ The frontend is a Vue admin console, not a Solid app.
 
 - Reuse `front/src/components/ui` primitives before creating ad hoc controls.
 - Follow the existing light admin visual system already used in `Dashboard.vue`, `ProviderRuntime.vue`, `ApiKey.vue`, and `Record.vue`.
-- Keep layouts practical and operations-focused; this UI exists for one administrator.
+- Keep management layouts practical and operations-focused for admin and fixed managers; personal pages remain User-scoped.
 - Prefer Tailwind utility classes and existing helper utilities such as `cn`.
 - Use `class-variance-authority` when a component genuinely has reusable variants.
 
 ### State And Data
 
 - Use Pinia stores for shared management state.
-- Use `front/src/services/request.ts` for API access instead of ad hoc fetch wrappers.
+- Use `front/src/services/http.ts` for API access instead of ad hoc fetch wrappers.
 - Keep route-aware UI in `front/src/pages` and reusable logic in components/composables.
 
 ### UX Priorities
@@ -244,7 +261,7 @@ Web and Manager routes are under:
 
 - `/app` and `/app/*` for the browser UI
 - `/api/auth/*`, `/api/me`, and `/api/me/*` for User login and the session-bound personal console
-- `/api/admin/*` for the sole administrator
+- `/api/admin/*` for admin or manager according to the fixed per-operation permission matrix
 - `/api/health` and `/api/ready` for public probes
 
 Proxy routes are under:

@@ -12,7 +12,7 @@ import {
   parseLogicalAvailabilityRoute,
 } from "./logicalAvailabilityRoute";
 
-export function useLogicalModelAvailability(loadFailureMessage: () => string) {
+export function useLogicalModelAvailability(loadFailureMessage: () => string, canSelectKey: () => boolean) {
   const route = useRoute();
   const router = useRouter();
   const data = ref<LogicalModelAvailabilityData | null>(null);
@@ -20,7 +20,10 @@ export function useLogicalModelAvailability(loadFailureMessage: () => string) {
   const error = ref<string | null>(null);
   let requestSequence = 0;
 
-  const routeState = computed(() => parseLogicalAvailabilityRoute(route.query));
+  const routeState = computed(() => {
+    const parsed = parseLogicalAvailabilityRoute(route.query);
+    return canSelectKey() ? parsed : { ...parsed, apiKeyId: null };
+  });
   const open = computed(() => routeState.value.logicalModelId !== null);
   const stale = computed(() => loading.value && data.value !== null);
 
@@ -65,6 +68,7 @@ export function useLogicalModelAvailability(loadFailureMessage: () => string) {
   }
 
   async function selectApiKey(apiKeyId: number | null): Promise<void> {
+    if (!canSelectKey()) return;
     await router.push({
       name: RouteName.LogicalModel,
       query: buildLogicalAvailabilityApiKeyQuery(route.query, apiKeyId) as LocationQueryRaw,

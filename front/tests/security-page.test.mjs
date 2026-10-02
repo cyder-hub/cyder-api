@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
 import {
-  effectiveManagerTotpState,
-  reconcileManagerTotpStatus,
+  effectiveUserTotpState,
+  reconcileUserTotpStatus,
 } from "../src/pages/security/totpStatus.ts";
 
 const ROOT = new URL("../", import.meta.url);
@@ -47,7 +47,8 @@ test("Security page exposes disabled, enabled, and unavailable actions in one op
   assert.match(page, /openSetup\('replace'\)/);
   assert.match(page, /disableOpen = true/);
   assert.match(page, /:disabled="totpState === 'unavailable'"/);
-  assert.match(page, /RotatePasswordDialog/);
+  assert.match(page, /ChangePasswordDialog/);
+  assert.doesNotMatch(page, /components\/manager/);
   assert.match(page, /LogoutAllDialog/);
 });
 
@@ -56,19 +57,19 @@ test("Security page reconciles loaded status with refreshed cross-tab auth state
   const staleEnabled = { enabled: true, enabled_at: 1_800_000_000 };
 
   assert.equal(
-    effectiveManagerTotpState("enabled", staleDisabled),
+    effectiveUserTotpState("enabled", staleDisabled),
     "enabled",
   );
   assert.deepEqual(
-    reconcileManagerTotpStatus("enabled", staleDisabled),
+    reconcileUserTotpStatus("enabled", staleDisabled),
     { enabled: true },
   );
   assert.deepEqual(
-    reconcileManagerTotpStatus("disabled", staleEnabled),
+    reconcileUserTotpStatus("disabled", staleEnabled),
     { enabled: false },
   );
   assert.equal(
-    reconcileManagerTotpStatus("enabled", staleEnabled),
+    reconcileUserTotpStatus("enabled", staleEnabled),
     staleEnabled,
   );
 });
@@ -83,17 +84,20 @@ test("setup drawer renders a raw QR matrix without HTML injection and clears eph
 
   assert.match(
     drawer,
-    /encodeQR\(result\.otpauth_uri, "raw", \{[\s\S]*ecc: "medium",[\s\S]*border: 4/,
+    /encodeQR\(uri, "raw", \{[\s\S]*ecc: "medium",[\s\S]*border: 4/,
   );
   assert.doesNotMatch(drawer, /qr\/decode|qr\/dom|decodeQR|DOMParser|v-html/);
   assert.doesNotMatch(matrix, /v-html|DOMParser/);
   assert.match(matrix, /shape-rendering="crispEdges"/);
-  assert.match(drawer, /manualSecret\.value = ""/);
-  assert.match(drawer, /otpauthUri\.value = ""/);
-  assert.match(drawer, /qrMatrix\.value = \[\]/);
-  assert.match(drawer, /recoveryCodes\.value = \[\]/);
+  const state = await source("src/pages/security/selfTotpSetupState.ts");
+  assert.match(state, /manualSecret\.value = ""/);
+  assert.match(state, /otpauthUri\.value = ""/);
+  assert.match(state, /qrMatrix\.value = \[\]/);
+  assert.match(state, /recoveryCodes\.value = \[\]/);
+  assert.match(state, /onAccountScopeChange/);
+  assert.match(state, /onAccountVerificationChange/);
   assert.match(drawer, /onBeforeRouteLeave\(\(\) => reset\(\)\)/);
-  assert.match(drawer, /onBeforeUnmount\(reset\)/);
+  assert.match(drawer, /onBeforeUnmount\([\s\S]*disposeSetup\(\)/);
   assert.match(drawer, /isDesktop \? 'right' : 'bottom'/);
   assert.match(drawer, /min-h-0 flex-1 overflow-y-auto/);
 });

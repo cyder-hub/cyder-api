@@ -1,8 +1,8 @@
 import type { Ref } from "vue";
 import type {
-  ManagerPasswordLoginResult,
-  ManagerTotpRecoveryResult,
-  ManagerTotpRecoverySetup,
+  UserPasswordLoginResult,
+  UserTotpRecoveryResult,
+  UserTotpRecoverySetup,
 } from "@/services/types";
 
 export type LoginStage =
@@ -13,19 +13,20 @@ export type LoginStage =
   | "recovery_codes";
 
 export interface UseLoginFormOptions {
-  login: (username: string, password: string) => Promise<ManagerPasswordLoginResult>;
+  login: (username: string, password: string) => Promise<UserPasswordLoginResult>;
   completeTotpLogin: (
     loginChallenge: string,
     totpCode: string,
   ) => Promise<void>;
   startRecovery: (
+    username: string,
     password: string,
     recoveryCode: string,
-  ) => Promise<ManagerTotpRecoverySetup>;
+  ) => Promise<UserTotpRecoverySetup>;
   confirmRecovery: (
     recoveryChallenge: string,
     totpCode: string,
-  ) => Promise<ManagerTotpRecoveryResult>;
+  ) => Promise<UserTotpRecoveryResult>;
   finishRecovery: () => unknown | Promise<unknown>;
   pendingRecoveryCodes?: () => string[] | null;
   errorForCode: (code: number | null) => string;

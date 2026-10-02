@@ -31,6 +31,7 @@
       </template>
 
       <template v-else-if="stage === 'totp'">
+        <p class="text-xs text-muted-foreground">{{ $t("loginPage.passwordResetTotp") }}</p>
         <TotpField
           v-model="totpCodeModel"
           :disabled="isLoading"
@@ -43,6 +44,18 @@
       </template>
 
       <template v-else-if="stage === 'recovery_credentials'">
+        <div class="flex flex-col gap-2">
+          <Label for="recovery-username" class="block text-sm font-medium text-gray-700">{{ $t("loginPage.usernameLabel") }}</Label>
+          <Input
+            id="recovery-username"
+            v-model="usernameModel"
+            :disabled="isLoading"
+            required
+            autocomplete="username"
+            :placeholder="$t('loginPage.usernamePlaceholder')"
+            class="w-full"
+          />
+        </div>
         <PasswordField
           v-model="recoveryPasswordModel"
           :disabled="isLoading"
@@ -268,7 +281,7 @@ const downloadRecoveryCodes = () => {
   recoveryDownloadUrl = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = recoveryDownloadUrl;
-  link.download = "cyder-manager-recovery-codes.txt";
+  link.download = "cyder-recovery-codes.txt";
   link.click();
   setTimeout(revokeDownloadUrl, 0);
 };

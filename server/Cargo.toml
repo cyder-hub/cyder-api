@@ -5,6 +5,10 @@ edition = "2024"
 publish = false
 default-run = "cyder-api"
 
+[features]
+default = []
+test-support = []
+
 [dependencies]
 async-stream = "0.3.6"
 async-trait = "0.1.89"
@@ -62,6 +66,7 @@ tempfile = "3.24.0"
 tower = { version = "0.5.2", features = ["util"] }
 
 [dev-dependencies]
+cyder-api = { path = ".", features = ["test-support"] }
 cyder-database = { workspace = true, features = ["test-support"] }
 cyder-domain = { workspace = true, features = ["test-support"] }
 cyder-object-store = { workspace = true, features = ["test-support"] }

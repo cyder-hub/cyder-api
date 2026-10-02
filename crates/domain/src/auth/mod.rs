@@ -25,9 +25,10 @@ pub use session::{
 #[cfg(any(test, feature = "test-support"))]
 pub use totp::generate_manager_totp_code;
 pub use totp::{
-    MANAGER_TOTP_PERIOD_SEC, ManagerTotpPrimitiveError, generate_manager_totp_provisioning,
-    generate_manager_totp_recovery_codes, match_manager_totp_step,
-    normalize_manager_totp_recovery_code, validate_manager_totp_code, validate_manager_totp_secret,
+    MANAGER_TOTP_PERIOD_SEC, ManagerTotpPrimitiveError, TotpProvisioning,
+    generate_manager_totp_provisioning, generate_manager_totp_recovery_codes,
+    generate_user_totp_provisioning, match_manager_totp_step, normalize_manager_totp_recovery_code,
+    validate_manager_totp_code, validate_manager_totp_secret,
 };
 pub use user::{
     PasswordChangeError, UserCredentialRecord, UserCredentialState, UserCredentialStateError,

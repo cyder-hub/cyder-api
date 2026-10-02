@@ -488,3 +488,118 @@ async fn postgres17_bootstrap_admin_does_not_inherit_default_group() {
     let database = TestDatabase::new_postgres(&url).await;
     assert_bootstrap_admin_is_not_default_member(&database).await;
 }
+
+async fn assert_member_options_are_narrow_paginated_and_read_only(database: &TestDatabase) {
+    install(database).await;
+    let user = UserAuthRepository::create_user(database, input("selector_manager"))
+        .await
+        .unwrap();
+    UserAuthRepository::change_user_role(
+        database,
+        cyder_database::user_auth::UserSecurityMutationInput {
+            user_id: user.user_id,
+            expected: cyder_domain::user::ExpectedUserRevisions {
+                revision: 0,
+                credential_revision: 1,
+            },
+            new_epoch: uuid::Uuid::new_v4().to_string(),
+            now_ms: NOW + 1000,
+            now_sec: NOW / 1000 + 1,
+        },
+        cyder_domain::user::UserRole::Manager,
+    )
+    .await
+    .unwrap();
+    let group = UserGroupRepository::create(database, draft("selector group", vec![]), NOW + 1000)
+        .await
+        .unwrap();
+    let policy = UserGroupRepository::load_snapshot(database)
+        .await
+        .unwrap()
+        .policy;
+    UserGroupRepository::replace_members(
+        database,
+        user.user_id,
+        policy.access_revision,
+        vec![group.state.id],
+        NOW + 1000,
+    )
+    .await
+    .unwrap();
+    let before = fixture::source_graph(database);
+    let all = UserGroupRepository::member_options(database, 100, 0)
+        .await
+        .unwrap();
+    let manager = all
+        .items
+        .iter()
+        .find(|option| option.user_id == user.user_id)
+        .unwrap();
+    assert_eq!(manager.role, cyder_domain::user::UserRole::Manager);
+    assert_eq!(manager.group_ids, [group.state.id]);
+    for row in &all.items {
+        let value = serde_json::to_value(row).unwrap();
+        let names = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            names,
+            [
+                "user_id",
+                "username",
+                "nickname",
+                "is_enabled",
+                "role",
+                "group_ids"
+            ]
+            .into_iter()
+            .collect()
+        );
+    }
+    let first = UserGroupRepository::member_options(database, 2, 0)
+        .await
+        .unwrap();
+    let second = UserGroupRepository::member_options(database, 2, 2)
+        .await
+        .unwrap();
+    assert_eq!(first.total, all.total);
+    assert_eq!(second.total, all.total);
+    assert_eq!(first.items, all.items[..2]);
+    assert_eq!(second.items, all.items[2..4]);
+    assert!(
+        UserGroupRepository::member_options(database, 100, all.total)
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    for (limit, offset) in [(0, 0), (101, 0), (20, -1)] {
+        assert!(
+            UserGroupRepository::member_options(database, limit, offset)
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(
+        fixture::source_graph(database),
+        before,
+        "the selector is strictly read-only"
+    );
+    database.runtime().close_and_drain().await;
+}
+#[tokio::test]
+async fn sqlite_group_member_options_are_narrow_paginated_and_read_only() {
+    let database = TestDatabase::new_sqlite_default("group-selector.sqlite").await;
+    assert_member_options_are_narrow_paginated_and_read_only(&database).await;
+}
+#[tokio::test]
+#[ignore = "requires dedicated PostgreSQL 17 cyder_user_console_test"]
+async fn postgres17_group_member_options_are_narrow_paginated_and_read_only() {
+    let url = fixture::foundation::accounting::dedicated_postgres_url("cyder_user_console_test");
+    TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_user_console_test", "postgres");
+    let database = TestDatabase::new_postgres(&url).await;
+    assert_member_options_are_narrow_paginated_and_read_only(&database).await;
+}

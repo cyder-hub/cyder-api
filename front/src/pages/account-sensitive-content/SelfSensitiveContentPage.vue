@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import SelfErrorNotice from "@/components/account/SelfErrorNotice.vue";
+import { selfQueryReason } from "@/services/selfErrors";
+import type { SelfQueryReason } from "@/services/types/selfErrors";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { onBeforeRouteLeave } from "vue-router";
 import { useMediaQuery } from "@vueuse/core";
@@ -64,6 +67,7 @@ import {
 
 const { t } = useAppI18n();
 const desktop = useMediaQuery("(min-width: 768px)");
+const failureReason = ref<SelfQueryReason>("UNAVAILABLE");
 const session = createEphemeralPolicyState();
 const { view, draft, preview } = session;
 const loading = ref(true),
@@ -146,7 +150,7 @@ function clearSensitive(): void {
   session.clear();
   saving.value = false;
   loading.value = false;
-  error.value = false;
+  error.value = false; failureReason.value = "UNAVAILABLE";
   readRequired.value = false;
   message.value = null;
 }
@@ -158,9 +162,10 @@ async function load(): Promise<void> {
   loading.value = true;
   try {
     session.accept(await getSelfSensitiveContent(controller.signal), ticket);
-  } catch {
-    if (session.current(ticket) && !controller.signal.aborted)
-      error.value = true;
+  } catch (failure) {
+    if (session.current(ticket) && !controller.signal.aborted) {
+      error.value = true; failureReason.value = selfQueryReason(failure);
+    }
   } finally {
     if (session.current(ticket)) loading.value = false;
   }
@@ -310,14 +315,7 @@ onBeforeUnmount(() => {
         {{ t("common.loading") }}
       </p></template
     >
-    <template #error
-      ><div role="alert" class="flex flex-col items-start gap-3">
-        <p class="text-sm text-destructive">
-          {{ t("sensitiveContent.loadFailed") }}
-        </p>
-        <Button variant="outline" @click="load">{{ t("common.retry") }}</Button>
-      </div></template
-    >
+    <template #error><SelfErrorNotice context="query" :reason="failureReason" :title="t('sensitiveContent.loadFailed')" retry-read @retry="load" /></template>
     <div v-if="view && draft" class="flex flex-col gap-5">
       <div class="flex flex-wrap items-center gap-3 text-sm">
         <Badge :variant="activeRules ? 'secondary' : 'outline'">{{

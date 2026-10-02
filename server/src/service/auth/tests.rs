@@ -10,6 +10,10 @@ use super::*;
 
 #[path = "../../../../crates/database/tests/fixtures/user_login_baseline/mod.rs"]
 mod fixture;
+#[path = "tests/security.rs"]
+mod security;
+#[path = "tests/totp_users.rs"]
+mod totp_users;
 
 use fixture::foundation::accounting::snapshot::rows;
 
@@ -55,7 +59,7 @@ fn service_with_time(database: &TestDatabase, clock: Arc<AtomicI64>) -> AuthServ
 }
 
 async fn admin_totp_login(service: &AuthService, source: IpAddr, now: i64) -> UserAuthTokenPair {
-    let PasswordLoginResult::AdminSecondFactorRequired(challenge) = service
+    let PasswordLoginResult::SecondFactorRequired(challenge) = service
         .login_user_password(source, "admin", "r103 synthetic manager password")
         .await
         .unwrap()
@@ -67,7 +71,7 @@ async fn admin_totp_login(service: &AuthService, source: IpAddr, now: i64) -> Us
         cyder_domain::auth::generate_manager_totp_code("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", now)
             .unwrap();
     service
-        .verify_admin_totp_challenge(source, challenge.challenge, &code)
+        .verify_user_totp_challenge(source, challenge.challenge, &code)
         .await
         .unwrap()
 }
@@ -639,11 +643,11 @@ async fn assert_password_change_and_admin_logout_are_isolated(database: &TestDat
     );
     assert_eq!(
         service
-            .reauthenticate_admin(
+            .reauthenticate_user(
                 source(41),
                 &b.access_token,
-                AdminReauthScope::LogoutAll,
-                AdminReauthCredential::Password(bob.password.expose())
+                UserReauthScope::UserCreate,
+                UserReauthCredential::Password(bob.password.expose())
             )
             .await
             .err(),
@@ -651,20 +655,20 @@ async fn assert_password_change_and_admin_logout_are_isolated(database: &TestDat
     );
     assert_eq!(
         service
-            .reauthenticate_admin(
+            .reauthenticate_user(
                 source(40),
                 &admin_one.access_token,
-                AdminReauthScope::LogoutAll,
-                AdminReauthCredential::Password("r103 synthetic manager password")
+                UserReauthScope::LogoutAll,
+                UserReauthCredential::Password("r103 synthetic manager password")
             )
             .await
             .err(),
         Some(UserSessionError::SecondFactorRequired)
     );
     assert!(
-        AdminReauthEvidence::after_verified_secondary_factor(
+        UserReauthEvidence::after_verified_secondary_factor(
             &service.validate_access(&b.access_token).await.unwrap(),
-            AdminReauthScope::LogoutAll,
+            UserReauthScope::UserCreate,
             NOW
         )
         .is_none()
@@ -676,29 +680,29 @@ async fn assert_password_change_and_admin_logout_are_isolated(database: &TestDat
     )
     .unwrap();
     let wrong_scope = service
-        .reauthenticate_admin(
+        .reauthenticate_user(
             source(40),
             &admin_one.access_token,
-            AdminReauthScope::ChangePassword,
-            AdminReauthCredential::Totp(&code60),
+            UserReauthScope::ChangePassword,
+            UserReauthCredential::Totp(&code60),
         )
         .await
         .unwrap();
     assert_eq!(
         service
-            .logout_all_admin_after_reauth(&admin_one.access_token, &wrong_scope)
+            .logout_all_user_after_reauth(&admin_one.access_token, &wrong_scope)
             .await,
         Err(UserSessionError::Forbidden)
     );
-    let expired = AdminReauthEvidence::after_verified_secondary_factor(
+    let expired = UserReauthEvidence::after_verified_secondary_factor(
         &admin_context,
-        AdminReauthScope::LogoutAll,
+        UserReauthScope::LogoutAll,
         NOW - 301,
     )
     .unwrap();
     assert_eq!(
         service
-            .logout_all_admin_after_reauth(&admin_one.access_token, &expired)
+            .logout_all_user_after_reauth(&admin_one.access_token, &expired)
             .await,
         Err(UserSessionError::Forbidden)
     );
@@ -709,23 +713,23 @@ async fn assert_password_change_and_admin_logout_are_isolated(database: &TestDat
     )
     .unwrap();
     let approval = service
-        .reauthenticate_admin(
+        .reauthenticate_user(
             source(40),
             &admin_one.access_token,
-            AdminReauthScope::LogoutAll,
-            AdminReauthCredential::Totp(&code90),
+            UserReauthScope::LogoutAll,
+            UserReauthCredential::Totp(&code90),
         )
         .await
         .unwrap();
     assert_eq!(
         service
-            .logout_all_admin_after_reauth(&admin_two.access_token, &approval)
+            .logout_all_user_after_reauth(&admin_two.access_token, &approval)
             .await,
         Err(UserSessionError::Forbidden)
     );
     assert_eq!(
         service
-            .logout_all_admin_after_reauth(&admin_one.access_token, &approval)
+            .logout_all_user_after_reauth(&admin_one.access_token, &approval)
             .await
             .unwrap(),
         2
@@ -764,11 +768,11 @@ async fn assert_password_change_and_admin_logout_are_isolated(database: &TestDat
     )
     .unwrap();
     let change_approval = service
-        .reauthenticate_admin(
+        .reauthenticate_user(
             source(40),
             &admin_for_change.access_token,
-            AdminReauthScope::ChangePassword,
-            AdminReauthCredential::Totp(&code150),
+            UserReauthScope::ChangePassword,
+            UserReauthCredential::Totp(&code150),
         )
         .await
         .unwrap();
@@ -864,7 +868,7 @@ async fn assert_admin_totp_challenges_are_bound_and_single_use(database: &TestDa
     .unwrap();
     wrong_key_service.secret_encryption =
         Arc::new(SecretEncryptionService::from_config(&wrong_key_config));
-    let PasswordLoginResult::AdminSecondFactorRequired(wrong_key_challenge) = wrong_key_service
+    let PasswordLoginResult::SecondFactorRequired(wrong_key_challenge) = wrong_key_service
         .login_user_password(source(74), "admin", "r103 synthetic manager password")
         .await
         .unwrap()
@@ -876,7 +880,7 @@ async fn assert_admin_totp_challenges_are_bound_and_single_use(database: &TestDa
             .unwrap();
     assert_eq!(
         wrong_key_service
-            .verify_admin_totp_challenge(source(74), wrong_key_challenge.challenge, &code)
+            .verify_user_totp_challenge(source(74), wrong_key_challenge.challenge, &code)
             .await
             .err(),
         Some(UserSessionError::Unavailable)
@@ -888,7 +892,7 @@ async fn assert_admin_totp_challenges_are_bound_and_single_use(database: &TestDa
         )
         .is_empty()
     );
-    let PasswordLoginResult::AdminSecondFactorRequired(challenge) = service
+    let PasswordLoginResult::SecondFactorRequired(challenge) = service
         .login_user_password(source(70), "admin", "r103 synthetic manager password")
         .await
         .unwrap()
@@ -897,19 +901,19 @@ async fn assert_admin_totp_challenges_are_bound_and_single_use(database: &TestDa
     };
     assert_eq!(
         service
-            .verify_admin_totp_challenge(source(71), challenge.challenge, &code)
+            .verify_user_totp_challenge(source(71), challenge.challenge, &code)
             .await
             .err(),
         Some(UserSessionError::Invalid)
     );
     assert_eq!(
         service
-            .verify_admin_totp_challenge(source(70), challenge.challenge, &code)
+            .verify_user_totp_challenge(source(70), challenge.challenge, &code)
             .await
             .err(),
         Some(UserSessionError::Invalid)
     );
-    let PasswordLoginResult::AdminSecondFactorRequired(expiring) = service
+    let PasswordLoginResult::SecondFactorRequired(expiring) = service
         .login_user_password(source(70), "admin", "r103 synthetic manager password")
         .await
         .unwrap()
@@ -919,13 +923,13 @@ async fn assert_admin_totp_challenges_are_bound_and_single_use(database: &TestDa
     clock.store(NOW + 301, Ordering::SeqCst);
     assert_eq!(
         service
-            .verify_admin_totp_challenge(source(70), expiring.challenge, &code)
+            .verify_user_totp_challenge(source(70), expiring.challenge, &code)
             .await
             .err(),
         Some(UserSessionError::Invalid)
     );
     clock.store(NOW + 330, Ordering::SeqCst);
-    let PasswordLoginResult::AdminSecondFactorRequired(limited) = service
+    let PasswordLoginResult::SecondFactorRequired(limited) = service
         .login_user_password(source(70), "admin", "r103 synthetic manager password")
         .await
         .unwrap()
@@ -935,7 +939,7 @@ async fn assert_admin_totp_challenges_are_bound_and_single_use(database: &TestDa
     for _ in 0..5 {
         assert_eq!(
             service
-                .verify_admin_totp_challenge(source(70), limited.challenge, "000000")
+                .verify_user_totp_challenge(source(70), limited.challenge, "000000")
                 .await
                 .err(),
             Some(UserSessionError::Invalid)
@@ -948,7 +952,7 @@ async fn assert_admin_totp_challenges_are_bound_and_single_use(database: &TestDa
     .unwrap();
     assert_eq!(
         service
-            .verify_admin_totp_challenge(source(70), limited.challenge, &code330)
+            .verify_user_totp_challenge(source(70), limited.challenge, &code330)
             .await
             .err(),
         Some(UserSessionError::Busy)
@@ -961,12 +965,12 @@ async fn assert_admin_totp_challenges_are_bound_and_single_use(database: &TestDa
     .unwrap();
     assert_eq!(
         service
-            .verify_admin_totp_challenge(source(70), limited.challenge, &code390)
+            .verify_user_totp_challenge(source(70), limited.challenge, &code390)
             .await
             .err(),
         Some(UserSessionError::Invalid)
     );
-    let PasswordLoginResult::AdminSecondFactorRequired(race) = service
+    let PasswordLoginResult::SecondFactorRequired(race) = service
         .login_user_password(source(70), "admin", "r103 synthetic manager password")
         .await
         .unwrap()
@@ -974,8 +978,8 @@ async fn assert_admin_totp_challenges_are_bound_and_single_use(database: &TestDa
         panic!("TOTP required");
     };
     let (left, right) = tokio::join!(
-        service.verify_admin_totp_challenge(source(70), race.challenge, &code390),
-        service.verify_admin_totp_challenge(source(70), race.challenge, &code390),
+        service.verify_user_totp_challenge(source(70), race.challenge, &code390),
+        service.verify_user_totp_challenge(source(70), race.challenge, &code390),
     );
     assert_eq!(
         [left.is_ok(), right.is_ok()]
@@ -992,7 +996,7 @@ async fn assert_admin_totp_challenges_are_bound_and_single_use(database: &TestDa
             .count(),
         1
     );
-    let PasswordLoginResult::AdminSecondFactorRequired(replay) = service
+    let PasswordLoginResult::SecondFactorRequired(replay) = service
         .login_user_password(source(70), "admin", "r103 synthetic manager password")
         .await
         .unwrap()
@@ -1001,7 +1005,7 @@ async fn assert_admin_totp_challenges_are_bound_and_single_use(database: &TestDa
     };
     assert_eq!(
         service
-            .verify_admin_totp_challenge(source(70), replay.challenge, &code390)
+            .verify_user_totp_challenge(source(70), replay.challenge, &code390)
             .await
             .err(),
         Some(UserSessionError::Invalid)
@@ -1030,7 +1034,7 @@ async fn assert_admin_recovery_replaces_codes_and_only_own_sessions(database: &T
     let service = service_with_time(database, Arc::clone(&clock));
     let admin = admin_totp_login(&service, source(81), NOW).await;
     let admin_context = service.validate_access(&admin.access_token).await.unwrap();
-    let prior_totp = cyder_database::user_auth::UserTotpRepository::load_admin(
+    let prior_totp = cyder_database::user_auth::UserTotpRepository::load_enabled(
         &database.runtime(),
         admin_context.user_id,
     )
@@ -1098,7 +1102,12 @@ async fn assert_admin_recovery_replaces_codes_and_only_own_sessions(database: &T
     };
     assert_eq!(
         service
-            .start_admin_totp_recovery(source(82), bob.password.expose(), "ABCD23456789ABCDEFGH")
+            .start_user_totp_recovery(
+                source(82),
+                "recovery_bob",
+                bob.password.expose(),
+                "ABCD23456789ABCDEFGH"
+            )
             .await
             .err(),
         Some(UserSessionError::Invalid)
@@ -1118,8 +1127,9 @@ async fn assert_admin_recovery_replaces_codes_and_only_own_sessions(database: &T
     database.execute_batch(format!("INSERT INTO user_totp_recovery_code(user_id,code_id,code_verifier,created_at) VALUES({admin_id},'ABCD','{}',{NOW})",verifier.as_str())).await.unwrap();
     assert_eq!(
         service
-            .start_admin_totp_recovery(
+            .start_user_totp_recovery(
                 source(81),
+                "admin",
                 "r103 synthetic manager password",
                 "ABCD-0000-0000-0000-0000"
             )
@@ -1128,7 +1138,12 @@ async fn assert_admin_recovery_replaces_codes_and_only_own_sessions(database: &T
         Some(UserSessionError::Invalid)
     );
     let setup = service
-        .start_admin_totp_recovery(source(81), "r103 synthetic manager password", normalized)
+        .start_user_totp_recovery(
+            source(81),
+            "admin",
+            "r103 synthetic manager password",
+            normalized,
+        )
         .await
         .unwrap();
     assert!(!format!("{setup:?}").contains(setup.manual_secret.expose()));
@@ -1156,7 +1171,7 @@ async fn assert_admin_recovery_replaces_codes_and_only_own_sessions(database: &T
         cyder_domain::auth::generate_manager_totp_code(setup.manual_secret.expose(), NOW + 30)
             .unwrap();
     let completed = service
-        .confirm_admin_totp_setup(source(81), setup.challenge, &next_code)
+        .confirm_user_totp_setup(source(81), setup.challenge, &next_code)
         .await
         .unwrap();
     assert_eq!(completed.recovery_codes.len(), 10);
@@ -1186,7 +1201,12 @@ async fn assert_admin_recovery_replaces_codes_and_only_own_sessions(database: &T
     );
     assert_eq!(
         service
-            .start_admin_totp_recovery(source(83), "r103 synthetic manager password", normalized)
+            .start_user_totp_recovery(
+                source(83),
+                "admin",
+                "r103 synthetic manager password",
+                normalized
+            )
             .await
             .err(),
         Some(UserSessionError::Invalid)
@@ -1225,7 +1245,7 @@ async fn assert_preserved_legacy_totp_can_recover(database: &TestDatabase) {
     .parse::<i64>()
     .unwrap();
     let before =
-        cyder_database::user_auth::UserTotpRepository::load_admin(&database.runtime(), admin_id)
+        cyder_database::user_auth::UserTotpRepository::load_enabled(&database.runtime(), admin_id)
             .await
             .unwrap()
             .unwrap();
@@ -1239,15 +1259,16 @@ async fn assert_preserved_legacy_totp_can_recover(database: &TestDatabase) {
     database.execute_batch(format!("INSERT INTO user_totp_recovery_code(user_id,code_id,code_verifier,created_at) VALUES({admin_id},'ABCD','{}',{NOW})",verifier.as_str())).await.unwrap();
     assert_eq!(
         service
-            .start_admin_totp_recovery(source(84), "wrong password 12345", normalized)
+            .start_user_totp_recovery(source(84), "admin", "wrong password 12345", normalized)
             .await
             .err(),
         Some(UserSessionError::Invalid)
     );
     assert_eq!(
         service
-            .start_admin_totp_recovery(
+            .start_user_totp_recovery(
                 source(84),
+                "admin",
                 "r103 synthetic manager password",
                 "ABCD-0000-0000-0000-0000"
             )
@@ -1256,25 +1277,30 @@ async fn assert_preserved_legacy_totp_can_recover(database: &TestDatabase) {
         Some(UserSessionError::Invalid)
     );
     assert_eq!(
-        cyder_database::user_auth::UserTotpRepository::load_admin(&database.runtime(), admin_id)
+        cyder_database::user_auth::UserTotpRepository::load_enabled(&database.runtime(), admin_id)
             .await
             .unwrap()
             .unwrap(),
         before
     );
     let setup = service
-        .start_admin_totp_recovery(source(84), "r103 synthetic manager password", normalized)
+        .start_user_totp_recovery(
+            source(84),
+            "admin",
+            "r103 synthetic manager password",
+            normalized,
+        )
         .await
         .unwrap();
     let code =
         cyder_domain::auth::generate_manager_totp_code(setup.manual_secret.expose(), NOW).unwrap();
     let completed = service
-        .confirm_admin_totp_setup(source(84), setup.challenge, &code)
+        .confirm_user_totp_setup(source(84), setup.challenge, &code)
         .await
         .unwrap();
     assert_eq!(completed.recovery_codes.len(), 10);
     let after =
-        cyder_database::user_auth::UserTotpRepository::load_admin(&database.runtime(), admin_id)
+        cyder_database::user_auth::UserTotpRepository::load_enabled(&database.runtime(), admin_id)
             .await
             .unwrap()
             .unwrap();
@@ -1298,7 +1324,7 @@ async fn assert_preserved_legacy_totp_can_recover(database: &TestDatabase) {
     database.runtime().close_and_drain().await;
 }
 
-async fn assert_disabled_admin_can_enroll_totp_without_enabling_user_totp(database: &TestDatabase) {
+async fn assert_self_totp_enrollment_keeps_approval_ownership(database: &TestDatabase) {
     let mut case = fixture::Case::retained();
     case.totp = fixture::TotpCase::Disabled;
     candidate_with_case(database, case).await;
@@ -1312,11 +1338,11 @@ async fn assert_disabled_admin_can_enroll_totp_without_enabling_user_totp(databa
         panic!("disabled admin TOTP allows password login");
     };
     let approval = service
-        .reauthenticate_admin(
+        .reauthenticate_user(
             source(91),
             &admin.access_token,
-            AdminReauthScope::TotpManage,
-            AdminReauthCredential::Password("r103 synthetic manager password"),
+            UserReauthScope::TotpManage,
+            UserReauthCredential::Password("r103 synthetic manager password"),
         )
         .await
         .unwrap();
@@ -1328,19 +1354,19 @@ async fn assert_disabled_admin_can_enroll_totp_without_enabling_user_totp(databa
         panic!("second administrator session");
     };
     let ticket = service
-        .reauthenticate_admin_ticket(
+        .reauthenticate_user_ticket(
             source(91),
             &admin.access_token,
-            AdminReauthScope::TotpManage,
-            AdminReauthCredential::Password("r103 synthetic manager password"),
+            UserReauthScope::TotpManage,
+            UserReauthCredential::Password("r103 synthetic manager password"),
         )
         .await
         .unwrap();
     assert_eq!(
         service
-            .consume_admin_approval(
+            .consume_user_approval(
                 &admin_other_session.access_token,
-                AdminReauthScope::TotpManage,
+                UserReauthScope::TotpManage,
                 ticket,
             )
             .await
@@ -1349,19 +1375,19 @@ async fn assert_disabled_admin_can_enroll_totp_without_enabling_user_totp(databa
     );
     assert!(
         service
-            .consume_admin_approval(&admin.access_token, AdminReauthScope::TotpManage, ticket)
+            .consume_user_approval(&admin.access_token, UserReauthScope::TotpManage, ticket)
             .await
             .is_ok()
     );
     assert_eq!(
         service
-            .consume_admin_approval(&admin.access_token, AdminReauthScope::TotpManage, ticket)
+            .consume_user_approval(&admin.access_token, UserReauthScope::TotpManage, ticket)
             .await
             .err(),
         Some(UserSessionError::Forbidden)
     );
     let setup = service
-        .begin_admin_totp_setup(source(91), &admin.access_token, &approval)
+        .begin_user_totp_setup(source(91), &admin.access_token, &approval)
         .await
         .unwrap();
     assert!(!format!("{setup:?}").contains(setup.manual_secret.expose()));
@@ -1370,7 +1396,7 @@ async fn assert_disabled_admin_can_enroll_totp_without_enabling_user_totp(databa
         cyder_domain::auth::generate_manager_totp_code(setup.manual_secret.expose(), NOW + 30)
             .unwrap();
     let enrolled = service
-        .confirm_admin_totp_setup(source(91), setup.challenge, &code)
+        .confirm_user_totp_setup(source(91), setup.challenge, &code)
         .await
         .unwrap();
     assert_eq!(enrolled.recovery_codes.len(), 10);
@@ -1390,7 +1416,7 @@ async fn assert_disabled_admin_can_enroll_totp_without_enabling_user_totp(databa
         rows(database, "SELECT binding_version AS value FROM user_totp"),
         ["USER_V1"]
     );
-    let PasswordLoginResult::AdminSecondFactorRequired(_) = service
+    let PasswordLoginResult::SecondFactorRequired(_) = service
         .login_user_password(source(92), "admin", "r103 synthetic manager password")
         .await
         .unwrap()
@@ -1415,26 +1441,33 @@ async fn assert_disabled_admin_can_enroll_totp_without_enabling_user_totp(databa
     };
     assert_eq!(
         service
-            .begin_admin_totp_setup(source(93), &user_tokens.access_token, &approval)
+            .begin_user_totp_setup(source(93), &user_tokens.access_token, &approval)
             .await
             .err(),
         Some(UserSessionError::Forbidden)
     );
-    assert_eq!(
-        service
-            .reauthenticate_admin(
-                source(93),
-                &user_tokens.access_token,
-                AdminReauthScope::TotpManage,
-                AdminReauthCredential::Password(ordinary.password.expose()),
-            )
-            .await
-            .err(),
-        Some(UserSessionError::Forbidden)
+    let user_approval = service
+        .reauthenticate_user(
+            source(93),
+            &user_tokens.access_token,
+            UserReauthScope::TotpManage,
+            UserReauthCredential::Password(ordinary.password.expose()),
+        )
+        .await
+        .unwrap();
+    let user_setup = service
+        .begin_user_totp_setup(source(93), &user_tokens.access_token, &user_approval)
+        .await
+        .unwrap();
+    assert!(
+        user_setup
+            .otpauth_uri
+            .expose()
+            .starts_with("otpauth://totp/Cyder:no_totp_user?")
     );
     assert_eq!(
         service
-            .disable_admin_totp(&user_tokens.access_token, &approval)
+            .disable_user_totp(&user_tokens.access_token, &approval)
             .await
             .err(),
         Some(UserSessionError::Forbidden)
@@ -1451,16 +1484,16 @@ async fn assert_disabled_admin_can_enroll_totp_without_enabling_user_totp(databa
         cyder_domain::auth::generate_manager_totp_code(setup.manual_secret.expose(), NOW + 60)
             .unwrap();
     let replacement_approval = service
-        .reauthenticate_admin(
+        .reauthenticate_user(
             source(91),
             &enrolled.tokens.access_token,
-            AdminReauthScope::TotpManage,
-            AdminReauthCredential::Totp(&replacement_approval_code),
+            UserReauthScope::TotpManage,
+            UserReauthCredential::Totp(&replacement_approval_code),
         )
         .await
         .unwrap();
     let replacement = service
-        .begin_admin_totp_setup(
+        .begin_user_totp_setup(
             source(91),
             &enrolled.tokens.access_token,
             &replacement_approval,
@@ -1474,7 +1507,7 @@ async fn assert_disabled_admin_can_enroll_totp_without_enabling_user_totp(databa
     )
     .unwrap();
     let replaced = service
-        .confirm_admin_totp_setup(source(91), replacement.challenge, &replacement_code)
+        .confirm_user_totp_setup(source(91), replacement.challenge, &replacement_code)
         .await
         .unwrap();
     assert_eq!(replaced.recovery_codes.len(), 10);
@@ -1496,16 +1529,16 @@ async fn assert_disabled_admin_can_enroll_totp_without_enabling_user_totp(databa
     )
     .unwrap();
     let disable_approval = service
-        .reauthenticate_admin(
+        .reauthenticate_user(
             source(91),
             &replaced.tokens.access_token,
-            AdminReauthScope::TotpManage,
-            AdminReauthCredential::Totp(&disable_code),
+            UserReauthScope::TotpManage,
+            UserReauthCredential::Totp(&disable_code),
         )
         .await
         .unwrap();
     let disabled = service
-        .disable_admin_totp(&replaced.tokens.access_token, &disable_approval)
+        .disable_user_totp(&replaced.tokens.access_token, &disable_approval)
         .await
         .unwrap();
     assert_eq!(
@@ -1681,9 +1714,9 @@ async fn sqlite_preserved_legacy_totp_can_recover() {
 }
 
 #[tokio::test]
-async fn sqlite_disabled_admin_enrolls_totp_but_user_cannot() {
+async fn sqlite_self_totp_enrollment_keeps_approval_ownership() {
     let database = TestDatabase::new_sqlite_default("shared-auth-totp-enroll.sqlite").await;
-    assert_disabled_admin_can_enroll_totp_without_enabling_user_totp(&database).await;
+    assert_self_totp_enrollment_keeps_approval_ownership(&database).await;
 }
 
 #[tokio::test]
@@ -1760,9 +1793,9 @@ async fn postgres17_preserved_legacy_totp_can_recover() {
 
 #[tokio::test]
 #[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_login_test"]
-async fn postgres17_disabled_admin_enrolls_totp_but_user_cannot() {
+async fn postgres17_self_totp_enrollment_keeps_approval_ownership() {
     let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
     TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
     let database = TestDatabase::new_postgres(&url).await;
-    assert_disabled_admin_can_enroll_totp_without_enabling_user_totp(&database).await;
+    assert_self_totp_enrollment_keeps_approval_ownership(&database).await;
 }

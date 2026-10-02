@@ -227,7 +227,7 @@ impl SelfHomeTotals {
     }
 }
 
-fn format_picos_i128(value: i128) -> String {
+pub(super) fn format_picos_i128(value: i128) -> String {
     let negative = value < 0;
     let magnitude = value.unsigned_abs();
     let whole = magnitude / 1_000_000_000_000;

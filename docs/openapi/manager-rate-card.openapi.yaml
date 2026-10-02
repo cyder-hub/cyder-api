@@ -7,16 +7,17 @@ servers:
   - url: /
 security:
   - managerAccessToken: []
-x-cyder-admin-authorization: Access JWT plus current User/session/epoch check requires role=admin; ordinary Users receive HTTP 403.
+x-cyder-admin-authorization: Access JWT plus current User/session/epoch check permits admin or manager for the documented operations; ordinary Users receive HTTP 403. Unclassified operations remain admin-only.
 x-cyder-admin-errors:
   '401': absent, invalid, expired, or revoked access credential
-  '403': authenticated User lacks administrator role or required action approval
+  '403': authenticated User lacks the required operation permission or action approval
+x-cyder-roles: [admin, manager]
 paths:
   /api/admin/rate-card/price-simulation:
     post:
       operationId: simulateDraftPrice
       summary: Calculate an unsaved V3 price draft for one hypothetical successful component
-      description: Read-only, administrator-only. Body limit 4 MiB; canonical pricing limit 3 MiB. Uses saved schedule versions at pricing_at, with no model adjustment, wallet/cost policy, FX, generation, or business writes. Publication timing constraints do not apply to this structural draft validation.
+      description: Read-only; admin and manager may execute. Body limit 4 MiB; canonical pricing limit 3 MiB. Uses saved schedule versions at pricing_at, with no model adjustment, wallet/cost policy, FX, generation, or business writes. Publication timing constraints do not apply to this structural draft validation.
       requestBody:
         required: true
         content:

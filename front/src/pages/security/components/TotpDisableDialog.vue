@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { onBeforeUnmount, ref, watch } from "vue";
 import { Loader2 } from "lucide-vue-next";
 import { useAppI18n } from "@/i18n";
 import { Button } from "@/components/ui/button";
@@ -15,6 +15,7 @@ import TotpField from "@/pages/login/components/TotpField.vue";
 import { disableTotp } from "@/services/auth";
 import { authErrorCode } from "@/services/authErrors";
 import { toastController } from "@/services/uiFeedback";
+import { onAccountScopeChange, onAccountVerificationChange } from "@/services/accountScope";
 
 const props = defineProps<{ open: boolean }>();
 const emit = defineEmits<{
@@ -27,7 +28,10 @@ const totpCode = ref("");
 const isLoading = ref(false);
 const error = ref<string | null>(null);
 
+let attemptEpoch = 0;
 const reset = () => {
+  attemptEpoch += 1;
+  isLoading.value = false;
   totpCode.value = "";
   error.value = null;
 };
@@ -45,6 +49,11 @@ const errorKeyForCode = (code: number | null) => {
   return "securityPage.errors.failed";
 };
 
+const closeForScope = () => { reset(); emit("update:open", false); };
+const stopScope = onAccountScopeChange(closeForScope);
+const stopVerification = onAccountVerificationChange((state) => { if (state.pending) closeForScope(); });
+onBeforeUnmount(() => { stopScope(); stopVerification(); reset(); });
+
 const handleOpenChange = (open: boolean) => {
   if (!isLoading.value) emit("update:open", open);
 };
@@ -53,17 +62,20 @@ const submit = async () => {
   if (isLoading.value || totpCode.value.length !== 6) return;
   isLoading.value = true;
   error.value = null;
+  const started = attemptEpoch;
   try {
     await disableTotp(totpCode.value);
+    if (started !== attemptEpoch) return;
     toastController.success(t("securityPage.disable.success"));
     emit("completed");
     emit("update:open", false);
     reset();
   } catch (caught) {
+    if (started !== attemptEpoch) return;
     totpCode.value = "";
     error.value = t(errorKeyForCode(authErrorCode(caught)));
   } finally {
-    isLoading.value = false;
+    if (started === attemptEpoch) isLoading.value = false;
   }
 };
 </script>

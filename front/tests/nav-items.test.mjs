@@ -34,7 +34,7 @@ test("navigation starts with Dashboard and uses operator workflow groups", () =>
   assert.equal(byName.has(RouteName.LogicalModel), false);
   assert.equal(byName.get(RouteName.User)?.section, "resources");
   assert.equal(byName.get(RouteName.RateCard)?.section, "governance");
-  assert.equal(byName.has(RouteName.UserGroups), false);
+  assert.equal(byName.has(RouteName.UserGroups), true);
   assert.equal(byName.has(RouteName.PortableConfig), false);
   assert.equal(navItems.some((item) => item.section === "start"), false);
   assert.equal(navItems.some((item) => item.section === "overview"), false);
@@ -44,10 +44,10 @@ test("navigation starts with Dashboard and uses operator workflow groups", () =>
 
 test("personal navigation includes sensitive content and no administrator links", () => {
   assert.deepEqual(selfNavItems.map((item) => item.name), [
-    RouteName.Account, RouteName.SelfRecords, RouteName.SelfModels, RouteName.SelfKeys,
+    RouteName.Account, RouteName.SelfStatistics, RouteName.SelfCredit, RouteName.SelfRecords, RouteName.SelfModels, RouteName.SelfKeys,
     RouteName.SelfSensitiveContent,
   ]);
-  assert.equal(new Set(selfNavItems.map((item) => item.navKey)).size, 5);
+  assert.equal(new Set(selfNavItems.map((item) => item.navKey)).size, 7);
   assert.ok(selfNavItems.every((item) => item.i18nKey.startsWith("selfConsole.") || item.i18nKey === "sensitiveContent.title"));
   assert.ok(selfNavItems.every((item) => !navItems.some((adminItem) => adminItem.name === item.name)));
 });
@@ -64,10 +64,10 @@ test("router defaults to Account while administration keeps workflow metadata", 
   assert.match(routerSource, /name:\s*RouteName.FxRate[\s\S]*redirect:\s*\(to\)\s*=>[\s\S]*name:\s*RouteName.Settings[\s\S]*query:\s*to\.query/);
   assert.doesNotMatch(routerSource, /navKey:\s*"cost"/);
   assert.match(routerSource, /path: "\/"[\s\S]*redirect: \{ name: RouteName.Account \}/);
-  assert.match(routerSource, /path: "\/admin"[\s\S]*requiresAdmin: true/);
+  assert.match(routerSource, /path: "\/admin"[\s\S]*requiresManagement: true/);
   assert.match(routerSource, /name: RouteName.Forbidden/);
   assert.match(routerSource, /path: "user-groups"[\s\S]*name: RouteName.UserGroups/);
-  assert.match(routerSource, /path: "user-groups"[\s\S]*?titleKey: "userPage.title"[\s\S]*?navKey: "user"/);
+  assert.match(routerSource, /path: "user-groups"[\s\S]*?titleKey: "userGroups.title"[\s\S]*?navKey: "userGroups"/);
 
   for (const navGroup of ["operations", "traffic", "resources", "governance"]) {
     assert.match(routerSource, new RegExp(`navGroup: "${navGroup}"`));

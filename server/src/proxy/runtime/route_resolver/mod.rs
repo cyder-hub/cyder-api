@@ -44,8 +44,6 @@ use cyder_domain::{
 };
 use cyder_transform::{TransformContext, protocols_share_wire_format};
 
-use super::super::requested_model::{enabled_patch_suffixes, parse_patch_suffix};
-
 pub(crate) struct ExecutionTarget {
     pub provider: Arc<CacheProvider>,
     pub model: Arc<CacheModel>,
@@ -250,83 +248,34 @@ fn classify_requested_model_namespace(
     Ok(RequestedModelNamespace::Logical)
 }
 
-fn parse_provider_model(value: &str) -> (&str, &str) {
-    let mut parts = value.splitn(2, '/');
-    (parts.next().unwrap_or(""), parts.next().unwrap_or(""))
-}
-
-fn resolve_direct_catalog_model(
-    catalog: &CacheModelsCatalog,
-    requested_name: &str,
-) -> Result<ResolvedCatalogModel, ExecutionPlanBuildError> {
-    let (provider_key, model_name) = parse_provider_model(requested_name);
-    if provider_key.is_empty() || model_name.is_empty() {
-        return Err(ExecutionPlanBuildError::InvalidModelFormat(format!(
-            "Invalid model format: '{}'. Expected 'provider/model'.",
-            requested_name
-        )));
-    }
-    let provider = catalog
-        .providers
-        .iter()
-        .find(|provider| provider.provider_key == provider_key && provider.is_enabled)
-        .cloned()
-        .ok_or_else(|| {
-            ExecutionPlanBuildError::TargetNotFound(format!(
-                "Enabled provider '{}' was not found.",
-                provider_key
-            ))
-        })?;
-    let model = catalog
-        .models
-        .iter()
-        .find(|model| {
-            model.provider_id == provider.id
-                && model.model_name == model_name
-                && model.is_enabled
-                && model.is_direct_access_enabled
-        })
-        .cloned()
-        .ok_or_else(|| {
-            ExecutionPlanBuildError::TargetNotFound(format!(
-                "Enabled model '{}' was not found.",
-                requested_name
-            ))
-        })?;
-    Ok(ResolvedCatalogModel {
-        provider,
-        model,
-        requested_name: requested_name.to_string(),
-        base_requested_name: requested_name.to_string(),
-        requested_patch_suffix: None,
-        logical_model: None,
-    })
-}
-
 fn resolve_catalog_model(
     catalog: &CacheModelsCatalog,
     requested_name: &str,
     allow_patch_suffix: bool,
 ) -> Result<ResolvedCatalogModel, ExecutionPlanBuildError> {
-    match resolve_direct_catalog_model(catalog, requested_name) {
-        Ok(resolved) => Ok(resolved),
-        Err(exact_error) if allow_patch_suffix => {
-            let suffixes = enabled_patch_suffixes(catalog);
-            let Some(suffix_name) = parse_patch_suffix(requested_name, &suffixes) else {
-                return Err(exact_error);
-            };
-            let Ok(mut resolved) =
-                resolve_direct_catalog_model(catalog, &suffix_name.base_requested_name)
-            else {
-                return Err(exact_error);
-            };
-            resolved.requested_name = suffix_name.original_requested_name;
-            resolved.base_requested_name = suffix_name.base_requested_name;
-            resolved.requested_patch_suffix = suffix_name.requested_suffix;
-            Ok(resolved)
-        }
-        Err(error) => Err(error),
-    }
+    use crate::service::public_model_name::{DirectNameError, resolve_direct_public_model};
+    let resolved = resolve_direct_public_model(catalog, requested_name, allow_patch_suffix)
+        .map_err(|error| match error {
+            DirectNameError::InvalidFormat => ExecutionPlanBuildError::InvalidModelFormat(format!(
+                "Invalid model format: '{}'. Expected 'provider/model'.",
+                requested_name
+            )),
+            DirectNameError::ProviderMissing(key) => ExecutionPlanBuildError::TargetNotFound(
+                format!("Enabled provider '{}' was not found.", key),
+            ),
+            DirectNameError::ModelMissing => ExecutionPlanBuildError::TargetNotFound(format!(
+                "Enabled model '{}' was not found.",
+                requested_name
+            )),
+        })?;
+    Ok(ResolvedCatalogModel {
+        provider: resolved.provider.clone(),
+        model: resolved.model.clone(),
+        requested_name: resolved.name.original_requested_name,
+        base_requested_name: resolved.name.base_requested_name,
+        requested_patch_suffix: resolved.name.requested_suffix,
+        logical_model: None,
+    })
 }
 
 fn logical_unavailable(name: &str) -> ExecutionPlanBuildError {
@@ -339,22 +288,14 @@ fn resolve_logical_public_name<'a>(
     catalog: &'a CacheModelsCatalog,
     requested_name: &str,
 ) -> Result<(&'a LogicalPublicNameEntry, &'a CacheLogicalModel), ExecutionPlanBuildError> {
-    let entry_index = catalog
-        .logical_public_names
-        .binary_search_by(|entry| entry.public_name.as_str().cmp(requested_name))
-        .map_err(|_| logical_unavailable(requested_name))?;
-    let entry = &catalog.logical_public_names[entry_index];
-    let logical_model = catalog
-        .logical_models
-        .iter()
-        .find(|logical_model| logical_model.id == entry.logical_model_id)
-        .ok_or_else(|| {
-            ExecutionPlanBuildError::TargetInvariant(format!(
-                "Logical public-name Registry entry '{}' references a missing Logical Model.",
-                requested_name
-            ))
-        })?;
-    Ok((entry, logical_model))
+    use crate::service::public_model_name::{LogicalNameError, logical_public_model};
+    logical_public_model(catalog, requested_name).map_err(|error| match error {
+        LogicalNameError::NotFound => logical_unavailable(requested_name),
+        LogicalNameError::MissingLogicalModel => ExecutionPlanBuildError::TargetInvariant(format!(
+            "Logical public-name Registry entry '{}' references a missing Logical Model.",
+            requested_name
+        )),
+    })
 }
 
 fn resolved_logical_catalog_model(

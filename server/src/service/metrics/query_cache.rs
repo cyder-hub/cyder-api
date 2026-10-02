@@ -1,6 +1,6 @@
-//! Bounded in-process query cache for Manager statistics. A shared in-flight
-//! cell coalesces identical reads, including one failed read, but only a
-//! successful result enters the one-second LRU cache.
+//! One bounded query cache shared by Manager and personal statistics. Accepted
+//! reads retain their concurrency permit through backend completion even after
+//! the caller times out or cancels; only a current successful read is cached.
 
 use std::{
     collections::HashMap,
@@ -9,7 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use tokio::sync::{OnceCell, Semaphore};
+use tokio::sync::{Notify, OnceCell, Semaphore};
+use tokio_util::sync::CancellationToken;
 
 const CACHE_TTL: Duration = Duration::from_secs(1);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
@@ -37,15 +38,32 @@ struct CacheState<T> {
 }
 
 #[derive(Debug)]
+struct FlightResult<T> {
+    value: OnceCell<Result<Arc<T>, StatisticsQueryCacheError>>,
+    ready: Notify,
+    cancel: CancellationToken,
+}
+
+impl<T> FlightResult<T> {
+    fn new() -> Self {
+        Self {
+            value: OnceCell::new(),
+            ready: Notify::new(),
+            cancel: CancellationToken::new(),
+        }
+    }
+}
+
+#[derive(Debug)]
 struct InFlight<T> {
-    cell: Arc<OnceCell<Result<Arc<T>, StatisticsQueryCacheError>>>,
+    cell: Arc<FlightResult<T>>,
     waiters: usize,
 }
 
 struct InFlightWaiter<'a, T> {
     cache: &'a StatisticsQueryCache<T>,
     key: String,
-    cell: Arc<OnceCell<Result<Arc<T>, StatisticsQueryCacheError>>>,
+    cell: Arc<FlightResult<T>>,
 }
 
 impl<T> Drop for InFlightWaiter<'_, T> {
@@ -56,6 +74,7 @@ impl<T> Drop for InFlightWaiter<'_, T> {
         {
             current.waiters -= 1;
             if current.waiters == 0 {
+                current.cell.cancel.cancel();
                 state.in_flight.remove(&self.key);
             }
         }
@@ -64,19 +83,27 @@ impl<T> Drop for InFlightWaiter<'_, T> {
 
 #[derive(Debug)]
 pub(crate) struct StatisticsQueryCache<T> {
-    state: Mutex<CacheState<T>>,
-    concurrent: Semaphore,
+    state: Arc<Mutex<CacheState<T>>>,
+    concurrent: Arc<Semaphore>,
+    #[cfg(any(test, feature = "test-support"))]
+    test_gate: Mutex<Option<Arc<StatisticsQueryTestGate>>>,
+    #[cfg(any(test, feature = "test-support"))]
+    test_counts: Arc<StatisticsQueryTestCounts>,
 }
 
 impl<T: Send + Sync + 'static> StatisticsQueryCache<T> {
     pub(crate) fn new() -> Self {
         Self {
-            state: Mutex::new(CacheState {
+            state: Arc::new(Mutex::new(CacheState {
                 ready: HashMap::new(),
                 in_flight: HashMap::new(),
                 clock: 0,
-            }),
-            concurrent: Semaphore::new(2),
+            })),
+            concurrent: Arc::new(Semaphore::new(2)),
+            #[cfg(any(test, feature = "test-support"))]
+            test_gate: Mutex::new(None),
+            #[cfg(any(test, feature = "test-support"))]
+            test_counts: Arc::new(StatisticsQueryTestCounts::default()),
         }
     }
 
@@ -87,9 +114,9 @@ impl<T: Send + Sync + 'static> StatisticsQueryCache<T> {
     ) -> Result<Arc<T>, StatisticsQueryCacheError>
     where
         F: FnOnce() -> Fut,
-        Fut: Future<Output = Result<T, String>>,
+        Fut: Future<Output = Result<T, String>> + Send + 'static,
     {
-        let cell = {
+        let (cell, starts_read) = {
             let mut state = self.state.lock().unwrap();
             state.clock = state.clock.wrapping_add(1);
             let now = Instant::now();
@@ -97,6 +124,10 @@ impl<T: Send + Sync + 'static> StatisticsQueryCache<T> {
             let used = state.clock;
             if let Some(entry) = state.ready.get_mut(&key) {
                 entry.last_used = used;
+                #[cfg(any(test, feature = "test-support"))]
+                self.test_counts
+                    .hits
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 return Ok(Arc::clone(&entry.value));
             }
             if !state.in_flight.contains_key(&key) {
@@ -112,71 +143,103 @@ impl<T: Send + Sync + 'static> StatisticsQueryCache<T> {
                     state.ready.remove(&oldest);
                 }
             }
+            let starts_read = !state.in_flight.contains_key(&key);
+            #[cfg(any(test, feature = "test-support"))]
+            if !starts_read {
+                self.test_counts
+                    .coalesced
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
             let flight = state
                 .in_flight
                 .entry(key.clone())
                 .or_insert_with(|| InFlight {
-                    cell: Arc::new(OnceCell::new()),
+                    cell: Arc::new(FlightResult::new()),
                     waiters: 0,
                 });
             flight.waiters += 1;
-            Arc::clone(&flight.cell)
+            (Arc::clone(&flight.cell), starts_read)
         };
         let _waiter = InFlightWaiter {
             cache: self,
             key: key.clone(),
             cell: Arc::clone(&cell),
         };
-        let result = cell
-            .get_or_init(|| async {
-                let operation = async {
-                    let _permit = self
-                        .concurrent
-                        .acquire()
-                        .await
-                        .map_err(|_| StatisticsQueryCacheError::Timeout)?;
-                    fetch()
-                        .await
-                        .map(Arc::new)
-                        .map_err(StatisticsQueryCacheError::Backend)
-                };
-                tokio::time::timeout(QUERY_TIMEOUT, operation)
-                    .await
-                    .unwrap_or(Err(StatisticsQueryCacheError::Timeout))
-            })
-            .await
-            .clone();
-        let mut state = self.state.lock().unwrap();
-        let is_current = state
-            .in_flight
-            .get(&key)
-            .is_some_and(|current| Arc::ptr_eq(&current.cell, &cell));
-        if is_current {
-            state.in_flight.remove(&key);
-            if let Ok(value) = &result {
-                state.clock = state.clock.wrapping_add(1);
-                let used = state.clock;
-                state.ready.insert(
-                    key,
-                    ReadyEntry {
-                        value: Arc::clone(value),
-                        expires_at: Instant::now() + CACHE_TTL,
-                        last_used: used,
+        if starts_read {
+            let state = Arc::clone(&self.state);
+            let concurrent = Arc::clone(&self.concurrent);
+            let cell = Arc::clone(&cell);
+            // The future is owned by this bounded read task. DatabaseRuntime
+            // deliberately drains accepted operations after caller cancellation.
+            // Dropping this future at an HTTP timeout would release the cache
+            // permit before that database owner has actually finished.
+            let future = fetch();
+            #[cfg(any(test, feature = "test-support"))]
+            let gate = self.test_gate.lock().unwrap().clone();
+            #[cfg(any(test, feature = "test-support"))]
+            let counts = Arc::clone(&self.test_counts);
+            let future = async move {
+                #[cfg(any(test, feature = "test-support"))]
+                counts
+                    .starts
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                #[cfg(any(test, feature = "test-support"))]
+                if let Some(gate) = gate {
+                    gate.entered
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    gate.release.acquire().await.unwrap().forget();
+                }
+                future.await
+            };
+            tokio::spawn(async move {
+                let deadline = tokio::time::sleep(QUERY_TIMEOUT);
+                tokio::pin!(deadline);
+                let permit = tokio::select! {
+                    biased;
+                    () = cell.cancel.cancelled() => {
+                        publish(&state, &key, &cell, Err(StatisticsQueryCacheError::Busy));
+                        return;
+                    }
+                    () = &mut deadline => {
+                        publish(&state, &key, &cell, Err(StatisticsQueryCacheError::Timeout));
+                        return;
+                    }
+                    result = concurrent.acquire_owned() => match result {
+                        Ok(permit) => permit,
+                        Err(_) => {
+                            publish(&state, &key, &cell, Err(StatisticsQueryCacheError::Busy));
+                            return;
+                        }
                     },
-                );
-                while state.ready.len() > MAX_KEYS {
-                    if let Some(oldest) = state
-                        .ready
-                        .iter()
-                        .min_by_key(|(_, entry)| entry.last_used)
-                        .map(|(key, _)| key.clone())
-                    {
-                        state.ready.remove(&oldest);
+                };
+                if cell.cancel.is_cancelled() {
+                    publish(&state, &key, &cell, Err(StatisticsQueryCacheError::Busy));
+                    return;
+                }
+                let _permit = permit;
+                tokio::pin!(future);
+                tokio::select! {
+                    result = &mut future => {
+                        publish(&state, &key, &cell, result.map(Arc::new).map_err(StatisticsQueryCacheError::Backend));
+                    }
+                    () = &mut deadline => {
+                        publish(&state, &key, &cell, Err(StatisticsQueryCacheError::Timeout));
+                        // This result cannot enter a cache, but its existing
+                        // database operation must retain one of the two slots.
+                        let _ = future.await;
                     }
                 }
-            }
+            });
         }
-        result
+        loop {
+            let ready = cell.ready.notified();
+            tokio::pin!(ready);
+            ready.as_mut().enable();
+            if let Some(result) = cell.value.get() {
+                return result.clone();
+            }
+            ready.await;
+        }
     }
 
     #[cfg(test)]
@@ -198,9 +261,104 @@ impl<T: Send + Sync + 'static> StatisticsQueryCache<T> {
     pub(crate) fn clear(&self) {
         let mut state = self.state.lock().unwrap();
         state.ready.clear();
+        for flight in state.in_flight.values() {
+            flight.cell.cancel.cancel();
+        }
         state.in_flight.clear();
     }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn set_test_gate(&self, gate: Option<Arc<StatisticsQueryTestGate>>) {
+        *self.test_gate.lock().unwrap() = gate;
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn test_snapshot(&self) -> (usize, usize, usize) {
+        let state = self.state.lock().unwrap();
+        (
+            state.ready.len(),
+            state.in_flight.len(),
+            2 - self.concurrent.available_permits(),
+        )
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn test_counts(&self) -> (u64, u64, u64) {
+        let ordering = std::sync::atomic::Ordering::SeqCst;
+        (
+            self.test_counts.hits.load(ordering),
+            self.test_counts.coalesced.load(ordering),
+            self.test_counts.starts.load(ordering),
+        )
+    }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug, Default)]
+struct StatisticsQueryTestCounts {
+    hits: std::sync::atomic::AtomicU64,
+    coalesced: std::sync::atomic::AtomicU64,
+    starts: std::sync::atomic::AtomicU64,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug)]
+pub struct StatisticsQueryTestGate {
+    entered: std::sync::atomic::AtomicUsize,
+    release: Semaphore,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl StatisticsQueryTestGate {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            entered: std::sync::atomic::AtomicUsize::new(0),
+            release: Semaphore::new(0),
+        })
+    }
+    pub fn entered(&self) -> usize {
+        self.entered.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    pub fn release(&self) {
+        self.release.add_permits(2);
+    }
+}
+
+fn publish<T>(
+    state: &Mutex<CacheState<T>>,
+    key: &str,
+    cell: &Arc<FlightResult<T>>,
+    result: Result<Arc<T>, StatisticsQueryCacheError>,
+) {
+    {
+        let mut state = state.lock().unwrap();
+        let is_current = state
+            .in_flight
+            .get(key)
+            .is_some_and(|current| Arc::ptr_eq(&current.cell, cell));
+        if is_current {
+            state.in_flight.remove(key);
+            if let Ok(value) = &result {
+                state.clock = state.clock.wrapping_add(1);
+                let used = state.clock;
+                state.ready.insert(
+                    key.to_owned(),
+                    ReadyEntry {
+                        value: Arc::clone(value),
+                        expires_at: Instant::now() + CACHE_TTL,
+                        last_used: used,
+                    },
+                );
+            }
+        }
+    }
+    let _ = cell.value.set(result);
+    cell.ready.notify_waiters();
+}
+
+#[cfg(test)]
+#[path = "query_cache_owned_reads_tests.rs"]
+mod owned_reads_tests;
 
 #[cfg(test)]
 mod tests {
@@ -234,20 +392,22 @@ mod tests {
             assert_eq!(*task.await.unwrap(), 7);
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        let failures = AtomicUsize::new(0);
+        let failures = Arc::new(AtomicUsize::new(0));
+        let observed_failures = Arc::clone(&failures);
         assert_eq!(
             cache
-                .query("failed".into(), || async {
-                    failures.fetch_add(1, Ordering::SeqCst);
+                .query("failed".into(), || async move {
+                    observed_failures.fetch_add(1, Ordering::SeqCst);
                     Err::<usize, _>("storage".into())
                 })
                 .await,
             Err(StatisticsQueryCacheError::Backend("storage".into()))
         );
+        let observed_failures = Arc::clone(&failures);
         assert_eq!(
             *cache
-                .query("failed".into(), || async {
-                    failures.fetch_add(1, Ordering::SeqCst);
+                .query("failed".into(), || async move {
+                    observed_failures.fetch_add(1, Ordering::SeqCst);
                     Ok(9)
                 })
                 .await
@@ -268,10 +428,11 @@ mod tests {
             assert_eq!(*value, index);
         }
         assert_eq!(cache.ready_len(), 128);
-        let calls = AtomicUsize::new(0);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed_calls = Arc::clone(&calls);
         let value = cache
-            .query("key-0".into(), || async {
-                calls.fetch_add(1, Ordering::SeqCst);
+            .query("key-0".into(), || async move {
+                observed_calls.fetch_add(1, Ordering::SeqCst);
                 Ok(0)
             })
             .await
@@ -283,9 +444,10 @@ mod tests {
             "oldest key must be evicted"
         );
         tokio::time::sleep(Duration::from_millis(1_010)).await;
+        let observed_calls = Arc::clone(&calls);
         let value = cache
-            .query("key-0".into(), || async {
-                calls.fetch_add(1, Ordering::SeqCst);
+            .query("key-0".into(), || async move {
+                observed_calls.fetch_add(1, Ordering::SeqCst);
                 Ok(0)
             })
             .await
@@ -424,7 +586,7 @@ mod tests {
                 state.in_flight.insert(
                     format!("held-{index}"),
                     InFlight {
-                        cell: Arc::new(OnceCell::new()),
+                        cell: Arc::new(FlightResult::new()),
                         waiters: 1,
                     },
                 );

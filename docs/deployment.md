@@ -408,8 +408,8 @@ does not provide or validate an Nginx/Caddy configuration.
 
 ## Current User console and Group-access upgrade
 
-The paired SQLite/PostgreSQL chain has **20 ordered steps**. Current startup accepts
-the supported contiguous 16-, 17-, 18-, 19-, or 20-step registration, plus empty
+The paired SQLite/PostgreSQL chain has **22 ordered steps**. Current startup accepts
+the supported contiguous 16- through 22-step registration, plus empty
 databases; it migrates a supported source through all pending steps in one
 transaction. Rehearse the exact binary and selected YAML on a disposable
 restored copy before live startup. Stop new proxy/browser traffic and all old
@@ -428,6 +428,25 @@ startup rather than disabling protection. Check the personal page, offline
 preview, current-request restoration and historical null summary in rehearsal.
 Policy encryption does not encrypt existing Local/S3 Artifact bodies. See
 [Sensitive content](sensitive-content.md).
+
+Step 21 adds fixed admin/manager/user roles and all-identity TOTP without
+changing User/Key/wallet/Group identities, existing bindings or immutable facts;
+its migration itself does not revoke browser sessions. Only admin performs
+manager ↔ user conversion or clears another manager/user's TOTP with a separate
+one-use scope and both expected revisions. Each command revokes the target's
+browser sessions/challenges/tickets; role conversion preserves its binding,
+while TOTP clear destroys its recovery codes. The unique admin stays enabled
+and cannot be converted/deleted. Password reset preserves TOTP.
+
+Step 22 atomically resets eight rebuildable statistics rollups plus ingest,
+lifetime and rebuild state to epoch 2. The existing Metrics worker rebuilds
+retained requests in bounded batches; source evidence, Cost/USD facts,
+settlements, ledger and wallet balances remain unchanged. Treat BUILDING and
+LAGGING as incomplete coverage, never as zero usage or free requests. Verify
+both physical/Logical whole-request grouping, PRIMARY+tool conservation and
+posted debits after rebuild. No manual rebuild API or new worker is introduced.
+See [accounting/rebuild](home-usage-accounting.md),
+[personal console](user-console.md) and [permissions](user-foundation.md).
 
 After migration, compare User/Key counts, ownership, wallets, Group/default
 rows, policy value/revision and immutable request, usage, cost and settlement

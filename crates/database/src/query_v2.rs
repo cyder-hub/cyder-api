@@ -27,6 +27,7 @@ use crate::{
     error::PersistenceError,
     fx_rate::{FxRateRepository, FxRateRepositoryError},
     runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute},
+    statistics::statistics_epoch,
 };
 use cyder_domain::api_key::{ApiKeyQuotaRollup, ApiKeyQuotaWindowKind, ApiKeyRollupBaseline};
 
@@ -2754,6 +2755,7 @@ impl QueryV2Repository {
                 "invalid USD projection".into(),
             )));
         }
+        let statistics_epoch = statistics_epoch(database);
         database.run_db(DatabaseWorkload::Background, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, write_transaction(PersistenceError), async move |conn| {
                     let existing = diesel_async::RunQueryDsl::get_result::<FingerprintRow>(diesel::sql_query("SELECT input_fingerprint FROM cost_usd_fact WHERE request_record_id=$1 AND amount_kind=$2").bind::<BigInt,_>(input.request_record_id).bind::<Text,_>(amount_kind), &mut *conn).await.optional().map_err(PersistenceError::from)?;
@@ -2773,7 +2775,7 @@ impl QueryV2Repository {
                         "WALLET_DEBIT" => "WALLET_USD",
                         _ => return Err(PersistenceError::DatabaseFatal(Some("invalid USD statistics kind".into()))),
                     };
-                    diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO statistics_ingest_state(request_record_id,family,amount_kind,schema_epoch,source_fingerprint,status,ingested_at) VALUES($1,'MONEY',$2,1,$3,'PENDING',$4) ON CONFLICT(request_record_id,family,amount_kind,schema_epoch) DO NOTHING")
+                    diesel_async::RunQueryDsl::execute(diesel::sql_query(format!("INSERT INTO statistics_ingest_state(request_record_id,family,amount_kind,schema_epoch,source_fingerprint,status,ingested_at) VALUES($1,'MONEY',$2,{statistics_epoch},$3,'PENDING',$4) ON CONFLICT(request_record_id,family,amount_kind,schema_epoch) DO NOTHING"))
                         .bind::<BigInt,_>(input.request_record_id).bind::<Text,_>(marker_kind).bind::<Binary,_>(&input.input_fingerprint).bind::<BigInt,_>(input.created_at), &mut *conn).await.map_err(PersistenceError::from)?;
                     Ok(MetricIngestOutcomeV2::Inserted)
             })

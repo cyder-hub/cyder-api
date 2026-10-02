@@ -16,13 +16,13 @@ async fn sqlite_sensitive_content_failed_tail_rolls_back_both_tables_and_registr
     database.runtime().close_and_drain().await;
 }
 #[tokio::test]
-async fn sqlite_sensitive_content_supported_16_17_18_origins_reach_twenty_steps() {
+async fn sqlite_sensitive_content_supported_16_17_18_origins_reach_current_schema() {
     for steps in 16..=18 {
         let database =
             TestDatabase::new_sqlite_default(&format!("sensitive-origin-{steps}.sqlite")).await;
         fixture::install(&database, steps).await;
         drop(fixture::start(&database).unwrap());
-        assert_eq!(fixture::markers(&database).len(), 20);
+        assert_eq!(fixture::markers(&database).len(), 22);
         assert_eq!(
             fixture::table_count(&database, "user_sensitive_content_policy"),
             0
@@ -53,7 +53,7 @@ async fn sqlite_sensitive_content_unknown_and_broken_registrations_are_rejected(
 }
 
 #[test]
-fn sqlite_sensitive_content_empty_startup_reaches_twenty_steps_without_enabling_rules() {
+fn sqlite_sensitive_content_empty_startup_reaches_current_schema_without_enabling_rules() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("empty.sqlite");
     let generator = cyder_domain::id::IdGenerator::new(0);
@@ -70,7 +70,7 @@ fn sqlite_sensitive_content_empty_startup_reaches_twenty_steps_without_enabling_
             .get_result::<Count>(&mut conn)
             .unwrap()
             .count,
-        20
+        22
     );
     assert_eq!(
         diesel::sql_query("SELECT COUNT(*) AS count FROM user_sensitive_content_policy")

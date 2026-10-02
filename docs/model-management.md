@@ -1,6 +1,6 @@
 # 模型维护与价格试算
 
-本说明面向系统唯一管理员。普通 User 在 `/app/account/models` 查看当前可见模型，在本人记录中查看实际钱包扣款；模型、渠道、价卡和批量策略由管理员维护。
+本说明面向唯一 admin 和固定 manager。两者均可维护渠道及上游凭据、物理/Logical 模型、Request Patch 的读写/预览/应用/解释、价格、用户组和成员关联，也可发现/导入模型、有限批量维护、价格试算及渠道余额查询。上游凭据明文查看需要本人 `secret_governance` 二次验证；用户账号、他人钱包/计划/限额/Key、全局 Key 数量策略和诊断身份写入仅限 admin，见[固定权限矩阵](user-foundation.md#fixed-browser-identities-and-permissions)。普通 User 在 `/app/account/models` 查看当前可见模型和[接入示例](connection-examples.md)，在本人记录中查看实际钱包扣款。
 
 ## 调用名与授权
 
@@ -39,7 +39,7 @@ Logical Model 是单目标快捷别名，沿用当前目标的价格和场景配
 
 逐项添加分别提交，单项失败保留其他成功。结果 `CREATED` 表示新建，`EXISTS` 表示已存在且没有新增版本，`FAILED` 表示该项失败，`COMMITTED_SYNC_FAILED` 表示数据库已提交但运行时同步失败，包含真实模型 ID/revision。重新读取当前配置后再处理失败项；丢失响应时先读回，不自动重放。请求断开后已经开始的项由现有 writer 完成，尚未开始的项停止。
 
-完整名单才能勾选是界面规则。独立管理员添加 API 接收 Provider 版本及 1—100 个上游 ID，自行检查名称、当前版本和重复项；不要求发现会话、名单凭证或再次联网。见 [Provider 与模型 API](openapi/manager-provider.openapi.yaml)。
+完整名单才能勾选是界面规则。独立管理添加 API（admin/manager） 接收 Provider 版本及 1—100 个上游 ID，自行检查名称、当前版本和重复项；不要求发现会话、名单凭证或再次联网。见 [Provider 与模型 API](openapi/manager-provider.openapi.yaml)。
 
 ## 只读价格试算
 

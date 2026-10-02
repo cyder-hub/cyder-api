@@ -3,7 +3,7 @@ import type { AccountSubject } from "../accountScope";
 
 export type User = AccountSubject;
 
-export type ManagerTotpState = "disabled" | "enabled" | "unavailable";
+export type UserTotpState = "disabled" | "enabled" | "unavailable";
 
 export type ManagerReauthEvidence =
   | "password"
@@ -12,18 +12,18 @@ export type ManagerReauthEvidence =
   | "recovery_totp";
 
 export interface ManagerReauthStatus {
-  scope: "logout_all" | "change_password" | "user_create" | "user_password_reset" | "totp_manage" | "secret_governance";
+  scope: "logout_all" | "change_password" | "user_create" | "user_password_reset" | "user_role_change" | "user_totp_clear" | "totp_manage" | "secret_governance";
   method: "password" | "totp";
   approval_ticket: string;
   verified_until: number;
 }
 
-export interface ManagerAuthAccess {
+export interface UserAuthAccess {
   access_token: string;
   subject: AccountSubject;
 }
 
-export type ManagerPasswordLoginResult =
+export type UserPasswordLoginResult =
   | {
       state: "authenticated";
       access_token: string;
@@ -35,29 +35,29 @@ export type ManagerPasswordLoginResult =
       expires_in: number;
     };
 
-export interface ManagerTotpSetup {
+export interface UserTotpSetup {
   setup_challenge: string;
   manual_secret: string;
   otpauth_uri: string;
   expires_in: number;
 }
 
-export interface ManagerTotpRecoverySetup {
+export interface UserTotpRecoverySetup {
   setup_challenge: string;
   manual_secret: string;
   otpauth_uri: string;
   expires_in: number;
 }
 
-export interface ManagerTotpLifecycleResult extends ManagerAuthAccess {
+export interface UserTotpLifecycleResult extends UserAuthAccess {
   recovery_codes?: string[];
 }
 
-export interface ManagerTotpRecoveryResult extends ManagerAuthAccess {
+export interface UserTotpRecoveryResult extends UserAuthAccess {
   recovery_codes: string[];
 }
 
-export interface ManagerTotpStatus {
+export interface UserTotpStatus {
   enabled: boolean;
   enabled_at?: number;
 }

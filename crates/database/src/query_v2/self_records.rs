@@ -6,6 +6,7 @@ use super::*;
 
 #[derive(Clone, Debug, Default)]
 pub struct UserRequestFiltersV1 {
+    pub api_key_id: Option<i64>,
     pub request_id: Option<String>,
     pub model_id: Option<i64>,
     pub logical_model_id: Option<i64>,
@@ -211,6 +212,7 @@ const FILTER: &str = r#"
     AND ($9 IS NULL OR r.downstream_protocol=$9)
     AND ($10 IS NULL OR r.received_at>=$10)
     AND ($11 IS NULL OR r.received_at<$11)
+    AND ($12 IS NULL OR r.api_key_id=$12)
 "#;
 
 macro_rules! bind_user_filters {
@@ -227,6 +229,7 @@ macro_rules! bind_user_filters {
             .bind::<Nullable<Text>, _>($filters.downstream_protocol)
             .bind::<Nullable<BigInt>, _>($filters.received_at_from)
             .bind::<Nullable<BigInt>, _>($filters.received_at_to)
+            .bind::<Nullable<BigInt>, _>($filters.api_key_id)
     }};
 }
 
@@ -292,6 +295,7 @@ impl QueryV2Repository {
         if user_id <= 0
             || snapshot_at < 0
             || !(1..=MAX_PAGE_SIZE).contains(&limit)
+            || filters.api_key_id.is_some_and(|value| value <= 0)
             || filters.model_id.is_some_and(|value| value <= 0)
             || filters.logical_model_id.is_some_and(|value| value <= 0)
             || filters.received_at_from.is_some_and(|value| value < 0)
@@ -328,8 +332,8 @@ impl QueryV2Repository {
                         SELECT r.record_id FROM request_record r
                         LEFT JOIN request_diagnostic_context dc ON dc.request_record_id=r.record_id
                         WHERE {FILTER}
-                          AND ($12 IS NULL OR r.received_at<$12 OR (r.received_at=$12 AND r.record_id<$13))
-                        ORDER BY r.received_at DESC,r.record_id DESC LIMIT $14
+                          AND ($13 IS NULL OR r.received_at<$13 OR (r.received_at=$13 AND r.record_id<$14))
+                        ORDER BY r.received_at DESC,r.record_id DESC LIMIT $15
                     ), usage AS (
                         SELECT q.request_record_id,
                                CAST(SUM(CASE WHEN q.measure='TOKEN' AND q.direction='INPUT' AND q.availability='KNOWN' AND q.accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') THEN q.quantity END) AS BIGINT) AS known_input_tokens,

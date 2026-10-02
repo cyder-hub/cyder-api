@@ -1,5 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import SelfErrorNotice from "@/components/account/SelfErrorNotice.vue";
+import { selfQueryReason } from "@/services/selfErrors";
+import type { SelfQueryReason } from "@/services/types/selfErrors";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
 import WalletPricingComponents from "./WalletPricingComponents.vue";
 import SensitiveContentSummary from "@/components/sensitive-content/SensitiveContentSummary.vue";
 import { Badge } from "@/components/ui/badge";
@@ -13,22 +17,30 @@ import { accountVerificationState, onAccountScopeChange, onAccountVerificationCh
 import { getSelfRecordDetail, listSelfRecordOptions, listSelfRecords } from "@/services/selfRecords";
 import type { SelfRecordDetail, SelfRecordOption, SelfRecordPage, SelfRecordSummary } from "@/services/types/selfRecords";
 import { formatTimestamp } from "@/utils/datetime";
-import { RECORD_OPERATIONS, RECORD_PROTOCOLS, RECORD_STATUSES, recordConsumptionText, recordOptionLabel, recordTimeBounds, type SelfRecordFilters } from "./recordState";
+import { RECORD_OPERATIONS, RECORD_PROTOCOLS, RECORD_STATUSES, recordConsumptionText, recordOptionLabel, recordTimeBounds, recordFiltersFromQuery, recordRequestIdFromQuery, recordDetailUnavailable, recordRouteFiltersChanged, type SelfRecordFilters } from "./recordState";
 
+function operationLabel(value: string): string { return RECORD_OPERATIONS.includes(value as typeof RECORD_OPERATIONS[number]) ? t(`selfRecords.operationValue.${value as typeof RECORD_OPERATIONS[number]}`) : t("selfRecords.unknown"); }
+function protocolLabel(value: string): string { return RECORD_PROTOCOLS.includes(value as typeof RECORD_PROTOCOLS[number]) ? t(`selfRecords.protocolValue.${value as typeof RECORD_PROTOCOLS[number]}`) : t("selfRecords.unknown"); }
 const { t, locale } = useAppI18n();
-const filters = ref<SelfRecordFilters>({});
+const route = useRoute();
+const router = useRouter();
+const filters = ref<SelfRecordFilters>(recordFiltersFromQuery(route.query));
+const linkedModelLabel = computed(() => typeof route.query.model_label === "string" ? route.query.model_label.slice(0, 200) : t("selfRecords.model"));
+const linkedKeyLabel = computed(() => typeof route.query.key_label === "string" ? route.query.key_label.slice(0, 200) : t("selfRecords.key"));
 const cursors = ref<(string | null)[]>([null]);
 const loadedPages = ref<SelfRecordPage[]>([]);
 const page = ref(1);
 const result = ref<SelfRecordPage | null>(null);
 const loading = ref(true);
 const error = ref(false);
+const listReason = ref<SelfQueryReason>("UNAVAILABLE");
 const options = ref<SelfRecordOption[]>([]);
 const selectedPhysical = ref<SelfRecordOption | null>(null);
 const selectedLogical = ref<SelfRecordOption | null>(null);
 const optionTotal = ref(0);
 const optionSearch = ref("");
 const optionError = ref(false);
+const optionReason = ref<SelfQueryReason>("UNAVAILABLE");
 const optionsLoading = ref(false);
 const advancedOpen = ref(false);
 const draftOperation = ref("ALL");
@@ -36,10 +48,12 @@ const draftProtocol = ref("ALL");
 const draftFrom = ref("");
 const draftTo = ref("");
 const advancedError = ref(false);
-const selectedId = ref("");
+const selectedId = ref(recordRequestIdFromQuery(route.query));
 const detail = ref<SelfRecordDetail | null>(null);
 const detailLoading = ref(false);
 const detailError = ref(false);
+const detailReason = ref<SelfQueryReason>("UNAVAILABLE");
+const detailUnavailable = ref(false);
 let listRequest: AbortController | null = null;
 let optionRequest: AbortController | null = null;
 let detailRequest: AbortController | null = null;
@@ -60,15 +74,15 @@ async function load(): Promise<void> {
   const current = new AbortController();
   listRequest = current;
   loading.value = true;
-  error.value = false;
+  error.value = false; listReason.value = "UNAVAILABLE";
   try {
     const data = await listSelfRecords(filters.value, cursors.value[page.value - 1] ?? null, current.signal);
     if (current.signal.aborted || listRequest !== current) return;
     result.value = data;
     loadedPages.value[page.value - 1] = data;
     cursors.value[page.value] = data.next_cursor;
-  } catch {
-    if (!current.signal.aborted && listRequest === current) error.value = true;
+  } catch (failure) {
+    if (!current.signal.aborted && listRequest === current) { error.value = true; listReason.value = selfQueryReason(failure); }
   } finally {
     if (listRequest === current) { loading.value = false; listRequest = null; }
   }
@@ -79,15 +93,15 @@ async function loadOptions(reset: boolean): Promise<void> {
   const current = new AbortController();
   optionRequest = current;
   optionsLoading.value = true;
-  optionError.value = false;
+  optionError.value = false; optionReason.value = "UNAVAILABLE";
   const offset = reset ? 0 : options.value.length;
   try {
     const data = await listSelfRecordOptions(optionSearch.value.trim(), offset, current.signal);
     if (current.signal.aborted || optionRequest !== current) return;
     options.value = reset ? data.items : [...options.value, ...data.items];
     optionTotal.value = data.total;
-  } catch {
-    if (!current.signal.aborted && optionRequest === current) optionError.value = true;
+  } catch (failure) {
+    if (!current.signal.aborted && optionRequest === current) { optionError.value = true; optionReason.value = selfQueryReason(failure); }
   } finally {
     if (optionRequest === current) { optionsLoading.value = false; optionRequest = null; }
   }
@@ -103,11 +117,11 @@ function changeFilters(next: SelfRecordFilters): void {
 }
 function chooseModel(value: string): void {
   selectedPhysical.value = physicalOptions.value.find((item) => String(item.id) === value) ?? null;
-  changeFilters({ ...filters.value, model_id: value === "ALL" ? undefined : Number(value) });
+  changeFilters({ ...filters.value, model_id: value === "ALL" ? undefined : value });
 }
 function chooseLogical(value: string): void {
   selectedLogical.value = logicalOptions.value.find((item) => String(item.id) === value) ?? null;
-  changeFilters({ ...filters.value, logical_model_id: value === "ALL" ? undefined : Number(value) });
+  changeFilters({ ...filters.value, logical_model_id: value === "ALL" ? undefined : value });
 }
 function chooseStatus(value: string): void {
   changeFilters({ ...filters.value, status: value === "ALL" ? undefined : value as SelfRecordFilters["status"] });
@@ -125,7 +139,7 @@ function openAdvanced(): void {
 }
 function localInput(timestamp: number): string {
   const value = new Date(timestamp - new Date(timestamp).getTimezoneOffset() * 60_000);
-  return value.toISOString().slice(0, 16);
+  return value.toISOString().slice(0, 23);
 }
 function applyAdvanced(): void {
   const bounds = recordTimeBounds(draftFrom.value, draftTo.value);
@@ -144,7 +158,7 @@ function go(next: number): void {
     listRequest?.abort();
     result.value = loadedPages.value[next - 1];
     loading.value = false;
-    error.value = false;
+    error.value = false; listReason.value = "UNAVAILABLE";
   } else { result.value = null; void load(); }
 }
 async function openDetail(record: SelfRecordSummary): Promise<void> {
@@ -158,30 +172,37 @@ async function loadDetail(): Promise<void> {
   detailRequest = current;
   detail.value = null;
   detailLoading.value = true;
-  detailError.value = false;
+  detailError.value = false; detailReason.value = "UNAVAILABLE";
+  detailUnavailable.value = false;
   try {
     const data = await getSelfRecordDetail(selectedId.value, current.signal);
     if (!current.signal.aborted && detailRequest === current) detail.value = data;
-  } catch {
-    if (!current.signal.aborted && detailRequest === current) detailError.value = true;
+  } catch (error) {
+    if (!current.signal.aborted && detailRequest === current) { detailUnavailable.value = recordDetailUnavailable(error); detailError.value = !detailUnavailable.value; detailReason.value = selfQueryReason(error); }
   } finally {
     if (detailRequest === current) { detailLoading.value = false; detailRequest = null; }
   }
 }
-function closeDetail(): void { detailRequest?.abort(); selectedId.value = ""; detail.value = null; }
+function closeDetail(): void { detailRequest?.abort(); selectedId.value = ""; detail.value = null; detailUnavailable.value = false; }
+function dismissDetail(): void {
+  closeDetail();
+  if (route.query.request_id !== undefined) void router.replace({ query: { ...route.query, request_id: undefined } });
+}
 function clearScope(): void {
   listRequest?.abort(); optionRequest?.abort(); closeDetail();
   filters.value = {}; cursors.value = [null]; loadedPages.value = []; page.value = 1;
   result.value = null; options.value = []; optionTotal.value = 0;
+  error.value = false; optionError.value = false; detailError.value = false; listReason.value = "UNAVAILABLE"; optionReason.value = "UNAVAILABLE"; detailReason.value = "UNAVAILABLE";
   selectedPhysical.value = null; selectedLogical.value = null;
   advancedOpen.value = false;
 }
 const stopScope = onAccountScopeChange(clearScope);
 const stopVerification = onAccountVerificationChange((state) => {
   if (state.pending) clearScope();
-  else { void load(); void loadOptions(true); }
+  else { filters.value = recordFiltersFromQuery(route.query); selectedId.value = recordRequestIdFromQuery(route.query); void load(); void loadOptions(true); if (selectedId.value) void loadDetail(); }
 });
-onMounted(() => { if (!accountVerificationState().pending) { void load(); void loadOptions(true); } });
+watch(() => route.query, (query, previous) => { closeDetail(); if (recordRouteFiltersChanged(query, previous)) changeFilters(recordFiltersFromQuery(query)); selectedId.value = recordRequestIdFromQuery(query); if (selectedId.value) void loadDetail(); });
+onMounted(() => { if (!accountVerificationState().pending) { void load(); void loadOptions(true); if (selectedId.value) void loadDetail(); } });
 onBeforeUnmount(() => { stopScope(); stopVerification(); clearScope(); });
 
 function usage(record: SelfRecordSummary): string {
@@ -199,23 +220,25 @@ function debit(record: SelfRecordSummary): string {
 <template>
   <div class="app-page"><div class="app-page-shell space-y-4" data-self-records>
     <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-      <div class="min-w-0"><p class="mb-1 text-xs text-gray-500">{{ t("selfRecords.model") }}</p><Select :model-value="String(filters.model_id ?? 'ALL')" @update:model-value="chooseModel(String($event))"><SelectTrigger class="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="ALL">{{ t("selfRecords.all") }}</SelectItem><SelectItem v-for="item in physicalOptions" :key="`${item.id}:${item.name}:${item.provider_name}`" :value="String(item.id)">{{ recordOptionLabel(item) }}</SelectItem></SelectContent></Select></div>
+      <div class="min-w-0"><p class="mb-1 text-xs text-gray-500">{{ t("selfRecords.model") }}</p><Select :model-value="String(filters.model_id ?? 'ALL')" @update:model-value="chooseModel(String($event))"><SelectTrigger class="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="ALL">{{ t("selfRecords.all") }}</SelectItem><SelectItem v-if="filters.model_id && !physicalOptions.some((item) => String(item.id) === String(filters.model_id))" :value="String(filters.model_id)">{{ linkedModelLabel }}</SelectItem><SelectItem v-for="item in physicalOptions" :key="`${item.id}:${item.name}:${item.provider_name}`" :value="String(item.id)">{{ recordOptionLabel(item) }}</SelectItem></SelectContent></Select></div>
       <div class="min-w-0"><p class="mb-1 text-xs text-gray-500">{{ t("selfRecords.status") }}</p><Select :model-value="filters.status ?? 'ALL'" @update:model-value="chooseStatus(String($event))"><SelectTrigger class="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="ALL">{{ t("selfRecords.all") }}</SelectItem><SelectItem v-for="value in RECORD_STATUSES" :key="value" :value="value">{{ t(`selfRecords.statusValue.${value}`) }}</SelectItem></SelectContent></Select></div>
       <div class="min-w-0"><p class="mb-1 text-xs text-gray-500">{{ t("selfRecords.source") }}</p><Select :model-value="filters.request_source ?? 'ALL'" @update:model-value="chooseSource(String($event))"><SelectTrigger class="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="ALL">{{ t("selfRecords.all") }}</SelectItem><SelectItem value="STANDARD">{{ t("selfRecords.sourceValue.STANDARD") }}</SelectItem><SelectItem value="ADMIN_DIAGNOSTIC">{{ t("selfRecords.sourceValue.ADMIN_DIAGNOSTIC") }}</SelectItem></SelectContent></Select></div>
-      <div class="min-w-0"><p class="mb-1 text-xs text-gray-500">{{ t("selfRecords.logical") }}</p><Select :model-value="String(filters.logical_model_id ?? 'ALL')" @update:model-value="chooseLogical(String($event))"><SelectTrigger class="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="ALL">{{ t("selfRecords.all") }}</SelectItem><SelectItem v-for="item in logicalOptions" :key="`${item.id}:${item.name}`" :value="String(item.id)">{{ item.name }}</SelectItem></SelectContent></Select></div>
+      <div class="min-w-0"><p class="mb-1 text-xs text-gray-500">{{ t("selfRecords.logical") }}</p><Select :model-value="String(filters.logical_model_id ?? 'ALL')" @update:model-value="chooseLogical(String($event))"><SelectTrigger class="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="ALL">{{ t("selfRecords.all") }}</SelectItem><SelectItem v-if="filters.logical_model_id && !logicalOptions.some((item) => String(item.id) === String(filters.logical_model_id))" :value="String(filters.logical_model_id)">{{ linkedModelLabel }}</SelectItem><SelectItem v-for="item in logicalOptions" :key="`${item.id}:${item.name}`" :value="String(item.id)">{{ item.name }}</SelectItem></SelectContent></Select></div>
     </div>
-    <div class="flex flex-wrap items-center gap-2 border-b border-gray-100 pb-4"><Input v-model="optionSearch" class="w-full sm:w-60" maxlength="100" :placeholder="t('selfRecords.searchModels')" @keydown.enter="loadOptions(true)" /><Button variant="outline" size="sm" :disabled="optionsLoading" @click="loadOptions(true)">{{ t("selfRecords.search") }}</Button><Button v-if="hasMoreOptions" variant="ghost" size="sm" :disabled="optionsLoading" @click="loadOptions(false)">{{ t("selfRecords.moreModels") }}</Button><Button variant="outline" size="sm" @click="openAdvanced">{{ t("selfRecords.advanced") }}</Button><Button variant="ghost" size="sm" @click="reset">{{ t("selfRecords.reset") }}</Button><span v-if="optionError" role="alert" class="text-xs text-red-700">{{ t("selfRecords.optionsFailed") }}</span></div>
-    <div v-if="error" role="alert" class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700"><span>{{ t("selfRecords.loadFailed") }}</span><Button variant="outline" size="sm" @click="load">{{ t("common.retry") }}</Button></div>
+    <div class="flex flex-wrap items-center gap-2 border-b border-gray-100 pb-4"><Input v-model="optionSearch" class="w-full sm:w-60" maxlength="100" :placeholder="t('selfRecords.searchModels')" @keydown.enter="loadOptions(true)" /><Button variant="outline" size="sm" :disabled="optionsLoading" @click="loadOptions(true)">{{ t("selfRecords.search") }}</Button><Button v-if="hasMoreOptions" variant="ghost" size="sm" :disabled="optionsLoading" @click="loadOptions(false)">{{ t("selfRecords.moreModels") }}</Button><Button variant="outline" size="sm" @click="openAdvanced">{{ t("selfRecords.advanced") }}</Button><Button variant="ghost" size="sm" @click="reset">{{ t("selfRecords.reset") }}</Button></div>
+    <SelfErrorNotice v-if="optionError" context="query" :reason="optionReason" :title="t('selfRecords.optionsFailed')" retry-read @retry="loadOptions(true)" />
+    <div v-if="filters.api_key_id || filters.operation || filters.received_at_from !== undefined || filters.received_at_to !== undefined" class="flex flex-wrap items-center gap-2 text-xs text-gray-500" data-statistics-record-filters><span v-if="filters.api_key_id">{{ t("selfRecords.key") }}: {{ linkedKeyLabel }}</span><span v-if="filters.operation">{{ t(`selfRecords.operationValue.${filters.operation}`) }}</span><span v-if="filters.received_at_from !== undefined || filters.received_at_to !== undefined">{{ t("selfRecords.linkedPeriod") }}: {{ filters.received_at_from === undefined ? "" : formatTimestamp(filters.received_at_from, locale) }} → {{ filters.received_at_to === undefined ? "" : formatTimestamp(filters.received_at_to, locale) }}</span><Button variant="ghost" size="sm" @click="reset">{{ t("selfRecords.reset") }}</Button></div>
+    <SelfErrorNotice v-if="error" context="query" :reason="listReason" :title="t('selfRecords.loadFailed')" retry-read @retry="load" />
     <p v-if="loading" role="status" class="py-8 text-center text-sm text-gray-500">{{ t("common.loading") }}</p>
     <template v-else-if="result">
       <p v-if="result.total === 0" class="py-12 text-center text-sm text-gray-500">{{ t("selfRecords.empty") }}</p>
       <div v-else class="space-y-3">
-        <div class="space-y-2 md:hidden"><button v-for="record in result.items" :key="record.request_id" type="button" data-self-record-item class="w-full min-w-0 rounded-md border border-gray-200 bg-white p-3 text-left" @click="openDetail(record)"><span class="flex flex-wrap items-center justify-between gap-2"><span class="min-w-0 break-words text-sm font-medium">{{ record.requested_model_name }}</span><Badge :variant="record.status === 'SUCCESS' ? 'secondary' : 'outline'">{{ t(`selfRecords.statusValue.${record.status}`) }}</Badge></span><span class="mt-2 block text-xs text-gray-500">{{ record.operation }} · {{ record.downstream_protocol }}</span><span class="mt-2 flex justify-between gap-3 text-xs"><span>{{ usage(record) }} · {{ record.total_duration_ms }} ms</span><span class="text-right">{{ debit(record) }}</span></span><span class="mt-2 block text-xs text-gray-500">{{ formatTimestamp(record.received_at, locale) }}</span></button></div>
-        <div class="hidden md:block"><Table scroll><TableHeader><TableRow><TableHead>{{ t("selfRecords.model") }}</TableHead><TableHead>{{ t("selfRecords.operation") }}</TableHead><TableHead>{{ t("selfRecords.status") }}</TableHead><TableHead>{{ t("selfRecords.tokens") }}</TableHead><TableHead>{{ t("selfRecords.duration") }}</TableHead><TableHead>{{ t("selfRecords.debit") }}</TableHead><TableHead>{{ t("selfRecords.time") }}</TableHead></TableRow></TableHeader><TableBody><TableRow v-for="record in result.items" :key="record.request_id" class="cursor-pointer" tabindex="0" @click="openDetail(record)" @keydown.enter="openDetail(record)" @keydown.space.prevent="openDetail(record)"><TableCell class="max-w-56 break-words font-medium">{{ record.requested_model_name }}</TableCell><TableCell>{{ record.operation }}</TableCell><TableCell><Badge :variant="record.status === 'SUCCESS' ? 'secondary' : 'outline'">{{ t(`selfRecords.statusValue.${record.status}`) }}</Badge></TableCell><TableCell class="whitespace-nowrap font-mono text-xs">{{ usage(record) }}</TableCell><TableCell class="whitespace-nowrap text-xs">{{ record.total_duration_ms }} ms</TableCell><TableCell class="whitespace-nowrap font-mono text-xs">{{ debit(record) }}</TableCell><TableCell class="whitespace-nowrap text-xs">{{ formatTimestamp(record.received_at, locale) }}</TableCell></TableRow></TableBody></Table></div>
+        <div class="space-y-2 md:hidden"><Button variant="outline" v-for="record in result.items" :key="record.request_id" type="button" data-self-record-item class="w-full min-w-0 rounded-md border border-gray-200 bg-white h-auto flex-col items-stretch whitespace-normal p-3 text-left" @click="openDetail(record)"><span class="flex flex-wrap items-center justify-between gap-2"><span class="min-w-0 break-words text-sm font-medium">{{ record.requested_model_name }}</span><Badge :variant="record.status === 'SUCCESS' ? 'secondary' : 'outline'">{{ t(`selfRecords.statusValue.${record.status}`) }}</Badge></span><span class="mt-2 block text-xs text-gray-500">{{ operationLabel(record.operation) }} · {{ protocolLabel(record.downstream_protocol) }}</span><span class="mt-2 flex justify-between gap-3 text-xs"><span>{{ usage(record) }} · {{ record.total_duration_ms }} ms</span><span class="text-right">{{ debit(record) }}</span></span><span class="mt-2 block text-xs text-gray-500">{{ formatTimestamp(record.received_at, locale) }}</span></Button></div>
+        <div class="hidden md:block"><Table scroll><TableHeader><TableRow><TableHead>{{ t("selfRecords.model") }}</TableHead><TableHead>{{ t("selfRecords.operation") }}</TableHead><TableHead>{{ t("selfRecords.status") }}</TableHead><TableHead>{{ t("selfRecords.tokens") }}</TableHead><TableHead>{{ t("selfRecords.duration") }}</TableHead><TableHead>{{ t("selfRecords.debit") }}</TableHead><TableHead>{{ t("selfRecords.time") }}</TableHead></TableRow></TableHeader><TableBody><TableRow v-for="record in result.items" :key="record.request_id" class="cursor-pointer" tabindex="0" @click="openDetail(record)" @keydown.enter="openDetail(record)" @keydown.space.prevent="openDetail(record)"><TableCell class="max-w-56 break-words font-medium">{{ record.requested_model_name }}</TableCell><TableCell>{{ operationLabel(record.operation) }}</TableCell><TableCell><Badge :variant="record.status === 'SUCCESS' ? 'secondary' : 'outline'">{{ t(`selfRecords.statusValue.${record.status}`) }}</Badge></TableCell><TableCell class="whitespace-nowrap font-mono text-xs">{{ usage(record) }}</TableCell><TableCell class="whitespace-nowrap text-xs">{{ record.total_duration_ms }} ms</TableCell><TableCell class="whitespace-nowrap font-mono text-xs">{{ debit(record) }}</TableCell><TableCell class="whitespace-nowrap text-xs">{{ formatTimestamp(record.received_at, locale) }}</TableCell></TableRow></TableBody></Table></div>
         <div class="flex items-center justify-between gap-3 border-t border-gray-100 pt-3 text-sm"><span class="text-gray-500">{{ t("selfRecords.pageCount", { page, total: result.total }) }}</span><div class="flex gap-2"><Button variant="outline" size="sm" :disabled="page <= 1" @click="go(page - 1)">{{ t("selfRecords.previous") }}</Button><Button variant="outline" size="sm" :disabled="!result.next_cursor" @click="go(page + 1)">{{ t("selfRecords.next") }}</Button></div></div>
       </div>
     </template>
-    <Sheet :open="advancedOpen" @update:open="advancedOpen = $event"><SheetContent side="right" class="w-full gap-0 overflow-hidden p-0 sm:max-w-lg"><SheetHeader class="border-b border-gray-100 px-4 py-4"><SheetTitle>{{ t("selfRecords.advanced") }}</SheetTitle></SheetHeader><div class="min-h-0 flex-1 space-y-4 overflow-y-auto p-4"><div><p class="mb-1 text-xs text-gray-500">{{ t("selfRecords.operation") }}</p><Select v-model="draftOperation"><SelectTrigger class="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="ALL">{{ t("selfRecords.all") }}</SelectItem><SelectItem v-for="value in RECORD_OPERATIONS" :key="value" :value="value">{{ value }}</SelectItem></SelectContent></Select></div><div><p class="mb-1 text-xs text-gray-500">{{ t("selfRecords.protocol") }}</p><Select v-model="draftProtocol"><SelectTrigger class="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="ALL">{{ t("selfRecords.all") }}</SelectItem><SelectItem v-for="value in RECORD_PROTOCOLS" :key="value" :value="value">{{ value }}</SelectItem></SelectContent></Select></div><div><label for="self-record-from" class="mb-1 block text-xs text-gray-500">{{ t("selfRecords.from") }}</label><Input id="self-record-from" v-model="draftFrom" type="datetime-local" /></div><div><label for="self-record-to" class="mb-1 block text-xs text-gray-500">{{ t("selfRecords.toExclusive") }}</label><Input id="self-record-to" v-model="draftTo" type="datetime-local" /></div><p v-if="advancedError" role="alert" class="text-sm text-red-700">{{ t("selfRecords.invalidTime") }}</p><Button class="w-full" @click="applyAdvanced">{{ t("selfRecords.apply") }}</Button></div></SheetContent></Sheet>
-    <Sheet :open="Boolean(selectedId)" @update:open="(open) => { if (!open) closeDetail(); }"><SheetContent side="right" class="w-full gap-0 overflow-hidden p-0 sm:max-w-2xl"><SheetHeader class="border-b border-gray-100 px-4 py-4"><SheetTitle>{{ t("selfRecords.detail") }}</SheetTitle></SheetHeader><div class="min-h-0 flex-1 space-y-5 overflow-y-auto p-4 sm:p-6"><p v-if="detailLoading" role="status" class="text-sm text-gray-500">{{ t("common.loading") }}</p><div v-else-if="detailError" role="alert" class="space-y-2 text-sm text-red-700"><p>{{ t("selfRecords.detailFailed") }}</p><Button variant="outline" size="sm" @click="loadDetail">{{ t("common.retry") }}</Button></div><template v-else-if="detail"><dl class="grid gap-3 text-sm sm:grid-cols-2"><div><dt class="text-xs text-gray-500">{{ t("selfRecords.requestId") }}</dt><dd class="break-all font-mono text-xs">{{ detail.summary.request_id }}</dd></div><div><dt class="text-xs text-gray-500">{{ t("selfRecords.key") }}</dt><dd class="break-words">{{ detail.summary.key_name }}</dd></div><div><dt class="text-xs text-gray-500">{{ t("selfRecords.model") }}</dt><dd class="break-words">{{ detail.summary.requested_model_name }}</dd></div><div><dt class="text-xs text-gray-500">{{ t("selfRecords.physical") }}</dt><dd class="break-words">{{ detail.summary.physical_model_name ?? t("selfRecords.unknown") }}</dd></div><div><dt class="text-xs text-gray-500">{{ t("selfRecords.status") }}</dt><dd>{{ t(`selfRecords.statusValue.${detail.summary.status}`) }}</dd></div><div><dt class="text-xs text-gray-500">{{ t("selfRecords.source") }}</dt><dd>{{ t(`selfRecords.sourceValue.${detail.summary.request_source}`) }}</dd></div><div><dt class="text-xs text-gray-500">{{ t("selfRecords.time") }}</dt><dd>{{ formatTimestamp(detail.summary.received_at, locale) }}</dd></div><div><dt class="text-xs text-gray-500">{{ t("selfRecords.duration") }}</dt><dd>{{ detail.summary.total_duration_ms }} ms</dd></div><div><dt class="text-xs text-gray-500">{{ t("selfRecords.debit") }}</dt><dd>{{ debit(detail.summary) }}</dd></div><div><dt class="text-xs text-gray-500">{{ t("selfRecords.tokens") }}</dt><dd>{{ usage(detail.summary) }}</dd></div></dl><p v-if="detail.summary.error" class="rounded-md bg-red-50 p-3 text-sm text-red-700">{{ detail.summary.error.description }}</p><SensitiveContentSummary :summary="detail.sensitive_content" /><section><h3 class="text-sm font-semibold">{{ t("selfRecords.quantities") }}</h3><p v-if="!detail.usage_quantities.length" class="mt-2 text-sm text-gray-500">{{ t("selfRecords.noEvidence") }}</p><div v-for="(quantity, index) in detail.usage_quantities" :key="index" class="flex flex-wrap justify-between gap-2 border-b border-gray-100 py-2 text-xs"><span class="break-words">{{ quantity.measure }} · {{ quantity.direction }} · {{ quantity.modality }} · {{ quantity.cache_kind }} · {{ quantity.purpose }}</span><span class="font-mono">{{ quantity.availability === 'KNOWN' ? quantity.quantity : quantity.availability }}</span></div></section><WalletPricingComponents :components="detail.wallet_pricing_components" /></template></div></SheetContent></Sheet>
+    <Sheet :open="advancedOpen" @update:open="advancedOpen = $event"><SheetContent side="right" class="w-full gap-0 overflow-hidden p-0 sm:max-w-lg"><SheetHeader class="border-b border-gray-100 px-4 py-4"><SheetTitle>{{ t("selfRecords.advanced") }}</SheetTitle></SheetHeader><div class="min-h-0 flex-1 space-y-4 overflow-y-auto p-4"><div><p class="mb-1 text-xs text-gray-500">{{ t("selfRecords.operation") }}</p><Select v-model="draftOperation"><SelectTrigger class="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="ALL">{{ t("selfRecords.all") }}</SelectItem><SelectItem v-for="value in RECORD_OPERATIONS" :key="value" :value="value">{{ t(`selfRecords.operationValue.${value}`) }}</SelectItem></SelectContent></Select></div><div><p class="mb-1 text-xs text-gray-500">{{ t("selfRecords.protocol") }}</p><Select v-model="draftProtocol"><SelectTrigger class="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="ALL">{{ t("selfRecords.all") }}</SelectItem><SelectItem v-for="value in RECORD_PROTOCOLS" :key="value" :value="value">{{ t(`selfRecords.protocolValue.${value}`) }}</SelectItem></SelectContent></Select></div><div><label for="self-record-from" class="mb-1 block text-xs text-gray-500">{{ t("selfRecords.from") }}</label><Input id="self-record-from" v-model="draftFrom" type="datetime-local" step="0.001" /></div><div><label for="self-record-to" class="mb-1 block text-xs text-gray-500">{{ t("selfRecords.toExclusive") }}</label><Input id="self-record-to" v-model="draftTo" type="datetime-local" step="0.001" /></div><p v-if="advancedError" role="alert" class="text-sm text-red-700">{{ t("selfRecords.invalidTime") }}</p><Button class="w-full" @click="applyAdvanced">{{ t("selfRecords.apply") }}</Button></div></SheetContent></Sheet>
+    <Sheet :open="Boolean(selectedId)" @update:open="(open) => { if (!open) dismissDetail(); }"><SheetContent side="right" class="w-full gap-0 overflow-hidden p-0 sm:max-w-2xl"><SheetHeader class="border-b border-gray-100 px-4 py-4"><SheetTitle>{{ t("selfRecords.detail") }}</SheetTitle></SheetHeader><div class="min-h-0 flex-1 space-y-5 overflow-y-auto p-4 sm:p-6"><p v-if="detailLoading" role="status" class="text-sm text-gray-500">{{ t("common.loading") }}</p><SelfErrorNotice v-else-if="detailUnavailable" context="query" reason="NOT_FOUND" :title="t('selfRecords.unavailable')" /><SelfErrorNotice v-else-if="detailError" context="query" :reason="detailReason" :title="t('selfRecords.detailFailed')" retry-read @retry="loadDetail" /><template v-else-if="detail"><dl class="grid gap-3 text-sm sm:grid-cols-2"><div><dt class="text-xs text-gray-500">{{ t("selfRecords.requestId") }}</dt><dd class="break-all font-mono text-xs">{{ detail.summary.request_id }}</dd></div><div><dt class="text-xs text-gray-500">{{ t("selfRecords.key") }}</dt><dd class="break-words">{{ detail.summary.key_name }}</dd></div><div><dt class="text-xs text-gray-500">{{ t("selfRecords.model") }}</dt><dd class="break-words">{{ detail.summary.requested_model_name }}</dd></div><div><dt class="text-xs text-gray-500">{{ t("selfRecords.physical") }}</dt><dd class="break-words">{{ detail.summary.physical_model_name ?? t("selfRecords.unknown") }}</dd></div><div><dt class="text-xs text-gray-500">{{ t("selfRecords.status") }}</dt><dd>{{ t(`selfRecords.statusValue.${detail.summary.status}`) }}</dd></div><div><dt class="text-xs text-gray-500">{{ t("selfRecords.source") }}</dt><dd>{{ t(`selfRecords.sourceValue.${detail.summary.request_source}`) }}</dd></div><div><dt class="text-xs text-gray-500">{{ t("selfRecords.time") }}</dt><dd>{{ formatTimestamp(detail.summary.received_at, locale) }}</dd></div><div><dt class="text-xs text-gray-500">{{ t("selfRecords.duration") }}</dt><dd>{{ detail.summary.total_duration_ms }} ms</dd></div><div><dt class="text-xs text-gray-500">{{ t("selfRecords.debit") }}</dt><dd>{{ debit(detail.summary) }}</dd></div><div><dt class="text-xs text-gray-500">{{ t("selfRecords.tokens") }}</dt><dd>{{ usage(detail.summary) }}</dd></div></dl><SelfErrorNotice v-if="detail.summary.error" context="history" :history="detail.summary.error" :request-id="detail.summary.request_id" /><SensitiveContentSummary :summary="detail.sensitive_content" /><section><h3 class="text-sm font-semibold">{{ t("selfRecords.quantities") }}</h3><p v-if="!detail.usage_quantities.length" class="mt-2 text-sm text-gray-500">{{ t("selfRecords.noEvidence") }}</p><div v-for="(quantity, index) in detail.usage_quantities" :key="index" class="flex flex-wrap justify-between gap-2 border-b border-gray-100 py-2 text-xs"><span class="break-words">{{ quantity.measure }} · {{ quantity.direction }} · {{ quantity.modality }} · {{ quantity.cache_kind }} · {{ quantity.purpose }}</span><span class="font-mono">{{ quantity.availability === 'KNOWN' ? quantity.quantity : quantity.availability }}</span></div></section><WalletPricingComponents :components="detail.wallet_pricing_components" /></template></div></SheetContent></Sheet>
   </div></div>
 </template>

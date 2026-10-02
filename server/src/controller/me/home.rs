@@ -54,8 +54,9 @@ pub(super) async fn statistics(
     };
     let snapshot_ms = Utc::now().timestamp_millis().max(1);
     let key = format!(
-        "self-home:{}:{}:{}",
+        "self-home:{}:{}:{}:{}",
         subject.user_id(),
+        subject.credential_epoch(),
         timezone.name(),
         snapshot_ms / 1_000
     );

@@ -128,7 +128,7 @@ impl UserRecoveryRepository {
                     diesel::sql_query(query).bind::<BigInt,_>(user_id), &mut *conn,
                 ).await.optional()?;
                 let Some(owner)=owner else { return Err(UserRecoveryRepositoryError::StateConflict); };
-                if owner.role!="admin" || !owner.is_enabled || owner.credential_epoch!=expected_epoch {
+                if !matches!(owner.role.as_str(),"admin"|"manager"|"user") || !owner.is_enabled || owner.credential_epoch!=expected_epoch {
                     return Err(UserRecoveryRepositoryError::StateConflict);
                 }
                 let totp=diesel_async::RunQueryDsl::get_result::<CountRow>(

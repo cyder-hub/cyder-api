@@ -2,6 +2,7 @@
 
 mod credential;
 mod recovery;
+mod security;
 mod session;
 mod totp;
 
@@ -15,6 +16,9 @@ pub use credential::{
 #[cfg(feature = "test-support")]
 pub use recovery::RecoveryFailurePoint;
 pub use recovery::{UserRecoveryRepository, UserRecoveryRepositoryError};
+#[cfg(feature = "test-support")]
+pub use security::UserSecurityFailurePoint;
+pub use security::{UserSecurityMutationInput, UserSecurityMutationResult};
 pub use session::{
     AuthRequestContext, RefreshRotation, UserAuthSession, UserSessionRepository,
     UserSessionRepositoryError,

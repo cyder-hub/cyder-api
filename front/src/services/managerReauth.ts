@@ -1,6 +1,7 @@
 import { useAuthStore } from "../store/authStore.ts";
 import type { ManagerReauthStatus } from "./types/auth";
 import type { AxiosRequestConfig } from "axios";
+import { assertAccountGeneration, currentAccountGeneration } from "./accountScope.ts";
 
 type ManagerReauthScope = ManagerReauthStatus["scope"];
 type ManagerReauthPresenter = (scope: ManagerReauthScope) => Promise<boolean>;
@@ -86,7 +87,9 @@ export async function runWithManagerReauth<T>(
   scope: ManagerReauthScope,
   action: (approvalTicket: string) => Promise<T>,
 ): Promise<T> {
+  const generation = currentAccountGeneration();
   const ticket = await ensureManagerReauth(scope);
+  assertAccountGeneration(generation);
   return action(ticket);
 }
 

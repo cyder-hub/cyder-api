@@ -20,6 +20,15 @@ export interface UserGroupState {
 
 export interface UserGroup { state: UserGroupState; rules: GroupRule[] }
 export interface UserGroupPage { groups: UserGroupState[]; total: number }
+export interface GroupUserOption {
+  user_id: number;
+  username: string;
+  nickname: string;
+  is_enabled: boolean;
+  role: "admin" | "manager" | "user";
+  group_ids: number[];
+}
+export interface GroupUserPage { items: GroupUserOption[]; total: number }
 export interface DefaultUserGroupPolicy {
   default_group_id: number | null;
   access_revision: number;

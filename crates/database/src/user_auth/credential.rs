@@ -497,7 +497,7 @@ impl UserAuthRepository {
                         UserAuthRepositoryError::CredentialRevisionConflict
                     } else { UserAuthRepositoryError::InvalidCredential(error) })?;
                 let changed = diesel_async::RunQueryDsl::execute(
-                    diesel::sql_query("UPDATE users SET password_verifier=$1,credential_epoch=$2,credential_revision=$3,credential_created_at=$4,credential_updated_at=$5 WHERE id=$6 AND role='user' AND credential_revision=$7")
+                    diesel::sql_query("UPDATE users SET password_verifier=$1,credential_epoch=$2,credential_revision=$3,credential_created_at=$4,credential_updated_at=$5 WHERE id=$6 AND role IN ('user','manager') AND credential_revision=$7")
                         .bind::<Text,_>(next.password_verifier().ok_or(UserAuthRepositoryError::Inconsistent)?)
                         .bind::<Text,_>(next.credential_epoch())
                         .bind::<BigInt,_>(next.credential_revision())
@@ -633,7 +633,7 @@ impl UserAuthRepository {
                 if now_ms < current.updated_at { return Err(UserAuthRepositoryError::Inconsistent); }
                 let next_revision = current.revision.checked_add(1).ok_or(UserAuthRepositoryError::Inconsistent)?;
                 let changed = diesel_async::RunQueryDsl::execute(
-                    diesel::sql_query("UPDATE users SET is_enabled=FALSE,revision=$1,updated_at=$2,credential_epoch=$3 WHERE id=$4 AND role='user' AND is_enabled=TRUE AND revision=$5")
+                    diesel::sql_query("UPDATE users SET is_enabled=FALSE,revision=$1,updated_at=$2,credential_epoch=$3 WHERE id=$4 AND role IN ('user','manager') AND is_enabled=TRUE AND revision=$5")
                         .bind::<BigInt,_>(next_revision)
                         .bind::<BigInt,_>(now_ms)
                         .bind::<Text,_>(&new_epoch)

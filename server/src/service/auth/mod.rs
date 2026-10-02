@@ -1,8 +1,9 @@
-//! Candidate shared User authentication. Task 10 attaches this to AppState.
+//! Shared User browser authentication and scoped secondary verification.
 
 mod authorization;
 mod credentials;
 pub(crate) mod password;
+mod security;
 mod sessions;
 mod tokens;
 mod totp;
@@ -30,18 +31,19 @@ use zeroize::Zeroizing;
 
 use self::password::{PasswordEngine, PasswordOperationError, validate_verifier};
 use self::tokens::UserJwtCodec;
-use self::totp::{AdminTotpChallenge, AdminTotpSetupChallenge};
+use self::totp::{UserTotpChallenge, UserTotpSetupChallenge};
 use crate::service::secret_encryption::SecretEncryptionService;
 use crate::service::user_model_access::UserModelAccessService;
 
-pub(crate) use authorization::{AdminReauthEvidence, AdminReauthScope, UserMeView};
+pub(crate) use authorization::{UserMeView, UserReauthEvidence, UserReauthScope};
 pub(crate) use credentials::{
     CreateLoginUser, CredentialMutationError, IssuedUserPassword, ResetUserPassword,
 };
+pub(crate) use security::{UserSecurityCommand, UserSecurityMutationError, UserSecurityResponse};
 pub(crate) use sessions::{
     BootstrapError, PasswordLoginResult, UserAuthTokenPair, UserSessionError,
 };
-pub(crate) use totp::{AdminReauthCredential, UserTotpSetupView};
+pub(crate) use totp::{UserReauthCredential, UserTotpSetupView};
 
 const SOURCE_CAPACITY: usize = 4_096;
 const ACCOUNT_CAPACITY: usize = 4_096;
@@ -210,16 +212,17 @@ pub(crate) struct AuthService {
     password_engine: Arc<PasswordEngine>,
     protection: Arc<Mutex<LoginProtection>>,
     now: Clock,
+    now_ms: Clock,
     default_currency: cyder_domain::credit::AccountCurrency,
     publish_user: PublishUser,
     user_model_access: Option<Arc<UserModelAccessService>>,
     tokens: Arc<UserJwtCodec>,
     refresh_flights: Arc<Vec<AsyncMutex<()>>>,
     secret_encryption: Arc<SecretEncryptionService>,
-    totp_challenges: Arc<Mutex<HashMap<Uuid, AdminTotpChallenge>>>,
+    totp_challenges: Arc<Mutex<HashMap<Uuid, UserTotpChallenge>>>,
     totp_protection: Arc<Mutex<LoginProtection>>,
-    totp_setup_challenges: Arc<Mutex<HashMap<Uuid, AdminTotpSetupChallenge>>>,
-    admin_approvals: Arc<Mutex<HashMap<Uuid, AdminReauthEvidence>>>,
+    totp_setup_challenges: Arc<Mutex<HashMap<Uuid, UserTotpSetupChallenge>>>,
+    reauth_approvals: Arc<Mutex<HashMap<Uuid, UserReauthEvidence>>>,
 }
 
 impl AuthService {
@@ -234,14 +237,16 @@ impl AuthService {
         jwt_root_secret: &[u8],
         secret_encryption: Arc<SecretEncryptionService>,
     ) -> Self {
-        Self::with_clock(
+        let mut service = Self::with_clock(
             database,
             default_currency,
             publish_user,
             jwt_root_secret,
             secret_encryption,
             Arc::new(|| chrono::Utc::now().timestamp()),
-        )
+        );
+        service.now_ms = Arc::new(|| chrono::Utc::now().timestamp_millis());
+        service
     }
 
     pub(crate) fn with_user_model_access(mut self, access: Arc<UserModelAccessService>) -> Self {
@@ -257,11 +262,13 @@ impl AuthService {
         secret_encryption: Arc<SecretEncryptionService>,
         now: Clock,
     ) -> Self {
+        let seconds = Arc::clone(&now);
         Self {
             database,
             password_engine: Arc::new(PasswordEngine::new()),
             protection: Arc::new(Mutex::new(LoginProtection::default())),
             now,
+            now_ms: Arc::new(move || seconds().checked_mul(1_000).unwrap_or(-1)),
             default_currency,
             publish_user,
             user_model_access: None,
@@ -271,7 +278,7 @@ impl AuthService {
             totp_challenges: Arc::new(Mutex::new(HashMap::new())),
             totp_protection: Arc::new(Mutex::new(LoginProtection::default())),
             totp_setup_challenges: Arc::new(Mutex::new(HashMap::new())),
-            admin_approvals: Arc::new(Mutex::new(HashMap::new())),
+            reauth_approvals: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 

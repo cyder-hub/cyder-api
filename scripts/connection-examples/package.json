@@ -1,0 +1,13 @@
+{
+  "name": "cyder-connection-examples",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "openai": "7.27.0",
+    "@anthropic-ai/sdk": "0.131.0",
+    "@google/genai": "2.25.0",
+    "typescript": "6.0.2",
+    "@types/node": "24.10.0"
+  }
+}

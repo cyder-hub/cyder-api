@@ -3,7 +3,7 @@ info:
   title: Cyder Manager Model Diagnostics API
   version: 1.0.0-pre.2
   description: >-
-    Stateless preview/prepare and single-case execution for administrator model diagnostics.
+    Stateless preview/prepare and single-case execution for admin/manager model diagnostics.
     Prepared credentials are process-local, short-lived, manager-bound, and never accept a free-form
     URL, secret, request body, or client-authored execution target.
     All endpoints require a Manager Access Bearer token through the shared Manager API guard;
@@ -14,19 +14,22 @@ servers:
   - url: /
 security:
   - managerAccessToken: []
-x-cyder-admin-authorization: Access JWT plus current User/session/epoch check requires role=admin; ordinary Users receive HTTP 403.
+x-cyder-admin-authorization: Access JWT plus current User/session/epoch check permits admin and manager to read settings and plan/execute diagnostics. Only admin may update settings. Ordinary Users receive HTTP 403.
 x-cyder-admin-errors:
   '401': absent, invalid, expired, or revoked access credential
-  '403': authenticated User lacks administrator role or required action approval
+  '403': authenticated User lacks the required operation permission or action approval
+x-cyder-roles: [admin, manager]
 paths:
   /api/admin/model-diagnostics/settings:
     get:
       operationId: getModelDiagnosticSettings
+      x-cyder-roles: [admin, manager]
       responses:
         "200": { $ref: "#/components/responses/DiagnosticSettingsSuccess" }
         default: { $ref: "#/components/responses/Error" }
     put:
       operationId: updateModelDiagnosticSettings
+      x-cyder-roles: [admin]
       requestBody:
         required: true
         content:
@@ -47,7 +50,7 @@ paths:
     post:
       operationId: planModelDiagnostics
       description: >-
-        PREVIEW is read-only and does not advance provider credential rotation. PREPARE requires the
+        Admin and manager use only the administrator-selected downstream Key and its User for authorization, admission, evidence, and wallet debit. Request parameters cannot override that identity. PREVIEW is read-only and does not advance provider credential rotation. PREPARE requires the
         exact preview_fingerprint and returns one opaque execution credential per executable case.
       requestBody:
         required: true

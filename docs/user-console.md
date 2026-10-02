@@ -1,19 +1,24 @@
 # User console, model access and Key capacity
 
-Cyder has one administrator. Ordinary Users sign in to `/app/account` and use
-five personal pages: **Home** (`/app/account`), **My records**
-(`/app/account/records`), **Channels and models** (`/app/account/models`), and
+Cyder has one immutable admin and fixed manager/user identities. All three
+sign in to `/app/account` and use
+seven personal pages: **Home** (`/app/account`), **My records**
+(`/app/account/records`), **My statistics** (`/app/account/statistics`), **My credit** (`/app/account/credit`),
+**Channels and models** (`/app/account/models`), and
 **API Keys** (`/app/account/keys`), and **Sensitive content**
 (`/app/account/sensitive-content`). Their profile/password page is
 `/app/account/profile`. These pages and `/api/me/*` bind to the current browser
-session; a caller cannot select another User. The administrator alone uses
-`/app/admin` and `/api/admin/*` to manage Users, Groups, wallets and policy.
+session; a caller cannot select another User. Admin and manager enter
+`/app/admin` and use only their fixed permitted `/api/admin/*` operations.
+Account/role/other-User TOTP, wallet/plan/limit/Key governance, Key policy and
+diagnostic selection remain admin-only. See the
+[permission matrix and TOTP/session rules](user-foundation.md#fixed-browser-identities-and-permissions).
 Downstream `/ai/*` calls use an issued API Key, never the browser token.
 
 ## Model access
 
-The administrator creates User Groups, edits their Provider, physical Model
-and Logical Model rules, and assigns memberships to Users. Only enabled,
+Admin and manager create User Groups, edit their Provider, physical Model
+and Logical Model rules, and assign memberships to Users. Only enabled,
 non-deleted Groups contribute. For each authorization layer, any matching
 explicit `DENY` wins; otherwise any matching explicit `ALLOW` wins; otherwise
 an active Group's `ALLOW` default grants access; otherwise access is denied.
@@ -79,6 +84,62 @@ and unknown values remain labeled unknown. They are not inferred as free or
 zero. The personal statistics endpoint does not expose global ranks or global
 projection queue counts.
 
+The separate whole-request statistics API is `POST /api/me/statistics/usage`,
+with `GET /api/me/statistics/context` for retained historical model, Logical,
+Key and operation options. Both are shared by all enabled browser identities
+and bind ownership to their live session. Only today, yesterday, last seven or
+30 days, this month and last month are accepted. One response includes the
+summary, trend and both physical/Logical pages; display grouping does not alter
+filters or totals. All tools belong to their request's frozen PRIMARY row;
+wallet amounts are actual debit, with explicit incomplete/unknown/partial
+coverage. Historical options include revoked Keys and frozen names, without
+current-directory expansion. IDs and wide sums are strings. These APIs share
+the administrator statistics query budget and return `no-store` with safe
+busy/timeout feedback. The dedicated `/app/account/statistics` page defaults to today and physical
+models. Its display grouping switches the two returned pages locally, independently
+of the model filter type. Historical model/Key/operation filters remain active
+across grouping and SQL paging. Exact labels use integer arithmetic; chart
+coordinates alone use floating point, with gaps for unknown or rebuilding data.
+“View matching records” carries the exact returned range and all active filters
+to `/app/account/records`, including historical revoked Keys. Mobile views use
+stacked group summaries and a bounded chart. Account changes cancel reads and
+clear cached page state, options and selections; verification hides prior data. See [account API](openapi/self-account.openapi.yaml)
+and [usage accounting](home-usage-accounting.md).
+
+The read-only wallet API is `GET /api/me/credit-account`, with
+`GET /api/me/credit-account/transactions` for posted transactions. The current
+balance and stored replenishment plan share one database snapshot. A missing
+plan is null; a disabled plan has no next scheduled time. FixedGrant and
+TopUpTo keep the existing domain parameters, timezone and stored schedule;
+a next schedule is an arrangement, not a promise that money has arrived.
+
+Ledger pages use posting time and a descending `(created_at, id)` keyset,
+default 50 and at most 100 rows. A page series retains its initial admission
+time cutoff; starting again returns the latest page. A cursor only moves within
+the current User's ledger and cannot choose another wallet. Opening grants,
+manual additions/deductions, the actual difference from setting a balance,
+periodic grants and request debits are real persisted transactions. A zero
+adjustment receipt or zero-charge request adds no synthetic row. Signed pico
+amounts and IDs are strings, and negative balances remain visible. Accepted
+requests can still post a debit after admission. No operator identity, adjustment
+reason/notes, old Key-wallet fields or invented per-transaction running balance
+is returned. Request associations remain User-bound at the detail endpoint;
+an unavailable retained record is handled as unavailable. Posting time differs
+from request `received_at`, so cross-day ledger and statistics totals need not
+match. The read-only `/app/account/credit` page shows current exact balance, the
+stored plan and signed transactions. Posting timestamps use the browser timezone;
+the next plan time uses the plan's explicit timezone. A negative balance, no plan,
+disabled plan, scheduled-but-not-proven grant, empty ledger and unavailable
+request are distinct states. Desktop rows and mobile summaries show the same
+facts. The pagination control exposes known pages and one next-page position,
+without claiming a total ledger count or inventing a running balance. Returning
+to its first page starts a fresh series; appended pages retain their cutoff and
+order. Only the wallet summary polls while viewing historical pages. Cached row
+objects are bounded to twenty pages. Hidden tabs and account verification pause
+reads; generation and scope changes reject late data and clear the wallet and
+all cursor pages. Request links open the matching record drawer and remain
+subject to the record API's User ownership check.
+
 Home copies four base URLs: aggregate `/ai`, `/ai/openai`, `/ai/anthropic`,
 and `/ai/gemini`. It uses configured `manager_auth.browser_origin` when valid,
 otherwise the current browser origin. Unversioned routes are recommended;
@@ -118,12 +179,136 @@ adjustment at quote time. The quote shows exact original-currency conditions,
 including free or unavailable pricing, and is not a final charge or wallet
 conversion. Actual usage, tiers and rounding can change the final amount.
 
+`GET /api/me/models/connection?name=...` projects one complete public call name
+from an immutable Catalog snapshot and the current trusted group lease. Physical,
+Logical and suffix names each keep their own authorization and capability cells.
+Logical ALLOW may pass silent target denial; explicit Provider or physical DENY
+still wins. Suffixes expose only supported, publicly exposed Conversation cells.
+CountTokens uses executable Gemini capability independently of directory-bearing
+status. Utility and independent Images routes use their actual public roots;
+Responses shares `/ai/openai`, including `/responses`.
+
+Each cell and input shape has separate ordinary/streaming flags. Independent
+Images-to-Gemini bridging is synchronous, while native Gemini image output is a
+Conversation shape that requires explicit image-output capability and a legal
+GenerateContent candidate. The projection grants no hosted-image tool access.
+The fixed paths and exact version strings describe this configuration/access
+snapshot; body planning, Key validity, wallet/admission and upstream reachability
+are checked by actual execution. The query reads no Key or Secret and contacts no
+upstream. Disabled, unauthorized and missing names share a safe 404. See the
+OpenAPI contract for the bounded query and safe response whitelist.
+
+Each displayed direct, suffix or Logical name in the model directory has a
+**Connect** action, including names inside the extra-name menus in both card and
+table views. The dialog queries that exact name, defaults to Conversation or the
+first available operation, and shows only that name's current protocols, shapes
+and ordinary/streaming modes. Language changes regenerate text locally. Copy
+buttons copy the complete code, install or run instructions; the console never
+calls a model or retrieves a real Key for the example.
+
+Closing the dialog, changing the account/role, re-verifying the account, changing
+directory filters/page, or observing an access revision clears its draft and
+aborts pending reads. While open and visible, it rechecks connection conditions
+every sixty seconds; a changed target/access/capability clears the old example
+and shows a safe explanation before an explicit re-read. Hidden tabs pause and
+hide the old code. Late reads and clipboard feedback cannot install stale data
+for a newer name, selection or account. The clipboard API cannot revoke text
+already accepted by the browser. Mobile code panels scroll internally, while the
+selectors and copy/close controls remain accessible.
+
+The [connection example contract and verification](connection-examples.md)
+describes the public roots, supported modes and controlled acceptance scope.
+The pure connection-example generator produces cURL, Python and TypeScript
+text from the selected connection cell, complete name, gateway origin, and the
+selected shape/mode. It makes no request and accepts no Key. Examples always use
+`YOUR_API_KEY`; replace it locally with an issued Key. Ordinary mode is the
+default. Streaming SDK examples consume incremental output, detect missing
+terminal signals, close their stream, and retain trailing usage frames. cURL
+prints frames without buffering and exits when the gateway closes the response.
+
+| Public cell | Python | TypeScript |
+| --- | --- | --- |
+| OpenAI Chat, Responses, Embedding, Images generation/edit | `openai==3.23.0` | `openai@7.27.0` |
+| Anthropic Messages | `anthropic==1.11.0` | `@anthropic-ai/sdk@0.131.0` |
+| Gemini generate/streamGenerate/countTokens | `google-genai==2.27.0` | `@google/genai@2.25.0` |
+| OpenAI Rerank | Python standard-library `urllib` | Node `fetch` |
+
+These SDK versions were checked against the official documentation and registry
+metadata on 2026-10-02 and pinned for isolated verification. They are outside
+frontend product dependencies. See [OpenAI SDKs](https://developers.openai.com/api/docs/libraries),
+[OpenAI image streaming](https://developers.openai.com/api/docs/guides/image-generation#streaming),
+[Anthropic Python SDK](https://platform.claude.com/docs/en/cli-sdks-libraries/sdks/python),
+[Anthropic TypeScript SDK](https://platform.claude.com/docs/en/cli-sdks-libraries/sdks/typescript),
+[Google Python SDK](https://googleapis.github.io/python-genai/), and
+[Google TypeScript SDK](https://googleapis.github.io/js-genai/release_docs/index.html).
+
+All roots are relative to the current browser origin. cURL uses unversioned
+paths. The SDKs use those roots and their existing direct version aliases;
+Gemini explicitly uses `v1beta` once. Its entire public name is encoded as one
+resource component before adding `models/`, including literal dots, slashes,
+quotes, query delimiters and Unicode. This preserves Provider names such as
+`models` and prevents the SDK from treating them as a preexisting resource
+prefix. JSON, POSIX shell and source strings use separate encoding. Images edit
+requires a local PNG named `input.png`; no example fetches an arbitrary image URL.
+Gemini native image output uses its explicit Conversation shape and configured
+response modalities; ordinary text explicitly requests TEXT. Independent hosted
+image tools are outside these templates.
+
+Copy Python to `example.py`, install the exact listed package with
+`python3 -m pip install PACKAGE==VERSION`, then run `python3 example.py`. Copy
+TypeScript to `example.mts`; its generated installation instructions also pin
+`typescript@6.0.2` and `@types/node@24.10.0`. Compile with the displayed NodeNext
+command and run `node dist/example.mjs`. Save cURL as `example.sh` and run
+`sh example.sh` in a POSIX shell. A syntactically valid template remains subject
+to the connection snapshot and the gateway's actual request admission.
+
+The isolated verification environment uses a separate npm lock and a fully
+pinned Python requirements file. Prepare it from the repository root:
+
+```sh
+npm --prefix scripts/connection-examples ci --ignore-scripts
+python3 -m venv scripts/connection-examples/.venv
+scripts/connection-examples/.venv/bin/python -m pip install -r scripts/connection-examples/requirements.txt
+node scripts/check-connection-example-syntax.mjs
+```
+
+The syntax check parses Python and POSIX shell and compiles TypeScript against
+the pinned SDK types. It executes zero generated requests. Run the separate
+execution gate with the same isolated dependencies:
+
+```sh
+node scripts/check-connection-examples.mjs
+```
+
+The gate directly imports the production generator, saves its original text,
+and executes cURL, Python and compiled TypeScript against one loopback mock.
+Only the gateway origin, synthetic Key placeholder and local `input.png` are
+supplied. All 17 ordinary/streaming/native-image selections run in three
+languages for five base/suffix/Logical/adversarial names. It captures actual
+method, URL, authentication, JSON and multipart bytes, checks incremental
+output before terminal frames and transport retention through trailing usage,
+and tests truncated SDK streams and HTTP 429 without automatic retries.
+Artifacts include original/executed source, installation/run instructions,
+stdout/stderr and request/results JSON beneath the ignored
+`scripts/connection-examples/generated` directory. These results establish the
+listed SDKs' gateway wire contract against the controlled mock; they do not
+establish a real Provider's behavior or paid-service reachability.
+
+Public names reject C0/C1 control characters in both the connection API and
+generator, including CR/LF, TAB and NUL. Node's SDK multipart string encoder
+normalizes CR/LF, so admitting these names could change their identity. The
+execution gate rejects them before generating code or making a request.
+Slashes, quotes, Unicode (including Unicode line separators), dots, percent
+signs and command-like text remain data and preserve the entire name. SDKs'
+base64 embedding defaults receive matching IEEE float bytes in the mock and
+are decoded to the expected numeric vector.
+
 Sensitive content edits the signed-in User's policy shared by all their Keys.
 Seven known-format presets start disabled; exact entries support block, custom
 replacement, or stable unsalted SHA-256 markers. The whole draft is saved with
 revision CAS, and backend text preview does not call a Provider or create request
 evidence. Account changes and leaving the page clear plaintext drafts/results.
-The administrator uses this personal page only for their own User. See
+Admin and manager also use this personal page only for their own User. See
 [Sensitive content](sensitive-content.md) for covered fields, exclusions, fixed
 limits, restoration ambiguity and the distinction between policy encryption and
 Artifact storage.
@@ -132,6 +317,48 @@ For deployment and migration, see [Deployment](deployment.md) and
 [User foundation](user-foundation.md). API details, response shapes and errors
 are in [self account OpenAPI](openapi/self-account.openapi.yaml).
 
-Administrator discovery, default model addition, name editing, price simulation
+Admin/manager discovery, default model addition, name editing, price simulation
 and limited batch switches are described in [Model management](model-management.md).
 They require `/api/admin/*` access and are not personal-console operations.
+
+## Safe failure explanations
+
+Retained request errors expose only a closed `category`, fixed `description`
+and `actions`. The browser localizes the codes and never renders the server
+or provider's free text. These errors describe that request at that time;
+they do not establish current Key validity, group access, balance or upstream
+availability. Cancellation does not by itself prove the final charge.
+
+| Historical category | Allowed actions |
+| --- | --- |
+| `CREDENTIAL` | `CHECK_KEYS`, `CONTACT_ADMIN` |
+| `ACCESS` | `VIEW_MODELS`, `CONTACT_ADMIN` |
+| `LIMIT` | `WAIT_AND_RETRY`, `CONTACT_ADMIN` |
+| `BALANCE` | `VIEW_CREDIT`, `CONTACT_ADMIN` |
+| `REQUEST` | `CHECK_REQUEST`, `VIEW_MODELS`, `CONTACT_ADMIN` |
+| `UPSTREAM_TIMEOUT`, `UPSTREAM_LIMIT` | `WAIT_AND_RETRY`, `CONTACT_ADMIN` |
+| `UPSTREAM`, `GATEWAY` | `CONTACT_ADMIN` |
+| `CANCELLED` | `CHECK_REQUEST`, `CONTACT_ADMIN` |
+
+`CHECK_KEYS`, `VIEW_MODELS` and `VIEW_CREDIT` navigate to existing personal
+pages. Key rotation still requires the normal Key page confirmation.
+`CHECK_REQUEST`, `WAIT_AND_RETRY` and `CONTACT_ADMIN` open manual guidance.
+They never submit inference, rotate a Key, send a notification or contact the
+administrator automatically. A new manually submitted inference may be charged.
+Contact guidance displays only the associated owned summary's Request ID;
+without one it explicitly states that no associated ID is available. A URL
+locator is not treated as proof of an association. Missing and foreign record
+locators produce the same safe unavailable response.
+
+Current console read failures use a separate reason contract:
+`CREDENTIAL`, `ACCESS`, `INVALID`, `NOT_FOUND`, `BUSY`, `TIMEOUT` or
+`UNAVAILABLE`. Here `CREDENTIAL` refers to the browser session, not a proxy
+Key. Self-account service errors and statistics busy/timeout responses include
+`error: {reason, actions}`; shared parser/auth errors may carry only their
+existing numeric code. The browser interprets only known numeric codes and
+HTTP statuses, with an unknown envelope falling back to `UNAVAILABLE`.
+The separate reload button retries only the page's read, including the
+read-only statistics POST; it does not resubmit a historical inference.
+Raw messages, arbitrary action URLs, upstream bodies, routes, other Users and
+internal adjustment notes are excluded. See the
+[self error contracts](openapi/self-account.openapi.yaml).

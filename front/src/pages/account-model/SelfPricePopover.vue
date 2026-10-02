@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import SelfErrorNotice from "@/components/account/SelfErrorNotice.vue";
+import { selfQueryReason } from "@/services/selfErrors";
+import type { SelfQueryReason } from "@/services/types/selfErrors";
 import { onBeforeUnmount, ref } from "vue";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
@@ -17,6 +20,7 @@ const open = ref(false);
 const data = ref<SelfModelPrices | null>(null);
 const loading = ref(false);
 const failed = ref(false);
+const failureReason = ref<SelfQueryReason>("UNAVAILABLE");
 let controller: AbortController | null = null;
 let focusTimer: number | null = null;
 
@@ -25,7 +29,7 @@ async function fetchPrice(): Promise<void> {
   const current = new AbortController();
   controller = current;
   data.value = null;
-  failed.value = false;
+  failed.value = false; failureReason.value = "UNAVAILABLE";
   loading.value = true;
   try {
     const result = await getSelfModelPrices(props.modelId, current.signal);
@@ -36,8 +40,8 @@ async function fetchPrice(): Promise<void> {
       return;
     }
     data.value = result;
-  } catch {
-    if (!current.signal.aborted && controller === current) failed.value = true;
+  } catch (failure) {
+    if (!current.signal.aborted && controller === current) { failed.value = true; failureReason.value = selfQueryReason(failure); }
   } finally {
     if (controller === current) { loading.value = false; controller = null; }
   }
@@ -52,6 +56,7 @@ function openOnFocus(): void {
   focusTimer = window.setTimeout(() => { focusTimer = null; openPrice(); }, 0);
 }
 function close(): void {
+  failed.value = false; failureReason.value = "UNAVAILABLE";
   if (focusTimer !== null) { window.clearTimeout(focusTimer); focusTimer = null; }
   controller?.abort(); controller = null; open.value = false; data.value = null; loading.value = false;
 }
@@ -85,7 +90,7 @@ function tierBasisLabel(scene: SelfScenePrice): string | null {
     </PopoverAnchor>
     <PopoverContent class="max-h-[min(80dvh,42rem)] w-[min(52rem,calc(100vw-2rem))] space-y-4 overflow-y-auto p-4" align="end" @open-auto-focus.prevent>
       <p v-if="loading" role="status" class="text-sm text-gray-500">{{ t("common.loading") }}</p>
-      <div v-else-if="failed" role="alert" class="space-y-2 text-sm text-red-700"><p>{{ t("selfModels.priceFailed") }}</p><Button variant="outline" size="sm" @click="fetchPrice">{{ t("common.retry") }}</Button></div>
+      <SelfErrorNotice v-else-if="failed" context="query" :reason="failureReason" :title="t('selfModels.priceFailed')" retry-read @retry="fetchPrice" />
       <template v-else-if="data">
         <p class="text-xs text-gray-500">{{ t("selfModels.quotedAt") }}: {{ formatTimestamp(data.quoted_at, locale) }}</p>
         <section v-for="scene in data.scenes" :key="scene.scene" class="space-y-3 border-t border-gray-100 pt-3">

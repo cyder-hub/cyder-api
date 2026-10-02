@@ -4,7 +4,7 @@ info:
   version: 1.0.0-user-login
   description: >-
     The sole administrator manages downstream Users. Users have their own
-    browser login but cannot access this management API. Each User owns one
+    browser login; ordinary user and manager cannot access account/wallet/Key governance routes in this document. The group-membership routes are documented separately. Each User owns one
     wallet, shared RPM/concurrency policy and many Keys.
     Amounts are integer micros. Success responses use {code: 0, data}.
 servers:
@@ -12,13 +12,69 @@ servers:
 security:
   - managerAccessToken: []
 x-cyder-default-cache-control: no-store
-x-cyder-authorization: Every request joins the access session and current User row and requires role=admin.
+x-cyder-user-schema:
+  migration: 2026-10-01-120000_user_roles
+  orderedSteps: 21
+  roles: [admin, manager, user]
+  roleMutationGuard: manager/user only; advance business revision, credential revision and credential epoch atomically
+  administrator: unique, enabled, immutable role and nondeletable
+  totpOwnership: any enabled User; role conversion preserves the binding
+  retainedData: identity, verifier, encrypted secrets, sessions, wallet, Keys, groups and historical facts
+  upgrade: migration itself does not revoke sessions
+x-cyder-authorization: Every request joins the current User/session/epoch and requires admin for account, wallet and Key governance. Group memberships permit admin or manager through the separate manager-user-group.openapi.yaml contract.
 x-cyder-secret-approval: Sensitive operations consume a one-use ticket bound to the administrator User, session, epoch, and scope.
 x-cyder-admin-authorization: Access JWT plus current User/session/epoch check requires role=admin; ordinary Users receive HTTP 403.
 x-cyder-admin-errors:
   '401': absent, invalid, expired, or revoked access credential
   '403': authenticated User lacks administrator role or required action approval
+x-cyder-roles: [admin]
+x-cyder-security-command-errors:
+  '1540': { status: 400, symbol: USER_SECURITY_INVALID_INPUT }
+  '1541': { status: 409, symbol: USER_SECURITY_REVISION_CONFLICT, conflictKinds: [BUSINESS_REVISION, CREDENTIAL_REVISION] }
+  '1542': { status: 403, symbol: USER_SECURITY_ADMIN_TARGET }
+  '1543': { status: 404, symbol: USER_SECURITY_NOT_FOUND }
+  '1544': { status: 503, symbol: USER_SECURITY_COMMITTED_UNPUBLISHED, committed: true, receipt: safe UserSecurityResult }
+  '1545': { status: 503, symbol: USER_SECURITY_OUTCOME_UNKNOWN, committed: null, action: inspect current User before a new command }
+  '1546': { status: 503, symbol: USER_SECURITY_UNAVAILABLE }
+x-cyder-security-command-cancellation: Before admission a cancelled request has no mutation. After its current admin approval is consumed, the owned command completes the transaction and publication even if the HTTP response is cancelled. No automatic replay on a lost response.
 paths:
+  /api/admin/user/{user_id}/role:
+    parameters: [{ $ref: '#/components/parameters/UserId' }]
+    post:
+      operationId: changeUserRole
+      x-cyder-secret-reauth: user_role_change
+      description: >-
+        Admin only, using its current one-use user_role_change approval.
+        Refuses admin targets and accepts only manager/user. Both versions are
+        checked before no-change. A change preserves business assets and TOTP,
+        advances both revisions and epoch, and revokes all target sessions in
+        one transaction. Old access/refresh, approvals and login/setup/recovery
+        challenges cannot start work after commit. Already-admitted work may
+        finish. No automatic replay; refresh current state before a new command.
+      requestBody: { $ref: '#/components/requestBodies/ChangeUserRole' }
+      responses:
+        '200': { $ref: '#/components/responses/UserSecurityResult' }
+        '409': { $ref: '#/components/responses/UserSecurityError' }
+        '503': { $ref: '#/components/responses/UserSecurityError' }
+        default: { $ref: '#/components/responses/UserSecurityError' }
+  /api/admin/user/{user_id}/totp/clear:
+    parameters: [{ $ref: '#/components/parameters/UserId' }]
+    post:
+      operationId: clearUserTotp
+      x-cyder-secret-reauth: user_totp_clear
+      description: >-
+        Admin only, using its current one-use user_totp_clear approval. Refuses
+        admin targets. Both versions are checked before an unbound no-change.
+        A bound clear deletes the binding and recovery codes, advances both
+        revisions and epoch, and revokes all target sessions atomically. It does
+        not reset the password. Changed=false preserves sessions and current
+        credentials. No automatic replay; inspect current state after failures.
+      requestBody: { $ref: '#/components/requestBodies/ClearUserTotp' }
+      responses:
+        '200': { $ref: '#/components/responses/UserSecurityResult' }
+        '409': { $ref: '#/components/responses/UserSecurityError' }
+        '503': { $ref: '#/components/responses/UserSecurityError' }
+        default: { $ref: '#/components/responses/UserSecurityError' }
   /api/admin/user/defaults:
     get:
       operationId: getUserDefaults
@@ -146,6 +202,8 @@ components:
     UserId: { name: user_id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
     KeyId: { name: key_id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
   requestBodies:
+    ChangeUserRole: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ChangeUserRoleCommand' } } } }
+    ClearUserTotp: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ClearUserTotpCommand' } } } }
     CreateUser: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CreateUser' } } } }
     ResetUserPassword: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ResetUserPasswordCommand' } } } }
     UpdateUser: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UpdateUser' } } } }
@@ -156,6 +214,8 @@ components:
     UpdateKey: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UpdateKey' } } } }
     SetSecret: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/SetSecret' } } } }
   responses:
+    UserSecurityResult: { description: Safe committed changed/no-change result, content: { application/json: { schema: { $ref: '#/components/schemas/UserSecurityEnvelope' } } } }
+    UserSecurityError: { description: Explicit validation, dual-version conflict, target denial, committed publication failure or unknown outcome; never automatically retry, content: { application/json: { schema: { $ref: '#/components/schemas/UserSecurityError' } } } }
     CreatedUser: { description: User and one-time generated password, content: { application/json: { schema: { $ref: '#/components/schemas/CreatedUserEnvelope' } } } }
     ResetUserPassword: { description: One-time generated password and new credential revision, content: { application/json: { schema: { $ref: '#/components/schemas/ResetUserPasswordEnvelope' } } } }
     UserPage: { description: Users, content: { application/json: { schema: { $ref: '#/components/schemas/UserPageEnvelope' } } } }
@@ -171,6 +231,51 @@ components:
     Empty: { description: Revoked, content: { application/json: { schema: { $ref: '#/components/schemas/EmptyEnvelope' } } } }
     Error: { description: Manager authentication, validation, conflict, missing aggregate or runtime failure, content: { application/json: { schema: { $ref: '#/components/schemas/ManagerError' } } } }
   schemas:
+    ChangeUserRoleCommand:
+      type: object
+      additionalProperties: false
+      required: [role, expected_revision, expected_credential_revision, approval_ticket]
+      properties:
+        role: { type: string, enum: [manager, user] }
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+        expected_credential_revision: { type: integer, format: int64, minimum: 0 }
+        approval_ticket: { type: string, format: uuid, writeOnly: true }
+    ClearUserTotpCommand:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, expected_credential_revision, approval_ticket]
+      properties:
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+        expected_credential_revision: { type: integer, format: int64, minimum: 0 }
+        approval_ticket: { type: string, format: uuid, writeOnly: true }
+    UserSecurityResult:
+      type: object
+      additionalProperties: false
+      required: [user_id, role, changed, revision, credential_revision, revoked_sessions]
+      properties:
+        user_id: { type: integer, format: int64, minimum: 1 }
+        role: { type: string, enum: [manager, user] }
+        changed: { type: boolean }
+        revision: { type: integer, format: int64, minimum: 0 }
+        credential_revision: { type: integer, format: int64, minimum: 0 }
+        revoked_sessions: { type: integer, minimum: 0 }
+    UserSecurityEnvelope:
+      type: object
+      required: [code, data]
+      properties:
+        code: { type: integer, const: 0 }
+        data: { $ref: '#/components/schemas/UserSecurityResult' }
+    UserSecurityError:
+      type: object
+      required: [code, msg]
+      properties:
+        code: { type: integer }
+        msg: { type: string }
+        symbol: { type: string, enum: [USER_SECURITY_INVALID_INPUT, USER_SECURITY_REVISION_CONFLICT, USER_SECURITY_ADMIN_TARGET, USER_SECURITY_NOT_FOUND, USER_SECURITY_COMMITTED_UNPUBLISHED, USER_SECURITY_OUTCOME_UNKNOWN, USER_SECURITY_UNAVAILABLE] }
+        conflict_kind: { type: string, enum: [BUSINESS_REVISION, CREDENTIAL_REVISION] }
+        committed: { type: [boolean, 'null'], description: True is a known commit; null is unknown and requires inspection. }
+        user_id: { type: integer, format: int64 }
+        result: { $ref: '#/components/schemas/UserSecurityResult' }
     CreateUser:
       type: object
       additionalProperties: false
@@ -290,7 +395,7 @@ components:
         id: { type: integer, format: int64 }
         username: { type: string }
         nickname: { type: string }
-        role: { type: string, enum: [admin, user] }
+        role: { type: string, enum: [admin, manager, user] }
         has_password: { type: boolean }
         credential_revision: { type: integer, format: int64, minimum: 0 }
         is_enabled: { type: boolean }

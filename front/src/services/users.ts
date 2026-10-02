@@ -4,6 +4,7 @@ import { approvalRequestConfig, runWithManagerReauth, runWithSecretGovernanceRea
 import { collectUserKeyOptions } from "./userKeyOptions";
 import type {
   CreatedUser, CreateUserKeyPayload, CreateUserPayload, ResetUserPasswordResult, UpdateUserKeyPayload, UserDefaults,
+  ExpectedUserSecurityRevisions, UserSecurityMutationResult,
   UpdateUserPayload, User, UserKeyDetail, UserKeyIssued, UserKeyOption, UserKeyPage,
   UserPage, UserPlan, UserPlanPayload, UserSearch,
   UserWalletAdjustment, UserWalletAdjustmentPayload,
@@ -17,7 +18,7 @@ const keyPath = (userId: number, keyId: number) => `${userPath(userId)}/keys/${k
 
 export const listUsers = (params: UserSearch, signal?: AbortSignal): Promise<UserPage> =>
   request.get(root, { params, signal });
-export const getUser = (id: number): Promise<User> => request.get(userPath(id));
+export const getUser = (id: number, signal?: AbortSignal): Promise<User> => request.get(userPath(id), { signal });
 export const getUserDefaults = (): Promise<UserDefaults> => request.get(`${root}/defaults`);
 export const createUser = (payload: CreateUserPayload): Promise<CreatedUser> =>
   runWithManagerReauth("user_create", (ticket) => request.post(root, { ...payload, approval_ticket: ticket }, noCredentialReplay));
@@ -27,9 +28,17 @@ export const resetUserPassword = (id: number, expectedCredentialRevision: number
   }, noCredentialReplay));
 export const updateUser = (id: number, payload: UpdateUserPayload): Promise<User> =>
   request.put(userPath(id), payload);
+export const changeUserRole = (id: number, role: "manager" | "user", expected: ExpectedUserSecurityRevisions): Promise<UserSecurityMutationResult> =>
+  runWithManagerReauth("user_role_change", (ticket) => request.post(`${userPath(id)}/role`, {
+    ...expected, role, approval_ticket: ticket,
+  }, noCredentialReplay));
+export const clearUserTotp = (id: number, expected: ExpectedUserSecurityRevisions): Promise<UserSecurityMutationResult> =>
+  runWithManagerReauth("user_totp_clear", (ticket) => request.post(`${userPath(id)}/totp/clear`, {
+    ...expected, approval_ticket: ticket,
+  }, noCredentialReplay));
 export const adjustUserWallet = (id: number, payload: UserWalletAdjustmentPayload): Promise<UserWalletAdjustment> =>
   request.post(`${userPath(id)}/wallet/adjustments`, payload);
-export const getUserPlan = (id: number): Promise<UserPlan | null> => request.get(`${userPath(id)}/plan`);
+export const getUserPlan = (id: number, signal?: AbortSignal): Promise<UserPlan | null> => request.get(`${userPath(id)}/plan`, { signal });
 export const replaceUserPlan = (id: number, expectedRevision: number, plan: UserPlanPayload): Promise<UserPlan> =>
   request.put(`${userPath(id)}/plan`, { expected_revision: expectedRevision, plan });
 export const disableUserPlan = (id: number, expectedRevision: number): Promise<UserPlan> =>

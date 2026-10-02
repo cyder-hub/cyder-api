@@ -1,4 +1,4 @@
-//! Sole-administrator group model access controls.
+//! Fixed admin/manager group model access controls.
 
 use std::sync::Arc;
 
@@ -114,6 +114,19 @@ async fn create_group(
         .await
         .map_err(error)?;
     Ok(response(group))
+}
+
+async fn member_options(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<GroupListQuery>,
+) -> Result<Response, Response> {
+    Ok(response(
+        state
+            .user_group_admin()
+            .member_options(query.limit.unwrap_or(20), query.offset.unwrap_or(0))
+            .await
+            .map_err(error)?,
+    ))
 }
 
 async fn get_group(
@@ -235,6 +248,7 @@ pub(super) fn create_user_group_router() -> StateRouter {
     create_state_router()
         .route("/user-groups", get(list_groups).post(create_group))
         .route("/user-groups/default", get(get_default).put(set_default))
+        .route("/user-groups/users", get(member_options))
         .route(
             "/user-groups/{group_id}",
             get(get_group).put(update_group).delete(delete_group),

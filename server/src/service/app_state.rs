@@ -352,6 +352,11 @@ impl AppState {
         &self.runtime.user_governance
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn statistics_metrics_for_test(&self) -> &Arc<MetricsService> {
+        &self.services.metrics
+    }
+
     pub(crate) fn metrics(&self) -> &Arc<MetricsService> {
         &self.services.metrics
     }

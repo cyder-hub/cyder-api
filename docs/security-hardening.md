@@ -1,19 +1,22 @@
 # Security Hardening and Acceptance
 
 This is the living security operations contract for the single-administrator
-Cyder gateway. It records the active 1.0-pre-release boundaries after R9.7;
+Cyder gateway with fixed admin/manager/user browser identities. It records
+the active 1.0-pre-release boundaries, including the PRE1-02 identity contract;
 the detailed execution evidence and risk adjudication remain in
-[`task/r9.7-security-hardening.md`](../task/r9.7-security-hardening.md).
+historical `task/r9.7-security-hardening.md` (not included in this checkout).
 
 ## Supported security baseline
 
-- Portable Config supports exactly Container V1 carrying Resource V2.
-  Resource V1 has no production reader, converter, compatibility switch, DTO,
-  or UI path. Both database loaders apply the paired R9.7 increment and remove
-  only V1 receipts while preserving V2 receipts.
-- Cyder is one administrator operating one gateway. Manager sessions and
-  downstream API keys are different trust domains; there is no RBAC, tenant,
-  team, workspace, or end-user portal.
+- Ordinary Portable Config is currently unavailable during channel development.
+  Its five fixed management paths require admin and return authenticated 503
+  before input extraction. No package reader/writer/apply graph remains in the
+  product. R9.7's prior Container V1/Resource V2 behavior below is historical
+  acceptance evidence, not a current import/export capability.
+- Cyder has one immutable admin, fixed manager delegates and ordinary users.
+  Browser sessions and downstream API Keys are separate trust domains; the
+  closed per-operation permission matrix is not editable RBAC. Personal
+  surfaces are User-bound; there are no tenants, teams or workspaces.
 - Stable Secrets come from the selected mode-0600 YAML. They are encrypted at
   rest where their domain requires it, are never added as general environment
   overrides, and are revealed only by an explicitly authorized command.
@@ -44,12 +47,13 @@ Authorization is intentionally operation-specific:
 
 | Operation | Required authorization |
 | --- | --- |
-| Manager list/detail/status and RequestRecord queries | Current Manager session |
-| Artifact metadata, content view, and raw download | Current Manager session only |
-| Portable Inspect | Current Manager session; no package passphrase and no decryption |
-| Portable Export, Preview, and Apply | Current session plus non-expired `secret_governance` reauthentication |
-| API-key create/rotate/reveal/delete and Provider credential reveal | Current session plus non-expired `secret_governance` reauthentication |
-| Ordinary non-secret mutations | Current Manager session unless their own contract states otherwise |
+| Global operational reads, saved Artifact metadata/body/download | Current admin or manager session |
+| Provider/Model/Logical/Request Patch/pricing/Group and membership operations | Current admin or manager session and normal owner/revision guards |
+| Upstream credential plaintext reveal | Current admin or manager plus own one-use secret_governance approval |
+| Account/role/other-User TOTP, wallet/plan/limits/Key and Key-count governance | Current admin; protected commands additionally require their independent approval scope |
+| Formal diagnostics / changing consumer selection | Admin or manager execution / admin-only selection |
+| Own console/Keys/password/TOTP/recovery | Current enabled User and self ownership; protected actions use self reauthentication scopes |
+| Portable fixed unavailable paths | Current admin, then 503 without processing input |
 
 Artifact content deliberately does **not** require the secret-governance
 grant. Adding that prompt would couple evidence access to an unrelated Secret
@@ -75,10 +79,18 @@ referrer, and permissions headers documented in
   current/previous rotation is all-or-nothing; remove the previous key only
   after one successful startup. Logs, Debug values, normal DTOs, configuration
   reports, and errors expose only bounded classifications or masked metadata.
-- Portable Preview is stateless. Apply rechecks the same encrypted package,
-  expected identifiers/fingerprint, clean target, dependency graph, and
-  absolute expiry in one SQLite `BEGIN IMMEDIATE` or PostgreSQL `SERIALIZABLE`
-  transaction. Imported IDs and encrypted Secret tuples are target-local.
+- The historical R9.7 Portable acceptance checked stateless Preview and atomic
+  Apply. Current Portable endpoints do not extract input or execute that flow.
+- All enabled identities may maintain and recover their own TOTP. Role
+  conversion preserves the binding and User ownership, but revokes the target's
+  browser sessions/challenges/tickets. Admin TOTP clear removes another
+  manager/user's binding and recovery codes; password reset preserves TOTP.
+  Dual revisions and independent one-use scopes protect these commands. See
+  [fixed identity permissions](user-foundation.md#fixed-browser-identities-and-permissions).
+- Personal records never return Artifact bodies, Provider messages or internal
+  wallet adjustment notes. Closed error categories/actions and current read
+  reasons localize safe guidance; manual contact uses only an owned record's
+  actual Request ID. Guidance never dispatches inference or sends notifications.
 
 ## Outbound and Artifact boundaries
 
@@ -124,7 +136,7 @@ The full deployment procedure is in [Docker deployment](deployment.md).
 ## Local security verification
 
 These repository scripts are local release evidence tools; R9.7 does not add
-them to CI. Run them with `rtk` as the outer command runner. Reports may contain
+them to CI. The commands below use their native tools. Reports may contain
 component names, counts, versions, paths, and hashes, but never finding source
 lines, Secret matches, credentials, Cookie values, package contents, or
 Artifact bodies.
@@ -132,20 +144,20 @@ Artifact bodies.
 ```bash
 CYDER_R97_IMAGE_REF='set this to the locally built immutable validation image'
 
-rtk python3 scripts/r97-security-scan.py \
+python3 scripts/r97-security-scan.py \
   --image "$CYDER_R97_IMAGE_REF" \
   --output-dir /tmp/cyder-r97-scan
 
-rtk python3 scripts/r97-security-runtime.py \
+python3 scripts/r97-security-runtime.py \
   --layout both \
   --image "$CYDER_R97_IMAGE_REF" \
   --output-dir /tmp/cyder-r97-runtime \
   --keep-for-browser
 
-rtk node front/tests/browser/r9-7-security-smoke.mjs \
+node front/tests/browser/r9-7-security-smoke.mjs \
   --environment /tmp/cyder-r97-runtime/browser-environment.json
 
-rtk python3 scripts/r97-security-runtime.py \
+python3 scripts/r97-security-runtime.py \
   --cleanup \
   --output-dir /tmp/cyder-r97-runtime
 ```
@@ -182,7 +194,7 @@ reports and deliberately body-free screenshots may be retained.
   owns the actual final pre-1.0 rebase, unique formal baselines, release
   metadata/signing workflow, and source-to-release-image consistency.
 - Manager authentication hardening remains bounded to the current single-admin
-  model. Do not infer RBAC, user management, teams, workspaces, a security-audit
+  model. Do not infer editable RBAC, additional admin identities, teams, workspaces, a security-audit
   product, generic SSRF policy, or a WAF from this work.
 
 ## Reporting a suspected regression

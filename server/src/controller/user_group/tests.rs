@@ -183,7 +183,7 @@ async fn admin_routes_guard_group_commands_and_publish_new_user_membership() {
         .unwrap();
     let user_access = match login {
         PasswordLoginResult::Authenticated(tokens) => tokens.access_token,
-        PasswordLoginResult::AdminSecondFactorRequired(_) => panic!("ordinary User requires TOTP"),
+        PasswordLoginResult::SecondFactorRequired(_) => panic!("ordinary User requires TOTP"),
     };
     let membership_path = format!("/api/admin/user/{user_id}/groups");
     let (status, membership, _) =

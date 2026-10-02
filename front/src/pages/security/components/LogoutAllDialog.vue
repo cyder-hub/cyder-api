@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { RouteName } from "@/router/route-names";
-import { ref, watch } from "vue";
+import { onBeforeUnmount, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { Loader2 } from "lucide-vue-next";
 import { useAppI18n } from "@/i18n";
@@ -15,14 +15,15 @@ import {
 } from "@/components/ui/dialog";
 import PasswordField from "@/pages/login/components/PasswordField.vue";
 import TotpField from "@/pages/login/components/TotpField.vue";
-import type { ManagerTotpState } from "@/services/types";
+import type { UserTotpState } from "@/services/types";
 import { logoutAll } from "@/services/auth";
 import { authErrorCode } from "@/services/authErrors";
 import { toastController } from "@/services/uiFeedback";
+import { onAccountScopeChange, onAccountVerificationChange } from "@/services/accountScope";
 
 const props = defineProps<{
   open: boolean;
-  totpState: ManagerTotpState;
+  totpState: UserTotpState;
 }>();
 const emit = defineEmits<{ "update:open": [value: boolean] }>();
 const { t } = useAppI18n();
@@ -33,7 +34,10 @@ const totpCode = ref("");
 const isLoading = ref(false);
 const error = ref<string | null>(null);
 
+let attemptEpoch = 0;
 const reset = () => {
+  attemptEpoch += 1;
+  isLoading.value = false;
   currentPassword.value = "";
   totpCode.value = "";
   error.value = null;
@@ -43,6 +47,11 @@ watch(
   () => props.open,
   () => reset(),
 );
+
+const closeForScope = () => { reset(); emit("update:open", false); };
+const stopScope = onAccountScopeChange(closeForScope);
+const stopVerification = onAccountVerificationChange((state) => { if (state.pending) closeForScope(); });
+onBeforeUnmount(() => { stopScope(); stopVerification(); reset(); });
 
 const handleOpenChange = (open: boolean) => {
   if (!isLoading.value) emit("update:open", open);
@@ -68,20 +77,23 @@ const submit = async () => {
   }
   isLoading.value = true;
   error.value = null;
+  const started = attemptEpoch;
   try {
     await logoutAll(
       currentPassword.value,
       props.totpState === "enabled" ? totpCode.value : undefined,
     );
+    if (started !== attemptEpoch) return;
     toastController.success(t("securityPage.sessions.logoutAllSuccess"));
     emit("update:open", false);
     await router.replace({ name: RouteName.Login });
   } catch (caught) {
+    if (started !== attemptEpoch) return;
     currentPassword.value = "";
     totpCode.value = "";
     error.value = t(errorKeyForCode(authErrorCode(caught)));
   } finally {
-    isLoading.value = false;
+    if (started === attemptEpoch) isLoading.value = false;
   }
 };
 </script>

@@ -6,7 +6,8 @@ use std::{future::Future, sync::Arc};
 use cyder_database::{
     runtime::DatabaseRuntime,
     user_group::{
-        GroupDraft, GroupPage, UserGroupRepository, UserGroupRepositoryError, UserMembership,
+        GroupDraft, GroupPage, GroupUserPage, UserGroupRepository, UserGroupRepositoryError,
+        UserMembership,
     },
 };
 use cyder_domain::user_group::{UserGroup, UserGroupState, UserModelAccessPolicy};
@@ -105,6 +106,14 @@ impl UserGroupAdminService {
         user_id: i64,
     ) -> Result<UserMembership, UserGroupAdminError> {
         Ok(UserGroupRepository::membership(&self.database, user_id).await?)
+    }
+
+    pub(crate) async fn member_options(
+        &self,
+        limit: i64,
+        offset: i64,
+    ) -> Result<GroupUserPage, UserGroupAdminError> {
+        Ok(UserGroupRepository::member_options(&self.database, limit, offset).await?)
     }
 
     pub(crate) async fn create(

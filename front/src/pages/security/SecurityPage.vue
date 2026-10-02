@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { onBeforeRouteLeave } from "vue-router";
 import {
   KeyRound,
@@ -9,24 +9,24 @@ import {
 import { useAppI18n } from "@/i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import RotatePasswordDialog from "@/components/manager/RotatePasswordDialog.vue";
+import ChangePasswordDialog from "@/components/account/ChangePasswordDialog.vue";
 import { getTotpStatus } from "@/services/auth";
-import type { ManagerTotpState, ManagerTotpStatus } from "@/services/types";
+import type { UserTotpState, UserTotpStatus } from "@/services/types";
 import { useAuthStore } from "@/store/authStore";
 import { formatTimestamp } from "@/utils/datetime";
+import { accountVerificationState, currentAccountGeneration, onAccountScopeChange, onAccountVerificationChange } from "@/services/accountScope";
 import LogoutAllDialog from "./components/LogoutAllDialog.vue";
 import TotpDisableDialog from "./components/TotpDisableDialog.vue";
-import TotpSetupDrawer, {
-  type TotpSetupMode,
-} from "./components/TotpSetupDrawer.vue";
+import TotpSetupDrawer from "./components/TotpSetupDrawer.vue";
+import type { TotpSetupMode } from "./selfTotpSetupState";
 import {
-  effectiveManagerTotpState,
-  reconcileManagerTotpStatus,
+  effectiveUserTotpState,
+  reconcileUserTotpStatus,
 } from "./totpStatus";
 
 const { t, locale } = useAppI18n();
 const authStore = useAuthStore();
-const status = ref<ManagerTotpStatus | null>(null);
+const status = ref<UserTotpStatus | null>(null);
 const isLoading = ref(false);
 const loadError = ref(false);
 const setupOpen = ref(false);
@@ -36,9 +36,12 @@ const passwordOpen = ref(false);
 const logoutAllOpen = ref(false);
 const setupDrawer = ref<InstanceType<typeof TotpSetupDrawer> | null>(null);
 let statusReloadPending = false;
+let disposed = false;
+const generation = currentAccountGeneration();
+const current = () => !disposed && generation === currentAccountGeneration() && !accountVerificationState().pending;
 
-const totpState = computed<ManagerTotpState>(
-  () => effectiveManagerTotpState(authStore.totpState, status.value),
+const totpState = computed<UserTotpState>(
+  () => effectiveUserTotpState(authStore.totpState, status.value),
 );
 
 const stateBadgeClass = computed(() => {
@@ -59,6 +62,7 @@ const enabledAt = computed(() => {
 });
 
 const loadStatus = async () => {
+  if (!current()) return;
   if (isLoading.value) {
     statusReloadPending = true;
     return;
@@ -66,15 +70,17 @@ const loadStatus = async () => {
   isLoading.value = true;
   loadError.value = false;
   try {
-    status.value = reconcileManagerTotpStatus(
+    const loaded = await getTotpStatus();
+    if (!current()) return;
+    status.value = reconcileUserTotpStatus(
       authStore.totpState,
-      await getTotpStatus(),
+      loaded,
     );
   } catch {
-    loadError.value = true;
+    if (current()) { loadError.value = true; authStore.setTotpState("unavailable"); }
   } finally {
     isLoading.value = false;
-    if (statusReloadPending) {
+    if (statusReloadPending && current()) {
       statusReloadPending = false;
       void loadStatus();
     }
@@ -89,7 +95,6 @@ const openSetup = (mode: TotpSetupMode) => {
 const handleSetupCompleted = () => {
   status.value = {
     enabled: true,
-    enabled_at: Math.floor(Date.now() / 1_000),
   };
   authStore.setTotpState("enabled");
 };
@@ -102,7 +107,7 @@ const handleDisableCompleted = () => {
 watch(
   () => authStore.totpState,
   (state) => {
-    status.value = reconcileManagerTotpStatus(state, status.value);
+    status.value = reconcileUserTotpStatus(state, status.value);
   },
 );
 watch(
@@ -119,18 +124,25 @@ watch(
 );
 
 onMounted(loadStatus);
-onBeforeRouteLeave(() => {
+const closeSecurity = () => {
   setupDrawer.value?.reset();
   setupOpen.value = false;
   disableOpen.value = false;
   passwordOpen.value = false;
   logoutAllOpen.value = false;
-});
+};
+const stopScope = onAccountScopeChange(() => { closeSecurity(); status.value = null; });
+const stopVerification = onAccountVerificationChange((state) => { if (state.pending) closeSecurity(); });
+onBeforeRouteLeave(closeSecurity);
+onBeforeUnmount(() => { disposed = true; closeSecurity(); stopScope(); stopVerification(); });
 </script>
 
 <template>
   <section id="security" class="flex flex-col gap-4 scroll-mt-6">
-    <h2 class="text-base font-semibold text-foreground">{{ t("securityPage.title") }}</h2>
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <h2 class="text-base font-semibold text-foreground">{{ t("securityPage.title") }}</h2>
+      <Button variant="outline" size="sm" :disabled="isLoading" @click="loadStatus">{{ t("common.refresh") }}</Button>
+    </div>
       <div
         v-if="loadError"
         class="text-sm text-destructive"
@@ -238,7 +250,7 @@ onBeforeRouteLeave(() => {
       v-model:open="disableOpen"
       @completed="handleDisableCompleted"
     />
-    <RotatePasswordDialog
+    <ChangePasswordDialog
       v-model:open="passwordOpen"
       :totp-state="totpState"
     />

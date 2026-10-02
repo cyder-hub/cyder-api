@@ -13,10 +13,13 @@ import SettingsCostAnalysisSection from "./components/SettingsCostAnalysisSectio
 import SettingsFxSection from "./components/SettingsFxSection.vue";
 import SettingsModelDiagnosticsSection from "./components/SettingsModelDiagnosticsSection.vue";
 import SettingsUserKeyPolicySection from "./components/SettingsUserKeyPolicySection.vue";
+import { useAuthStore } from "@/store/authStore";
+import { mayPerformUserOperation } from "@/router/management-permissions";
 
 const { t } = useI18n();
 const route = useRoute();
 const router = useRouter();
+const auth = useAuthStore();
 
 async function revealSection() {
   await nextTick();
@@ -40,12 +43,12 @@ onMounted(revealSection);
 
     <main class="min-h-0 flex-1 overflow-y-auto">
       <div class="mx-auto flex w-full max-w-4xl flex-col gap-10 px-4 py-6 sm:px-6 sm:py-10">
-        <SecurityPage />
-        <SettingsModelDiagnosticsSection />
-        <SettingsUserKeyPolicySection />
+        <SecurityPage v-if="mayPerformUserOperation(auth.subject, 'SELF_TOTP')" />
+        <SettingsModelDiagnosticsSection v-if="mayPerformUserOperation(auth.subject, 'DIAGNOSTICS_SETTINGS_READ')" />
+        <SettingsUserKeyPolicySection v-if="mayPerformUserOperation(auth.subject, 'KEY_POLICY_MANAGEMENT')" />
         <SettingsCostAnalysisSection />
         <SettingsFxSection />
-        <PortableConfigSettingsSection />
+        <PortableConfigSettingsSection v-if="mayPerformUserOperation(auth.subject, 'SYSTEM_GOVERNANCE')" />
       </div>
     </main>
   </div>

@@ -12,12 +12,14 @@ use cyder_database::{
 use cyder_domain::credit::format_picos_decimal;
 use serde::Serialize;
 
+use super::safe_error::{SelfRecordError, record_error as public_error};
 use super::{SelfAccountError, SelfAccountService, SelfSubject};
 mod wallet_pricing;
 use wallet_pricing::SelfWalletPricingComponent;
 
 #[derive(Clone, Debug)]
 pub(crate) struct SelfRecordFilters {
+    pub api_key_id: Option<i64>,
     pub model_id: Option<i64>,
     pub logical_model_id: Option<i64>,
     pub status: Option<String>,
@@ -57,12 +59,6 @@ pub(crate) struct SelfRecordSummary {
     pub first_token_after_ms: Option<i64>,
     pub usage: SelfRecordUsage,
     pub consumption: SelfRecordConsumption,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub(crate) struct SelfRecordError {
-    pub category: &'static str,
-    pub description: &'static str,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -137,6 +133,7 @@ impl SelfAccountService {
             &self.database,
             subject.user_id(),
             UserRequestFiltersV1 {
+                api_key_id: filters.api_key_id,
                 request_id: None,
                 model_id: filters.model_id,
                 logical_model_id: filters.logical_model_id,
@@ -312,42 +309,6 @@ fn project_summary(raw: UserRequestRawV1) -> SelfRecordSummary {
     }
 }
 
-fn public_error(status: &str, code: Option<&str>) -> Option<SelfRecordError> {
-    let (category, description) = match status {
-        "SUCCESS" => return None,
-        "CANCELLED" => ("CANCELLED", "The request was cancelled."),
-        "ERROR" => match code.unwrap_or("") {
-            "authentication_error" | "api_key_disabled_error" | "api_key_expired_error" => {
-                ("CREDENTIAL", "The request credential was unavailable.")
-            }
-            "permission_error" => ("ACCESS", "The request was not permitted."),
-            "rate_limit_error" | "concurrency_limit_error" | "quota_exhausted_error" => {
-                ("LIMIT", "A request limit was reached.")
-            }
-            "credit_balance_exhausted" => ("BALANCE", "Available credit was insufficient."),
-            "invalid_request_error"
-            | "request_body_too_large_error"
-            | "unsupported_capability_error"
-            | "request_patch_conflict_error" => ("REQUEST", "The request could not be accepted."),
-            "upstream_timeout_error" => ("UPSTREAM_TIMEOUT", "The upstream service timed out."),
-            "upstream_rate_limit_error" => (
-                "UPSTREAM_LIMIT",
-                "The upstream service limited the request.",
-            ),
-            value if value.starts_with("upstream_") => (
-                "UPSTREAM",
-                "The upstream service could not complete the request.",
-            ),
-            _ => ("GATEWAY", "The gateway could not complete the request."),
-        },
-        _ => ("GATEWAY", "The gateway could not complete the request."),
-    };
-    Some(SelfRecordError {
-        category,
-        description,
-    })
-}
-
 fn public_consumption(raw: &UserRequestRawV1) -> SelfRecordConsumption {
     if let Some(delta) = raw.wallet_debit_delta_picos {
         if let (Some(amount), Some(currency)) = (
@@ -455,13 +416,13 @@ mod tests {
             public_error("ERROR", Some("upstream_response_error"))
                 .unwrap()
                 .category,
-            "UPSTREAM"
+            super::super::safe_error::SelfErrorCategory::Upstream
         );
         assert_eq!(
             public_error("ERROR", Some("SECRET_UPSTREAM_TEXT"))
                 .unwrap()
                 .category,
-            "GATEWAY"
+            super::super::safe_error::SelfErrorCategory::Gateway
         );
         assert!(public_error("SUCCESS", Some("server_error")).is_none());
     }

@@ -1,0 +1,4 @@
+# Isolated SDK verification only; not product dependencies.
+openai==3.23.0
+anthropic==1.11.0
+google-genai==2.27.0

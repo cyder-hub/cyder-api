@@ -3,7 +3,7 @@ info:
   title: Cyder Manager User Group API
   version: 1.0.0-user-groups
   description: >-
-    The sole administrator owns model-access groups. Every successful response
+    Admin and manager manage model-access groups and memberships. Every successful response
     uses {code: 0, data}. Group and membership mutations advance the shared
     access revision. A 503 RUNTIME_SYNC_FAILED response means the database
     committed but the process snapshot remains fail-closed; read current state
@@ -17,8 +17,23 @@ servers:
 security:
   - managerAccessToken: []
 x-cyder-default-cache-control: no-store
-x-cyder-authorization: Current User/session/epoch must be valid and role must equal admin.
+x-cyder-authorization: Current User/session/epoch must be valid and role must be admin or manager. Account, wallet, admission-limit and Key governance remain admin-only.
+x-cyder-roles: [admin, manager]
 paths:
+  /api/admin/user-groups/users:
+    get:
+      operationId: listGroupUserOptions
+      description: >-
+        Paginated membership selector with a consistent read snapshot. Includes
+        the caller and other identities. Only the six declared fields are
+        returned; no User detail, wallet, limits, credential or Key data is read.
+        Unknown query parameters are rejected.
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, format: int64, minimum: 1, maximum: 100, default: 20 } }
+        - { name: offset, in: query, schema: { type: integer, format: int64, minimum: 0, default: 0 } }
+      responses:
+        '200': { $ref: '#/components/responses/GroupUserPage' }
+        default: { $ref: '#/components/responses/Error' }
   /api/admin/user-groups:
     get:
       operationId: listUserGroups
@@ -116,6 +131,7 @@ components:
     SetDefault: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/SetDefault' } } } }
     ReplaceMembers: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ReplaceMembers' } } } }
   responses:
+    GroupUserPage: { description: Narrow group member options, content: { application/json: { schema: { $ref: '#/components/schemas/GroupUserPageEnvelope' } } } }
     GroupPage: { description: Page of active or disabled, non-deleted groups, content: { application/json: { schema: { $ref: '#/components/schemas/GroupPageEnvelope' } } } }
     Group: { description: Group state and rules, content: { application/json: { schema: { $ref: '#/components/schemas/GroupEnvelope' } } } }
     GroupState: { description: Group state after logical deletion, content: { application/json: { schema: { $ref: '#/components/schemas/GroupStateEnvelope' } } } }
@@ -123,6 +139,30 @@ components:
     Membership: { description: User membership and access revision, content: { application/json: { schema: { $ref: '#/components/schemas/MembershipEnvelope' } } } }
     Error: { description: Authentication, validation, conflict or fail-closed runtime error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
   schemas:
+    GroupUserOption:
+      type: object
+      additionalProperties: false
+      required: [user_id, username, nickname, is_enabled, role, group_ids]
+      properties:
+        user_id: { type: integer, format: int64, minimum: 1 }
+        username: { type: string }
+        nickname: { type: string }
+        is_enabled: { type: boolean }
+        role: { type: string, enum: [admin, manager, user] }
+        group_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
+    GroupUserPage:
+      type: object
+      additionalProperties: false
+      required: [items, total]
+      properties:
+        items: { type: array, maxItems: 100, items: { $ref: '#/components/schemas/GroupUserOption' } }
+        total: { type: integer, format: int64, minimum: 0 }
+    GroupUserPageEnvelope:
+      type: object
+      required: [code, data]
+      properties:
+        code: { type: integer, const: 0 }
+        data: { $ref: '#/components/schemas/GroupUserPage' }
     GroupAction: { type: string, enum: [ALLOW, DENY] }
     GroupTarget:
       type: object

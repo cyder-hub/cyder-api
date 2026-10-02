@@ -14,6 +14,7 @@ import { useAuthStore } from "@/store/authStore";
 import { logout } from "@/services/auth";
 import { toastController } from "@/services/uiFeedback";
 import { setStoredAppLocale } from "@/i18n";
+import { mayEnterManagementRoute } from "@/router/management-permissions";
 
 const { t, locale } = useI18n();
 const route = useRoute();
@@ -59,10 +60,10 @@ async function handleLogout() {
         <DropdownMenuItem v-if="route.name !== RouteName.AccountProfile" @select="router.push({ name: RouteName.AccountProfile })">
           <UserRound />{{ t("account.title") }}
         </DropdownMenuItem>
-        <DropdownMenuItem v-if="auth.subject?.role === 'admin' && !route.matched.some((record) => record.meta.requiresAdmin)" @select="router.push({ name: RouteName.Dashboard })">
+        <DropdownMenuItem v-if="mayEnterManagementRoute(auth.subject, true, RouteName.Dashboard) && !route.matched.some((record) => record.meta.requiresManagement)" @select="router.push({ name: RouteName.Dashboard })">
           <Shield />{{ t("account.enterAdmin") }}
         </DropdownMenuItem>
-        <DropdownMenuItem v-if="auth.subject?.role === 'admin' && route.name !== RouteName.Settings" @select="router.push({ name: RouteName.Settings })">
+        <DropdownMenuItem v-if="mayEnterManagementRoute(auth.subject, true, RouteName.Settings) && route.name !== RouteName.Settings" @select="router.push({ name: RouteName.Settings })">
           <Settings />{{ t("settingsPage.title") }}
         </DropdownMenuItem>
       </DropdownMenuGroup>

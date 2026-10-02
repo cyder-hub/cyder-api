@@ -318,12 +318,12 @@ try {
   const confirmedTotp = await totpRequest("/api/auth/login/totp", { login_challenge: totpLogin.data.login_challenge, totp_code: totpCode("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP") });
   assert.equal(confirmedTotp.status, 200, "migrated legacy TOTP must authenticate");
   assert.equal(confirmedTotp.data.subject.role, "admin");
-  const recovery = await totpRequest("/api/auth/recovery/start", { password: adminPassword, recovery_code: "ABCD23456789ABCDEFGH" });
+  const recovery = await totpRequest("/api/auth/recovery/start", { username: "admin", password: adminPassword, recovery_code: "ABCD23456789ABCDEFGH" });
   assert.equal(recovery.status, 200, "migrated legacy recovery verifier must authenticate");
   const completedRecovery = await totpRequest("/api/auth/recovery/confirm", { setup_challenge: recovery.data.setup_challenge, totp_code: totpCode(recovery.data.manual_secret) });
   assert.equal(completedRecovery.status, 200);
   assert.equal(completedRecovery.data.recovery_codes.length, 10);
-  assert.equal((await totpRequest("/api/auth/recovery/start", { password: adminPassword, recovery_code: "ABCD23456789ABCDEFGH" })).status, 401, "legacy recovery code must be one-use");
+  assert.equal((await totpRequest("/api/auth/recovery/start", { username: "admin", password: adminPassword, recovery_code: "ABCD23456789ABCDEFGH" })).status, 401, "legacy recovery code must be one-use");
   assert.equal(serverLog.includes("ABCD23456789ABCDEFGH"), false, "recovery code must not enter logs");
   console.log(JSON.stringify({ passed: true, source_markers: before.markers.length, target_markers: after.markers.length, retained_users: before.users.length, retained_keys: before.keys.length, retained_records: before.records[0][0], fixed_routes: true, historical_reset: true, created_once: true, admin_user_mobile: true, management_forbidden: 12, two_tabs_no_broadcast: true, self_password: true, disable_reenable: true, restart: true, migrated_totp: true, migrated_recovery: true }));
 } catch (error) {

@@ -32,6 +32,9 @@ pub(crate) fn plan_display_buckets(
     timezone: StatisticsTimezone,
     granularity: StatisticsGranularity,
 ) -> Result<Vec<StatisticsBucket>, StatisticsPlanError> {
+    if range.start_ms == range.end_ms && range.start_ms >= 0 {
+        return Ok(Vec::new());
+    }
     let tz = timezone.timezone();
     let first = tz
         .timestamp_millis_opt(range.start_ms)
@@ -172,11 +175,56 @@ fn calendar_midnight(tz: chrono_tz::Tz, date: NaiveDate) -> Result<i64, Statisti
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cyder_domain::statistics::self_statistics::SelfStatisticsPreset;
 
     fn ms(value: &str) -> i64 {
         chrono::DateTime::parse_from_rfc3339(value)
             .unwrap()
             .timestamp_millis()
+    }
+
+    #[test]
+    fn personal_presets_reuse_exact_display_buckets_with_bounded_dst_and_month_series() {
+        for (zone, now) in [
+            ("Asia/Shanghai", "2024-03-01T12:30:45+08:00"),
+            ("America/New_York", "2024-03-11T12:30:45-04:00"),
+            ("America/New_York", "2024-11-04T12:30:45-05:00"),
+        ] {
+            let timezone = StatisticsTimezone::parse(zone).unwrap();
+            for preset in SelfStatisticsPreset::ALL {
+                let range = preset.resolve(timezone, ms(now)).unwrap();
+                let buckets =
+                    plan_display_buckets(range, timezone, StatisticsGranularity::for_range(range))
+                        .unwrap();
+                assert!(!buckets.is_empty());
+                assert!(buckets.len() <= MAX_STATISTICS_POINTS);
+                assert_eq!(buckets.first().unwrap().start_ms, range.start_ms);
+                assert_eq!(buckets.last().unwrap().end_ms, range.end_ms);
+                assert_eq!(
+                    buckets
+                        .iter()
+                        .map(|bucket| bucket.end_ms - bucket.start_ms)
+                        .sum::<i64>(),
+                    range.span_ms(),
+                );
+                assert!(
+                    buckets
+                        .windows(2)
+                        .all(|pair| pair[0].end_ms == pair[1].start_ms)
+                );
+            }
+        }
+        let timezone = StatisticsTimezone::parse("Asia/Shanghai").unwrap();
+        let midnight = ms("2024-03-01T00:00:00+08:00");
+        for preset in [SelfStatisticsPreset::Today, SelfStatisticsPreset::ThisMonth] {
+            let range = preset.resolve(timezone, midnight).unwrap();
+            assert_eq!(range.start_ms, range.end_ms);
+            assert!(
+                plan_display_buckets(range, timezone, StatisticsGranularity::for_range(range))
+                    .unwrap()
+                    .is_empty()
+            );
+        }
     }
 
     #[test]

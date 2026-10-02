@@ -24,6 +24,76 @@ async fn empty_database_completes_without_fabricating_freshness_or_lag() {
     database.runtime().close_and_drain().await;
 }
 
+#[tokio::test]
+async fn sqlite_unsupported_epoch_cannot_look_ready_or_clear_existing_projection() {
+    use cyder_database::statistics::StatisticsBucketRange;
+    use cyder_domain::statistics::{MoneyMetric, StatisticsFilters};
+
+    let database = TestDatabase::new_sqlite_default("statistics-unsupported-epoch.sqlite").await;
+    database.execute_batch(FIXTURE_SQL).await.unwrap();
+    StatisticsRepository::ingest_request_participation(&database, 1001, 121000)
+        .await
+        .unwrap();
+    let before = StatisticsRepository::lifetime(&database).await.unwrap();
+    database
+        .execute_batch(format!(
+            "UPDATE statistics_rebuild_state SET schema_epoch={} WHERE id=1",
+            database.statistics_schema_epoch() + 1
+        ))
+        .await
+        .unwrap();
+    assert!(
+        StatisticsRepository::projection_status(&database)
+            .await
+            .is_err()
+    );
+    assert!(
+        StatisticsRepository::scan_rebuild_batch(&database, 1, 121001)
+            .await
+            .is_err()
+    );
+    assert!(
+        StatisticsRepository::start_full_rebuild(&database, 121001)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        StatisticsRepository::lifetime(&database).await.unwrap(),
+        before
+    );
+    assert!(
+        StatisticsRepository::request_snapshot(
+            &database,
+            0,
+            180000,
+            StatisticsFilters::default(),
+            MoneyMetric::Valuation,
+            vec![StatisticsBucketRange {
+                start_ms: 0,
+                end_ms: 180000
+            }],
+            5,
+        )
+        .await
+        .is_err()
+    );
+    database
+        .execute_batch(format!(
+            "UPDATE statistics_rebuild_state SET schema_epoch={} WHERE id=1",
+            database.statistics_schema_epoch()
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        StatisticsRepository::projection_status(&database)
+            .await
+            .unwrap()
+            .schema_epoch,
+        database.statistics_schema_epoch()
+    );
+    database.runtime().close_and_drain().await;
+}
+
 async fn drain_pending(database: &TestDatabase, now: i64) {
     for _ in 0..8 {
         let items = StatisticsRepository::pending_items(database, 500)

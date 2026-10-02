@@ -9,6 +9,8 @@ use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub mod self_statistics;
+
 use crate::{
     cost::accounting::{CostAttribution, RetainedAccountingPolicy},
     enums::{DownstreamProtocol, RequestOperation, RequestRecordStatus},
@@ -195,6 +197,16 @@ impl StatisticsRange {
         timezone: StatisticsTimezone,
         snapshot_ms: i64,
     ) -> Result<Self, StatisticsTimeError> {
+        Self::preset_bounds(preset, timezone, snapshot_ms)?.validate(snapshot_ms)
+    }
+
+    // Personal today/month may be empty at the exact first local midnight.
+    // Keep the operator's existing non-empty validation in from_preset.
+    fn preset_bounds(
+        preset: StatisticsPreset,
+        timezone: StatisticsTimezone,
+        snapshot_ms: i64,
+    ) -> Result<Self, StatisticsTimeError> {
         let now = timezone
             .0
             .timestamp_millis_opt(snapshot_ms)
@@ -231,7 +243,10 @@ impl StatisticsRange {
             StatisticsPreset::LastMonth => timezone.midnight(first_this_month)?,
             _ => snapshot_ms,
         };
-        Self::try_new(timezone.midnight(start_date)?, end_ms, snapshot_ms)
+        Ok(Self {
+            start_ms: timezone.midnight(start_date)?,
+            end_ms,
+        })
     }
 }
 

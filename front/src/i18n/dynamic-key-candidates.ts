@@ -72,6 +72,13 @@ export const DYNAMIC_I18N_KEY_SOURCES = [
     valueSource: "front/src/pages/account-record/SelfRecordPage.vue",
   },
   {
+    id: "self-connection-errors-and-shapes",
+    keyTemplates: ["selfConnection.errors.{error}", "selfConnection.shapes.{shape}"],
+    values: ["failed", "unavailable", "changed", "TEXT", "TEXT_DOCUMENTS", "IMAGE_PROMPT", "LOCAL_IMAGE", "GEMINI_IMAGE"],
+    placeholders: { error: ["failed", "unavailable", "changed"], shape: ["TEXT", "TEXT_DOCUMENTS", "IMAGE_PROMPT", "LOCAL_IMAGE", "GEMINI_IMAGE"] },
+    valueSource: "front/src/pages/account-model/SelfConnectionGuide.vue",
+  },
+  {
     id: "self-model-price-status",
     keyTemplates: ["selfModels.priceStatus.{status}"],
     values: ["FREE", "METERED", "PRICE_UNAVAILABLE"],
@@ -317,6 +324,10 @@ export const DYNAMIC_I18N_KEY_SOURCES = [
     },
     valueSource: "Model channel summary",
   },
+  { id: "self-errors-history", keyTemplates: ["selfErrors.history.{code}"], values: ["CREDENTIAL", "ACCESS", "LIMIT", "BALANCE", "REQUEST", "UPSTREAM_TIMEOUT", "UPSTREAM_LIMIT", "UPSTREAM", "GATEWAY", "CANCELLED"], placeholders: { code: ["CREDENTIAL", "ACCESS", "LIMIT", "BALANCE", "REQUEST", "UPSTREAM_TIMEOUT", "UPSTREAM_LIMIT", "UPSTREAM", "GATEWAY", "CANCELLED"] }, valueSource: "Closed self error codes" },
+  { id: "self-errors-query", keyTemplates: ["selfErrors.query.{code}"], values: ["CREDENTIAL", "ACCESS", "INVALID", "NOT_FOUND", "BUSY", "TIMEOUT", "UNAVAILABLE"], placeholders: { code: ["CREDENTIAL", "ACCESS", "INVALID", "NOT_FOUND", "BUSY", "TIMEOUT", "UNAVAILABLE"] }, valueSource: "Closed self error codes" },
+  { id: "self-errors-actions", keyTemplates: ["selfErrors.actions.{code}"], values: ["CHECK_KEYS", "VIEW_MODELS", "VIEW_CREDIT", "CHECK_REQUEST", "WAIT_AND_RETRY", "CONTACT_ADMIN"], placeholders: { code: ["CHECK_KEYS", "VIEW_MODELS", "VIEW_CREDIT", "CHECK_REQUEST", "WAIT_AND_RETRY", "CONTACT_ADMIN"] }, valueSource: "Closed self error codes" },
+  { id: "self-errors-help", keyTemplates: ["selfErrors.help.{code}"], values: ["CHECK_KEYS", "VIEW_MODELS", "VIEW_CREDIT", "CHECK_REQUEST", "WAIT_AND_RETRY", "CONTACT_ADMIN"], placeholders: { code: ["CHECK_KEYS", "VIEW_MODELS", "VIEW_CREDIT", "CHECK_REQUEST", "WAIT_AND_RETRY", "CONTACT_ADMIN"] }, valueSource: "Closed self error codes" },
 ] as const satisfies readonly DynamicI18nKeySource[];
 
 export const DYNAMIC_I18N_FALLBACK_EXCEPTIONS =

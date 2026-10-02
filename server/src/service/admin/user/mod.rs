@@ -285,6 +285,23 @@ pub struct UserAdminService {
 
 impl UserAdminService {
     #[cfg(not(test))]
+    pub(crate) async fn mutate_user_security(
+        &self,
+        access_token: &str,
+        approval_ticket: uuid::Uuid,
+        user_id: i64,
+        expected: cyder_domain::user::ExpectedUserRevisions,
+        command: crate::service::auth::UserSecurityCommand,
+    ) -> Result<
+        crate::service::auth::UserSecurityResponse,
+        crate::service::auth::UserSecurityMutationError,
+    > {
+        self.auth
+            .mutate_user_security(access_token, approval_ticket, user_id, expected, command)
+            .await
+    }
+
+    #[cfg(not(test))]
     pub fn default_currency(&self) -> AccountCurrency {
         self.auth.default_currency()
     }

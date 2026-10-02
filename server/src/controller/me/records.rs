@@ -30,6 +30,7 @@ enum RequestSource {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RecordQuery {
+    api_key_id: Option<i64>,
     model_id: Option<i64>,
     logical_model_id: Option<i64>,
     status: Option<RequestRecordStatus>,
@@ -64,6 +65,7 @@ pub(super) async fn list(
         Err(_) => return invalid_request(),
     };
     let filters = SelfRecordFilters {
+        api_key_id: query.api_key_id,
         model_id: query.model_id,
         logical_model_id: query.logical_model_id,
         status: query.status.map(|value| value.as_str().to_owned()),

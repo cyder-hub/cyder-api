@@ -30,12 +30,18 @@ import { buildUserUpdate } from "./userState";
 import UserKeyDialog from "./UserKeyDialog.vue";
 import OneTimeUserPasswordDialog from "./OneTimeUserPasswordDialog.vue";
 import UserGroupMembershipSection from "@/pages/user-group/UserGroupMembershipSection.vue";
+import UserSecuritySection from "./UserSecuritySection.vue";
+import { AccountScopeSupersededError, currentAccountGeneration, onAccountScopeChange } from "@/services/accountScope";
 
 const { t, locale } = useI18n();
 const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
+const generation = currentAccountGeneration();
+let disposed = false;
+let detailController: AbortController | null = null;
 const userId = computed(() => Number(route.params.id));
+const isCurrent = (id: number) => !disposed && generation === currentAccountGeneration() && id === userId.value;
 const user = ref<User | null>(null);
 const plan = ref<UserPlan | null>(null);
 const keys = ref<UserKeyPage>({ items: [], total: 0 });
@@ -119,42 +125,66 @@ function syncUser(value: User) {
   concurrency.value = value.max_concurrent_requests === null ? "" : String(value.max_concurrent_requests);
 }
 async function load() {
+  const id = userId.value;
+  if (disposed || generation !== currentAccountGeneration()) return;
+  detailController?.abort();
+  const controller = new AbortController();
+  detailController = controller;
   usageController?.abort();
   usage.value = null;
   if (!Number.isSafeInteger(userId.value) || userId.value <= 0) { error.value = t("userPage.invalidUserLink"); loading.value = false; return; }
   loading.value = true; error.value = null;
   try {
-    const [nextUser, nextPlan, nextKeys] = await Promise.all([getUser(userId.value), getUserPlan(userId.value), listUserKeys(userId.value, KEY_PAGE_SIZE, keyPage.value * KEY_PAGE_SIZE)]);
+    const [nextUser, nextPlan, nextKeys] = await Promise.all([getUser(id, controller.signal), getUserPlan(id, controller.signal), listUserKeys(id, KEY_PAGE_SIZE, keyPage.value * KEY_PAGE_SIZE, controller.signal)]);
+    if (!isCurrent(id) || controller.signal.aborted || nextUser.id !== id) return;
     syncUser(nextUser); plan.value = nextPlan; keys.value = nextKeys;
     void loadUsage(nextUser.id);
     const linked = typeof route.query.key_id === "string" && /^[1-9]\d*$/.test(route.query.key_id) ? Number(route.query.key_id) : null;
     if (linked && Number.isSafeInteger(linked)) await openKey(linked);
-  } catch (cause) { error.value = normalizeError(cause, t("common.unknownError")).message; }
-  finally { loading.value = false; }
+  } catch (cause) { if (isCurrent(id) && !controller.signal.aborted) error.value = normalizeError(cause, t("common.unknownError")).message; }
+  finally { if (isCurrent(id) && !controller.signal.aborted) loading.value = false; }
 }
-async function reloadUser() { syncUser(await getUser(userId.value)); }
-async function reloadKeys() { keys.value = await listUserKeys(userId.value, KEY_PAGE_SIZE, keyPage.value * KEY_PAGE_SIZE); }
+async function reloadUser(id = userId.value): Promise<void> {
+  if (!isCurrent(id)) throw new AccountScopeSupersededError();
+  const next = await getUser(id);
+  if (!isCurrent(id) || next.id !== id) throw new AccountScopeSupersededError();
+  syncUser(next);
+}
+async function reloadKeys() {
+  const id = userId.value;
+  const result = await listUserKeys(id, KEY_PAGE_SIZE, keyPage.value * KEY_PAGE_SIZE);
+  if (!isCurrent(id)) throw new AccountScopeSupersededError();
+  keys.value = result;
+}
 async function saveUser() {
   if (!user.value) return;
+  const id = user.value.id;
   let payload;
   try { payload = buildUserUpdate({ revision: user.value.revision, nickname: nickname.value, isEnabled: user.value.role === "admin" ? true : enabled.value, rpm: rpm.value, concurrency: concurrency.value }); }
   catch (cause) { toastController.error(t(cause instanceof Error && cause.message === "INVALID_LIMIT" ? "userPage.invalidLimit" : "userPage.invalidNickname")); return; }
   busy.value = true;
-  try { syncUser(await updateUser(userId.value, payload)); toastController.success(t(payload.is_enabled ? "userPage.userEnabledSaved" : "userPage.userDisabledSaved")); }
-  catch (cause) { toastController.error(normalizeError(cause, t("common.unknownError")).message); }
+  try {
+    const result = await updateUser(id, payload);
+    if (!isCurrent(id) || result.id !== id) return;
+    syncUser(result); toastController.success(t(payload.is_enabled ? "userPage.userEnabledSaved" : "userPage.userDisabledSaved"));
+  }
+  catch (cause) { if (isCurrent(id)) toastController.error(normalizeError(cause, t("common.unknownError")).message); }
   finally { busy.value = false; }
 }
 async function resetPassword() {
   if (!user.value || user.value.role === "admin") return;
+  const target = user.value;
   busy.value = true;
   resetError.value = false;
   try {
-    const result = await resetUserPassword(user.value.id, user.value.credential_revision);
+    const result = await resetUserPassword(target.id, target.credential_revision);
+    if (!isCurrent(target.id)) return;
     issuedPassword.value = result.password;
     resetOutcomeUnknown.value = false;
     try { await reloadUser(); }
     catch { resetError.value = true; }
   } catch (cause) {
+    if (!isCurrent(target.id)) return;
     if (!isManagerReauthCancelled(cause)) {
       resetOutcomeUnknown.value = true;
       try { await reloadUser(); resetError.value = false; }
@@ -169,36 +199,43 @@ async function refreshPasswordStatus() {
 function closeIssuedPassword() { issuedPassword.value = null; }
 function openWallet() { operationId.value = newCreditOperationId(); adjustmentOperation.value = "ADD"; adjustmentAmount.value = ""; adjustmentReason.value = ""; walletOpen.value = true; }
 async function adjustWallet() {
+  const id = userId.value;
   let payload;
   try { payload = buildCreditAdjustmentPayload({ operationId: operationId.value, operation: adjustmentOperation.value, amount: adjustmentAmount.value, reason: adjustmentReason.value }); }
   catch { toastController.error(t("userPage.invalidAdjustment")); return; }
   busy.value = true;
-  try { await adjustUserWallet(userId.value, payload); await reloadUser(); walletOpen.value = false; toastController.success(t("userPage.walletUpdated")); }
-  catch (cause) { toastController.error(normalizeError(cause, t("common.unknownError")).message); }
+  try { await adjustUserWallet(id, payload); if (!isCurrent(id)) return; await reloadUser(id); if (!isCurrent(id)) return; walletOpen.value = false; toastController.success(t("userPage.walletUpdated")); }
+  catch (cause) { if (isCurrent(id)) toastController.error(normalizeError(cause, t("common.unknownError")).message); }
   finally { busy.value = false; }
 }
 function openPlan() { planDraft.value = planDraftFromPlan(plan.value); planOpen.value = true; }
 async function savePlan() {
+  const id = userId.value;
   let payload;
   try { payload = buildCreditPlanPayload(planDraft.value); }
   catch { toastController.error(t("userPage.invalidPlan")); return; }
   busy.value = true;
-  try { plan.value = await replaceUserPlan(userId.value, plan.value?.revision ?? 0, payload); await reloadUser(); planOpen.value = false; toastController.success(t("userPage.planSaved")); }
-  catch (cause) { toastController.error(normalizeError(cause, t("common.unknownError")).message); }
+  try { const result = await replaceUserPlan(id, plan.value?.revision ?? 0, payload); if (!isCurrent(id)) return; plan.value = result; await reloadUser(id); if (!isCurrent(id)) return; planOpen.value = false; toastController.success(t("userPage.planSaved")); }
+  catch (cause) { if (isCurrent(id)) toastController.error(normalizeError(cause, t("common.unknownError")).message); }
   finally { busy.value = false; }
 }
 async function disablePlan() {
-  if (!plan.value || !await confirm({ title: t("userPage.disablePlanConfirm"), confirmText: t("userPage.disablePlan") })) return;
+  const id = userId.value;
+  const currentPlan = plan.value;
+  if (!currentPlan || !await confirm({ title: t("userPage.disablePlanConfirm"), confirmText: t("userPage.disablePlan") }) || !isCurrent(id)) return;
   busy.value = true;
-  try { plan.value = await disableUserPlan(userId.value, plan.value.revision); toastController.success(t("userPage.planDisabled")); }
-  catch (cause) { toastController.error(normalizeError(cause, t("common.unknownError")).message); }
+  try { const result = await disableUserPlan(id, currentPlan.revision); if (!isCurrent(id)) return; plan.value = result; toastController.success(t("userPage.planDisabled")); }
+  catch (cause) { if (isCurrent(id)) toastController.error(normalizeError(cause, t("common.unknownError")).message); }
   finally { busy.value = false; }
 }
 async function openKey(id: number) {
+  const ownerId = userId.value;
   try {
-    keyDetail.value = await getUserKey(userId.value, id); keyDrawerOpen.value = true;
+    const result = await getUserKey(ownerId, id);
+    if (!isCurrent(ownerId) || result.key.user_id !== ownerId) return;
+    keyDetail.value = result; keyDrawerOpen.value = true;
     if (route.query.key_id !== String(id)) void router.replace({ query: { ...route.query, key_id: String(id) } });
-  } catch (cause) { toastController.error(normalizeError(cause, t("common.unknownError")).message); }
+  } catch (cause) { if (isCurrent(ownerId)) toastController.error(normalizeError(cause, t("common.unknownError")).message); }
 }
 function closeKey(open: boolean) {
   const wasOpen = keyDrawerOpen.value;
@@ -211,34 +248,49 @@ function closeKey(open: boolean) {
 function editKey() { keyEditorDetail.value = keyDetail.value; keyEditorOpen.value = true; }
 function newKey() { keyEditorDetail.value = null; keyEditorOpen.value = true; }
 async function keySaved(secret: UserKeyIssued | null) {
+  const ownerId = userId.value;
+  if (!isCurrent(ownerId) || (secret && secret.key.user_id !== ownerId)) return;
   if (secret) issued.value = secret;
   try {
     await reloadKeys();
-    if (keyDetail.value) keyDetail.value = await getUserKey(userId.value, keyDetail.value.key.id);
+    if (isCurrent(ownerId) && keyDetail.value) await openKey(keyDetail.value.key.id);
   } catch (cause) {
-    toastController.error(normalizeError(cause, t("common.unknownError")).message);
+    if (isCurrent(ownerId)) toastController.error(normalizeError(cause, t("common.unknownError")).message);
   }
 }
 async function keyAction(action: "reveal" | "rotate" | "revoke") {
+  const ownerId = userId.value;
   const key = keyDetail.value?.key;
   if (!key || !await confirm({ title: t(`userPage.${action}Confirm`, { name: key.name }), confirmText: t(`userPage.${action}`) })) return;
+  if (!isCurrent(ownerId) || keyDetail.value?.key.id !== key.id) return;
   busy.value = true;
   try {
     if (action === "revoke") {
-      await revokeUserKey(userId.value, key.id, key.revision); closeKey(false); await reloadKeys(); toastController.success(t("userPage.keyRevoked"));
+      await revokeUserKey(ownerId, key.id, key.revision);
+      if (!isCurrent(ownerId)) return;
+      closeKey(false); await reloadKeys();
+      if (isCurrent(ownerId)) toastController.success(t("userPage.keyRevoked"));
     } else {
-      issued.value = action === "rotate" ? await rotateUserKey(userId.value, key.id, key.revision) : await revealUserKey(userId.value, key.id);
-      keyDetail.value = await getUserKey(userId.value, key.id); await reloadKeys();
+      const result = action === "rotate" ? await rotateUserKey(ownerId, key.id, key.revision) : await revealUserKey(ownerId, key.id);
+      if (!isCurrent(ownerId) || result.key.user_id !== ownerId) return;
+      issued.value = result;
+      await openKey(key.id); if (isCurrent(ownerId)) await reloadKeys();
     }
-  } catch (cause) { if (!isManagerReauthCancelled(cause)) toastController.error(normalizeError(cause, t("common.unknownError")).message); }
+  } catch (cause) { if (isCurrent(ownerId) && !isManagerReauthCancelled(cause)) toastController.error(normalizeError(cause, t("common.unknownError")).message); }
   finally { busy.value = false; }
 }
 async function saveSecret() {
+  const ownerId = userId.value;
   const key = keyDetail.value?.key;
   if (!key || !newSecret.value) return;
   busy.value = true;
-  try { issued.value = await setUserKeySecret(userId.value, key.id, key.revision, newSecret.value); newSecret.value = ""; setSecretOpen.value = false; keyDetail.value = await getUserKey(userId.value, key.id); await reloadKeys(); }
-  catch (cause) { if (!isManagerReauthCancelled(cause)) toastController.error(normalizeError(cause, t("common.unknownError")).message); }
+  try {
+    const result = await setUserKeySecret(ownerId, key.id, key.revision, newSecret.value);
+    if (!isCurrent(ownerId) || result.key.user_id !== ownerId) return;
+    issued.value = result; newSecret.value = ""; setSecretOpen.value = false;
+    await openKey(key.id); if (isCurrent(ownerId)) await reloadKeys();
+  }
+  catch (cause) { if (isCurrent(ownerId) && !isManagerReauthCancelled(cause)) toastController.error(normalizeError(cause, t("common.unknownError")).message); }
   finally { busy.value = false; }
 }
 async function copySecret() {
@@ -247,10 +299,18 @@ async function copySecret() {
   catch { toastController.error(t("userPage.copyFailed")); }
 }
 function keyPageChange(delta: number) { keyPage.value += delta; void reloadKeys(); }
-watch(userId, () => { keyPage.value = 0; void load(); });
+function clearSensitiveState() {
+  issued.value = null; newSecret.value = ""; issuedPassword.value = null;
+  keyDrawerOpen.value = false; keyDetail.value = null; keyEditorOpen.value = false; keyEditorDetail.value = null;
+  setSecretOpen.value = false; walletOpen.value = false; planOpen.value = false;
+  adjustmentReason.value = ""; adjustmentAmount.value = ""; operationId.value = ""; planDraft.value = emptyCreditPlanDraft();
+  authStore.clearReauth();
+}
+const stopScope = onAccountScopeChange(() => { clearSensitiveState(); detailController?.abort(); user.value = null; plan.value = null; keys.value = { items: [], total: 0 }; });
+watch(userId, () => { clearSensitiveState(); user.value = null; keyPage.value = 0; void load(); });
 watch(() => authStore.lifecycle, (lifecycle) => { if (lifecycle === "anonymous") { issued.value = null; newSecret.value = ""; issuedPassword.value = null; } });
-onBeforeRouteLeave(() => { issued.value = null; newSecret.value = ""; issuedPassword.value = null; usageController?.abort(); });
-onUnmounted(() => usageController?.abort());
+onBeforeRouteLeave(() => { clearSensitiveState(); detailController?.abort(); usageController?.abort(); });
+onUnmounted(() => { disposed = true; stopScope(); detailController?.abort(); usageController?.abort(); });
 onMounted(load);
 </script>
 
@@ -269,6 +329,7 @@ onMounted(load);
         <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><div v-if="user.role !== 'admin'" class="flex items-center gap-3"><Switch id="detail-enabled" v-model="enabled" /><Label for="detail-enabled">{{ t("userPage.enabled") }}</Label><span class="text-xs text-gray-500">{{ t("userPage.enabledHelp") }}</span></div><Button :disabled="busy" @click="saveUser">{{ t("userPage.save") }}</Button></div>
       </section>
       <UserGroupMembershipSection :user-id="user.id" />
+      <UserSecuritySection :key="user.id" :user="user" :refresh="reloadUser" />
       <section class="space-y-3 rounded-xl border border-gray-200 p-4 sm:p-5"><div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><div><h2 class="text-base font-semibold">{{ t("userPage.loginCredential") }}</h2><p class="mt-1 text-sm" :class="user.has_password ? 'text-gray-600' : 'text-amber-700'">{{ t(user.has_password ? 'userPage.passwordReady' : 'userPage.passwordMissing') }}</p><p class="text-xs text-gray-500">{{ t("userPage.credentialRevision", { revision: user.credential_revision }) }}</p></div><Button v-if="user.role !== 'admin'" variant="outline" :disabled="busy || resetError" @click="resetPassword">{{ t(user.has_password ? 'userPage.resetPassword' : 'userPage.initializePassword') }}</Button></div><div v-if="resetOutcomeUnknown" role="alert" class="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><p>{{ t(resetError ? 'userPage.resetStatusUnavailable' : 'userPage.resetUnknown') }}</p><Button variant="outline" size="sm" :disabled="busy" @click="refreshPasswordStatus">{{ t("userPage.checkAgain") }}</Button></div></section>
       <section class="space-y-4 rounded-xl border border-gray-200 p-4 sm:p-5"><div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><h2 class="text-base font-semibold">{{ t("userPage.wallet") }}</h2><p class="mt-1 text-2xl font-semibold tabular-nums">{{ formatCreditAmount(user.wallet.available_amount_micros, user.wallet.currency_code, user.wallet.available_sub_micro_nonzero) }}</p><p class="mt-1 text-xs text-gray-500">{{ t("userPage.consumed") }}: {{ formatCreditAmount(user.wallet.consumed_amount_micros, user.wallet.currency_code, user.wallet.consumed_sub_micro_nonzero) }}</p></div><Button variant="outline" @click="openWallet">{{ t("userPage.adjustWallet") }}</Button></div>
         <p v-if="user.wallet.is_negative" class="text-sm text-red-700">{{ t("userPage.negativeBalance") }}</p><p v-if="user.wallet.unknown_exposure_count" class="text-xs text-amber-700">{{ t("userPage.unknownExposure", { count: user.wallet.unknown_exposure_count }) }}</p>
@@ -296,7 +357,7 @@ onMounted(load);
     <template #modals>
       <Dialog :open="walletOpen" @update:open="walletOpen = $event"><DialogContent><DialogHeader><DialogTitle>{{ t("userPage.adjustWallet") }}</DialogTitle></DialogHeader><form id="wallet-adjust-form" class="space-y-4" @submit.prevent="adjustWallet"><div><Label for="wallet-operation">{{ t("userPage.operation") }}</Label><Select v-model="adjustmentOperation"><SelectTrigger id="wallet-operation" class="mt-1 w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="ADD">{{ t("userPage.add") }}</SelectItem><SelectItem value="DEDUCT">{{ t("userPage.deduct") }}</SelectItem><SelectItem value="SET_TO">{{ t("userPage.setTo") }}</SelectItem></SelectContent></Select></div><CreditMoneyInput id="wallet-amount" v-model="adjustmentAmount" :label="t('userPage.amount')" :currency="user?.wallet.currency_code ?? 'CNY'" required /><div><Label for="wallet-reason">{{ t("userPage.reason") }}</Label><Textarea id="wallet-reason" v-model="adjustmentReason" maxlength="500" required class="mt-1" /></div></form><DialogFooter><Button variant="outline" @click="walletOpen = false">{{ t("common.cancel") }}</Button><Button type="submit" form="wallet-adjust-form" :disabled="busy">{{ t("userPage.save") }}</Button></DialogFooter></DialogContent></Dialog>
       <Dialog :open="planOpen" @update:open="planOpen = $event"><DialogContent><DialogHeader><DialogTitle>{{ t(plan ? 'userPage.editPlan' : 'userPage.createPlan') }}</DialogTitle></DialogHeader><form id="user-plan-form" @submit.prevent="savePlan"><CreditPlanFields id-prefix="user-plan" v-model="planDraft" :currency="user?.wallet.currency_code ?? 'CNY'" /></form><DialogFooter><Button variant="outline" @click="planOpen = false">{{ t("common.cancel") }}</Button><Button type="submit" form="user-plan-form" :disabled="busy">{{ t("userPage.save") }}</Button></DialogFooter></DialogContent></Dialog>
-      <UserKeyDialog v-if="user" v-model:open="keyEditorOpen" :user-id="user.id" :detail="keyEditorDetail" @saved="keySaved" />
+      <UserKeyDialog v-if="user" :key="user.id" v-model:open="keyEditorOpen" :user-id="user.id" :detail="keyEditorDetail" @saved="keySaved" />
       <Drawer :open="keyDrawerOpen" @update:open="closeKey"><DrawerContent class="flex flex-col p-0"><DrawerHeader class="border-b border-gray-200 px-4 py-4"><DrawerTitle>{{ keyDetail?.key.name ?? t('userPage.keys') }}</DrawerTitle></DrawerHeader><div v-if="keyDetail" class="space-y-5 overflow-y-auto p-4 text-sm"><p class="font-mono text-xs text-gray-500">{{ keyDetail.key.key_prefix }}…{{ keyDetail.key.key_last4 }}</p><p>{{ t(keyDetail.key.is_enabled ? 'userPage.enabled' : 'userPage.disabled') }}</p><p v-if="keyDetail.key.description" class="text-gray-600">{{ keyDetail.key.description }}</p><p v-if="keyDetail.key.expires_at" class="text-gray-600">{{ t("userPage.expiresAt") }}: {{ new Date(keyDetail.key.expires_at).toLocaleString() }}</p><div class="flex flex-wrap gap-2"><Button variant="outline" size="sm" @click="editKey">{{ t("userPage.editKey") }}</Button><Button v-if="keyDetail.key.can_reveal" variant="outline" size="sm" :disabled="busy" @click="keyAction('reveal')">{{ t("userPage.reveal") }}</Button><Button variant="outline" size="sm" :disabled="busy" @click="keyAction('rotate')">{{ t("userPage.rotate") }}</Button><Button variant="outline" size="sm" @click="newSecret = ''; setSecretOpen = true">{{ t("userPage.setSecret") }}</Button><Button variant="destructive" size="sm" :disabled="busy" @click="keyAction('revoke')">{{ t("userPage.revoke") }}</Button></div></div></DrawerContent></Drawer>
       <Dialog :open="issued !== null" @update:open="() => undefined"><DialogContent layer="nested" :show-close-button="false" @escape-key-down.prevent @pointer-down-outside.prevent @interact-outside.prevent><DialogHeader><DialogTitle>{{ t("userPage.secretTitle") }}</DialogTitle></DialogHeader><p class="text-sm text-gray-500">{{ t(issued?.key.can_reveal ? 'userPage.secretRecoverable' : 'userPage.secretOneTime') }}</p><Textarea v-if="issued" :model-value="issued.api_key" readonly class="font-mono" /><DialogFooter><Button variant="outline" @click="copySecret">{{ t("userPage.copy") }}</Button><Button @click="issued = null">{{ t("userPage.secretAcknowledge") }}</Button></DialogFooter></DialogContent></Dialog>
       <Dialog :open="setSecretOpen" @update:open="setSecretOpen = $event"><DialogContent layer="nested"><DialogHeader><DialogTitle>{{ t("userPage.setSecret") }}</DialogTitle></DialogHeader><form id="set-user-key-secret-form" @submit.prevent="saveSecret"><Label for="new-user-key-secret">{{ t("userPage.newSecret") }}</Label><Input id="new-user-key-secret" v-model="newSecret" autocomplete="off" spellcheck="false" required class="mt-1 font-mono" /></form><DialogFooter><Button variant="outline" @click="setSecretOpen = false">{{ t("common.cancel") }}</Button><Button type="submit" form="set-user-key-secret-form" :disabled="busy || !newSecret">{{ t("userPage.save") }}</Button></DialogFooter></DialogContent></Dialog>

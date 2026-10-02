@@ -133,7 +133,7 @@ struct RecoveryRow {
 }
 
 #[derive(QueryableByName)]
-struct AdminStateRow {
+struct UserStateRow {
     #[diesel(sql_type=Text)]
     role: String,
     #[diesel(sql_type=Bool)]
@@ -204,8 +204,8 @@ impl UserTotpRepository {
         database.run_domain_error(DatabaseWorkload::Foreground,move |connection|Box::pin(async move {
             async_db_execute!(connection as conn,no_models,write_transaction(UserTotpRepositoryError),async move |conn| {
                 let lock_query=if backend==DatabaseBackendKind::Postgres {"SELECT role,is_enabled,credential_epoch,credential_revision FROM users WHERE id=$1 FOR UPDATE"} else {"SELECT role,is_enabled,credential_epoch,credential_revision FROM users WHERE id=$1"};
-                let owner=diesel_async::RunQueryDsl::get_result::<AdminStateRow>(diesel::sql_query(lock_query).bind::<BigInt,_>(input.user_id),&mut *conn).await.optional()?.ok_or(UserTotpRepositoryError::Conflict)?;
-                if owner.role!="admin" || !owner.is_enabled || owner.credential_epoch!=input.expected_epoch {return Err(UserTotpRepositoryError::Conflict);}
+                let owner=diesel_async::RunQueryDsl::get_result::<UserStateRow>(diesel::sql_query(lock_query).bind::<BigInt,_>(input.user_id),&mut *conn).await.optional()?.ok_or(UserTotpRepositoryError::Conflict)?;
+                if !matches!(owner.role.as_str(),"admin"|"manager"|"user") || !owner.is_enabled || owner.credential_epoch!=input.expected_epoch {return Err(UserTotpRepositoryError::Conflict);}
                 let active=diesel_async::RunQueryDsl::get_result::<CountRow>(diesel::sql_query("SELECT COUNT(*) AS value FROM user_auth_session WHERE id=$1 AND user_id=$2 AND credential_epoch=$3 AND revoked_at IS NULL AND idle_expires_at>$4 AND absolute_expires_at>$4")
                     .bind::<BigInt,_>(input.current_session_id).bind::<BigInt,_>(input.user_id).bind::<Text,_>(&input.expected_epoch).bind::<BigInt,_>(input.now_sec),&mut *conn).await?.value;
                 if active!=1 {return Err(UserTotpRepositoryError::Conflict);}
@@ -214,7 +214,7 @@ impl UserTotpRepository {
                     .bind::<BigInt,_>(input.user_id).bind::<BigInt,_>(input.expected_step),&mut *conn).await?;
                 if removed!=1 {return Err(UserTotpRepositoryError::Conflict);}
                 let next_revision=owner.credential_revision.checked_add(1).ok_or(UserTotpRepositoryError::Inconsistent)?;
-                let updated=diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE users SET credential_epoch=$1,credential_revision=$2,credential_updated_at=$3 WHERE id=$4 AND role='admin' AND credential_epoch=$5 AND credential_revision=$6")
+                let updated=diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE users SET credential_epoch=$1,credential_revision=$2,credential_updated_at=$3 WHERE id=$4 AND role IN ('admin','manager','user') AND credential_epoch=$5 AND credential_revision=$6")
                     .bind::<Text,_>(&input.new_epoch).bind::<BigInt,_>(next_revision).bind::<BigInt,_>(input.now_sec).bind::<BigInt,_>(input.user_id).bind::<Text,_>(&input.expected_epoch).bind::<BigInt,_>(owner.credential_revision),&mut *conn).await?;
                 if updated!=1 {return Err(UserTotpRepositoryError::Conflict);}
                 diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE user_auth_session SET revoked_at=CASE WHEN created_at>$1 THEN created_at ELSE $1 END,revoked_reason='totp-disabled' WHERE user_id=$2 AND revoked_at IS NULL")
@@ -277,8 +277,8 @@ impl UserTotpRepository {
                 let lock_query=if backend==DatabaseBackendKind::Postgres {
                     "SELECT role,is_enabled,credential_epoch,credential_revision FROM users WHERE id=$1 FOR UPDATE"
                 } else {"SELECT role,is_enabled,credential_epoch,credential_revision FROM users WHERE id=$1"};
-                let owner=diesel_async::RunQueryDsl::get_result::<AdminStateRow>(diesel::sql_query(lock_query).bind::<BigInt,_>(input.user_id),&mut *conn).await.optional()?.ok_or(UserTotpRepositoryError::Conflict)?;
-                if owner.role!="admin" || !owner.is_enabled || owner.credential_epoch!=input.expected_epoch {return Err(UserTotpRepositoryError::Conflict);}
+                let owner=diesel_async::RunQueryDsl::get_result::<UserStateRow>(diesel::sql_query(lock_query).bind::<BigInt,_>(input.user_id),&mut *conn).await.optional()?.ok_or(UserTotpRepositoryError::Conflict)?;
+                if !matches!(owner.role.as_str(),"admin"|"manager"|"user") || !owner.is_enabled || owner.credential_epoch!=input.expected_epoch {return Err(UserTotpRepositoryError::Conflict);}
                 if let Some(current_session_id)=input.current_session_id {
                     let count=diesel_async::RunQueryDsl::get_result::<CountRow>(diesel::sql_query("SELECT COUNT(*) AS value FROM user_auth_session WHERE id=$1 AND user_id=$2 AND credential_epoch=$3 AND revoked_at IS NULL AND idle_expires_at>$4 AND absolute_expires_at>$4")
                         .bind::<BigInt,_>(current_session_id).bind::<BigInt,_>(input.user_id).bind::<Text,_>(&input.expected_epoch).bind::<BigInt,_>(input.now_sec),&mut *conn).await?.value;
@@ -303,7 +303,7 @@ impl UserTotpRepository {
                         .bind::<BigInt,_>(input.user_id).bind::<Text,_>(&code.code_id).bind::<Text,_>(&code.code_verifier).bind::<BigInt,_>(input.now_sec),&mut *conn).await?;
                 }
                 let next_revision=owner.credential_revision.checked_add(1).ok_or(UserTotpRepositoryError::Inconsistent)?;
-                let changed=diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE users SET credential_epoch=$1,credential_revision=$2,credential_updated_at=$3 WHERE id=$4 AND role='admin' AND credential_epoch=$5 AND credential_revision=$6")
+                let changed=diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE users SET credential_epoch=$1,credential_revision=$2,credential_updated_at=$3 WHERE id=$4 AND role IN ('admin','manager','user') AND credential_epoch=$5 AND credential_revision=$6")
                     .bind::<Text,_>(&input.new_epoch).bind::<BigInt,_>(next_revision).bind::<BigInt,_>(input.now_sec).bind::<BigInt,_>(input.user_id).bind::<Text,_>(&input.expected_epoch).bind::<BigInt,_>(owner.credential_revision),&mut *conn).await?;
                 if changed!=1 {return Err(UserTotpRepositoryError::Conflict);}
                 diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE user_auth_session SET revoked_at=CASE WHEN created_at>$1 THEN created_at ELSE $1 END,revoked_reason='totp-changed' WHERE user_id=$2 AND revoked_at IS NULL")
@@ -316,7 +316,7 @@ impl UserTotpRepository {
             })
         })).await
     }
-    pub async fn load_admin(
+    pub async fn load_enabled(
         database: &DatabaseRuntime,
         user_id: i64,
     ) -> Result<Option<UserTotpRecord>, UserTotpRepositoryError> {
@@ -326,7 +326,7 @@ impl UserTotpRepository {
         database.run_domain_error(DatabaseWorkload::Foreground,move |connection|Box::pin(async move {
             let row=async_db_execute!(connection as conn,no_models,{
                 diesel_async::RunQueryDsl::get_result::<TotpRow>(
-                    diesel::sql_query("SELECT t.user_id,t.secret_ciphertext,t.secret_nonce,t.secret_format_version,t.secret_key_fingerprint,t.last_accepted_step,t.enabled_at,t.binding_version FROM user_totp t JOIN users u ON u.id=t.user_id WHERE t.user_id=$1 AND u.role='admin' AND u.is_enabled=TRUE")
+                    diesel::sql_query("SELECT t.user_id,t.secret_ciphertext,t.secret_nonce,t.secret_format_version,t.secret_key_fingerprint,t.last_accepted_step,t.enabled_at,t.binding_version FROM user_totp t JOIN users u ON u.id=t.user_id WHERE t.user_id=$1 AND u.role IN ('admin','manager','user') AND u.is_enabled=TRUE")
                         .bind::<BigInt,_>(user_id),&mut **conn,
                 ).await.optional()
             })?;
@@ -352,7 +352,7 @@ impl UserTotpRepository {
         database.run_domain_error(DatabaseWorkload::Foreground,move |connection|Box::pin(async move {
             let changed=async_db_execute!(connection as conn,no_models,{
                 diesel_async::RunQueryDsl::execute(
-                    diesel::sql_query("UPDATE user_totp SET last_accepted_step=$1 WHERE user_id=$2 AND last_accepted_step=$3 AND binding_version='USER_V1' AND EXISTS(SELECT 1 FROM users WHERE id=$2 AND role='admin' AND is_enabled=TRUE AND credential_epoch=$4)")
+                    diesel::sql_query("UPDATE user_totp SET last_accepted_step=$1 WHERE user_id=$2 AND last_accepted_step=$3 AND binding_version='USER_V1' AND EXISTS(SELECT 1 FROM users WHERE id=$2 AND role IN ('admin','manager','user') AND is_enabled=TRUE AND credential_epoch=$4)")
                         .bind::<BigInt,_>(new_step).bind::<BigInt,_>(user_id).bind::<BigInt,_>(expected_step).bind::<Text,_>(&epoch),&mut **conn,
                 ).await
             })?;
@@ -370,7 +370,7 @@ impl UserTotpRepository {
         database.run_domain_error(DatabaseWorkload::Foreground,move |connection|Box::pin(async move {
             let rows=async_db_execute!(connection as conn,no_models,{
                 diesel_async::RunQueryDsl::load::<RecoveryRow>(
-                    diesel::sql_query("SELECT r.code_id,r.code_verifier FROM user_totp_recovery_code r JOIN users u ON u.id=r.user_id WHERE r.user_id=$1 AND u.role='admin' AND u.is_enabled=TRUE ORDER BY r.code_id")
+                    diesel::sql_query("SELECT r.code_id,r.code_verifier FROM user_totp_recovery_code r JOIN users u ON u.id=r.user_id WHERE r.user_id=$1 AND u.role IN ('admin','manager','user') AND u.is_enabled=TRUE ORDER BY r.code_id")
                         .bind::<BigInt,_>(user_id),&mut **conn,
                 ).await
             })?;

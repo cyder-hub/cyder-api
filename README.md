@@ -5,7 +5,8 @@ Cyder API is a single-admin LLM gateway built with Rust and Vue. It sits between
 The project is already suitable for:
 
 - self-hosted usage by one administrator
-- ordinary User browser sign-in with a five-page personal console, self-issued Keys, sensitive-content policy/preview, sign-out, and password change
+- fixed admin/manager/user browser identities; seven personal pages plus Profile, own Keys, password and TOTP maintenance/recovery
+- delegated manager operation of Providers, Models, Request Patch, pricing and Groups, with account and financial governance reserved to the unique admin
 - issuing multiple downstream API Keys under Users with shared governance limits
 - proxying multiple upstream providers behind a unified gateway
 - operating the system through a management console
@@ -43,7 +44,7 @@ Current code already provides:
 - provider, model, downstream User, and subordinate API Key management
 - single-target Logical Model management with renameable base names, dynamically inherited suffix families, strict public-name uniqueness, group-based Logical and physical authorization, four-protocol directory/execution, and one frozen physical target per request
 - User governance: shared RPM, concurrency, wallet and replenishment; Key expiry and credential state
-- administrator-managed User Groups, optional default group for new Users, and a database-backed global per-User Key limit (default 5)
+- admin/manager-managed User Groups and an optional default group for new Users; an admin-governed global per-User Key limit (default 5)
 - immutable UsageFact evidence for supported billable operations with current Evidence V20 User attribution
 - versioned Rate Cards, FX and promotion inputs, immutable CostFacts, cost analysis, and User-wallet monetary governance
 - provider runtime aggregation and operational status views
@@ -52,7 +53,8 @@ Current code already provides:
 - an explicit unsupported tracing boundary that strips `traceparent`, `tracestate`, and `baggage` before upstream dispatch
 - request patch rules with inheritance, conflict detection, and runtime trace
 - request-level log persistence with status, timing, and token summaries
-- dashboard, provider runtime, Record, Usage Statistics, User Group and User management pages; ordinary Users have Home, My records, Channels and models, and API Keys pages
+- dashboard, provider runtime, Record, Usage Statistics, User Group and admin-only User management pages; every identity has personal Home, Records, Statistics, Credit, Models, Keys, Sensitive content and Profile
+- User-bound whole-request statistics, exact wallet transactions, safe failure guidance, and call-name-specific cURL/Python/TypeScript examples; see [User console](docs/user-console.md) and [connection examples](docs/connection-examples.md)
 - manual, session-only Provider balance queries plus a read-only Key-authenticated User wallet endpoint
 
 R7.1 deliberately removed the legacy Cost Catalog, pricing/rating/ledger
@@ -335,8 +337,10 @@ semantics, and troubleshooting workflow are documented in the
 
 ### RequestRecord evidence and operations
 
-The current terminal schema uses an ordered 20-step SQLite/PostgreSQL chain
-ending in encrypted User sensitive-content policy and immutable request summaries. A new database runs the
+The current terminal schema uses an ordered 22-step SQLite/PostgreSQL chain.
+Step 20 adds encrypted User sensitive-content policy and immutable request summaries;
+step 21 adds fixed roles and User-owned TOTP; step 22 rebuilds statistics at epoch 2
+without rewriting source requests, pricing, settlements or wallet ledger facts. A new database runs the
 full chain; an existing database at a supported contiguous prefix runs its pending
 increments in one outer transaction. The historical R10.2 increment retained Manager authentication,
 all downstream API Keys and their then-current governance state, Provider/Model/Logical/Patch
@@ -536,7 +540,7 @@ Before 1.0, Cyder supports exactly one running server instance and does not cons
 
 User authentication uses three purpose-isolated JWT domains:
 
-- a 10-minute Access JWT, held only in the current page's JavaScript memory and sent as a Bearer credential to `/api/me` or, for the sole administrator, `/api/admin/*`
+- a 10-minute Access JWT, held only in the current page's JavaScript memory and sent as a Bearer credential to `/api/me` or, for admin/manager, the permitted `/api/admin/*` operations
 - a single-use Refresh JWT Family held only inside the server, with a 30-day absolute lifetime and a 7-day idle lifetime
 - a Mediator Session JWT sent only as an `HttpOnly`, `SameSite=Strict` Cookie on `/api/auth`
 
@@ -560,16 +564,25 @@ The historical step-18 login migration creates the sole `admin` User, retains th
 previous administrator password verifier and TOTP/recovery state, and invalidates
 old Manager sessions. Sign in again with username `admin`. Historical ordinary
 Users need individual password initialization by the administrator. See the
-[deployment cutover](docs/deployment.md#current-user-login-and-fixed-route-upgrade)
+[deployment cutover](docs/deployment.md#historical-user-login-and-fixed-route-upgrade-step-18)
 for backups, rehearsal, fixed routes, and the rollback boundary. An older
 R2.11 migration also cleared its own historical session format; those old
 tokens are not compatible with the current login flow.
 
-The current paired database chain has **20 steps**. Step 19 introduces User
+The current paired database chain has **22 steps**. Step 19 introduces User
 Groups and the Key-count policy. Existing Users receive no automatic group;
 configure and assign their groups before expecting model access. Retained Key
 ACL rows remain historical evidence and no longer authorize requests. Existing
 Keys stay valid when the new default limit of five is lower than their count.
+Step 21 preserves identities, wallets, Keys, Groups, credentials and TOTP while
+adding manager ↔ user conversion and all-identity TOTP. Conversion and admin
+TOTP clear use separate one-use reauthentication approvals and invalidate only
+the target's browser sessions/challenges/tickets. The unique admin cannot be
+converted, disabled or deleted. Step 22 resets rebuildable statistics at epoch 2;
+queries explicitly show BUILDING/LAGGING while the existing Metrics worker
+catches up. See [identity and permissions](docs/user-foundation.md),
+[accounting and rebuilding](docs/home-usage-accounting.md), and
+[connection examples](docs/connection-examples.md).
 See the [User console and group-access guide](docs/user-console.md).
 Step 20 adds encrypted personal sensitive-content policies and immutable summary
 adjuncts; defaults enable no rules. See the [sensitive-content guide](docs/sensitive-content.md).
@@ -626,33 +639,29 @@ are in [Ollama through OpenAI-Compatible](docs/ollama-openai-compatible.md).
 
 ## Common Commands
 
-Human local shortcuts are available through `just` from the repository root:
+Run native commands from the repository root:
 
 | Command | Purpose |
 | --- | --- |
-| `just --list` | Show available shortcuts |
-| `just dev` | Run backend and frontend dev servers together |
-| `just dev-backend` | Run backend dev server |
-| `just dev-front` | Ensure frontend deps and run Vite dev server |
-| `just install-front-deps` | Ensure frontend dependencies for development |
-| `just front-ci-deps` | Install locked frontend dependencies |
-| `just build` | Build backend and frontend |
-| `just build-backend` | Build backend |
-| `just build-front` | Build frontend |
-| `just test` | Run backend and frontend tests |
-| `just test-backend` | Run backend tests |
-| `just test-front` | Run frontend tests |
-| `just check` | Run local aggregate checks |
-| `just fmt` | Format Rust sources |
-| `just fmt-check` | Check Rust formatting |
-| `just log-lint` | Run backend log lint |
-| `just i18n-check` | Check frontend i18n coverage |
-| `just transform-gate` | Run transform quality gate |
-| `just transform-gate-report` | Run transform quality gate and write a JSON report |
+| `cargo run -p cyder-api` | Run backend development server |
+| `npm --prefix front install` | Install frontend development dependencies |
+| `npm --prefix front ci` | Install locked frontend dependencies |
+| `npm --prefix front run dev` | Run frontend development server |
+| `cargo build --locked -p cyder-api --release` | Build backend release binary |
+| `npm --prefix front run build` | Build frontend assets |
+| `cargo test --locked --workspace` | Run backend workspace tests |
+| `npm --prefix front test` | Run frontend state tests |
+| `cargo check --locked --workspace --all-targets` | Compile all workspace targets |
+| `cargo fmt --all -- --check` | Check Rust formatting |
+| `cargo run --locked -p cyder-api --bin log_lint` | Run backend log lint |
+| `npm --prefix front run i18n:check` | Check frontend translations |
+| `npm --prefix front run security:check` | Check frontend security rules |
+| `cargo run --locked -p cyder-transform --bin transform_quality_gate -- --quick` | Run transform quality gate |
+| `cargo bench --locked -p cyder-transform --bench transform_benchmark` | Run development transform benchmark |
 
-The transform targets now belong to `cyder-transform`. Their native commands are
-`cargo run --locked -p cyder-transform --bin transform_quality_gate -- --quick`
-and `cargo bench --locked -p cyder-transform --bench transform_benchmark`.
+Ignored PostgreSQL, real-browser, example-execution and capacity gates are
+separate from the workspace suite; see [personal examples](docs/connection-examples.md),
+[accounting acceptance](docs/home-usage-accounting.md) and [capacity](docs/capacity-acceptance.md).
 
 ## Main Routes
 
@@ -662,9 +671,9 @@ The listener uses fixed route roots:
 
 - UI: `/app` and `/app/*`
 - Auth and personal account: `/api/auth/*`, `/api/me`, and `/api/me/*`
-- Personal console: `/app/account`, `/app/account/records`, `/app/account/models`, `/app/account/keys`, `/app/account/sensitive-content`; profile at `/app/account/profile`
+- Personal console: `/app/account`, `/app/account/records`, `/app/account/statistics`, `/app/account/credit`, `/app/account/models`, `/app/account/keys`, `/app/account/sensitive-content`; profile at `/app/account/profile`
 - Self API: `/api/me/overview`, `/api/me/statistics/home`, `/api/me/request-records*`, `/api/me/models*`, and `/api/me/keys*`
-- Administrator API: `/api/admin/*`
+- Management API: `/api/admin/*`, with fixed admin/manager per-operation authorization
 - Health and readiness: `/api/health` and `/api/ready`
 
 ### Gateway Endpoints
@@ -788,14 +797,15 @@ Primary backend verification:
 - `cargo test --locked --workspace`
 - `cargo run --locked -p cyder-transform --bin transform_quality_gate -- --quick`
 
-The human `just check` shortcut includes the full backend workspace test suite
-plus the frontend checks. Agent-driven work uses the native commands above.
+Run `cargo run --locked -p cyder-api --bin log_lint` for backend logging rules.
+Workspace tests alone do not execute ignored PostgreSQL/browser/SDK gates.
 
 Frontend verification:
 
-- `just i18n-check`
-- `just test-front`
-- `just build-front`
+- `npm --prefix front run i18n:check`
+- `npm --prefix front test`
+- `npm --prefix front run security:check`
+- `npm --prefix front run build`
 
 Current test coverage is strong across transform, proxy, cost, governance, and runtime logic.
 

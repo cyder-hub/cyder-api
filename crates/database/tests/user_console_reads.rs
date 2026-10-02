@@ -32,6 +32,7 @@ async fn assert_catalog_and_group_reads(database: &TestDatabase) {
         )
         .unwrap(),
     );
+    database.refresh_statistics_schema_boundary();
     let mut seed_sql = "BEGIN;
         INSERT INTO provider(id,current_version_id,provider_key,current_name,revision,created_at,updated_at)
         VALUES(1,2,'read-provider','Read Provider',0,1,1);
@@ -393,6 +394,73 @@ async fn assert_user_request_reads(database: &TestDatabase) {
     UserKeyRepository::revoke(&runtime, a_key.id, 0, 1_800_000_000_001)
         .await
         .unwrap();
+    // Statistics deep links keep exact Key/operation/range and cursor semantics.
+    // A revoked credential remains a historical filter; foreign keys stay empty.
+    let own_filters = UserRequestFiltersV1 {
+        api_key_id: Some(a_key.id),
+        operation: Some("CONVERSATION".into()),
+        received_at_from: Some(118_000),
+        received_at_to: Some(120_100),
+        ..Default::default()
+    };
+    let own_first = QueryV2Repository::list_user_requests(
+        &runtime,
+        a.user_id,
+        own_filters.clone(),
+        120_100,
+        None,
+        1,
+    )
+    .await
+    .unwrap();
+    assert_eq!(own_first.total, 2);
+    assert_eq!(own_first.items.len(), 1);
+    let own_second = QueryV2Repository::list_user_requests(
+        &runtime,
+        a.user_id,
+        own_filters,
+        120_100,
+        own_first.next,
+        1,
+    )
+    .await
+    .unwrap();
+    assert_eq!(own_second.total, 2);
+    assert_eq!(own_second.items.len(), 1);
+    assert_ne!(
+        own_first.items[0].request_id,
+        own_second.items[0].request_id
+    );
+    let foreign = QueryV2Repository::list_user_requests(
+        &runtime,
+        a.user_id,
+        UserRequestFiltersV1 {
+            api_key_id: Some(b_key.id),
+            ..Default::default()
+        },
+        120_100,
+        None,
+        20,
+    )
+    .await
+    .unwrap();
+    assert_eq!(foreign.total, 0);
+    assert!(foreign.items.is_empty());
+    assert!(
+        QueryV2Repository::list_user_requests(
+            &runtime,
+            a.user_id,
+            UserRequestFiltersV1 {
+                api_key_id: Some(0),
+                ..Default::default()
+            },
+            120_100,
+            None,
+            20,
+        )
+        .await
+        .is_err()
+    );
     let old_model = CatalogV2Repository::get_model(&runtime, 20).await.unwrap();
     let plan = old_model
         .plan_update(

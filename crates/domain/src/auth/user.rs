@@ -57,6 +57,8 @@ pub enum UserCredentialStateError {
     AdminDisabled,
     #[error("administrator credentials require a password")]
     AdminWithoutPassword,
+    #[error("manager credentials require a password")]
+    ManagerWithoutPassword,
     #[error("password verifier must be a bounded Argon2id PHC value")]
     InvalidVerifier,
     #[error("credential epoch must be a canonical UUID")]
@@ -151,6 +153,9 @@ impl UserCredentialState {
         }
         if record.role.is_admin() && record.password_verifier.is_none() {
             return Err(UserCredentialStateError::AdminWithoutPassword);
+        }
+        if record.role == UserRole::Manager && record.password_verifier.is_none() {
+            return Err(UserCredentialStateError::ManagerWithoutPassword);
         }
         if record.credential_revision < 0 {
             return Err(UserCredentialStateError::InvalidRevision);

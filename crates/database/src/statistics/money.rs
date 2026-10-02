@@ -2,6 +2,10 @@ use std::collections::BTreeMap;
 
 use cyder_domain::cost::accounting::{CostAttribution, RetainedAccountingPolicy};
 use cyder_domain::statistics::{MoneyMetric, StatisticsFilters};
+use cyder_domain::{
+    credit::{AccountCurrency, CreditSettlementStatus},
+    statistics::self_statistics::{SelfStatisticsWalletObservation, SelfStatisticsWalletTotals},
+};
 use diesel::{
     QueryableByName,
     sql_types::{BigInt, Binary, Bool, Nullable, Text},
@@ -11,7 +15,7 @@ use sha2::{Digest, Sha256};
 use super::{
     DatabaseRuntime, DatabaseWorkload, FingerprintRow, PersistenceError, ReadScope,
     RequestSourceRow, StatisticsIngestOutcome, StatisticsRepository, async_db_execute,
-    read::ReadPlan,
+    read::ReadPlan, statistics_epoch,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +80,44 @@ struct WalletHeader {
     debit_created_at: Option<i64>,
     #[diesel(sql_type = Nullable<Text>)]
     ledger_currency_code: Option<String>,
+}
+
+fn verified_personal_wallet(
+    header: &WalletHeader,
+    rows: &[SourceComponentRow],
+) -> Result<SelfStatisticsWalletObservation, PersistenceError> {
+    let status = match header.settlement_status.as_str() {
+        "SETTLED" => CreditSettlementStatus::Settled,
+        "PARTIALLY_SETTLED" => CreditSettlementStatus::PartiallySettled,
+        "UNSETTLED" => CreditSettlementStatus::Unsettled,
+        _ => {
+            return Err(PersistenceError::DatabaseFatal(Some(
+                "invalid personal wallet settlement status".into(),
+            )));
+        }
+    };
+    let currency = header
+        .account_currency_code
+        .as_deref()
+        .unwrap_or("")
+        .parse::<AccountCurrency>()
+        .map_err(|_| {
+            PersistenceError::DatabaseFatal(Some("invalid personal wallet currency".into()))
+        })?;
+    if header.settlement_api_key_id <= 0 {
+        return Err(PersistenceError::DatabaseFatal(Some(
+            "invalid personal wallet Key identity".into(),
+        )));
+    }
+    let allocations = rows.iter().map(|row| row.amount_picos).collect::<Vec<_>>();
+    SelfStatisticsWalletObservation::from_settlement(
+        status,
+        currency,
+        header.settled_amount_picos,
+        header.debit_amount_picos,
+        &allocations,
+    )
+    .map_err(super::self_projection::integrity)
 }
 
 #[derive(QueryableByName)]
@@ -951,18 +993,20 @@ impl StatisticsRepository {
                 "invalid statistics money ingest identity".into(),
             )));
         }
+        let statistics_epoch = statistics_epoch(database);
         database.run_projection_db(move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, write_transaction(PersistenceError), async move |conn| {
                     let source = diesel_async::RunQueryDsl::get_result::<RequestSourceRow>(diesel::sql_query("SELECT record_id,api_key_id,downstream_protocol,operation,status,received_at,total_duration_ms,first_token_after_ms,evidence_content_sha256 FROM request_record WHERE record_id=$1").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
                     let amount_kind = kind.as_str();
                     let marker = kind.marker(usd);
+                    let mut personal_wallet = None;
                     let (fingerprint, groups, finish_source_pending, source_usd_pending) = if usd {
                         let header = diesel_async::RunQueryDsl::get_result::<SourceHeader>(diesel::sql_query("SELECT input_fingerprint AS fingerprint FROM cost_usd_fact WHERE request_record_id=$1 AND amount_kind=$2")
                             .bind::<BigInt,_>(request_record_id).bind::<Text,_>(amount_kind), &mut *conn).await.optional().map_err(PersistenceError::from)?;
                         let Some(header) = header else { return Ok(StatisticsIngestOutcome::Pending); };
                         let rows = diesel_async::RunQueryDsl::load::<UsdComponentRow>(diesel::sql_query("SELECT u.component_ordinal,e.provider_id,e.model_id,c.billing_mode,u.source_currency_code,u.source_amount_picos,u.usd_amount_picos FROM cost_usd_component u JOIN request_execution_component e ON e.request_record_id=u.request_record_id AND e.component_ordinal=u.component_ordinal JOIN cost_component c ON c.request_record_id=u.request_record_id AND c.component_ordinal=u.component_ordinal WHERE u.request_record_id=$1 AND u.amount_kind=$2 ORDER BY u.component_ordinal")
                             .bind::<BigInt,_>(request_record_id).bind::<Text,_>(amount_kind), &mut *conn).await.map_err(PersistenceError::from)?;
-                        let source_marked = diesel_async::RunQueryDsl::get_result::<FingerprintRow>(diesel::sql_query("SELECT source_fingerprint FROM statistics_ingest_state WHERE request_record_id=$1 AND family='MONEY' AND amount_kind=$2 AND schema_epoch=1 AND status='AWAITING_USD'")
+                        let source_marked = diesel_async::RunQueryDsl::get_result::<FingerprintRow>(diesel::sql_query(format!("SELECT source_fingerprint FROM statistics_ingest_state WHERE request_record_id=$1 AND family='MONEY' AND amount_kind=$2 AND schema_epoch={statistics_epoch} AND status='AWAITING_USD'"))
                             .bind::<BigInt,_>(request_record_id).bind::<Text,_>(kind.marker(false)), &mut *conn).await.optional().map_err(PersistenceError::from)?.is_some();
                         let mut groups = MoneyGroups::new();
                         for row in rows {
@@ -996,7 +1040,16 @@ impl StatisticsRepository {
                             StatisticsMoneyKind::WalletDebit => {
                                 let header = diesel_async::RunQueryDsl::get_result::<WalletHeader>(diesel::sql_query("SELECT f.canonical_sha256 AS cost_fingerprint,s.schema_version AS settlement_schema_version,s.api_key_id AS settlement_api_key_id,s.status AS settlement_status,s.account_currency_code,s.converted_amount_picos AS settled_amount_picos,s.unknown_exposure_added,s.failure_reason,s.created_at AS settlement_created_at,s.credit_account_id AS settlement_account_id,t.id AS debit_id,t.credit_account_id AS debit_account_id,t.amount_picos AS debit_amount_picos,t.created_at AS debit_created_at,a.currency_code AS ledger_currency_code FROM credit_settlement s JOIN cost_fact f ON f.request_record_id=s.request_record_id LEFT JOIN credit_transaction t ON t.request_record_id=s.request_record_id AND t.kind='COST_DEBIT' LEFT JOIN credit_account a ON a.id=t.credit_account_id WHERE s.request_record_id=$1")
                                     .bind::<BigInt,_>(request_record_id), &mut *conn).await.optional().map_err(PersistenceError::from)?;
-                                let Some(header) = header else { return Ok(StatisticsIngestOutcome::Pending); };
+                                if let Some(header) = header {
+                                let rows = diesel_async::RunQueryDsl::load::<SourceComponentRow>(diesel::sql_query("SELECT s.component_ordinal,e.provider_id,e.model_id,c.billing_mode,c.status,s.account_currency_code AS currency_code,s.converted_amount_picos AS amount_picos FROM credit_settlement_component s JOIN request_execution_component e ON e.request_record_id=s.request_record_id AND e.component_ordinal=s.component_ordinal JOIN cost_component c ON c.request_record_id=s.request_record_id AND c.component_ordinal=s.component_ordinal WHERE s.request_record_id=$1 ORDER BY s.component_ordinal")
+                                    .bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
+                                    let unknown_terminal = header.debit_amount_picos.is_none()
+                                        && (header.settlement_status == "UNSETTLED"
+                                            || (header.settlement_status == "PARTIALLY_SETTLED" && header.settled_amount_picos == Some(0)));
+                                    if statistics_epoch == super::STATISTICS_SCHEMA_EPOCH && unknown_terminal {
+                                        personal_wallet = Some(verified_personal_wallet(&header, &rows)?);
+                                        (wallet_fingerprint(&header, &rows), Vec::new())
+                                    } else {
                                 let actual_debit = match header.debit_amount_picos {
                                     Some(value) if value < 0 => value.checked_neg().ok_or_else(|| PersistenceError::DatabaseFatal(Some("wallet debit overflow".into())))?,
                                     Some(_) => return Err(PersistenceError::DatabaseFatal(Some("invalid wallet debit delta".into()))),
@@ -1011,8 +1064,7 @@ impl StatisticsRepository {
                                 if header.ledger_currency_code.is_some() && header.ledger_currency_code != header.account_currency_code {
                                     return Err(PersistenceError::DatabaseFatal(Some("wallet account currency differs from debit ledger".into())));
                                 }
-                                let rows = diesel_async::RunQueryDsl::load::<SourceComponentRow>(diesel::sql_query("SELECT s.component_ordinal,e.provider_id,e.model_id,c.billing_mode,c.status,s.account_currency_code AS currency_code,s.converted_amount_picos AS amount_picos FROM credit_settlement_component s JOIN request_execution_component e ON e.request_record_id=s.request_record_id AND e.component_ordinal=s.component_ordinal JOIN cost_component c ON c.request_record_id=s.request_record_id AND c.component_ordinal=s.component_ordinal WHERE s.request_record_id=$1 ORDER BY s.component_ordinal")
-                                    .bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
+
                                 let mut allocated = 0_i64;
                                 for row in &rows {
                                     if let Some(value) = row.amount_picos {
@@ -1025,7 +1077,17 @@ impl StatisticsRepository {
                                 if allocated != actual_debit {
                                     return Err(PersistenceError::DatabaseFatal(Some("wallet component sum differs from debit".into())));
                                 }
+                                if statistics_epoch == super::STATISTICS_SCHEMA_EPOCH {
+                                    personal_wallet = Some(verified_personal_wallet(&header, &rows)?);
+                                }
                                 (wallet_fingerprint(&header,&rows),rows)
+                                    }
+                                } else if statistics_epoch == super::STATISTICS_SCHEMA_EPOCH {
+                                    personal_wallet = Some(SelfStatisticsWalletObservation::Unknown);
+                                    (source.evidence_content_sha256.clone(), Vec::new())
+                                } else {
+                                    return Ok(StatisticsIngestOutcome::Pending);
+                                }
                             }
                         };
                         let usd_exists = diesel_async::RunQueryDsl::get_result::<SourceHeader>(diesel::sql_query("SELECT input_fingerprint AS fingerprint FROM cost_usd_fact WHERE request_record_id=$1 AND amount_kind=$2")
@@ -1058,25 +1120,34 @@ impl StatisticsRepository {
                             if !usd_exists { delta.pending_projection_count = 1; }
                             add_scopes(&mut groups,row.provider_id,row.model_id,&row.billing_mode,row.currency_code.as_deref(),delta)?;
                         }
-                        (fingerprint, groups, false, !usd_exists)
+                        (fingerprint, groups, false, !usd_exists && !matches!(personal_wallet, Some(SelfStatisticsWalletObservation::Unknown)))
                     };
                     let marker_status = if source_usd_pending { "AWAITING_USD" } else { "INGESTED" };
                     let claim_query = if usd {
-                        "UPDATE statistics_ingest_state SET source_fingerprint=$1,status=$2,ingested_at=$3 WHERE request_record_id=$4 AND family='MONEY' AND amount_kind=$5 AND schema_epoch=1 AND status='PENDING' AND source_fingerprint=$1"
+                        format!("UPDATE statistics_ingest_state SET source_fingerprint=$1,status=$2,ingested_at=$3 WHERE request_record_id=$4 AND family='MONEY' AND amount_kind=$5 AND schema_epoch={statistics_epoch} AND status='PENDING' AND source_fingerprint=$1")
                     } else {
-                        "UPDATE statistics_ingest_state SET source_fingerprint=$1,status=$2,ingested_at=$3 WHERE request_record_id=$4 AND family='MONEY' AND amount_kind=$5 AND schema_epoch=1 AND status='PENDING'"
+                        format!("UPDATE statistics_ingest_state SET source_fingerprint=$1,status=$2,ingested_at=$3 WHERE request_record_id=$4 AND family='MONEY' AND amount_kind=$5 AND schema_epoch={statistics_epoch} AND status='PENDING'")
                     };
                     let claimed = diesel_async::RunQueryDsl::execute(diesel::sql_query(claim_query)
                         .bind::<Binary,_>(&fingerprint).bind::<Text,_>(marker_status).bind::<BigInt,_>(ingested_at).bind::<BigInt,_>(request_record_id).bind::<Text,_>(marker), &mut *conn).await.map_err(PersistenceError::from)?;
                     let inserted = if claimed > 0 { claimed } else {
-                        diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO statistics_ingest_state(request_record_id,family,amount_kind,schema_epoch,source_fingerprint,status,ingested_at) VALUES($1,'MONEY',$2,1,$3,$4,$5) ON CONFLICT(request_record_id,family,amount_kind,schema_epoch) DO NOTHING")
+                        diesel_async::RunQueryDsl::execute(diesel::sql_query(format!("INSERT INTO statistics_ingest_state(request_record_id,family,amount_kind,schema_epoch,source_fingerprint,status,ingested_at) VALUES($1,'MONEY',$2,{statistics_epoch},$3,$4,$5) ON CONFLICT(request_record_id,family,amount_kind,schema_epoch) DO NOTHING"))
                             .bind::<BigInt,_>(request_record_id).bind::<Text,_>(marker).bind::<Binary,_>(&fingerprint).bind::<Text,_>(marker_status).bind::<BigInt,_>(ingested_at), &mut *conn).await.map_err(PersistenceError::from)?
                     };
                     if inserted == 0 {
-                        let existing = diesel_async::RunQueryDsl::get_result::<FingerprintRow>(diesel::sql_query("SELECT source_fingerprint FROM statistics_ingest_state WHERE request_record_id=$1 AND family='MONEY' AND amount_kind=$2 AND schema_epoch=1")
+                        let existing = diesel_async::RunQueryDsl::get_result::<FingerprintRow>(diesel::sql_query(format!("SELECT source_fingerprint FROM statistics_ingest_state WHERE request_record_id=$1 AND family='MONEY' AND amount_kind=$2 AND schema_epoch={statistics_epoch}"))
                             .bind::<BigInt,_>(request_record_id).bind::<Text,_>(marker), &mut *conn).await.map_err(PersistenceError::from)?;
                         return if existing.source_fingerprint == fingerprint { Ok(StatisticsIngestOutcome::Existing) }
                             else { Err(PersistenceError::DatabaseDup(Some("statistics money source fingerprint conflict".into()))) };
+                    }
+                    if statistics_epoch == super::STATISTICS_SCHEMA_EPOCH && !usd && kind == StatisticsMoneyKind::WalletDebit {
+                        let personal = super::self_projection::load_source(conn, request_record_id).await?;
+                        let observation = personal_wallet.ok_or_else(|| PersistenceError::DatabaseFatal(Some("personal wallet source has no verified observation".into())))?;
+                        if observation == SelfStatisticsWalletObservation::Pending {
+                            return Err(PersistenceError::DatabaseFatal(Some("personal wallet pending observation was claimed".into())));
+                        }
+                        let delta = super::self_projection::wallet_delta(SelfStatisticsWalletTotals::observe(observation));
+                        super::self_projection::write_delta(conn, &personal, delta, ingested_at).await?;
                     }
                     let minute = source.received_at - source.received_at.rem_euclid(60_000);
                     let day = source.received_at - source.received_at.rem_euclid(86_400_000);
@@ -1095,7 +1166,7 @@ impl StatisticsRepository {
                         }
                     }
                     if finish_source_pending {
-                        diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE statistics_ingest_state SET status='INGESTED',ingested_at=$1 WHERE request_record_id=$2 AND family='MONEY' AND amount_kind=$3 AND schema_epoch=1 AND status='AWAITING_USD'")
+                        diesel_async::RunQueryDsl::execute(diesel::sql_query(format!("UPDATE statistics_ingest_state SET status='INGESTED',ingested_at=$1 WHERE request_record_id=$2 AND family='MONEY' AND amount_kind=$3 AND schema_epoch={statistics_epoch} AND status='AWAITING_USD'"))
                             .bind::<BigInt,_>(ingested_at).bind::<BigInt,_>(request_record_id).bind::<Text,_>(kind.marker(false)), &mut *conn).await.map_err(PersistenceError::from)?;
                     }
                     Ok(StatisticsIngestOutcome::Inserted)

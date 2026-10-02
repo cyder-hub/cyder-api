@@ -15,7 +15,7 @@ chrono = { workspace = true }
 chrono-tz = { workspace = true }
 cyder-domain = { workspace = true }
 cyder-tools = { version = "0.1.2", features = ["auth"] }
-diesel = { version = "2.3.12", features = ["postgres", "returning_clauses_for_sqlite_3_35", "sqlite", "serde_json"] }
+diesel = { version = "2.3.12", features = ["postgres", "returning_clauses_for_sqlite_3_35", "sqlite", "serde_json", "64-column-tables"] }
 diesel-async = { version = "0.9.2", features = ["postgres", "sqlite", "bb8"] }
 diesel-derive-enum = { version = "3.0.0-beta.1", features = ["postgres", "sqlite"] }
 diesel_migrations = "2.3.1"
@@ -38,6 +38,18 @@ cyder-database = { path = ".", features = ["test-support"] }
 cyder-domain = { workspace = true, features = ["test-support"] }
 tempfile = "3.24.0"
 tokio = { version = "1.49.0", features = ["full", "test-util"] }
+
+[[test]]
+name = "pre1_self_credit"
+path = "tests/pre1_self_credit.rs"
+
+[[test]]
+name = "pre1_self_statistics"
+path = "tests/pre1_self_statistics.rs"
+
+[[test]]
+name = "pre1_self_statistics_performance"
+path = "tests/pre1_self_statistics_performance.rs"
 
 [[test]]
 name = "pre1_model_management"
@@ -198,3 +210,7 @@ path = "tests/sensitive_content_migration.rs"
 [[test]]
 name = "sensitive_content_postgres"
 path = "tests/sensitive_content_postgres.rs"
+
+[[test]]
+name = "pre1_user_roles"
+path = "tests/pre1_user_roles.rs"

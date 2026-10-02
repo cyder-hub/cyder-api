@@ -49,7 +49,7 @@ pub(super) fn decode_version(
     })
 }
 
-pub(super) fn decode_plan(
+pub(crate) fn decode_plan(
     row: CreditReplenishmentPlanRow,
     version: CreditReplenishmentPlanVersionRow,
 ) -> Result<CreditReplenishmentPlanSnapshot, CreditReplenishmentRepositoryError> {

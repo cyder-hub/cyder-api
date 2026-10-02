@@ -86,7 +86,6 @@ import * as providerService from "@/services/providers";
 import * as modelService from "@/services/models";
 import * as logicalModelService from "@/services/logicalModels";
 import { getStatisticsContext } from "@/services/statistics";
-import { getUser } from "@/services/users";
 import { toastController } from "@/services/uiFeedback";
 import { normalizeError } from "@/utils/error";
 import { downloadManagerArtifact } from "@/services/managerArtifactRuntime";
@@ -155,8 +154,7 @@ async function fetchUserOptions(reset: boolean) {
     userNextOffset.value = result.options.next_offset;
     const selected = Number(parseRecordRouteState(route.query).filters.user_id);
     if (selected > 0 && !filterOptions.users.some((option) => option.value === String(selected))) {
-      const selectedUser = await getUser(selected);
-      if (!controller.signal.aborted) filterOptions.users.unshift({ value: String(selected), label: selectedUser.nickname });
+      filterOptions.users.unshift({ value: String(selected), label: `#${selected}` });
     }
   } catch (cause) {
     if (!controller.signal.aborted) toastController.error(normalizeError(cause, t("recordPage.filter.usersLoadFailed")).message);

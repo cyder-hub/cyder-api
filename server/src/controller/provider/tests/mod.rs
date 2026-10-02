@@ -207,7 +207,7 @@ fn manager_provider_openapi_matches_channel_routes_and_strict_fields() {
         "/api/admin/provider/{id}/check",
         "/api/admin/provider/{id}/credentials/{key_id}/reveal",
         "/api/admin/model",
-        "/api/admin/model/{id}/channel",
+        "/api/admin/model/{id}",
         "/api/admin/model/{id}/billing-profile/{scene}",
         "/api/admin/provider/{provider_id}/request-patches",
         "/api/admin/provider/{provider_id}/models/{model_id}/request-patches",
@@ -217,6 +217,17 @@ fn manager_provider_openapi_matches_channel_routes_and_strict_fields() {
             "missing current Manager path {path}"
         );
     }
+    for retired_path in [
+        "/api/admin/model/summary/list",
+        "/api/admin/model/{id}/detail",
+        "/api/admin/model/{id}/channel",
+    ] {
+        assert!(document["paths"][retired_path].is_null());
+    }
+    assert_eq!(
+        document["paths"]["/api/admin/model/{id}"]["get"]["operationId"].as_str(),
+        Some("getModelDetail")
+    );
     assert_eq!(
         document["paths"]["/api/admin/provider/{id}"]["delete"]["operationId"].as_str(),
         Some("deleteProvider")

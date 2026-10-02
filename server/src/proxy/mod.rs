@@ -13,7 +13,6 @@ mod pipeline;
 mod request;
 mod request_context;
 mod request_query;
-mod requested_model;
 mod response_materializer;
 mod router;
 pub(crate) mod runtime;

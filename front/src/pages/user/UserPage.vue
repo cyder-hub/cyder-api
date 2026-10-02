@@ -153,7 +153,7 @@ onMounted(async () => {
         <span>{{ t("userPage.user") }}</span><span>{{ t("userPage.status") }}</span><span>{{ t("userPage.balance") }}</span><span></span>
       </div>
       <div v-for="user in data.items" :key="user.id" class="grid gap-3 rounded-lg border border-gray-200 p-3 sm:grid-cols-[minmax(0,1.4fr)_8rem_11rem_8rem] sm:items-center sm:gap-4">
-        <div class="min-w-0"><div class="truncate font-medium text-gray-900">{{ user.nickname }}</div><div class="truncate text-xs text-gray-500">{{ user.username }}</div></div>
+        <div class="min-w-0"><div class="truncate font-medium text-gray-900">{{ user.nickname }}</div><div class="truncate text-xs text-gray-500">{{ user.username }} · {{ t(`account.${user.role}Role`) }}</div></div>
         <div class="text-sm" :class="user.is_enabled ? 'text-gray-700' : 'text-gray-400'">{{ t(user.is_enabled ? "userPage.enabled" : "userPage.disabled") }}</div>
         <div class="text-sm tabular-nums text-gray-700">{{ formatCreditAmount(user.wallet.available_amount_micros, user.wallet.currency_code, user.wallet.available_sub_micro_nonzero) }}</div>
         <Button variant="outline" size="sm" @click="openUser(user)">{{ t("userPage.open") }}</Button>

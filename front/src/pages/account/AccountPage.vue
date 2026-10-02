@@ -1,14 +1,14 @@
 <script setup lang="ts">
-import { ref } from "vue";
-import { KeyRound } from "lucide-vue-next";
+import { nextTick, onMounted } from "vue";
 import { useAppI18n } from "@/i18n";
-import { Button } from "@/components/ui/button";
 import { useAuthStore } from "@/store/authStore";
-import ChangePasswordDialog from "@/components/account/ChangePasswordDialog.vue";
+import SecurityPage from "@/pages/security/SecurityPage.vue";
+import { useRoute } from "vue-router";
 
 const { t } = useAppI18n();
 const auth = useAuthStore();
-const changePasswordOpen = ref(false);
+const route = useRoute();
+onMounted(async () => { await nextTick(); if (route.hash === "#security") document.getElementById("security")?.scrollIntoView({ block: "start" }); });
 </script>
 
 <template>
@@ -26,7 +26,7 @@ const changePasswordOpen = ref(false);
         </div>
         <div class="flex flex-col gap-1 py-4 sm:flex-row sm:items-center sm:justify-between">
           <dt class="text-gray-500">{{ t("account.role") }}</dt>
-          <dd class="font-medium text-gray-900">{{ t(auth.subject?.role === 'admin' ? 'account.adminRole' : 'account.userRole') }}</dd>
+          <dd v-if="auth.subject" class="font-medium text-gray-900">{{ t(`account.${auth.subject.role}Role`) }}</dd>
         </div>
         <div class="flex flex-col gap-1 py-4 sm:flex-row sm:items-center sm:justify-between">
           <dt class="text-gray-500">{{ t("account.loginStatus") }}</dt>
@@ -34,12 +34,7 @@ const changePasswordOpen = ref(false);
         </div>
       </dl>
     </section>
-    <div>
-      <Button variant="outline" @click="changePasswordOpen = true">
-        <KeyRound class="mr-1.5 size-4" />{{ t("rotatePassword.title") }}
-      </Button>
-    </div>
-    <ChangePasswordDialog v-model:open="changePasswordOpen" />
+    <SecurityPage />
   </div>
   </div>
 </template>

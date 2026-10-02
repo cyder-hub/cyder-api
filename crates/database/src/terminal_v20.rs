@@ -136,6 +136,7 @@ impl TerminalStoreV20 {
             .terminal_credit()
             .and_then(|credit| credit.transaction)
             .map(|_| database.id_generator().generate_id());
+        let statistics_epoch = crate::statistics::statistics_epoch(database);
         database
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
@@ -196,6 +197,7 @@ impl TerminalStoreV20 {
                                 &digest,
                                 transaction_id,
                                 Some(identity),
+                                statistics_epoch,
                             )
                             .await?;
                             if let Some(summary) = &input.sensitive_content_summary {

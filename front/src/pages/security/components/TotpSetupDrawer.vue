@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, onBeforeUnmount, watch } from "vue";
 import { onBeforeRouteLeave } from "vue-router";
 import { useMediaQuery } from "@vueuse/core";
 import { encodeQR } from "qr";
@@ -24,13 +24,11 @@ import {
   startTotpEnrollment,
   startTotpReplacement,
 } from "@/services/auth";
-import { authErrorCode } from "@/services/authErrors";
 import { copyText } from "@/utils/clipboard";
 import { toastController } from "@/services/uiFeedback";
 import TotpQrMatrix from "./TotpQrMatrix.vue";
+import { createSelfTotpSetup, type TotpSetupMode } from "../selfTotpSetupState";
 
-export type TotpSetupMode = "enroll" | "replace";
-type SetupStage = "credentials" | "setup" | "recovery_codes";
 
 const props = defineProps<{
   open: boolean;
@@ -44,24 +42,16 @@ const emit = defineEmits<{
 
 const { t } = useAppI18n();
 const isDesktop = useMediaQuery("(min-width: 768px)");
-const stage = ref<SetupStage>("credentials");
-const currentPassword = ref("");
-const currentTotpCode = ref("");
-const newTotpCode = ref("");
-const manualSecret = ref("");
-const otpauthUri = ref("");
-const qrMatrix = ref<boolean[][]>([]);
-const recoveryCodes = ref<string[]>([]);
-const recoveryCodesSaved = ref(false);
-const remainingSeconds = ref(0);
-const isLoading = ref(false);
-const error = ref<string | null>(null);
-
-let setupChallenge = "";
-let expiresAt = 0;
-let countdownTimer: ReturnType<typeof setInterval> | null = null;
 let recoveryDownloadUrl = "";
-
+const { stage, currentPassword, currentTotpCode, newTotpCode, manualSecret, qrMatrix, recoveryCodes, recoveryCodesSaved, remainingSeconds, isLoading, error: errorCode, start, confirm, reset: resetSetup, finish: finishSetup, dispose: disposeSetup } = createSelfTotpSetup({
+  mode: () => props.mode,
+  startEnrollment: startTotpEnrollment, startReplacement: startTotpReplacement,
+  confirmEnrollment: confirmTotpEnrollment, confirmReplacement: confirmTotpReplacement,
+  qr: (uri) => encodeQR(uri, "raw", { ecc: "medium", border: 4 }),
+  completed: () => emit("completed"),
+  close: () => { revokeDownloadUrl(); emit("update:open", false); },
+});
+const error = computed(() => errorCode.value ? t(`securityPage.errors.${errorCode.value}`) : null);
 const title = computed(() =>
   t(
     props.mode === "enroll"
@@ -76,121 +66,7 @@ const revokeDownloadUrl = () => {
   recoveryDownloadUrl = "";
 };
 
-const stopCountdown = () => {
-  if (countdownTimer !== null) {
-    clearInterval(countdownTimer);
-    countdownTimer = null;
-  }
-  expiresAt = 0;
-  remainingSeconds.value = 0;
-};
-
-const clearSetupMaterial = () => {
-  stopCountdown();
-  setupChallenge = "";
-  manualSecret.value = "";
-  otpauthUri.value = "";
-  qrMatrix.value = [];
-  newTotpCode.value = "";
-};
-
-const reset = () => {
-  clearSetupMaterial();
-  revokeDownloadUrl();
-  currentPassword.value = "";
-  currentTotpCode.value = "";
-  recoveryCodes.value = [];
-  recoveryCodesSaved.value = false;
-  stage.value = "credentials";
-  isLoading.value = false;
-  error.value = null;
-};
-
-const errorKeyForCode = (code: number | null) => {
-  if (code === 1400) return "securityPage.errors.invalidRequest";
-  if (code === 1410) return stage.value === "setup" || props.mode === "replace"
-    ? "securityPage.errors.totpInvalid"
-    : "securityPage.errors.currentPassword";
-  if (code === 1411) return "securityPage.errors.stateChanged";
-  if (code === 1413) return "securityPage.errors.busy";
-  if (code === 1414) return "securityPage.errors.unavailable";
-  return "securityPage.errors.failed";
-};
-
-const expireSetup = () => {
-  clearSetupMaterial();
-  stage.value = "credentials";
-  error.value = t("securityPage.errors.challengeExpired");
-};
-
-const updateCountdown = () => {
-  if (!expiresAt) return;
-  remainingSeconds.value = Math.max(
-    0,
-    Math.ceil((expiresAt - Date.now()) / 1_000),
-  );
-  if (remainingSeconds.value === 0) expireSetup();
-};
-
-const startCountdown = (expiresIn: number) => {
-  stopCountdown();
-  remainingSeconds.value = Math.max(1, Math.floor(expiresIn));
-  expiresAt = Date.now() + remainingSeconds.value * 1_000;
-  countdownTimer = setInterval(updateCountdown, 1_000);
-};
-
-const start = async () => {
-  if (isLoading.value) return;
-  error.value = null;
-  isLoading.value = true;
-  try {
-    const result =
-      props.mode === "enroll"
-        ? await startTotpEnrollment(currentPassword.value)
-        : await startTotpReplacement(currentTotpCode.value);
-    currentPassword.value = "";
-    currentTotpCode.value = "";
-    setupChallenge = result.setup_challenge;
-    manualSecret.value = result.manual_secret;
-    otpauthUri.value = result.otpauth_uri;
-    qrMatrix.value = encodeQR(result.otpauth_uri, "raw", {
-      ecc: "medium",
-      border: 4,
-    });
-    stage.value = "setup";
-    startCountdown(result.expires_in);
-  } catch (caught) {
-    currentTotpCode.value = "";
-    error.value = t(errorKeyForCode(authErrorCode(caught)));
-  } finally {
-    isLoading.value = false;
-  }
-};
-
-const confirm = async () => {
-  if (isLoading.value || !setupChallenge) return;
-  error.value = null;
-  isLoading.value = true;
-  try {
-    const result =
-      props.mode === "enroll"
-        ? await confirmTotpEnrollment(setupChallenge, newTotpCode.value)
-        : await confirmTotpReplacement(setupChallenge, newTotpCode.value);
-    const issuedCodes = [...(result.recovery_codes ?? [])];
-    clearSetupMaterial();
-    recoveryCodes.value = issuedCodes;
-    recoveryCodesSaved.value = false;
-    stage.value = "recovery_codes";
-    emit("completed");
-  } catch (caught) {
-    const code = authErrorCode(caught);
-    newTotpCode.value = "";
-    error.value = t(errorKeyForCode(code));
-  } finally {
-    isLoading.value = false;
-  }
-};
-
+const reset = () => { resetSetup(); revokeDownloadUrl(); };
 const copyManualSecret = async () => {
   const copied = await copyText(manualSecret.value);
   if (copied) toastController.success(t("securityPage.setup.secretCopied"));
@@ -211,16 +87,12 @@ const downloadRecoveryCodes = () => {
   recoveryDownloadUrl = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = recoveryDownloadUrl;
-  link.download = "cyder-manager-recovery-codes.txt";
+  link.download = "cyder-recovery-codes.txt";
   link.click();
   setTimeout(revokeDownloadUrl, 0);
 };
 
-const finish = () => {
-  if (!recoveryCodesSaved.value) return;
-  emit("update:open", false);
-  reset();
-};
+const finish = finishSetup;
 
 const handleOpenChange = (open: boolean) => {
   if (open) {
@@ -238,15 +110,12 @@ const handleOpenChange = (open: boolean) => {
 };
 
 watch(
-  () => props.open,
-  (open) => {
-    if (open) reset();
-    else reset();
-  },
+  () => [props.open, props.mode],
+  reset,
 );
 
 onBeforeRouteLeave(() => reset());
-onBeforeUnmount(reset);
+onBeforeUnmount(() => { disposeSetup(); revokeDownloadUrl(); });
 defineExpose({ reset });
 </script>
 

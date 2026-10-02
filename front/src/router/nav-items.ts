@@ -31,6 +31,8 @@ export const navSectionOrder: NavSection[] = [
 
 export const selfNavItems: NavItem[] = [
   { name: RouteName.Account, navKey: "selfHome", i18nKey: "selfConsole.home", icon: House, section: "operations" },
+  { name: RouteName.SelfStatistics, navKey: "selfStatistics", i18nKey: "selfConsole.statistics", icon: ChartNoAxesCombined, section: "operations" },
+  { name: RouteName.SelfCredit, navKey: "selfCredit", i18nKey: "selfConsole.credit", icon: BadgeDollarSign, section: "operations" },
   { name: RouteName.SelfRecords, navKey: "selfRecords", i18nKey: "selfConsole.records", icon: ClipboardList, section: "operations" },
   { name: RouteName.SelfModels, navKey: "selfModels", i18nKey: "selfConsole.models", icon: Server, section: "operations" },
   { name: RouteName.SelfKeys, navKey: "selfKeys", i18nKey: "selfConsole.keys", icon: KeyRound, section: "operations" },
@@ -70,6 +72,13 @@ export const navItems: NavItem[] = [
     name: RouteName.User,
     navKey: "user",
     i18nKey: "userPage.title",
+    icon: UsersRound,
+    section: "resources",
+  },
+  {
+    name: RouteName.UserGroups,
+    navKey: "userGroups",
+    i18nKey: "userGroups.title",
     icon: UsersRound,
     section: "resources",
   },

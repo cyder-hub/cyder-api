@@ -28,12 +28,12 @@ pub enum ManagerTotpPrimitiveError {
     InvalidTimestamp,
 }
 
-pub struct ManagerTotpProvisioning {
+pub struct TotpProvisioning {
     manual_secret: Zeroizing<String>,
     otpauth_uri: Zeroizing<String>,
 }
 
-impl ManagerTotpProvisioning {
+impl TotpProvisioning {
     pub fn manual_secret(&self) -> &str {
         self.manual_secret.as_str()
     }
@@ -43,9 +43,9 @@ impl ManagerTotpProvisioning {
     }
 }
 
-impl fmt::Debug for ManagerTotpProvisioning {
+impl fmt::Debug for TotpProvisioning {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("ManagerTotpProvisioning(<redacted>)")
+        formatter.write_str("TotpProvisioning(<redacted>)")
     }
 }
 
@@ -75,18 +75,30 @@ impl fmt::Debug for GeneratedRecoveryCode {
     }
 }
 
-pub fn generate_manager_totp_provisioning()
--> Result<ManagerTotpProvisioning, ManagerTotpPrimitiveError> {
+pub fn generate_manager_totp_provisioning() -> Result<TotpProvisioning, ManagerTotpPrimitiveError> {
+    generate_provisioning(MANAGER_TOTP_ACCOUNT)
+}
+
+/// A validated immutable username is safe in the authenticator URI label.
+pub fn generate_user_totp_provisioning(
+    username: &crate::user::Username,
+) -> Result<TotpProvisioning, ManagerTotpPrimitiveError> {
+    generate_provisioning(username.as_str())
+}
+
+fn generate_provisioning(
+    account_name: &str,
+) -> Result<TotpProvisioning, ManagerTotpPrimitiveError> {
     let mut raw_secret = Zeroizing::new(vec![0_u8; MANAGER_TOTP_SECRET_BYTES]);
     rng().fill(raw_secret.as_mut_slice());
     let totp = build_totp_from_raw(std::mem::take(&mut *raw_secret))?;
     let manual_secret = Zeroizing::new(totp.get_secret_base32());
     let otpauth_uri = Zeroizing::new(format!(
-        "otpauth://totp/{MANAGER_TOTP_ISSUER}:{MANAGER_TOTP_ACCOUNT}?secret={}&issuer={MANAGER_TOTP_ISSUER}&algorithm=SHA1&digits={MANAGER_TOTP_DIGITS}&period={MANAGER_TOTP_PERIOD_SEC}",
+        "otpauth://totp/{MANAGER_TOTP_ISSUER}:{account_name}?secret={}&issuer={MANAGER_TOTP_ISSUER}&algorithm=SHA1&digits={MANAGER_TOTP_DIGITS}&period={MANAGER_TOTP_PERIOD_SEC}",
         manual_secret.as_str()
     ));
 
-    Ok(ManagerTotpProvisioning {
+    Ok(TotpProvisioning {
         manual_secret,
         otpauth_uri,
     })
@@ -300,11 +312,25 @@ mod tests {
                 provisioning.manual_secret()
             )
         );
-        assert_eq!(
-            format!("{provisioning:?}"),
-            "ManagerTotpProvisioning(<redacted>)"
-        );
+        assert_eq!(format!("{provisioning:?}"), "TotpProvisioning(<redacted>)");
         assert!(!format!("{provisioning:?}").contains(provisioning.manual_secret()));
+    }
+
+    #[test]
+    fn user_provisioning_names_the_validated_account_and_redacts_secret_material() {
+        let username = crate::user::Username::parse("alice_ops-01").unwrap();
+        let provisioning = generate_user_totp_provisioning(&username).unwrap();
+        validate_manager_totp_secret(provisioning.manual_secret()).unwrap();
+        assert_eq!(
+            provisioning.otpauth_uri(),
+            format!(
+                "otpauth://totp/Cyder:alice_ops-01?secret={}&issuer=Cyder&algorithm=SHA1&digits=6&period=30",
+                provisioning.manual_secret()
+            )
+        );
+        let debug = format!("{provisioning:?}");
+        assert!(!debug.contains(provisioning.manual_secret()));
+        assert!(!debug.contains(provisioning.otpauth_uri()));
     }
 
     #[test]

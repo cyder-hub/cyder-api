@@ -3,7 +3,7 @@ export interface AccountSubject {
   user_id: number;
   username: string;
   nickname: string;
-  role: "admin" | "user";
+  role: "admin" | "manager" | "user";
   is_enabled: boolean;
 }
 

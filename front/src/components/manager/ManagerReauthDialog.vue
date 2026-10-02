@@ -17,7 +17,7 @@ import {
 } from "@/components/ui/dialog";
 import {
   getTotpStatus,
-  reauthenticateManager,
+  reauthenticateUser,
 } from "@/services/auth";
 import { authErrorCode } from "@/services/authErrors";
 import {
@@ -69,7 +69,8 @@ const present = (requestedScope: ManagerReauthStatus["scope"]): Promise<boolean>
   resetCredentials();
   scope.value = requestedScope;
   open.value = true;
-  void getTotpStatus().catch(() => undefined);
+  const started = attemptEpoch;
+  void getTotpStatus().catch(() => { if (started === attemptEpoch && open.value) authStore.setTotpState("unavailable"); });
   return new Promise<boolean>((resolve) => {
     resolvePrompt = resolve;
   });
@@ -98,12 +99,12 @@ const submit = async () => {
   try {
     const reauth =
       authStore.totpState === "enabled"
-        ? await reauthenticateManager({
+        ? await reauthenticateUser({
             scope: scope.value,
             method: "totp",
             totp_code: totpCode.value,
           })
-        : await reauthenticateManager({
+        : await reauthenticateUser({
             scope: scope.value,
             method: "password",
             password: password.value,
@@ -123,7 +124,7 @@ const submit = async () => {
 
 const openSecurity = async () => {
   finish(false);
-  await router.push({ name: RouteName.Security });
+  await router.push({ name: RouteName.AccountProfile, hash: "#security" });
 };
 
 watch(

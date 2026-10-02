@@ -1,4 +1,4 @@
-//! Manager-only User routes attached to the authenticated Manager tree.
+//! Sole-admin User governance routes attached to the management tree.
 
 use std::sync::Arc;
 
@@ -39,6 +39,131 @@ struct CreateLoginUserRequest {
 struct ResetLoginUserPasswordRequest {
     expected_credential_revision: i64,
     approval_ticket: String,
+}
+
+#[cfg(not(test))]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangeUserRoleRequest {
+    role: cyder_domain::user::UserRole,
+    expected_revision: i64,
+    expected_credential_revision: i64,
+    approval_ticket: String,
+}
+
+#[cfg(not(test))]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClearUserTotpRequest {
+    expected_revision: i64,
+    expected_credential_revision: i64,
+    approval_ticket: String,
+}
+
+#[cfg(not(test))]
+fn security_error(error: crate::service::auth::UserSecurityMutationError) -> Response {
+    use crate::service::auth::UserSecurityMutationError;
+    use axum::http::StatusCode;
+    use cyder_database::user_auth::UserAuthRepositoryError;
+    use serde_json::json;
+    let (status, body) = match error {
+        UserSecurityMutationError::Authorization(error) => {
+            return super::web_auth::session_error(error);
+        }
+        UserSecurityMutationError::InvalidInput => (
+            StatusCode::BAD_REQUEST,
+            json!({"code":1540,"symbol":"USER_SECURITY_INVALID_INPUT","msg":"invalid User security command"}),
+        ),
+        UserSecurityMutationError::Repository(UserAuthRepositoryError::UserRevisionConflict) => (
+            StatusCode::CONFLICT,
+            json!({"code":1541,"symbol":"USER_SECURITY_REVISION_CONFLICT","conflict_kind":"BUSINESS_REVISION","msg":"User security state changed; refresh the User before a new command"}),
+        ),
+        UserSecurityMutationError::Repository(
+            UserAuthRepositoryError::CredentialRevisionConflict,
+        ) => (
+            StatusCode::CONFLICT,
+            json!({"code":1541,"symbol":"USER_SECURITY_REVISION_CONFLICT","conflict_kind":"CREDENTIAL_REVISION","msg":"User security state changed; refresh the User before a new command"}),
+        ),
+        UserSecurityMutationError::Repository(UserAuthRepositoryError::AdministratorTarget) => (
+            StatusCode::FORBIDDEN,
+            json!({"code":1542,"symbol":"USER_SECURITY_ADMIN_TARGET","msg":"administrator target is not permitted"}),
+        ),
+        UserSecurityMutationError::Repository(UserAuthRepositoryError::NotFound(_)) => (
+            StatusCode::NOT_FOUND,
+            json!({"code":1543,"symbol":"USER_SECURITY_NOT_FOUND","msg":"User was not found"}),
+        ),
+        UserSecurityMutationError::CommittedButUnpublished { result } => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"code":1544,"symbol":"USER_SECURITY_COMMITTED_UNPUBLISHED","msg":"command committed; inspect current state before a new command","committed":true,"result":result}),
+        ),
+        UserSecurityMutationError::OutcomeUnknown { user_id } => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"code":1545,"symbol":"USER_SECURITY_OUTCOME_UNKNOWN","msg":"command outcome is unknown; inspect current state before a new command","committed":null,"user_id":user_id}),
+        ),
+        UserSecurityMutationError::Repository(_) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"code":1546,"symbol":"USER_SECURITY_UNAVAILABLE","msg":"User security command unavailable; inspect current state before a new command"}),
+        ),
+    };
+    super::web_auth::no_store((status, Json(body)).into_response())
+}
+
+#[cfg(not(test))]
+async fn change_user_role(
+    State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<ManagerAuthContext>,
+    Path(user_id): Path<i64>,
+    body: Result<Json<ChangeUserRoleRequest>, JsonRejection>,
+) -> Result<Response, Response> {
+    let request = payload(body)?;
+    let ticket = super::web_auth::parse_uuid(&request.approval_ticket)?;
+    let result = state
+        .admin()
+        .user
+        .mutate_user_security(
+            &auth.token,
+            ticket,
+            user_id,
+            cyder_domain::user::ExpectedUserRevisions {
+                revision: request.expected_revision,
+                credential_revision: request.expected_credential_revision,
+            },
+            crate::service::auth::UserSecurityCommand::ChangeRole(request.role),
+        )
+        .await
+        .map_err(security_error)?;
+    Ok(super::web_auth::no_store(
+        HttpResult::new(result).into_response(),
+    ))
+}
+
+#[cfg(not(test))]
+async fn clear_user_totp(
+    State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<ManagerAuthContext>,
+    Path(user_id): Path<i64>,
+    body: Result<Json<ClearUserTotpRequest>, JsonRejection>,
+) -> Result<Response, Response> {
+    let request = payload(body)?;
+    let ticket = super::web_auth::parse_uuid(&request.approval_ticket)?;
+    let result = state
+        .admin()
+        .user
+        .mutate_user_security(
+            &auth.token,
+            ticket,
+            user_id,
+            cyder_domain::user::ExpectedUserRevisions {
+                revision: request.expected_revision,
+                credential_revision: request.expected_credential_revision,
+            },
+            crate::service::auth::UserSecurityCommand::ClearTotp,
+        )
+        .await
+        .map_err(security_error)?;
+    Ok(super::web_auth::no_store(
+        HttpResult::new(result).into_response(),
+    ))
 }
 
 use super::{ManagerApiError, auth::authorize_secret_governance_command};
@@ -124,9 +249,9 @@ async fn reset_login_user_password(
     let ticket = super::web_auth::parse_uuid(&request.approval_ticket)?;
     state
         .auth()
-        .consume_admin_approval(
+        .consume_user_approval(
             &auth.token,
-            crate::service::auth::AdminReauthScope::UserPasswordReset,
+            crate::service::auth::UserReauthScope::UserPasswordReset,
             ticket,
         )
         .await
@@ -152,9 +277,9 @@ async fn create_user(
     let ticket = super::web_auth::parse_uuid(&request.approval_ticket)?;
     state
         .auth()
-        .consume_admin_approval(
+        .consume_user_approval(
             &auth.token,
-            crate::service::auth::AdminReauthScope::UserCreate,
+            crate::service::auth::UserReauthScope::UserCreate,
             ticket,
         )
         .await
@@ -436,10 +561,14 @@ pub(super) fn create_user_router() -> StateRouter {
                 .route("/{user_id}/keys/{key_id}/revoke", post(revoke_key)),
         );
     #[cfg(not(test))]
-    let router = router.route("/user/defaults", get(user_defaults)).route(
-        "/user/{user_id}/password/reset",
-        post(reset_login_user_password),
-    );
+    let router = router
+        .route("/user/{user_id}/role", post(change_user_role))
+        .route("/user/{user_id}/totp/clear", post(clear_user_totp))
+        .route("/user/defaults", get(user_defaults))
+        .route(
+            "/user/{user_id}/password/reset",
+            post(reset_login_user_password),
+        );
     router
 }
 
@@ -470,6 +599,88 @@ mod tests {
         );
     }
 
+    #[test]
+    fn user_security_openapi_pins_dual_versions_safe_receipts_and_failure_contract() {
+        let document: serde_json::Value = serde_yaml::from_str(include_str!(
+            "../../../../docs/openapi/manager-user.openapi.yaml"
+        ))
+        .unwrap();
+        for (path, scope, schema) in [
+            (
+                "/api/admin/user/{user_id}/role",
+                "user_role_change",
+                "ChangeUserRoleCommand",
+            ),
+            (
+                "/api/admin/user/{user_id}/totp/clear",
+                "user_totp_clear",
+                "ClearUserTotpCommand",
+            ),
+        ] {
+            assert_eq!(
+                document["paths"][path]["post"]["x-cyder-secret-reauth"],
+                scope
+            );
+            let schema = &document["components"]["schemas"][schema];
+            assert_eq!(schema["additionalProperties"], false);
+            for required in [
+                "expected_revision",
+                "expected_credential_revision",
+                "approval_ticket",
+            ] {
+                assert!(
+                    schema["required"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&required.into())
+                );
+            }
+        }
+        let result = &document["components"]["schemas"]["UserSecurityResult"];
+        assert_eq!(result["additionalProperties"], false);
+        assert_eq!(
+            result["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<std::collections::BTreeSet<_>>(),
+            [
+                "user_id",
+                "role",
+                "changed",
+                "revision",
+                "credential_revision",
+                "revoked_sessions"
+            ]
+            .into_iter()
+            .collect()
+        );
+        assert_eq!(
+            result["properties"]["role"]["enum"],
+            serde_json::json!(["manager", "user"])
+        );
+        for (code, status) in [
+            (1540, 400),
+            (1541, 409),
+            (1542, 403),
+            (1543, 404),
+            (1544, 503),
+            (1545, 503),
+            (1546, 503),
+        ] {
+            assert_eq!(
+                document["x-cyder-security-command-errors"][code.to_string()]["status"],
+                status
+            );
+        }
+        assert_eq!(
+            document["x-cyder-security-command-errors"]["1544"]["committed"],
+            true
+        );
+        assert!(document["x-cyder-security-command-errors"]["1545"]["committed"].is_null());
+    }
+
     #[tokio::test]
     async fn user_foundation_candidate_routes_have_no_user_delete_and_reject_invalid_secret_context()
      {
@@ -498,6 +709,7 @@ mod tests {
             .unwrap();
         reveal.extensions_mut().insert(ManagerAuthContext {
             manager_id: 1,
+            role: cyder_domain::user::UserRole::Admin,
             manager_subject: "manager".into(),
             login_instance_id: 1,
             access_jti: "fixture".into(),

@@ -152,9 +152,32 @@ impl MetricsService {
     ) -> Result<Arc<serde_json::Value>, StatisticsQueryCacheError>
     where
         F: FnOnce() -> Fut,
-        Fut: Future<Output = Result<serde_json::Value, String>>,
+        Fut: Future<Output = Result<serde_json::Value, String>> + Send + 'static,
     {
         self.statistics_query_cache.query(key, fetch).await
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn clear_statistics_query_cache(&self) {
+        self.statistics_query_cache.clear();
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_statistics_query_test_gate(
+        &self,
+        gate: Option<Arc<super::query_cache::StatisticsQueryTestGate>>,
+    ) {
+        self.statistics_query_cache.set_test_gate(gate);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn statistics_query_test_snapshot(&self) -> (usize, usize, usize) {
+        self.statistics_query_cache.test_snapshot()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn statistics_query_test_counts(&self) -> (u64, u64, u64) {
+        self.statistics_query_cache.test_counts()
     }
 
     pub async fn ingest_status(&self) -> Result<MetricsIngestStatus, MetricsError> {
@@ -374,6 +397,10 @@ impl RequestRecordPersistedSink for MetricsService {
 }
 
 #[cfg(test)]
+#[path = "current_statistics_tests.rs"]
+mod current_statistics_tests;
+
+#[cfg(test)]
 mod statistics_recovery_tests {
     use super::*;
     use cyder_database::TestDatabase;
@@ -438,7 +465,7 @@ mod statistics_recovery_tests {
     async fn persisted_sink_defers_immediately_while_repair_gate_is_busy() {
         let database = TestDatabase::new_sqlite_default("metrics-statistics-gate.sqlite").await;
         database.execute_batch(FIXTURE_SQL).await.unwrap();
-        database.execute_batch("INSERT INTO statistics_ingest_state(request_record_id,family,amount_kind,schema_epoch,source_fingerprint,status,ingested_at) SELECT record_id,'REQUEST','NONE',1,evidence_content_sha256,'PENDING',persisted_at FROM request_record WHERE record_id=1001").await.unwrap();
+        database.execute_batch(format!("INSERT INTO statistics_ingest_state(request_record_id,family,amount_kind,schema_epoch,source_fingerprint,status,ingested_at) SELECT record_id,'REQUEST','NONE',{},evidence_content_sha256,'PENDING',persisted_at FROM request_record WHERE record_id=1001", database.statistics_schema_epoch())).await.unwrap();
         let metrics = MetricsService::new(database.runtime(), MetricsConfig::default());
         let gate = metrics.operation_gate.lock().await;
         let context = RequestRecordPersistedContext {

@@ -63,11 +63,12 @@ function createStore(
       this.lifecycle = "authenticated";
       this.accessToken = token;
       if (this.subject?.user_id !== subject.user_id) {
-        this.totpState = subject.role === "admin" ? "unavailable" : null;
+        this.totpState = "unavailable";
         this.reauth = null;
       }
       this.subject = subject;
     },
+    clearReauth() { this.reauth = null; },
     setTotpState(value) {
       this.totpState = value;
     },
@@ -206,8 +207,8 @@ function createAuthHarness(overrides = {}) {
         totp_state: "disabled",
         reauth: PASSWORD_REAUTH,
       })),
-    rotateManagerPassword:
-      overrides.rotateManagerPassword ??
+    rotateUserPassword:
+      overrides.rotateUserPassword ??
       (async () => ({
         access_token: "access-rotated-password",
         subject: ADMIN_SUBJECT,
@@ -395,6 +396,7 @@ test("enabled login and recovery install access only after the TOTP confirmation
   assert.deepEqual(harness.calls.events, ["session_changed"]);
 
   const setup = await harness.actions.startRecovery(
+    "admin",
     "re-entered-password",
     "RECOVERY-CODE",
   );
@@ -431,6 +433,7 @@ test("TOTP lifecycle confirmations rotate in-memory access and return one-time r
     lifecycle: "authenticated",
     initialAccess: "access-existing",
     initialTotpState: "disabled",
+    initialReauth: PASSWORD_REAUTH,
   });
 
   const enrolled = await harness.actions.confirmTotpEnrollment(
@@ -460,6 +463,17 @@ test("TOTP lifecycle confirmations rotate in-memory access and return one-time r
     "session_changed",
     "session_changed",
   ]);
+});
+
+test("leaving the recovery route discards pending codes and cannot install their access later", async () => {
+  const harness = createAuthHarness();
+  await harness.actions.startRecovery("admin", "synthetic", "synthetic-code");
+  await harness.actions.confirmRecovery("recovery-challenge", "123456");
+  assert.deepEqual(harness.actions.pendingRecoveryCodes(), ["RECOVERY-CODE"]);
+  harness.actions.discardPendingRecovery();
+  assert.equal(harness.actions.pendingRecoveryCodes(), null);
+  assert.throws(() => harness.actions.finishRecovery(), /authentication lifecycle changed/);
+  assert.equal(harness.accessToken, null);
 });
 
 test("restoration and forced recovery share one in-tab access promise", async () => {
@@ -655,7 +669,7 @@ test("logout renews expired Access before server revocation and local cleanup", 
 
 test("recovery codes survive a login component remount until acknowledgement", async () => {
   const harness = createAuthHarness();
-  await harness.actions.startRecovery("password", "old-code");
+  await harness.actions.startRecovery("admin", "password", "old-code");
   await harness.actions.confirmRecovery("recovery-challenge", "123456");
   let navigations = 0;
   const options = {
@@ -939,7 +953,7 @@ test("logout and recovery reset supersede an in-flight Access refresh", async ()
       resolveAccess({ access_token: "access-stale", subject: ADMIN_SUBJECT });
       assert.deepEqual(await logout, { serverRevocationConfirmed: true });
     } else {
-      await harness.actions.startRecovery("password", "code");
+      await harness.actions.startRecovery("admin", "password", "code");
       resolveAccess({ access_token: "access-stale", subject: ADMIN_SUBJECT });
     }
     await assert.rejects(refresh, /lifecycle changed/);
@@ -998,7 +1012,7 @@ test("login form delegates session ownership and reports failures", async () => 
 
 test("login flow keeps TOTP and recovery challenges local and handles terminal errors", async () => {
   let totpFailure = authError(1472);
-  const calls = { recoveryPassword: null, recoveryCode: null, redirects: 0, finishes: 0 };
+  const calls = { recoveryUsername: null, recoveryPassword: null, recoveryCode: null, redirects: 0, finishes: 0 };
   const form = useLoginForm({
     login: async () => ({
       state: "totp_required",
@@ -1008,7 +1022,8 @@ test("login flow keeps TOTP and recovery challenges local and handles terminal e
     completeTotpLogin: async () => {
       if (totpFailure) throw totpFailure;
     },
-    startRecovery: async (password, recoveryCode) => {
+    startRecovery: async (username, password, recoveryCode) => {
+      calls.recoveryUsername = username;
       calls.recoveryPassword = password;
       calls.recoveryCode = recoveryCode;
       return {
@@ -1057,9 +1072,11 @@ test("login flow keeps TOTP and recovery challenges local and handles terminal e
   assert.equal(form.error.value, "error:1477");
 
   form.beginRecovery();
+  form.username.value = "alice";
   form.recoveryPassword.value = "re-entered-password";
   form.recoveryCode.value = "RECOVERY-CODE";
   await form.handleLogin();
+  assert.equal(calls.recoveryUsername, "alice");
   assert.equal(calls.recoveryPassword, "re-entered-password");
   assert.equal(calls.recoveryCode, "RECOVERY-CODE");
   assert.equal(form.recoveryPassword.value, "");
@@ -1261,7 +1278,7 @@ test("management and personal layouts share identity actions", async () => {
     new URL("src/router/nav-items.ts", ROOT),
     "utf8",
   );
-  assert.match(layout, /<ConsoleShell :items="navItems"/);
+  assert.match(layout, /<ConsoleShell :items="visibleItems"/);
   assert.match(accountLayout, /<ConsoleShell :items="selfNavItems"/);
   assert.match(shell, /<IdentityMenu/);
   assert.match(menu, /logoutLocalOnlyTitle/);

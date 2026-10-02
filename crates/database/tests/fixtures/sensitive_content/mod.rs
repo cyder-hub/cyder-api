@@ -25,6 +25,10 @@ pub fn start(database: &TestDatabase) -> Result<StartupDatabaseConnection, Strin
         database.runtime().id_generator().as_ref(),
         AccountCurrency::Usd,
     )
+    .map(|connection| {
+        database.refresh_statistics_schema_boundary();
+        connection
+    })
     .map_err(|e| e.to_string())
 }
 pub async fn install(database: &TestDatabase, steps: usize) {
@@ -79,7 +83,7 @@ pub fn user_id(database: &TestDatabase) -> i64 {
 pub async fn current(database: &TestDatabase) {
     install(database, 19).await;
     drop(start(database).unwrap());
-    assert_eq!(markers(database).len(), 20);
+    assert_eq!(markers(database).len(), 22);
 }
 
 pub async fn assert_upgrade(database: &TestDatabase) {
@@ -87,10 +91,13 @@ pub async fn assert_upgrade(database: &TestDatabase) {
     let before = previous::source_graph(database);
     drop(start(database).unwrap());
     let markers = markers(database);
-    assert_eq!(markers.len(), 20);
-    assert_eq!(markers.last().unwrap(), "20260930120000");
+    assert_eq!(markers.len(), 22);
+    assert_eq!(markers.last().unwrap(), "20261001130000");
     let after = previous::source_graph(database);
     for (table, snapshot) in &before {
+        if table.starts_with("statistics_") {
+            continue;
+        }
         assert_eq!(after.get(table), Some(snapshot), "retained {table} changed");
     }
     assert_eq!(table_count(database, "user_sensitive_content_policy"), 0);
@@ -127,5 +134,5 @@ pub async fn assert_rollback(database: &TestDatabase) {
         .await
         .unwrap();
     drop(start(database).unwrap());
-    assert_eq!(markers(database).len(), 20);
+    assert_eq!(markers(database).len(), 22);
 }

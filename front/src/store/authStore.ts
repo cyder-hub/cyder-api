@@ -4,7 +4,7 @@ import type {
   ManagerBootstrapState,
   ManagerBootstrapStatus,
   ManagerReauthStatus,
-  ManagerTotpState,
+  UserTotpState,
 } from "@/services/types";
 import type { AccountSubject } from "@/services/accountScope";
 
@@ -23,7 +23,7 @@ export type AuthLifecycle =
 export const useAuthStore = defineStore("auth", () => {
   const accessToken = ref<string | null>(null);
   const subject = ref<AccountSubject | null>(null);
-  const totpState = ref<ManagerTotpState | null>(null);
+  const totpState = ref<UserTotpState | null>(null);
   const reauth = ref<ManagerReauthStatus | null>(null);
   const lifecycle = ref<AuthLifecycle>("unknown");
   const bootstrapState = ref<BootstrapLoadState>("unknown");
@@ -75,13 +75,13 @@ export const useAuthStore = defineStore("auth", () => {
     accessToken.value = token;
     subject.value = { ...nextSubject };
     if (changed) {
-      totpState.value = nextSubject.role === "admin" ? "unavailable" : null;
+      totpState.value = "unavailable";
       clearReauth();
     }
     lifecycle.value = "authenticated";
   }
 
-  function setTotpState(managerTotpState: ManagerTotpState) {
+  function setTotpState(managerTotpState: UserTotpState) {
     totpState.value = managerTotpState;
     if (managerTotpState === "unavailable") clearReauth();
   }

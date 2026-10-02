@@ -994,6 +994,7 @@ dependencies = [
  "chrono-tz",
  "compact_str",
  "csv",
+ "cyder-api",
  "cyder-database",
  "cyder-domain",
  "cyder-object-store",

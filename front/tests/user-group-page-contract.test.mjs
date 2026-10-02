@@ -19,14 +19,16 @@ test("group, membership, and Key policy screens use dedicated CAS commands and c
   assert.match(api, /expected_revision: revision/);
   assert.match(api, /expected_access_revision: accessRevision/);
   assert.match(policyApi, /"\/api\/admin\/user-key-policy"/);
-  assert.match(page, /if \(!accepted\) return;/);
+  assert.match(page, /if \(!accepted \|\| !isCurrent\(\)\) return;/);
   assert.match(page, /disableDefaultImpact|deleteDefaultImpact/);
   assert.match(page, /isRevisionConflict\(cause\)/);
   assert.match(editor, /targetLabel\(/);
   assert.match(editor, /denyPrecedence/);
   assert.match(editor, /<Select v-model="newTarget"/);
   assert.match(membership, /selectedGroupIds/);
-  assert.match(membership, /if \(!accepted\) return;/);
+  assert.match(membership, /createGroupMembershipState/);
+  const state = await source("src/pages/user-group/membershipState.ts");
+  assert.match(state, /if \(!\(await deps\.confirm\(\)\) \|\| !current\(\)\) return;/);
   assert.match(detail, /<UserGroupMembershipSection/);
   assert.match(policy, /parseKeyLimit/);
   assert.match(policy, /if \(!accepted\) return;/);

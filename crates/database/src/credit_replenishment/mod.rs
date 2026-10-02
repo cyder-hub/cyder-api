@@ -525,6 +525,7 @@ mod query;
 mod timezone;
 pub mod user;
 
+pub(crate) use mapping::decode_plan;
 use mapping::*;
 
 #[cfg(test)]

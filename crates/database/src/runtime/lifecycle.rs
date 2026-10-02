@@ -74,6 +74,8 @@ impl DatabaseRuntime {
         let background_limit = if pool_size > 1 { pool_size - 1 } else { 1 };
         Ok(Self {
             inner: Arc::new(DatabaseRuntimeInner {
+                #[cfg(any(test, feature = "test-support"))]
+                historical_statistics_fixture: std::sync::atomic::AtomicBool::new(false),
                 id_generator,
                 pool,
                 projection_pool,

@@ -13,10 +13,11 @@ servers:
   - url: /
 security:
   - managerAccessToken: []
-x-cyder-admin-authorization: Access JWT plus current User/session/epoch check requires role=admin; ordinary Users receive HTTP 403.
+x-cyder-admin-authorization: Access JWT plus current User/session/epoch check permits admin and manager to read status and USD backfill status. Reconciliation and backfill commands remain admin-only; ordinary Users receive HTTP 403.
 x-cyder-admin-errors:
   '401': absent, invalid, expired, or revoked access credential
-  '403': authenticated User lacks administrator role or required action approval
+  '403': authenticated User lacks the required operation permission or action approval
+x-cyder-roles: [admin, manager]
 paths:
   /api/admin/cost-analysis/status:
     get:
@@ -27,6 +28,7 @@ paths:
   /api/admin/cost-analysis/reconciliation/run:
     post:
       operationId: runCostAnalysisReconciliation
+      x-cyder-roles: [admin]
       requestBody:
         required: true
         content:
@@ -43,6 +45,7 @@ paths:
         default: { $ref: "#/components/responses/ManagerError" }
     post:
       operationId: startUsdBackfill
+      x-cyder-roles: [admin]
       responses:
         "200": { $ref: "#/components/responses/UsdBackfillSuccess" }
         default: { $ref: "#/components/responses/ManagerError" }

@@ -24,7 +24,7 @@ export interface User {
   id: number;
   username: string;
   nickname: string;
-  role: "admin" | "user";
+  role: "admin" | "manager" | "user";
   has_password: boolean;
   credential_revision: number;
   is_enabled: boolean;
@@ -53,6 +53,18 @@ export interface CreateUserPayload {
 export interface UserDefaults { default_currency: AccountCurrency }
 export interface CreatedUser { user: User; password: string }
 export interface ResetUserPasswordResult { user_id: number; credential_revision: number; password: string }
+export interface ExpectedUserSecurityRevisions {
+  expected_revision: number;
+  expected_credential_revision: number;
+}
+export interface UserSecurityMutationResult {
+  user_id: number;
+  role: "manager" | "user";
+  changed: boolean;
+  revision: number;
+  credential_revision: number;
+  revoked_sessions: number;
+}
 export interface UpdateUserPayload {
   expected_revision: number;
   nickname: string;

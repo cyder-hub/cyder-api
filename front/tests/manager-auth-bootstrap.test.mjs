@@ -60,7 +60,7 @@ test("bootstrap and rotate views delegate token storage to auth services", async
     "utf8",
   );
   const rotateDialog = await readFile(
-    new URL("src/components/manager/RotatePasswordDialog.vue", ROOT),
+    new URL("src/components/account/ChangePasswordDialog.vue", ROOT),
     "utf8",
   );
   const authService = await readFile(new URL("src/services/auth.ts", ROOT), "utf8");

@@ -50,6 +50,7 @@ mod auth;
 #[cfg(not(test))]
 use web_auth as auth;
 mod error;
+pub mod management_permissions;
 mod me;
 mod metrics;
 pub(crate) mod web_auth;

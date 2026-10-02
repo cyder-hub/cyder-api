@@ -27,6 +27,7 @@ use crate::{
 mod key;
 mod request;
 mod search;
+pub mod self_credit;
 mod wallet;
 pub use key::{
     CreateUserKeyInput, UpdateUserKeyInput, UserKeyPage, UserKeyRepository, UserKeySnapshot,

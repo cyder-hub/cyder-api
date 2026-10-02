@@ -953,6 +953,10 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
         "UPSTREAM"
     );
     assert_eq!(
+        own_records["data"]["items"][0]["error"]["actions"],
+        json!(["CONTACT_ADMIN"])
+    );
+    assert_eq!(
         own_records["data"]["items"][0]["consumption"]["state"],
         "UNKNOWN"
     );
@@ -1059,7 +1063,7 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
     for path in [
         "/api/me/request-records?user_id=1",
         "/api/me/request-records?provider_id=1",
-        "/api/me/request-records?api_key_id=1",
+        "/api/me/request-records?api_key_id=0",
         "/api/me/request-records?cursor=invalid",
         "/api/me/request-records/filters?user_id=1",
         "/api/me/request-records/00000000-0000-0000-0000-000000008001?owner=1",

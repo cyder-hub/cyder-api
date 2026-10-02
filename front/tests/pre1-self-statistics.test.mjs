@@ -1,0 +1,179 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { createSelfStatisticsState } from "../src/pages/account-statistics/statisticsState.ts";
+import { SELF_STATISTICS_PRESETS } from "../src/services/types/selfStatistics.ts";
+import { statisticsTokenTotal, statisticsTokenText, statisticsWalletText, statisticsCacheRatio, statisticsTrendSeries, statisticsRecordQuery } from "../src/pages/account-statistics/statisticsPresentation.ts";
+import { recordFiltersFromQuery } from "../src/pages/account-record/recordState.ts";
+
+const quantity = (sum = "0", known = 0, unknown = 0) => ({ known_sum: sum, known_samples: known, unknown_samples: unknown });
+function totals() {
+  return { requests: { total: 1, success: 0, failed: 1, error: 0, cancelled: 1 },
+    tokens: { input: quantity("9007199254740993", 1), output: quantity("7", 1), uncached_input: quantity("100", 1), cache_write_input: quantity("200", 1), cache_read_input: quantity("300", 1), cache_ratio: { read_tokens: "300", total_input_tokens: "600", valid_components: 1 } },
+    wallet: { currency: "CNY", known_debit_picos: "1", complete_debit_picos: "1", known_requests: 1, unknown_requests: 0, pending_requests: 0, partial_requests: 0, state: "KNOWN" } };
+}
+function page(id = "one") {
+  return { snapshot_revision: id, totals: totals(), filters: {}, range: { start_ms: 1001, end_ms: 2003 }, projection: { mode: "READY", coverage_complete: true }, trend: [{ start_ms: 1001, end_ms: 2003, totals: totals() }], physical: { total: 90, limit: 50, offset: 0, items: [{ kind: "PHYSICAL", id: "4", name: "old", totals: totals() }] }, logical: { total: 1, limit: 50, offset: 0, items: [{ kind: "PHYSICAL_DIRECT", name: null, totals: totals() }] } };
+}
+function pending() { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
+function harness() {
+  let generation = 1, blocked = false;
+  const calls = [], contexts = [];
+  const controller = createSelfStatisticsState({ generation: () => generation, blocked: () => blocked,
+    usage: (input, signal) => { const work = pending(); calls.push({ input, signal, work }); return work.promise; },
+    context: (input, signal) => { const work = pending(); contexts.push({ input, signal, work }); return work.promise; } });
+  return { controller, calls, contexts, generation: () => ++generation, block: (value) => { blocked = value; } };
+}
+
+test("statistics offers exactly the six fixed presets, Today and physical defaults", () => {
+  assert.deepEqual(SELF_STATISTICS_PRESETS, ["TODAY", "YESTERDAY", "LAST_SEVEN_DAYS", "LAST_THIRTY_DAYS", "THIS_MONTH", "LAST_MONTH"]);
+  const h = harness(); assert.equal(h.controller.state.preset, "TODAY"); assert.equal(h.controller.state.grouping, "PHYSICAL");
+});
+
+test("grouping switches the same response locally without a fetch or totals recomputation", async () => {
+  const h = harness(), request = h.controller.load(), result = page();
+  h.calls[0].work.resolve(result); await request;
+  h.controller.grouping("LOGICAL");
+  assert.equal(h.calls.length, 1); assert.equal(h.controller.state.value, result);
+  assert.equal(h.controller.state.value.totals, result.totals);
+  assert.equal(h.controller.state.value.trend, result.trend);
+  assert.equal(h.controller.state.value.logical.items[0].kind, "PHYSICAL_DIRECT");
+});
+
+test("logical model filter stays independent of physical display and survives switches", async () => {
+  const h = harness();
+  const input = { model: { kind: "LOGICAL", id: "9223372036854775807" }, api_key_id: "9007199254740993", operation: "CONVERSATION" };
+  const request = h.controller.filters(input);
+  assert.deepEqual(h.calls[0].input.filters, input);
+  input.model.id = "1";
+  assert.equal(h.calls[0].input.filters.model.id, "9223372036854775807");
+  h.calls[0].work.resolve(page()); await request;
+  h.controller.grouping("LOGICAL"); h.controller.grouping("PHYSICAL");
+  assert.equal(h.calls.length, 1); assert.equal(h.controller.state.filters.api_key_id, "9007199254740993");
+});
+
+test("SQL paging changes only the active page and keeps returned full totals", async () => {
+  const h = harness(), first = h.controller.load(), result = page(); h.calls[0].work.resolve(result); await first;
+  const next = h.controller.page(2);
+  assert.deepEqual(h.calls[1].input.physical_page, { limit: 50, offset: 50 });
+  assert.deepEqual(h.calls[1].input.logical_page, { limit: 50, offset: 0 });
+  assert.equal(h.controller.state.value.totals, result.totals);
+  const response = page("next"); response.physical.offset = 50; response.physical.items = [];
+  h.calls[1].work.resolve(response); await next;
+  assert.equal(h.controller.state.value.totals.requests.total, 1);
+});
+
+test("a preset change retains filters and resets both page offsets", async () => {
+  const h = harness(); h.controller.state.filters = { api_key_id: "7" }; h.controller.state.physicalPage.offset = 50; h.controller.state.logicalPage.offset = 50;
+  const next = h.controller.preset("LAST_MONTH");
+  assert.equal(h.calls[0].input.preset, "LAST_MONTH"); assert.equal(h.calls[0].input.filters.api_key_id, "7");
+  assert.equal(h.calls[0].input.physical_page.offset, 0); assert.equal(h.calls[0].input.logical_page.offset, 0);
+  h.calls[0].work.resolve(page()); await next;
+});
+
+test("superseded reads cannot replace a newer filter result even if abort is ignored", async () => {
+  const h = harness(), old = h.controller.load(), next = h.controller.filters({ operation: "EMBEDDING" });
+  assert.equal(h.calls[0].signal.aborted, true); h.calls[1].work.resolve(page("new")); await next;
+  h.calls[0].work.resolve(page("old")); await old;
+  assert.equal(h.controller.state.value.snapshot_revision, "new");
+});
+
+test("actor changes clear totals, options and filters and discard old results", async () => {
+  const h = harness(), old = h.controller.load(), context = h.controller.optionKind("API_KEY");
+  h.controller.state.filters = { api_key_id: "7" }; h.controller.state.options = [{ kind: "API_KEY", id: "7", name: "private-old" }];
+  h.generation(); h.controller.clear();
+  assert.equal(h.calls[0].signal.aborted, true); assert.equal(h.contexts[0].signal.aborted, true);
+  h.calls[0].work.resolve(page("private-old")); h.contexts[0].work.resolve({ options: { items: [{ kind: "API_KEY", id: "7", name: "private-old" }], total: 1 } }); await Promise.all([old, context]);
+  assert.equal(h.controller.state.value, null); assert.deepEqual(h.controller.state.options, []); assert.deepEqual(h.controller.state.filters, {}); assert.equal(h.controller.state.optionKind, "PHYSICAL");
+});
+
+test("generation protects reads even before the scope notification clears them", async () => {
+  const h = harness(), request = h.controller.load(); h.generation(); h.calls[0].work.resolve(page("old")); await request; assert.equal(h.controller.state.value, null);
+});
+
+test("verification and hidden-tab pauses abort work and prevent new reads", async () => {
+  const h = harness(), request = h.controller.load(); h.block(true); h.controller.pause();
+  await h.controller.load(); await h.controller.options(); assert.equal(h.calls.length, 1); assert.equal(h.contexts.length, 0);
+  h.calls[0].work.resolve(page()); await request; assert.equal(h.controller.state.value, null);
+  h.block(false); const resume = h.controller.load(); h.calls[1].work.resolve(page("verified")); await resume; assert.equal(h.controller.state.value.snapshot_revision, "verified");
+});
+
+test("same-account refresh preserves valid data during a transient read failure", async () => {
+  const h = harness(), initial = h.controller.load(); h.calls[0].work.resolve(page()); await initial;
+  const refresh = h.controller.load(); h.calls[1].work.reject(new Error("timeout")); await refresh;
+  assert.equal(h.controller.state.failed, true); assert.equal(h.controller.state.value.snapshot_revision, "one");
+});
+
+test("historical option kind/search races discard stale responses", async () => {
+  const h = harness(), old = h.controller.optionKind("PHYSICAL"); h.controller.state.optionSearch = "old!%_";
+  const next = h.controller.optionKind("API_KEY"); assert.equal(h.contexts[0].signal.aborted, true);
+  assert.equal(h.contexts[1].input.search, ""); h.contexts[1].work.resolve({ options: { items: [{ kind: "API_KEY", id: "7", name: "revoked key" }], total: 1 } }); await next;
+  h.contexts[0].work.resolve({ options: { items: [{ kind: "PHYSICAL", id: "1", name: "old" }], total: 1 } }); await old;
+  assert.equal(h.controller.state.options[0].name, "revoked key");
+});
+
+test("historical options use bounded 20-row pages and preserve search on next page", async () => {
+  const h = harness(); h.controller.state.optionSearch = " name "; const first = h.controller.options();
+  assert.deepEqual(h.contexts[0].input, { preset: "TODAY", kind: "PHYSICAL", search: "name", limit: 20, offset: 0 });
+  h.contexts[0].work.resolve({ options: { items: Array.from({ length: 20 }, (_, n) => ({ kind: "PHYSICAL", id: String(n + 1), name: String(n) })), total: 21 } }); await first;
+  const second = h.controller.options(false); assert.equal(h.contexts[1].input.offset, 20); assert.equal(h.contexts[1].input.search, "name");
+  h.contexts[1].work.resolve({ options: { items: [{ kind: "PHYSICAL", id: "21", name: "retained old model" }], total: 21 } }); await second;
+  assert.equal(h.controller.state.options.length, 21);
+});
+
+test("whole-request Token total is exact and excludes duplicate cache components", () => {
+  const value = totals(); assert.equal(statisticsTokenTotal(value).known_sum, "9007199254741000");
+  assert.equal(statisticsTokenText(statisticsTokenTotal(value), 1, true, "unknown", "en-US"), "9,007,199,254,741,000");
+  assert.equal(statisticsCacheRatio(value), "50.0%");
+  value.tokens.cache_ratio.valid_components = 0; assert.equal(statisticsCacheRatio(value), null);
+});
+
+test("token evidence distinguishes unknown, known zero and partial lower bounds", () => {
+  assert.equal(statisticsTokenText(quantity(), 1, true, "unknown"), "unknown");
+  assert.equal(statisticsTokenText(quantity("0", 1), 1, true, "unknown"), "0");
+  assert.equal(statisticsTokenText(quantity("7", 1, 1), 1, true, "unknown"), "≥7");
+  assert.equal(statisticsTokenText(quantity(), 0, false, "unknown"), "unknown");
+});
+
+test("wallet precision preserves one pico, very large values and User currency", () => {
+  const value = totals(); assert.equal(statisticsWalletText(value, true, "unknown"), "CNY 0.000000000001");
+  value.wallet.complete_debit_picos = "12000000000000000000";
+  assert.equal(statisticsWalletText(value, true, "unknown"), "CNY 12000000.00");
+});
+
+test("wallet unknown and pending amounts are not zero; partial data uses exact lower bounds", () => {
+  const value = totals(); value.wallet.complete_debit_picos = null; value.wallet.known_requests = 0;
+  assert.equal(statisticsWalletText(value, true, "unknown"), "CNY unknown");
+  value.wallet.known_requests = 1; assert.equal(statisticsWalletText(value, true, "unknown"), "≥CNY 0.000000000001");
+  value.wallet.complete_debit_picos = "0"; assert.equal(statisticsWalletText(value, true, "unknown"), "CNY 0.00");
+  assert.equal(statisticsWalletText(value, false, "unknown"), "≥CNY 0.00");
+});
+
+test("unknown chart buckets and rebuilding snapshots stay gaps across all metrics", () => {
+  const value = page(); value.trend[0].totals.wallet.complete_debit_picos = null;
+  assert.deepEqual(statisticsTrendSeries(value, "WALLET"), [null]);
+  value.trend[0].totals.tokens.output.unknown_samples = 1; assert.deepEqual(statisticsTrendSeries(value, "TOKENS"), [null]);
+  assert.deepEqual(statisticsTrendSeries(value, "FAILED"), [1]);
+  value.projection.coverage_complete = false;
+  for (const metric of ["REQUESTS", "SUCCESS", "FAILED", "TOKENS", "WALLET"]) assert.deepEqual(statisticsTrendSeries(value, metric), [null]);
+});
+
+test("record deep links preserve exact milliseconds, wide IDs, Key and operation", () => {
+  const filters = { model: { kind: "LOGICAL", id: "9223372036854775807" }, api_key_id: "9007199254740993", operation: "COUNT_TOKENS" };
+  const query = statisticsRecordQuery(page(), filters);
+  assert.deepEqual(recordFiltersFromQuery(query), { logical_model_id: filters.model.id, api_key_id: filters.api_key_id, operation: "COUNT_TOKENS", received_at_from: 1001, received_at_to: 2003 });
+  assert.deepEqual(statisticsRecordQuery(page(), { model: { kind: "PHYSICAL", id: "4" } }), { received_at_from: "1001", received_at_to: "2003", model_id: "4" });
+});
+
+test("record URL boundary rejects ownership, malformed IDs, duplicate values and inverted time", () => {
+  assert.deepEqual(recordFiltersFromQuery({ user_id: "9", owner: "9", api_key_id: "9223372036854775808", model_id: "01", logical_model_id: ["1", "2"], operation: "OTHER", received_at_from: "2000", received_at_to: "1000" }), {});
+});
+
+test("personal statistics route and services use the shared authenticated account boundary", async () => {
+  const root = new URL("../", import.meta.url), read = (path) => readFile(new URL(path, root), "utf8");
+  const [service, view, router, nav] = await Promise.all([read("src/services/selfStatistics.ts"), read("src/pages/account-statistics/SelfStatisticsPage.vue"), read("src/router/index.ts"), read("src/router/nav-items.ts")]);
+  assert.match(service, /\/api\/me\/statistics\/usage/); assert.match(service, /\/api\/me\/statistics\/context/); assert.doesNotMatch(service, /\/api\/admin|fetch\(/);
+  assert.match(router, /path: "statistics"[\s\S]*?name: RouteName.SelfStatistics/); assert.match(nav, /RouteName.SelfStatistics/);
+  assert.match(view, /onAccountScopeChange\(clearScope\)/); assert.match(view, /generation: currentAccountGeneration/); assert.match(view, /connectNulls: false/); assert.match(view, /<Pagination/);
+  assert.doesNotMatch(view, /<button|<select|type="date"|type="datetime-local"|user_id/);
+});

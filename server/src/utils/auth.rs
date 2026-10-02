@@ -191,6 +191,7 @@ pub struct ManagerMediatorContext {
 #[derive(Clone, PartialEq, Eq)]
 pub struct ManagerAuthContext {
     pub manager_id: i64,
+    pub role: cyder_domain::user::UserRole,
     pub manager_subject: String,
     pub login_instance_id: i64,
     pub access_jti: String,
@@ -349,6 +350,7 @@ pub fn decode_access_token(token: &str) -> Result<ManagerAuthContext, JwtError> 
         Uuid::parse_str(&result.credential_epoch).map_err(|_| JwtError::Parse)?;
     Ok(ManagerAuthContext {
         manager_id: MANAGER_ID,
+        role: cyder_domain::user::UserRole::Admin,
         manager_subject: result.sub,
         login_instance_id: result.sid,
         token: token.to_string(),
@@ -542,19 +544,28 @@ pub async fn authorization_user_admin_middleware(
     mut req: Request,
     next: Next,
 ) -> Result<Response<Body>, Response<Body>> {
-    use crate::service::auth::{AdminReauthScope, UserSessionError};
+    use crate::service::auth::{UserReauthScope, UserSessionError};
     let token = extract_bearer_token_from_headers(req.headers())
         .map_err(|_| crate::controller::web_auth::session_error(UserSessionError::Invalid))?
         .to_owned();
     let context = app_state
         .auth()
-        .authorize_admin(&token)
+        .authorize_operation(
+            &token,
+            crate::controller::management_permissions::operation(
+                req.method(),
+                req.extensions()
+                    .get::<axum::extract::MatchedPath>()
+                    .map(|path| path.as_str()),
+            ),
+        )
         .await
         .map_err(crate::controller::web_auth::session_error)?;
     let credential_epoch = Uuid::parse_str(&context.credential_epoch)
         .map_err(|_| crate::controller::web_auth::session_error(UserSessionError::Invalid))?;
     let mut authorization = ManagerAuthContext {
         manager_id: context.user_id,
+        role: context.role,
         manager_subject: context.username.as_str().to_owned(),
         login_instance_id: context.session_id,
         access_jti: String::new(),
@@ -572,7 +583,7 @@ pub async fn authorization_user_admin_middleware(
         let ticket = crate::controller::web_auth::parse_uuid(ticket)?;
         app_state
             .auth()
-            .consume_admin_approval(&token, AdminReauthScope::SecretGovernance, ticket)
+            .consume_user_approval(&token, UserReauthScope::SecretGovernance, ticket)
             .await
             .map_err(crate::controller::web_auth::session_error)?;
         authorization.secret_governance_approved = true;

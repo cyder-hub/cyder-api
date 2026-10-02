@@ -177,6 +177,20 @@ async fn assert_terminal_v20(database: &TestDatabase) {
     assert_eq!(
         rows(
             database,
+            "SELECT family||':'||amount_kind||':'||CAST(schema_epoch AS TEXT) AS value FROM statistics_ingest_state WHERE request_record_id=2002 ORDER BY family,amount_kind"
+        ),
+        [
+            "MONEY:VALUATION_SOURCE",
+            "MONEY:WALLET_SOURCE",
+            "REQUEST:NONE",
+            "USAGE:NONE"
+        ]
+        .map(|family| format!("{family}:{}", database.statistics_schema_epoch())),
+        "V20's reused terminal graph must atomically publish all current-epoch families",
+    );
+    assert_eq!(
+        rows(
+            database,
             "SELECT CAST(evidence_schema_version AS TEXT)||':'||CAST(user_id AS TEXT)||':'||username_snapshot AS value FROM request_record WHERE record_id=2002"
         ),
         [format!("20:{}:{}", caller.user_id(), caller.username())]

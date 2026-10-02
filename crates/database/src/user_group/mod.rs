@@ -1,8 +1,10 @@
 //! Single-administrator group access repository. Every mutation locks the
 //! singleton access-policy row before touching group, member, or User rows.
 
+mod member_options;
 mod read;
 mod write;
+pub use member_options::{GroupUserOption, GroupUserPage};
 
 use cyder_domain::user_group::{
     GroupAction, GroupModelRule, GroupRuleTarget, UserGroup, UserGroupError, UserGroupMember,

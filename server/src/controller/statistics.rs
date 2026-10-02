@@ -390,8 +390,9 @@ async fn query_page(
         })
         .collect();
     let metrics = Arc::clone(app_state.metrics());
-    let value = metrics
-        .cached_statistics(cache_key, || async {
+    let cache_owner = Arc::clone(&metrics);
+    let value = cache_owner
+        .cached_statistics(cache_key, move || async move {
             let snapshot = StatisticsRepository::request_user_snapshot(
                 metrics.database(),
                 range.start_ms,
@@ -541,6 +542,7 @@ mod tests {
             )
             .expect("statistics fixture should migrate to User Schema"),
         );
+        database.refresh_statistics_schema_boundary();
     }
 
     async fn send_direct(

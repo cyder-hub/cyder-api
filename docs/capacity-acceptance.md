@@ -120,7 +120,8 @@ backup/restore and PostgreSQL 17 dump/restore, including an actual old
 
 ## Historical home and usage statistics finite workload
 
-The [Task 19 report](../task/home-usage-accounting-evidence/task-19.md)
+The historical Task 19 report
+(`task/home-usage-accounting-evidence/task-19.md`, not included in this checkout)
 records the independently accepted SQLite and PostgreSQL 17 runs, raw JSON,
 query plans, failed attempts and fixes. Its dataset has one million terminal
 requests over 90 days, with a valid UsageFact per request, 20 Providers, 100
@@ -153,9 +154,9 @@ maximum throughput, provider network latency or actual provider cost.
 Reproduce focused database and browser checks only against disposable databases:
 
 ```text
-rtk cargo test --locked -p cyder-database --test statistics_performance -- --ignored --nocapture
-rtk npm --prefix front run build
-rtk proxy node front/tests/browser/home-usage-accounting-smoke.mjs
+cargo test --locked -p cyder-database --test statistics_performance -- --ignored --nocapture
+npm --prefix front run build
+node front/tests/browser/home-usage-accounting-smoke.mjs
 ```
 
 The ignored live-load test is a fixture server and must be driven by

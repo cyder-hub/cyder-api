@@ -263,6 +263,38 @@ async fn matrix(db: &TestDatabase) {
             rows(
                 db,
                 &format!(
+                    "SELECT DISTINCT CAST(schema_epoch AS TEXT) AS value FROM statistics_ingest_state WHERE request_record_id={}",
+                    input.record_id,
+                )
+            ),
+            [db.statistics_schema_epoch().to_string()],
+            "the real V19 terminal writer must use the current statistics epoch",
+        );
+        let expected = if mode.requires_wallet() {
+            vec![
+                "MONEY:VALUATION_SOURCE",
+                "MONEY:WALLET_SOURCE",
+                "REQUEST:NONE",
+                "USAGE:NONE",
+            ]
+        } else {
+            vec!["MONEY:VALUATION_SOURCE", "REQUEST:NONE", "USAGE:NONE"]
+        };
+        assert_eq!(
+            rows(
+                db,
+                &format!(
+                    "SELECT family||':'||amount_kind AS value FROM statistics_ingest_state WHERE request_record_id={} ORDER BY family,amount_kind",
+                    input.record_id
+                )
+            ),
+            expected,
+            "a committed financial graph must actually publish its durable source notifications",
+        );
+        assert_eq!(
+            rows(
+                db,
+                &format!(
                     "SELECT status || ':' || CASE WHEN source_fingerprint=(SELECT evidence_content_sha256 FROM request_record WHERE record_id={}) THEN 'same' ELSE 'different' END AS value FROM statistics_ingest_state WHERE request_record_id={} AND family='REQUEST'",
                     input.record_id, input.record_id
                 )
@@ -330,6 +362,26 @@ async fn matrix(db: &TestDatabase) {
         QueryV2Repository::ensure_usd_projection(db, input.record_id, now)
             .await
             .unwrap();
+        let epoch = db.statistics_schema_epoch();
+        let expected_kinds = if mode.requires_wallet() {
+            vec![
+                format!("VALUATION_USD:{epoch}"),
+                format!("WALLET_USD:{epoch}"),
+            ]
+        } else {
+            vec![format!("VALUATION_USD:{epoch}")]
+        };
+        assert_eq!(
+            rows(
+                db,
+                &format!(
+                    "SELECT amount_kind||':'||CAST(schema_epoch AS TEXT) AS value FROM statistics_ingest_state WHERE request_record_id={} AND family='MONEY' AND amount_kind IN ('VALUATION_USD','WALLET_USD') ORDER BY amount_kind",
+                    input.record_id,
+                )
+            ),
+            expected_kinds,
+            "the real USD projection writer must share the terminal epoch",
+        );
         assert_eq!(
             rows(
                 db,

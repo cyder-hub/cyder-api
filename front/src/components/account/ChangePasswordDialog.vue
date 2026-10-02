@@ -16,7 +16,7 @@ import { Label } from "@/components/ui/label";
 import TotpField from "@/pages/login/components/TotpField.vue";
 import { getTotpStatus, rotatePassword } from "@/services/auth";
 import { authErrorCode } from "@/services/authErrors";
-import type { ManagerTotpState } from "@/services/types";
+import type { UserTotpState } from "@/services/types";
 import { validateManagerPassword } from "@/services/managerPassword";
 import { toastController } from "@/services/uiFeedback";
 import { useAuthStore } from "@/store/authStore";
@@ -24,15 +24,13 @@ import { onAccountScopeChange, onAccountVerificationChange } from "@/services/ac
 
 const props = defineProps<{
   open: boolean;
-  totpState?: ManagerTotpState;
+  totpState?: UserTotpState;
 }>();
 const emit = defineEmits<{ (event: "update:open", value: boolean): void }>();
 const { t } = useAppI18n();
 const authStore = useAuthStore();
-const effectiveTotpState = computed<ManagerTotpState>(() =>
-  authStore.subject?.role === "admin"
-    ? props.totpState ?? authStore.totpState ?? "unavailable"
-    : "disabled",
+const effectiveTotpState = computed<UserTotpState>(() =>
+  props.totpState ?? authStore.totpState ?? "unavailable",
 );
 
 const currentPassword = ref("");
@@ -57,8 +55,9 @@ watch(
   () => props.open,
   (open) => {
     reset();
-    if (open && authStore.subject?.role === "admin" && props.totpState === undefined) {
-      void getTotpStatus().catch(() => { authStore.setTotpState("unavailable"); });
+    if (open && props.totpState === undefined) {
+      const started = attemptEpoch;
+      void getTotpStatus().catch(() => { if (started === attemptEpoch && props.open) authStore.setTotpState("unavailable"); });
     }
   },
 );
@@ -72,6 +71,7 @@ const stopVerification = onAccountVerificationChange((state) => {
   if (state.pending) closeForScopeChange();
 });
 onBeforeUnmount(() => {
+  attemptEpoch += 1;
   stopScope();
   stopVerification();
   reset();

@@ -2,12 +2,13 @@
 
 This document is the living ownership map for the Rust backend. Cyder is a
 single-administrator LLM gateway: downstream callers use issued API keys, while
-one operator manages providers, models, governance, evidence, cost controls,
-and runtime health. The backend is not a tenant, workspace, or end-user portal.
-That operator is the sole `admin` User. Ordinary Users can sign in to a
-five-page personal console and manage their own Keys and sensitive-content
-policy; they never reach
-`/api/admin`. Downstream requests continue to authenticate with API Keys.
+the unique `admin` owns account and financial governance and fixed `manager`
+Users operate Providers, Models, Request Patch, pricing, Groups and diagnostics.
+The backend has no editable permission, tenant or workspace model. All three
+identities have seven session-bound personal pages plus Profile and own Key,
+password and TOTP maintenance. Ordinary Users never reach `/api/admin`;
+management routes authorize the exact method/matched path against the closed
+operation matrix. See [identity and permissions](user-foundation.md). Downstream requests continue to authenticate with API Keys.
 The cross-owner security and local acceptance summary is maintained in
 [Security hardening and acceptance](security-hardening.md).
 
@@ -148,7 +149,7 @@ disclosure, errors, and verification scope.
 | `crates/domain/src` | `cyder-domain`: User ownership/governance, User Group access and Key-count policy, subordinate API Key, auth, provider/model, single-target Logical Model and its pure public-name Registry/impact contracts, request patch, Usage, cost/rating, FX, credit, Request Evidence, and shared ID contracts |
 | `crates/database/src` | `cyder-database`: SQLite/PostgreSQL repositories, connection-scoped public-name state loading/final-state validation, private Diesel enum adapters/schema, atomic evidence persistence, immutable USD CostFact/backfill storage, runtime admission, and startup DB access |
 | `crates/database/src/query_v2.rs` | Current request, component Usage/Cost, settlement, USD projection and bounded backfill read/write projections over the current graph |
-| `crates/database/migrations` | One ordered 20-step SQLite/PostgreSQL chain: User foundation is step 17, User login is step 18, User console/Groups/Key policy is step 19, and encrypted sensitive-content policy/request summary is step 20. Startup supports empty and contiguous supported 16-, 17-, 18-, 19-, or 20-step sources; it applies pending versions transactionally and rejects other starts or non-contiguous registrations |
+| `crates/database/migrations` | One ordered 22-step SQLite/PostgreSQL chain: User foundation is step 17, User login is step 18, User console/Groups/Key policy is step 19, encrypted sensitive-content policy/request summary is step 20, fixed roles/User TOTP is step 21, and epoch-2 personal statistics is step 22. Startup supports empty and contiguous supported 16- through 22-step sources; it applies pending versions transactionally and rejects other starts or non-contiguous registrations |
 | `crates/domain/src/sensitive_content`, `crates/database/src/sensitive_content`, `crates/transform/src/sensitive_content` | Pure protection policy/core/summary; encrypted CAS and immutable adjunct transactions; protocol field access and bounded response restoration, respectively |
 | `crates/database/tests` | Terminal schema, repository, capacity and dedicated PostgreSQL integration contracts; PostgreSQL cases require the explicit test database |
 | `crates/transform/src` | `cyder-transform`: four-protocol request/response/stream transforms, unified IR, diagnostics, and transform quality contracts |
@@ -160,7 +161,7 @@ disclosure, errors, and verification scope.
 | `server/src/service/admin` | Current Manager use cases for User/Key/wallet/plan, User Groups and Key-count policy, Provider/Channel, capability Models, single-target Logical Models, Request Patch, Pricing Schedules, Rate Cards and FX; controllers should call these services instead of assembling repository workflows |
 | `server/src/service/user_model_access`, `server/src/service/user_keys`, `server/src/service/self_account` | Trusted current Group snapshot and admission fence; shared administrator/self Key commands with atomic policy enforcement; session-bound self read models and ownership checks |
 | `server/src/service/sensitive_content`, `server/src/proxy/runtime/sensitive_content` | AppState-owned encrypted policy publication/cache, preview and bounded CPU/drain; final Conversation protection, request-local maps, response restoration and safe evaluation collection, respectively |
-| `server/src/service/auth` | Shared User-ID login, password/TOTP, session, current-subject and scoped administrator reauthentication owner; business services do not infer role from username or a browser token alone |
+| `server/src/service/auth` | Shared three-role User-ID login, all-identity password/TOTP, session, current-subject and scoped User reauthentication owner; business services do not infer role from username or a browser token alone |
 | `server/src/service/bootstrap` | `AppState` construction and dependency wiring |
 | `server/src/service/provider_balance`, `server/src/service/account_balance` | Shared bounded current-Provider balance orchestration and Key-authenticated owning-User wallet snapshot read; neither owns generation routing, historical evidence, balance-result persistence, or a background worker |
 | `server/src/service/lifecycle` | Fixed 11-task single-instance Supervisor, bind-time startup barrier, critical-fault signal, process shutdown phase/cause/deadline owner, Proxy request registry and dispatch fence, periodic-worker registry, and ordered owner-preserving shutdown |
@@ -181,10 +182,10 @@ disclosure, errors, and verification scope.
 | `server/src/controller` | Fixed `/app`, `/api/auth`, `/api/me`, `/api/admin`, `/api/health`, `/api/ready` Web/Manager routes, authorization and response mapping, fixed `/metrics`, independent `/ai/account/balance`, and the real-wire Provider Channel Check adapter |
 | `server/src/controller/portable_config` | Temporary authenticated `503 PORTABLE_CONFIG_UNAVAILABLE` boundary on the five original paths; no input extraction, package DTO, KDF, database orchestration, or restart latch |
 
-The current relational schema is reached by the 20-step chain on SQLite and
+The current relational schema is reached by the 22-step chain on SQLite and
 PostgreSQL. Root/Version/Credential ownership, typed immutable Evidence, and
 narrow rebuildable projections replace retired wide tables. Startup accepts
-empty registration or the supported 16-, 17-, 18-, 19- and 20-step sources. Unknown,
+empty registration or the supported contiguous 16- through 22-step sources. Unknown,
 unsupported intermediate, and non-contiguous registrations are rejected.
 See [User console](user-console.md) and [User foundation](user-foundation.md)
 for the maintenance and restore boundary.
@@ -574,19 +575,51 @@ rebuild its derived USD columns, but it cannot rewrite RequestRecord, Evidence,
 CostFact, credit, or USD facts.
 
 `cyder-domain::statistics` owns time, filters and additive aggregate
-invariants; `cyder-database::statistics` owns nine rebuildable statistics
+invariants; `cyder-database::statistics` owns eleven rebuildable statistics
 tables, immutable-source reconciliation, bounded keyset rebuild and snapshot
 queries. Existing `MetricsService` and its fixed supervisor worker consume
 transactional pending markers after terminal and USD commits. The marker is
 durable, so a missed post-commit notification or restart does not lose work.
 The worker polls each second; PostgreSQL processes at most two markers in
-parallel, SQLite serially. The current-process Manager query cache is bounded
-to 128 keys, one-second TTL, two concurrent queries and a three-second query
-timeout. The rollups are read models and never own valuation, wallet debit or
+parallel, SQLite serially. One current-process query cache is shared by
+administrator statistics, personal Home, personal usage and historical
+context, with 128 ready/in-flight keys, one-second TTL, two accepted backend
+reads and a three-second response timeout. An accepted read retains its slot
+until backend completion after timeout/cancellation; queued cancelled reads
+never start and late results cannot repopulate cleared cells. The rollups are
+read models and never own valuation, wallet debit or
 ledger state. SQLite may use a separate WAL `NORMAL` pool only for rebuildable
 projections; immutable Evidence and USD facts retain the primary durable pool.
 The statistics API returns `BUILDING`, `LAGGING` or `READY` with pending count,
 rebuild cursor and data-update time; see [Home and usage accounting](home-usage-accounting.md).
+
+The personal whole-request usage repository binds a User subject in every
+query and returns state, exact edges, totals, trend and both paged model
+groupings in the same repeatable database snapshot. Its PostgreSQL read
+transaction explicitly selects `REPEATABLE READ READ ONLY`; SQLite retains
+the first-read WAL snapshot. Historical options use the same transaction
+boundary for their count/page and immutable retained names, including revoked
+Keys. Current authorization directories and current Logical targets do not
+participate in historical aggregation or label selection. Personal usage and
+context HTTP consumers authorize the live session before this shared cache
+and include User/credential epoch and the exact resolved query in its key.
+Their safe DTO omits global rebuild cursors, source IDs, valuation and cost.
+Step 22 changes one production statistics epoch to 2 and resets the eight
+minute/day rollups plus ingest/lifetime/rebuild state. Only these derived rows
+rebuild; retained source, pricing, settlements and ledger facts remain immutable.
+A whole request belongs to its frozen PRIMARY physical/Logical identity;
+tool usage and actual debit follow that row without adding a second request.
+
+`service/self_account` also projects User-owned credit/posted-ledger snapshots,
+exact-call-name connection capabilities from the immutable Catalog and trusted
+Group lease, and closed historical/current-query failure codes. Credit retains
+soft-balance admission and actual settlement, uses stable posting-time keysets,
+and exposes no operator reason/notes. Connection reads no Key/Secret, invokes
+no Provider and grants no hosted-tool permission. The frontend pure generator
+produces escaped text only; see [connection examples](connection-examples.md).
+`safe_error` whitelists categories/actions rather than leaking internal or
+Provider free text. The existing Metrics cache, database foreground owner and
+fixed eleven supervised tasks retain their boundaries.
 
 Logical Model is a public-name and authorization aggregate, not a second
 execution, pricing, or metering layer. The current aggregate uses one target,

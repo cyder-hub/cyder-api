@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import SelfErrorNotice from "@/components/account/SelfErrorNotice.vue";
+import { selfQueryReason } from "@/services/selfErrors";
+import type { SelfQueryReason } from "@/services/types/selfErrors";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import type { EChartsOption } from "echarts";
 import ECharts from "@/components/ECharts.vue";
@@ -17,6 +20,7 @@ const { t, locale } = useAppI18n();
 const overview = ref<SelfOverview | null>(null);
 const statistics = ref<SelfHomeStatistics | null>(null);
 const loading = ref(true);
+const failureReason = ref<SelfQueryReason>("UNAVAILABLE");
 const failed = ref(false);
 const metric = ref<SelfTrendMetric>("REQUESTS");
 const bases = computed(() => selfBaseUrls(overview.value?.browser_origin ?? null,
@@ -35,7 +39,7 @@ async function load(): Promise<void> {
   const current = new AbortController();
   controller = current;
   loading.value = overview.value === null || statistics.value === null;
-  failed.value = false;
+  failed.value = false; failureReason.value = "UNAVAILABLE";
   const results = await Promise.allSettled([
     getSelfOverview(current.signal), getSelfHomeStatistics(current.signal),
   ]);
@@ -43,6 +47,8 @@ async function load(): Promise<void> {
   if (results[0].status === "fulfilled") overview.value = results[0].value;
   if (results[1].status === "fulfilled") statistics.value = results[1].value;
   failed.value = results.some((result) => result.status === "rejected");
+  const rejection = results.find((result) => result.status === "rejected");
+  failureReason.value = rejection?.status === "rejected" ? selfQueryReason(rejection.reason) : "UNAVAILABLE";
   loading.value = false;
 }
 
@@ -59,6 +65,7 @@ const stopScope = onAccountScopeChange(() => {
   stopPoll();
   overview.value = null;
   statistics.value = null;
+  failed.value = false; failureReason.value = "UNAVAILABLE";
 });
 const stopVerification = onAccountVerificationChange((state) => {
   if (state.pending) stopPoll();
@@ -133,7 +140,7 @@ async function copyBase(url: string): Promise<void> {
 <template>
   <div class="app-page" data-self-home><div class="app-page-shell space-y-6">
     <div v-if="loading && !overview && !statistics" role="status" class="text-sm text-gray-500">{{ t("common.loading") }}</div>
-    <div v-if="failed" role="alert" class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"><span>{{ t("selfHome.loadFailed") }}</span><Button variant="outline" size="sm" @click="load">{{ t("common.retry") }}</Button></div>
+    <SelfErrorNotice v-if="failed" context="query" :reason="failureReason" :title="t('selfHome.loadFailed')" retry-read @retry="load" />
 
     <section v-if="overview" class="rounded-lg border border-gray-200 bg-white p-4 sm:p-5" data-self-overview>
       <h2 class="text-base font-semibold text-gray-900">{{ t("selfHome.account") }}</h2>

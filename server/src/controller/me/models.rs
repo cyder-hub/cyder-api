@@ -103,3 +103,28 @@ pub(super) async fn prices(
         Err(error) => self_account_error(error),
     }
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ConnectionQuery {
+    name: String,
+}
+
+pub(super) async fn connection(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    query: Result<Query<ConnectionQuery>, QueryRejection>,
+) -> Response {
+    let subject = match self_subject(&state, &headers).await {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let name = match query {
+        Ok(Query(v)) => v.name,
+        Err(_) => return invalid_request(),
+    };
+    match state.self_account().model_connection(&subject, &name).await {
+        Ok(v) => no_store(HttpResult::new(v).into_response()),
+        Err(e) => self_account_error(e),
+    }
+}

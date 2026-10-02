@@ -31,6 +31,8 @@ const RUNTIME_CLOSING: u8 = 1;
 const RUNTIME_CLOSED: u8 = 2;
 
 struct DatabaseRuntimeInner {
+    #[cfg(any(test, feature = "test-support"))]
+    historical_statistics_fixture: std::sync::atomic::AtomicBool,
     id_generator: Arc<IdGenerator>,
     pool: RuntimePool,
     projection_pool: Option<RuntimePool>,
@@ -67,6 +69,20 @@ impl fmt::Debug for DatabaseRuntime {
 impl DatabaseRuntime {
     pub fn id_generator(&self) -> &Arc<IdGenerator> {
         &self.inner.id_generator
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn set_historical_statistics_fixture(&self, historical: bool) {
+        self.inner
+            .historical_statistics_fixture
+            .store(historical, std::sync::atomic::Ordering::Release);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn is_historical_statistics_fixture(&self) -> bool {
+        self.inner
+            .historical_statistics_fixture
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 }
 

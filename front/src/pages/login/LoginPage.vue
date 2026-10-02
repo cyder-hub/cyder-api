@@ -25,13 +25,14 @@
 
 <script setup lang="ts">
 import { RouteName } from "@/router/route-names";
-import { useRouter } from "vue-router";
+import { onBeforeRouteLeave, useRouter } from "vue-router";
 import { useAppI18n } from "@/i18n";
 import {
   completeTotpLogin,
   confirmRecovery,
   finishRecovery,
   pendingRecoveryCodes,
+  discardPendingRecovery,
   getBootstrapStatus,
   login,
   startRecovery,
@@ -43,6 +44,7 @@ import { useLoginForm } from "./composables/useLoginForm";
 const { t } = useAppI18n();
 const router = useRouter();
 const authStore = useAuthStore();
+onBeforeRouteLeave(discardPendingRecovery);
 
 const loginError = (code: number | null) => {
   if (code === 1477) return t("loginPage.errors.challengeExpired");

@@ -1,4 +1,5 @@
-//! Small, current-schema test harness shared by Database integration tests.
+//! Explicit source-schema and existing-schema fixtures. Production startup
+//! always advances to the current schema; historical fixtures deliberately do not.
 
 use std::sync::{Arc, OnceLock};
 
@@ -16,6 +17,26 @@ use crate::{
 };
 
 const DEFAULT_TEST_DATABASE_POOL_SIZE: u32 = 5;
+
+fn historical_statistics_boundary(runtime: &DatabaseRuntime, url: &str) {
+    #[derive(QueryableByName)]
+    struct Version {
+        #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
+        value: Option<String>,
+    }
+    let query = "SELECT MAX(version) AS value FROM __diesel_schema_migrations";
+    let version = if url.starts_with("postgres") {
+        diesel::sql_query(query).get_result::<Version>(&mut PgConnection::establish(url).unwrap())
+    } else {
+        diesel::sql_query(query)
+            .get_result::<Version>(&mut SqliteConnection::establish(url).unwrap())
+    };
+    let historical = version
+        .expect("test fixture migration boundary should be readable")
+        .value
+        .is_some_and(|version| version.as_str() < crate::bootstrap::SELF_STATISTICS_VERSION);
+    runtime.set_historical_statistics_fixture(historical);
+}
 
 pub(crate) fn test_id_generator() -> &'static Arc<cyder_domain::id::IdGenerator> {
     static GENERATOR: OnceLock<Arc<cyder_domain::id::IdGenerator>> = OnceLock::new();
@@ -148,6 +169,7 @@ impl TestDatabase {
                 .await
                 .expect("test database runtime should connect"),
         );
+        historical_statistics_boundary(runtime.as_ref(), &db_url);
         Self {
             inner: Arc::new(TestDatabaseInner {
                 _temp_dir: Some(temp_dir),
@@ -177,6 +199,7 @@ impl TestDatabase {
                 .await
                 .expect("existing SQLite test database should connect"),
         );
+        historical_statistics_boundary(runtime.as_ref(), &db_url);
         Self {
             inner: Arc::new(TestDatabaseInner {
                 _temp_dir: Some(temp_dir),
@@ -208,6 +231,7 @@ impl TestDatabase {
             .await
             .expect("test PostgreSQL runtime should connect"),
         );
+        historical_statistics_boundary(runtime.as_ref(), database_url);
         Self {
             inner: Arc::new(TestDatabaseInner {
                 _temp_dir: None,
@@ -239,6 +263,7 @@ impl TestDatabase {
             .await
             .expect("existing PostgreSQL test database should connect"),
         );
+        historical_statistics_boundary(runtime.as_ref(), database_url);
         Self {
             inner: Arc::new(TestDatabaseInner {
                 _temp_dir: None,
@@ -254,6 +279,18 @@ impl TestDatabase {
 
     pub fn database_url(&self) -> &str {
         &self.inner.db_url
+    }
+
+    /// Historical source fixtures deliberately keep their original statistics
+    /// contract. A freshly opened current-schema fixture uses the product epoch.
+    pub fn statistics_schema_epoch(&self) -> i64 {
+        crate::statistics::statistics_epoch(self.inner.runtime.as_ref())
+    }
+
+    /// Explicit migration fixtures call this after advancing their installed
+    /// prefix. It never changes Schema, markers, or persistent projection data.
+    pub fn refresh_statistics_schema_boundary(&self) {
+        historical_statistics_boundary(self.inner.runtime.as_ref(), &self.inner.db_url);
     }
 
     pub async fn execute_batch(&self, statement: impl Into<String>) -> crate::DbResult<()> {

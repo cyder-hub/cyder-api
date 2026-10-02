@@ -12,7 +12,7 @@ test("Portable Config deep links reach authenticated Settings without an old CRU
   const settings = await source("src/pages/settings/SettingsPage.vue");
   assert.equal(navItems.some((item) => item.name === RouteName.PortableConfig), false);
   assert.match(router, /name:\s*RouteName.PortableConfig[\s\S]*redirect:\s*\{ name:\s*RouteName.Settings, hash:\s*"#portable-config" \}/);
-  assert.match(settings, /<PortableConfigSettingsSection\s*\/>/);
+  assert.match(settings, /<PortableConfigSettingsSection v-if="mayPerformUserOperation\(auth.subject, \'SYSTEM_GOVERNANCE\'\)" \/>/);
   await assert.rejects(source("src/pages/portable-config/PortableConfigPage.vue"), /ENOENT/);
 });
 

@@ -25,10 +25,12 @@ use super::{
         money_trend_edge_totals, money_trend_row_total, partial_money_totals,
     },
     read::ReadPlan,
+    statistics_epoch,
     usage::{
         PartialUsageLeafRow, USAGE_NUMERIC_COLUMNS, UsageSumRow, UsageTrendLeafRow, UsageTrendRow,
         partial_usage_totals, usage_totals_from_sum, usage_trend_leaf_totals, usage_trend_totals,
     },
+    validate_statistics_epoch,
 };
 
 mod ranks;
@@ -381,6 +383,7 @@ impl StatisticsRepository {
             StatisticsMoneyKind::Valuation
         };
         let scope = ReadScope::new(filters)?;
+        let statistics_epoch = statistics_epoch(database);
         database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             let postgres = matches!(&*connection, RuntimeConnection::Postgres(_));
             async_db_execute!(connection as conn, no_models, {
@@ -390,6 +393,7 @@ impl StatisticsRepository {
                         diesel_async::RunQueryDsl::execute(diesel::sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"), &mut *conn).await.map_err(PersistenceError::from)?;
                     }
                     let status = diesel_async::RunQueryDsl::get_result::<SnapshotStatusRow>(diesel::sql_query(STATUS_SQL), &mut *conn).await.map_err(PersistenceError::from)?;
+                    validate_statistics_epoch(statistics_epoch, status.schema_epoch)?;
                     let lifetime = diesel_async::RunQueryDsl::get_result::<LifetimeRow>(diesel::sql_query("SELECT request_count,success_count,error_count,cancelled_count,uncached_input_sum,cache_write_input_sum,cache_read_input_sum,output_sum,cache_ratio_read_sum,cache_ratio_input_sum,cache_ratio_valid_count FROM statistics_lifetime WHERE id=1"), &mut *conn).await.map_err(PersistenceError::from)?;
                     let resources = diesel_async::RunQueryDsl::get_result::<ResourceCountRow>(diesel::sql_query(RESOURCES_SQL), &mut *conn).await.map_err(PersistenceError::from)?;
                     let user_resources = if include_users {

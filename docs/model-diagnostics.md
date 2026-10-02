@@ -1,14 +1,22 @@
 # Model diagnostics
 
-Model diagnostics are administrator-initiated, formally billed gateway calls against saved Provider, Model, upstream credential, and Channel API objects. They are intended for bounded compatibility checks, not load testing or model evaluation.
+Model diagnostics are admin- or manager-initiated, formally billed gateway calls against saved Provider, Model, upstream credential, and Channel API objects. They are intended for bounded compatibility checks, not load testing or model evaluation.
 
-The settings, plan, and execute endpoints use the shared Manager Access Bearer authentication middleware. Clients send `Authorization: Bearer <access-token>` and JSON for mutations; a session Cookie alone cannot authorize diagnostics. These business endpoints do not require `X-Cyder-Auth`, `Origin`, or `Sec-Fetch-Site`. The browser UI uses the same-origin Manager API, which does not allow cross-origin CORS access. The separate [Manager Auth browser boundary](web-security-client-identity.md#manager-auth-browser-boundary) continues to protect authentication and Cookie-consuming commands.
+The settings, plan, and execute endpoints use the shared Manager Access Bearer authentication middleware. Clients send `Authorization: Bearer <access-token>` and JSON for mutations; a session Cookie alone cannot authorize diagnostics. These business endpoints do not require `X-Cyder-Auth`, `Origin`, or `Sec-Fetch-Site`. The browser UI uses the same-origin Manager API, which does not allow cross-origin CORS access. The separate [Manager Auth browser boundary](web-security-client-identity.md#browser-auth-boundary) continues to protect authentication and Cookie-consuming commands.
 
 ## Configure the consumer identity
 
-Open **Settings → Model diagnostics** and select one real API Key by its name and masked prefix/last four characters. The plaintext key never reaches the browser. Saving uses optimistic revision control; a conflict reloads the current revision and requires an explicit second save.
+Only admin can change the diagnostic identity. Open **Settings → Model diagnostics** and select one real API Key by its name and masked prefix/last four characters. The plaintext key never reaches the browser. Saving uses optimistic revision control; a conflict reloads the current revision and requires an explicit second save.
 
 The selected API Key identifies the downstream credential and its owning User. It is distinct from the Provider credential used to authenticate to the upstream. Every dispatched step rechecks the frozen consumer Key and User, including Key enabled/expiry, the User's current Group authorization for the physical Provider/Model and any Logical name, User enabled state, shared RPM/concurrency, Model accounting mode, and User wallet balance admission. Cyder does not create credit, switch to another Key mid-case, or bypass governance. An unavailable setting prevents new formal diagnostics but does not prevent gateway startup.
+
+Manager can read the current saved identity and availability, and execute
+PREVIEW/PREPARE cases with that same admin-selected Key. Its settings page
+loads no general User detail or User/Key options, offers no consumer selector,
+and cannot save a replacement. Management authority grants no diagnostic
+wallet, model access or admission bypass. A separate ordinary User cannot
+enter the diagnostic management API. See the
+[fixed permission matrix](user-foundation.md#fixed-browser-identities-and-permissions).
 
 ## Quick and bulk checks
 
@@ -69,7 +77,7 @@ An omitted per-request price is optional. A usage selector observed with a known
 
 ## Evidence and troubleshooting
 
-Every dispatched formal step has one normal V17 RequestRecord plus immutable `request_diagnostic_context`, UsageFact, applicable CostFact, and settlement result. Request Records can be filtered by source `ADMIN_DIAGNOSTIC`; list/detail views show entry kind, case, selected API, and step ordinal. Diagnostics continue to participate in the normal usage, cost, credit, runtime, and retention projections without adding high-cardinality Prometheus labels.
+Every dispatched formal step has one normal Evidence V20 RequestRecord plus immutable `request_diagnostic_context`, UsageFact, applicable CostFact, and settlement result. Request Records can be filtered by source `ADMIN_DIAGNOSTIC`; list/detail views show entry kind, case, selected API, and step ordinal. Diagnostics continue to participate in the normal usage, cost, credit, runtime, and retention projections without adding high-cardinality Prometheus labels.
 
 Use the failure code and linked Request Record to distinguish target/plan staleness, consumer governance rejection, upstream transport/application failure, semantic assertion failure, cancellation, and Evidence persistence uncertainty. A successful upstream request whose diagnostic assertion fails remains a successful RequestRecord and is still charged according to its facts.
 

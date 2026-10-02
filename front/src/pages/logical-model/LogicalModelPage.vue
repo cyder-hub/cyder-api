@@ -12,6 +12,8 @@ import { toastController } from "@/services/uiFeedback";
 import { listUserKeyOptions } from "@/services/users";
 import type { LogicalModelDetail } from "@/services/types";
 import type { UserKeyOption } from "@/services/types/users";
+import { useAuthStore } from "@/store/authStore";
+import { mayPerformUserOperation } from "@/router/management-permissions";
 import LogicalAvailabilityDrawer from "./components/LogicalAvailabilityDrawer.vue";
 import LogicalModelCards from "./components/LogicalModelCards.vue";
 import LogicalModelFormDrawer from "./components/LogicalModelFormDrawer.vue";
@@ -28,6 +30,8 @@ import { useLogicalModelAvailability } from "./composables/useLogicalModelAvaila
 import { useLogicalModelList } from "./composables/useLogicalModelList";
 
 const { t } = useAppI18n();
+const auth = useAuthStore();
+const canSelectKey = computed(() => mayPerformUserOperation(auth.subject, "USER_MANAGEMENT"));
 const apiKeys = ref<UserKeyOption[]>([]);
 const apiKeysLoading = ref(false);
 const apiKeysError = ref<string | null>(null);
@@ -43,9 +47,11 @@ const busyId = ref<number | null>(null);
 const formErrors = computed(() => validateLogicalModelForm(formDraft.value, formMode.value));
 const availability = useLogicalModelAvailability(() =>
   t("logicalModelPage.availability.loadFailed"),
+  () => canSelectKey.value,
 );
 
 function loadApiKeys(): void {
+  if (!canSelectKey.value) return;
   apiKeysController?.abort();
   const controller = new AbortController();
   apiKeysController = controller;
@@ -221,6 +227,7 @@ async function submitForm(): Promise<void> {
 
     <template #modals>
       <LogicalAvailabilityDrawer
+        :can-select-key="canSelectKey"
         :open="availability.open.value"
         :api-key-id="availability.apiKeyId.value"
         :api-keys="apiKeys"

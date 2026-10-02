@@ -33,8 +33,9 @@ fn username_is_exact_ascii_and_never_normalized() {
 #[test]
 fn role_is_closed_and_independent_of_username() {
     assert_eq!(UserRole::from_str("admin"), Ok(UserRole::Admin));
+    assert_eq!(UserRole::from_str("manager"), Ok(UserRole::Manager));
     assert_eq!(UserRole::from_str("user"), Ok(UserRole::User));
-    for invalid in ["Admin", "manager", "", "USER"] {
+    for invalid in ["Admin", "Manager", "owner", "", "USER"] {
         assert_eq!(UserRole::from_str(invalid), Err(UserError::InvalidRole));
         assert!(serde_json::from_str::<UserRole>(&format!("\"{invalid}\"")).is_err());
     }
@@ -53,6 +54,222 @@ fn role_is_closed_and_independent_of_username() {
             .unwrap()
             .role(),
         UserRole::Admin
+    );
+}
+
+#[test]
+fn fixed_operation_matrix_separates_management_from_account_governance() {
+    use UserOperation::*;
+    let cases = [
+        (SelfAccount, [true, true, true]),
+        (SelfKeys, [true, true, true]),
+        (SelfPassword, [true, true, true]),
+        (SelfTotp, [true, true, true]),
+        (ProviderManagement, [true, true, false]),
+        (ModelManagement, [true, true, false]),
+        (RequestPatchManagement, [true, true, false]),
+        (PricingManagement, [true, true, false]),
+        (GroupManagement, [true, true, false]),
+        (OperationsRead, [true, true, false]),
+        (DiagnosticsExecute, [true, true, false]),
+        (DiagnosticsSettingsRead, [true, true, false]),
+        (SecretReveal, [true, true, false]),
+        (UserManagement, [true, false, false]),
+        (UserRoleChange, [true, false, false]),
+        (UserTotpClear, [true, false, false]),
+        (WalletManagement, [true, false, false]),
+        (KeyPolicyManagement, [true, false, false]),
+        (DiagnosticsSettingsWrite, [true, false, false]),
+        (SystemGovernance, [true, false, false]),
+        (Unclassified, [false, false, false]),
+    ];
+    for (operation, expected) in cases {
+        for (role, allowed) in [UserRole::Admin, UserRole::Manager, UserRole::User]
+            .into_iter()
+            .zip(expected)
+        {
+            assert_eq!(role.allows(operation), allowed, "{role:?}/{operation:?}");
+        }
+    }
+    assert!(!UserRole::Manager.is_admin());
+    assert!(UserRole::Manager.can_enter_management());
+    assert!(!UserRole::User.can_enter_management());
+    assert!(serde_json::from_str::<UserOperation>(r#""ARBITRARY_PERMISSION""#).is_err());
+    for role in [UserRole::Admin, UserRole::Manager, UserRole::User] {
+        let wire = serde_json::to_string(&role).unwrap();
+        assert_eq!(serde_json::from_str::<UserRole>(&wire).unwrap(), role);
+        assert_eq!(wire, format!("\"{}\"", role.as_str()));
+    }
+}
+
+#[test]
+fn reauth_scopes_never_grant_user_or_manager_account_governance() {
+    use UserReauthScope::*;
+    for scope in [LogoutAll, ChangePassword, TotpManage] {
+        for role in [UserRole::Admin, UserRole::Manager, UserRole::User] {
+            assert!(role.allows(scope.operation()));
+        }
+    }
+    for scope in [UserCreate, UserPasswordReset, UserRoleChange, UserTotpClear] {
+        assert!(UserRole::Admin.allows(scope.operation()));
+        assert!(!UserRole::Manager.allows(scope.operation()));
+        assert!(!UserRole::User.allows(scope.operation()));
+    }
+    assert!(UserRole::Manager.allows(SecretGovernance.operation()));
+    assert!(!UserRole::User.allows(SecretGovernance.operation()));
+    assert_ne!(UserRoleChange.operation(), UserTotpClear.operation());
+    assert!(serde_json::from_str::<UserReauthScope>(r#""all""#).is_err());
+}
+
+fn credential_for(user: &UserRoot, revision: i64) -> crate::auth::UserCredentialState {
+    crate::auth::UserCredentialState::from_record(crate::auth::UserCredentialRecord {
+        user_id: user.id(),
+        role: user.role(),
+        is_enabled: user.is_enabled(),
+        password_verifier: Some("$argon2id$v=19$m=65536,t=3,p=4$fixture$fixture".into()),
+        credential_epoch: "018fa7d8-6a00-7c9a-8f7e-111111111111".into(),
+        credential_revision: revision,
+        credential_created_at: Some(1),
+        credential_updated_at: Some(1),
+    })
+    .unwrap()
+}
+
+#[test]
+fn role_change_checks_both_revisions_before_noop_and_preserves_business_state() {
+    let user = UserRoot::create(7, "chen", "Chen", 100).unwrap();
+    let credential = credential_for(&user, 4);
+    let expected = ExpectedUserRevisions {
+        revision: 0,
+        credential_revision: 4,
+    };
+    let UserRoleChangePlan::Change {
+        next,
+        next_credential_revision,
+        expected: actual,
+    } = user
+        .plan_role_change(&credential, expected, UserRole::Manager, 101)
+        .unwrap()
+    else {
+        panic!("promotion must be a change");
+    };
+    assert_eq!(actual, expected);
+    assert_eq!(next_credential_revision, 5);
+    let mut retained = next.state();
+    retained.role = user.role();
+    retained.revision = user.revision();
+    retained.updated_at = 100;
+    assert_eq!(retained, user.state());
+    let manager_credential = credential_for(&next, 5);
+    let fresh = ExpectedUserRevisions {
+        revision: 1,
+        credential_revision: 5,
+    };
+    assert_eq!(
+        next.plan_role_change(&manager_credential, fresh, UserRole::Manager, 102),
+        Ok(UserRoleChangePlan::Noop)
+    );
+    assert_eq!(
+        next.plan_role_change(
+            &manager_credential,
+            ExpectedUserRevisions {
+                revision: 0,
+                ..fresh
+            },
+            UserRole::Manager,
+            102
+        ),
+        Err(UserError::RevisionConflict)
+    );
+    assert_eq!(
+        next.plan_role_change(
+            &manager_credential,
+            ExpectedUserRevisions {
+                credential_revision: 4,
+                ..fresh
+            },
+            UserRole::Manager,
+            102
+        ),
+        Err(UserError::CredentialRevisionConflict)
+    );
+    let UserRoleChangePlan::Change { next: demoted, .. } = next
+        .plan_role_change(&manager_credential, fresh, UserRole::User, 102)
+        .unwrap()
+    else {
+        panic!("demotion must change");
+    };
+    assert_eq!(demoted.identity(), user.identity());
+    assert_eq!(demoted.role(), UserRole::User);
+    assert_eq!(demoted.revision(), 2);
+}
+
+#[test]
+fn role_change_rejects_admin_foreign_credentials_bad_time_and_revision_overflow() {
+    let user = UserRoot::create(7, "chen", "Chen", 100).unwrap();
+    let credential = credential_for(&user, 1);
+    let expected = ExpectedUserRevisions {
+        revision: 0,
+        credential_revision: 1,
+    };
+    assert_eq!(
+        user.plan_role_change(&credential, expected, UserRole::Admin, 101),
+        Err(UserError::AdministratorTarget)
+    );
+    let admin = UserRoot::create_admin_for_bootstrap(8, "Administrator", 100).unwrap();
+    assert_eq!(
+        admin.plan_role_change(&credential_for(&admin, 1), expected, UserRole::User, 101),
+        Err(UserError::AdministratorTarget)
+    );
+    assert_eq!(
+        user.plan_role_change(&credential_for(&admin, 1), expected, UserRole::Manager, 101),
+        Err(UserError::InvalidState)
+    );
+    assert_eq!(
+        user.plan_role_change(&credential, expected, UserRole::Manager, 99),
+        Err(UserError::InvalidState)
+    );
+    let historical =
+        crate::auth::UserCredentialState::historical_user(7, credential.credential_epoch().into())
+            .unwrap();
+    assert_eq!(
+        user.plan_role_change(
+            &historical,
+            ExpectedUserRevisions {
+                credential_revision: 0,
+                ..expected
+            },
+            UserRole::Manager,
+            101
+        ),
+        Err(UserError::InvalidState)
+    );
+    assert_eq!(
+        user.plan_role_change(
+            &credential_for(&user, i64::MAX),
+            ExpectedUserRevisions {
+                credential_revision: i64::MAX,
+                ..expected
+            },
+            UserRole::Manager,
+            101
+        ),
+        Err(UserError::Overflow)
+    );
+    let mut state = user.state();
+    state.revision = i64::MAX;
+    let exhausted = UserRoot::from_state(state).unwrap();
+    assert_eq!(
+        exhausted.plan_role_change(
+            &credential,
+            ExpectedUserRevisions {
+                revision: i64::MAX,
+                ..expected
+            },
+            UserRole::Manager,
+            101
+        ),
+        Err(UserError::Overflow)
     );
 }
 

@@ -1,6 +1,6 @@
 # Web Security and Client Identity Living Contract
 
-This document defines the browser boundary and client-IP trust contract for the single-administrator Cyder gateway, including ordinary User login. Public roots are fixed at `/app`, `/api`, and `/ai`; `base_path` is retired.
+This document defines the browser boundary and client-IP trust contract for the single-administrator Cyder gateway, including fixed admin/manager/user login and personal consoles. Public roots are fixed at `/app`, `/api`, and `/ai`; `base_path` is retired.
 
 ## Route ownership
 
@@ -8,7 +8,7 @@ This document defines the browser boundary and client-IP trust contract for the 
 | --- | --- | --- | --- |
 | Browser UI | `/app`, `/app/*` | Same-origin only; no CORS headers | Not needed for static files |
 | Web authentication and personal account | `/api/auth/*`, `/api/me`, `/api/me/*` | Same-origin only; no CORS headers | Required before authenticated handling |
-| Administrator API | `/api/admin/*` | Same-origin only; no CORS headers | Required before admin authorization |
+| Management API | `/api/admin/*` | Same-origin only; no CORS headers | Required before per-operation authorization |
 | Public AI proxy | explicit `/ai/openai/*`, `/ai/anthropic/*`, `/ai/gemini/*` and aggregate operations/fallback under `/ai/*` | Fixed public CORS | Required before proxy auth/routing |
 | Account balance | `/ai/account/balance` | No public Proxy CORS | Independently resolved |
 | System | `/api/health`, `/api/ready` | No CORS added by this contract | Not resolved |
@@ -16,7 +16,7 @@ This document defines the browser boundary and client-IP trust contract for the 
 
 The browser UI and management API remain same-origin. Ordinary Users cannot access `/api/admin/*`.
 
-Administrator APIs authenticate through Access Bearer middleware that joins the current database User/session/epoch state and requires the admin role. The Mediator Cookie alone cannot authorize business requests. Model diagnostic settings, plan, and execute use this common contract. The browser API does not grant cross-origin CORS access, including preflight requests for `Authorization` and JSON. The stricter browser boundary below applies to `/api/auth/*` and `/api/me/*` commands.
+Administrator APIs authenticate through Access Bearer middleware that joins the current database User/session/epoch state and authorizes each method/matched route through the fixed admin/manager permission matrix. Account/role/other-User TOTP, wallet/plan/limit/Key governance, Key policy, diagnostic selection and system governance require admin; management operational routes permit admin or manager. Unknown operations cannot grant manager authority. The Mediator Cookie alone cannot authorize business requests. Model diagnostic settings, plan, and execute use this common contract. The browser API does not grant cross-origin CORS access, including preflight requests for `Authorization` and JSON. The stricter browser boundary below applies to `/api/auth/*` and `/api/me/*` commands.
 
 ## Browser Auth boundary
 
@@ -60,7 +60,7 @@ manager_auth:
 
 The production Cookie is `__Secure-cyder_session`; explicit loopback development uses `cyder_session_dev`. Both are `HttpOnly`, `SameSite=Strict`, omit `Domain`, and use `Path=/api/auth`; production additionally uses `Secure`. The Cookie represents only a purpose-limited Mediator JWT. It contains no Access/Refresh JTI, password, permission, or administrator data. Refresh JWTs stay entirely inside the server and Access JWTs stay only in page memory.
 
-Current-session logout requires Access Bearer, revokes only that session, and deletes its browser Cookie. Administrator logout-all and sensitive changes consume one-use reauth tickets bound to User, session, credential epoch, and scope. Self password change verifies the current password; the administrator also needs a `change_password` approval ticket.
+Current-session logout requires Access Bearer, revokes only that session, and deletes its browser Cookie. Every identity's own logout-all and protected sensitive changes consume one-use reauth tickets bound to User, session, credential epoch, and scope. Self password change verifies the current password; admin and every TOTP-bound identity also need a `change_password` approval ticket. Unbound manager/user may prove their current password directly. Any enabled identity may enroll, replace, disable or recover its own TOTP; self scopes never grant management authority. Role conversion preserves TOTP but revokes the target's sessions, challenges and tickets. See [identity and security rules](user-foundation.md#fixed-browser-identities-and-permissions).
 
 ## Web response security
 

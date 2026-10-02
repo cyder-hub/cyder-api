@@ -5,8 +5,8 @@ use cyder_database::user_auth::{
     UserRecoveryRepository, UserSessionRepository, UserTotpRepository,
 };
 use cyder_domain::auth::{
-    generate_manager_totp_provisioning, generate_manager_totp_recovery_codes,
-    match_manager_totp_step, normalize_manager_totp_recovery_code, normalize_password,
+    generate_manager_totp_recovery_codes, generate_user_totp_provisioning, match_manager_totp_step,
+    normalize_manager_totp_recovery_code, normalize_password,
 };
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 use crate::service::secret_encryption::{EncryptedSecret, SecretDomain, SensitiveSecret};
 
 use super::{
-    AdminReauthEvidence, AdminReauthScope, AuthService, PasswordAuthenticatedUser,
+    AuthService, PasswordAuthenticatedUser, UserReauthEvidence, UserReauthScope,
     password::PasswordOperationError,
     sessions::{UserAuthTokenPair, UserSessionError},
 };
@@ -25,25 +25,25 @@ const CHALLENGE_CAPACITY: usize = 1024;
 const DUMMY_RECOVERY_VERIFIER: &str = "$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct AdminTotpChallengeView {
+pub(crate) struct UserTotpChallengeView {
     pub challenge: Uuid,
     pub expires_in: u64,
 }
 
-pub(crate) enum AdminReauthCredential<'a> {
+pub(crate) enum UserReauthCredential<'a> {
     Password(&'a str),
     Totp(&'a str),
 }
 
 #[derive(Clone)]
-pub(super) struct AdminTotpChallenge {
+pub(super) struct UserTotpChallenge {
     pub verified: PasswordAuthenticatedUser,
     pub source: IpAddr,
     pub expires_at: i64,
     pub attempts: u8,
 }
 
-pub(super) struct AdminTotpSetupChallenge {
+pub(super) struct UserTotpSetupChallenge {
     user_id: i64,
     credential_epoch: String,
     expected_step: Option<i64>,
@@ -79,27 +79,45 @@ impl std::fmt::Debug for UserTotpSetupResult {
 }
 
 impl AuthService {
-    pub(crate) async fn admin_totp_status(
+    pub(super) fn invalidate_replaced_totp_challenges(&self, user_id: i64, epoch: &str) {
+        self.totp_challenges
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .retain(|_, challenge| {
+                challenge.verified.user_id != user_id
+                    || challenge.verified.credential_epoch != epoch
+            });
+        self.totp_setup_challenges
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .retain(|_, challenge| {
+                challenge.user_id != user_id || challenge.credential_epoch != epoch
+            });
+    }
+
+    pub(crate) async fn user_totp_status(
         &self,
         access_token: &str,
     ) -> Result<bool, UserSessionError> {
-        let context = self.authorize_admin(access_token).await?;
-        self.admin_totp_enabled(context.user_id).await
+        let context = self
+            .authorize_operation(access_token, UserReauthScope::TotpManage.operation())
+            .await?;
+        self.user_totp_enabled(context.user_id).await
     }
 
-    pub(crate) async fn reauthenticate_admin_ticket(
+    pub(crate) async fn reauthenticate_user_ticket(
         &self,
         source: IpAddr,
         access_token: &str,
-        scope: AdminReauthScope,
-        credential: AdminReauthCredential<'_>,
+        scope: UserReauthScope,
+        credential: UserReauthCredential<'_>,
     ) -> Result<Uuid, UserSessionError> {
         let evidence = self
-            .reauthenticate_admin(source, access_token, scope, credential)
+            .reauthenticate_user(source, access_token, scope, credential)
             .await?;
         let now = (self.now)();
         let mut approvals = self
-            .admin_approvals
+            .reauth_approvals
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         approvals.retain(|_, evidence| evidence.verified_until > now);
@@ -111,17 +129,19 @@ impl AuthService {
         Ok(ticket)
     }
 
-    pub(crate) async fn disable_admin_totp(
+    pub(crate) async fn disable_user_totp(
         &self,
         access_token: &str,
-        approval: &AdminReauthEvidence,
+        approval: &UserReauthEvidence,
     ) -> Result<UserAuthTokenPair, UserSessionError> {
-        let context = self.authorize_admin(access_token).await?;
+        let context = self
+            .authorize_operation(access_token, UserReauthScope::TotpManage.operation())
+            .await?;
         let now = (self.now)();
-        if !approval.matches(&context, AdminReauthScope::TotpManage, now) {
+        if !approval.matches(&context, UserReauthScope::TotpManage, now) {
             return Err(UserSessionError::Forbidden);
         }
-        let record = UserTotpRepository::load_admin(&self.database, context.user_id)
+        let record = UserTotpRepository::load_enabled(&self.database, context.user_id)
             .await
             .map_err(|_| UserSessionError::Unavailable)?
             .ok_or(UserSessionError::Invalid)?;
@@ -133,7 +153,7 @@ impl AuthService {
             &self.database,
             DisableTotpInput {
                 user_id: context.user_id,
-                expected_epoch: context.credential_epoch,
+                expected_epoch: context.credential_epoch.clone(),
                 expected_step: record.last_accepted_step,
                 current_session_id: context.session_id,
                 new_epoch: Uuid::new_v4().to_string(),
@@ -148,15 +168,18 @@ impl AuthService {
             }
             _ => UserSessionError::Unavailable,
         })?;
+        self.invalidate_replaced_approvals(context.user_id, &context.credential_epoch);
+        self.invalidate_replaced_totp_challenges(context.user_id, &context.credential_epoch);
         let session = UserSessionRepository::get_owned(&self.database, context.user_id, session_id)
             .await
             .map_err(|_| UserSessionError::Unavailable)?
             .ok_or(UserSessionError::Unavailable)?;
         self.issue_pair(&session, now)
     }
-    fn insert_totp_setup_challenge(
+    pub(super) fn insert_totp_setup_challenge(
         &self,
         user_id: i64,
+        username: &cyder_domain::user::Username,
         credential_epoch: String,
         expected_step: Option<i64>,
         current_session_id: Option<i64>,
@@ -167,7 +190,7 @@ impl AuthService {
             .checked_add(CHALLENGE_TTL_SEC)
             .ok_or(UserSessionError::Unavailable)?;
         let provisioning =
-            generate_manager_totp_provisioning().map_err(|_| UserSessionError::Unavailable)?;
+            generate_user_totp_provisioning(username).map_err(|_| UserSessionError::Unavailable)?;
         let challenge = Uuid::new_v4();
         let secret = Arc::new(SensitiveSecret::new(
             provisioning.manual_secret().to_owned(),
@@ -183,7 +206,7 @@ impl AuthService {
         }
         challenges.insert(
             challenge,
-            AdminTotpSetupChallenge {
+            UserTotpSetupChallenge {
                 user_id,
                 credential_epoch,
                 expected_step,
@@ -202,17 +225,19 @@ impl AuthService {
         })
     }
 
-    pub(crate) async fn begin_admin_totp_setup(
+    pub(crate) async fn begin_user_totp_setup(
         &self,
         source: IpAddr,
         access_token: &str,
-        approval: &AdminReauthEvidence,
+        approval: &UserReauthEvidence,
     ) -> Result<UserTotpSetupView, UserSessionError> {
-        let context = self.authorize_admin(access_token).await?;
-        if !approval.matches(&context, AdminReauthScope::TotpManage, (self.now)()) {
+        let context = self
+            .authorize_operation(access_token, UserReauthScope::TotpManage.operation())
+            .await?;
+        if !approval.matches(&context, UserReauthScope::TotpManage, (self.now)()) {
             return Err(UserSessionError::Forbidden);
         }
-        let record = UserTotpRepository::load_admin(&self.database, context.user_id)
+        let record = UserTotpRepository::load_enabled(&self.database, context.user_id)
             .await
             .map_err(|_| UserSessionError::Unavailable)?;
         let expected_step = match record {
@@ -222,6 +247,7 @@ impl AuthService {
         };
         self.insert_totp_setup_challenge(
             context.user_id,
+            &context.username,
             context.credential_epoch,
             expected_step,
             Some(context.session_id),
@@ -229,20 +255,18 @@ impl AuthService {
         )
     }
 
-    pub(crate) async fn start_admin_totp_recovery(
+    pub(crate) async fn start_user_totp_recovery(
         &self,
         source: IpAddr,
+        username: &str,
         password: &str,
         recovery_code: &str,
     ) -> Result<UserTotpSetupView, UserSessionError> {
         let verified = self
-            .verify_password(source, "admin", password)
+            .verify_password(source, username, password)
             .await
             .map_err(UserSessionError::from)?;
-        if !verified.role.is_admin() {
-            return Err(UserSessionError::Invalid);
-        }
-        let record = UserTotpRepository::load_admin(&self.database, verified.user_id)
+        let record = UserTotpRepository::load_enabled(&self.database, verified.user_id)
             .await
             .map_err(|_| UserSessionError::Unavailable)?
             .ok_or(UserSessionError::Invalid)?;
@@ -280,6 +304,8 @@ impl AuthService {
         }
         let setup = self.insert_totp_setup_challenge(
             verified.user_id,
+            &cyder_domain::user::Username::parse(username)
+                .map_err(|_| UserSessionError::Invalid)?,
             verified.credential_epoch.clone(),
             Some(record.last_accepted_step),
             None,
@@ -313,7 +339,7 @@ impl AuthService {
         Ok(setup)
     }
 
-    pub(crate) async fn confirm_admin_totp_setup(
+    pub(crate) async fn confirm_user_totp_setup(
         &self,
         source: IpAddr,
         challenge_id: Uuid,
@@ -345,6 +371,37 @@ impl AuthService {
                 Arc::clone(&state.secret),
             )
         };
+        // Reject superseded or disabled challenges before generating and
+        // hashing ten recovery codes. The write transaction repeats these
+        // checks under the User-row lock for concurrent changes.
+        let current = UserAuthRepository::load(&self.database, user_id)
+            .await
+            .map_err(|_| UserSessionError::Unavailable)?;
+        let session_current = if let Some(session_id) = current_session_id {
+            UserSessionRepository::validate_context(
+                &self.database,
+                user_id,
+                session_id,
+                &credential_epoch,
+                self.tokens.key_id(),
+                now,
+            )
+            .await
+            .map_err(|_| UserSessionError::Unavailable)?
+            .is_some()
+        } else {
+            true
+        };
+        if !current.can_authenticate()
+            || current.credential_epoch() != credential_epoch
+            || !session_current
+        {
+            self.totp_setup_challenges
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&challenge_id);
+            return Err(UserSessionError::Invalid);
+        }
         let accepted_step = match match_manager_totp_step(secret.expose(), code, now) {
             Ok(Some(step)) => step,
             _ => {
@@ -379,7 +436,7 @@ impl AuthService {
             &self.database,
             CompleteTotpSetupInput {
                 user_id,
-                expected_epoch: credential_epoch,
+                expected_epoch: credential_epoch.clone(),
                 expected_step,
                 current_session_id,
                 new_epoch: Uuid::new_v4().to_string(),
@@ -400,10 +457,8 @@ impl AuthService {
             }
             _ => UserSessionError::Unavailable,
         })?;
-        self.totp_setup_challenges
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&challenge_id);
+        self.invalidate_replaced_approvals(user_id, &credential_epoch);
+        self.invalidate_replaced_totp_challenges(user_id, &credential_epoch);
         self.totp_success(source);
         let session = UserSessionRepository::get_owned(&self.database, user_id, session_id)
             .await
@@ -438,8 +493,8 @@ impl AuthService {
             .remove(&source);
     }
 
-    pub(super) async fn admin_totp_enabled(&self, user_id: i64) -> Result<bool, UserSessionError> {
-        let record = UserTotpRepository::load_admin(&self.database, user_id)
+    pub(super) async fn user_totp_enabled(&self, user_id: i64) -> Result<bool, UserSessionError> {
+        let record = UserTotpRepository::load_enabled(&self.database, user_id)
             .await
             .map_err(|_| UserSessionError::Unavailable)?;
         match record {
@@ -449,14 +504,11 @@ impl AuthService {
         }
     }
 
-    pub(super) fn begin_admin_totp_challenge(
+    pub(super) fn begin_user_totp_challenge(
         &self,
         source: IpAddr,
         verified: PasswordAuthenticatedUser,
-    ) -> Result<AdminTotpChallengeView, UserSessionError> {
-        if !verified.role.is_admin() {
-            return Err(UserSessionError::Forbidden);
-        }
+    ) -> Result<UserTotpChallengeView, UserSessionError> {
         let now = (self.now)();
         let expires_at = now
             .checked_add(CHALLENGE_TTL_SEC)
@@ -474,20 +526,20 @@ impl AuthService {
         let challenge = Uuid::new_v4();
         challenges.insert(
             challenge,
-            AdminTotpChallenge {
+            UserTotpChallenge {
                 verified,
                 source,
                 expires_at,
                 attempts: 0,
             },
         );
-        Ok(AdminTotpChallengeView {
+        Ok(UserTotpChallengeView {
             challenge,
             expires_in: CHALLENGE_TTL_SEC as u64,
         })
     }
 
-    pub(crate) async fn verify_admin_totp_challenge(
+    pub(crate) async fn verify_user_totp_challenge(
         &self,
         source: IpAddr,
         challenge_id: Uuid,
@@ -514,7 +566,7 @@ impl AuthService {
             challenge.verified.clone()
         };
         if let Err(error) = self
-            .verify_admin_totp_step(verified.user_id, &verified.credential_epoch, code, now)
+            .verify_user_totp_step(verified.user_id, &verified.credential_epoch, code, now)
             .await
         {
             if error == UserSessionError::Invalid {
@@ -530,14 +582,14 @@ impl AuthService {
         self.login_verified_after_second_factor(&verified).await
     }
 
-    async fn verify_admin_totp_step(
+    async fn verify_user_totp_step(
         &self,
         user_id: i64,
         epoch: &str,
         code: &str,
         now: i64,
     ) -> Result<(), UserSessionError> {
-        let record = UserTotpRepository::load_admin(&self.database, user_id)
+        let record = UserTotpRepository::load_enabled(&self.database, user_id)
             .await
             .map_err(|_| UserSessionError::Unavailable)?
             .ok_or(UserSessionError::Invalid)?;
@@ -574,20 +626,26 @@ impl AuthService {
         Ok(())
     }
 
-    pub(crate) async fn reauthenticate_admin(
+    pub(crate) async fn reauthenticate_user(
         &self,
         source: IpAddr,
         access_token: &str,
-        scope: AdminReauthScope,
-        credential: AdminReauthCredential<'_>,
-    ) -> Result<AdminReauthEvidence, UserSessionError> {
-        let context = self.authorize_admin(access_token).await?;
+        scope: UserReauthScope,
+        credential: UserReauthCredential<'_>,
+    ) -> Result<UserReauthEvidence, UserSessionError> {
+        let context = self.authorize_reauth(access_token, scope).await?;
         let now = (self.now)();
         self.totp_precheck(source, now)?;
         let verification = async {
-            match (self.admin_totp_enabled(context.user_id).await?, credential) {
-                (true, AdminReauthCredential::Totp(code)) => {
-                    self.verify_admin_totp_step(
+            match (
+                UserTotpRepository::load_enabled(&self.database, context.user_id)
+                    .await
+                    .map_err(|_| UserSessionError::Unavailable)?
+                    .is_some(),
+                credential,
+            ) {
+                (true, UserReauthCredential::Totp(code)) => {
+                    self.verify_user_totp_step(
                         context.user_id,
                         &context.credential_epoch,
                         code,
@@ -595,7 +653,7 @@ impl AuthService {
                     )
                     .await?
                 }
-                (false, AdminReauthCredential::Password(password)) => {
+                (false, UserReauthCredential::Password(password)) => {
                     let password =
                         normalize_password(password).map_err(|_| UserSessionError::Invalid)?;
                     let current = UserAuthRepository::load(&self.database, context.user_id)
@@ -635,7 +693,15 @@ impl AuthService {
             return Err(error);
         }
         self.totp_success(source);
-        AdminReauthEvidence::after_verified_secondary_factor(&context, scope, now)
+        let current = self.authorize_reauth(access_token, scope).await?;
+        if current.credential_epoch != context.credential_epoch
+            || current.role != context.role
+            || current.session_id != context.session_id
+            || current.session_version != context.session_version
+        {
+            return Err(UserSessionError::Invalid);
+        }
+        UserReauthEvidence::after_verified_secondary_factor(&current, scope, now)
             .ok_or(UserSessionError::Unavailable)
     }
 }

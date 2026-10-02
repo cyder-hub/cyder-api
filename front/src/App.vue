@@ -8,6 +8,8 @@ import { accountVerificationState, currentAccountGeneration, onAccountScopeChang
 import { recheckAuthVerification } from "@/services/auth";
 import { Button } from "@/components/ui/button";
 import { useAuthStore } from "@/store/authStore";
+import { mayEnterAdminRoute } from "@/router/auth-state";
+import { mayEnterManagementRoute } from "@/router/management-permissions";
 
 const { t } = useI18n();
 const route = useRoute();
@@ -18,7 +20,8 @@ const verification = ref(accountVerificationState());
 const showRoute = computed(() => !verification.value.pending &&
   (!route.meta.requiresAuth ||
     (authStore.lifecycle === "authenticated" && authStore.subject?.is_enabled === true)) &&
-  (!route.meta.requiresAdmin || authStore.subject?.role === "admin"));
+  mayEnterAdminRoute(authStore.subject, Boolean(route.meta.requiresAdmin)) &&
+  mayEnterManagementRoute(authStore.subject, Boolean(route.meta.requiresManagement), route.name));
 const stopVerification = onAccountVerificationChange((state) => { verification.value = state; });
 onUnmounted(() => { stop(); stopVerification(); });
 </script>

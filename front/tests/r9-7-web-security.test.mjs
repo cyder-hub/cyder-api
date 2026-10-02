@@ -28,7 +28,7 @@ test("R9.7 Settings and legacy deep links stay guarded and cancel route-bound re
 
   assert.match(
     router,
-    /path:\s*"\/admin\/settings"[\s\S]*component:\s*SettingsLayout[\s\S]*meta:\s*\{ requiresAuth:\s*true, requiresAdmin:\s*true \}/,
+    /path:\s*"\/admin\/settings"[\s\S]*component:\s*SettingsLayout[\s\S]*meta:\s*\{ requiresAuth:\s*true, requiresManagement:\s*true \}/,
   );
   for (const [name, hash] of [
     ["Security", "security"],

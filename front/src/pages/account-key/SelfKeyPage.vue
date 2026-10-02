@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import SelfErrorNotice from "@/components/account/SelfErrorNotice.vue";
+import { selfQueryReason } from "@/services/selfErrors";
+import type { SelfQueryReason } from "@/services/types/selfErrors";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { onBeforeRouteLeave } from "vue-router";
 import { useAppI18n } from "@/i18n";
@@ -22,6 +25,7 @@ const PAGE_SIZE = 20;
 const page = ref(1);
 const keys = ref<SelfKeyPage | null>(null);
 const loading = ref(true);
+const failureReason = ref<SelfQueryReason>("UNAVAILABLE");
 const error = ref<string | null>(null);
 const busy = ref(false);
 const createOpen = ref(false);
@@ -41,6 +45,7 @@ function resetDraft(): void {
   formError.value = "";
 }
 function clearSensitive(): void {
+  controller?.abort(); keys.value = null; error.value = null; failureReason.value = "UNAVAILABLE";
   secret.clear();
   createOpen.value = false;
   resetDraft();
@@ -51,7 +56,7 @@ async function load(): Promise<void> {
   const current = new AbortController();
   controller = current;
   loading.value = true;
-  error.value = null;
+  error.value = null; failureReason.value = "UNAVAILABLE";
   try {
     const result = await listSelfKeys(PAGE_SIZE, (page.value - 1) * PAGE_SIZE, current.signal);
     if (current.signal.aborted) return;
@@ -61,7 +66,7 @@ async function load(): Promise<void> {
       return;
     }
     keys.value = result;
-  } catch { if (!current.signal.aborted) error.value = t("selfKeys.loadFailed"); }
+  } catch (failure) { if (!current.signal.aborted) { error.value = t("selfKeys.loadFailed"); failureReason.value = selfQueryReason(failure); } }
   finally { if (!current.signal.aborted) loading.value = false; }
 }
 
@@ -149,7 +154,7 @@ watch(createOpen, (open) => { if (!open) resetDraft(); });
 <template>
   <CrudPageLayout data-self-keys :title="t('selfKeys.title')" :loading="loading" :error="error">
     <template #actions><Button variant="outline" :disabled="!keys || !canCreateKey(keys) || busy" @click="createOpen = true">{{ t("selfKeys.create") }}</Button></template>
-    <template #error><div role="alert" class="space-y-2 text-sm text-red-700"><p>{{ t("selfKeys.loadFailed") }}</p><Button variant="outline" @click="load">{{ t("common.retry") }}</Button></div></template>
+    <template #error><SelfErrorNotice context="query" :reason="failureReason" :title="t('selfKeys.loadFailed')" retry-read @retry="load" /></template>
     <div v-if="keys" class="space-y-5">
       <div class="border-b border-gray-100 pb-4"><p class="text-sm font-medium text-gray-900">{{ t("selfKeys.capacity", { count: keys.total, max: keys.max_keys_per_user }) }}</p><p v-if="capacity === 'AT_LIMIT'" class="mt-1 text-xs text-gray-500">{{ t("selfKeys.atLimit") }}</p><p v-else-if="capacity === 'OVER_LIMIT'" class="mt-1 text-xs text-amber-700">{{ t("selfKeys.overLimit") }}</p></div>
       <p v-if="keys.total === 0" class="py-12 text-center text-sm text-gray-500">{{ t("selfKeys.empty") }}</p>

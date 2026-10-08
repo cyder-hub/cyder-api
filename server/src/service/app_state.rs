@@ -80,6 +80,12 @@ pub(super) struct ServiceContext {
     pub(super) metrics: Arc<MetricsService>,
     pub(super) cost_analysis: Arc<CostAnalysisService>,
     pub(super) secret_encryption: Arc<SecretEncryptionService>,
+    pub(super) operations_settings: Arc<crate::service::operations::OperationsSettingsService>,
+    pub(super) operations_evaluation: Arc<crate::service::operations::OperationsEvaluationService>,
+    pub(super) operations_events: Arc<crate::service::operations::OperationsEventsService>,
+    pub(super) operations_webhook: Arc<crate::service::operations::WebhookTransport>,
+    pub(super) operations_delivery: Arc<crate::service::operations::OperationsDeliveryService>,
+    pub(super) operations_smtp: Arc<crate::service::operations::SmtpTransport>,
     pub(super) sensitive_content: Arc<SensitiveContentService>,
     pub(super) provider_balance: Arc<ProviderBalanceService>,
     pub(super) account_balance: Arc<AccountBalanceService>,
@@ -209,6 +215,9 @@ impl AppState {
         lifecycle: Arc<AppLifecycle>,
         #[cfg(test)] test: TestContext,
     ) -> Self {
+        lifecycle
+            .operations_control()
+            .bind_metrics(Arc::clone(&process_metrics));
         Self {
             persistence,
             transform,
@@ -227,10 +236,58 @@ impl AppState {
         &self.persistence.database
     }
 
+    pub(crate) fn operation_audit(
+        &self,
+    ) -> &Arc<crate::service::operation_audit::OperationAuditService> {
+        &self.services.admin.operation_audit
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn take_operation_actors_for_test(
+        &self,
+    ) -> Vec<(
+        cyder_domain::operation_audit::OperationActor,
+        cyder_domain::user::UserOperation,
+    )> {
+        self.operation_audit().take_observed_actors()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn expire_operation_approval_for_test(&self, ticket: uuid::Uuid) {
+        self.auth().expire_approval_for_test(ticket);
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn fail_operation_catalog_sync_once_for_test(&self) {
+        self.catalog().fail_models_catalog_sync_once_for_test();
+    }
+
+    /// Native integration fixtures trust a local CA while preserving certificate
+    /// and hostname verification. Absent from the ordinary product build.
+    #[cfg(feature = "test-support")]
+    pub fn with_operations_test_ca(mut self, ca: &[u8]) -> Self {
+        use crate::service::operations::{
+            OperationsDeliveryService, SmtpTransport, WebhookTransport,
+        };
+        self.services.operations_webhook = Arc::new(WebhookTransport::with_test_ca(ca));
+        self.services.operations_smtp = Arc::new(SmtpTransport::with_test_ca(ca));
+        self.services.operations_delivery = Arc::new(
+            OperationsDeliveryService::new(
+                Arc::clone(&self.persistence.database),
+                Arc::clone(&self.services.secret_encryption),
+                Arc::clone(&self.services.operations_webhook),
+                Arc::clone(&self.services.operations_smtp),
+            )
+            .with_control(self.lifecycle.operations_control()),
+        );
+        self
+    }
+
     pub(crate) fn user_keys(&self) -> UserKeyCommandService {
         UserKeyCommandService::new(
             Arc::clone(&self.persistence.database),
             Arc::clone(&self.services.catalog),
+            Arc::clone(self.operation_audit()),
         )
     }
 
@@ -383,15 +440,42 @@ impl AppState {
 
     pub(crate) async fn start_usd_backfill(
         &self,
+        actor: &crate::service::operation_audit::VerifiedOperationActor,
     ) -> Result<crate::service::cost_analysis::UsdBackfillRunV2, UsdBackfillStartError> {
         if self.lifecycle_snapshot().phase != ShutdownPhase::Running {
             return Err(UsdBackfillStartError::ShuttingDown);
         }
-        self.cost_analysis().start_usd_backfill().await
+        self.cost_analysis().start_usd_backfill_audited(actor).await
     }
 
     pub(crate) fn secret_encryption(&self) -> &Arc<SecretEncryptionService> {
         &self.services.secret_encryption
+    }
+    pub(crate) fn operations_settings(
+        &self,
+    ) -> &Arc<crate::service::operations::OperationsSettingsService> {
+        &self.services.operations_settings
+    }
+    pub(crate) fn operations_evaluation(
+        &self,
+    ) -> &Arc<crate::service::operations::OperationsEvaluationService> {
+        &self.services.operations_evaluation
+    }
+    pub(crate) fn operations_events(
+        &self,
+    ) -> &Arc<crate::service::operations::OperationsEventsService> {
+        &self.services.operations_events
+    }
+    pub(crate) fn operations_webhook(&self) -> &Arc<crate::service::operations::WebhookTransport> {
+        &self.services.operations_webhook
+    }
+    pub(crate) fn operations_delivery(
+        &self,
+    ) -> &Arc<crate::service::operations::OperationsDeliveryService> {
+        &self.services.operations_delivery
+    }
+    pub(crate) fn operations_smtp(&self) -> &Arc<crate::service::operations::SmtpTransport> {
+        &self.services.operations_smtp
     }
     pub(crate) fn sensitive_content(&self) -> &Arc<SensitiveContentService> {
         &self.services.sensitive_content
@@ -487,9 +571,10 @@ impl AppState {
         mut self,
         config: crate::config::MetricsConfig,
     ) -> Self {
-        self.services.metrics = Arc::new(MetricsService::new(
+        self.services.metrics = Arc::new(MetricsService::new_with_operation_audit(
             Arc::clone(&self.persistence.database),
             config,
+            Arc::clone(self.operation_audit()),
         ));
         self
     }

@@ -20,7 +20,8 @@ test("Manager OpenAPI and frontend DTOs expose current image and User management
   const modelTypes = read("front/src/services/types/models.ts");
   const rateTypes = read("front/src/services/types/rateCards.ts");
   const recordTypes = read("front/src/services/types/records.ts");
-  const statisticsTypes = read("front/src/services/types/statistics.ts");
+  const baseStatisticsTypes = read("front/src/services/types/statistics.ts");
+  const statisticsTypes=baseStatisticsTypes+read("front/src/services/types/operationsStatistics.ts");
   const dashboardTypes = read("front/src/services/types/dashboard.ts");
   const userTypes = read("front/src/services/types/users.ts");
 
@@ -97,17 +98,20 @@ test("Manager OpenAPI and frontend DTOs expose current image and User management
     assert.match(recordTypes, new RegExp(`\\b${field}\\b`));
   }
 
-  for (const route of ["context", "resolve-range", "home", "usage"]) {
+  for (const route of ["context", "resolve-range", "home", "usage", "options"]) {
     assert.match(statisticsDoc, new RegExp(`statistics/${route}`));
   }
   for (const field of [
     "snapshot_revision",
     "snapshot_ms",
     "data_updated_at",
-    "pending_projection_count",
+    "pending_projection",
     "allowed_offsets_seconds",
-    "combination_ttft",
-    "user_count",
+    "quality",
+    "current",
+    "previous",
+    "models",
+    "api_key_id",
     "known_usd_picos",
     "wallet",
     "cost",

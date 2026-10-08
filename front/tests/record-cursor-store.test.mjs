@@ -3,16 +3,42 @@ import assert from "node:assert/strict";
 import { createPinia, setActivePinia } from "pinia";
 
 import { useRequestRecordStore } from "../src/store/requestRecordStore.ts";
-import { DEFAULT_RECORD_FILTERS, mergeRecordFiltersIntoQuery, parseRecordRouteState, recordListRouteMatches } from "../src/pages/record/composables/useRecordQuery.ts";
+import { DEFAULT_RECORD_FILTERS, buildRecordListParams, mergeRecordFiltersIntoQuery, parseRecordRouteState, recordListRouteMatches } from "../src/pages/record/composables/useRecordQuery.ts";
 import { useRecordList } from "../src/pages/record/composables/useRecordList.ts";
 
 const item = (request_id) => ({ identity: { request_id } });
 
-test("legacy Key route state cannot become a User filter", () => {
+test("operations drilldown keeps the same component, parent and historical group conditions through URL reload", () => {
+  const route = { view:"COMPONENT", grouping:"LOGICAL", group_kind:"PHYSICAL_DIRECT", primary_model_id:"9007199254740993", api_key_id:"9223372036854775807", provider_id:"9007199254740995", model_id:"9007199254740997", user_id:"9007199254740999", response_mode:"STREAMING", source:"FORMAL_DIAGNOSTIC", failure_category:"UPSTREAM_TIMEOUT", received_at_from:"1000", received_at_to:"2000" };
+  const filters = parseRecordRouteState(route).filters;
+  const query = mergeRecordFiltersIntoQuery({}, filters);
+  assert.deepEqual(parseRecordRouteState(query).filters, filters);
+  assert.equal(recordListRouteMatches(query, filters), true);
+  const params = buildRecordListParams(filters);
+  for (const [key,value] of Object.entries(route)) assert.equal(String(params[key]),value,key);
+  assert.equal(params.group_id,undefined);
+  const exactGroup = parseRecordRouteState({view:"REQUEST",grouping:"PHYSICAL",group_kind:"PHYSICAL",group_id:"9223372036854775807"}).filters;
+  assert.equal(buildRecordListParams(exactGroup).group_id,"9223372036854775807");
+  const invalid = parseRecordRouteState({view:"TOOL",grouping:"USER",group_kind:"FREE",group_id:"01",primary_model_id:"1e3",source:"LIVE",response_mode:"UNKNOWN",failure_category:"SECRET"}).filters;
+  for (const key of ["view","grouping","group_kind","source","response_mode","failure_category"]) assert.equal(invalid[key],"ALL");
+  assert.equal(invalid.group_id,""); assert.equal(invalid.primary_model_id,"");
+});
+
+test("historical Key route state remains an independent exact ID condition", () => {
   assert.equal(parseRecordRouteState({ api_key_id: "91" }).filters.user_id, "");
   assert.equal(parseRecordRouteState({ user_id: "11", api_key_id: "91" }).filters.user_id, "11");
   assert.equal(recordListRouteMatches({ api_key_id: "91" }, DEFAULT_RECORD_FILTERS), false);
   assert.equal(mergeRecordFiltersIntoQuery({ api_key_id: "91" }, DEFAULT_RECORD_FILTERS).api_key_id, undefined);
+  const filters = parseRecordRouteState({ api_key_id: "9007199254740993", user_id: "11" }).filters;
+  assert.equal(filters.api_key_id, "9007199254740993");
+  assert.equal(buildRecordListParams(filters).api_key_id, "9007199254740993");
+  const query = mergeRecordFiltersIntoQuery({}, filters);
+  assert.equal(query.api_key_id, "9007199254740993");
+  assert.equal(recordListRouteMatches(query, filters), true);
+  assert.equal(buildRecordListParams(parseRecordRouteState({ api_key_id: "9223372036854775807" }).filters).api_key_id, "9223372036854775807");
+  for (const id of ["0", "-1", "01", "1.5", "1e3", "9223372036854775808"]) {
+    assert.equal(parseRecordRouteState({ api_key_id: id }).filters.api_key_id, "", id);
+  }
 });
 
 test("RequestRecord store accepts stable numbered pages and retains scroll", () => {

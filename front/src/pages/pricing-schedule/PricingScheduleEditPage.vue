@@ -21,7 +21,7 @@ import { formatTimestamp } from "@/utils/datetime";
 import PricingScheduleEditor from "./components/PricingScheduleEditor.vue";
 import { createScheduleDraft, toSchedulePayload, type ScheduleDraft } from "./composables/scheduleEditor";
 import {
-  isScheduleRevisionConflict, localDateTime, parseLocalDateTime,
+  committedScheduleId, isScheduleRevisionConflict, localDateTime, parseLocalDateTime,
   scheduleDraftFromVersion, scheduleFailureMessage, scheduleVersionPhase,
 } from "./composables/schedulePageState";
 
@@ -41,6 +41,7 @@ const metadata = ref({ name_key: "", name: "", description: "" });
 const metadataBaseline = ref("");
 const busy = ref(false);
 const actionError = ref<string | null>(null);
+const committedMutation = ref(route.query.saved === "1");
 const conflict = ref(false);
 const preview = ref<PricingSchedulePreview | null>(null);
 const previewLoading = ref(false);
@@ -69,6 +70,7 @@ function resetMetadata(): void {
 async function load(reset = true): Promise<void> {
   if (!Number.isSafeInteger(id.value) || id.value <= 0) return;
   const loaded = await store.loadDetail(id.value);
+  if (route.query.saved === "1") actionError.value = t("pricingSchedulePage.savedSyncFailed");
   if (loaded && reset) { resetMetadata(); versionOpen.value = false; draft.value = null; }
 }
 async function refresh(): Promise<void> {
@@ -91,6 +93,14 @@ async function closeVersion(): Promise<void> {
   if (draftDirty.value && !(await confirm({ title: t("pricingSchedulePage.leaveTitle"), description: t("pricingSchedulePage.leaveDescription"), confirmText: t("pricingSchedulePage.discard") }))) return;
   versionOpen.value = false; draft.value = null; actionError.value = null;
 }
+async function readCommitted(cause: unknown): Promise<boolean> {
+  if (committedScheduleId(cause) !== id.value) return false;
+  committedMutation.value = true;
+  versionOpen.value = false; draft.value = null; conflict.value = false;
+  try { await load(); actionError.value = t(store.detailError ? "pricingSchedulePage.savedReadFailed" : "pricingSchedulePage.savedSyncFailed"); }
+  catch { actionError.value = t("pricingSchedulePage.savedReadFailed"); }
+  return true;
+}
 async function saveVersion(): Promise<void> {
   if (!detail.value || !draft.value || busy.value || detail.value.archived_at !== null) return;
   const payload = editor.value?.payload();
@@ -102,6 +112,7 @@ async function saveVersion(): Promise<void> {
     const updated = await publishPricingSchedule(detail.value.id, { expected_revision: detail.value.revision, effective_from: timestamp, payload });
     store.setDetail(updated); versionOpen.value = false; draft.value = null; actionError.value = null;
   } catch (cause) {
+    if (await readCommitted(cause)) return;
     conflict.value = isScheduleRevisionConflict(cause);
     actionError.value = conflict.value ? t("pricingSchedulePage.conflict") : scheduleFailureMessage(cause, t("pricingSchedulePage.publishFailed"));
   } finally { busy.value = false; }
@@ -121,7 +132,7 @@ async function saveMetadata(): Promise<void> {
       draft.value.name = updated.name;
       draft.value.description = updated.description ?? "";
     }
-  } catch (cause) { conflict.value = isScheduleRevisionConflict(cause); actionError.value = conflict.value ? t("pricingSchedulePage.conflict") : scheduleFailureMessage(cause, t("pricingSchedulePage.updateFailed")); }
+  } catch (cause) { if (await readCommitted(cause)) return; conflict.value = isScheduleRevisionConflict(cause); actionError.value = conflict.value ? t("pricingSchedulePage.conflict") : scheduleFailureMessage(cause, t("pricingSchedulePage.updateFailed")); }
   finally { busy.value = false; }
 }
 async function archive(): Promise<void> {
@@ -131,7 +142,7 @@ async function archive(): Promise<void> {
   try {
     const updated = await updatePricingSchedule(detail.value.id, { expected_revision: detail.value.revision, name_key: detail.value.name_key, name: detail.value.name, description: detail.value.description, archive: true });
     store.setDetail(updated); resetMetadata(); versionOpen.value = false;
-  } catch (cause) { conflict.value = isScheduleRevisionConflict(cause); actionError.value = conflict.value ? t("pricingSchedulePage.conflict") : scheduleFailureMessage(cause, t("pricingSchedulePage.archiveFailed")); }
+  } catch (cause) { if (await readCommitted(cause)) return; conflict.value = isScheduleRevisionConflict(cause); actionError.value = conflict.value ? t("pricingSchedulePage.conflict") : scheduleFailureMessage(cause, t("pricingSchedulePage.archiveFailed")); }
   finally { busy.value = false; }
 }
 async function cancelVersion(version: PricingScheduleVersion): Promise<void> {
@@ -141,7 +152,7 @@ async function cancelVersion(version: PricingScheduleVersion): Promise<void> {
   try {
     const updated = await cancelPricingScheduleVersion(detail.value.id, version.id, detail.value.revision, t("pricingSchedulePage.cancelReason"));
     store.setDetail(updated);
-  } catch (cause) { conflict.value = isScheduleRevisionConflict(cause); actionError.value = conflict.value ? t("pricingSchedulePage.conflict") : scheduleFailureMessage(cause, t("pricingSchedulePage.cancelFailed")); }
+  } catch (cause) { if (await readCommitted(cause)) return; conflict.value = isScheduleRevisionConflict(cause); actionError.value = conflict.value ? t("pricingSchedulePage.conflict") : scheduleFailureMessage(cause, t("pricingSchedulePage.cancelFailed")); }
   finally { busy.value = false; }
 }
 async function requestDraftPreview(pricingAt: number): Promise<void> {
@@ -168,7 +179,7 @@ onBeforeRouteLeave(async () => !draftDirty.value && !metadataDirty.value || conf
 </script>
 
 <template>
-  <CrudPageLayout :title="detail?.name ?? $t('pricingSchedulePage.editTitle')" :loading="store.detailLoading" :error="store.detailError" :empty="!detail" content-class="space-y-5">
+  <CrudPageLayout :title="detail?.name ?? $t('pricingSchedulePage.editTitle')" :loading="store.detailLoading" :error="store.detailError && committedMutation ? $t('pricingSchedulePage.savedReadFailed') : store.detailError" :empty="!detail" content-class="space-y-5">
     <template #actions><Button v-if="detail && detail.archived_at === null" variant="outline" @click="openVersion()"><Plus />{{ $t("pricingSchedulePage.publishVersion") }}</Button><Button variant="outline" @click="router.push({ name: RouteName.PricingSchedule })"><ArrowLeft />{{ $t("common.back") }}</Button></template>
     <template #loading><div class="flex justify-center py-16"><Loader2 class="animate-spin" /></div></template>
     <template #error="{ error: pageError }"><p role="alert" class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{{ pageError }}<Button class="ml-3" variant="outline" @click="load(false)">{{ $t("common.retry") }}</Button></p></template>

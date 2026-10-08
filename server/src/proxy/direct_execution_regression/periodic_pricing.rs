@@ -462,19 +462,30 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
         json!({}),
     )
     .await;
-    assert_eq!(page["request"]["total_count"], 4);
-    assert_eq!(page["money"]["totals"]["known_usd_picos"], "80");
+    assert_eq!(page["current"]["totals"]["requests"]["total"], 4);
+    assert_eq!(
+        super::accounting::statistics_money(&page)["known_usd_picos"],
+        "80"
+    );
     let debit = super::accounting::manager_usage(
         &fixture,
         &tokens.access_token,
         start_ms,
         end_ms,
         "WALLET_DEBIT",
-        json!({"wallet":"DEBIT"}),
+        json!({}),
     )
     .await;
-    assert_eq!(debit["request"]["total_count"], 2);
-    assert_eq!(debit["money"]["totals"]["known_usd_picos"], "40");
+    assert_eq!(debit["current"]["totals"]["requests"]["total"], 4);
+    assert_eq!(
+        debit["current"]["totals"]["wallet"]["currencies"]["USD"]["known_requests"],
+        2
+    );
+    assert_eq!(debit["current"]["totals"]["wallet"]["excluded_requests"], 2);
+    assert_eq!(
+        super::accounting::statistics_money(&debit)["known_usd_picos"],
+        "40"
+    );
     fixture.close().await;
     upstream.stop().await;
 }

@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use super::audit::{MutationCommandActor, PreparedMutationAudit};
+use crate::service::operation_audit::VerifiedOperationActor;
 use chrono::Utc;
 use cyder_database::{
     api_key::ApiKeyRepository,
@@ -9,6 +11,9 @@ use cyder_database::{
     },
 };
 use cyder_domain::api_key::{ApiKey, ApiKeyAuthenticationState, classify_api_key_authentication};
+use cyder_domain::operation_audit::{
+    AuditSummary, OperationId, OperationKind, OperationLinks, OperationTarget,
+};
 use serde::Serialize;
 use thiserror::Error;
 
@@ -54,6 +59,10 @@ pub struct UpdateDiagnosticSettingsInput {
 
 #[derive(Debug, Error)]
 pub enum ModelDiagnosticsAdminError {
+    #[error(transparent)]
+    AuditUnavailable(#[from] crate::service::operation_audit::OperationAuditServiceError),
+    #[error("diagnostic settings revision {revision} saved; read current settings")]
+    SavedSettings { revision: i64 },
     #[error("the selected diagnostic consumer API key is unavailable")]
     ApiKeyUnavailable(DiagnosticApiKeyAvailability),
     #[error("diagnostic settings revision changed before commit")]
@@ -89,18 +98,74 @@ impl ModelDiagnosticsAdminService {
         self.project_settings(settings).await
     }
 
+    #[cfg(test)]
     pub async fn update_settings(
         &self,
         input: UpdateDiagnosticSettingsInput,
     ) -> Result<DiagnosticSettingsView, ModelDiagnosticsAdminError> {
         let service = self.clone();
-        await_cancellation_safe(async move { service.update_settings_owned(input).await })
-            .await
-            .map_err(|_| ModelDiagnosticsAdminError::Internal)?
+        await_cancellation_safe(async move {
+            service
+                .update_settings_owned(MutationCommandActor::HistoricalFixture, input)
+                .await
+        })
+        .await
+        .map_err(|_| ModelDiagnosticsAdminError::Internal)?
+    }
+
+    pub(crate) async fn update_settings_audited(
+        &self,
+        actor: &VerifiedOperationActor,
+        input: UpdateDiagnosticSettingsInput,
+    ) -> Result<DiagnosticSettingsView, ModelDiagnosticsAdminError> {
+        actor.mark_command_started();
+        let actor = actor.clone();
+        let service = self.clone();
+        await_cancellation_safe(async move {
+            let result = service
+                .update_settings_owned(MutationCommandActor::Verified(actor.clone()), input)
+                .await;
+            if let Err(error) = &result {
+                use cyder_domain::operation_audit::{OperationPhase, OperationResult};
+                let failure = match error {
+                    ModelDiagnosticsAdminError::RevisionConflict { .. } => {
+                        Some(OperationResult::Conflict)
+                    }
+                    ModelDiagnosticsAdminError::ApiKeyUnavailable(_) => {
+                        Some(OperationResult::InvalidInput)
+                    }
+                    ModelDiagnosticsAdminError::Persistence(error) => {
+                        super::audit::persistence_failure(error)
+                    }
+                    ModelDiagnosticsAdminError::AuditUnavailable(_) => {
+                        Some(OperationResult::StorageUnavailable)
+                    }
+                    ModelDiagnosticsAdminError::SavedSettings { .. }
+                    | ModelDiagnosticsAdminError::Internal => None,
+                };
+                if let Some(result) = failure {
+                    service
+                        .mutation_runner
+                        .operation_audit()
+                        .record_command_failure(
+                            &actor,
+                            OperationKind::DiagnosticSettingsUpdate,
+                            None,
+                            OperationPhase::Failed,
+                            result,
+                        )
+                        .await;
+                }
+            }
+            result
+        })
+        .await
+        .map_err(|_| ModelDiagnosticsAdminError::Internal)?
     }
 
     async fn update_settings_owned(
         &self,
+        actor: MutationCommandActor,
         input: UpdateDiagnosticSettingsInput,
     ) -> Result<DiagnosticSettingsView, ModelDiagnosticsAdminError> {
         if input.expected_revision < 0 {
@@ -116,14 +181,49 @@ impl ModelDiagnosticsAdminService {
                 return Err(ModelDiagnosticsAdminError::ApiKeyUnavailable(availability));
             }
         }
-        let settings = DiagnosticSettingsRepository::update(
-            &self.mutation_runner.database(),
-            input.expected_revision,
-            input.default_api_key_id,
-            Utc::now().timestamp_millis(),
-        )
-        .await
+        let revision = input.expected_revision.checked_add(1).ok_or_else(|| {
+            PersistenceError::ParamInvalid(Some("diagnostic settings revision is exhausted".into()))
+        })?;
+        let consumer_key_id = input
+            .default_api_key_id
+            .map(OperationId::new)
+            .transpose()
+            .map_err(crate::service::operation_audit::OperationAuditServiceError::from)?;
+        let audit = actor.prepare(
+            &self.mutation_runner,
+            OperationKind::DiagnosticSettingsUpdate,
+            OperationTarget::DiagnosticSettings {},
+            AuditSummary::DiagnosticSettings { consumer_key_id },
+            Some(revision),
+            OperationLinks::default(),
+        )?;
+        let now = Utc::now().timestamp_millis();
+        let settings = match &audit {
+            PreparedMutationAudit::Required(evidence) => {
+                DiagnosticSettingsRepository::update_audited(
+                    &self.mutation_runner.database(),
+                    input.expected_revision,
+                    input.default_api_key_id,
+                    now,
+                    evidence.clone(),
+                )
+                .await
+            }
+            #[cfg(test)]
+            PreparedMutationAudit::HistoricalFixture => {
+                DiagnosticSettingsRepository::update(
+                    &self.mutation_runner.database(),
+                    input.expected_revision,
+                    input.default_api_key_id,
+                    now,
+                )
+                .await
+            }
+        }
         .map_err(map_repository_error)?;
+        // Every diagnostic resolves this authoritative singleton afresh; no
+        // cache publication is claimed or required for its selected identity.
+        audit.record_sync(&self.mutation_runner, true).await;
         let mut fields = vec![AdminMutationEventField::new("revision", settings.revision)];
         fields.extend(AdminMutationEventField::optional(
             "default_api_key_id",
@@ -138,7 +238,9 @@ impl ModelDiagnosticsAdminService {
                 ))],
             )
             .await;
-        self.project_settings(settings).await
+        self.project_settings(settings)
+            .await
+            .map_err(|_| ModelDiagnosticsAdminError::SavedSettings { revision })
     }
 
     async fn project_settings(
@@ -184,6 +286,10 @@ impl ModelDiagnosticsAdminService {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "model_diagnostics_audit_tests.rs"]
+mod audit_tests;
 
 fn map_repository_error(error: DiagnosticSettingsRepositoryError) -> ModelDiagnosticsAdminError {
     match error {

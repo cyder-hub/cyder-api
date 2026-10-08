@@ -40,6 +40,8 @@ mod diagnostic;
 mod errors;
 #[path = "user_console_http/model_discovery.rs"]
 mod model_discovery;
+#[path = "pre1_user_console_http/operations_key.rs"]
+mod operations_key;
 #[path = "user_console_http/price_simulation.rs"]
 mod price_simulation;
 #[path = "pre1_user_console_http/security.rs"]
@@ -319,7 +321,11 @@ async fn production_management_operation_matrix_and_member_selector() {
         ] {
             let (status, body, no_store) = send(
                 &router,
-                request(method.clone(), &path, token, Some(json!([]))),
+                // Empty arrays can deserialize into structs whose fields all
+                // have defaults. A boolean remains invalid for command DTOs,
+                // so this probe checks permission without executing a command
+                // or requesting a full default statistics response.
+                request(method.clone(), &path, token, Some(json!(false))),
             )
             .await;
             assert!(no_store, "{} {path}: {status} {body}", entry.method);
@@ -524,6 +530,7 @@ async fn production_management_operation_matrix_and_member_selector() {
     )
     .await;
     credit::verify(&router, &database, &admin_access, manager, user, *user_id).await;
+    operations_key::verify(&router, &db_url, &admin_access, manager, user).await;
     connection::verify(&router, &admin_access, manager, user).await;
     errors::verify(&router, &db_url, &admin_access, manager, user, *user_id).await;
     let before = business_snapshot(&db_url);
@@ -871,3 +878,6 @@ async fn patch_commands(router: &Router, manager: &str) {
         assert_eq!(status, StatusCode::OK, "{applied}");
     }
 }
+
+#[path = "pre1_user_console_http/operations_statistics_capacity.rs"]
+mod operations_statistics_capacity;

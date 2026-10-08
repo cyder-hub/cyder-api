@@ -58,7 +58,7 @@ edge_records AS MATERIALIZED (
  LEFT JOIN request_execution_component e ON e.request_record_id=r.record_id AND e.component_role='PRIMARY'
  LEFT JOIN statistics_ingest_state iq ON iq.request_record_id=r.record_id AND iq.family='REQUEST' AND iq.amount_kind='NONE' AND iq.schema_epoch={epoch} AND iq.source_fingerprint=r.evidence_content_sha256
  LEFT JOIN statistics_ingest_state iw ON iw.request_record_id=r.record_id AND iw.family='MONEY' AND iw.amount_kind='WALLET_SOURCE' AND iw.schema_epoch={epoch}
- WHERE b.source_kind='EDGE' AND r.user_id=p.user_id AND r.received_at>=b.from_ms AND r.received_at<b.to_ms
+ WHERE b.source_kind='EDGE' AND r.user_id=p.user_id AND r.received_at>=p.from_ms AND r.received_at<p.to_ms AND r.received_at>=b.from_ms AND r.received_at<b.to_ms
    AND (p.api_key_id IS NULL OR r.api_key_id=p.api_key_id)
    AND (p.primary_model_id IS NULL OR e.model_id=p.primary_model_id)
    AND (p.logical_model_id IS NULL OR r.logical_model_id=p.logical_model_id)

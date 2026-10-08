@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { ref, watch, onUnmounted } from "vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -12,11 +12,16 @@ import { isManagerReauthCancelled } from "@/services/managerReauth";
 import { toastController } from "@/services/uiFeedback";
 import { normalizeError } from "@/utils/error";
 import type { UserKeyDetail, UserKeyIssued } from "@/services/types/users";
+import { committedUserChildReceipt, type UserChildCommittedReceipt } from "./userState";
+import { currentAccountGeneration, onAccountScopeChange } from "@/services/accountScope";
 
 const props = defineProps<{ open: boolean; userId: number; detail: UserKeyDetail | null }>();
-const emit = defineEmits<{ "update:open": [value: boolean]; saved: [issued: UserKeyIssued | null] }>();
+const emit = defineEmits<{ "update:open": [value: boolean]; saved: [issued: UserKeyIssued | null]; committed: [receipt: UserChildCommittedReceipt, secretChanged: boolean] }>();
 const { t } = useI18n();
 const saving = ref(false);
+let disposed = false;
+const stopScope = onAccountScopeChange(() => { name.value = ""; description.value = ""; expiresAt.value = ""; emit("update:open", false); });
+onUnmounted(() => { disposed = true; stopScope(); });
 const name = ref("");
 const description = ref("");
 const enabled = ref(true);
@@ -42,17 +47,31 @@ async function submit() {
   const expiry = expiresAt.value ? new Date(expiresAt.value).getTime() : null;
   if (expiry !== null && (!Number.isFinite(expiry) || expiry < 0)) { toastController.error(t("userPage.invalidExpiry")); return; }
   const body = { name: name.value, description: description.value || null, is_enabled: enabled.value, expires_at: expiry };
+  const ownerId = props.userId;
+  const detail = props.detail;
+  const generation = currentAccountGeneration();
+  const isCurrent = () => !disposed && generation === currentAccountGeneration() && ownerId === props.userId && props.open && detail?.key.id === props.detail?.key.id;
   saving.value = true;
   try {
-    if (props.detail) {
-      await updateUserKey(props.userId, props.detail.key.id, { ...body, expected_revision: props.detail.key.revision });
+    if (detail) {
+      await updateUserKey(ownerId, detail.key.id, { ...body, expected_revision: detail.key.revision });
+      if (!isCurrent()) return;
       emit("saved", null);
     } else {
-      emit("saved", await issueUserKey(props.userId, body));
+      const issued = await issueUserKey(ownerId, body);
+      if (!isCurrent() || issued.key.user_id !== ownerId) return;
+      emit("saved", issued);
     }
     emit("update:open", false);
     toastController.success(t(enabled.value ? "userPage.keyEnabledSaved" : "userPage.keyDisabledSaved"));
   } catch (cause) {
+    if (!isCurrent()) return;
+    const saved = committedUserChildReceipt(cause);
+    if (saved?.type === "USER_KEY" && saved.userId === ownerId && (!detail || saved.id === detail.key.id)) {
+      name.value = ""; description.value = ""; expiresAt.value = "";
+      emit("committed", saved, !detail); emit("update:open", false);
+      return;
+    }
     if (!isManagerReauthCancelled(cause)) toastController.error(normalizeError(cause, t("common.unknownError")).message);
   } finally { saving.value = false; }
 }

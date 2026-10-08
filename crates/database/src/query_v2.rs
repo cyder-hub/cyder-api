@@ -115,6 +115,7 @@ pub struct RequestPageV2 {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RequestListFiltersV2 {
+    pub operations: Option<crate::statistics::StatisticsOperationsRecordSelection>,
     pub request_source: Option<String>,
     pub request_id: Option<String>,
     pub client_request_id: Option<String>,
@@ -1878,15 +1879,24 @@ impl QueryV2Repository {
                 PersistenceError::ParamInvalid(Some("request page is too large".into()))
             })?;
 
+        let operations = filters
+            .operations
+            .map(crate::statistics::OperationsRecordScope::new)
+            .transpose()?;
+
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
+                    let postgres = matches!(&*connection, crate::runtime::RuntimeConnection::Postgres(_));
                     async_db_execute!(connection as conn, no_models, {
                         let user_filter = filters.user_id.map(|id| format!(" AND r.user_id={id}")).unwrap_or_default();
+                        let joins = operations.as_ref().map_or("", |scope| scope.joins);
+                        let operations_filter = operations.as_ref().map_or_else(String::new, |scope| format!(" AND ({})", scope.predicate));
                         let query = format!(r#"
                                 WITH filtered AS (
                                     SELECT r.record_id,COUNT(*) OVER() AS total_count
                                       FROM request_record r
+                                       {joins}
                                      WHERE ($1 IS NULL OR r.request_id=$1)
                                        AND ($2 IS NULL OR r.client_request_id=$2)
                                        AND ($3 IS NULL OR r.api_key_id=$3)
@@ -1960,6 +1970,7 @@ impl QueryV2Repository {
                                             OR ($30='ADMIN_DIAGNOSTIC' AND EXISTS (SELECT 1 FROM request_diagnostic_context d WHERE d.request_record_id=r.record_id))
                                             OR ($30='STANDARD' AND NOT EXISTS (SELECT 1 FROM request_diagnostic_context d WHERE d.request_record_id=r.record_id)))
                                        AND r.persisted_at <= $31
+                                       {operations_filter}
                                   ORDER BY r.received_at DESC,r.record_id DESC
                                      LIMIT $32 OFFSET $33
                                 ), component_cost AS (
@@ -2015,8 +2026,8 @@ impl QueryV2Repository {
                              LEFT JOIN request_diagnostic_context dc ON dc.request_record_id=r.record_id
                               ORDER BY r.received_at DESC,r.record_id DESC
                             "#);
-                        let rows = diesel_async::RunQueryDsl::load::<RequestSummaryRow>(
-                            diesel::sql_query(query)
+                        let query = if postgres { query } else { crate::statistics::numbered_parameters(&query, '?', 0) };
+                        let mut query = diesel::sql_query(query)
                             .bind::<Nullable<Text>, _>(filters.request_id)
                             .bind::<Nullable<Text>, _>(filters.client_request_id)
                             .bind::<Nullable<BigInt>, _>(filters.api_key_id)
@@ -2049,7 +2060,16 @@ impl QueryV2Repository {
                             .bind::<Nullable<Text>, _>(filters.request_source)
                             .bind::<BigInt, _>(snapshot_at)
                             .bind::<BigInt, _>(page_size)
-                            .bind::<BigInt, _>(offset),
+                            .bind::<BigInt, _>(offset).into_boxed();
+                        if let Some(scope) = operations {
+                            for value in scope.values {
+                                query = match value {
+                                    crate::statistics::OperationsRecordBind::Number(v) => query.bind::<BigInt,_>(v),
+                                    crate::statistics::OperationsRecordBind::Text(v) => query.bind::<Text,_>(v),
+                                };
+                            }
+                        }
+                        let rows = diesel_async::RunQueryDsl::load::<RequestSummaryRow>(query,
                             &mut **conn,
                         )
                         .await
@@ -2757,7 +2777,9 @@ impl QueryV2Repository {
         }
         let statistics_epoch = statistics_epoch(database);
         database.run_db(DatabaseWorkload::Background, move |connection| Box::pin(async move {
+            let postgres = matches!(&*connection, crate::runtime::RuntimeConnection::Postgres(_));
             async_db_execute!(connection as conn, no_models, write_transaction(PersistenceError), async move |conn| {
+                    if statistics_epoch == crate::statistics::STATISTICS_SCHEMA_EPOCH {crate::statistics::lock_projection_source(conn,input.request_record_id,postgres).await?;}
                     let existing = diesel_async::RunQueryDsl::get_result::<FingerprintRow>(diesel::sql_query("SELECT input_fingerprint FROM cost_usd_fact WHERE request_record_id=$1 AND amount_kind=$2").bind::<BigInt,_>(input.request_record_id).bind::<Text,_>(amount_kind), &mut *conn).await.optional().map_err(PersistenceError::from)?;
                     if let Some(existing) = existing {
                         return if existing.input_fingerprint == input.input_fingerprint { Ok(MetricIngestOutcomeV2::Existing) } else { Err(PersistenceError::DatabaseDup(Some("USD projection fingerprint conflict".into()))) };
@@ -2882,8 +2904,10 @@ impl QueryV2Repository {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, no_models, {
                         let affected = diesel_async::RunQueryDsl::execute(
-                            diesel::sql_query("UPDATE cost_usd_backfill_run SET status=$2,cursor_created_at=$3,cursor_request_record_id=$4,scanned_count=$5,succeeded_count=$6,skipped_count=$7,failed_count=$8,finished_at=$9,error_code=$10,updated_at=$11 WHERE run_id=$1")
-                                .bind::<Text, _>(&run.run_id)
+                            // SQLite numbers named $N parameters by first
+                            // occurrence. Keep appearance and bind order equal
+                            // for the same statement on both engines.
+                            diesel::sql_query("UPDATE cost_usd_backfill_run SET status=$1,cursor_created_at=$2,cursor_request_record_id=$3,scanned_count=$4,succeeded_count=$5,skipped_count=$6,failed_count=$7,finished_at=$8,error_code=$9,updated_at=$10 WHERE run_id=$11")
                                 .bind::<Text, _>(&run.status)
                                 .bind::<Nullable<BigInt>, _>(run.cursor.map(|value| value.created_at))
                                 .bind::<Nullable<BigInt>, _>(run.cursor.map(|value| value.request_record_id))
@@ -2893,7 +2917,8 @@ impl QueryV2Repository {
                                 .bind::<BigInt, _>(run.failed_count)
                                 .bind::<Nullable<BigInt>, _>(run.finished_at)
                                 .bind::<Nullable<Text>, _>(run.error_code.as_deref())
-                                .bind::<BigInt, _>(run.updated_at),
+                                .bind::<BigInt, _>(run.updated_at)
+                                .bind::<Text, _>(&run.run_id),
                             &mut **conn,
                         )
                         .await

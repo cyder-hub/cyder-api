@@ -348,9 +348,15 @@ async fn r104_r107_openrouter_rerank_without_declared_tokens_stays_unknown() {
         json!({}),
     )
     .await;
-    assert_eq!(statistics["request"]["total_count"], 1);
-    assert_eq!(statistics["token"]["uncached_input"]["known_sum"], "0");
-    assert_eq!(statistics["token"]["uncached_input"]["unknown_samples"], 1);
+    assert_eq!(statistics["current"]["totals"]["requests"]["total"], 1);
+    assert_eq!(
+        statistics["current"]["totals"]["tokens"]["uncached_input"]["known_sum"],
+        "0"
+    );
+    assert_eq!(
+        statistics["current"]["totals"]["tokens"]["uncached_input"]["unknown_samples"],
+        1
+    );
 
     upstream.stop().await;
     fixture.close().await;

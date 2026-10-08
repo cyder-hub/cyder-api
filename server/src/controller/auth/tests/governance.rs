@@ -58,6 +58,7 @@ async fn user_foundation_secret_grant_protects_user_key_issue_and_reveal() {
         TestDatabase::new_sqlite_default("controller-user-key-secret-reauth.sqlite").await;
     assert!(user_transition::apply(&database, false).unwrap());
     user_transition::install_key_policy_for_test(&database, 100).await;
+    user_transition::install_operation_audit_for_test(&database).await;
     let (state, now) = create_totp_test_app_state(database.clone()).await;
     let enrolled = enroll_totp_over_http(&state, now.load(Ordering::SeqCst) - 30).await;
     now.fetch_add(SECRET_GOVERNANCE_REAUTH_TTL_SEC, Ordering::SeqCst);
@@ -166,8 +167,9 @@ async fn user_foundation_secret_grant_protects_user_key_issue_and_reveal() {
         ),
     )
     .await;
-    assert_eq!(issued.status(), StatusCode::OK);
+    let status = issued.status();
     let issued = response_json(issued).await;
+    assert_eq!(status, StatusCode::OK, "{issued}");
     let key_id = issued["data"]["key"]["id"].as_i64().unwrap();
     let secret = issued["data"]["api_key"].as_str().unwrap();
     assert!(secret.starts_with("cyder-"));
@@ -234,6 +236,9 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
     let test_db_context =
         TestDatabase::new_sqlite_default("controller-provider-reveal-secret-governance.sqlite")
             .await;
+    // Keep the frozen Manager auth fixture. Add just the independent audit
+    // storage it needs; this is not production Actor/permission acceptance.
+    test_db_context.execute_batch(include_str!("../../../../../crates/database/migrations/sqlite_r102/2026-10-02-090000_operation_audit/up.sql")).await.unwrap();
     (async {
         let (app_state, now) = create_totp_test_app_state(test_db_context.clone()).await;
         let enrolled = enroll_totp_over_http(&app_state, now.load(Ordering::SeqCst) - 30).await;
@@ -616,6 +621,7 @@ async fn sensitive_command_matrix_fails_closed_when_totp_is_unavailable() {
         TestDatabase::new_sqlite_default("controller-sensitive-totp-unavailable.sqlite").await;
     assert!(user_transition::apply(&test_db_context, false).unwrap());
     user_transition::install_key_policy_for_test(&test_db_context, 100).await;
+    user_transition::install_operation_audit_for_test(&test_db_context).await;
     (async {
         let (app_state, now) = create_totp_test_app_state(test_db_context.clone()).await;
         let enrolled = enroll_totp_over_http(&app_state, now.load(Ordering::SeqCst) - 30).await;
@@ -653,8 +659,9 @@ async fn sensitive_command_matrix_fails_closed_when_totp_is_unavailable() {
                 Some(&create_code),
             ),
         ).await;
-        assert_eq!(created.status(), StatusCode::OK);
+        let status = created.status();
         let created = response_json(created).await;
+        assert_eq!(status, StatusCode::OK, "{created}");
         let api_key_id = created["data"]["key"]["id"]
             .as_i64()
             .expect("API key id should exist");

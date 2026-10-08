@@ -1,3 +1,10 @@
+use crate::service::operation_audit::{
+    OperationAuditService, VerifiedOperationActor,
+    execution::{ExecutionAudit, ExecutionOutcome},
+};
+use cyder_domain::operation_audit::{
+    OperationKind, OperationLinks, OperationResult, OperationTarget,
+};
 use futures::{StreamExt, stream};
 use std::future::Future;
 use std::sync::{
@@ -26,13 +33,28 @@ use super::{
     types::*,
 };
 
-#[derive(Debug)]
 pub struct MetricsService {
     database: Arc<DatabaseRuntime>,
     config: MetricsConfig,
     operation_gate: tokio::sync::Mutex<()>,
     repair_in_progress: AtomicBool,
     statistics_query_cache: StatisticsQueryCache<serde_json::Value>,
+    operation_audit: Arc<OperationAuditService>,
+}
+
+struct RepairProgress<'a>(&'a AtomicBool);
+impl Drop for RepairProgress<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+impl std::fmt::Debug for MetricsService {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("MetricsService")
+            .finish_non_exhaustive()
+    }
 }
 
 async fn ingest_statistics_item(
@@ -54,8 +76,9 @@ async fn ingest_statistics_item(
 
 impl MetricsService {
     pub async fn start_statistics_rebuild(&self) -> Result<(), MetricsError> {
-        self.repair_in_progress.store(true, Ordering::Release);
         let _guard = self.operation_gate.lock().await;
+        self.repair_in_progress.store(true, Ordering::Release);
+        let _progress = RepairProgress(&self.repair_in_progress);
         self.statistics_query_cache.clear();
         let result = StatisticsRepository::start_full_rebuild(
             &self.database,
@@ -64,7 +87,6 @@ impl MetricsService {
         .await
         .map_err(MetricsError::from);
         self.statistics_query_cache.clear();
-        self.repair_in_progress.store(false, Ordering::Release);
         result
     }
 
@@ -129,13 +151,24 @@ impl MetricsService {
         result
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(database: Arc<DatabaseRuntime>, config: MetricsConfig) -> Self {
+        let audit = Arc::new(OperationAuditService::new(Arc::clone(&database)));
+        Self::new_with_operation_audit(database, config, audit)
+    }
+
+    pub(crate) fn new_with_operation_audit(
+        database: Arc<DatabaseRuntime>,
+        config: MetricsConfig,
+        operation_audit: Arc<OperationAuditService>,
+    ) -> Self {
         Self {
             database,
             config,
             operation_gate: tokio::sync::Mutex::new(()),
             repair_in_progress: AtomicBool::new(false),
             statistics_query_cache: StatisticsQueryCache::new(),
+            operation_audit,
         }
     }
     pub fn config(&self) -> &MetricsConfig {
@@ -208,17 +241,113 @@ impl MetricsService {
         .unwrap_or(i64::MAX))
     }
 
-    pub async fn reconcile_request_records(
+    pub(crate) async fn preview_request_records(
+        &self,
+        mut params: MetricsReconciliationParams,
+    ) -> Result<MetricsReconciliationSummary, MetricsError> {
+        params.dry_run = true;
+        self.reconcile_request_records(params).await
+    }
+
+    async fn reconcile_request_records(
         &self,
         params: MetricsReconciliationParams,
     ) -> Result<MetricsReconciliationSummary, MetricsError> {
-        if params.start_time >= params.end_time || !(1..=5_000).contains(&params.limit) {
+        if params.start_time < 0
+            || params.start_time >= params.end_time
+            || !(1..=5_000).contains(&params.limit)
+        {
             return Err(MetricsError::InvalidInput(Some(
                 "invalid reconciliation range or limit".into(),
             )));
         }
         let _guard = self.operation_gate.lock().await;
         self.reconcile_request_records_unlocked(params).await
+    }
+
+    pub(crate) async fn reconcile_request_records_audited(
+        self: &Arc<Self>,
+        actor: &VerifiedOperationActor,
+        params: MetricsReconciliationParams,
+    ) -> Result<MetricsReconciliationSummary, MetricsError> {
+        if params.dry_run {
+            actor.mark_command_started();
+            return self.reconcile_request_records(params).await;
+        }
+        if params.start_time < 0
+            || params.start_time >= params.end_time
+            || !(1..=5_000).contains(&params.limit)
+        {
+            return Err(MetricsError::InvalidInput(Some(
+                "invalid reconciliation range or limit".into(),
+            )));
+        }
+        actor.mark_command_started();
+        let actor = actor.clone();
+        let service = Arc::clone(self);
+        crate::service::admin::await_cancellation_safe(async move {
+            let guard = ExecutionAudit::start(
+                Arc::clone(&service.operation_audit),
+                &actor,
+                OperationKind::StatisticsReconcile,
+                OperationTarget::Statistics {},
+                OperationLinks::default(),
+            )
+            .await?;
+            let result = service.reconcile_request_records(params).await;
+            let outcome = match &result {
+                Ok(summary) if summary.failed == 0 => ExecutionOutcome::Succeeded,
+                Ok(_) => ExecutionOutcome::Failed(OperationResult::StorageUnavailable),
+                Err(error) => metrics_execution_failure(error),
+            };
+            guard.finish(outcome, None).await;
+            result
+        })
+        .await
+        .map_err(|_| MetricsError::CommandTask)?
+    }
+
+    pub(crate) async fn repair_request_records_audited(
+        self: &Arc<Self>,
+        actor: &VerifiedOperationActor,
+        params: MetricsRepairParams,
+    ) -> Result<MetricsRepairSummary, MetricsError> {
+        if params.dry_run {
+            actor.mark_command_started();
+            return self.repair_request_records(params).await;
+        }
+        if params.start_time < 0
+            || params.start_time >= params.end_time
+            || !(1..=5_000).contains(&params.limit)
+            || params.end_time.checked_add(59_999).is_none()
+        {
+            return Err(MetricsError::InvalidInput(Some(
+                "invalid metric repair range or limit".into(),
+            )));
+        }
+        actor.mark_command_started();
+        let actor = actor.clone();
+        let service = Arc::clone(self);
+        crate::service::admin::await_cancellation_safe(async move {
+            let guard = ExecutionAudit::start(
+                Arc::clone(&service.operation_audit),
+                &actor,
+                OperationKind::StatisticsRepair,
+                OperationTarget::Statistics {},
+                OperationLinks::default(),
+            )
+            .await?;
+            let result = service.repair_request_records(params).await;
+            let outcome = match &result {
+                Ok(summary) if summary.reconciliation.failed == 0 => ExecutionOutcome::Succeeded,
+                Ok(_) => ExecutionOutcome::Failed(OperationResult::StorageUnavailable),
+                Err(error) => metrics_execution_failure(error),
+            };
+            guard.finish(outcome, None).await;
+            result
+        })
+        .await
+        .map_err(|_| MetricsError::CommandTask)?
     }
 
     async fn reconcile_request_records_unlocked(
@@ -255,7 +384,7 @@ impl MetricsService {
         Ok(summary)
     }
 
-    pub async fn repair_request_records(
+    async fn repair_request_records(
         &self,
         params: MetricsRepairParams,
     ) -> Result<MetricsRepairSummary, MetricsError> {
@@ -267,13 +396,18 @@ impl MetricsService {
                 "invalid metric repair range or limit".into(),
             )));
         }
-        self.repair_in_progress.store(true, Ordering::Release);
-        let _guard = self.operation_gate.lock().await;
         let bucket_start = params.start_time - params.start_time.rem_euclid(60_000);
         let bucket_end = params.end_time.checked_add(59_999).ok_or_else(|| {
             MetricsError::InvalidInput(Some("metric repair range overflow".into()))
         })? / 60_000
             * 60_000;
+        let _guard = self.operation_gate.lock().await;
+        let _progress = if !params.dry_run {
+            self.repair_in_progress.store(true, Ordering::Release);
+            Some(RepairProgress(&self.repair_in_progress))
+        } else {
+            None
+        };
         let result = async {
             if params.dry_run {
                 let count =
@@ -324,7 +458,6 @@ impl MetricsService {
             })
         }
         .await;
-        self.repair_in_progress.store(false, Ordering::Release);
         result
     }
 
@@ -383,6 +516,17 @@ impl MetricsService {
     }
 }
 
+fn metrics_execution_failure(error: &MetricsError) -> ExecutionOutcome {
+    match error {
+        MetricsError::InvalidInput(_) => ExecutionOutcome::Failed(OperationResult::InvalidInput),
+        MetricsError::Persistence(error) => {
+            crate::service::admin::audit::persistence_failure(error)
+                .map_or(ExecutionOutcome::Unknown, ExecutionOutcome::Failed)
+        }
+        MetricsError::AuditUnavailable(_) | MetricsError::CommandTask => ExecutionOutcome::Unknown,
+    }
+}
+
 #[async_trait::async_trait]
 impl RequestRecordPersistedSink for MetricsService {
     async fn on_request_record_persisted(
@@ -398,7 +542,11 @@ impl RequestRecordPersistedSink for MetricsService {
 
 #[cfg(test)]
 #[path = "current_statistics_tests.rs"]
-mod current_statistics_tests;
+pub(super) mod current_statistics_tests;
+
+#[cfg(test)]
+#[path = "execution_audit_tests.rs"]
+mod execution_audit_tests;
 
 #[cfg(test)]
 mod statistics_recovery_tests {

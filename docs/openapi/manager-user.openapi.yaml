@@ -36,7 +36,34 @@ x-cyder-security-command-errors:
   '1544': { status: 503, symbol: USER_SECURITY_COMMITTED_UNPUBLISHED, committed: true, receipt: safe UserSecurityResult }
   '1545': { status: 503, symbol: USER_SECURITY_OUTCOME_UNKNOWN, committed: null, action: inspect current User before a new command }
   '1546': { status: 503, symbol: USER_SECURITY_UNAVAILABLE }
+  '1547': { status: 503, symbol: USER_COMMITTED_RESULT_UNAVAILABLE, committed: true, receipt: stable User ID and committed business revision }
+  '1548': { status: 503, symbol: USER_WALLET_COMMITTED_RESULT_UNAVAILABLE, committed: true, receipt: User ID / Credit Account ID / actual receipt balance revision }
+  '1549': { status: 503, symbol: USER_PLAN_COMMITTED_RESULT_UNAVAILABLE, committed: true, receipt: User ID / plan ID / committed plan revision }
+  '1550': { status: 503, symbol: USER_KEY_COMMITTED_RESULT_UNAVAILABLE, committed: true, receipt: User ID / Key ID / committed Key revision }
 x-cyder-security-command-cancellation: Before admission a cancelled request has no mutation. After its current admin approval is consumed, the owned command completes the transaction and publication even if the HTTP response is cancelled. No automatic replay on a lost response.
+x-cyder-operation-audit:
+  sensitiveAccess: Management Key reveal retains one-use secret_governance approval and actual User ownership validation. READ_STARTED must persist before decryption or response release; audit failure returns no Secret. READ_COMPLETED means the server yielded all response bytes, never proof of client receipt or human reading. Dropped/failed responses append READ_INTERRUPTED; unavailable terminal writes leave READ_STARTED.
+  actor: current verified admin session and the fixed UserManagement / WalletManagement / KeyPolicyManagement route permission
+  transaction: User create/update, password reset, role conversion, management TOTP clear, Key lifecycle, wallet adjustments and plan changes append COMMITTED in the same business transaction
+  revisions: create/update/role/TOTP clear use the business revision; password reset uses the credential revision; role/TOTP summaries retain the actual committed credential revision separately
+  ownership: original User, wallet, default membership, replenishment cycle, session revocation and runtime publication owners remain authoritative
+  wallet: bind evidence to the actual account-locked receipt; include controlled operation UUID / operation / requested and applied amounts / currency; omit free reason; replay creates neither a second receipt nor a second COMMITTED; zero-delta new receipts still have COMMITTED
+  personalKeys: all three identities use their current own session / epoch source; personal create / rotate / revoke do not become management audit; no request field selects the source
+  plans: enabling TopUpTo retains its original same-transaction cycle / financial ledger / balance publication
+  noop: unchanged role or unbound TOTP clear creates no fictitious COMMITTED
+  secrecy: no password, verifier, epoch, approval, secret, recovery code, nickname or request body enters operation evidence
+x-cyder-user-saved-result:
+  code: 1547
+  status: 503
+  symbol: USER_COMMITTED_RESULT_UNAVAILABLE
+  committed: true
+  resource: { type: USER, id: positive User ID, revision: actual committed business revision }
+  action: read the returned User ID before another command; never automatically replay creation; reset the password explicitly if the one-time create response was lost
+x-cyder-user-child-saved-result:
+  status: 503
+  committed: true
+  resource: { type: "USER_WALLET | USER_PLAN | USER_KEY", user_id: positive owner User ID, id: positive actual resource ID, revision: actual committed resource revision }
+  action: read current owner/resource before a new command; never automatically replay; a missing one-time Key secret requires explicit recovery/rotation
 paths:
   /api/admin/user/{user_id}/role:
     parameters: [{ $ref: '#/components/parameters/UserId' }]
@@ -120,7 +147,7 @@ paths:
     parameters: [{ $ref: '#/components/parameters/UserId' }]
     post:
       operationId: adjustUserWallet
-      description: Globally idempotent operation_id. ADD and DEDUCT require positive amounts; SET_TO accepts zero.
+      description: Globally idempotent operation_id. ADD and DEDUCT require positive amounts; SET_TO accepts zero. A replay returns created=false without another financial mutation or audit commit; a new zero-delta receipt is audited with its actual unchanged balance revision.
       requestBody: { $ref: '#/components/requestBodies/WalletAdjustment' }
       responses: { '200': { $ref: '#/components/responses/WalletAdjustment' }, default: { $ref: '#/components/responses/Error' } }
   /api/admin/user/{user_id}/plan:
@@ -492,5 +519,16 @@ components:
       type: object
       required: [code, msg]
       properties:
-        code: { type: integer, description: '1001 invalid, 1101 conflict, 1002 missing, 1004 unavailable secret, 1003 unauthenticated, 1006 forbidden, 1100 database, 1200 runtime store.' }
+        code: { type: integer, description: '1001 invalid, 1101 conflict, 1002 missing, 1004 unavailable secret, 1003 unauthenticated, 1006 forbidden, 1100 database, 1200 runtime store; 1547 User saved; 1548 wallet saved; 1549 plan saved; 1550 Key saved.' }
         msg: { type: string }
+        symbol: { type: string }
+        committed: { type: boolean }
+        resource:
+          type: object
+          additionalProperties: false
+          required: [type, id, revision]
+          properties:
+            type: { type: string, enum: [USER, USER_WALLET, USER_PLAN, USER_KEY] }
+            user_id: { type: integer, format: int64, minimum: 1, description: Required for wallet / plan / Key saved receipts. }
+            id: { type: integer, format: int64, minimum: 1 }
+            revision: { type: integer, format: int64, minimum: 0 }

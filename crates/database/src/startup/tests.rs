@@ -1121,7 +1121,7 @@ fn sqlite_startup_runs_the_registered_chain_without_catalog_fingerprinting() {
             .get_result::<IntegerValue>(&mut fixture)
             .unwrap()
             .value,
-        22
+        25
     );
     assert_eq!(
         diesel::sql_query(
@@ -1132,7 +1132,7 @@ fn sqlite_startup_runs_the_registered_chain_without_catalog_fingerprinting() {
         .into_iter()
         .map(|row| row.value)
         .collect::<Vec<_>>(),
-        ["20261001130000", "20261001120000"]
+        ["20261004090000", "20261003100000"]
     );
     assert_eq!(
         diesel::sql_query("SELECT value FROM unrelated_data WHERE id=1")

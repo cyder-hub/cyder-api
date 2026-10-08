@@ -116,6 +116,12 @@ async fn commands(database: &TestDatabase) {
             None,
             Some(old_context.session_id),
             SOURCE,
+            super::super::self_security::SelfSecurityIdentity::from_context(
+                &old_context,
+                cyder_domain::operation_audit::OperationKind::SelfTotpEnroll,
+            )
+            .unwrap(),
+            cyder_domain::operation_audit::OperationKind::SelfTotpEnroll,
         )
         .unwrap();
     let recovery_challenge = service
@@ -126,6 +132,12 @@ async fn commands(database: &TestDatabase) {
             None,
             None,
             SOURCE,
+            super::super::self_security::SelfSecurityIdentity::from_context(
+                &old_context,
+                cyder_domain::operation_audit::OperationKind::SelfTotpRecovery,
+            )
+            .unwrap(),
+            cyder_domain::operation_audit::OperationKind::SelfTotpRecovery,
         )
         .unwrap();
     let wrong_scope = ticket(&service, &admin, UserReauthScope::UserTotpClear).await;
@@ -335,6 +347,16 @@ async fn epoch_completion(database: &TestDatabase) {
             None,
             None,
             SOURCE,
+            super::super::self_security::SelfSecurityIdentity::Management(
+                crate::service::operation_audit::VerifiedOperationActor::from_verified_identity(
+                    cyder_domain::user::UserIdentity::try_new(issued.user_id, "security_epoch")
+                        .unwrap(),
+                    intermediate.role(),
+                    cyder_domain::user::UserOperation::SelfTotp,
+                )
+                .unwrap(),
+            ),
+            cyder_domain::operation_audit::OperationKind::SelfTotpRecovery,
         )
         .unwrap();
     let second =
@@ -352,6 +374,8 @@ async fn epoch_completion(database: &TestDatabase) {
             None,
             None,
             SOURCE,
+            super::super::self_security::SelfSecurityIdentity::OrdinaryUser(issued.user_id),
+            cyder_domain::operation_audit::OperationKind::SelfTotpRecovery,
         )
         .unwrap();
     service

@@ -1,9 +1,6 @@
 # Observability Contract
 
-This document describes Cyder's current structured-log and unsupported tracing
-boundary. It is an operator troubleshooting surface for a single-administrator
-gateway. It is not a persistent fact store, reliable event stream, security
-audit trail, metrics API, trace protocol, or substitute for Request Evidence.
+This document describes Cyder's current structured logs, durable management records, operations notifications and unsupported tracing boundary. Structured logs remain an operator troubleshooting surface, not a persistent fact store, reliable audit trail or substitute for Request Evidence.
 
 ## Request identity
 
@@ -166,7 +163,7 @@ carry their stable `pricing_adjustment_id` and owning `model_id`.
 Manager mutation events are not durable audit records. They are not guaranteed
 delivery, persistence, ordering across processes, retention, queryability,
 security evidence, billing evidence, or governance input. Immutable domain
-facts and Request Evidence retain their existing owners.
+facts and Request Evidence retain their existing owners. Management writes separately use durable [operation audit](operation-audit.md) records with same-transaction business commits and sensitive-read release barriers; these ordinary log events do not satisfy that contract.
 
 ## Troubleshooting workflow
 
@@ -205,3 +202,11 @@ the unsupported tracing-Header boundary plus System liveness/readiness. R8.4
 owns the remaining Transform diagnostics operations work. None turns these logs
 into a persistent event bus, a Trace/OTLP implementation, or a route back to
 retired execution identities.
+
+## Durable operations and external monitoring
+
+The current product has 13 supervised tasks. `ops_event_evaluation` and `ops_notification_delivery` are always-resident DEGRADABLE owners in addition to the eleven pre-existing owners. They evaluate retained request/financial facts and current runtime observations; they never call models as probes. Unknown, stale, no-samples, disabled, silenced and restarted observations do not establish recovery. See [operations notifications](operations-notifications.md).
+
+Use the management operation-record page for durable Actor/target/phase history and the operations event/delivery pages for lifecycle, admission and attempt results. A known commit is not a synchronized cache receipt; READ_STARTED is not complete client receipt; SMTP acceptance is not recipient receipt. Current business permissions still restrict these reads.
+
+The [Prometheus contract](prometheus-metrics.md) and [Grafana/Prometheus assets](../deploy/observability/README.md) expose current-process low-cardinality observations. They never replay persistent history. An external monitor can observe a missing scrape while the gateway cannot send its own notification; scrape failure alone cannot prove whether the process, network or credentials failed. Assets are validated static examples and do not deploy an external system or add a new product probe.

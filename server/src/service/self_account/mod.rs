@@ -38,9 +38,14 @@ pub(crate) use sensitive_content::SelfSensitiveContentError;
 pub(crate) struct SelfSubject {
     view: UserMeView,
     credential_epoch: String,
+    session_id: i64,
 }
 
 impl SelfSubject {
+    pub(crate) fn session_id(&self) -> i64 {
+        self.session_id
+    }
+
     pub(crate) fn user_id(&self) -> i64 {
         self.view.user_id
     }
@@ -106,6 +111,7 @@ impl SelfAccountService {
         Ok(SelfSubject {
             view: UserMeView::from(&context),
             credential_epoch: context.credential_epoch,
+            session_id: context.session_id,
         })
     }
 

@@ -69,3 +69,19 @@ test("create, edit sheet and standalone edit share state; save emits explicit na
   for(const source of [create,sheet,page,provider]) assert.match(source,/:provider-key=/);
   assert.deepEqual(Object.keys(normalizedModelNames(hydrateModelNames({public_name:"a",upstream_model_name:"a"}))).sort(),["public_name","upstream_model_name"]);
 });
+
+
+test("model committed receipts require a closed server failure and valid saved identity", async () => {
+  const { modelCommittedReceipt } = await import("../src/pages/model-edit/composables/modelCommittedReceipt.ts");
+  const error = (receipt, overrides = {}) => ({ response: { status: 503, data: { code: 1202, symbol: "RUNTIME_SYNC_FAILED", committed: true, resource: { type: "MODEL", receipt }, ...overrides } } });
+  const receipt = { resource_kind: "model", resource_id: 123, revision: 2 };
+  assert.deepEqual(modelCommittedReceipt(error(receipt)), receipt);
+  for (const bad of [{ ...receipt, resource_id: 0 }, { ...receipt, revision: -1 }, { ...receipt, resource_kind: "provider" }, { ...receipt, resource_id: Number.MAX_SAFE_INTEGER + 1 }, { resource_kind: "model", resource_id: 123 }]) {
+    assert.equal(modelCommittedReceipt(error(bad)), null);
+  }
+  for (const overrides of [{ committed: false }, { symbol: "unknown" }, { code: 500 }, { resource: { type: "PROVIDER", receipt } }]) {
+    assert.equal(modelCommittedReceipt(error(receipt, overrides)), null);
+  }
+  assert.equal(modelCommittedReceipt({ response: { status: 400, data: error(receipt).response.data } }), null);
+  assert.equal(modelCommittedReceipt(new Error("saved")), null);
+});

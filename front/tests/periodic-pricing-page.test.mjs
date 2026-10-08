@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  isScheduleRevisionConflict, localDateTime, parseLocalDateTime,
+  committedScheduleId, isScheduleRevisionConflict, localDateTime, parseLocalDateTime,
   defaultScheduleEffectiveFrom, parseFutureScheduleEffectiveFrom,
   scheduleDraftFromVersion, scheduleVersionPhase,
 } from "../src/pages/pricing-schedule/composables/schedulePageState.ts";
@@ -19,6 +19,23 @@ const detail = {
   id: 10, name: "Schedule", description: "Description", effective_version_id: 101, future_version_id: 102,
   versions: [first, future],
 };
+
+test("saved schedule receipts retain only a verified identity and never imply a fresh create", () => {
+  const error = { isAxiosError: true, response: { status: 503, data: {
+    code: 1202, symbol: "RUNTIME_SYNC_FAILED", committed: true, resource: { type: "PRICING_SCHEDULE", id: 10 },
+  } } };
+  assert.equal(committedScheduleId(error), 10);
+  for (const id of [0, -1, "10", null, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    const copy = structuredClone(error); copy.response.data.resource.id = id;
+    assert.equal(committedScheduleId(copy), null);
+  }
+  for (const [key, value] of [["committed", false], ["code", 1001], ["symbol", "OTHER"]]) {
+    const copy = structuredClone(error); copy.response.data[key] = value;
+    assert.equal(committedScheduleId(copy), null);
+  }
+  const wrong = structuredClone(error); wrong.response.data.resource.type = "MODEL";
+  assert.equal(committedScheduleId(wrong), null);
+});
 
 test("version reuse deep-copies all rule intervals and discrete dates without shifting years", () => {
   const draft = scheduleDraftFromVersion(detail, first);

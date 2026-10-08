@@ -13,12 +13,28 @@ security:
   - managerAccessToken: []
 x-cyder-default-cache-control: no-store
 x-cyder-secret-governance-reauth-operation-ids: [revealProviderCredentialSecret]
+x-cyder-sensitive-access-audit:
+  barrier: Credential reveal retains one-use secret_governance approval. After membership validation, READ_STARTED must persist before decryption or response release; audit failure returns no Secret.
+  result: READ_COMPLETED means the server yielded all response bytes, never proof of client receipt or human reading. Dropped/failed responses append READ_INTERRUPTED; unavailable terminal writes leave READ_STARTED.
 x-cyder-secret-governance-authorization: Admin or manager must consume their own current one-use secret_governance ticket; User, role, session, epoch and scope are bound. An administrator ticket cannot approve another manager.
 x-cyder-admin-authorization: Access JWT plus current User/session/epoch check permits admin or manager for the documented operations; ordinary Users receive HTTP 403. Unclassified operations remain admin-only.
 x-cyder-admin-errors:
   '401': absent, invalid, expired, or revoked access credential
   '403': authenticated User lacks the required operation permission or action approval
 x-cyder-roles: [admin, manager]
+x-cyder-provider-operation-audit:
+  actor: Current verified management session; request bodies cannot supply identity or role.
+  transactions: Provider create/update/delete, bootstrap and credential create/update/delete append COMMITTED in the same durable business transaction. A failed initial audit append rolls back all business changes. CAS conflict and NOOP append no COMMITTED.
+  summaries: Closed typed facts only; no credential, description, URL, request body or arbitrary error text.
+  runtime: Known synchronization results append RUNTIME_SYNCHRONIZED or COMMITTED_SYNC_FAILED. HTTP cancellation preserves the owned command. Failure of a supplementary stage leaves durable COMMITTED and does not invent a rollback or synchronization failure.
+  committed-error: HTTP 503/code 1202/RUNTIME_SYNC_FAILED has committed=true and resource.type=PROVIDER. Its receipt contains resource_kind=provider or provider_credential, resource_id and revision (nullable for credentials/deletion). Read saved state; do not replay creation automatically.
+x-cyder-model-operation-audit:
+  actor: The current authorized management session supplies identity; body, query and headers cannot supply an Actor.
+  transactions: Model/accounting-profile and Request Patch writes append COMMITTED in their actual durable transaction. Profile evidence binds Model, scene and profile ID. CAS failure and NOOP do not claim a commit.
+  batches: A durable STARTED parent precedes import/batch children. Each committed child has its own stable Operation ID and parent link. Partial failure is FAILED on the parent; child COMMITTED and COMMITTED_SYNC_FAILED remain independently visible. Cancellation stops unstarted items, completes the started owned writer and leaves an UNKNOWN parent.
+  public-names: Patch preview and explain are read-only. Direct/apply writes retain the current Registry transaction, impact fingerprint, CAS and final-state validation; audit failure rolls all mutations back.
+  failures: Known rejected/failed commands record a closed result and an explicitly UNRESOLVED target when storage is available. ATTEMPT summaries carry no body or invented ownership. Such evidence cannot become COMMITTED, STARTED or a sensitive-content release. An uncertain persistence result is not labelled a rollback.
+  committed-error: HTTP 503/code 1202/RUNTIME_SYNC_FAILED retains committed=true and the existing MODEL or REQUEST_PATCH receipt. Read saved state and do not replay creation. Later stage-append failure leaves COMMITTED without changing the actual synchronization result.
 paths:
   /api/admin/model/batch-update/preview:
     post:
@@ -341,6 +357,11 @@ paths:
         diagnostic-context evidence under the configured consumer API Key. A request carrying
         unsaved draft_channel input remains a temporary connection probe and does not create
         formal evidence or wallet charges.
+        Both paths commit STARTED operation evidence before network execution;
+        unavailable admission prevents dispatch. The saved path links its actual
+        request evidence. Temporary results append only operation phases.
+        Unconfirmed or interrupted results remain UNKNOWN, and audit settlement
+        never reexecutes the connection check.
       responses:
         "200": { $ref: "#/components/responses/DataObject" }
         "422": { $ref: "#/components/responses/ManagerError" }

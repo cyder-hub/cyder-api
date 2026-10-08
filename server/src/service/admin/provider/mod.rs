@@ -39,6 +39,14 @@ use super::{
     },
 };
 
+mod audit;
+#[cfg(test)]
+mod audit_tests;
+use crate::service::operation_audit::VerifiedOperationActor;
+use audit::{PreparedProviderAudit, ProviderCommandActor, provider_repository_write};
+use cyder_database::provider::ProviderRepository;
+use cyder_domain::operation_audit::{AuditSummary, OperationKind, OperationTarget};
+
 mod query;
 pub use query::{
     PrepareProviderCheckInput, ProviderAdminDetail, ProviderCheckContext,
@@ -54,6 +62,8 @@ pub struct ProviderAdminCommitReceipt {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProviderAdminError {
+    #[error(transparent)]
+    AuditUnavailable(#[from] crate::service::operation_audit::OperationAuditServiceError),
     #[error("Provider persistence operation failed")]
     Persistence(#[from] PersistenceError),
     #[error("Provider {provider_id} owns Models referenced by active Logical Models")]
@@ -206,12 +216,47 @@ pub struct BootstrapProviderCommand {
     pub credential_description: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct ProviderAdminService {
     pub(super) mutation_runner: Arc<AdminMutationRunner>,
     secret_encryption: Arc<SecretEncryptionService>,
 }
 
 impl ProviderAdminService {
+    /// Existing temporary connection transport supplies a typed result. The
+    /// Provider owner admits the side effect and records only its closed result.
+    pub(crate) async fn run_connection_check<T, E, F>(
+        &self,
+        actor: &VerifiedOperationActor,
+        provider_id: i64,
+        check: F,
+        succeeded: impl FnOnce(&T) -> bool,
+        failure: impl FnOnce(&E) -> cyder_domain::operation_audit::OperationResult,
+    ) -> Result<Result<T, E>, crate::service::operation_audit::OperationAuditServiceError>
+    where
+        F: std::future::Future<Output = Result<T, E>>,
+    {
+        use crate::service::operation_audit::execution::{ExecutionAudit, ExecutionOutcome};
+        let guard = ExecutionAudit::start(
+            Arc::clone(self.mutation_runner.operation_audit()),
+            actor,
+            OperationKind::ProviderCheck,
+            OperationTarget::Provider { id: provider_id },
+            cyder_domain::operation_audit::OperationLinks::default(),
+        )
+        .await?;
+        let result = check.await;
+        let outcome = match &result {
+            Ok(value) if succeeded(value) => ExecutionOutcome::Succeeded,
+            Ok(_) => ExecutionOutcome::Failed(
+                cyder_domain::operation_audit::OperationResult::TransportFailed,
+            ),
+            Err(error) => ExecutionOutcome::Failed(failure(error)),
+        };
+        guard.finish(outcome, None).await;
+        Ok(result)
+    }
+
     pub(crate) fn new(
         mutation_runner: Arc<AdminMutationRunner>,
         secret_encryption: Arc<SecretEncryptionService>,
@@ -227,34 +272,87 @@ impl ProviderAdminService {
         &self.mutation_runner
     }
 
+    #[cfg(test)]
     pub async fn create_provider(
         &self,
+        input: ProviderUpsertInput,
+    ) -> Result<ProviderAggregate, ProviderAdminError> {
+        self.create_provider_write(ProviderCommandActor::HistoricalFixture, input)
+            .await
+    }
+
+    pub(crate) async fn create_provider_audited(
+        &self,
+        actor: &VerifiedOperationActor,
+        input: ProviderUpsertInput,
+    ) -> Result<ProviderAggregate, ProviderAdminError> {
+        actor.mark_command_started();
+        let evidence_actor = actor.clone();
+        let command_actor = ProviderCommandActor::Verified(actor.clone());
+        let service = self.clone();
+        super::await_cancellation_safe(async move {
+            super::audit::record_failed_command(
+                &service.mutation_runner,
+                &evidence_actor,
+                OperationKind::ProviderCreate,
+                None,
+                service.create_provider_write(command_actor, input),
+                provider_failure,
+            )
+            .await
+        })
+        .await
+        .map_err(|_| ProviderAdminError::RuntimeRefreshFailed)?
+    }
+
+    async fn create_provider_write(
+        &self,
+        actor: ProviderCommandActor,
         input: ProviderUpsertInput,
     ) -> Result<ProviderAggregate, ProviderAdminError> {
         validate_provider_input(input.channel_type, &input.channel_config)?;
         let now = Utc::now().timestamp_millis();
         let provider_id = crate::service::id_generator::generate_id();
+        let audit = self.prepare_audit(
+            &actor,
+            OperationKind::ProviderCreate,
+            OperationTarget::Provider { id: provider_id },
+            AuditSummary::Provider {
+                is_enabled: Some(input.is_enabled),
+                channel: Some(input.channel_type),
+                credential_changed: false,
+                balance_config_changed: false,
+            },
+            Some(0),
+        )?;
         let database = self.mutation_runner.database();
+        let transaction_audit = audit.clone();
         let created = self
             .run_catalog_write(
+                &audit,
                 AdminModelsCatalogWriter::Provider { provider_id },
                 async move {
-                    Ok(cyder_database::provider::ProviderRepository::create(
-                        &database,
-                        &NewProvider {
-                            id: provider_id,
-                            provider_key: input.key,
-                            name: input.name,
-                            is_enabled: input.is_enabled,
-                            created_at: now,
-                            updated_at: now,
-                            credential_selection_mode: input.credential_selection_mode,
-                            channel_type: input.channel_type,
-                            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
-                            channel_config: input.channel_config,
-                        },
-                    )
-                    .await?)
+                    Ok(provider_repository_write!(
+                        transaction_audit,
+                        ProviderRepository,
+                        create,
+                        create_audited,
+                        (
+                            &database,
+                            &NewProvider {
+                                id: provider_id,
+                                provider_key: input.key,
+                                name: input.name,
+                                is_enabled: input.is_enabled,
+                                created_at: now,
+                                updated_at: now,
+                                credential_selection_mode: input.credential_selection_mode,
+                                channel_type: input.channel_type,
+                                config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
+                                channel_config: input.channel_config,
+                            },
+                        )
+                    )?)
                 },
                 |_| true,
                 move |provider| {
@@ -266,26 +364,89 @@ impl ProviderAdminService {
                 },
             )
             .await?;
-        self.run_post_commit_effects(vec![
-            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Provider {
-                id: created.id,
-                key: Some(created.provider_key.clone()),
-            }),
-            AdminMutationEffect::event(provider_mutation_event("create", &created)),
-        ])
-        .await;
+        self.finish_audited_effects(
+            &audit,
+            vec![
+                AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Provider {
+                    id: created.id,
+                    key: Some(created.provider_key.clone()),
+                }),
+                AdminMutationEffect::event(provider_mutation_event("create", &created)),
+            ],
+        )
+        .await?;
         Ok(created)
     }
 
+    #[cfg(test)]
     pub async fn update_provider(
         &self,
         provider_id: i64,
         input: ProviderUpdateInput,
     ) -> Result<ProviderAggregate, ProviderAdminError> {
+        self.update_provider_write(ProviderCommandActor::HistoricalFixture, provider_id, input)
+            .await
+    }
+
+    pub(crate) async fn update_provider_audited(
+        &self,
+        actor: &VerifiedOperationActor,
+        provider_id: i64,
+        input: ProviderUpdateInput,
+    ) -> Result<ProviderAggregate, ProviderAdminError> {
+        actor.mark_command_started();
+        let evidence_actor = actor.clone();
+        let command_actor = ProviderCommandActor::Verified(actor.clone());
+        let service = self.clone();
+        super::await_cancellation_safe(async move {
+            super::audit::record_failed_command(
+                &service.mutation_runner,
+                &evidence_actor,
+                OperationKind::ProviderUpdate,
+                Some(provider_id),
+                service.update_provider_write(command_actor, provider_id, input),
+                provider_failure,
+            )
+            .await
+        })
+        .await
+        .map_err(|_| ProviderAdminError::RuntimeRefreshFailed)?
+    }
+
+    async fn update_provider_write(
+        &self,
+        actor: ProviderCommandActor,
+        provider_id: i64,
+        input: ProviderUpdateInput,
+    ) -> Result<ProviderAggregate, ProviderAdminError> {
         validate_provider_input(input.channel_type, &input.channel_config)?;
+        let current =
+            ProviderVersionedRepository::get(&self.mutation_runner.database(), provider_id)
+                .await
+                .map_err(|error| {
+                    map_provider_update_error(error, provider_id, input.expected_revision)
+                })?;
+        let balance_changed = input
+            .balance_query_config
+            .as_ref()
+            .is_some_and(|value| value != &current.root.balance_query_config);
+        let audit = self.prepare_audit(
+            &actor,
+            OperationKind::ProviderUpdate,
+            OperationTarget::Provider { id: provider_id },
+            AuditSummary::Provider {
+                is_enabled: Some(input.is_enabled),
+                channel: Some(input.channel_type),
+                credential_changed: false,
+                balance_config_changed: balance_changed,
+            },
+            input.expected_revision.checked_add(1),
+        )?;
         let database = self.mutation_runner.database();
+        let transaction_audit = audit.clone();
         let updated = self
             .run_catalog_write(
+                &audit,
                 AdminModelsCatalogWriter::Provider { provider_id },
                 async move {
                     let current = ProviderVersionedRepository::get(&database, provider_id)
@@ -296,31 +457,31 @@ impl ProviderAdminService {
                     let balance = input
                         .balance_query_config
                         .unwrap_or_else(|| current.root.balance_query_config.clone());
-                    let outcome = ProviderVersionedRepository::update_provider(
-                        &database,
-                        provider_id,
-                        input.expected_revision,
-                        database.id_generator().generate_id(),
-                        Utc::now().timestamp_millis(),
-                        ProviderVersionDraft {
-                            name: input.name,
-                            is_enabled: input.is_enabled,
-                            credential_selection_mode: input.credential_selection_mode,
-                            channel_type: input.channel_type,
-                            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
-                            channel_config: input.channel_config,
-                        },
-                        balance,
+                    let (outcome, provider) = provider_repository_write!(
+                        transaction_audit,
+                        ProviderVersionedRepository,
+                        update_provider_projection_for_test,
+                        update_provider_projection_audited,
+                        (
+                            &database,
+                            provider_id,
+                            input.expected_revision,
+                            database.id_generator().generate_id(),
+                            Utc::now().timestamp_millis(),
+                            ProviderVersionDraft {
+                                name: input.name,
+                                is_enabled: input.is_enabled,
+                                credential_selection_mode: input.credential_selection_mode,
+                                channel_type: input.channel_type,
+                                config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
+                                channel_config: input.channel_config,
+                            },
+                            balance,
+                        )
                     )
-                    .await
                     .map_err(|error| {
                         map_provider_update_error(error, provider_id, input.expected_revision)
                     })?;
-                    let provider = cyder_database::provider::ProviderRepository::get_by_id(
-                        &database,
-                        provider_id,
-                    )
-                    .await?;
                     Ok((outcome, provider))
                 },
                 |(outcome, _)| !matches!(outcome, VersionedWriteOutcome::Noop),
@@ -333,15 +494,21 @@ impl ProviderAdminService {
                 },
             )
             .await?;
+        if matches!(updated.0, VersionedWriteOutcome::Noop) {
+            return Ok(updated.1);
+        }
         let provider = updated.1;
-        self.run_post_commit_effects(vec![
-            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Provider {
-                id: provider.id,
-                key: Some(provider.provider_key.clone()),
-            }),
-            AdminMutationEffect::event(provider_mutation_event("update", &provider)),
-        ])
-        .await;
+        self.finish_audited_effects(
+            &audit,
+            vec![
+                AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Provider {
+                    id: provider.id,
+                    key: Some(provider.provider_key.clone()),
+                }),
+                AdminMutationEffect::event(provider_mutation_event("update", &provider)),
+            ],
+        )
+        .await?;
         Ok(provider)
     }
 
@@ -474,8 +641,48 @@ impl ProviderAdminService {
         })
     }
 
+    #[cfg(test)]
     pub async fn create_provider_credential(
         &self,
+        provider_id: i64,
+        input: CreateProviderCredentialInput,
+    ) -> Result<ProviderCredentialSummary, ProviderAdminError> {
+        self.create_provider_credential_write(
+            ProviderCommandActor::HistoricalFixture,
+            provider_id,
+            input,
+        )
+        .await
+    }
+
+    pub(crate) async fn create_provider_credential_audited(
+        &self,
+        actor: &VerifiedOperationActor,
+        provider_id: i64,
+        input: CreateProviderCredentialInput,
+    ) -> Result<ProviderCredentialSummary, ProviderAdminError> {
+        actor.mark_command_started();
+        let evidence_actor = actor.clone();
+        let command_actor = ProviderCommandActor::Verified(actor.clone());
+        let service = self.clone();
+        super::await_cancellation_safe(async move {
+            super::audit::record_failed_command(
+                &service.mutation_runner,
+                &evidence_actor,
+                OperationKind::ProviderCredentialCreate,
+                None,
+                service.create_provider_credential_write(command_actor, provider_id, input),
+                provider_failure,
+            )
+            .await
+        })
+        .await
+        .map_err(|_| ProviderAdminError::RuntimeRefreshFailed)?
+    }
+
+    async fn create_provider_credential_write(
+        &self,
+        actor: ProviderCommandActor,
         provider_id: i64,
         input: CreateProviderCredentialInput,
     ) -> Result<ProviderCredentialSummary, ProviderAdminError> {
@@ -484,6 +691,21 @@ impl ProviderAdminService {
             cyder_database::provider::ProviderRepository::get_by_id(&database, provider_id).await?;
         let current_time = Utc::now().timestamp_millis();
         let key_id = crate::service::id_generator::generate_id();
+        let audit = self.prepare_audit(
+            &actor,
+            OperationKind::ProviderCredentialCreate,
+            OperationTarget::ProviderCredential {
+                provider_id,
+                id: key_id,
+            },
+            AuditSummary::Provider {
+                is_enabled: Some(true),
+                channel: None,
+                credential_changed: true,
+                balance_config_changed: false,
+            },
+            None,
+        )?;
         let secret = validate_provider_secret(input.api_key)?;
         let (key_prefix, key_last4) = secret_mask_parts(secret.expose());
         let encrypted_secret = self
@@ -494,83 +716,216 @@ impl ProviderAdminService {
             .secret_encryption
             .provider_secret_fingerprint(provider_id, &secret)
             .map_err(|_| ProviderAdminError::CredentialUnavailable)?;
-        let created = ProviderApiKeyRepository::insert(
-            &database,
-            &NewProviderApiKey {
-                id: key_id,
-                provider_id,
-                credential_form: provider.channel_type.definition().credential_form,
-                description: input.description,
-                key_prefix,
-                key_last4,
-                encrypted_secret: encrypted_secret.to_stored_envelope(),
-                secret_hmac: secret_hmac.as_str().to_string(),
-                is_enabled: true,
-                created_at: current_time,
-                updated_at: current_time,
-            },
+        let created = provider_repository_write!(
+            audit,
+            ProviderApiKeyRepository,
+            insert,
+            insert_audited,
+            (
+                &database,
+                &NewProviderApiKey {
+                    id: key_id,
+                    provider_id,
+                    credential_form: provider.channel_type.definition().credential_form,
+                    description: input.description,
+                    key_prefix,
+                    key_last4,
+                    encrypted_secret: encrypted_secret.to_stored_envelope(),
+                    secret_hmac: secret_hmac.as_str().to_string(),
+                    is_enabled: true,
+                    created_at: current_time,
+                    updated_at: current_time,
+                },
+            )
+        )?;
+        self.finish_audited_effects(
+            &audit,
+            vec![
+                AdminMutationEffect::catalog_invalidation(
+                    AdminCatalogInvalidation::ProviderApiKeys { provider_id },
+                ),
+                AdminMutationEffect::event(provider_credential_mutation_event("create", &created)),
+            ],
         )
-        .await?;
-        self.run_provider_key_post_commit(vec![
-            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::ProviderApiKeys {
-                provider_id,
-            }),
-            AdminMutationEffect::event(provider_credential_mutation_event("create", &created)),
-        ])
         .await?;
         Ok(created)
     }
 
+    #[cfg(test)]
     pub async fn update_provider_credential(
         &self,
         provider_id: i64,
         key_id: i64,
         input: UpdateProviderCredentialInput,
     ) -> Result<ProviderCredentialSummary, ProviderAdminError> {
-        self.validate_provider_key_membership(provider_id, key_id)
-            .await?;
-        let updated = ProviderApiKeyRepository::update_metadata(
-            &self.mutation_runner.database(),
+        self.update_provider_credential_write(
+            ProviderCommandActor::HistoricalFixture,
             provider_id,
             key_id,
-            &UpdateProviderApiKeyMetadata {
-                description: input.description,
-                is_enabled: input.is_enabled,
-            },
+            input,
         )
-        .await?;
-        invalidate_vertex_token(key_id);
-        self.run_provider_key_post_commit(vec![
-            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::ProviderApiKeys {
+        .await
+    }
+
+    pub(crate) async fn update_provider_credential_audited(
+        &self,
+        actor: &VerifiedOperationActor,
+        provider_id: i64,
+        key_id: i64,
+        input: UpdateProviderCredentialInput,
+    ) -> Result<ProviderCredentialSummary, ProviderAdminError> {
+        actor.mark_command_started();
+        let evidence_actor = actor.clone();
+        let command_actor = ProviderCommandActor::Verified(actor.clone());
+        let service = self.clone();
+        super::await_cancellation_safe(async move {
+            super::audit::record_failed_command(
+                &service.mutation_runner,
+                &evidence_actor,
+                OperationKind::ProviderCredentialUpdate,
+                Some(key_id),
+                service.update_provider_credential_write(command_actor, provider_id, key_id, input),
+                provider_failure,
+            )
+            .await
+        })
+        .await
+        .map_err(|_| ProviderAdminError::RuntimeRefreshFailed)?
+    }
+
+    async fn update_provider_credential_write(
+        &self,
+        actor: ProviderCommandActor,
+        provider_id: i64,
+        key_id: i64,
+        input: UpdateProviderCredentialInput,
+    ) -> Result<ProviderCredentialSummary, ProviderAdminError> {
+        self.validate_provider_key_membership(provider_id, key_id)
+            .await?;
+        let audit = self.prepare_audit(
+            &actor,
+            OperationKind::ProviderCredentialUpdate,
+            OperationTarget::ProviderCredential {
                 provider_id,
-            }),
-            AdminMutationEffect::event(provider_credential_mutation_event("update", &updated)),
-        ])
+                id: key_id,
+            },
+            AuditSummary::Provider {
+                is_enabled: Some(input.is_enabled),
+                channel: None,
+                credential_changed: false,
+                balance_config_changed: false,
+            },
+            None,
+        )?;
+        let updated = provider_repository_write!(
+            audit,
+            ProviderApiKeyRepository,
+            update_metadata,
+            update_metadata_audited,
+            (
+                &self.mutation_runner.database(),
+                provider_id,
+                key_id,
+                &UpdateProviderApiKeyMetadata {
+                    description: input.description,
+                    is_enabled: input.is_enabled,
+                },
+            )
+        )?;
+        invalidate_vertex_token(key_id);
+        self.finish_audited_effects(
+            &audit,
+            vec![
+                AdminMutationEffect::catalog_invalidation(
+                    AdminCatalogInvalidation::ProviderApiKeys { provider_id },
+                ),
+                AdminMutationEffect::event(provider_credential_mutation_event("update", &updated)),
+            ],
+        )
         .await?;
         Ok(updated)
     }
 
+    #[cfg(test)]
     pub async fn delete_provider_credential(
         &self,
+        provider_id: i64,
+        key_id: i64,
+    ) -> Result<(), ProviderAdminError> {
+        self.delete_provider_credential_write(
+            ProviderCommandActor::HistoricalFixture,
+            provider_id,
+            key_id,
+        )
+        .await
+    }
+
+    pub(crate) async fn delete_provider_credential_audited(
+        &self,
+        actor: &VerifiedOperationActor,
+        provider_id: i64,
+        key_id: i64,
+    ) -> Result<(), ProviderAdminError> {
+        actor.mark_command_started();
+        let evidence_actor = actor.clone();
+        let command_actor = ProviderCommandActor::Verified(actor.clone());
+        let service = self.clone();
+        super::await_cancellation_safe(async move {
+            super::audit::record_failed_command(
+                &service.mutation_runner,
+                &evidence_actor,
+                OperationKind::ProviderCredentialDelete,
+                Some(key_id),
+                service.delete_provider_credential_write(command_actor, provider_id, key_id),
+                provider_failure,
+            )
+            .await
+        })
+        .await
+        .map_err(|_| ProviderAdminError::RuntimeRefreshFailed)?
+    }
+
+    async fn delete_provider_credential_write(
+        &self,
+        actor: ProviderCommandActor,
         provider_id: i64,
         key_id: i64,
     ) -> Result<(), ProviderAdminError> {
         let summary = self
             .validate_provider_key_membership(provider_id, key_id)
             .await?;
-        ProviderApiKeyRepository::soft_delete(
-            &self.mutation_runner.database(),
-            provider_id,
-            key_id,
-        )
-        .await?;
-        invalidate_vertex_token(key_id);
-        self.run_provider_key_post_commit(vec![
-            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::ProviderApiKeys {
+        let audit = self.prepare_audit(
+            &actor,
+            OperationKind::ProviderCredentialDelete,
+            OperationTarget::ProviderCredential {
                 provider_id,
-            }),
-            AdminMutationEffect::event(provider_credential_mutation_event("delete", &summary)),
-        ])
+                id: key_id,
+            },
+            AuditSummary::Provider {
+                is_enabled: Some(false),
+                channel: None,
+                credential_changed: true,
+                balance_config_changed: false,
+            },
+            None,
+        )?;
+        provider_repository_write!(
+            audit,
+            ProviderApiKeyRepository,
+            soft_delete,
+            soft_delete_audited,
+            (&self.mutation_runner.database(), provider_id, key_id,)
+        )?;
+        invalidate_vertex_token(key_id);
+        self.finish_audited_effects(
+            &audit,
+            vec![
+                AdminMutationEffect::catalog_invalidation(
+                    AdminCatalogInvalidation::ProviderApiKeys { provider_id },
+                ),
+                AdminMutationEffect::event(provider_credential_mutation_event("delete", &summary)),
+            ],
+        )
         .await?;
         Ok(())
     }
@@ -613,6 +968,7 @@ impl ProviderAdminService {
             .await
     }
 
+    #[cfg(test)]
     pub async fn reveal_provider_credential(
         &self,
         provider_id: i64,
@@ -632,10 +988,110 @@ impl ProviderAdminService {
         })
     }
 
+    pub(crate) async fn reveal_provider_credential_audited(
+        &self,
+        actor: &VerifiedOperationActor,
+        provider_id: i64,
+        key_id: i64,
+    ) -> Result<
+        crate::service::operation_audit::sensitive_access::SensitiveAccess<
+            ProviderCredentialReveal,
+        >,
+        ProviderAdminError,
+    > {
+        let summary = self
+            .validate_provider_key_membership(provider_id, key_id)
+            .await?;
+        let guard = self
+            .mutation_runner
+            .operation_audit()
+            .start_sensitive_access(
+                actor,
+                OperationKind::ProviderCredentialReveal,
+                OperationTarget::ProviderCredential {
+                    provider_id,
+                    id: key_id,
+                },
+                None,
+                cyder_domain::operation_audit::OperationLinks::default(),
+            )
+            .await?;
+        let secret = match self.decrypt_provider_api_key(provider_id, key_id).await {
+            Ok(secret) => secret,
+            Err(error) => {
+                guard
+                    .interrupt(cyder_domain::operation_audit::OperationResult::TransportFailed)
+                    .await;
+                return Err(error);
+            }
+        };
+        self.run_post_commit_effects(vec![AdminMutationEffect::event(
+            provider_credential_mutation_event("reveal", &summary),
+        )])
+        .await;
+        Ok(
+            crate::service::operation_audit::sensitive_access::SensitiveAccess {
+                value: ProviderCredentialReveal {
+                    summary,
+                    api_key: secret.to_unprotected_string(),
+                },
+                guard,
+            },
+        )
+    }
+
+    #[cfg(test)]
     pub async fn delete_provider(&self, id: i64) -> Result<(), ProviderAdminError> {
+        self.delete_provider_write(ProviderCommandActor::HistoricalFixture, id)
+            .await
+    }
+
+    pub(crate) async fn delete_provider_audited(
+        &self,
+        actor: &VerifiedOperationActor,
+        id: i64,
+    ) -> Result<(), ProviderAdminError> {
+        actor.mark_command_started();
+        let evidence_actor = actor.clone();
+        let command_actor = ProviderCommandActor::Verified(actor.clone());
+        let service = self.clone();
+        super::await_cancellation_safe(async move {
+            super::audit::record_failed_command(
+                &service.mutation_runner,
+                &evidence_actor,
+                OperationKind::ProviderDelete,
+                Some(id),
+                service.delete_provider_write(command_actor, id),
+                provider_failure,
+            )
+            .await
+        })
+        .await
+        .map_err(|_| ProviderAdminError::RuntimeRefreshFailed)?
+    }
+
+    async fn delete_provider_write(
+        &self,
+        actor: ProviderCommandActor,
+        id: i64,
+    ) -> Result<(), ProviderAdminError> {
+        let audit = self.prepare_audit(
+            &actor,
+            OperationKind::ProviderDelete,
+            OperationTarget::Provider { id },
+            AuditSummary::Provider {
+                is_enabled: None,
+                channel: None,
+                credential_changed: true,
+                balance_config_changed: false,
+            },
+            None,
+        )?;
         let database = self.mutation_runner.database();
+        let transaction_audit = audit.clone();
         let (provider, credential_ids, result) = self
             .run_catalog_write(
+                &audit,
                 AdminModelsCatalogWriter::Provider { provider_id: id },
                 async move {
                     let provider =
@@ -647,25 +1103,25 @@ impl ProviderAdminService {
                             .into_iter()
                             .map(|credential| credential.id)
                             .collect::<Vec<_>>();
-                    let result =
-                        cyder_database::provider::ProviderRepository::delete_with_dependents(
-                            &database, id,
-                        )
-                        .await
-                        .map_err(|error| {
-                            match error {
-                            cyder_database::provider::ProviderDeleteError::LogicalModelReferences {
-                                provider_id,
-                                references,
-                            } => ProviderAdminError::LogicalModelReferences {
-                                provider_id,
-                                references,
-                            },
-                            cyder_database::provider::ProviderDeleteError::Persistence(error) => {
-                                ProviderAdminError::Persistence(error)
-                            }
+                    let result = provider_repository_write!(
+                        transaction_audit,
+                        ProviderRepository,
+                        delete_with_dependents,
+                        delete_with_dependents_audited,
+                        (&database, id)
+                    )
+                    .map_err(|error| match error {
+                        cyder_database::provider::ProviderDeleteError::LogicalModelReferences {
+                            provider_id,
+                            references,
+                        } => ProviderAdminError::LogicalModelReferences {
+                            provider_id,
+                            references,
+                        },
+                        cyder_database::provider::ProviderDeleteError::Persistence(error) => {
+                            ProviderAdminError::Persistence(error)
                         }
-                        })?;
+                    })?;
                     Ok((provider, credential_ids, result))
                 },
                 |(_, _, result)| result.updated != 0,
@@ -712,15 +1168,63 @@ impl ProviderAdminService {
                     )
                 }),
         );
-        self.run_runtime_refresh_post_commit(effects).await?;
+        self.finish_audited_effects(&audit, effects).await?;
         Ok(())
     }
 
+    #[cfg(test)]
     pub async fn bootstrap_provider_persist(
         &self,
         input: BootstrapProviderCommand,
     ) -> Result<BootstrapProviderResult, ProviderAdminError> {
+        self.bootstrap_provider_persist_write(ProviderCommandActor::HistoricalFixture, input)
+            .await
+    }
+
+    pub(crate) async fn bootstrap_provider_persist_audited(
+        &self,
+        actor: &VerifiedOperationActor,
+        input: BootstrapProviderCommand,
+    ) -> Result<BootstrapProviderResult, ProviderAdminError> {
+        actor.mark_command_started();
+        let evidence_actor = actor.clone();
+        let command_actor = ProviderCommandActor::Verified(actor.clone());
+        let service = self.clone();
+        super::await_cancellation_safe(async move {
+            super::audit::record_failed_command(
+                &service.mutation_runner,
+                &evidence_actor,
+                OperationKind::ProviderBootstrap,
+                None,
+                service.bootstrap_provider_persist_write(command_actor, input),
+                provider_failure,
+            )
+            .await
+        })
+        .await
+        .map_err(|_| ProviderAdminError::RuntimeRefreshFailed)?
+    }
+
+    async fn bootstrap_provider_persist_write(
+        &self,
+        actor: ProviderCommandActor,
+        input: BootstrapProviderCommand,
+    ) -> Result<BootstrapProviderResult, ProviderAdminError> {
         validate_provider_input(input.channel_type, &input.channel_config)?;
+        let audit = self.prepare_audit(
+            &actor,
+            OperationKind::ProviderBootstrap,
+            OperationTarget::Provider {
+                id: input.provider_id,
+            },
+            AuditSummary::Provider {
+                is_enabled: Some(true),
+                channel: Some(input.channel_type),
+                credential_changed: true,
+                balance_config_changed: false,
+            },
+            Some(0),
+        )?;
         let credential_form = input.channel_type.definition().credential_form;
         let credential_id = crate::service::id_generator::generate_id();
         let secret = validate_provider_secret(input.credential)?;
@@ -735,6 +1239,7 @@ impl ProviderAdminService {
             .map_err(|_| ProviderAdminError::CredentialUnavailable)?;
         let provider_id = input.provider_id;
         let database = self.mutation_runner.database();
+        let transaction_audit = audit.clone();
         let bootstrap = BootstrapProviderInput {
             provider_id,
             provider_key: input.provider_key,
@@ -753,32 +1258,41 @@ impl ProviderAdminService {
         };
         let created = self
             .run_catalog_write(
+                &audit,
                 AdminModelsCatalogWriter::Provider { provider_id },
                 async move {
-                    Ok(cyder_database::provider::ProviderRepository::bootstrap(
-                        &database, &bootstrap,
-                    )
-                    .await?)
+                    Ok(provider_repository_write!(
+                        transaction_audit,
+                        ProviderRepository,
+                        bootstrap,
+                        bootstrap_audited,
+                        (&database, &bootstrap,)
+                    )?)
                 },
                 |_| true,
                 move |_| {
                     crate::service::catalog::ModelsCatalogCommittedResource::new(
-                        "provider_bootstrap",
+                        "provider",
                         provider_id,
                         None,
                     )
                 },
             )
             .await?;
-        self.run_provider_key_post_commit(vec![
-            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Provider {
-                id: created.provider.id,
-                key: Some(created.provider.provider_key.clone()),
-            }),
-            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::ProviderApiKeys {
-                provider_id: created.provider.id,
-            }),
-        ])
+        self.finish_audited_effects(
+            &audit,
+            vec![
+                AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Provider {
+                    id: created.provider.id,
+                    key: Some(created.provider.provider_key.clone()),
+                }),
+                AdminMutationEffect::catalog_invalidation(
+                    AdminCatalogInvalidation::ProviderApiKeys {
+                        provider_id: created.provider.id,
+                    },
+                ),
+            ],
+        )
         .await?;
         Ok(created)
     }
@@ -811,6 +1325,7 @@ impl ProviderAdminService {
 
     async fn run_catalog_write<T, F, C, R>(
         &self,
+        audit: &PreparedProviderAudit,
         writer: AdminModelsCatalogWriter,
         operation: F,
         changed: C,
@@ -822,45 +1337,34 @@ impl ProviderAdminService {
         C: FnOnce(&T) -> bool + Send + 'static,
         R: FnOnce(&T) -> crate::service::catalog::ModelsCatalogCommittedResource + Send + 'static,
     {
-        self.mutation_runner
-            .run_models_catalog_write(writer, operation, changed, committed_resource)
-            .await
-            .map_err(|error| match error {
-                AdminCatalogWriteError::Operation(error) => error,
-                AdminCatalogWriteError::RuntimeSync {
-                    committed_resource, ..
-                } => ProviderAdminError::RuntimeSync {
-                    receipt: ProviderAdminCommitReceipt {
-                        resource_kind: committed_resource.resource_kind,
-                        resource_id: committed_resource.resource_id,
-                        revision: committed_resource.revision,
-                    },
-                },
-                AdminCatalogWriteError::Internal(_) => ProviderAdminError::RuntimeRefreshFailed,
-            })
-    }
-
-    async fn run_runtime_refresh_post_commit(
-        &self,
-        effects: Vec<AdminMutationEffect>,
-    ) -> Result<(), ProviderAdminError> {
-        if self
+        let result = self
             .mutation_runner
-            .execute(&effects)
-            .await
-            .has_catalog_failures()
-        {
-            Err(ProviderAdminError::RuntimeRefreshFailed)
-        } else {
-            Ok(())
+            .run_models_catalog_write(writer, operation, changed, committed_resource)
+            .await;
+        if matches!(&result, Err(AdminCatalogWriteError::RuntimeSync { .. })) {
+            let report = super::mutation::AdminMutationReport {
+                catalog_invalidation_failures: vec![
+                    super::mutation::AdminCatalogInvalidationFailure {
+                        invalidation: writer.invalidation(),
+                        error_message: "Models Catalog synchronization failed".into(),
+                    },
+                ],
+            };
+            audit.record_sync(&self.mutation_runner, &report).await?;
         }
-    }
-
-    async fn run_provider_key_post_commit(
-        &self,
-        effects: Vec<AdminMutationEffect>,
-    ) -> Result<(), ProviderAdminError> {
-        self.run_runtime_refresh_post_commit(effects).await
+        result.map_err(|error| match error {
+            AdminCatalogWriteError::Operation(error) => error,
+            AdminCatalogWriteError::RuntimeSync {
+                committed_resource, ..
+            } => ProviderAdminError::RuntimeSync {
+                receipt: ProviderAdminCommitReceipt {
+                    resource_kind: committed_resource.resource_kind,
+                    resource_id: committed_resource.resource_id,
+                    revision: committed_resource.revision,
+                },
+            },
+            AdminCatalogWriteError::Internal(_) => ProviderAdminError::RuntimeRefreshFailed,
+        })
     }
 }
 
@@ -1007,3 +1511,21 @@ pub(crate) fn secret_mask_parts(secret: &str) -> (String, String) {
 
 #[cfg(test)]
 mod tests;
+
+fn provider_failure(
+    error: &ProviderAdminError,
+) -> Option<cyder_domain::operation_audit::OperationResult> {
+    use cyder_domain::operation_audit::OperationResult;
+    match error {
+        ProviderAdminError::AuditUnavailable(_) => Some(OperationResult::StorageUnavailable),
+        ProviderAdminError::Persistence(error) => super::audit::persistence_failure(error),
+        ProviderAdminError::LogicalModelReferences { .. }
+        | ProviderAdminError::RevisionConflict { .. } => Some(OperationResult::Conflict),
+        ProviderAdminError::InvalidInput(_) => Some(OperationResult::InvalidInput),
+        ProviderAdminError::NotFound(_) => Some(OperationResult::NotFound),
+        ProviderAdminError::CredentialUnavailable => Some(OperationResult::StorageUnavailable),
+        ProviderAdminError::RuntimeSync { .. }
+        | ProviderAdminError::RuntimeRefreshFailed
+        | ProviderAdminError::Invariant(_) => None,
+    }
+}

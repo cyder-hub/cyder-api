@@ -86,7 +86,7 @@ try {
   assert.equal((await api("GET", `/api/me/request-records/${records.items[0].request_id}`, undefined, bobAccess)).status, 404);
   report.statistics = await assertJointStatistics(env, actors[2].access, alice.user.id, toolFixture.toolId, 6);
   report.controlled_clock = "child process realtime only; forward advance; monotonic clocks unchanged";
-  const schema = database(env.dbPath, "import sqlite3,sys,json;c=sqlite3.connect(sys.argv[1]);print(json.dumps(c.execute('SELECT COUNT(*) FROM __diesel_schema_migrations').fetchone()[0]))"); assert.equal(schema, 22);
+  const schema = database(env.dbPath, "import sqlite3,sys,json;c=sqlite3.connect(sys.argv[1]);print(json.dumps(c.execute('SELECT COUNT(*) FROM __diesel_schema_migrations').fetchone()[0]))"); assert.equal(schema, 25);
   console.log(JSON.stringify({ phase: "completed", checks_before: report.checks.length })); report.checks.push("real success/error/cancel/unknown evidence", "actual wallet debit and owned ledger association", "Bob HTTP isolation");
 
   const tab = await env.tab(); testTab = tab;

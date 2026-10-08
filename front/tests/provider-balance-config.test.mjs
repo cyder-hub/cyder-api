@@ -11,6 +11,7 @@ import {
   getProviderBalanceCurrencyOptions,
   isProviderRevisionConflict,
   providerUpdateErrorMessage,
+  providerCommittedReceipt,
   rebaseProviderBalanceQueryFormState,
   resetProviderBalanceQueryFormState,
   setProviderBalanceQueryEnabled,
@@ -50,6 +51,28 @@ const CHANNEL_DEFINITION = {
   allows_base_url_override: true,
   apis: [{ id: "responses", operations: ["CONVERSATION"], request_contract: "RESPONSES", is_default_generation: true, supports_streaming: true }],
 };
+
+test("committed Provider receipts are closed and retained independently of readback", () => {
+  const receipt = { resource_kind: "provider", resource_id: 123, revision: 0 };
+  const error = { response: { status: 503, data: { code: 1202, symbol: "RUNTIME_SYNC_FAILED", committed: true, resource: { type: "PROVIDER", receipt } } } };
+  assert.deepEqual(providerCommittedReceipt(error), receipt);
+  const credential = structuredClone(error);
+  credential.response.data.resource.receipt = { resource_kind: "provider_credential", resource_id: 124, revision: null };
+  assert.deepEqual(providerCommittedReceipt(credential), credential.response.data.resource.receipt);
+  for (const mutate of [
+    (x) => { x.response.status = 500; },
+    (x) => { x.response.data.committed = false; },
+    (x) => { x.response.data.symbol = "other"; },
+    (x) => { x.response.data.resource.type = "MODEL"; },
+    (x) => { x.response.data.resource.receipt.resource_kind = "user"; },
+    (x) => { x.response.data.resource.receipt.resource_id = -1; },
+    (x) => { x.response.data.resource.receipt.resource_id = Number.MAX_SAFE_INTEGER + 1; },
+    (x) => { x.response.data.resource.receipt.revision = -1; },
+    (x) => { delete x.response.data.resource.receipt.revision; },
+  ]) { const invalid = structuredClone(error); mutate(invalid); assert.equal(providerCommittedReceipt(invalid), null); }
+  assert.equal(providerCommittedReceipt(null), null);
+  assert.equal(providerCommittedReceipt(new Error("network outcome unknown")), null);
+});
 
 test("balance form defaults are source-free Bearer and direct HTTP", () => {
   const state = createProviderBalanceQueryFormState(null);

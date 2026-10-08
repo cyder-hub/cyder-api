@@ -255,7 +255,7 @@ Retired snapshots return their reservation only when the last reference drops.
 Capacity held by in-flight requests causes an explicit unavailable result rather
 than unbounded growth. Presets are compiled once; a warm cached disabled policy
 does not compile/decrypt or run a matcher per request. Cancellation and draining
-remain within the existing request-cleanup ownership and fixed 11-task supervisor.
+remain within the existing request-cleanup ownership and fixed 13-task supervisor.
 
 ## Storage, evidence, and charging
 

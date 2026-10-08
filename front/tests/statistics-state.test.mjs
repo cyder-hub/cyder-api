@@ -28,7 +28,7 @@ const deferred = () => {
 };
 const page = (range, marker = "page") => ({
   page: "USAGE", timezone: "Asia/Shanghai", snapshot_ms: range.end_ms,
-  range, granularity: "FIVE_MINUTE", trend: [], snapshot_revision: marker,
+  current:{range,trend:[]}, granularity: "FIVE_MINUTE", snapshot_revision: marker,
 });
 
 function fixture(overrides = {}) {
@@ -43,7 +43,7 @@ function fixture(overrides = {}) {
     subscribeVisibility(listener) { visibilityListener = listener; return () => { visibilityListener = null; }; },
     setInterval(listener, ms) { assert.equal(ms, 5_000); intervalListener = listener; return 1; },
     clearInterval(handle) { assert.equal(handle, 1); intervalListener = null; calls.cleared++; },
-    async fetchContext() { calls.context++; return { timezone: "Asia/Shanghai", options: { items: [], next_offset: null } }; },
+    async fetchContext() { calls.context++; return { timezone:"Asia/Shanghai",operations_definition:{statistics_epoch:3,quality_version:1,histogram_version:1} }; },
     async resolveRange(selection) {
       calls.resolve.push({ selection, now });
       const range = selection.kind === "CUSTOM"
@@ -52,7 +52,7 @@ function fixture(overrides = {}) {
       return { timezone: "Asia/Shanghai", snapshot_ms: now, range, granularity: "FIVE_MINUTE", point_count: 1 };
     },
     async queryHome() { calls.home++; return page({ start_ms: 0, end_ms: now }); },
-    async queryUsage(payload) { calls.usage.push(payload); return page(payload.range, String(calls.usage.length)); },
+    async queryUsage(payload) { calls.usage.push(payload); return page(payload.range ?? {start_ms:Math.floor(now/DAY)*DAY,end_ms:now}, String(calls.usage.length)); },
     onAppliedChange(selection) { calls.url.push(encodeStatisticsSelection(selection, "USAGE").toString()); },
     ...overrides,
   };
@@ -71,8 +71,8 @@ test("applied URL selection round-trips without browser timezone or draft values
       kind: "CUSTOM", start_local: "2026-11-01T01:30:00", end_local: "2026-11-01T02:00:00",
       start_offset_seconds: -14_400, end_offset_seconds: -18_000,
     },
-    filters: { model_id: 91, user_id: 7, protocol: "ANTHROPIC", wallet: "DEBIT", cost: "INCLUDED" },
-    metric: "WALLET_DEBIT",
+    filters:{physical_model_id:"91",provider_id:"2",user_id:"7",api_key_id:"9223372036854775807",protocol:"ANTHROPIC"},
+    metric:"WALLET_DEBIT",view:"REQUEST",grouping:"LOGICAL",order:"MONEY",modelPage:{limit:50,offset:0},
   };
   const encoded = encodeStatisticsSelection(selection, "USAGE").toString();
   assert.deepEqual(decodeStatisticsSelection(encoded, "USAGE"), selection);
@@ -84,8 +84,8 @@ test("applied URL selection round-trips without browser timezone or draft values
   assert.deepEqual(invalid.filters, {});
   assert.deepEqual(invalid.time, { kind: "PRESET", preset: "TODAY" });
   const exclusive = decodeStatisticsSelection("st_model=91&st_provider=2", "USAGE");
-  assert.equal(exclusive.filters.model_id, 91);
-  assert.equal(exclusive.filters.provider_id, undefined);
+  assert.equal(exclusive.filters.physical_model_id,"91");
+  assert.equal(exclusive.filters.provider_id,"2");
 });
 
 test("each visible live tick resolves the preset again and crosses the application day", async () => {
@@ -94,11 +94,15 @@ test("each visible live tick resolves the preset again and crosses the applicati
   state.start();
   await settle();
   assert.equal(f.calls.context, 1);
-  assert.deepEqual(f.calls.usage[0].range, { start_ms: 0, end_ms: DAY - 2_000 });
+  assert.equal(f.calls.usage[0].preset,"TODAY");
+  assert.equal(f.calls.usage[0].range,undefined);
+  assert.deepEqual(state.snapshot().data.current.range,{start_ms:0,end_ms:DAY-2_000});
   f.setNow(DAY + 3_000);
   f.tick();
   await settle();
-  assert.deepEqual(f.calls.usage[1].range, { start_ms: DAY, end_ms: DAY + 3_000 });
+  assert.equal(f.calls.usage[1].preset,"TODAY");
+  assert.deepEqual(state.snapshot().data.current.range,{start_ms:DAY,end_ms:DAY+3_000});
+  assert.equal(f.calls.resolve.length,0,"calendar presets are resolved once by the page API");
   assert.equal(state.snapshot().data.snapshot_revision, "2");
   state.stop();
   assert.equal(f.listenerCount(), 0);
@@ -139,7 +143,7 @@ test("identical in-flight home loads coalesce and visibility cancellation preven
   void state.refresh();
   await settle();
   assert.equal(pending.length, 1);
-  assert.equal(pending[0].metric, "VALUATION");
+  assert.equal(pending[0].metric.metric, "VALUATION");
   f.setVisible(false);
   assert.equal(pending[0].signal.aborted, true);
   pending[0].resolve(page({ start_ms: 0, end_ms: DAY }, "stale"));
@@ -168,15 +172,15 @@ test("filter changes abort stale work and never apply the custom draft", async (
   await settle();
   assert.equal(pending.length, 1);
   state.setCustomDraft({ start_local: "2026-01-01T00:00:00", end_local: "2026-01-02T00:00:00" });
-  state.setFilters({ model_id: 10 });
+  state.setFilters({ physical_model_id:"10" });
   await settle();
   assert.equal(pending.length, 2);
   assert.equal(pending[0].signal.aborted, true);
-  assert.equal(pending[1].payload.filters.model_id, 10);
+  assert.equal(pending[1].payload.filters.physical_model_id,"10");
   assert.deepEqual(state.snapshot().applied.time, { kind: "PRESET", preset: "TODAY" });
-  pending[1].resolve(page(pending[1].payload.range, "new"));
+  pending[1].resolve(page({start_ms:0,end_ms:DAY},"new"));
   await settle();
-  pending[0].resolve(page(pending[0].payload.range, "old"));
+  pending[0].resolve(page({start_ms:0,end_ms:DAY},"old"));
   await settle();
   assert.equal(state.snapshot().data.snapshot_revision, "new");
   assert.equal(f.calls.url.length, 1);
@@ -194,7 +198,7 @@ test("custom dates commit only after backend resolution, and fixed periods do no
   assert.equal(f.calls.url.length, 0);
   assert.equal(await state.applyCustom(), true);
   assert.equal(state.snapshot().applied.time.kind, "CUSTOM");
-  assert.equal(state.snapshot().data.range.end_ms, 2_000);
+  assert.equal(state.snapshot().data.current.range.end_ms, 2_000);
   assert.equal(f.calls.url.length, 1);
   const count = f.calls.usage.length;
   f.tick();
@@ -244,14 +248,10 @@ test("chart series leave unknown gaps and keep exact money for tooltips", () => 
   const unknown = { known_sum: "0", known_samples: 0, unknown_samples: 1 };
   const zero = { known_sum: "0", known_samples: 0, unknown_samples: 0 };
   const known = { known_sum: "9007199254740993", known_samples: 1, unknown_samples: 0 };
-  const money = { by_currency: {}, known_usd_picos: "90071992547409931234567890", usd_value_picos: null,
-    usd_known_count: 0, unknown_amount_count: 1, missing_fx_count: 0, unclassified_count: 0, pending_projection_count: 0, complete: false };
-  const trend = [
-    { request: { total_count: 1, success_count: 0, failure_count: 1, ttft_ms: { sum: "0", count: 0 } },
-      token: { uncached_input: unknown, cache_write_input: zero, cache_read_input: known, output: zero }, money },
-    { request: { total_count: 0, success_count: 0, failure_count: 0, ttft_ms: { sum: "0", count: 1 } },
-      token: { uncached_input: zero, cache_write_input: zero, cache_read_input: zero, output: zero },
-      money: { ...money, usd_value_picos: "0", complete: true, unknown_amount_count: 0 } },
+  const money={source_picos:{},known_usd_picos:"90071992547409931234567890",usd_value_picos:null,known_usd_components:0,complete:false};
+  const trend=[
+    {totals:{requests:{total:1,success:0,error:1,cancelled:0},tokens:{uncached_input:unknown,cache_write_input:zero,cache_read_input:known,output:zero},valuation:money,quality:{ttft:{sum_ms:"0",valid_samples:0}}}},
+    {totals:{requests:{total:0,success:0,error:0,cancelled:0},tokens:{uncached_input:zero,cache_write_input:zero,cache_read_input:zero,output:zero},valuation:{...money,usd_value_picos:"0",complete:true},quality:{ttft:{sum_ms:"0",valid_samples:1}}}},
   ];
   assert.deepEqual(moneyTrendSeries(trend), [null, 0]);
   assert.deepEqual(tokenTrendSeries(trend).uncached, [null, 0]);
@@ -259,7 +259,7 @@ test("chart series leave unknown gaps and keep exact money for tooltips", () => 
   assert.deepEqual(ttftTrendSeries(trend), [null, 0]);
   assert.equal(exactMoneyTooltip(money), "USD 90071992547409.93123456789");
   assert.equal(moneyDisplayState(money, { mode: "READY" }), "UNKNOWN");
-  assert.equal(moneyDisplayState({ ...money, usd_known_count: 1 }, { mode: "READY" }), "PARTIAL");
+  assert.equal(moneyDisplayState({ ...money, known_usd_components: 1 }, { mode: "READY" }), "PARTIAL");
   assert.equal(moneyDisplayState(money, { mode: "BUILDING" }), "BUILDING");
   assert.equal(formatAverageMs("1", 2), "0.5");
   assert.equal(formatAverageMs("0", 0), null);
@@ -273,4 +273,24 @@ test("token display keeps unknown-only and mixed samples distinct from zero", ()
   assert.deepEqual(tokenValueState("42", [known, unknown]), { known: "42", partial: true });
   assert.deepEqual(tokenValueState("0", [zero]), { known: "0", partial: false });
   assert.deepEqual(tokenValueState("0", [unknown, zero]), { known: "0", partial: true });
+});
+
+test("view, model page and all historical identities remain conjunctive without number conversion", async () => {
+  const f=fixture(); const state=createStatisticsQueryState("USAGE",f.deps);
+  state.start(); await settle();
+  state.setFilters({provider_id:"9223372036854775807",physical_model_id:"9007199254740993",primary_model_id:"6",api_key_id:"7",logical_model_id:"8",user_id:"9",source:"FORMAL_DIAGNOSTIC",response_mode:"STREAMING",failure_category:"UPSTREAM_TIMEOUT",channel_api:"chat_completions"});
+  await settle();const filters={...state.snapshot().applied.filters};
+  state.setModelPage({limit:100,offset:100});await settle();
+  state.setGrouping("LOGICAL");await settle();assert.deepEqual(state.snapshot().applied.filters,filters);assert.equal(state.snapshot().applied.modelPage.offset,0);
+  state.setView("COMPONENT");await settle();assert.deepEqual(state.snapshot().applied.filters,filters);
+  state.setMetric("WALLET_DEBIT");assert.equal(state.snapshot().applied.metric,"VALUATION");
+  const selection=state.snapshot().applied;assert.deepEqual(decodeStatisticsSelection(encodeStatisticsSelection(selection,"USAGE").toString(),"USAGE"),selection);
+  const payload=f.calls.usage.at(-1);assert.equal(payload.filters.physical_model_id,"9007199254740993");assert.equal(payload.filters.provider_id,"9223372036854775807");assert.equal(payload.view,"COMPONENT");assert.equal(payload.grouping,"LOGICAL");assert.deepEqual(payload.expected_definition,{statistics_epoch:3,quality_version:1,histogram_version:1});
+  state.stop();
+});
+
+test("definition conflict invalidates only query metadata and an explicit refresh reloads it", async () => {
+  let attempt=0;const f=fixture({async queryUsage(payload){if(++attempt===1)throw {response:{data:{symbol:"STATISTICS_DEFINITION_CONFLICT",definition:{statistics_epoch:3,quality_version:1,histogram_version:1}}}};return page({start_ms:0,end_ms:DAY},"fresh-definition");}});
+  const state=createStatisticsQueryState("USAGE",f.deps);state.start();await settle();assert.equal(state.snapshot().phase,"ERROR");assert.equal(state.snapshot().context,null);assert.equal(f.calls.context,1);
+  await state.refresh(true);assert.equal(f.calls.context,2);assert.equal(state.snapshot().data.snapshot_revision,"fresh-definition");assert.equal(state.snapshot().phase,"READY");state.stop();
 });

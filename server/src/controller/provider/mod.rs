@@ -1,3 +1,5 @@
+use crate::service::operation_audit::VerifiedOperationActor;
+use axum::Extension as AuditExtension;
 use std::sync::Arc;
 
 use axum::{
@@ -15,8 +17,8 @@ use crate::{
             model::ModelDetail,
             provider::{
                 BootstrapProviderCommand, ChannelSwitchPreview, CreateProviderCredentialInput,
-                ProviderAdminDetail, ProviderCredentialReveal, ProviderModelAdminDetail,
-                ProviderUpdateInput, ProviderUpsertInput, UpdateProviderCredentialInput,
+                ProviderAdminDetail, ProviderModelAdminDetail, ProviderUpdateInput,
+                ProviderUpsertInput, UpdateProviderCredentialInput,
             },
             request_patch::RequestPatchAdminVariantAggregate,
         },
@@ -129,6 +131,7 @@ fn default_true() -> bool {
 
 async fn insert(
     State(app_state): State<Arc<AppState>>,
+    AuditExtension(actor): AuditExtension<VerifiedOperationActor>,
     payload: Result<Json<InsertProviderPayload>, JsonRejection>,
 ) -> Result<HttpResult<ProviderAggregate>, ManagerApiError> {
     let Json(payload) = provider_json_payload(payload)?;
@@ -136,14 +139,17 @@ async fn insert(
         app_state
             .admin()
             .provider
-            .create_provider(ProviderUpsertInput {
-                name: payload.name,
-                key: payload.provider_key,
-                is_enabled: payload.is_enabled,
-                credential_selection_mode: payload.credential_selection_mode,
-                channel_type: payload.channel_type,
-                channel_config: payload.channel_config,
-            })
+            .create_provider_audited(
+                &actor,
+                ProviderUpsertInput {
+                    name: payload.name,
+                    key: payload.provider_key,
+                    is_enabled: payload.is_enabled,
+                    credential_selection_mode: payload.credential_selection_mode,
+                    channel_type: payload.channel_type,
+                    channel_config: payload.channel_config,
+                },
+            )
             .await?,
     ))
 }
@@ -159,9 +165,14 @@ async fn get_provider(
 
 async fn delete_provider(
     State(app_state): State<Arc<AppState>>,
+    AuditExtension(actor): AuditExtension<VerifiedOperationActor>,
     Path(id): Path<i64>,
 ) -> Result<HttpResult<()>, ManagerApiError> {
-    app_state.admin().provider.delete_provider(id).await?;
+    app_state
+        .admin()
+        .provider
+        .delete_provider_audited(&actor, id)
+        .await?;
     Ok(HttpResult::new(()))
 }
 
@@ -180,6 +191,7 @@ struct UpdateProviderPayload {
 
 async fn update_provider(
     State(app_state): State<Arc<AppState>>,
+    AuditExtension(actor): AuditExtension<VerifiedOperationActor>,
     Path(id): Path<i64>,
     payload: Result<Json<UpdateProviderPayload>, JsonRejection>,
 ) -> Result<HttpResult<ProviderAggregate>, ManagerApiError> {
@@ -200,7 +212,8 @@ async fn update_provider(
         app_state
             .admin()
             .provider
-            .update_provider(
+            .update_provider_audited(
+                &actor,
                 id,
                 ProviderUpdateInput {
                     expected_revision: payload.expected_revision,
@@ -274,6 +287,7 @@ struct CreateProviderCredentialPayload {
 
 async fn add_provider_credential(
     State(app_state): State<Arc<AppState>>,
+    AuditExtension(actor): AuditExtension<VerifiedOperationActor>,
     Path(provider_id): Path<i64>,
     Json(payload): Json<CreateProviderCredentialPayload>,
 ) -> Result<HttpResult<ProviderCredentialSummary>, ManagerApiError> {
@@ -281,7 +295,8 @@ async fn add_provider_credential(
         app_state
             .admin()
             .provider
-            .create_provider_credential(
+            .create_provider_credential_audited(
+                &actor,
                 provider_id,
                 CreateProviderCredentialInput {
                     api_key: payload.api_key,
@@ -327,21 +342,27 @@ struct UpdateProviderCredentialPayload {
 
 async fn reveal_provider_credential(
     State(app_state): State<Arc<AppState>>,
+    Extension(actor): Extension<VerifiedOperationActor>,
     Extension(auth_context): Extension<ManagerAuthContext>,
     Path((provider_id, key_id)): Path<(i64, i64)>,
-) -> Result<HttpResult<ProviderCredentialReveal>, Response> {
+) -> Result<Response, Response> {
     authorize_secret_governance_command(&app_state, &auth_context)?;
     app_state
         .admin()
         .provider
-        .reveal_provider_credential(provider_id, key_id)
+        .reveal_provider_credential_audited(&actor, provider_id, key_id)
         .await
-        .map(HttpResult::new)
+        .map(|access| {
+            access
+                .guard
+                .protect(HttpResult::new(access.value).into_response())
+        })
         .map_err(|error| ManagerApiError::from(error).into_response())
 }
 
 async fn update_provider_credential(
     State(app_state): State<Arc<AppState>>,
+    AuditExtension(actor): AuditExtension<VerifiedOperationActor>,
     Path((provider_id, key_id)): Path<(i64, i64)>,
     Json(payload): Json<UpdateProviderCredentialPayload>,
 ) -> Result<HttpResult<ProviderCredentialSummary>, ManagerApiError> {
@@ -349,7 +370,8 @@ async fn update_provider_credential(
         app_state
             .admin()
             .provider
-            .update_provider_credential(
+            .update_provider_credential_audited(
+                &actor,
                 provider_id,
                 key_id,
                 UpdateProviderCredentialInput {
@@ -363,12 +385,13 @@ async fn update_provider_credential(
 
 async fn delete_provider_credential(
     State(app_state): State<Arc<AppState>>,
+    AuditExtension(actor): AuditExtension<VerifiedOperationActor>,
     Path((provider_id, key_id)): Path<(i64, i64)>,
 ) -> Result<HttpResult<()>, ManagerApiError> {
     app_state
         .admin()
         .provider
-        .delete_provider_credential(provider_id, key_id)
+        .delete_provider_credential_audited(&actor, provider_id, key_id)
         .await?;
     Ok(HttpResult::new(()))
 }

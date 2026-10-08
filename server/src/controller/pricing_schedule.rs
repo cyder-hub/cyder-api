@@ -1,3 +1,5 @@
+use crate::service::operation_audit::VerifiedOperationActor;
+use axum::Extension;
 use std::sync::Arc;
 
 use axum::{
@@ -100,6 +102,7 @@ async fn list(
 }
 
 async fn create(
+    Extension(actor): Extension<VerifiedOperationActor>,
     State(state): State<Arc<AppState>>,
     payload: Result<Json<CreateRequest>, JsonRejection>,
 ) -> Result<HttpResult<PricingScheduleDetail>, ManagerApiError> {
@@ -108,13 +111,16 @@ async fn create(
         state
             .admin()
             .pricing_schedule
-            .create(CreatePricingScheduleInput {
-                name_key: request.name_key,
-                name: request.name,
-                description: request.description,
-                effective_from: request.effective_from,
-                payload: request.payload,
-            })
+            .create_audited(
+                &actor,
+                CreatePricingScheduleInput {
+                    name_key: request.name_key,
+                    name: request.name,
+                    description: request.description,
+                    effective_from: request.effective_from,
+                    payload: request.payload,
+                },
+            )
             .await?,
     ))
 }
@@ -129,6 +135,7 @@ async fn get_one(
 }
 
 async fn update(
+    Extension(actor): Extension<VerifiedOperationActor>,
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
     payload: Result<Json<UpdateRequest>, JsonRejection>,
@@ -138,7 +145,8 @@ async fn update(
         state
             .admin()
             .pricing_schedule
-            .update(
+            .update_audited(
+                &actor,
                 id,
                 UpdatePricingScheduleInput {
                     expected_revision: request.expected_revision,
@@ -153,6 +161,7 @@ async fn update(
 }
 
 async fn publish(
+    Extension(actor): Extension<VerifiedOperationActor>,
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
     payload: Result<Json<PublishRequest>, JsonRejection>,
@@ -162,7 +171,8 @@ async fn publish(
         state
             .admin()
             .pricing_schedule
-            .publish(
+            .publish_audited(
+                &actor,
                 id,
                 PublishPricingScheduleInput {
                     expected_revision: request.expected_revision,
@@ -175,6 +185,7 @@ async fn publish(
 }
 
 async fn cancel(
+    Extension(actor): Extension<VerifiedOperationActor>,
     State(state): State<Arc<AppState>>,
     Path((id, version_id)): Path<(i64, i64)>,
     payload: Result<Json<CancelRequest>, JsonRejection>,
@@ -184,7 +195,13 @@ async fn cancel(
         state
             .admin()
             .pricing_schedule
-            .cancel(id, version_id, request.expected_revision, request.reason)
+            .cancel_audited(
+                &actor,
+                id,
+                version_id,
+                request.expected_revision,
+                request.reason,
+            )
             .await?,
     ))
 }
@@ -252,6 +269,11 @@ mod tests {
             Body::empty()
         };
         let response = create_pricing_schedule_router()
+            .layer(axum::Extension(
+                crate::service::admin::model::audit_tests::actor(
+                    cyder_domain::user::UserOperation::PricingManagement,
+                ),
+            ))
             .with_state(Arc::clone(state))
             .oneshot(request.body(body).unwrap())
             .await
@@ -274,7 +296,10 @@ mod tests {
 
     #[tokio::test]
     async fn manager_schedule_routes_create_preview_cancel_and_report_cas() {
-        let db = TestDatabase::new_sqlite_default("manager-schedule-routes.sqlite").await;
+        let db = crate::service::admin::model::audit_tests::current_database(
+            "manager-schedule-routes.sqlite",
+        )
+        .await;
         let state = create_test_app_state(db.clone()).await;
         let effective = chrono::Utc::now().timestamp_millis() + 60_000;
         let (status, created) = send(

@@ -14,6 +14,8 @@ pub mod fx;
 pub mod logical_model;
 pub mod model;
 pub mod model_diagnostics;
+pub mod operation_audit;
+pub mod operations;
 pub mod payload;
 pub mod provider;
 pub mod request_evidence;

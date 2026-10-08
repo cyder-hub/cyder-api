@@ -1,14 +1,18 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
+import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { Field, FieldGroup, FieldLabel, FieldDescription } from "@/components/ui/field";
+import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
+import OperationsStatisticsControls from "@/components/OperationsStatisticsControls.vue";
+import OperationsStatisticsEvidence from "@/components/OperationsStatisticsEvidence.vue";
+import OperationsHistoryFilter from "@/components/OperationsHistoryFilter.vue";
+import OperationsModelTable from "@/components/OperationsModelTable.vue";
+import { OPERATIONS_FAILURE_CATEGORIES, OPERATIONS_RESPONSE_MODES, OPERATIONS_TRAFFIC_SOURCES } from "@/services/types/operationsStatistics";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
-import ProviderModelFilter from "@/components/ProviderModelFilter.vue";
 import StatisticsRangePicker from "@/components/StatisticsRangePicker.vue";
 import { useStatisticsQuery } from "@/composables/useStatisticsQuery";
-import { getStatisticsContext } from "@/services/statistics";
-import type { StatisticsEntityKind, StatisticsEntityOption, StatisticsFilters, StatisticsPage } from "@/services/types/statistics";
+import type { StatisticsFilters, StatisticsPage } from "@/services/types/statistics";
 import { formatIntegerString } from "@/utils/exactAmounts";
 import { formatAverageMs, tokenValueState } from "@/utils/statisticsPresentation";
 import UsageChartGroup from "./components/UsageChartGroup.vue";
@@ -25,59 +29,25 @@ const { t, locale } = useI18n();
 const query = useStatisticsQuery("USAGE");
 const data = computed(() => query.state.value.data);
 const filters = computed(() => query.state.value.applied.filters);
-const kinds: StatisticsEntityKind[] = ["PROVIDER", "MODEL", "USER"];
-const options = reactive<Record<StatisticsEntityKind, StatisticsEntityOption[]>>({ PROVIDER: [], MODEL: [], USER: [] });
-const nextOffsets = reactive<Record<StatisticsEntityKind, number | null>>({ PROVIDER: null, MODEL: null, USER: null });
-const searches = reactive<Record<StatisticsEntityKind, string>>({ PROVIDER: "", MODEL: "", USER: "" });
-const optionErrors = reactive<Record<StatisticsEntityKind, string>>({ PROVIDER: "", MODEL: "", USER: "" });
-const optionLoading = reactive<Record<StatisticsEntityKind, boolean>>({ PROVIDER: false, MODEL: false, USER: false });
-const optionRequests = new Map<StatisticsEntityKind, AbortController>();
-const showMore = ref(false);
-let mounted = true;
-
-async function fetchOptions(kind: StatisticsEntityKind, reset: boolean) {
-  optionRequests.get(kind)?.abort();
-  const controller = new AbortController();
-  optionRequests.set(kind, controller);
-  optionLoading[kind] = true;
-  optionErrors[kind] = "";
-  try {
-    const result = await getStatisticsContext({
-      entity_kind: kind, search: searches[kind], offset: reset ? 0 : nextOffsets[kind] ?? 0, limit: 100,
-    }, controller.signal);
-    if (!mounted || controller.signal.aborted || optionRequests.get(kind) !== controller) return;
-    options[kind] = reset ? result.options.items : [...options[kind], ...result.options.items];
-    nextOffsets[kind] = result.options.next_offset;
-  } catch (error) {
-    if (!controller.signal.aborted) optionErrors[kind] = error instanceof Error ? error.message : t("usageStatistics.optionsFailed");
-  } finally {
-    if (optionRequests.get(kind) === controller) {
-      optionRequests.delete(kind);
-      optionLoading[kind] = false;
-    }
-  }
-}
-
-onMounted(() => { for (const kind of kinds) void fetchOptions(kind, true); });
-onUnmounted(() => { mounted = false; for (const controller of optionRequests.values()) controller.abort(); });
-
-function withSelected(kind: StatisticsEntityKind, selected: number | null | undefined): StatisticsEntityOption[] {
-  const list = options[kind];
-  return selected && !list.some((option) => option.id === selected)
-    ? [{ id: selected, name: `#${selected}`, deleted: false }, ...list] : list;
-}
-const providerOptions = computed(() => withSelected("PROVIDER", filters.value.provider_id)
-  .map((option) => ({ value: String(option.id), label: option.name, deleted: option.deleted })));
-const modelOptions = computed(() => withSelected("MODEL", filters.value.model_id)
-  .map((option) => ({ value: String(option.id), label: option.name, providerId: option.provider_id == null ? undefined : String(option.provider_id), deleted: option.deleted })));
-const userOptions = computed(() => withSelected("USER", filters.value.user_id));
-function setEntity(value: { provider_id: string; model_id: string }) {
-  query.setFilters({ provider_id: value.provider_id ? Number(value.provider_id) : undefined, model_id: value.model_id ? Number(value.model_id) : undefined });
-}
-function setFilter<K extends keyof StatisticsFilters>(key: K, value: string) {
-  const numeric = key === "user_id";
-  query.setFilters({ [key]: value === "ALL" ? undefined : numeric ? Number(value) : value });
-}
+const historyScopeKey = computed(() => {
+  const {time,filters,view,grouping,metric}=query.state.value.applied;
+  return JSON.stringify({time,filters,view,grouping,metric});
+});
+const identities = [
+  {kind:'PROVIDER',key:'provider_id'},{kind:'PHYSICAL',key:'physical_model_id'},
+  {kind:'USER',key:'user_id'},{kind:'API_KEY',key:'api_key_id'},
+] as const;
+const advancedIdentities = [{kind:'PRIMARY',key:'primary_model_id'},{kind:'LOGICAL',key:'logical_model_id'}] as const;
+const enumFilters = [
+  {key:'protocol',values:['OPENAI','RESPONSES','ANTHROPIC','GEMINI']},
+  {key:'operation',values:['CONVERSATION','IMAGE_GENERATION','IMAGE_EDIT','EMBEDDING','RERANK','COUNT_TOKENS']},
+  {key:'status',values:['SUCCESS','ERROR','CANCELLED']},
+  {key:'response_mode',values:OPERATIONS_RESPONSE_MODES},
+  {key:'source',values:OPERATIONS_TRAFFIC_SOURCES},
+  {key:'failure_category',values:OPERATIONS_FAILURE_CATEGORIES},
+  {key:'channel_api',values:['responses','chat_completions','images_generations','images_edits','embeddings','messages','generate_content','count_tokens','openai_chat','openai_embeddings','rerank']},
+] as const;
+function setFilter<K extends keyof StatisticsFilters>(key:K,value:string) {query.setFilters({[key]:value==="ALL" ? undefined : value});}
 const integer = (value: string | number) => formatIntegerString(String(value), locale.value) ?? t("homeStats.noValidData");
 const average = (sum: string, count: number) => {
   const value = formatAverageMs(sum, count);
@@ -86,44 +56,46 @@ const average = (sum: string, count: number) => {
 const cards = computed<MetricCard[]>(() => {
   const page = data.value;
   if (!page) return [];
-  const tokenParts = [page.token.uncached_input, page.token.cache_write_input, page.token.cache_read_input, page.token.output];
+  const tokenParts = [page.current.totals.tokens.uncached_input, page.current.totals.tokens.cache_write_input, page.current.totals.tokens.cache_read_input, page.current.totals.tokens.output];
   const tokenUnknown = tokenParts.some((part) => part.unknown_samples > 0);
-  const tokenTotal = tokenValueState(page.token.total_known_lower_bound, tokenParts);
+  const tokenTotal = tokenValueState(page.current.totals.tokens.total_known_lower_bound, tokenParts);
   const tokenText = (known: string, quantities: typeof tokenParts) => {
     const state = tokenValueState(known, quantities);
     return state.known === null ? t("homeStats.noValidData")
       : `${integer(state.known)}${state.partial ? ` · ${t("homeStats.partial")}` : ""}`;
   };
   return [
-    { key: "requests", title: t("usageStatistics.cards.requests"), primary: integer(page.request.total_count), details: [
-      [t("homeStats.success"), integer(page.request.success_count)],
-      [t("homeStats.failureIncludesCancelled"), integer(page.request.failure_count)],
+    { key: "requests", title: t(page.view==='COMPONENT'?'operationsStatistics.involvedRequests':'usageStatistics.cards.requests'), primary: integer(page.current.totals.requests.total), details: [
+      [t("homeStats.success"), integer(page.current.totals.requests.success)],
+      [t("operationsStatistics.errors"), integer(page.current.totals.requests.error)],
+      [t("operationsStatistics.cancelled"), integer(page.current.totals.requests.cancelled)],
+      [t("operationsStatistics.components"), integer(page.current.totals.component_count)],
     ] },
     { key: "tokens", title: t("usageStatistics.cards.tokens"),
       primary: tokenTotal.known === null ? t("homeStats.noValidData") : integer(tokenTotal.known),
       note: tokenUnknown ? t("homeStats.partial") : undefined,
       details: [
-      [t("homeStats.totalInput"), tokenText(page.token.input_known_lower_bound, tokenParts.slice(0, 3))],
-      [t("homeStats.output"), tokenText(page.token.output.known_sum, [page.token.output])],
-      [t("homeStats.cacheRead"), tokenText(page.token.cache_read_input.known_sum, [page.token.cache_read_input])],
-      [t("homeStats.cacheWrite"), tokenText(page.token.cache_write_input.known_sum, [page.token.cache_write_input])],
+      [t("homeStats.totalInput"), tokenText(page.current.totals.tokens.input_known_lower_bound, tokenParts.slice(0, 3))],
+      [t("homeStats.output"), tokenText(page.current.totals.tokens.output.known_sum, [page.current.totals.tokens.output])],
+      [t("homeStats.cacheRead"), tokenText(page.current.totals.tokens.cache_read_input.known_sum, [page.current.totals.tokens.cache_read_input])],
+      [t("homeStats.cacheWrite"), tokenText(page.current.totals.tokens.cache_write_input.known_sum, [page.current.totals.tokens.cache_write_input])],
     ] },
-    { key: "latency", title: t("usageStatistics.cards.latency"), primary: average(page.request.duration_ms.sum, page.request.duration_ms.count), details: [
-      [t("homeStats.averageTtft"), average(page.request.ttft_ms.sum, page.request.ttft_ms.count)],
-      [t("homeStats.validSamples"), integer(page.request.ttft_ms.count)],
+    { key: "latency", title: t("usageStatistics.cards.latency"), primary: average(page.current.totals.quality.total_duration.sum_ms, page.current.totals.quality.total_duration.valid_samples), details: [
+      [t("homeStats.averageTtft"), average(page.current.totals.quality.ttft.sum_ms, page.current.totals.quality.ttft.valid_samples)],
+      [t("homeStats.validSamples"), integer(page.current.totals.quality.ttft.valid_samples)],
     ] },
   ];
 });
 const statusText = computed(() => {
   const page = data.value;
   if (!page) return "";
-  const updated = page.projection.data_updated_at == null ? t("homeStats.noDataTime")
-    : new Intl.DateTimeFormat(locale.value, { timeZone: page.timezone, dateStyle: "medium", timeStyle: "medium" }).format(new Date(page.projection.data_updated_at));
-  return `${t(`homeStats.states.${page.projection.mode}`)} · ${t("homeStats.dataUpdated", { value: updated })}`;
+  const updated = page.current.projection.data_updated_at == null ? t("homeStats.noDataTime")
+    : new Intl.DateTimeFormat(locale.value, { timeZone: page.timezone, dateStyle: "medium", timeStyle: "medium" }).format(new Date(page.current.projection.data_updated_at));
+  return `${t(`homeStats.states.${page.current.projection.mode}`)} · ${t("homeStats.dataUpdated", { value: updated })}`;
 });
 function rangeLabel(page: StatisticsPage): string {
   const format = new Intl.DateTimeFormat(locale.value, { timeZone: page.timezone, dateStyle: "medium", timeStyle: "short" });
-  return `${format.format(new Date(page.range.start_ms))} – ${format.format(new Date(page.range.end_ms))}`;
+  return `${format.format(new Date(page.current.range.start_ms))} – ${format.format(new Date(page.current.range.end_ms))}`;
 }
 </script>
 
@@ -136,57 +108,27 @@ function rangeLabel(page: StatisticsPage): string {
         :field-errors="query.state.value.fieldErrors"
         @preset="query.setPreset" @draft="query.setCustomDraft" @apply="query.applyCustom"
       />
-      <div class="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        <div class="min-w-0 space-y-1">
-          <ProviderModelFilter
-            :provider-id="String(filters.provider_id ?? '')" :model-id="String(filters.model_id ?? '')"
-            :providers="providerOptions" :models="modelOptions"
-            :filter-label="t('usageStatistics.providerModel')" :all-models-label="t('usageStatistics.allEntities')"
-            :deleted-label="t('homeStats.deleted')" @select="setEntity"
-          />
-          <div class="flex gap-1">
-            <Input v-model="searches.PROVIDER" class="min-w-0" :placeholder="t('usageStatistics.searchProviders')" :aria-label="t('usageStatistics.searchProviders')" @keydown.enter="fetchOptions('PROVIDER', true)" />
-            <Button variant="outline" size="sm" @click="fetchOptions('PROVIDER', true)">{{ t('usageStatistics.search') }}</Button>
-          </div>
-          <div class="flex gap-1">
-            <Input v-model="searches.MODEL" class="min-w-0" :placeholder="t('usageStatistics.searchModels')" :aria-label="t('usageStatistics.searchModels')" @keydown.enter="fetchOptions('MODEL', true)" />
-            <Button variant="outline" size="sm" @click="fetchOptions('MODEL', true)">{{ t('usageStatistics.search') }}</Button>
-          </div>
-          <p v-if="optionErrors.MODEL || optionErrors.PROVIDER" role="alert" class="text-xs text-red-700">{{ optionErrors.MODEL || optionErrors.PROVIDER }}</p>
-          <div class="flex gap-2">
-            <Button v-if="nextOffsets.PROVIDER !== null" variant="ghost" size="sm" :disabled="optionLoading.PROVIDER" @click="fetchOptions('PROVIDER', false)">{{ t('usageStatistics.moreProviders') }}</Button>
-            <Button v-if="nextOffsets.MODEL !== null" variant="ghost" size="sm" :disabled="optionLoading.MODEL" @click="fetchOptions('MODEL', false)">{{ t('usageStatistics.moreModels') }}</Button>
-          </div>
-        </div>
-        <div class="min-w-0 space-y-1">
-          <label class="block text-xs font-medium text-muted-foreground" for="usage-user">{{ t('usageStatistics.user') }}</label>
-          <NativeSelect id="usage-user" class="w-full" :model-value="String(filters.user_id ?? 'ALL')" @update:model-value="setFilter('user_id', String($event))">
-            <NativeSelectOption value="ALL">{{ t('usageStatistics.allEntities') }}</NativeSelectOption>
-            <NativeSelectOption v-for="option in userOptions" :key="option.id" :value="String(option.id)">{{ option.name }}{{ option.deleted ? ` ${t('homeStats.deleted')}` : '' }}</NativeSelectOption>
-          </NativeSelect>
-          <div class="flex gap-1">
-            <Input v-model="searches.USER" class="min-w-0" :placeholder="t('usageStatistics.searchUsers')" :aria-label="t('usageStatistics.searchUsers')" @keydown.enter="fetchOptions('USER', true)" />
-            <Button variant="outline" size="sm" @click="fetchOptions('USER', true)">{{ t('usageStatistics.search') }}</Button>
-          </div>
-          <p v-if="optionErrors.USER" role="alert" class="text-xs text-red-700">{{ optionErrors.USER }}</p>
-          <Button v-if="nextOffsets.USER !== null" variant="ghost" size="sm" :disabled="optionLoading.USER" @click="fetchOptions('USER', false)">{{ t('usageStatistics.moreUsers') }}</Button>
-        </div>
-      </div>
-      <Button variant="ghost" size="sm" :aria-expanded="showMore" aria-controls="usage-more-filters" @click="showMore = !showMore">{{ t('usageStatistics.moreFilters') }}</Button>
-      <div v-if="showMore" id="usage-more-filters" class="grid gap-3 border-t border-border pt-3 sm:grid-cols-2 xl:grid-cols-4" data-usage-more-filters>
-        <label v-for="filter in ([
-          { key: 'protocol', values: ['OPENAI', 'RESPONSES', 'ANTHROPIC', 'GEMINI'] },
-          { key: 'operation', values: ['CONVERSATION', 'IMAGE_GENERATION', 'IMAGE_EDIT', 'EMBEDDING', 'RERANK', 'COUNT_TOKENS'] },
-          { key: 'wallet', values: ['DEBIT', 'NO_DEBIT'] },
-          { key: 'cost', values: ['INCLUDED', 'EXCLUDED', 'UNCLASSIFIED'] },
-        ] as const)" :key="filter.key" class="min-w-0 space-y-1">
-          <span class="text-xs font-medium text-muted-foreground">{{ t(`usageStatistics.filters.${filter.key}`) }}</span>
-          <NativeSelect class="w-full" :model-value="filters[filter.key] ?? 'ALL'" @update:model-value="setFilter(filter.key, String($event))">
-            <NativeSelectOption value="ALL">{{ t('usageStatistics.allEntities') }}</NativeSelectOption>
-            <NativeSelectOption v-for="value in filter.values" :key="value" :value="value">{{ t(`usageStatistics.values.${value}`) }}</NativeSelectOption>
-          </NativeSelect>
-        </label>
-      </div>
+      <OperationsStatisticsControls :view="query.state.value.applied.view" :grouping="query.state.value.applied.grouping" :metric="query.state.value.applied.metric" @view="query.setView" @grouping="query.setGrouping" @metric="query.setMetric" />
+      <FieldGroup class="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <OperationsHistoryFilter v-for="identity in identities" :key="identity.kind" :kind="identity.kind" :selected="filters[identity.key]" :page="data" :scope-key="historyScopeKey" :disabled="query.state.value.refreshing" @select="value=>query.setFilters({[identity.key]:value})" />
+      </FieldGroup>
+      <FieldDescription>{{ t('operationsStatistics.historyScope') }}</FieldDescription>
+      <Popover>
+        <PopoverTrigger as-child><Button variant="outline" size="sm" data-usage-more-trigger>{{ t('usageStatistics.moreFilters') }}</Button></PopoverTrigger>
+        <PopoverContent align="start" class="w-[min(42rem,calc(100vw-2rem))] max-h-[70vh] overflow-y-auto" data-usage-more-filters>
+          <h2 class="mb-4 text-sm font-semibold">{{ t('usageStatistics.moreFilters') }}</h2>
+          <FieldGroup class="grid gap-4 sm:grid-cols-2">
+            <OperationsHistoryFilter v-for="identity in advancedIdentities" :key="identity.kind" :kind="identity.kind" :selected="filters[identity.key]" :page="data" :scope-key="historyScopeKey" :disabled="query.state.value.refreshing" @select="value=>query.setFilters({[identity.key]:value})" />
+            <Field v-for="filter in enumFilters" :key="filter.key" class="min-w-0">
+              <FieldLabel :for="`usage-${filter.key}`">{{ t(`operationsStatistics.filters.${filter.key}`) }}</FieldLabel>
+              <NativeSelect :id="`usage-${filter.key}`" class="w-full" :model-value="filters[filter.key] ?? 'ALL'" @update:model-value="setFilter(filter.key,String($event))">
+                <NativeSelectOption value="ALL">{{ t('usageStatistics.allEntities') }}</NativeSelectOption>
+                <NativeSelectOption v-for="value in filter.values" :key="value" :value="value">{{ t(`operationsStatistics.values.${value}`) }}</NativeSelectOption>
+              </NativeSelect>
+            </Field>
+          </FieldGroup>
+        </PopoverContent>
+      </Popover>
     </div>
 
     <div v-if="!data && query.state.value.phase === 'LOADING'" class="rounded-lg border border-border p-6 text-sm text-muted-foreground" role="status">{{ t('usageStatistics.loading') }}</div>
@@ -209,6 +151,8 @@ function rangeLabel(page: StatisticsPage): string {
           </dl>
         </section>
       </div>
+      <OperationsStatisticsEvidence :page="data" />
+      <OperationsModelTable :page="data" :disabled="query.state.value.refreshing" @order="query.setOrder" @page="query.setModelPage" />
       <div class="space-y-6" data-usage-chart-groups>
         <UsageChartGroup v-for="kind in (['request', 'token', 'money'] as const)" :key="kind" :kind="kind" :page="data" @metric="query.setMetric" />
       </div>

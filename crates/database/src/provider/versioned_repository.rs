@@ -1,3 +1,8 @@
+use crate::operation_audit::{
+    DatabaseMutationAudit,
+    mutation::{MutationAudit, append_mutation_audit},
+};
+use cyder_domain::operation_audit::{OperationKind, OperationTarget};
 use thiserror::Error;
 
 use crate::error::PersistenceError;
@@ -254,11 +259,35 @@ impl ProviderVersionedRepository {
             .await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn create(
         database: &DatabaseRuntime,
         aggregate: ProviderCatalogAggregate,
     ) -> Result<VersionedWriteOutcome, ProviderVersionedRepositoryError> {
+        Self::create_write(database, aggregate, MutationAudit::HistoricalFixture).await
+    }
+
+    pub async fn create_audited(
+        database: &DatabaseRuntime,
+        aggregate: ProviderCatalogAggregate,
+        audit: DatabaseMutationAudit,
+    ) -> Result<VersionedWriteOutcome, ProviderVersionedRepositoryError> {
+        Self::create_write(database, aggregate, MutationAudit::Required(audit)).await
+    }
+
+    pub(crate) async fn create_write(
+        database: &DatabaseRuntime,
+        aggregate: ProviderCatalogAggregate,
+        audit: MutationAudit,
+    ) -> Result<VersionedWriteOutcome, ProviderVersionedRepositoryError> {
         aggregate.validate_for_create()?;
+        audit.require(
+            OperationKind::ProviderCreate,
+            OperationTarget::Provider {
+                id: aggregate.root.id,
+            },
+            Some(0),
+        )?;
         let provider_id = aggregate.root.id;
         let version_id = aggregate.current.id;
         database
@@ -269,6 +298,7 @@ impl ProviderVersionedRepository {
                         conn.transaction(async move |conn| {
                             insert_provider_root!(conn, &aggregate.root)?;
                             insert_provider_version!(conn, &aggregate.current)?;
+                            append_mutation_audit!(conn, audit);
                             Ok(VersionedWriteOutcome::Appended {
                                 root_id: provider_id,
                                 version_id,
@@ -282,6 +312,65 @@ impl ProviderVersionedRepository {
             .await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn update_provider_projection_for_test(
+        database: &DatabaseRuntime,
+        provider_id: i64,
+        expected_revision: i64,
+        new_version_id: i64,
+        now: i64,
+        draft: ProviderVersionDraft,
+        balance_query_config: Option<ProviderBalanceQueryConfig>,
+    ) -> Result<
+        (
+            VersionedWriteOutcome,
+            cyder_domain::provider::ProviderAggregate,
+        ),
+        ProviderVersionedRepositoryError,
+    > {
+        Self::update_provider_write(
+            database,
+            provider_id,
+            expected_revision,
+            new_version_id,
+            now,
+            draft,
+            balance_query_config,
+            MutationAudit::HistoricalFixture,
+        )
+        .await
+    }
+
+    pub async fn update_provider_projection_audited(
+        database: &DatabaseRuntime,
+        provider_id: i64,
+        expected_revision: i64,
+        new_version_id: i64,
+        now: i64,
+        draft: ProviderVersionDraft,
+        balance_query_config: Option<ProviderBalanceQueryConfig>,
+        audit: DatabaseMutationAudit,
+    ) -> Result<
+        (
+            VersionedWriteOutcome,
+            cyder_domain::provider::ProviderAggregate,
+        ),
+        ProviderVersionedRepositoryError,
+    > {
+        Self::update_provider_write(
+            database,
+            provider_id,
+            expected_revision,
+            new_version_id,
+            now,
+            draft,
+            balance_query_config,
+            MutationAudit::Required(audit),
+        )
+        .await
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn update_provider(
         database: &DatabaseRuntime,
         provider_id: i64,
@@ -291,6 +380,65 @@ impl ProviderVersionedRepository {
         draft: ProviderVersionDraft,
         balance_query_config: Option<ProviderBalanceQueryConfig>,
     ) -> Result<VersionedWriteOutcome, ProviderVersionedRepositoryError> {
+        Self::update_provider_write(
+            database,
+            provider_id,
+            expected_revision,
+            new_version_id,
+            now,
+            draft,
+            balance_query_config,
+            MutationAudit::HistoricalFixture,
+        )
+        .await
+        .map(|(outcome, _)| outcome)
+    }
+
+    pub async fn update_provider_audited(
+        database: &DatabaseRuntime,
+        provider_id: i64,
+        expected_revision: i64,
+        new_version_id: i64,
+        now: i64,
+        draft: ProviderVersionDraft,
+        balance_query_config: Option<ProviderBalanceQueryConfig>,
+        audit: DatabaseMutationAudit,
+    ) -> Result<VersionedWriteOutcome, ProviderVersionedRepositoryError> {
+        Self::update_provider_write(
+            database,
+            provider_id,
+            expected_revision,
+            new_version_id,
+            now,
+            draft,
+            balance_query_config,
+            MutationAudit::Required(audit),
+        )
+        .await
+        .map(|(outcome, _)| outcome)
+    }
+
+    pub(crate) async fn update_provider_write(
+        database: &DatabaseRuntime,
+        provider_id: i64,
+        expected_revision: i64,
+        new_version_id: i64,
+        now: i64,
+        draft: ProviderVersionDraft,
+        balance_query_config: Option<ProviderBalanceQueryConfig>,
+        audit: MutationAudit,
+    ) -> Result<
+        (
+            VersionedWriteOutcome,
+            cyder_domain::provider::ProviderAggregate,
+        ),
+        ProviderVersionedRepositoryError,
+    > {
+        audit.require(
+            OperationKind::ProviderUpdate,
+            OperationTarget::Provider { id: provider_id },
+            expected_revision.checked_add(1),
+        )?;
         database
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
@@ -298,7 +446,7 @@ impl ProviderVersionedRepository {
                         use diesel_async::AsyncConnection;
                         conn.transaction(async move |conn| {
                             let aggregate = load_provider_aggregate!(conn, provider_id)?;
-                            match aggregate.plan_current_update(
+                            let outcome = match aggregate.plan_current_update(
                                 expected_revision,
                                 new_version_id,
                                 now,
@@ -306,7 +454,9 @@ impl ProviderVersionedRepository {
                                 balance_query_config,
                             )? {
                                 ProviderCurrentMutationPlan::Noop => {
-                                    Ok(VersionedWriteOutcome::Noop)
+                                    Ok::<_, ProviderVersionedRepositoryError>(
+                                        VersionedWriteOutcome::Noop,
+                                    )
                                 }
                                 ProviderCurrentMutationPlan::UpdateRoot {
                                     expected_revision,
@@ -341,6 +491,7 @@ impl ProviderVersionedRepository {
                                             ProviderVersionedRepositoryError::RevisionConflict,
                                         );
                                     }
+                                    append_mutation_audit!(conn, audit);
                                     Ok(VersionedWriteOutcome::Updated {
                                         root_id: provider_id,
                                         revision: new_revision,
@@ -385,13 +536,19 @@ impl ProviderVersionedRepository {
                                     // Root CAS linearizes concurrent appends before
                                     // version_no uniqueness; the FK is deferred.
                                     insert_provider_version!(conn, &version)?;
+                                    append_mutation_audit!(conn, audit);
                                     Ok(VersionedWriteOutcome::Appended {
                                         root_id: provider_id,
                                         version_id: version.id,
                                         revision: new_revision,
                                     })
                                 }
-                            }
+                            }?;
+                            let projection = super::aggregate_projection(load_provider_aggregate!(
+                                conn,
+                                provider_id
+                            )?);
+                            Ok((outcome, projection))
                         })
                         .await
                     })

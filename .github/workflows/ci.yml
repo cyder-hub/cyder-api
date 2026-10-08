@@ -5,6 +5,11 @@ on:
   push:
     branches: ["master"]
   workflow_dispatch:
+    inputs:
+      operations_capacity:
+        description: Run the fixed 100,000-source SQLite/PostgreSQL capacity tier
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -77,7 +82,7 @@ jobs:
               esac
 
               case "$file" in
-                front/*)
+                front/*|deploy/observability/*|docs/openapi/*|docs/operation-audit.md|docs/operations-notifications.md|docs/home-usage-accounting.md|docs/model-diagnostics.md|docs/prometheus-metrics.md)
                   run_frontend=true
                   ;;
               esac
@@ -106,7 +111,7 @@ jobs:
               esac
 
               case "$file" in
-                Cargo.toml|Cargo.lock|crates/domain/*|crates/database/*|server/src/service/auth/*|server/src/controller/web_auth.rs|server/src/controller/user/*|server/src/controller/me.rs|server/tests/user_login*|.github/workflows/ci.yml)
+                Cargo.toml|Cargo.lock|crates/domain/*|crates/database/*|server/Cargo.toml|server/src/*|server/tests/*|scripts/r102_schema_contract.py|.github/workflows/ci.yml)
                   run_migration_smoke=true
                   ;;
               esac
@@ -315,6 +320,19 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      operations_postgres:
+        image: postgres:17.10
+        env:
+          POSTGRES_DB: cyder_pre1_operations_notifications_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: cyder_operations_fixture
+        ports:
+          - 5436:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cyder_pre1_operations_notifications_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -406,6 +424,36 @@ jobs:
             fi
             cargo test --locked -p cyder-database --test "$target" postgres17_ -- --ignored --test-threads=1
           done
+
+      - name: Prepare isolated operations PostgreSQL databases
+        run: |
+          docker exec ${{ job.services.operations_postgres.id }} psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE cyder_pre1_operation_audit_test'
+          docker exec ${{ job.services.operations_postgres.id }} psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE cyder_pre1_operations_statistics_test'
+
+      - name: Run explicit PostgreSQL operations families
+        shell: bash
+        env:
+          CARGO_INCREMENTAL: '0'
+        run: |
+          set -euo pipefail
+          for pair in pre1_operation_audit:cyder_pre1_operation_audit_test pre1_operations_statistics:cyder_pre1_operations_statistics_test pre1_operations_notifications:cyder_pre1_operations_notifications_test; do
+            target="${pair%%:*}"
+            database="${pair#*:}"
+            export CYDER_TEST_POSTGRES_URL="postgres://postgres:cyder_operations_fixture@127.0.0.1:5436/$database"
+            listing="$(cargo test --locked -p cyder-database --test "$target" postgres17_ -- --ignored --list)"
+            grep -Eq 'postgres17_.*: test' <<< "$listing"
+            cargo test --locked -p cyder-database --test "$target" postgres17_ -- --ignored --test-threads=1
+          done
+          export CYDER_TEST_POSTGRES_URL=postgres://postgres:cyder_operations_fixture@127.0.0.1:5436/cyder_pre1_operations_notifications_test
+          listing="$(cargo test --locked -p cyder-api --lib service::operations -- --ignored --list)"
+          grep -Eq 'postgres17_.*: test' <<< "$listing"
+          cargo test --locked -p cyder-api --lib service::operations -- --ignored --test-threads=1
+          for target in pre1_operations_notifications_http pre1_operations_runtime; do
+            listing="$(cargo test --locked -p cyder-api --test "$target" postgres17_ -- --ignored --list)"
+            grep -Eq 'postgres17_.*: test' <<< "$listing"
+            cargo test --locked -p cyder-api --test "$target" postgres17_ -- --ignored --test-threads=1
+          done
+          # All million-scale data verification is SKIPPED_NOT_REQUIRED.
 
   s3-conformance:
     needs: detect-changes
@@ -525,9 +573,9 @@ jobs:
 
   user-login-browser:
     needs: detect-changes
-    if: needs.detect-changes.outputs.run_migration_smoke == 'true' || needs.detect-changes.outputs.run_frontend == 'true'
+    if: needs.detect-changes.outputs.run_backend == 'true' || needs.detect-changes.outputs.run_migration_smoke == 'true' || needs.detect-changes.outputs.run_frontend == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     services:
       user_console_redis:
         image: redis:7
@@ -581,6 +629,77 @@ jobs:
           CHROME_BIN="$chrome_bin" node front/tests/browser/account-routing-smoke.mjs
           CHROME_BIN="$chrome_bin" node front/tests/browser/user-console-phase2-smoke.mjs
           CHROME_BIN="$chrome_bin" node front/tests/browser/user-console-phase2-smoke.mjs --redis-url=redis://127.0.0.1:6379/
+
+      - name: Run PRE1 operations and diagnostics browser gates
+        shell: bash
+        run: |
+          set -euo pipefail
+          chrome_bin="$(command -v google-chrome || command -v chromium || true)"
+          test -n "$chrome_bin"
+          CHROME_BIN="$chrome_bin" node front/tests/browser/pre1-operations-smoke.mjs --section all
+          CHROME_BIN="$chrome_bin" node front/tests/browser/model-diagnostics-smoke.mjs
+          for target in pre1-provider-audit-smoke pre1-model-audit-smoke pre1-pricing-audit-smoke pre1-user-audit-smoke pre1-key-wallet-audit-smoke pre1-diagnostic-settings-audit-smoke; do
+            CHROME_BIN="$chrome_bin" node "front/tests/browser/$target.mjs"
+          done
+
+  observability-assets:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.run_backend == 'true' || needs.detect-changes.outputs.run_frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Validate current metrics assets and fixed synthetic rules
+        run: |
+          node --test front/tests/observability-assets.test.mjs
+          docker run --rm --entrypoint /bin/promtool -v "$PWD/deploy/observability:/work:ro" prom/prometheus:v3.5.0 check rules /work/prometheus.rules.yaml
+          docker run --rm --entrypoint /bin/promtool -v "$PWD/deploy/observability:/work:ro" prom/prometheus:v3.5.0 test rules /work/prometheus.rules.test.yaml
+
+  operations-capacity:
+    # Opt-in tier; finite correctness families remain mandatory in normal CI.
+    # All million-scale verification is SKIPPED_NOT_REQUIRED and never selected.
+    if: github.event_name == 'workflow_dispatch' && inputs.operations_capacity
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      CARGO_INCREMENTAL: '0'
+    services:
+      operations_capacity_postgres:
+        image: postgres:17.10
+        env:
+          POSTGRES_DB: cyder_pre1_operations_statistics_performance_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: cyder_capacity_fixture
+        ports:
+          - 5437:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cyder_pre1_operations_statistics_performance_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Run only the fixed 100,000-source native and HTTP gates
+        shell: bash
+        env:
+          CYDER_TEST_POSTGRES_URL: postgres://postgres:cyder_capacity_fixture@127.0.0.1:5437/cyder_pre1_operations_statistics_performance_test
+        run: |
+          set -euo pipefail
+          for backend in sqlite postgres17; do
+            listing="$(cargo test --locked -p cyder-database --test pre1_operations_statistics_performance "${backend}_operations_hundred_thousand" -- --ignored --list)"
+            grep -Eq 'operations_hundred_thousand: test' <<< "$listing"
+            cargo test --locked -p cyder-database --test pre1_operations_statistics_performance "${backend}_operations_hundred_thousand" -- --ignored --test-threads=1 --nocapture
+            listing="$(cargo test --locked -p cyder-api --test pre1_user_console_http "${backend}_operations_statistics_twenty_callers_at_hundred_thousand" -- --ignored --list)"
+            grep -Eq 'operations_statistics_twenty_callers_at_hundred_thousand: test' <<< "$listing"
+            cargo test --locked -p cyder-api --test pre1_user_console_http "${backend}_operations_statistics_twenty_callers_at_hundred_thousand" -- --ignored --test-threads=1 --nocapture
+          done
 
   docker-smoke:
     needs: detect-changes

@@ -33,14 +33,15 @@ test("dashboard home uses one statistics response for four simultaneous groups a
   assert.match(home, /\["token", "request", "money", "ttft"\]/);
   assert.match(home, /DashboardFxRates/);
   assert.match(group, /data-home-group/);
-  assert.match(group, /combination_ttft/);
-  assert.match(group, /combination_count/);
-  assert.match(group, /ranks\.money\.combination/);
+  assert.match(group, /row\.current\.quality\.ttft/);
+  assert.doesNotMatch(group,/combination_ttft/);
+  assert.match(group, /props\.page\.models\.items/);
+  assert.match(group,/selectedMoney\(row\.current/);
   assert.match(fx, /60_000/);
   assert.match(fx, /visibilitychange/);
   assert.match(service, /const BASE = "\/api\/admin\/statistics"/);
   assert.match(service, /request\.post\(`\$\{BASE\}\/home`/);
-  assert.match(types, /interface StatisticsPage/);
+  assert.match(types,/type StatisticsPage = import\("\.\/operationsStatistics"\)\.OperationsStatisticsPage/);
 });
 
 test("request rows expose API usage quantities and latency evidence", () => {

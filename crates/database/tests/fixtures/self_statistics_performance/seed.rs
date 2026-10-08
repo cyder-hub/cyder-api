@@ -38,6 +38,7 @@ pub(super) async fn requests(database: &TestDatabase, backend: Backend, fixture:
     let [user_a, user_b] = fixture.users;
     let start = fixture.history_start;
     let model = model_index();
+    let epoch = cyder_database::statistics::STATISTICS_SCHEMA_EPOCH;
     for first in (1..=REQUESTS).step_by(50_000) {
         let last = (first + 49_999).min(REQUESTS);
         let numbers = backend.numbers(first, last);
@@ -54,11 +55,11 @@ pub(super) async fn requests(database: &TestDatabase, backend: Backend, fixture:
         {numbers} INSERT INTO request_usage_fact(request_record_id,schema_version,applicability,completeness,finality,request_count,known_token_lower_bound,producer_profile,created_at)
         SELECT {RECORD_BASE}+n,2,CASE WHEN n%97=0 THEN 'NOT_APPLICABLE' ELSE 'APPLICABLE' END,CASE WHEN n%97=0 OR n%17=0 THEN 'UNKNOWN' ELSE 'COMPLETE' END,'FINAL',CASE WHEN n%97=0 THEN NULL ELSE 1 END,CASE WHEN n%97=0 THEN 0 ELSE 8+CASE WHEN n%17=0 THEN 0 ELSE 3 END+CASE WHEN n%13=0 THEN 3 ELSE 0 END END,'OPENAI_CHAT',{start}+(n-1)*{STEP_MS}+100 FROM seq;
         {numbers} INSERT INTO request_usage_quantity(request_record_id,component_ordinal,quantity_ordinal,measure,direction,modality,cache_kind,purpose,observation_scope,accounting_role,availability,quantity,source,unknown_reason)
-        SELECT {RECORD_BASE}+n,0,q,'TOKEN',CASE WHEN q=3 THEN 'OUTPUT' ELSE 'INPUT' END,'TEXT',CASE q WHEN 0 THEN 'UNCACHED' WHEN 1 THEN 'WRITE' WHEN 2 THEN 'READ' ELSE 'NOT_APPLICABLE' END,'STANDARD','COMPONENT','CHARGEABLE',CASE WHEN q=3 AND n%17=0 THEN 'UNKNOWN' ELSE 'KNOWN' END,CASE WHEN q=3 AND n%17=0 THEN NULL ELSE CASE q WHEN 0 THEN 5 WHEN 1 THEN 1 WHEN 2 THEN 2 ELSE 3 END END,'PERF_FIXTURE',CASE WHEN q=3 AND n%17=0 THEN 'NOT_REPORTED' ELSE NULL END FROM seq CROSS JOIN (SELECT 0 AS q UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3) quantities WHERE n%97<>0;
+        SELECT {RECORD_BASE}+n,0,q,'TOKEN',CASE WHEN q=3 THEN 'OUTPUT' ELSE 'INPUT' END,'TEXT',CASE q WHEN 0 THEN 'UNCACHED' WHEN 1 THEN 'WRITE' WHEN 2 THEN 'READ' ELSE 'NOT_APPLICABLE' END,'STANDARD','COMPONENT','CHARGEABLE',CASE WHEN q=3 AND n%17=0 THEN 'UNKNOWN' ELSE 'KNOWN' END,CASE WHEN q=3 AND n%17=0 THEN NULL ELSE CASE q WHEN 0 THEN 5 WHEN 1 THEN 1 WHEN 2 THEN 2 ELSE 3 END END,CASE WHEN q=3 AND n%17=0 THEN NULL ELSE 'GATEWAY_OBSERVED' END,CASE WHEN q=3 AND n%17=0 THEN 'NOT_OBSERVED' ELSE NULL END FROM seq CROSS JOIN (SELECT 0 AS q UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3) quantities WHERE n%97<>0;
         {numbers} INSERT INTO request_usage_quantity(request_record_id,component_ordinal,quantity_ordinal,measure,direction,modality,cache_kind,purpose,observation_scope,accounting_role,availability,quantity,source)
-        SELECT {RECORD_BASE}+n,1,q,'TOKEN',CASE WHEN q=0 THEN 'INPUT' ELSE 'OUTPUT' END,'TEXT',CASE WHEN q=0 THEN 'UNCACHED' ELSE 'NOT_APPLICABLE' END,CASE WHEN q=2 THEN 'REASONING' ELSE 'STANDARD' END,'COMPONENT',CASE WHEN q=2 THEN 'DETAIL' ELSE 'CHARGEABLE' END,'KNOWN',CASE q WHEN 0 THEN 2 WHEN 1 THEN 1 ELSE 999 END,'PERF_FIXTURE' FROM seq CROSS JOIN (SELECT 0 AS q UNION ALL SELECT 1 UNION ALL SELECT 2) quantities WHERE n%97<>0 AND n%13=0;
+        SELECT {RECORD_BASE}+n,1,q,'TOKEN',CASE WHEN q=0 THEN 'INPUT' ELSE 'OUTPUT' END,'TEXT',CASE WHEN q=0 THEN 'UNCACHED' ELSE 'NOT_APPLICABLE' END,CASE WHEN q=2 THEN 'REASONING' ELSE 'STANDARD' END,'COMPONENT',CASE WHEN q=2 THEN 'DETAIL' ELSE 'CHARGEABLE' END,'KNOWN',CASE q WHEN 0 THEN 2 WHEN 1 THEN 1 ELSE 999 END,'GATEWAY_OBSERVED' FROM seq CROSS JOIN (SELECT 0 AS q UNION ALL SELECT 1 UNION ALL SELECT 2) quantities WHERE n%97<>0 AND n%13=0;
         {numbers} INSERT INTO statistics_ingest_state(request_record_id,family,amount_kind,schema_epoch,source_fingerprint,status,ingested_at)
-        SELECT {RECORD_BASE}+n,family,kind,2,{fingerprint},'INGESTED',{start}+(n-1)*{STEP_MS}+100 FROM seq CROSS JOIN (SELECT 'REQUEST' AS family,'NONE' AS kind UNION ALL SELECT 'USAGE','NONE' UNION ALL SELECT 'MONEY','WALLET_SOURCE') families;
+        SELECT {RECORD_BASE}+n,family,kind,{epoch},{fingerprint},'INGESTED',{start}+(n-1)*{STEP_MS}+100 FROM seq CROSS JOIN (SELECT 'REQUEST' AS family,'NONE' AS kind UNION ALL SELECT 'USAGE','NONE' UNION ALL SELECT 'MONEY','WALLET_SOURCE') families;
         COMMIT;"#)).await.unwrap();
         println!(
             "{}",

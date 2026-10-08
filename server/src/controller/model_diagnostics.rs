@@ -166,6 +166,7 @@ fn credential_error(error: DiagnosticCredentialError) -> ManagerApiError {
 
 async fn execute_diagnostic(
     State(app_state): State<Arc<AppState>>,
+    Extension(actor): Extension<crate::service::operation_audit::VerifiedOperationActor>,
     Path(provider_id): Path<i64>,
     Extension(manager): Extension<ManagerAuthContext>,
     payload: Result<Json<ExecuteDiagnosticRequest>, JsonRejection>,
@@ -243,12 +244,15 @@ async fn execute_diagnostic(
         .try_acquire()
         .ok_or(ManagerApiError::DiagnosticBusy)?;
     let case_id = credential.case_id;
-    let result = crate::proxy::model_diagnostics::runner::execute_prepared_case(
+    let result = crate::proxy::model_diagnostics::runner::execute_prepared_case_audited(
         Arc::clone(&app_state),
+        &actor,
+        crate::proxy::model_diagnostics::runner::DiagnosticAuditCommand::Formal,
         credential,
         crate::proxy::model_diagnostics::execution::DiagnosticRequestCancellation::new(),
     )
-    .await;
+    .await
+    .map_err(|_| ManagerApiError::StoreError(None))?;
     Ok(HttpResult::new(ExecuteDiagnosticResponse {
         case_id,
         result,
@@ -265,6 +269,7 @@ async fn get_settings(
 
 async fn update_settings(
     State(app_state): State<Arc<AppState>>,
+    Extension(actor): Extension<crate::service::operation_audit::VerifiedOperationActor>,
     payload: Result<Json<UpdateDiagnosticSettingsRequest>, JsonRejection>,
 ) -> Result<HttpResult<DiagnosticSettingsView>, ManagerApiError> {
     let request = json(payload)?;
@@ -272,10 +277,13 @@ async fn update_settings(
         app_state
             .admin()
             .model_diagnostics
-            .update_settings(UpdateDiagnosticSettingsInput {
-                expected_revision: request.expected_revision,
-                default_api_key_id: request.default_api_key_id,
-            })
+            .update_settings_audited(
+                &actor,
+                UpdateDiagnosticSettingsInput {
+                    expected_revision: request.expected_revision,
+                    default_api_key_id: request.default_api_key_id,
+                },
+            )
             .await?,
     ))
 }

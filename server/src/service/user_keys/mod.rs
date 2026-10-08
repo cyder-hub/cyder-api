@@ -2,6 +2,12 @@
 
 use std::sync::Arc;
 
+use crate::service::{
+    admin::audit::PreparedMutationAudit,
+    operation_audit::{OperationAuditService, OperationAuditServiceError, VerifiedOperationActor},
+    self_account::SelfSubject,
+};
+use cyder_database::operation_audit::UserKeyAudit;
 use cyder_database::{
     api_key::{ApiKeyIssuance, ApiKeyRepository},
     error::PersistenceError,
@@ -12,13 +18,43 @@ use cyder_database::{
     },
     user_key_policy::{UserKeyPolicyRepository, UserKeyPolicyRepositoryError},
 };
+use cyder_domain::operation_audit::{
+    AuditSummary, OperationKind, OperationLinks, OperationPhase, OperationResult, OperationTarget,
+};
 use cyder_domain::user_key_policy::UserKeyPolicy;
+
+#[derive(Clone)]
+pub(crate) enum KeyCommandSource {
+    Management {
+        actor: VerifiedOperationActor,
+        kind: OperationKind,
+    },
+    Personal {
+        user_id: i64,
+        session_id: i64,
+        credential_epoch: String,
+    },
+    #[cfg(test)]
+    HistoricalFixture,
+}
+
+impl KeyCommandSource {
+    pub(crate) fn personal(subject: &SelfSubject) -> Self {
+        Self::Personal {
+            user_id: subject.user_id(),
+            session_id: subject.session_id(),
+            credential_epoch: subject.credential_epoch().to_owned(),
+        }
+    }
+}
 use thiserror::Error;
 
 use crate::service::catalog::{ApiKeySnapshotMutationFence, CatalogService};
 
 #[derive(Debug, Error)]
 pub enum UserKeyCommandError {
+    #[error(transparent)]
+    Audit(#[from] OperationAuditServiceError),
     #[error(transparent)]
     Repository(#[from] UserRepositoryError),
     #[error(transparent)]
@@ -29,6 +65,7 @@ pub enum UserKeyCommandError {
     CommittedButUnpublished {
         user_id: i64,
         key_id: i64,
+        revision: i64,
         cause: String,
     },
 }
@@ -37,17 +74,89 @@ pub enum UserKeyCommandError {
 pub struct UserKeyCommandService {
     database: Arc<DatabaseRuntime>,
     catalog: Arc<CatalogService>,
+    operation_audit: Arc<OperationAuditService>,
 }
 
 impl UserKeyCommandService {
-    pub fn new(database: Arc<DatabaseRuntime>, catalog: Arc<CatalogService>) -> Self {
-        Self { database, catalog }
+    pub(crate) fn new(
+        database: Arc<DatabaseRuntime>,
+        catalog: Arc<CatalogService>,
+        operation_audit: Arc<OperationAuditService>,
+    ) -> Self {
+        Self {
+            database,
+            catalog,
+            operation_audit,
+        }
     }
 
     pub async fn policy(&self) -> Result<UserKeyPolicy, UserKeyCommandError> {
         Ok(UserKeyPolicyRepository::get(&self.database).await?)
     }
 
+    pub(crate) async fn update_policy_audited(
+        &self,
+        actor: VerifiedOperationActor,
+        expected_revision: i64,
+        max_keys_per_user: i64,
+        now_ms: i64,
+    ) -> Result<UserKeyPolicy, UserKeyCommandError> {
+        actor.mark_command_started();
+        let service = self.clone();
+        tokio::spawn(async move {
+            let result = async {
+                let requested = UserKeyPolicy::try_new(max_keys_per_user, expected_revision)
+                    .map_err(UserKeyPolicyRepositoryError::from)?;
+                let next = expected_revision
+                    .checked_add(1)
+                    .ok_or(UserKeyPolicyRepositoryError::RevisionConflict)?;
+                let root = service.operation_audit.prepare(
+                    &actor,
+                    OperationKind::KeyPolicyUpdate,
+                    OperationTarget::KeyPolicy {},
+                    AuditSummary::KeyPolicy {
+                        max_keys: requested.max_keys_per_user() as u32,
+                    },
+                    Some(next),
+                    OperationLinks::default(),
+                )?;
+                let audit = cyder_database::operation_audit::DatabaseMutationAudit::new(root)
+                    .map_err(OperationAuditServiceError::from)?;
+                let policy = UserKeyPolicyRepository::update_audited(
+                    &service.database,
+                    expected_revision,
+                    max_keys_per_user,
+                    now_ms,
+                    audit.clone(),
+                )
+                .await?;
+                PreparedMutationAudit::Required(audit)
+                    .record_sync_with_service(&service.operation_audit, true)
+                    .await;
+                Ok(policy)
+            }
+            .await;
+            if let Err(error) = &result {
+                if let Some(failure) = key_failure(error) {
+                    service
+                        .operation_audit
+                        .record_command_failure(
+                            &actor,
+                            OperationKind::KeyPolicyUpdate,
+                            None,
+                            OperationPhase::Failed,
+                            failure,
+                        )
+                        .await;
+                }
+            }
+            result
+        })
+        .await
+        .map_err(|_| PersistenceError::ResultChannelClosed)?
+    }
+
+    #[cfg(test)]
     pub async fn update_policy(
         &self,
         expected_revision: i64,
@@ -63,25 +172,89 @@ impl UserKeyCommandService {
         .await?)
     }
 
+    #[cfg(test)]
     pub async fn issue(
         &self,
         input: CreateUserKeyInput,
         issuance: &ApiKeyIssuance,
     ) -> Result<UserKeySnapshot, UserKeyCommandError> {
-        let key = UserKeyRepository::issue(&self.database, input, issuance).await?;
-        self.catalog
-            .invalidate_api_key_id(key.id)
+        self.issue_with_source(KeyCommandSource::HistoricalFixture, input, issuance)
             .await
-            .map_err(|error| UserKeyCommandError::CommittedButUnpublished {
-                user_id: key.user_id,
-                key_id: key.id,
-                cause: format!("new credential snapshot: {error}"),
-            })?;
+    }
+
+    pub(crate) async fn issue_with_source(
+        &self,
+        source: KeyCommandSource,
+        input: CreateUserKeyInput,
+        issuance: &ApiKeyIssuance,
+    ) -> Result<UserKeySnapshot, UserKeyCommandError> {
+        self.issue_owned(source, input, issuance).await
+    }
+
+    async fn issue_owned(
+        &self,
+        source: KeyCommandSource,
+        input: CreateUserKeyInput,
+        issuance: &ApiKeyIssuance,
+    ) -> Result<UserKeySnapshot, UserKeyCommandError> {
+        let audit = self.prepare_source(
+            &source,
+            input.user_id,
+            issuance.id(),
+            0,
+            AuditSummary::Key {
+                is_enabled: Some(input.is_enabled),
+                credential_changed: true,
+            },
+        )?;
+        let key = UserKeyRepository::issue_with_audit_source(
+            &self.database,
+            input,
+            issuance,
+            audit.clone(),
+        )
+        .await?;
+        let synchronized = self.catalog.invalidate_api_key_id(key.id).await;
+        self.record_sync(&audit, synchronized.is_ok()).await;
+        synchronized.map_err(|error| UserKeyCommandError::CommittedButUnpublished {
+            user_id: key.user_id,
+            key_id: key.id,
+            revision: key.revision,
+            cause: format!("new credential snapshot: {error}"),
+        })?;
         Ok(key)
     }
 
+    #[cfg(test)]
     pub async fn update_metadata(
         &self,
+        user_id: i64,
+        key_id: i64,
+        input: UpdateUserKeyInput,
+    ) -> Result<UserKeySnapshot, UserKeyCommandError> {
+        self.update_metadata_with_source(
+            KeyCommandSource::HistoricalFixture,
+            user_id,
+            key_id,
+            input,
+        )
+        .await
+    }
+
+    pub(crate) async fn update_metadata_with_source(
+        &self,
+        source: KeyCommandSource,
+        user_id: i64,
+        key_id: i64,
+        input: UpdateUserKeyInput,
+    ) -> Result<UserKeySnapshot, UserKeyCommandError> {
+        self.update_metadata_owned(source, user_id, key_id, input)
+            .await
+    }
+
+    async fn update_metadata_owned(
+        &self,
+        source: KeyCommandSource,
         user_id: i64,
         key_id: i64,
         input: UpdateUserKeyInput,
@@ -91,16 +264,31 @@ impl UserKeyCommandService {
         let old_hash = ApiKeyRepository::get_by_id(&self.database, key_id)
             .await?
             .api_key_hash;
+        let audit = self.prepare_source(
+            &source,
+            user_id,
+            key_id,
+            input
+                .expected_revision
+                .checked_add(1)
+                .ok_or(UserRepositoryError::RevisionConflict)?,
+            AuditSummary::Key {
+                is_enabled: Some(input.is_enabled),
+                credential_changed: false,
+            },
+        )?;
         let fence = self
             .catalog
             .begin_api_key_snapshot_mutation(key_id, &old_hash)
             .await;
         let updated_at = input.updated_at;
-        let key = match UserKeyRepository::update_metadata_for_user(
+
+        let key = match UserKeyRepository::update_metadata_for_user_with_audit_source(
             &self.database,
             user_id,
             key_id,
             input,
+            audit.clone(),
         )
         .await
         {
@@ -110,19 +298,56 @@ impl UserKeyCommandService {
                 return Err(error.into());
             }
         };
-        self.catalog
+        let synchronized = self
+            .catalog
             .finish_api_key_snapshot_mutation_committed(fence, updated_at)
-            .await
-            .map_err(|error| UserKeyCommandError::CommittedButUnpublished {
-                user_id,
-                key_id,
-                cause: format!("metadata snapshot: {error}"),
-            })?;
+            .await;
+        self.record_sync(&audit, synchronized.is_ok()).await;
+        synchronized.map_err(|error| UserKeyCommandError::CommittedButUnpublished {
+            user_id,
+            key_id,
+            revision: key.revision,
+            cause: format!("metadata snapshot: {error}"),
+        })?;
         Ok(key)
     }
 
+    #[cfg(test)]
     pub async fn replace_credential(
         &self,
+        user_id: i64,
+        key_id: i64,
+        expected_revision: i64,
+        issuance: &ApiKeyIssuance,
+        now_ms: i64,
+    ) -> Result<UserKeySnapshot, UserKeyCommandError> {
+        self.replace_credential_with_source(
+            KeyCommandSource::HistoricalFixture,
+            user_id,
+            key_id,
+            expected_revision,
+            issuance,
+            now_ms,
+        )
+        .await
+    }
+
+    pub(crate) async fn replace_credential_with_source(
+        &self,
+        source: KeyCommandSource,
+        user_id: i64,
+        key_id: i64,
+        expected_revision: i64,
+        issuance: &ApiKeyIssuance,
+        now_ms: i64,
+    ) -> Result<UserKeySnapshot, UserKeyCommandError> {
+        self.replace_credential_owned(source, user_id, key_id, expected_revision, issuance, now_ms)
+            .await
+    }
+
+    async fn replace_credential_owned(
+        &self,
+        source: KeyCommandSource,
         user_id: i64,
         key_id: i64,
         expected_revision: i64,
@@ -134,17 +359,31 @@ impl UserKeyCommandService {
         let old_hash = ApiKeyRepository::get_by_id(&self.database, key_id)
             .await?
             .api_key_hash;
+        let audit = self.prepare_source(
+            &source,
+            user_id,
+            key_id,
+            expected_revision
+                .checked_add(1)
+                .ok_or(UserRepositoryError::RevisionConflict)?,
+            AuditSummary::Key {
+                is_enabled: None,
+                credential_changed: true,
+            },
+        )?;
         let fence = self
             .catalog
             .begin_api_key_snapshot_mutation(key_id, &old_hash)
             .await;
-        let key = match UserKeyRepository::rotate_credential_for_user(
+
+        let key = match UserKeyRepository::rotate_credential_for_user_with_audit_source(
             &self.database,
             user_id,
             key_id,
             expected_revision,
             issuance,
             now_ms,
+            audit.clone(),
         )
         .await
         {
@@ -154,27 +393,65 @@ impl UserKeyCommandService {
                 return Err(error.into());
             }
         };
-        self.catalog
-            .finish_api_key_snapshot_mutation_committed(fence, now_ms)
-            .await
-            .map_err(|error| UserKeyCommandError::CommittedButUnpublished {
-                user_id,
-                key_id,
-                cause: format!("old credential snapshot: {error}"),
-            })?;
-        self.catalog
-            .invalidate_api_key_id(key_id)
-            .await
-            .map_err(|error| UserKeyCommandError::CommittedButUnpublished {
-                user_id,
-                key_id,
-                cause: format!("new credential snapshot: {error}"),
-            })?;
+        let synchronized = async {
+            self.catalog
+                .finish_api_key_snapshot_mutation_committed(fence, now_ms)
+                .await
+                .map_err(|error| UserKeyCommandError::CommittedButUnpublished {
+                    user_id,
+                    key_id,
+                    revision: key.revision,
+                    cause: format!("old credential snapshot: {error}"),
+                })?;
+            self.catalog
+                .invalidate_api_key_id(key_id)
+                .await
+                .map_err(|error| UserKeyCommandError::CommittedButUnpublished {
+                    user_id,
+                    key_id,
+                    revision: key.revision,
+                    cause: format!("new credential snapshot: {error}"),
+                })
+        }
+        .await;
+        self.record_sync(&audit, synchronized.is_ok()).await;
+        synchronized?;
         Ok(key)
     }
 
+    #[cfg(test)]
     pub async fn revoke(
         &self,
+        user_id: i64,
+        key_id: i64,
+        expected_revision: i64,
+        now_ms: i64,
+    ) -> Result<(), UserKeyCommandError> {
+        self.revoke_with_source(
+            KeyCommandSource::HistoricalFixture,
+            user_id,
+            key_id,
+            expected_revision,
+            now_ms,
+        )
+        .await
+    }
+
+    pub(crate) async fn revoke_with_source(
+        &self,
+        source: KeyCommandSource,
+        user_id: i64,
+        key_id: i64,
+        expected_revision: i64,
+        now_ms: i64,
+    ) -> Result<(), UserKeyCommandError> {
+        self.revoke_owned(source, user_id, key_id, expected_revision, now_ms)
+            .await
+    }
+
+    async fn revoke_owned(
+        &self,
+        source: KeyCommandSource,
         user_id: i64,
         key_id: i64,
         expected_revision: i64,
@@ -185,32 +462,107 @@ impl UserKeyCommandService {
         let old_hash = ApiKeyRepository::get_by_id(&self.database, key_id)
             .await?
             .api_key_hash;
+        let audit = self.prepare_source(
+            &source,
+            user_id,
+            key_id,
+            expected_revision
+                .checked_add(1)
+                .ok_or(UserRepositoryError::RevisionConflict)?,
+            AuditSummary::Key {
+                is_enabled: Some(false),
+                credential_changed: true,
+            },
+        )?;
         let fence = self
             .catalog
             .begin_api_key_snapshot_mutation(key_id, &old_hash)
             .await;
-        if let Err(error) =
-            UserKeyRepository::revoke(&self.database, key_id, expected_revision, now_ms).await
+
+        if let Err(error) = UserKeyRepository::revoke_with_audit_source(
+            &self.database,
+            key_id,
+            expected_revision,
+            now_ms,
+            audit.clone(),
+        )
+        .await
         {
             self.recover_uncommitted(key_id, fence).await;
             return Err(error.into());
         }
-        self.catalog
-            .finish_api_key_snapshot_mutation_committed(fence, now_ms)
-            .await
-            .map_err(|error| UserKeyCommandError::CommittedButUnpublished {
+        let synchronized = async {
+            self.catalog
+                .finish_api_key_snapshot_mutation_committed(fence, now_ms)
+                .await
+                .map_err(|error| UserKeyCommandError::CommittedButUnpublished {
+                    user_id,
+                    key_id,
+                    revision: expected_revision + 1,
+                    cause: format!("revoked credential snapshot: {error}"),
+                })?;
+            self.catalog
+                .retire_api_key(key_id, &old_hash)
+                .await
+                .map_err(|error| UserKeyCommandError::CommittedButUnpublished {
+                    user_id,
+                    key_id,
+                    revision: expected_revision + 1,
+                    cause: format!("revocation availability snapshot: {error}"),
+                })
+        }
+        .await;
+        self.record_sync(&audit, synchronized.is_ok()).await;
+        synchronized
+    }
+
+    fn prepare_source(
+        &self,
+        source: &KeyCommandSource,
+        user_id: i64,
+        key_id: i64,
+        revision: i64,
+        summary: AuditSummary,
+    ) -> Result<UserKeyAudit, UserKeyCommandError> {
+        match source {
+            KeyCommandSource::Management { actor, kind } => {
+                let root = self.operation_audit.prepare(
+                    actor,
+                    *kind,
+                    OperationTarget::UserKey {
+                        user_id,
+                        id: key_id,
+                    },
+                    summary,
+                    Some(revision),
+                    OperationLinks::default(),
+                )?;
+                Ok(UserKeyAudit::Management(
+                    cyder_database::operation_audit::DatabaseMutationAudit::new(root)
+                        .map_err(OperationAuditServiceError::from)?,
+                ))
+            }
+            KeyCommandSource::Personal {
+                user_id: actual,
+                session_id,
+                credential_epoch,
+            } if *actual == user_id => Ok(UserKeyAudit::Personal {
                 user_id,
-                key_id,
-                cause: format!("revoked credential snapshot: {error}"),
-            })?;
-        self.catalog
-            .retire_api_key(key_id, &old_hash)
-            .await
-            .map_err(|error| UserKeyCommandError::CommittedButUnpublished {
-                user_id,
-                key_id,
-                cause: format!("revocation availability snapshot: {error}"),
-            })
+                session_id: *session_id,
+                credential_epoch: credential_epoch.clone(),
+            }),
+            #[cfg(test)]
+            KeyCommandSource::HistoricalFixture => Ok(UserKeyAudit::HistoricalFixture),
+            _ => Err(UserRepositoryError::InvalidKey("personal Key owner mismatch".into()).into()),
+        }
+    }
+
+    async fn record_sync(&self, source: &UserKeyAudit, synchronized: bool) {
+        if let UserKeyAudit::Management(audit) = source {
+            PreparedMutationAudit::Required(audit.clone())
+                .record_sync_with_service(&self.operation_audit, synchronized)
+                .await;
+        }
     }
 
     async fn recover_uncommitted(&self, key_id: i64, fence: ApiKeySnapshotMutationFence) {
@@ -225,6 +577,38 @@ impl UserKeyCommandService {
                 failure_stage = error.stage.as_str(),
             );
         }
+    }
+}
+
+pub(crate) fn key_failure(error: &UserKeyCommandError) -> Option<OperationResult> {
+    use crate::service::admin::audit::persistence_failure;
+    match error {
+        UserKeyCommandError::CommittedButUnpublished { .. } => None,
+        UserKeyCommandError::Persistence(error) => persistence_failure(error),
+        UserKeyCommandError::Repository(UserRepositoryError::Runtime(error)) => {
+            persistence_failure(error)
+        }
+        UserKeyCommandError::Repository(UserRepositoryError::NotFound(_)) => {
+            Some(OperationResult::NotFound)
+        }
+        UserKeyCommandError::Repository(
+            UserRepositoryError::RevisionConflict
+            | UserRepositoryError::KeyConflict
+            | UserRepositoryError::KeyLimitExceeded { .. },
+        ) => Some(OperationResult::Conflict),
+        UserKeyCommandError::Repository(UserRepositoryError::InvalidKey(_)) => {
+            Some(OperationResult::InvalidInput)
+        }
+        UserKeyCommandError::Policy(UserKeyPolicyRepositoryError::Invalid(_)) => {
+            Some(OperationResult::InvalidInput)
+        }
+        UserKeyCommandError::Policy(UserKeyPolicyRepositoryError::RevisionConflict) => {
+            Some(OperationResult::Conflict)
+        }
+        UserKeyCommandError::Policy(UserKeyPolicyRepositoryError::Runtime(error)) => {
+            persistence_failure(error)
+        }
+        _ => Some(OperationResult::StorageUnavailable),
     }
 }
 
@@ -271,7 +655,11 @@ mod tests {
         .await
         .unwrap();
         let catalog = Arc::new(CatalogService::new(Arc::clone(&runtime), true).await);
-        let service = UserKeyCommandService::new(Arc::clone(&runtime), Arc::clone(&catalog));
+        let service = UserKeyCommandService::new(
+            Arc::clone(&runtime),
+            Arc::clone(&catalog),
+            Arc::new(OperationAuditService::new(Arc::clone(&runtime))),
+        );
         let mut keys = Vec::new();
         for index in 0..5 {
             let id = runtime.id_generator().generate_id();

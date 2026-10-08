@@ -491,6 +491,30 @@ pub async fn authorization_access_middleware(
     next: Next,
 ) -> Result<Response<Body>, AccessGuardError> {
     let token_data = validate_access_headers(&app_state, req.headers())?;
+    // Frozen pre-User router fixture only. Production Actor construction is
+    // exclusively authorize_operation_actor on the live User/session path.
+    let matched = req
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map(|path| path.as_str().replace("/manager/api", "/api/admin"));
+    let permission =
+        crate::controller::management_permissions::operation(req.method(), matched.as_deref());
+    let actor = crate::service::operation_audit::VerifiedOperationActor::from_test_context(
+        &cyder_database::user_auth::AuthRequestContext {
+            // Retired Manager ID zero was never a User identity. The frozen
+            // fixture uses an explicit synthetic User; it is not V3 coverage.
+            user_id: 7,
+            username: cyder_domain::user::Username::parse("legacy_operator").unwrap(),
+            nickname: String::new(),
+            role: token_data.role,
+            session_id: token_data.login_instance_id,
+            session_version: token_data.session_version,
+            credential_epoch: token_data.credential_epoch.to_string(),
+        },
+        permission,
+    )
+    .map_err(|_| AccessGuardError::InvalidToken)?;
+    req.extensions_mut().insert(actor);
     req.extensions_mut().insert(token_data);
     Ok(next.run(req).await)
 }
@@ -548,17 +572,28 @@ pub async fn authorization_user_admin_middleware(
     let token = extract_bearer_token_from_headers(req.headers())
         .map_err(|_| crate::controller::web_auth::session_error(UserSessionError::Invalid))?
         .to_owned();
-    let context = app_state
-        .auth()
-        .authorize_operation(
-            &token,
-            crate::controller::management_permissions::operation(
+    let descriptor = req
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .and_then(|path| {
+            crate::service::operation_audit::command::descriptor(
                 req.method(),
+                path.as_str(),
                 req.extensions()
-                    .get::<axum::extract::MatchedPath>()
-                    .map(|path| path.as_str()),
-            ),
-        )
+                    .get::<axum::extract::OriginalUri>()
+                    .map(|uri| &uri.0)
+                    .unwrap_or_else(|| req.uri()),
+            )
+        });
+    let permission = crate::controller::management_permissions::operation(
+        req.method(),
+        req.extensions()
+            .get::<axum::extract::MatchedPath>()
+            .map(|path| path.as_str()),
+    );
+    let (context, actor) = app_state
+        .auth()
+        .authorize_audited_operation_actor(&token, permission, descriptor)
         .await
         .map_err(crate::controller::web_auth::session_error)?;
     let credential_epoch = Uuid::parse_str(&context.credential_epoch)
@@ -577,19 +612,65 @@ pub async fn authorization_user_admin_middleware(
         secret_governance_approved: false,
     };
     if let Some(ticket) = req.headers().get("x-cyder-approval") {
-        let ticket = ticket
-            .to_str()
-            .map_err(|_| crate::controller::web_auth::session_error(UserSessionError::Forbidden))?;
-        let ticket = crate::controller::web_auth::parse_uuid(ticket)?;
-        app_state
-            .auth()
-            .consume_user_approval(&token, UserReauthScope::SecretGovernance, ticket)
-            .await
-            .map_err(crate::controller::web_auth::session_error)?;
+        let approval = async {
+            let ticket = ticket.to_str().map_err(|_| {
+                crate::controller::web_auth::session_error(UserSessionError::Forbidden)
+            })?;
+            let ticket = crate::controller::web_auth::parse_uuid(ticket)?;
+            app_state
+                .auth()
+                .consume_user_approval(&token, UserReauthScope::SecretGovernance, ticket)
+                .await
+                .map_err(crate::controller::web_auth::session_error)?;
+            Ok::<_, Response<Body>>(())
+        }
+        .await;
+        if let Err(response) = approval {
+            if let Some((kind, requested_id)) = descriptor {
+                use cyder_domain::operation_audit::{OperationPhase, OperationResult};
+                let (phase, result) = if response.status().is_server_error() {
+                    (OperationPhase::Failed, OperationResult::StorageUnavailable)
+                } else {
+                    (OperationPhase::Denied, OperationResult::Forbidden)
+                };
+                app_state
+                    .operation_audit()
+                    .record_command_failure(&actor, kind, requested_id, phase, result)
+                    .await;
+            }
+            return Err(response);
+        }
         authorization.secret_governance_approved = true;
     }
+    #[cfg(feature = "test-support")]
+    app_state.operation_audit().observe_verified_actor(&actor);
+    req.extensions_mut().insert(actor.clone());
     req.extensions_mut().insert(authorization);
-    Ok(next.run(req).await)
+    let response = next.run(req).await;
+    // Parsing can fail before an audited service starts. Capture only closed
+    // response categories with no body/header reads. Owned services handle
+    // their known failures, including cancellation, so this does not duplicate
+    // them or interpret a committed runtime failure as a failed mutation.
+    if !actor.command_started() {
+        if let Some((kind, requested_id)) = descriptor {
+            use cyder_domain::operation_audit::{OperationPhase, OperationResult};
+            let failure = match response.status().as_u16() {
+                400 | 422 => Some((OperationPhase::Failed, OperationResult::InvalidInput)),
+                401 | 403 => Some((OperationPhase::Denied, OperationResult::Forbidden)),
+                404 => Some((OperationPhase::Failed, OperationResult::NotFound)),
+                409 => Some((OperationPhase::Failed, OperationResult::Conflict)),
+                500..=599 => Some((OperationPhase::Failed, OperationResult::StorageUnavailable)),
+                _ => None,
+            };
+            if let Some((phase, result)) = failure {
+                app_state
+                    .operation_audit()
+                    .record_command_failure(&actor, kind, requested_id, phase, result)
+                    .await;
+            }
+        }
+    }
+    Ok(response)
 }
 
 fn access_guard_from_bearer_error(error: BearerTokenError) -> AccessGuardError {

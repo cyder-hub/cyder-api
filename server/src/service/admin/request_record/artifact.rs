@@ -1,4 +1,63 @@
+use crate::service::{
+    artifact::{ArtifactReadEncoding, ArtifactReadOpenError, ArtifactReadStream, ArtifactReader},
+    operation_audit::{
+        OperationAuditServiceError, VerifiedOperationActor, sensitive_access::SensitiveAccess,
+    },
+};
+use cyder_domain::operation_audit::{
+    OperationKind, OperationLinks, OperationResult, OperationTarget,
+};
 use serde::Serialize;
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RequestArtifactAccessOpenError {
+    #[error(transparent)]
+    Audit(#[from] OperationAuditServiceError),
+    #[error(transparent)]
+    Open(#[from] ArtifactReadOpenError),
+}
+
+impl super::RequestRecordReadService {
+    /// The controller obtains this immutable persisted manifest through
+    /// `artifact`, preserving existence and negotiation error precedence.
+    /// Access admission and the object-opening side effect belong here.
+    pub(crate) async fn open_artifact_for_access(
+        &self,
+        actor: &VerifiedOperationActor,
+        request_id: cyder_domain::request_evidence::RequestRecordId,
+        artifact: PersistedRequestArtifactV4,
+        encoding: ArtifactReadEncoding,
+        reader: &ArtifactReader,
+    ) -> Result<SensitiveAccess<ArtifactReadStream>, RequestArtifactAccessOpenError> {
+        if artifact.initial_manifest.request_id() != &request_id {
+            return Err(ArtifactReadOpenError::Corrupt.into());
+        }
+        let artifact_kind = artifact.initial_manifest.artifact_kind();
+        let guard = self
+            .operation_audit
+            .start_sensitive_access(
+                actor,
+                OperationKind::ArtifactRead,
+                OperationTarget::RequestArtifact {
+                    request_id: request_id.clone(),
+                    artifact_kind,
+                },
+                None,
+                OperationLinks {
+                    request_id: Some(request_id.clone()),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        match reader.open_persisted(request_id, artifact, encoding).await {
+            Ok(value) => Ok(SensitiveAccess { value, guard }),
+            Err(error) => {
+                guard.interrupt(OperationResult::TransportFailed).await;
+                Err(error.into())
+            }
+        }
+    }
+}
 
 use {
     cyder_database::request_artifact::{PersistedRequestArtifactV4, RequestArtifactRecordContext},

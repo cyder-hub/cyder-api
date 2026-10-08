@@ -1,4 +1,9 @@
+use crate::operation_audit::{
+    DatabaseMutationAudit,
+    mutation::{MutationAudit, append_mutation_audit},
+};
 use chrono::Utc;
+use cyder_domain::operation_audit::{OperationKind, OperationTarget};
 use diesel::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -496,6 +501,27 @@ fn map_provider_versioned_error(error: ProviderVersionedRepositoryError) -> Pers
 
 pub struct ProviderRepository;
 
+fn aggregate_projection(aggregate: ProviderCatalogAggregate) -> ProviderAggregate {
+    ProviderAggregate {
+        provider: Provider {
+            id: aggregate.root.id,
+            current_version_id: aggregate.root.current_version_id,
+            revision: aggregate.root.revision,
+            provider_key: aggregate.root.provider_key,
+            name: aggregate.current.name,
+            balance_query_config: aggregate.root.balance_query_config,
+            is_enabled: aggregate.current.is_enabled,
+            deleted_at: aggregate.root.deleted_at,
+            created_at: aggregate.root.created_at,
+            updated_at: aggregate.root.updated_at,
+            credential_selection_mode: aggregate.current.credential_selection_mode,
+            channel_type: aggregate.current.channel_type,
+            config_structure_version: aggregate.current.config_structure_version,
+            channel_config: aggregate.current.channel_config,
+        },
+    }
+}
+
 impl ProviderRepository {
     pub async fn get_by_key(
         database: &DatabaseRuntime,
@@ -626,9 +652,26 @@ impl ProviderRepository {
     }
 
     /// Creates one channel instance and its immutable initial configuration.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn create(
         database: &DatabaseRuntime,
         input: &NewProvider,
+    ) -> DbResult<ProviderAggregate> {
+        Self::create_write(database, input, MutationAudit::HistoricalFixture).await
+    }
+
+    pub async fn create_audited(
+        database: &DatabaseRuntime,
+        input: &NewProvider,
+        audit: DatabaseMutationAudit,
+    ) -> DbResult<ProviderAggregate> {
+        Self::create_write(database, input, MutationAudit::Required(audit)).await
+    }
+
+    pub(crate) async fn create_write(
+        database: &DatabaseRuntime,
+        input: &NewProvider,
+        audit: MutationAudit,
     ) -> DbResult<ProviderAggregate> {
         let aggregate = ProviderCatalogAggregate {
             root: ProviderRoot {
@@ -655,12 +698,14 @@ impl ProviderRepository {
                 created_at: input.created_at,
             },
         };
-        ProviderVersionedRepository::create(database, aggregate)
+        let committed_projection = aggregate_projection(aggregate.clone());
+        ProviderVersionedRepository::create_write(database, aggregate, audit)
             .await
             .map_err(map_provider_versioned_error)?;
-        Self::get_by_id(database, input.id).await
+        Ok(committed_projection)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn update(
         database: &DatabaseRuntime,
         id_value: i64,
@@ -701,10 +746,34 @@ impl ProviderRepository {
         Self::get_by_id(database, id_value).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn bootstrap(
         database: &DatabaseRuntime,
         input: &BootstrapProviderInput,
     ) -> DbResult<BootstrapProviderResult> {
+        Self::bootstrap_write(database, input, MutationAudit::HistoricalFixture).await
+    }
+
+    pub async fn bootstrap_audited(
+        database: &DatabaseRuntime,
+        input: &BootstrapProviderInput,
+        audit: DatabaseMutationAudit,
+    ) -> DbResult<BootstrapProviderResult> {
+        Self::bootstrap_write(database, input, MutationAudit::Required(audit)).await
+    }
+
+    pub(crate) async fn bootstrap_write(
+        database: &DatabaseRuntime,
+        input: &BootstrapProviderInput,
+        audit: MutationAudit,
+    ) -> DbResult<BootstrapProviderResult> {
+        audit.require(
+            OperationKind::ProviderBootstrap,
+            OperationTarget::Provider {
+                id: input.provider_id,
+            },
+            Some(0),
+        )?;
         let current_time = Utc::now().timestamp_millis();
         input
             .channel_type
@@ -773,6 +842,20 @@ impl ProviderRepository {
                 PersistenceError::ParamInvalid(Some("Channel config version is invalid".into()))
             })?;
         let input = input.clone();
+        let committed_projection = BootstrapProviderResult {
+            provider: aggregate_projection(provider_aggregate.clone()),
+            created_credential: ProviderCredentialSummary {
+                id: input.credential_id,
+                provider_id: input.provider_id,
+                credential_form: input.credential_form,
+                description: input.credential_description.clone(),
+                key_prefix: input.key_prefix.clone(),
+                key_last4: input.key_last4.clone(),
+                is_enabled: true,
+                created_at: current_time,
+                updated_at: current_time,
+            },
+        };
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
@@ -847,33 +930,54 @@ impl ProviderRepository {
                         )
                         .await
                         .map_err(PersistenceError::from)?;
+                        append_mutation_audit!(conn, audit);
                         Ok::<(), PersistenceError>(())
                     })
                 })
             })
             .await?;
 
-        let provider = Self::get_by_id(database, input.provider_id).await?;
-        let created_credential =
-            ProviderApiKeyRepository::list_summaries_by_provider_id(database, input.provider_id)
-                .await?
-                .into_iter()
-                .find(|credential| credential.id == input.credential_id)
-                .ok_or_else(|| {
-                    PersistenceError::InternalServerError(Some(
-                        "Provider bootstrap Credential projection is missing".to_string(),
-                    ))
-                })?;
-        Ok(BootstrapProviderResult {
-            provider,
-            created_credential,
-        })
+        Ok(committed_projection)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn delete_with_dependents(
         database: &DatabaseRuntime,
         target_id_value: i64,
     ) -> Result<ProviderDeleteResult, ProviderDeleteError> {
+        Self::delete_with_dependents_write(
+            database,
+            target_id_value,
+            MutationAudit::HistoricalFixture,
+        )
+        .await
+    }
+
+    pub async fn delete_with_dependents_audited(
+        database: &DatabaseRuntime,
+        target_id_value: i64,
+        audit: DatabaseMutationAudit,
+    ) -> Result<ProviderDeleteResult, ProviderDeleteError> {
+        Self::delete_with_dependents_write(
+            database,
+            target_id_value,
+            MutationAudit::Required(audit),
+        )
+        .await
+    }
+
+    pub(crate) async fn delete_with_dependents_write(
+        database: &DatabaseRuntime,
+        target_id_value: i64,
+        audit: MutationAudit,
+    ) -> Result<ProviderDeleteResult, ProviderDeleteError> {
+        audit.require(
+            OperationKind::ProviderDelete,
+            OperationTarget::Provider {
+                id: target_id_value,
+            },
+            None,
+        )?;
         let now = Utc::now().timestamp_millis();
         database
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
@@ -1033,6 +1137,7 @@ impl ProviderRepository {
                         )
                         .await
                         .map_err(PersistenceError::from)?;
+                        append_mutation_audit!(conn, audit);
                         Ok(ProviderDeleteResult {
                             updated,
                             affected_models: affected_models
@@ -1048,6 +1153,7 @@ impl ProviderRepository {
     }
 
     /// Soft deletes a provider record by setting `deleted_at` to the current time and `is_enabled` to false.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn delete(
         database: &DatabaseRuntime,
         target_id_value: i64,

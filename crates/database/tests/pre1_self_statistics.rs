@@ -204,7 +204,11 @@ fn source_snapshot(
 ) -> std::collections::BTreeMap<String, (Vec<String>, Vec<String>)> {
     login::source_graph(database)
         .into_iter()
-        .filter(|(table, _)| !table.starts_with("statistics_"))
+        .filter(|(table, _)| {
+            !table.starts_with("statistics_")
+                && !table.starts_with("operation_audit")
+                && !table.starts_with("operations_")
+        })
         .collect()
 }
 
@@ -216,12 +220,12 @@ async fn assert_upgrade_and_rebuild(database: &TestDatabase) {
     let before = source_snapshot(database);
     start(database).unwrap();
     database.refresh_statistics_schema_boundary();
-    assert_eq!(STATISTICS_SCHEMA_EPOCH, 2);
-    assert_eq!(database.statistics_schema_epoch(), 2);
-    assert_eq!(baseline::markers(database).len(), 22);
+    assert_eq!(STATISTICS_SCHEMA_EPOCH, 3);
+    assert_eq!(database.statistics_schema_epoch(), 3);
+    assert_eq!(baseline::markers(database).len(), 25);
     assert_eq!(
         baseline::markers(database).last().unwrap(),
-        "20261001130000"
+        "20261004090000"
     );
     assert_eq!(source_snapshot(database), before);
     assert_eq!(
@@ -281,7 +285,7 @@ async fn assert_upgrade_and_rebuild(database: &TestDatabase) {
         );
     }
     assert_eq!(source_snapshot(database), before);
-    // The production V20/terminal and immutable USD writers now publish epoch 2.
+    // The production V20/terminal and immutable USD writers now publish epoch 3.
     let profile = CatalogV2Repository::get_accounting_profile(database, 42)
         .await
         .unwrap();
@@ -304,10 +308,10 @@ async fn assert_upgrade_and_rebuild(database: &TestDatabase) {
     assert_eq!(
         marker,
         [
-            "MONEY:VALUATION_SOURCE:2",
-            "MONEY:WALLET_SOURCE:2",
-            "REQUEST:NONE:2",
-            "USAGE:NONE:2"
+            "MONEY:VALUATION_SOURCE:3",
+            "MONEY:WALLET_SOURCE:3",
+            "REQUEST:NONE:3",
+            "USAGE:NONE:3"
         ]
     );
     QueryV2Repository::ensure_usd_projection(database, 2002, NOW + 200)
@@ -318,7 +322,7 @@ async fn assert_upgrade_and_rebuild(database: &TestDatabase) {
             database,
             "SELECT amount_kind||':'||CAST(schema_epoch AS TEXT) AS value FROM statistics_ingest_state WHERE request_record_id=2002 AND amount_kind IN ('VALUATION_USD','WALLET_USD') ORDER BY amount_kind"
         ),
-        ["VALUATION_USD:2", "WALLET_USD:2"]
+        ["VALUATION_USD:3", "WALLET_USD:3"]
     );
     let after_native = source_snapshot(database);
     drain(database, 2).await;
@@ -539,7 +543,7 @@ async fn assert_migration_rollback(database: &TestDatabase) {
         .unwrap();
     start(database).unwrap();
     database.refresh_statistics_schema_boundary();
-    assert_eq!(database.statistics_schema_epoch(), 2);
+    assert_eq!(database.statistics_schema_epoch(), 3);
     assert_eq!(
         StatisticsRepository::projection_status(database)
             .await
@@ -685,7 +689,7 @@ async fn assert_frozen_logical_order_and_missing_primary(database: &TestDatabase
 async fn assert_empty_current(database: &TestDatabase) {
     start(database).unwrap();
     database.refresh_statistics_schema_boundary();
-    assert_eq!(baseline::markers(database).len(), 22);
+    assert_eq!(baseline::markers(database).len(), 25);
     let before = StatisticsRepository::projection_status(database)
         .await
         .unwrap();

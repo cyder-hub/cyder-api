@@ -20,6 +20,7 @@ export type ArtifactContentErrorKind =
   | "missing"
   | "corrupt"
   | "storage-unavailable"
+  | "audit-unavailable"
   | "evidence-inconsistent"
   | "content";
 
@@ -400,6 +401,11 @@ export function artifactContentErrorPresentation(
       return {
         kind: "evidence-inconsistent",
         message: translate("recordPage.payload.errors.evidenceInconsistent"),
+      };
+    case 1312:
+      return {
+        kind: "audit-unavailable",
+        message: translate("recordPage.payload.errors.auditUnavailable"),
       };
     default:
       return {

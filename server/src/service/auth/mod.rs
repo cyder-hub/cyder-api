@@ -4,6 +4,7 @@ mod authorization;
 mod credentials;
 pub(crate) mod password;
 mod security;
+mod self_security;
 mod sessions;
 mod tokens;
 mod totp;
@@ -208,6 +209,7 @@ impl LoginProtection {
 
 #[derive(Clone)]
 pub(crate) struct AuthService {
+    operation_audit: Arc<crate::service::operation_audit::OperationAuditService>,
     database: Arc<DatabaseRuntime>,
     password_engine: Arc<PasswordEngine>,
     protection: Arc<Mutex<LoginProtection>>,
@@ -249,6 +251,14 @@ impl AuthService {
         service
     }
 
+    pub(crate) fn with_operation_audit(
+        mut self,
+        audit: Arc<crate::service::operation_audit::OperationAuditService>,
+    ) -> Self {
+        self.operation_audit = audit;
+        self
+    }
+
     pub(crate) fn with_user_model_access(mut self, access: Arc<UserModelAccessService>) -> Self {
         self.user_model_access = Some(access);
         self
@@ -263,7 +273,11 @@ impl AuthService {
         now: Clock,
     ) -> Self {
         let seconds = Arc::clone(&now);
+        let operation_audit = Arc::new(
+            crate::service::operation_audit::OperationAuditService::new(Arc::clone(&database)),
+        );
         Self {
+            operation_audit,
             database,
             password_engine: Arc::new(PasswordEngine::new()),
             protection: Arc::new(Mutex::new(LoginProtection::default())),

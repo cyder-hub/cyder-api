@@ -2,9 +2,12 @@ use super::*;
 use crate::service::admin::model::import_models::{
     IMPORT_REQUEST_BYTES, ImportModelsRequest, ImportModelsResponse,
 };
+use crate::service::operation_audit::VerifiedOperationActor;
+use axum::Extension;
 
 async fn import(
     State(state): State<Arc<AppState>>,
+    Extension(actor): Extension<VerifiedOperationActor>,
     Path(id): Path<i64>,
     request: Result<Json<ImportModelsRequest>, JsonRejection>,
 ) -> Result<HttpResult<ImportModelsResponse>, ManagerApiError> {
@@ -20,9 +23,8 @@ async fn import(
     let result = state
         .admin()
         .model
-        .import_models(id, request)
-        .await
-        .map_err(|message| ManagerApiError::ParamInvalid(Some(message.into())))?;
+        .import_models_audited(&actor, id, request)
+        .await?;
     Ok(HttpResult::new(result))
 }
 

@@ -187,3 +187,14 @@ export function safeFxProviderErrorKey(code: string | null): string | null {
       return code ? "fxRatePage.providerErrors.UNKNOWN" : null;
   }
 }
+
+export function committedFxSourceRevision(error: unknown): number | null {
+  if (!error || typeof error !== "object") return null;
+  const response = (error as { response?: { status?: unknown; data?: unknown } }).response;
+  if (response?.status !== 503 || !response.data || typeof response.data !== "object") return null;
+  const data = response.data as { code?: unknown; symbol?: unknown; committed?: unknown; resource?: { type?: unknown; revision?: unknown } };
+  if (data.code !== 1527 || data.symbol !== "FX_SOURCE_COMMITTED_FOLLOWUP_FAILED" || data.committed !== true
+    || data.resource?.type !== "FX_SOURCE") return null;
+  const revision = data.resource.revision;
+  return typeof revision === "number" && Number.isSafeInteger(revision) && revision >= 0 ? revision : null;
+}

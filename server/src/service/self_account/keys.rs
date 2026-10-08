@@ -13,7 +13,7 @@ use crate::{
     config::DownstreamSecretMode,
     service::{
         secret_encryption::{EncryptedSecret, SecretDomain, SensitiveSecret},
-        user_keys::UserKeyCommandError,
+        user_keys::{KeyCommandSource, UserKeyCommandError},
     },
 };
 
@@ -98,7 +98,8 @@ impl From<UserKeyCommandError> for SelfKeyError {
             }
             UserKeyCommandError::Repository(_)
             | UserKeyCommandError::Policy(_)
-            | UserKeyCommandError::Persistence(_) => Self::Unavailable,
+            | UserKeyCommandError::Persistence(_)
+            | UserKeyCommandError::Audit(_) => Self::Unavailable,
         }
     }
 }
@@ -169,13 +170,15 @@ impl SelfAccountService {
     ) -> Result<SelfKeyIssued, SelfKeyError> {
         let service = self.clone();
         let user_id = subject.user_id();
-        tokio::spawn(async move { service.issue_key_owned(user_id, input).await })
+        let source = KeyCommandSource::personal(subject);
+        tokio::spawn(async move { service.issue_key_owned(source, user_id, input).await })
             .await
             .map_err(|_| SelfKeyError::Unavailable)?
     }
 
     async fn issue_key_owned(
         &self,
+        source: KeyCommandSource,
         user_id: i64,
         input: CreateSelfKey,
     ) -> Result<SelfKeyIssued, SelfKeyError> {
@@ -200,7 +203,8 @@ impl SelfAccountService {
         );
         let key = self
             .key_commands
-            .issue(
+            .issue_with_source(
+                source,
                 CreateUserKeyInput {
                     user_id,
                     name: input.name,
@@ -228,9 +232,10 @@ impl SelfAccountService {
         self.owned_key(subject, key_id).await?;
         let service = self.clone();
         let user_id = subject.user_id();
+        let source = KeyCommandSource::personal(subject);
         tokio::spawn(async move {
             service
-                .rotate_key_owned(user_id, key_id, expected_revision)
+                .rotate_key_owned(source, user_id, key_id, expected_revision)
                 .await
         })
         .await
@@ -239,6 +244,7 @@ impl SelfAccountService {
 
     async fn rotate_key_owned(
         &self,
+        source: KeyCommandSource,
         user_id: i64,
         key_id: i64,
         expected_revision: i64,
@@ -263,7 +269,14 @@ impl SelfAccountService {
         );
         let key = self
             .key_commands
-            .replace_credential(user_id, key_id, expected_revision, &issuance, now_ms)
+            .replace_credential_with_source(
+                source,
+                user_id,
+                key_id,
+                expected_revision,
+                &issuance,
+                now_ms,
+            )
             .await
             .map_err(SelfKeyError::from)?;
         Ok(SelfKeyIssued {
@@ -281,10 +294,12 @@ impl SelfAccountService {
         self.owned_key(subject, key_id).await?;
         let service = self.clone();
         let user_id = subject.user_id();
+        let source = KeyCommandSource::personal(subject);
         tokio::spawn(async move {
             service
                 .key_commands
-                .revoke(
+                .revoke_with_source(
+                    source,
                     user_id,
                     key_id,
                     expected_revision,

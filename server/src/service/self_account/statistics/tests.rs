@@ -13,6 +13,7 @@ fn subject(user_id: i64, epoch: &str) -> SelfSubject {
             is_enabled: true,
         },
         credential_epoch: epoch.into(),
+        session_id: 1,
     }
 }
 

@@ -35,6 +35,7 @@ pub(crate) struct WorkerPolicy {
     pub(crate) fx_rate: bool,
     pub(crate) credit_replenishment: bool,
     pub(crate) credit_runtime: bool,
+    pub(crate) operations: bool,
 }
 
 #[cfg(test)]
@@ -44,12 +45,14 @@ impl Default for WorkerPolicy {
             fx_rate: false,
             credit_replenishment: false,
             credit_runtime: false,
+            operations: false,
         }
     }
 }
 
 pub(crate) struct AppLifecycle {
     registry: WorkerRegistry,
+    operations_control: Arc<crate::service::operations::control::OperationsControl>,
     policy: WorkerPolicy,
     supervisor: Arc<TaskSupervisor>,
     task_reporters: Mutex<[Option<TaskReporter>; TASK_COUNT]>,
@@ -93,6 +96,7 @@ impl AppLifecycle {
         let (state_sender, _) = tokio::sync::watch::channel(state.snapshot());
         Self {
             registry: WorkerRegistry::new(),
+            operations_control: Arc::new(Default::default()),
             policy,
             supervisor: TaskSupervisor::new(),
             task_reporters: Mutex::new(std::array::from_fn(|_| None)),
@@ -103,6 +107,11 @@ impl AppLifecycle {
         }
     }
 
+    pub(crate) fn operations_control(
+        &self,
+    ) -> Arc<crate::service::operations::control::OperationsControl> {
+        Arc::clone(&self.operations_control)
+    }
     pub(crate) fn register_task(
         &self,
         task_id: TaskId,
@@ -161,13 +170,20 @@ impl AppLifecycle {
     }
 
     fn begin_shutdown_at(&self, cause: ShutdownCause, now: tokio::time::Instant) -> ShutdownCause {
-        let transition = self
-            .state
-            .lock()
-            .expect("lifecycle state mutex should not be poisoned")
-            .accept_cause(cause, now);
+        let transition = {
+            let mut state = self
+                .state
+                .lock()
+                .expect("lifecycle state mutex should not be poisoned");
+            let transition = state.accept_cause(cause, now);
+            if transition.started {
+                self.operations_control.request_stop();
+            }
+            transition
+        };
         if transition.started {
             self.supervisor.request_stop();
+            self.registry.request_stop();
         }
         self.publish_transition(transition, now);
         transition
@@ -481,6 +497,7 @@ mod tests {
                 "request_evidence_finalization",
                 "request_record_drain",
                 "cost_analysis_rebuild",
+                "operations_owners",
                 "periodic_workers",
                 "database_runtime",
             ]
@@ -777,3 +794,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod operations_tests;

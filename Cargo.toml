@@ -33,3 +33,11 @@ thiserror = "2.0.18"
 url = "2.5.7"
 uuid = { version = "1.20.0", features = ["v4"] }
 zeroize = "1.8.2"
+
+# Keep the embedded SQL engine optimized in development and capacity tests;
+# Rust application code retains the profile's normal debug settings.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+
+[profile.test.package.libsqlite3-sys]
+opt-level = 3

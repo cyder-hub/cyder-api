@@ -41,6 +41,9 @@ pub(crate) const USER_CONSOLE_PHASE2_VERSION: &str = "20260929120000";
 pub(crate) const SENSITIVE_CONTENT_VERSION: &str = "20260930120000";
 pub(crate) const USER_ROLES_VERSION: &str = "20261001120000";
 pub(crate) const SELF_STATISTICS_VERSION: &str = "20261001130000";
+pub(crate) const OPERATION_AUDIT_VERSION: &str = "20261002090000";
+pub(crate) const OPERATIONS_STATISTICS_VERSION: &str = "20261003100000";
+pub(crate) const OPERATIONS_NOTIFICATIONS_VERSION: &str = "20261004090000";
 pub(crate) const SQLITE_R102_MIGRATIONS: EmbeddedMigrations =
     embed_migrations!("migrations/sqlite_r102");
 pub(crate) const POSTGRES_R102_MIGRATIONS: EmbeddedMigrations =
@@ -86,6 +89,9 @@ enum MigrationState {
     UserConsole,
     SensitiveContent,
     UserRoles,
+    SelfStatistics,
+    OperationAudit,
+    OperationsStatistics,
     Current,
 }
 
@@ -99,7 +105,7 @@ impl fmt::Display for MigrationRegistrationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} database has an unknown or non-contiguous migration registration {:?}; expected an empty registration or a prefix of [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}]",
+            "{} database has an unknown or non-contiguous migration registration {:?}; expected an empty registration or a prefix of [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}]",
             self.backend,
             self.versions,
             R101_BASELINE_VERSION,
@@ -123,7 +129,10 @@ impl fmt::Display for MigrationRegistrationError {
             USER_CONSOLE_PHASE2_VERSION,
             SENSITIVE_CONTENT_VERSION,
             USER_ROLES_VERSION,
-            SELF_STATISTICS_VERSION
+            SELF_STATISTICS_VERSION,
+            OPERATION_AUDIT_VERSION,
+            OPERATIONS_STATISTICS_VERSION,
+            OPERATIONS_NOTIFICATIONS_VERSION
         )
     }
 }
@@ -177,7 +186,13 @@ fn classify_versions(
         (USER_CONSOLE_PHASE2_VERSION, MigrationState::UserConsole),
         (SENSITIVE_CONTENT_VERSION, MigrationState::SensitiveContent),
         (USER_ROLES_VERSION, MigrationState::UserRoles),
-        (SELF_STATISTICS_VERSION, MigrationState::Current),
+        (SELF_STATISTICS_VERSION, MigrationState::SelfStatistics),
+        (OPERATION_AUDIT_VERSION, MigrationState::OperationAudit),
+        (
+            OPERATIONS_STATISTICS_VERSION,
+            MigrationState::OperationsStatistics,
+        ),
+        (OPERATIONS_NOTIFICATIONS_VERSION, MigrationState::Current),
     ];
     if versions.len() > CHAIN.len()
         || versions
@@ -270,11 +285,14 @@ fn require_supported_origin(state: MigrationState) -> MigrationBootstrapResult {
             | MigrationState::UserConsole
             | MigrationState::SensitiveContent
             | MigrationState::UserRoles
+            | MigrationState::SelfStatistics
+            | MigrationState::OperationAudit
+            | MigrationState::OperationsStatistics
             | MigrationState::Current
     ) {
         Ok(())
     } else {
-        Err(std::io::Error::other("Current migration requires an empty database or the exact 16-, 17-, 18-, 19-, 20-, 21-, or 22-step registration").into())
+        Err(std::io::Error::other("Current migration requires an empty database or the exact 16-, 17-, 18-, 19-, 20-, 21-, 22-, 23-, 24-, or 25-step registration").into())
     }
 }
 
@@ -295,7 +313,9 @@ pub(crate) fn run_sqlite_migrations_with_generator_and_currency(
     if origin == MigrationState::SourceCurrent {
         user_foundation::preflight_sqlite(connection)?;
     }
-    connection.batch_execute("PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON;")?;
+    // Source migrations must retarget references when replacing USD tables.
+    // The User migrations instead preserve references to their final names.
+    connection.batch_execute("PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = OFF;")?;
     let result = connection.transaction::<_, Box<dyn Error + Send + Sync>, _>(|tx| {
         let pending = tx.pending_migrations(SQLITE_R102_MIGRATIONS)?;
         for migration in &pending {
@@ -303,6 +323,7 @@ pub(crate) fn run_sqlite_migrations_with_generator_and_currency(
                 tx.run_migration(migration.as_ref())?;
             }
         }
+        tx.batch_execute("PRAGMA legacy_alter_table = ON;")?;
         if sqlite_migration_state(tx)? == MigrationState::SourceCurrent {
             let keys = user_foundation::preflight_sqlite(tx)?;
             user_foundation::prepare_sqlite_map(tx, &keys, generator)?;
@@ -362,6 +383,37 @@ pub(crate) fn run_sqlite_migrations_with_generator_and_currency(
                 .find(|migration| migration.name().version().to_string() == SELF_STATISTICS_VERSION)
                 .ok_or_else(|| {
                     std::io::Error::other("Self statistics migration asset is missing")
+                })?;
+            tx.run_migration(migration.as_ref())?;
+        }
+        if sqlite_migration_state(tx)? == MigrationState::SelfStatistics {
+            let migration = pending
+                .iter()
+                .find(|migration| migration.name().version().to_string() == OPERATION_AUDIT_VERSION)
+                .ok_or_else(|| {
+                    std::io::Error::other("Operation audit migration asset is missing")
+                })?;
+            tx.run_migration(migration.as_ref())?;
+        }
+        if sqlite_migration_state(tx)? == MigrationState::OperationAudit {
+            let migration = pending
+                .iter()
+                .find(|migration| {
+                    migration.name().version().to_string() == OPERATIONS_STATISTICS_VERSION
+                })
+                .ok_or_else(|| {
+                    std::io::Error::other("Operations statistics migration asset is missing")
+                })?;
+            tx.run_migration(migration.as_ref())?;
+        }
+        if sqlite_migration_state(tx)? == MigrationState::OperationsStatistics {
+            let migration = pending
+                .iter()
+                .find(|migration| {
+                    migration.name().version().to_string() == OPERATIONS_NOTIFICATIONS_VERSION
+                })
+                .ok_or_else(|| {
+                    std::io::Error::other("Operations notifications migration asset is missing")
                 })?;
             tx.run_migration(migration.as_ref())?;
         }
@@ -463,6 +515,37 @@ pub(crate) fn run_postgres_migrations_with_generator_and_currency(
                 .find(|migration| migration.name().version().to_string() == SELF_STATISTICS_VERSION)
                 .ok_or_else(|| {
                     std::io::Error::other("Self statistics migration asset is missing")
+                })?;
+            tx.run_migration(migration.as_ref())?;
+        }
+        if postgres_migration_state(tx)? == MigrationState::SelfStatistics {
+            let migration = pending
+                .iter()
+                .find(|migration| migration.name().version().to_string() == OPERATION_AUDIT_VERSION)
+                .ok_or_else(|| {
+                    std::io::Error::other("Operation audit migration asset is missing")
+                })?;
+            tx.run_migration(migration.as_ref())?;
+        }
+        if postgres_migration_state(tx)? == MigrationState::OperationAudit {
+            let migration = pending
+                .iter()
+                .find(|migration| {
+                    migration.name().version().to_string() == OPERATIONS_STATISTICS_VERSION
+                })
+                .ok_or_else(|| {
+                    std::io::Error::other("Operations statistics migration asset is missing")
+                })?;
+            tx.run_migration(migration.as_ref())?;
+        }
+        if postgres_migration_state(tx)? == MigrationState::OperationsStatistics {
+            let migration = pending
+                .iter()
+                .find(|migration| {
+                    migration.name().version().to_string() == OPERATIONS_NOTIFICATIONS_VERSION
+                })
+                .ok_or_else(|| {
+                    std::io::Error::other("Operations notifications migration asset is missing")
                 })?;
             tx.run_migration(migration.as_ref())?;
         }
@@ -827,6 +910,9 @@ mod tests {
                 SENSITIVE_CONTENT_VERSION,
                 USER_ROLES_VERSION,
                 SELF_STATISTICS_VERSION,
+                OPERATION_AUDIT_VERSION,
+                OPERATIONS_STATISTICS_VERSION,
+                OPERATIONS_NOTIFICATIONS_VERSION,
             ];
             assert_eq!(
                 classify_versions(
@@ -849,6 +935,17 @@ mod tests {
                 )
                 .unwrap(),
                 MigrationState::UserRoles
+            );
+            assert_eq!(
+                classify_versions(
+                    backend,
+                    current[..22]
+                        .iter()
+                        .map(|version| (*version).to_owned())
+                        .collect()
+                )
+                .unwrap(),
+                MigrationState::SelfStatistics
             );
             assert_eq!(
                 classify_versions(backend, current.into_iter().map(str::to_owned).collect())

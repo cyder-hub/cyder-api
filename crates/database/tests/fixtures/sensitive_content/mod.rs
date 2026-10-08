@@ -83,7 +83,7 @@ pub fn user_id(database: &TestDatabase) -> i64 {
 pub async fn current(database: &TestDatabase) {
     install(database, 19).await;
     drop(start(database).unwrap());
-    assert_eq!(markers(database).len(), 22);
+    assert_eq!(markers(database).len(), 25);
 }
 
 pub async fn assert_upgrade(database: &TestDatabase) {
@@ -91,8 +91,8 @@ pub async fn assert_upgrade(database: &TestDatabase) {
     let before = previous::source_graph(database);
     drop(start(database).unwrap());
     let markers = markers(database);
-    assert_eq!(markers.len(), 22);
-    assert_eq!(markers.last().unwrap(), "20261001130000");
+    assert_eq!(markers.len(), 25);
+    assert_eq!(markers.last().unwrap(), "20261004090000");
     let after = previous::source_graph(database);
     for (table, snapshot) in &before {
         if table.starts_with("statistics_") {
@@ -134,5 +134,5 @@ pub async fn assert_rollback(database: &TestDatabase) {
         .await
         .unwrap();
     drop(start(database).unwrap());
-    assert_eq!(markers(database).len(), 22);
+    assert_eq!(markers(database).len(), 25);
 }

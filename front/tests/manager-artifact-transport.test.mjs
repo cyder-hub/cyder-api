@@ -219,11 +219,12 @@ test("non-recoverable and second 401 responses become bounded typed preflight er
     assert.equal(auth.calls.recover, responses.length === 2 ? 1 : 0);
   }
 
-  for (const code of [1303, 1304, 1305, 1306, 1307, 1308, 1309, 1311]) {
-    const { transport } = transportWith(async () => jsonErrorResponse(code, 409));
+  for (const code of [1303, 1304, 1305, 1306, 1307, 1308, 1309, 1311, 1312]) {
+    const status = code === 1312 ? 503 : 409;
+    const { transport } = transportWith(async () => jsonErrorResponse(code, status));
     await assert.rejects(readAll(transport, 0), (error) => {
       assert.equal(error.kind, "preflight");
-      assert.equal(error.status, 409);
+      assert.equal(error.status, status);
       assert.equal(error.code, code);
       assert.equal(error.serverMessage, `manager error ${code}`);
       return true;

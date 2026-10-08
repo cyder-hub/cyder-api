@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { toastController } from "@/services/uiFeedback";
 import type { ManualFxRatePayload } from "@/services/types";
 import {
-  getFxHttpErrorCode,
+  committedFxSourceRevision, getFxHttpErrorCode,
   safeFxProviderErrorKey,
 } from "./composables/fxRateState";
 import { useFxRateData } from "./composables/useFxRateData";
@@ -59,6 +59,7 @@ async function revealTargetFact(reload: boolean) {
 }
 
 function safeMutationError(error: unknown): string {
+  if (committedFxSourceRevision(error) !== null) return t("fxRatePage.errors.sourceSavedFollowupFailed");
   switch (getFxHttpErrorCode(error)) {
     case 1522:
       return t("fxRatePage.errors.validation");

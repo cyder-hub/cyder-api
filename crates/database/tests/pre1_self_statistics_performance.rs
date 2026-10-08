@@ -16,13 +16,13 @@ async fn run(backend: fixture::Backend) {
 }
 
 #[tokio::test]
-#[ignore = "fixed million-request SQLite personal-statistics capacity acceptance"]
+#[ignore = "retired: million-scale verification is no longer required; explicitly skip (2026-10-04)"]
 async fn sqlite_personal_statistics_million_requests_and_twenty_read_budget() {
     run(fixture::Backend::Sqlite).await;
 }
 
 #[tokio::test]
-#[ignore = "requires explicit dedicated loopback PostgreSQL 17 capacity database"]
+#[ignore = "retired: million-scale verification is no longer required; explicitly skip (2026-10-04)"]
 async fn postgres17_personal_statistics_million_requests_and_twenty_read_budget() {
     run(fixture::Backend::Postgres).await;
 }

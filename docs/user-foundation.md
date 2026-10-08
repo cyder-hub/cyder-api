@@ -153,8 +153,11 @@ missing User/Key returns `1002`; username, Key name/credential, revision or
 wallet-operation conflicts return `1101` (HTTP 400); a credential that
 cannot be revealed returns `1004` (HTTP 409). Authentication and
 reauthentication failures use the Manager auth contract. The server can report
-a committed User mutation whose runtime publication failed as code `1200`;
-operator recovery must inspect current User state before retrying a command.
+a known committed account command whose result cannot be returned as code `1547`,
+a wallet receipt as `1548`, a replenishment plan as `1549`, and a subordinate Key
+as `1550` (HTTP 503, `committed=true`, stable owner/resource IDs and actual
+revision). Operator recovery reads the saved resource before a new command;
+creation and secret-producing commands are never automatically replayed.
 
 The global `/ai/manager/api/api_key` and
 `/ai/manager/api/credit-accounts` trees remain closed historical routes. Their former OpenAPI
@@ -240,7 +243,7 @@ The source-only migration chain rejects a database with the step-17 marker.
 Start the new binary on the candidate after migration; verify User/Key counts,
 wallet balances, a Key-authenticated balance read, User admission and an exact
 settlement, Request Record attribution, and User statistics. Monitor Evidence
-Writer, statistics pending count, runtime governance and the fixed 11-task
+Writer, statistics pending count, runtime governance and the fixed 13-task
 Supervisor. Test the new proxy routes before reopening traffic. The
 [capacity report](capacity-acceptance.md) records a one-million-row,
 20-request/s SQLite and PostgreSQL 17 rehearsal, including shared User
@@ -256,3 +259,75 @@ old backup over them; recovery then requires a separately validated repair
 that preserves those facts. The rehearsal used disposable local SQLite and
 loopback PostgreSQL 17 only; it did not migrate production data. See
 [Backend architecture](backend-architecture.md) for owner boundaries.
+
+管理账号和组写入的操作记录与各自业务事务原子提交。角色变更及管理 TOTP
+清除保留实际提交的业务 revision 和 credential revision；密码命令记录其
+credential revision。密码、epoch、审批票据、TOTP 材料和恢复码不进入记录。
+管理身份的本人密码、TOTP、恢复及全会话撤销只记录自己的 SELF 操作，普通
+User 自助和登录仍不进入全站管理审计。共享仓储在事务内再次核对当前归属及
+角色，不能选择普通 User 来源绕过管理记录。
+
+账号创建或更新返回 `503 / 1547 USER_COMMITTED_RESULT_UNAVAILABLE` 时，
+`committed=true` 和 `resource` 给出已保存的 User ID 与业务 revision。按该 ID
+读取当前状态后再执行新命令，不自动重放创建。创建的一次性密码未取回时，
+由管理员显式重置密码后交付。角色/TOTP 命令继续使用各自既有的双 revision
+回执及已提交/未知结果分类。
+
+管理 Key 生命周期、全局数量策略、User 钱包调整及补充计划均要求服务器当前
+授权来源，在实际业务事务内追加操作记录。个人 Key 的 create/rotate/revoke
+仍使用当前本人 User、session 和 credential epoch，三种角色都不把个人 Key
+自助扩成全站管理审计；共享仓储在写事务内再次核对活跃会话和原归属。
+
+钱包证据从账户锁内的真实收据绑定 operation UUID、操作、请求金额、实际
+变动和币种；不保存自由 reason。同 operation_id 的重放保留原收据，不再
+追加金融事实或第二次 COMMITTED。新零变动收据照实记录 0 和原余额 revision，
+不伪造账本款项。计划启用的原补充周期、PERIODIC_GRANT 和余额投影仍与计划、
+审计同事务，定时补充执行不冒充管理员命令。管理 HTTP 响应取消后，原 owner
+继续完成已接纳变更、实际发布及已知审计阶段；发布/读回失败只返回已保存回执。
+
+管理端上游凭据及 User Key reveal 保留本人一次性 Secret governance 审批。
+资源归属验证后，先持久提交 `READ_STARTED`，再解密并释放响应；保存请求/
+响应 Artifact 的正文与下载也必须先记访问，再打开对象。审计不可用时不返回
+Secret 或保存正文（Artifact 返回 HTTP 503/code 1312）；普通元数据查询不扩成
+敏感正文访问。记录只包含封闭类别和稳定目标身份，不复制正文、凭据或对象路径。
+`READ_COMPLETED` 只表示服务端已输出全部响应字节；Artifact 还须通过完整性
+验证和实际状态写回；PARTIAL capture 仍表示部分保存，不因此变为原始全文完整。
+它不证明客户端完整收取或人工阅读。响应提前丢弃、实际
+断连、对象打开/读取/校验/写回失败追加 `READ_INTERRUPTED`；终态追加失败保留
+`READ_STARTED`。HEAD 不消费正文，不能据此记录完整读取。读取不宣称并发变化的
+Key 元数据/凭据版本已经冻结。
+
+正式诊断、Provider 连接检查、主动 FX 刷新以及管理端统计/费用修复和 USD 回填，
+均须在真实执行前提交 `STARTED`。授权角色、消费 Key 与其 User 所有权仍由
+现行合同决定；已保存配置检查复用正式诊断，临时检查只增加操作阶段，不生成
+请求或金融证据。计划、发现和 dry-run 不记录虚构的管理变更。已知结果追加
+`SUCCEEDED` 或封闭原因的 `FAILED`；取消或不确定结果追加 `UNKNOWN`。终态
+写回失败保留 `STARTED`，下次启动只追加 `UNKNOWN`，不重跑原管理命令。
+统计/费用修复保留全部源事实、钱包和账本，仅使用既有 owner 重建派生数据；
+USD 回填的既有派生数据恢复不由审计编排接管。
+
+诊断消费身份设置与实际 selector/revision、`COMMITTED` 同事务，每次接受的
+重复选择仍递增 revision。该设置由执行时读取的权威单例生效。保存后的元数据
+读回失败返回 `503 / 1236 MODEL_DIAGNOSTIC_SETTINGS_COMMITTED_RESULT_UNAVAILABLE`，
+携带 `committed=true` 和已保存 revision；读回当前状态再修改，不自动重放。
+启用自动汇率来源后的即时网络刷新有独立 `FX_REFRESH/STARTED` 屏障；该屏障
+失败时配置仍已保存，沿用 1527 回执且不会开始网络刷新。
+
+管理操作记录查询见 [Operation records OpenAPI](openapi/manager-operation-audit.openapi.yaml)。
+`OperationAuditRead` 只允许 admin/manager 进入只读查询，返回内容仍按当前业务
+`UserOperation` 过滤。manager 可查看获授类别中其他操作者的历史记录；SELF
+记录只限当前本人。账号、钱包、Key 政策、诊断身份选择、通知配置和系统修复
+记录不对 manager 开放，Actor/目标选项、总数、关联筛选及详情均沿用同一 scope。
+已知但不可见 ID 与不存在使用相同 404/1002；不可见父操作链接为 null。
+列表默认 50、最大 100，按发生时间与稳定 ID 倒序游标分页；结果/阶段筛选使用
+当前末阶段。每份列表或选项取同一只读快照，选项各自最多 100 并报告截断，
+不联查 User/Key 管理详情。查询不追加操作命令，不提供编辑、删除或导出。
+钱包摘要的 picos 与 FX 摘要的有理数分子/分母通过十进制整数字符串返回，
+避免浏览器数值舍入；冻结审计载荷及源/金融事实不变。
+
+管理页位于 `/app/admin/operation-records`，admin/manager 使用同一固定导航入口。
+发生时间范围、操作者、操作类型、稳定目标和当前阶段/结果可组合筛选；时间输入
+保持草稿，显式应用后转换为浏览器时区对应的绝对时间，离散筛选即时生效。
+详情展示安全摘要、阶段含义和当前权限允许的父/子操作、请求及资源关联入口。
+账号 ID、角色或启用状态变化会取消旧请求并清空记录、选项、详情、筛选和游标；
+迟到响应不能恢复旧账号的数据，同主体令牌刷新保留当前页面状态。

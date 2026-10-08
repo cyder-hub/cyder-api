@@ -368,6 +368,24 @@ pub fn plans(
                 "unbounded source scan in {case}/{name}: {plan:?}"
             );
         }
+        if matches!(backend, Backend::Postgres)
+            && case == "ThisMonth/short-month-many-buckets"
+            && name == "trend"
+        {
+            assert!(
+                !plan
+                    .iter()
+                    .any(|line| line.contains("Seq Scan on request_record ")
+                        || line.contains("Seq Scan on statistics_self_minute ")),
+                "short-month trend scanned retained history before bucket bounds: {plan:?}"
+            );
+            assert!(
+                plan.iter().any(|line| line.contains("Index Cond:")
+                    && line.contains("bucket_start_ms >=")
+                    && line.contains("bucket_start_ms <")),
+                "short-month trend lacks a bounded time index: {plan:?}"
+            );
+        }
         println!(
             "{}",
             serde_json::json!({"backend":backend.name(),"case":case,"statement":name,"sql":sql,"plan":plan})
@@ -380,6 +398,45 @@ pub async fn run_reads(database: &TestDatabase, backend: Backend, fixture: &Fixt
         "{}",
         serde_json::json!({"backend":backend.name(),"database_version":scalar(database, match backend { Backend::Sqlite => "SELECT sqlite_version() AS value", Backend::Postgres => "SELECT current_setting('server_version')::text AS value"}),"environment":std::env::consts::ARCH,"os":std::env::consts::OS,"cpu":std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default().lines().find(|s|s.starts_with("model name")).unwrap_or("unknown"),"peak_resident_kib":cyder_database::test_support::process_peak_resident_kib()})
     );
+    // The original failure was a short month with hundreds of five-minute
+    // display buckets, unlike the end-of-month ranges below. Keep the same
+    // million facts and independently verify every result under a clipped as_of.
+    let mut short = fixture.clone();
+    short.as_of_ms = chrono::DateTime::parse_from_rfc3339("2026-10-02T06:12:27.123Z")
+        .unwrap()
+        .timestamp_millis();
+    let regression = query(
+        &short,
+        0,
+        SelfStatisticsPreset::ThisMonth,
+        SelfStatisticsFilters::default(),
+    );
+    assert!(regression.buckets.len() > 300);
+    let wanted = expected(&short, &regression);
+    assert!(wanted.totals.requests.total_count().unwrap() > 0);
+    let case = "ThisMonth/short-month-many-buckets";
+    plans(
+        database,
+        backend,
+        case,
+        StatisticsRepository::self_usage_sql_for_test(&regression, AccountCurrency::Usd).unwrap(),
+    );
+    let mut cold = 0.0;
+    let mut times = Vec::new();
+    for sample in 0..=20 {
+        let started = Instant::now();
+        let value = StatisticsRepository::self_usage_snapshot(database, regression.clone())
+            .await
+            .unwrap();
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        snapshot(&value, &regression, &wanted);
+        if sample == 0 {
+            cold = ms;
+        } else {
+            times.push(ms);
+        }
+    }
+    distribution(backend, case, cold, times);
     for preset in SelfStatisticsPreset::ALL {
         for (suffix, filters) in [
             ("all", SelfStatisticsFilters::default()),

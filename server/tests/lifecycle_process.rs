@@ -272,6 +272,7 @@ fn assert_idle_signal_shutdown(signal: i32, signal_name: &str) {
     let mut process = ProcessFixture::spawn(root.path(), &paths.data, &paths.config);
     process.wait_for_log("event=startup.server_started", STARTUP_WATCHDOG);
 
+    assert_thirteen_live_tasks(port);
     let started_at = Instant::now();
     process.signal(signal);
     process.wait_for_log("event=shutdown.started", Duration::from_secs(5));
@@ -289,8 +290,40 @@ fn assert_idle_signal_shutdown(signal: i32, signal_name: &str) {
     assert!(output.contains("phase=EXIT"));
     assert!(output.contains("event=startup.http_server_stopped"));
     assert!(output.contains("event=startup.server_shutdown_complete"));
+    assert_log_has_safe_order(
+        &output,
+        &[
+            "phase=operations_owners",
+            "phase=periodic_workers",
+            "phase=database_runtime",
+        ],
+    );
     assert_log_has_safe_order(&output, &["phase=DRAINING", "phase=EXIT"]);
     assert_no_secret_canary(&output, &[]);
+}
+
+fn assert_thirteen_live_tasks(port: u16) {
+    let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    socket.write_all(format!("GET /metrics HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: text/plain\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
+    let mut text = String::new();
+    socket.take(128 * 1024).read_to_string(&mut text).unwrap();
+    assert!(text.starts_with("HTTP/1.1 200"));
+    let states: Vec<_> = text
+        .lines()
+        .filter(|line| line.starts_with("cyder_api_supervised_task_state{"))
+        .collect();
+    assert_eq!(states.len(), 13);
+    for task in ["ops_event_evaluation", "ops_notification_delivery"] {
+        let line = states
+            .iter()
+            .find(|line| line.contains(&format!("task_id=\"{task}\"")))
+            .unwrap();
+        assert!(line.contains("policy=\"DEGRADABLE\""));
+        assert!(line.contains("state=\"RUNNING\""));
+    }
 }
 
 fn prepare_process_paths(root: &Path, suffix: &str) -> ProcessPaths {
@@ -504,6 +537,7 @@ fn process_config(
             "host: '127.0.0.1'\n",
             "port: {port}\n",
             "log_level: info\n",
+            "prometheus:\n  enabled: true\n",
             "jwt_secret: '{test_jwt_secret}'\n",
             "db_url: '{database}'\n",
             "shutdown:\n",

@@ -12,6 +12,7 @@ import type {
   TransformReasonCode,
   TransformSegment,
 } from "@/services/types";
+import type { OperationsView, OperationsGrouping, OperationsGroupKind, OperationsTrafficSource, OperationsResponseMode, OperationsFailureCategory } from "@/services/types/operationsStatistics";
 
 export type AllValue = "ALL";
 export type NullPredicateValue = "NULL" | "NOT_NULL";
@@ -19,10 +20,19 @@ export type RequestedModelNamespaceFilter = "DIRECT" | "LOGICAL";
 export type RequestedModelVariantFilter = "BASE" | "SUFFIX";
 
 export interface RecordFilters {
+  view: AllValue | OperationsView;
+  grouping: AllValue | OperationsGrouping;
+  group_kind: AllValue | OperationsGroupKind;
+  group_id: string;
+  primary_model_id: string;
+  response_mode: AllValue | OperationsResponseMode;
+  source: AllValue | OperationsTrafficSource;
+  failure_category: AllValue | OperationsFailureCategory;
   request_source: AllValue | "STANDARD" | "ADMIN_DIAGNOSTIC";
   request_id: string;
   client_request_id: string;
   user_id: string;
+  api_key_id: string;
   provider_id: string;
   model_id: string;
   channel_type: AllValue | ChannelType;

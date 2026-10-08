@@ -129,6 +129,17 @@ pub(super) async fn verify(
     let command = json!({"execution_credential":item["execution_credential"]});
     let execute = format!("/api/admin/provider/{provider_id}/diagnostics/execute");
     let before = business_snapshot(db);
+    #[derive(diesel::QueryableByName)]
+    struct AuditId {
+        #[diesel(sql_type = BigInt)]
+        value: i64,
+    }
+    let mut connection = diesel::SqliteConnection::establish(db).unwrap();
+    let last_audit = diesel::sql_query("SELECT COALESCE(MAX(id),0) AS value FROM operation_audit")
+        .get_result::<AuditId>(&mut connection)
+        .unwrap()
+        .value;
+    drop(connection);
     for actor in [user, other_manager, admin] {
         let (status, denied, _) = send(
             router,
@@ -141,11 +152,52 @@ pub(super) async fn verify(
         );
     }
     assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let without_audit = |rows: Vec<String>| {
+        rows.into_iter()
+            .filter(|r| {
+                !r.starts_with("operation_audit:") && !r.starts_with("operation_audit_stage:")
+            })
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        business_snapshot(db),
-        before,
-        "rejected actors cannot write or dispatch"
+        without_audit(business_snapshot(db)),
+        without_audit(before),
+        "foreign credentials cannot change source/business facts or dispatch"
     );
+    #[derive(diesel::QueryableByName)]
+    struct FailureAudit {
+        #[diesel(sql_type = diesel::sql_types::Text)]
+        root: String,
+        #[diesel(sql_type = diesel::sql_types::Text)]
+        stage: String,
+    }
+    let mut connection = diesel::SqliteConnection::establish(db).unwrap();
+    let failures = diesel::sql_query("SELECT a.root_payload AS root,s.stage_payload AS stage FROM operation_audit a JOIN operation_audit_stage s ON s.operation_id=a.id WHERE a.id>$1 ORDER BY a.id,s.sequence")
+        .bind::<BigInt,_>(last_audit).load::<FailureAudit>(&mut connection).unwrap();
+    assert_eq!(
+        failures.len(),
+        2,
+        "only the two authorized actors enter command validation"
+    );
+    let mut roles = std::collections::BTreeSet::new();
+    for failure in failures {
+        let root: Value = serde_json::from_str(&failure.root).unwrap();
+        let stage: Value = serde_json::from_str(&failure.stage).unwrap();
+        assert_eq!(root["kind"], "DIAGNOSTIC_EXECUTE");
+        assert_eq!(root["target"]["requested_id"], provider_id);
+        assert_eq!(root["summary"], json!({"kind":"ATTEMPT"}));
+        assert_eq!(stage["phase"], "FAILED");
+        assert_eq!(stage["result"], "CONFLICT");
+        assert!(stage["request_id"].is_null());
+        roles.insert(root["actor"]["role"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(
+        roles,
+        ["admin".to_owned(), "manager".to_owned()]
+            .into_iter()
+            .collect()
+    );
+    drop(connection);
     let (status, executed, _) = send(
         router,
         request(Method::POST, &execute, Some(manager), Some(command)),

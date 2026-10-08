@@ -25,7 +25,7 @@ async fn postgres17_sensitive_content_migration_cas_envelope_and_immutable_summa
             4..=6 => {
                 fixture::install(&database, phase + 12).await;
                 drop(fixture::start(&database).unwrap());
-                assert_eq!(fixture::markers(&database).len(), 22);
+                assert_eq!(fixture::markers(&database).len(), 25);
                 assert_eq!(
                     fixture::table_count(&database, "user_sensitive_content_policy"),
                     0

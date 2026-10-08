@@ -161,9 +161,9 @@ async fn assert_user_request_reads(database: &TestDatabase) {
     let mut request_sql = format!("BEGIN;
         INSERT INTO request_record(record_id,request_id,user_id,username_snapshot,api_key_id,api_key_version_id,api_key_credential_id,logical_model_id,logical_model_version_id,operation,downstream_protocol,requested_model_name,requested_model_namespace,requested_model_variant,status,terminal_stage,visibility,received_at,persisted_at,total_duration_ms,first_token_after_ms,evidence_schema_version,evidence_content_sha256,canonical_request_sha256)
         VALUES
-        (1001,'00000000-0000-0000-0000-000000001001',{a_user},'reader_a',{a_key},{a_version},{a_credential},40,41,'CONVERSATION','OPENAI','old-logical-public','LOGICAL','BASE','SUCCESS','DOWNSTREAM_DELIVERY','body_started',120000,120010,10,6,20,X'01',X'11'),
-        (1002,'00000000-0000-0000-0000-000000001002',{b_user},'reader_b',{b_key},{b_version},{b_credential},NULL,NULL,'CONVERSATION','OPENAI','other-private-model','PHYSICAL','BASE','ERROR','UPSTREAM','not_visible',119000,119020,20,NULL,20,X'02',X'12'),
-        (1003,'00000000-0000-0000-0000-000000001003',{a_user},'reader_a',{a_key},{a_version},{a_credential},NULL,NULL,'CONVERSATION','OPENAI','old-logical-public','PHYSICAL','BASE','ERROR','UPSTREAM','not_visible',118000,118020,20,NULL,20,X'03',X'13');
+        (1001,'00000000-0000-0000-0000-000000001001',{a_user},'reader_a',{a_key},{a_version},{a_credential},40,41,'CONVERSATION','OPENAI','old-logical-public','LOGICAL','BASE','SUCCESS','DOWNSTREAM_DELIVERY','body_started',120000,120010,10,6,20,X'0101010101010101010101010101010101010101010101010101010101010101',X'1111111111111111111111111111111111111111111111111111111111111111'),
+        (1002,'00000000-0000-0000-0000-000000001002',{b_user},'reader_b',{b_key},{b_version},{b_credential},NULL,NULL,'CONVERSATION','OPENAI','other-private-model','PHYSICAL','BASE','ERROR','UPSTREAM','not_visible',119000,119020,20,NULL,20,X'0202020202020202020202020202020202020202020202020202020202020202',X'1212121212121212121212121212121212121212121212121212121212121212'),
+        (1003,'00000000-0000-0000-0000-000000001003',{a_user},'reader_a',{a_key},{a_version},{a_credential},NULL,NULL,'CONVERSATION','OPENAI','old-logical-public','PHYSICAL','BASE','ERROR','UPSTREAM','not_visible',118000,118020,20,NULL,20,X'0303030303030303030303030303030303030303030303030303030303030303',X'1313131313131313131313131313131313131313131313131313131313131313');
         INSERT INTO request_record_detail(request_record_id,downstream_route_id,upstream_outcome,actual_response_mode,error_summary)
         VALUES(1001,'openai.chat','SUCCEEDED','NON_STREAMING',NULL),(1002,'openai.chat','FAILED','NON_STREAMING','SECRET_UPSTREAM_ERROR'),(1003,'openai.chat','FAILED','NON_STREAMING','SECRET_A_UPSTREAM_ERROR');
         INSERT INTO request_execution_component(request_record_id,component_ordinal,component_role,billing_scene,provider_id,provider_version_id,model_id,model_version_id,public_name,upstream_model_name,billing_profile_id,billing_profile_version_id,producer_profile,usage_finality)
@@ -175,7 +175,7 @@ async fn assert_user_request_reads(database: &TestDatabase) {
         INSERT INTO request_usage_quantity(request_record_id,component_ordinal,quantity_ordinal,measure,direction,modality,cache_kind,purpose,observation_scope,accounting_role,availability,quantity,source)
         VALUES(1001,0,0,'TOKEN','INPUT','TEXT','UNCACHED','STANDARD','COMPONENT','BILLABLE_LEAF','KNOWN',15,'PROVIDER_REPORTED');
         INSERT INTO cost_fact(request_record_id,schema_version,status,pricing_at,input_fingerprint,canonical_sha256,created_at)
-        VALUES(1001,6,'RATED',120000,X'21',X'31',120010);
+        VALUES(1001,6,'RATED',120000,X'2121212121212121212121212121212121212121212121212121212121212121',X'3131313131313131313131313131313131313131313131313131313131313131',120010);
         INSERT INTO cost_component(request_record_id,component_ordinal,status,billing_mode,billing_scene,currency_code,known_subtotal_picos,adjusted_subtotal_picos,rate_card_id,rate_card_version_id,price_profile)
         VALUES(1001,0,'RATED','WALLET_ONLY','CONVERSATION','USD',100,100,100,101,'STANDARD');
         INSERT INTO cost_line(request_record_id,component_ordinal,line_ordinal,selector_kind,measure,direction,modality,cache_kind,purpose,observation_scope,quantity,pricing_quantity,unit_amount_picos,amount_picos,unit_price_source)
@@ -192,8 +192,10 @@ async fn assert_user_request_reads(database: &TestDatabase) {
     );
     if database.backend() == cyder_database::runtime::DatabaseBackendKind::Postgres {
         for hex in ["01", "02", "03", "11", "12", "13", "21", "31"] {
-            request_sql =
-                request_sql.replace(&format!("X'{hex}'"), &format!("decode('{hex}','hex')"));
+            request_sql = request_sql.replace(
+                &format!("X'{}'", hex.repeat(32)),
+                &format!("decode('{}','hex')", hex.repeat(32)),
+            );
         }
     }
     database.execute_batch(request_sql).await.unwrap();
@@ -509,11 +511,14 @@ async fn assert_user_request_reads(database: &TestDatabase) {
     );
 
     let mut later_sql = format!("INSERT INTO request_record(record_id,request_id,user_id,username_snapshot,api_key_id,api_key_version_id,api_key_credential_id,operation,downstream_protocol,requested_model_name,requested_model_namespace,requested_model_variant,status,terminal_stage,visibility,received_at,persisted_at,total_duration_ms,evidence_schema_version,evidence_content_sha256,canonical_request_sha256)
-        VALUES(1004,'00000000-0000-0000-0000-000000001004',{},'reader_a',{},{},{},'CONVERSATION','OPENAI','next-day-history','PHYSICAL','BASE','SUCCESS','DOWNSTREAM_DELIVERY','body_started',86520000,86520010,10,20,X'04',X'14');",
+        VALUES(1004,'00000000-0000-0000-0000-000000001004',{},'reader_a',{},{},{},'CONVERSATION','OPENAI','next-day-history','PHYSICAL','BASE','SUCCESS','DOWNSTREAM_DELIVERY','body_started',86520000,86520010,10,20,X'0404040404040404040404040404040404040404040404040404040404040404',X'1414141414141414141414141414141414141414141414141414141414141414');",
         a.user_id, a_key.id, a_key.current_version_id, a_key.credential_id);
     if database.backend() == cyder_database::runtime::DatabaseBackendKind::Postgres {
         for hex in ["04", "14"] {
-            later_sql = later_sql.replace(&format!("X'{hex}'"), &format!("decode('{hex}','hex')"));
+            later_sql = later_sql.replace(
+                &format!("X'{}'", hex.repeat(32)),
+                &format!("decode('{}','hex')", hex.repeat(32)),
+            );
         }
     }
     database.execute_batch(later_sql).await.unwrap();

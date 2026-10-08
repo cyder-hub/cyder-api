@@ -1,6 +1,9 @@
 //! Explicit source-schema and existing-schema fixtures. Production startup
 //! always advances to the current schema; historical fixtures deliberately do not.
 
+mod inspection;
+pub use inspection::SqliteFixtureConnection;
+
 use std::sync::{Arc, OnceLock};
 
 use diesel::{
@@ -31,10 +34,14 @@ fn historical_statistics_boundary(runtime: &DatabaseRuntime, url: &str) {
         diesel::sql_query(query)
             .get_result::<Version>(&mut SqliteConnection::establish(url).unwrap())
     };
-    let historical = version
+    let version = version
         .expect("test fixture migration boundary should be readable")
-        .value
-        .is_some_and(|version| version.as_str() < crate::bootstrap::SELF_STATISTICS_VERSION);
+        .value;
+    let historical = match version.as_deref() {
+        Some(v) if v < crate::bootstrap::SELF_STATISTICS_VERSION => 1,
+        Some(v) if v < crate::bootstrap::OPERATIONS_STATISTICS_VERSION => 2,
+        _ => crate::statistics::STATISTICS_SCHEMA_EPOCH,
+    };
     runtime.set_historical_statistics_fixture(historical);
 }
 
@@ -291,6 +298,29 @@ impl TestDatabase {
     /// prefix. It never changes Schema, markers, or persistent projection data.
     pub fn refresh_statistics_schema_boundary(&self) {
         historical_statistics_boundary(self.inner.runtime.as_ref(), &self.inner.db_url);
+    }
+
+    /// Explicit adjunct fixtures may install current projection DDL while
+    /// retaining a frozen authentication source prefix. Use its persisted
+    /// epoch without fabricating migration markers or upgrading source tables.
+    pub fn use_installed_statistics_epoch_for_test(&self) {
+        #[derive(QueryableByName)]
+        struct Epoch {
+            #[diesel(sql_type = BigInt)]
+            value: i64,
+        }
+        let sql = "SELECT schema_epoch AS value FROM statistics_rebuild_state WHERE id=1";
+        let epoch = if self.database_url().starts_with("postgres") {
+            diesel::sql_query(sql)
+                .get_result::<Epoch>(&mut PgConnection::establish(self.database_url()).unwrap())
+        } else {
+            diesel::sql_query(sql)
+                .get_result::<Epoch>(&mut SqliteConnection::establish(self.database_url()).unwrap())
+        }
+        .expect("installed statistics projection fixture")
+        .value;
+        assert_eq!(epoch, crate::statistics::STATISTICS_SCHEMA_EPOCH);
+        self.inner.runtime.set_historical_statistics_fixture(epoch);
     }
 
     pub async fn execute_batch(&self, statement: impl Into<String>) -> crate::DbResult<()> {

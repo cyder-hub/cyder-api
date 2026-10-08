@@ -19,6 +19,12 @@ security:
 x-cyder-default-cache-control: no-store
 x-cyder-authorization: Current User/session/epoch must be valid and role must be admin or manager. Account, wallet, admission-limit and Key governance remain admin-only.
 x-cyder-roles: [admin, manager]
+x-cyder-operation-audit:
+  actor: current verified admin or manager session and fixed GroupManagement route permission
+  transaction: group/rule, default-group and membership writes append COMMITTED in the same policy transaction
+  revisions: group commands retain their group revision; default/membership commands retain the actual shared access revision
+  ownership: existing access fence publishes only the committed snapshot; caller cancellation retains the accepted command owner
+  secrecy: counts and stable IDs only; no names, descriptions, credentials or full rule DTOs
 paths:
   /api/admin/user-groups/users:
     get:

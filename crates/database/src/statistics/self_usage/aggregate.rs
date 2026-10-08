@@ -227,17 +227,7 @@ fn integrity(message: &str) -> PersistenceError {
 }
 
 fn wide(limbs: [i64; 4]) -> Result<u128, PersistenceError> {
-    limbs
-        .into_iter()
-        .enumerate()
-        .try_fold(0_u128, |sum, (index, limb)| {
-            let limb = u128::try_from(limb).map_err(|_| integrity("negative aggregate limb"))?;
-            let value = limb
-                .checked_mul(1_u128 << (index * 16))
-                .ok_or_else(|| integrity("aggregate overflow"))?;
-            sum.checked_add(value)
-                .ok_or_else(|| integrity("aggregate overflow"))
-        })
+    super::super::wide::sum_limbs(limbs).map_err(integrity)
 }
 
 fn count(value: u128) -> Result<u64, PersistenceError> {

@@ -384,7 +384,7 @@ import {
   Trash2,
 } from "lucide-vue-next";
 
-import { mapProviderCredentialSummary } from "../composables/providerEditState";
+import { mapProviderCredentialSummary, providerCommittedReceipt } from "../composables/providerEditState";
 import { useProviderCredentialSecretState } from "../composables/useProviderCredentialSecretState";
 import type { EditingProviderData, LocalProviderCredentialItem, QuickDiagnosticDisplay } from "../types";
 import DiagnosticStatusButton from "./DiagnosticStatusButton.vue";
@@ -481,7 +481,15 @@ const invalidateProviderBalance = () => {
 
 const recoverAfterMutationFailure = async (error: unknown) => {
   invalidateProviderBalance();
-  await refreshProviderKeys().catch(() => undefined);
+  const refreshed = await refreshProviderKeys().then(() => true, () => false);
+  const committed = providerCommittedReceipt(error);
+  if (committed?.resource_kind === "provider_credential") {
+    closeSecretDialog();
+    toastController.warn($t(refreshed
+      ? "providerEditPage.alert.committedSyncFailed"
+      : "providerEditPage.alert.committedReadFailed"));
+    return;
+  }
   toastController.error(
     $t("providerEditPage.credentials.mutationFailed", {
       error: (error as Error).message || $t("common.unknownError"),

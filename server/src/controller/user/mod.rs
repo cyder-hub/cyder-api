@@ -1,5 +1,7 @@
 //! Sole-admin User governance routes attached to the management tree.
 
+use crate::service::operation_audit::VerifiedOperationActor;
+
 use std::sync::Arc;
 
 use axum::{
@@ -70,6 +72,10 @@ fn security_error(error: crate::service::auth::UserSecurityMutationError) -> Res
         UserSecurityMutationError::Authorization(error) => {
             return super::web_auth::session_error(error);
         }
+        UserSecurityMutationError::AuditUnavailable(_) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"code":1546,"symbol":"USER_SECURITY_UNAVAILABLE","msg":"User security command unavailable"}),
+        ),
         UserSecurityMutationError::InvalidInput => (
             StatusCode::BAD_REQUEST,
             json!({"code":1540,"symbol":"USER_SECURITY_INVALID_INPUT","msg":"invalid User security command"}),
@@ -110,6 +116,7 @@ fn security_error(error: crate::service::auth::UserSecurityMutationError) -> Res
 
 #[cfg(not(test))]
 async fn change_user_role(
+    Extension(actor): Extension<VerifiedOperationActor>,
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<ManagerAuthContext>,
     Path(user_id): Path<i64>,
@@ -121,6 +128,7 @@ async fn change_user_role(
         .admin()
         .user
         .mutate_user_security(
+            &actor,
             &auth.token,
             ticket,
             user_id,
@@ -139,6 +147,7 @@ async fn change_user_role(
 
 #[cfg(not(test))]
 async fn clear_user_totp(
+    Extension(actor): Extension<VerifiedOperationActor>,
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<ManagerAuthContext>,
     Path(user_id): Path<i64>,
@@ -150,6 +159,7 @@ async fn clear_user_totp(
         .admin()
         .user
         .mutate_user_security(
+            &actor,
             &auth.token,
             ticket,
             user_id,
@@ -240,6 +250,7 @@ async fn user_defaults(State(state): State<Arc<AppState>>) -> Response {
 
 #[cfg(not(test))]
 async fn reset_login_user_password(
+    Extension(actor): Extension<VerifiedOperationActor>,
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<ManagerAuthContext>,
     Path(user_id): Path<i64>,
@@ -259,7 +270,7 @@ async fn reset_login_user_password(
     let reset = state
         .admin()
         .user
-        .reset_login_user_password(user_id, request.expected_credential_revision)
+        .reset_login_user_password(&actor, user_id, request.expected_credential_revision)
         .await
         .map_err(|error| ManagerApiError::from(error).into_response())?;
     Ok(super::web_auth::no_store(
@@ -269,6 +280,7 @@ async fn reset_login_user_password(
 
 #[cfg(not(test))]
 async fn create_user(
+    Extension(actor): Extension<VerifiedOperationActor>,
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<ManagerAuthContext>,
     body: Result<Json<CreateLoginUserRequest>, JsonRejection>,
@@ -287,12 +299,15 @@ async fn create_user(
     let created = state
         .admin()
         .user
-        .create_login_user(crate::service::auth::CreateLoginUser {
-            username: request.username,
-            nickname: request.nickname,
-            currency: request.currency_code,
-            opening_balance_micros: request.opening_balance_micros,
-        })
+        .create_login_user(
+            &actor,
+            crate::service::auth::CreateLoginUser {
+                username: request.username,
+                nickname: request.nickname,
+                currency: request.currency_code,
+                opening_balance_micros: request.opening_balance_micros,
+            },
+        )
         .await
         .map_err(|error| ManagerApiError::from(error).into_response())?;
     Ok(super::web_auth::no_store(
@@ -325,6 +340,7 @@ async fn get_user(
 
 async fn update_user(
     State(state): State<Arc<AppState>>,
+    Extension(actor): Extension<VerifiedOperationActor>,
     Path(user_id): Path<i64>,
     body: Result<Json<UpdateUserRequest>, JsonRejection>,
 ) -> Result<HttpResult<crate::service::admin::user::UserView>, Response> {
@@ -332,7 +348,7 @@ async fn update_user(
     state
         .admin()
         .user
-        .update_user(user_id, request)
+        .update_user_audited(&actor, user_id, request)
         .await
         .map(HttpResult::new)
         .map_err(|error| ManagerApiError::from(error).into_response())
@@ -349,6 +365,7 @@ async fn get_wallet(
 
 async fn adjust_wallet(
     State(state): State<Arc<AppState>>,
+    Extension(actor): Extension<VerifiedOperationActor>,
     Path(user_id): Path<i64>,
     body: Result<Json<AdjustUserWalletRequest>, JsonRejection>,
 ) -> Result<HttpResult<crate::service::admin::user::UserWalletAdjustmentView>, Response> {
@@ -356,7 +373,7 @@ async fn adjust_wallet(
     state
         .admin()
         .user
-        .adjust_wallet(user_id, request)
+        .adjust_wallet_audited(actor, user_id, request)
         .await
         .map(HttpResult::new)
         .map_err(|error| ManagerApiError::from(error).into_response())
@@ -374,6 +391,7 @@ async fn get_plan(
 
 async fn replace_plan(
     State(state): State<Arc<AppState>>,
+    Extension(actor): Extension<VerifiedOperationActor>,
     Path(user_id): Path<i64>,
     body: Result<Json<PlanWriteRequest>, JsonRejection>,
 ) -> Result<HttpResult<crate::service::admin::credit_account::CreditReplenishmentPlanView>, Response>
@@ -382,7 +400,7 @@ async fn replace_plan(
     state
         .admin()
         .user
-        .replace_plan(user_id, request.expected_revision, request.plan)
+        .replace_plan_audited(actor, user_id, request.expected_revision, request.plan)
         .await
         .map(HttpResult::new)
         .map_err(|error| ManagerApiError::from(error).into_response())
@@ -390,6 +408,7 @@ async fn replace_plan(
 
 async fn disable_plan(
     State(state): State<Arc<AppState>>,
+    Extension(actor): Extension<VerifiedOperationActor>,
     Path(user_id): Path<i64>,
     body: Result<Json<ExpectedRevision>, JsonRejection>,
 ) -> Result<HttpResult<crate::service::admin::credit_account::CreditReplenishmentPlanView>, Response>
@@ -398,7 +417,7 @@ async fn disable_plan(
     state
         .admin()
         .user
-        .disable_plan(user_id, request.expected_revision)
+        .disable_plan_audited(actor, user_id, request.expected_revision)
         .await
         .map(HttpResult::new)
         .map_err(|error| ManagerApiError::from(error).into_response())
@@ -424,6 +443,7 @@ async fn list_keys(
 
 async fn issue_key(
     State(state): State<Arc<AppState>>,
+    Extension(actor): Extension<VerifiedOperationActor>,
     Extension(auth): Extension<ManagerAuthContext>,
     Path(user_id): Path<i64>,
     body: Result<Json<CreateUserKeyRequest>, JsonRejection>,
@@ -433,7 +453,7 @@ async fn issue_key(
     state
         .admin()
         .user
-        .issue_key(user_id, request)
+        .issue_key_audited(actor, user_id, request)
         .await
         .map(HttpResult::new)
         .map_err(|error| ManagerApiError::from(error).into_response())
@@ -459,6 +479,7 @@ async fn get_key_owner(
 
 async fn update_key(
     State(state): State<Arc<AppState>>,
+    Extension(actor): Extension<VerifiedOperationActor>,
     Extension(auth): Extension<ManagerAuthContext>,
     Path((user_id, key_id)): Path<(i64, i64)>,
     body: Result<Json<UpdateUserKeyRequest>, JsonRejection>,
@@ -468,7 +489,7 @@ async fn update_key(
     state
         .admin()
         .user
-        .update_key(user_id, key_id, request)
+        .update_key_audited(actor, user_id, key_id, request)
         .await
         .map(HttpResult::new)
         .map_err(|error| ManagerApiError::from(error).into_response())
@@ -476,6 +497,7 @@ async fn update_key(
 
 async fn rotate_key(
     State(state): State<Arc<AppState>>,
+    Extension(actor): Extension<VerifiedOperationActor>,
     Extension(auth): Extension<ManagerAuthContext>,
     Path((user_id, key_id)): Path<(i64, i64)>,
     body: Result<Json<ExpectedRevision>, JsonRejection>,
@@ -485,7 +507,7 @@ async fn rotate_key(
     state
         .admin()
         .user
-        .rotate_key(user_id, key_id, request.expected_revision)
+        .rotate_key_audited(actor, user_id, key_id, request.expected_revision)
         .await
         .map(HttpResult::new)
         .map_err(|error| ManagerApiError::from(error).into_response())
@@ -493,6 +515,7 @@ async fn rotate_key(
 
 async fn set_key_secret(
     State(state): State<Arc<AppState>>,
+    Extension(actor): Extension<VerifiedOperationActor>,
     Extension(auth): Extension<ManagerAuthContext>,
     Path((user_id, key_id)): Path<(i64, i64)>,
     body: Result<Json<SetSecretRequest>, JsonRejection>,
@@ -502,7 +525,13 @@ async fn set_key_secret(
     state
         .admin()
         .user
-        .replace_key_secret(user_id, key_id, request.expected_revision, request.api_key)
+        .replace_key_secret_audited(
+            actor,
+            user_id,
+            key_id,
+            request.expected_revision,
+            request.api_key,
+        )
         .await
         .map(HttpResult::new)
         .map_err(|error| ManagerApiError::from(error).into_response())
@@ -510,21 +539,27 @@ async fn set_key_secret(
 
 async fn reveal_key(
     State(state): State<Arc<AppState>>,
+    Extension(actor): Extension<VerifiedOperationActor>,
     Extension(auth): Extension<ManagerAuthContext>,
     Path((user_id, key_id)): Path<(i64, i64)>,
-) -> Result<HttpResult<crate::service::admin::user::UserKeyIssued>, Response> {
+) -> Result<Response, Response> {
     authorize_secret_governance_command(&state, &auth)?;
     state
         .admin()
         .user
-        .reveal_key(user_id, key_id)
+        .reveal_key_audited(&actor, user_id, key_id)
         .await
-        .map(HttpResult::new)
+        .map(|access| {
+            access
+                .guard
+                .protect(HttpResult::new(access.value).into_response())
+        })
         .map_err(|error| ManagerApiError::from(error).into_response())
 }
 
 async fn revoke_key(
     State(state): State<Arc<AppState>>,
+    Extension(actor): Extension<VerifiedOperationActor>,
     Extension(auth): Extension<ManagerAuthContext>,
     Path((user_id, key_id)): Path<(i64, i64)>,
     body: Result<Json<ExpectedRevision>, JsonRejection>,
@@ -534,7 +569,7 @@ async fn revoke_key(
     state
         .admin()
         .user
-        .revoke_key(user_id, key_id, request.expected_revision)
+        .revoke_key_audited(actor, user_id, key_id, request.expected_revision)
         .await
         .map(|_| HttpResult::new(()))
         .map_err(|error| ManagerApiError::from(error).into_response())
@@ -720,6 +755,21 @@ mod tests {
             token: "invalid".into(),
             secret_governance_approved: false,
         });
+        reveal.extensions_mut().insert(
+            VerifiedOperationActor::from_test_context(
+                &cyder_database::user_auth::AuthRequestContext {
+                    user_id: 7,
+                    username: cyder_domain::user::Username::parse("controller_fixture").unwrap(),
+                    nickname: String::new(),
+                    role: cyder_domain::user::UserRole::Admin,
+                    session_id: 1,
+                    session_version: 1,
+                    credential_epoch: uuid::Uuid::nil().to_string(),
+                },
+                cyder_domain::user::UserOperation::UserManagement,
+            )
+            .unwrap(),
+        );
         let response = router.oneshot(reveal).await.unwrap();
         assert_eq!(response.status(), StatusCode::CONFLICT);
         state.evidence_writer().close_and_drain().await;

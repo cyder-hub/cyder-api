@@ -26,7 +26,7 @@ governance remain admin-only. See [fixed permissions](user-foundation.md).
 ## Personal whole-request aggregation contract
 
 `cyder-domain::statistics::self_statistics` defines the separate personal
-aggregation contract. Statistics epoch 2 maintains separate personal minute/day
+aggregation contract. Statistics epoch 3 maintains separate personal minute/day
 projections. The personal usage/context APIs and dedicated
 `/app/account/statistics` page are available for every enabled identity.
 The operator's component statistics and existing personal Home retain their
@@ -171,51 +171,17 @@ that debit. A partial or absent ledger row changes only the known wallet
 measure. Exact picos travel as decimal strings; clients should use them for
 display and computation instead of JavaScript floating-point conversion.
 
-## Time range, filters and ranks
+## Operations time ranges, filters and model pages
 
-The application-configured IANA timezone is authoritative. When `timezone`
-is unset, it is UTC. `GET /api/admin/statistics/context` returns that
-timezone, server time, seven presets, allowed granularities, limits and
-paginated selector options including retained deleted entities.
-`POST /api/admin/statistics/resolve-range` resolves a preset
-or local `YYYY-MM-DDTHH:MM:SS` pair to UTC-millisecond `[start_ms,end_ms)`.
-Nonexistent local times are rejected; a repeated DST time returns its two
-valid offsets and requires an explicit choice. The maximum range is 1,827
-days and a series has at most 1,000 points. Today, this week and this month
-end at the current server snapshot; yesterday and last month use complete
-calendar boundaries. Presets are resolved again on refresh, so a visible
-dashboard rolls over at local midnight.
+Management Home and Usage support REQUEST and COMPONENT views over one repeatable read-only snapshot. REQUEST counts each retained request once, including hosted-tool requests; COMPONENT analyzes matching execution components and cannot be summed as a unique request total. WALLET_DEBIT is available only in REQUEST view and comes from posted ledger facts. Personal endpoints remain session-bound, whole-request and User-owned.
 
-The dashboard always shows today's five-minute display buckets. Usage
-Statistics uses five-minute buckets through two days, hour buckets through
-14 days, day buckets through 366 days, then month buckets. Persistent minute
-and UTC-day rollups are an acceleration layer; query boundaries remain exact
-even when a range begins or ends inside a minute. The response includes
-`partial_start`, `partial_end`, `local_start`, and `utc_offset_seconds` for
-each display bucket. The browser timezone never overrides the application
-timezone.
+The configured IANA timezone governs preset and local-time resolution, including explicit ambiguous DST offsets and rejection of nonexistent local times. Each query selects one fixed previous-period comparison: an unfinished calendar preset uses the same local progress in the previous period, while a custom range uses the immediately preceding equal-length interval. Calendar truncation, differing coverage lengths, definition mismatch and zero baselines are explicit. Current and comparison series share the 1,000-point limit.
 
-Usage filters are one Provider **or** one physical Model, one User, one
-downstream protocol, one operation, wallet `ALL/DEBIT/NO_DEBIT` and cost
-`ALL/INCLUDED/EXCLUDED/UNCLASSIFIED`; different dimensions are ANDed. A
-request counts once after matching, while only its matching components
-contribute token and money values. The same request may appear in more than
-one Provider/Model combination rank, so combination counts must not be
-summed as a global count. User ranks count each request once. TTFT ranks
-order the mean of known first-token times ascending; null samples do not
-become zero and no-sample entities are excluded. Rank labels use current
-names when available, otherwise frozen historical names and a deleted flag.
-Cost and wallet filters do not infer present-day policy for historical facts.
+Provider, physical/Logical model, User, historical Key, protocol, Channel API, operation, response mode, traffic source, request status and closed failure category filters apply together to the same frozen component, rather than matching different leaves of a hosted request. Historical selectors use the same range/predicate and retained names, including deleted objects. A historical Key selector is a narrow operations read, never general User or Key administration. Model groups use database ordering and bounded pages; links to Request Records preserve the resolved absolute range, view and exact predicates.
 
-The Manager contract is [Statistics OpenAPI](openapi/manager-statistics.openapi.yaml).
-`POST /api/admin/statistics/home` accepts only `VALUATION` or `COST`;
-`POST /api/admin/statistics/usage` also accepts `WALLET_DEBIT`. Home ranks have five entries;
-usage ranks have ten. Responses include `snapshot_revision`, `snapshot_ms`,
-`projection`, exact request/token sums, per-currency money coverage, trend
-and rank arrays. The query cache has one-second TTL and at most 128 keys;
-at most two statistics queries run concurrently with a three-second timeout.
-A busy query returns HTTP 503 with code `1002`. This is finite-load
-protection, not a general proxy throughput limit.
+Duration and dispatched-primary TTFT use versioned sparse integer histograms and exact moments. P95/P99 return bounds and coverage/low-sample information; missing or inapplicable samples do not become zero. Streaming primary output rate uses valid complete output and its defined interval. These historical quality facts differ from coarse current-process Prometheus buckets. Currency amounts remain exact decimal pico strings; currencies, valuation, internal cost and posted debit stay separate.
+
+The shared query cache retains a one-second TTL, 128 ready/in-flight keys, two accepted reads and a three-second caller budget. An accepted backend keeps its slot after caller timeout/cancellation until completion. Clear cancels queued reads, completes all waiting callers and prevents old results from refilling the cache. Bounded rejection and projection state are explicit. See [Statistics OpenAPI](openapi/manager-statistics.openapi.yaml).
 
 ## Projection state and recovery
 
@@ -245,12 +211,11 @@ pending work to drain; if source facts are intact but derived rows are bad,
 the repository's bounded full rebuild replays retained evidence under a
 schema epoch and frozen keyset upper bound. It does not rerate requests,
 post ledger debits, change balances, or rewrite immutable USD facts. The
-current Manager API exposes status through statistics pages but does **not**
-offer an administrator rebuild endpoint. Do not delete projection tables or
+current Manager API exposes status through statistics pages but offers admin-only reconcile/repair commands under the existing SystemGovernance permission; manager remains read-only for repair and commands have durable execution phases. It does **not** offer an ordinary User rebuild endpoint. Do not delete projection tables or
 manually adjust the ledger as a recovery shortcut. Escalate an integrity
 conflict in immutable facts rather than forcing a derived number to match.
 
-The SQLite/PostgreSQL registration has 22 ordered steps: accounting,
+The SQLite/PostgreSQL registration has 25 ordered steps: accounting,
 USD amount kind and statistics are steps 14–16 after the retained Pricing
 Schedule step 13; User foundation is step 17, login step 18, and User
 console/Groups/Key policy step 19, sensitive content step 20, fixed roles and
@@ -259,8 +224,8 @@ all eight rebuildable minute/day rollups and ingest/lifetime/rebuild state to
 epoch 2. It preserves source requests, identity, usage/cost/USD facts, settlements,
 ledger and wallet balances. Existing Metrics performs the bounded rebuild;
 statistics remain BUILDING until the frozen scan and pending work drain, and
-LAGGING while USD completion is outstanding. Production writers use one fixed
-epoch 2 constant; test-only fixtures explicitly pinned before step 22 retain
+LAGGING while USD completion is outstanding. Step 23 adds durable operation records; step 24 adds eight operations projection tables and resets only rebuildable statistics to epoch 3; step 25 adds notifications. Production writers use one fixed
+epoch 3 constant; test-only fixtures explicitly pinned before step 22 retain
 their historical epoch 1 contract. New writes use RatingContext V5,
 CostFact V6, Settlement V3 and Evidence V20; retained V17–V19 and CostFact
 V4/V5 stay readable.
@@ -291,12 +256,12 @@ remains a historical Key-dimension baseline, not current User acceptance.
 
 ### Whole-request personal query acceptance (PRE1-02)
 
-The separate personal-statistics gate uses the current 22-step schema and
-statistics epoch 2. Its fixed fixture retains 1,000,000 requests across 90 days,
+The following retained PRE1-02 evidence used the then-current 22-step schema and
+statistics epoch 2. Its historical fixture retained 1,000,000 requests across 90 days,
 with two authenticated Users and wallets, six historical Keys, 100 physical
 Models, six Logical Models, frozen renames/rebindings, hosted-tool leaves and
 unknown evidence. It has no reduced-size acceptance override. Source rows and
-personal projections are seeded for read measurements; bounded recovery then
+personal projections were seeded for read measurements; bounded recovery then
 uses the real repositories and one newly persisted Evidence V20 receipt.
 
 Each repository backend runs 54 shapes: all six presets without filters, with
@@ -340,4 +305,10 @@ settlements, ledger and balances stay unchanged. This proves bounded partial
 recovery; it does not claim a completed million-request rebuild or production
 throughput. Both final production API runs passed. The raw timing, plan and recovery
 records are retained with the PRE1-02 task 15 verification log; subsequent
-query, index, ingestion or cache changes require the affected gate to rerun.
+query, index, ingestion or cache changes require the affected current finite gate to rerun. All million-scale tests/verification are now SKIPPED_NOT_REQUIRED and are never a current completion requirement.
+
+### Current operations capacity boundary
+
+The required current fixture is fixed at 100,000 source requests across 90 days, with both SQLite and PostgreSQL 17, complete bounded rebuild, 90 READY query shapes, one cold and 20 hot reads each, exact source/financial digest checks and the production-router 20-caller ownership gate. The three-second/two-read/128-key limits remain unchanged. Still-valid large results may be reused after relevant source hashes and fixture contracts are checked. All million-scale data tests and verification are explicitly SKIPPED_NOT_REQUIRED, including personal and production HTTP variants.
+
+The controlled resource regression separately records four concurrent loopback proxy calls per phase, without operations load and then with 10,000 pending notifications, 20 statistics callers and an actual management CAS write. It checks exact wallet/Evidence and shutdown ownership. The baseline precedes the loaded phase, so cache warmup and fixture order affect their difference; /proc process high-water RSS is cumulative. These measurements verify isolation and bounds, not vendor or whole-system capacity.

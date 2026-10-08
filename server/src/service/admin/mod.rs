@@ -1,3 +1,4 @@
+pub(crate) mod audit;
 use std::{future::Future, sync::Arc};
 
 #[cfg(not(test))]
@@ -42,6 +43,9 @@ pub mod model;
 pub mod model_diagnostics;
 pub mod mutation;
 pub mod pricing_schedule;
+
+#[cfg(test)]
+mod pricing_audit_tests;
 pub mod provider;
 pub mod rate_card;
 pub mod request_patch;
@@ -50,7 +54,9 @@ pub mod transform_diagnostics;
 pub mod user;
 pub(crate) mod user_group;
 
-async fn await_cancellation_safe<T, F>(future: F) -> Result<T, tokio::task::JoinError>
+pub(in crate::service) async fn await_cancellation_safe<T, F>(
+    future: F,
+) -> Result<T, tokio::task::JoinError>
 where
     T: Send + 'static,
     F: Future<Output = T> + Send + 'static,
@@ -62,6 +68,7 @@ where
 // shape responses, but cache invalidation, mutation event emission, and write orchestration
 // must stay inside service/admin to avoid owner drift back into handlers.
 pub struct AdminServices {
+    pub(crate) operation_audit: Arc<crate::service::operation_audit::OperationAuditService>,
     #[cfg(test)]
     pub auth: Arc<ManagerAuthService>,
     pub provider: Arc<ProviderAdminService>,
@@ -122,6 +129,9 @@ impl AdminServices {
             timezone,
             credit_runtime,
             user_governance,
+            Arc::new(crate::service::operation_audit::OperationAuditService::new(
+                database,
+            )),
         )
         .await
     }
@@ -133,11 +143,16 @@ impl AdminServices {
         timezone: CostAnalysisTimezone,
         credit_runtime: Arc<CreditRuntimeService>,
         user_governance: Arc<UserGovernanceService>,
+        operation_audit: Arc<crate::service::operation_audit::OperationAuditService>,
         #[cfg(not(test))] auth: Arc<AuthService>,
     ) -> Self {
         let database = catalog.database();
-        let mutation_runner = Arc::new(AdminMutationRunner::new(Arc::clone(&catalog)));
+        let mutation_runner = Arc::new(AdminMutationRunner::new_with_operation_audit(
+            Arc::clone(&catalog),
+            operation_audit,
+        ));
         Self {
+            operation_audit: Arc::clone(mutation_runner.operation_audit()),
             #[cfg(test)]
             auth: Arc::new(
                 ManagerAuthService::new(Arc::clone(&database), Arc::clone(&secret_encryption))
@@ -173,6 +188,7 @@ impl AdminServices {
                 credit_runtime,
                 Arc::clone(&secret_encryption),
                 timezone.timezone(),
+                Arc::clone(mutation_runner.operation_audit()),
                 #[cfg(not(test))]
                 auth,
             )),
@@ -186,7 +202,10 @@ impl AdminServices {
                 &mutation_runner,
             ))),
             request_patch: Arc::new(RequestPatchAdminService::new(Arc::clone(&mutation_runner))),
-            request_record: Arc::new(RequestRecordReadService::new(Arc::clone(&database))),
+            request_record: Arc::new(RequestRecordReadService::new(
+                Arc::clone(&database),
+                Arc::clone(mutation_runner.operation_audit()),
+            )),
             transform_diagnostics: Arc::new(TransformDiagnosticsAdminService::new(Arc::clone(
                 &database,
             ))),

@@ -89,7 +89,30 @@ struct UserTotpSecretRow {
     binding_version: String,
 }
 
-#[cfg(feature = "test-support")]
+#[derive(QueryableByName)]
+struct NotificationSettingsSecretRow {
+    #[diesel(sql_type = BigInt)]
+    revision: i64,
+    #[diesel(sql_type = Text)]
+    secrets_payload: String,
+}
+
+#[derive(Clone)]
+pub struct StoredNotificationSecrets {
+    pub revision: cyder_domain::operations::SettingsRevision,
+    pub secrets: crate::operations::NotificationSecrets,
+    raw_payload: String,
+}
+impl std::fmt::Debug for StoredNotificationSecrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredNotificationSecrets")
+            .field("revision", &self.revision)
+            .field("secrets", &"[REDACTED]")
+            .finish()
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
 #[derive(QueryableByName)]
 struct MigrationCountRow {
     #[diesel(sql_type = BigInt)]
@@ -221,6 +244,55 @@ pub fn with_startup_secret_transaction<T, E>(
 }
 
 impl StartupSecretStore<'_> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn operations_notifications_schema_present(&mut self) -> Result<bool, PersistenceError> {
+        startup_secret_execute!(self, connection, no_models, {
+            let count=diesel::sql_query("SELECT COUNT(*) AS value FROM __diesel_schema_migrations WHERE version='20261004090000'").get_result::<MigrationCountRow>(&mut **connection).map_err(PersistenceError::from)?.value;
+            Ok(count == 1)
+        })
+    }
+    pub fn load_notification_secrets(
+        &mut self,
+    ) -> Result<StoredNotificationSecrets, PersistenceError> {
+        startup_secret_execute!(self, connection, no_models, {
+            let row = diesel::sql_query(
+                "SELECT revision,secrets_payload FROM operations_notification_settings WHERE id=1",
+            )
+            .get_result::<NotificationSettingsSecretRow>(&mut **connection)
+            .map_err(PersistenceError::from)?;
+            Ok(StoredNotificationSecrets {
+                revision: cyder_domain::operations::SettingsRevision::new(row.revision).map_err(
+                    |_| {
+                        PersistenceError::DatabaseFatal(Some(
+                            "notification revision is invalid".into(),
+                        ))
+                    },
+                )?,
+                secrets: crate::operations::NotificationSecrets::decode(&row.secrets_payload)
+                    .map_err(|_| {
+                        PersistenceError::DatabaseFatal(Some(
+                            "notification envelope is invalid".into(),
+                        ))
+                    })?,
+                raw_payload: row.secrets_payload,
+            })
+        })
+    }
+    /// Rotation changes ciphertext only. It preserves settings revision, audit
+    /// facts and outbox destination identity; every field shares this startup TX.
+    pub fn rotate_notification_secrets(
+        &mut self,
+        expected: &StoredNotificationSecrets,
+        replacement: &crate::operations::NotificationSecrets,
+    ) -> Result<usize, PersistenceError> {
+        let old = expected.raw_payload.clone();
+        let new = replacement.encode().map_err(|_| {
+            PersistenceError::DatabaseFatal(Some("notification envelope is invalid".into()))
+        })?;
+        startup_secret_execute!(self, connection, no_models, {
+            diesel::sql_query("UPDATE operations_notification_settings SET secrets_payload=$1 WHERE id=1 AND revision=$2 AND secrets_payload=$3").bind::<Text,_>(new).bind::<BigInt,_>(expected.revision.get()).bind::<Text,_>(old).execute(&mut **connection).map_err(PersistenceError::from)
+        })
+    }
     #[cfg(feature = "test-support")]
     pub fn sensitive_content_schema_present(&mut self) -> Result<bool, PersistenceError> {
         startup_secret_execute!(self, connection, no_models, {

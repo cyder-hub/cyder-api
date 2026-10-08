@@ -32,3 +32,10 @@ test("provider runtime query keeps window, sort, and only enabled filters", () =
     "window=1h&status=degraded&sort=latency&direction=desc&only_enabled=true",
   );
 });
+
+test("historical Key query keeps the full int64 ID without number conversion", () => {
+  assert.equal(
+    buildRecordListQuery({ api_key_id: "9223372036854775807", page: 1, page_size: 50 }),
+    "api_key_id=9223372036854775807&page=1&page_size=50",
+  );
+});

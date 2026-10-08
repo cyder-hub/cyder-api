@@ -1,6 +1,5 @@
 import type {
   StatisticsContext,
-  StatisticsCostFilter,
   StatisticsFilters,
   StatisticsMoneyMetric,
   StatisticsPage,
@@ -8,18 +7,24 @@ import type {
   StatisticsRangeFieldError,
   StatisticsResolveRequest,
   StatisticsResolvedRange,
+  StatisticsRange,
   StatisticsUsageRequest,
-  StatisticsWalletFilter,
 } from "../services/types/statistics";
+
+import { OPERATIONS_VIEWS, OPERATIONS_GROUPINGS, OPERATIONS_TRAFFIC_SOURCES, OPERATIONS_RESPONSE_MODES, OPERATIONS_FAILURE_CATEGORIES, type OperationsView, type OperationsGrouping, type OperationsOrder, type OperationsHomeRequest } from "../services/types/operationsStatistics.ts";
 
 export type StatisticsPageKind = "HOME" | "USAGE";
 export type StatisticsCustomTime = Extract<StatisticsResolveRequest, { kind: "CUSTOM" }>;
-export type StatisticsTimeSelection = StatisticsResolveRequest;
+export type StatisticsTimeSelection = StatisticsResolveRequest | { kind: "ABSOLUTE"; range: StatisticsRange };
 
 export interface StatisticsSelection {
   time: StatisticsTimeSelection;
   filters: StatisticsFilters;
   metric: StatisticsMoneyMetric;
+  view: OperationsView;
+  grouping: OperationsGrouping;
+  order:OperationsOrder;
+  modelPage:{limit:number;offset:number};
 }
 
 export interface StatisticsQuerySnapshot {
@@ -45,7 +50,7 @@ export interface StatisticsQueryDependencies {
   clearInterval(handle: unknown): void;
   fetchContext(signal: AbortSignal): Promise<StatisticsContext>;
   resolveRange(payload: StatisticsResolveRequest, signal: AbortSignal): Promise<StatisticsResolvedRange>;
-  queryHome(metric: "VALUATION" | "COST", signal: AbortSignal): Promise<StatisticsPage>;
+  queryHome(input:OperationsHomeRequest, signal: AbortSignal): Promise<StatisticsPage>;
   queryUsage(payload: StatisticsUsageRequest, signal: AbortSignal): Promise<StatisticsPage>;
   onAppliedChange?(selection: StatisticsSelection): void;
 }
@@ -54,16 +59,13 @@ const PRESETS: StatisticsPreset[] = [
   "TODAY", "YESTERDAY", "THIS_WEEK", "LAST_SEVEN_DAYS", "LAST_THIRTY_DAYS",
   "THIS_MONTH", "LAST_MONTH",
 ];
-const WALLET_FILTERS: StatisticsWalletFilter[] = ["ALL", "DEBIT", "NO_DEBIT"];
-const COST_FILTERS: StatisticsCostFilter[] = ["ALL", "INCLUDED", "EXCLUDED", "UNCLASSIFIED"];
 const PROTOCOLS = ["OPENAI", "RESPONSES", "ANTHROPIC", "GEMINI"] as const;
 const OPERATIONS = ["CONVERSATION", "IMAGE_GENERATION", "IMAGE_EDIT", "EMBEDDING", "RERANK", "COUNT_TOKENS"] as const;
 const LOCAL_DATETIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/;
 
-function positiveId(value: string | null): number | undefined {
+function positiveId(value:string | null):string | undefined {
   if (value == null || !/^[1-9]\d*$/.test(value)) return undefined;
-  const id = Number(value);
-  return Number.isSafeInteger(id) ? id : undefined;
+  return value.length<19 || (value.length===19 && value<="9223372036854775807") ? value : undefined;
 }
 
 function offset(value: string | null): number | undefined {
@@ -74,7 +76,7 @@ function offset(value: string | null): number | undefined {
 }
 
 export function defaultStatisticsSelection(): StatisticsSelection {
-  return { time: { kind: "PRESET", preset: "TODAY" }, filters: {}, metric: "VALUATION" };
+  return { time: { kind: "PRESET", preset: "TODAY" }, filters: {}, metric: "VALUATION", view:"REQUEST",grouping:"PHYSICAL",order:"REQUESTS",modelPage:{limit:50,offset:0} };
 }
 
 export function decodeStatisticsSelection(search: string, page: StatisticsPageKind): StatisticsSelection {
@@ -84,9 +86,22 @@ export function decodeStatisticsSelection(search: string, page: StatisticsPageKi
   if (metric === "VALUATION" || metric === "COST" || (page === "USAGE" && metric === "WALLET_DEBIT")) {
     selection.metric = metric;
   }
+  const view=params.get("st_view"); if(OPERATIONS_VIEWS.includes(view as OperationsView)) selection.view=view as OperationsView;
+  const grouping=params.get("st_grouping"); if(OPERATIONS_GROUPINGS.includes(grouping as OperationsGrouping)) selection.grouping=grouping as OperationsGrouping;
+  const order=params.get("st_order"); if(["REQUESTS","OUTPUT_TOKENS","MONEY"].includes(order ?? "")) selection.order=order as OperationsOrder;
+  const limit=Number(params.get("st_limit")); const start=Number(params.get("st_offset"));
+  if(Number.isSafeInteger(limit) && limit>=1 && limit<=100) selection.modelPage.limit=limit;
+  else if(page==="HOME") selection.modelPage.limit=5;
+  if(Number.isSafeInteger(start) && start>=0) selection.modelPage.offset=start;
   if (page === "HOME") return selection;
   const preset = params.get("st_preset");
-  if (params.get("st_time") === "CUSTOM") {
+  if (params.get("st_time") === "ABSOLUTE") {
+    const start = Number(params.get("st_from_ms"));
+    const end = Number(params.get("st_to_ms"));
+    if (params.has("st_from_ms") && params.has("st_to_ms") && Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= 0 && start < end) {
+      selection.time = { kind:"ABSOLUTE", range:{start_ms:start,end_ms:end} };
+    }
+  } else if (params.get("st_time") === "CUSTOM") {
     const start_local = params.get("st_start");
     const end_local = params.get("st_end");
     if (start_local && end_local && LOCAL_DATETIME.test(start_local) && LOCAL_DATETIME.test(end_local)) {
@@ -99,12 +114,9 @@ export function decodeStatisticsSelection(search: string, page: StatisticsPageKi
   } else if (preset && PRESETS.includes(preset as StatisticsPreset)) {
     selection.time = { kind: "PRESET", preset: preset as StatisticsPreset };
   }
-  const model_id = positiveId(params.get("st_model"));
-  const provider_id = model_id ? undefined : positiveId(params.get("st_provider"));
-  const user_id = positiveId(params.get("st_user"));
-  if (model_id) selection.filters.model_id = model_id;
-  if (provider_id) selection.filters.provider_id = provider_id;
-  if (user_id) selection.filters.user_id = user_id;
+  for(const [url,key] of [["st_model","physical_model_id"],["st_primary","primary_model_id"],["st_logical","logical_model_id"],["st_provider","provider_id"],["st_user","user_id"],["st_api_key","api_key_id"]] as const) {
+    const id=positiveId(params.get(url)); if(id) selection.filters[key]=id;
+  }
   const protocol = params.get("st_protocol");
   if (protocol && PROTOCOLS.includes(protocol as typeof PROTOCOLS[number])) {
     selection.filters.protocol = protocol as typeof PROTOCOLS[number];
@@ -113,24 +125,27 @@ export function decodeStatisticsSelection(search: string, page: StatisticsPageKi
   if (operation && OPERATIONS.includes(operation as typeof OPERATIONS[number])) {
     selection.filters.operation = operation as typeof OPERATIONS[number];
   }
-  const wallet = params.get("st_wallet");
-  if (wallet && WALLET_FILTERS.includes(wallet as StatisticsWalletFilter)) {
-    selection.filters.wallet = wallet as StatisticsWalletFilter;
+  for(const [url,key,allowed] of [["st_source","source",OPERATIONS_TRAFFIC_SOURCES],["st_response_mode","response_mode",OPERATIONS_RESPONSE_MODES],["st_failure","failure_category",OPERATIONS_FAILURE_CATEGORIES],["st_status","status",["SUCCESS","ERROR","CANCELLED"]]] as const) {
+    const value=params.get(url); if(value && (allowed as readonly string[]).includes(value)) Object.assign(selection.filters,{[key]:value});
   }
-  const cost = params.get("st_cost");
-  if (cost && COST_FILTERS.includes(cost as StatisticsCostFilter)) {
-    selection.filters.cost = cost as StatisticsCostFilter;
-  }
+  const api=params.get("st_channel_api");
+  const apis=["responses","chat_completions","images_generations","images_edits","embeddings","messages","generate_content","count_tokens","openai_chat","openai_embeddings","rerank"];
+  if(api && apis.includes(api)) selection.filters.channel_api=api as NonNullable<StatisticsFilters["channel_api"]>;
   return selection;
 }
 
 export function encodeStatisticsSelection(selection: StatisticsSelection, page: StatisticsPageKind): URLSearchParams {
   const params = new URLSearchParams();
   params.set("st_metric", page === "HOME" && selection.metric === "WALLET_DEBIT" ? "VALUATION" : selection.metric);
+  params.set("st_view",selection.view);params.set("st_grouping",selection.grouping);params.set("st_order",selection.order);
+  params.set("st_limit",String(selection.modelPage.limit));params.set("st_offset",String(selection.modelPage.offset));
   if (page === "HOME") return params;
   params.set("st_time", selection.time.kind);
   if (selection.time.kind === "PRESET") {
     params.set("st_preset", selection.time.preset);
+  } else if (selection.time.kind === "ABSOLUTE") {
+    params.set("st_from_ms",String(selection.time.range.start_ms));
+    params.set("st_to_ms",String(selection.time.range.end_ms));
   } else {
     params.set("st_start", selection.time.start_local);
     params.set("st_end", selection.time.end_local);
@@ -139,17 +154,30 @@ export function encodeStatisticsSelection(selection: StatisticsSelection, page: 
   }
   const filters = selection.filters;
   for (const [key, value] of [
-    ["st_provider", filters.provider_id], ["st_model", filters.model_id], ["st_user", filters.user_id],
+    ["st_provider", filters.provider_id], ["st_model", filters.physical_model_id], ["st_user", filters.user_id],
     ["st_protocol", filters.protocol], ["st_operation", filters.operation],
-    ["st_wallet", filters.wallet], ["st_cost", filters.cost],
+    ["st_primary",filters.primary_model_id],["st_logical",filters.logical_model_id],["st_api_key",filters.api_key_id],
+    ["st_source",filters.source],["st_response_mode",filters.response_mode],["st_failure",filters.failure_category],["st_status",filters.status],["st_channel_api",filters.channel_api],
   ] as const) {
-    if (value != null && value !== "ALL") params.set(key, String(value));
+    if (value != null) params.set(key, String(value));
   }
   return params;
 }
 
 function cloneSelection(selection: StatisticsSelection): StatisticsSelection {
-  return { time: { ...selection.time }, filters: { ...selection.filters }, metric: selection.metric };
+  const time = selection.time.kind === "ABSOLUTE" ? {kind:"ABSOLUTE" as const,range:{...selection.time.range}} : {...selection.time};
+  return { time, filters: { ...selection.filters }, metric: selection.metric,view:selection.view ?? "REQUEST",grouping:selection.grouping ?? "PHYSICAL",order:selection.order ?? "REQUESTS",modelPage:{...(selection.modelPage ?? {limit:50,offset:0})} };
+}
+
+function absoluteTimeDraft(range: StatisticsRange, timezone: string): StatisticsCustomTime {
+  const endpoint = (ms: number) => {
+    const parts = new Intl.DateTimeFormat("en-CA",{timeZone:timezone,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).formatToParts(new Date(ms));
+    const get = (type: Intl.DateTimeFormatPartTypes) => parts.find(p=>p.type===type)!.value;
+    const local = `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:${get("minute")}:${get("second")}`;
+    return {local,offset:(Date.parse(`${local}Z`)-Math.floor(ms/1000)*1000)/1000};
+  };
+  const start=endpoint(range.start_ms), end=endpoint(range.end_ms);
+  return {kind:"CUSTOM",start_local:start.local,end_local:end.local,start_offset_seconds:start.offset,end_offset_seconds:end.offset};
 }
 
 function emptyCustomDraft(): StatisticsCustomTime {
@@ -194,6 +222,7 @@ export function createStatisticsQueryState(
   let generation = 0;
   let fixedRange: StatisticsResolvedRange | null = null;
   const applied = cloneSelection(initial);
+  if(page === "HOME" && applied.modelPage.limit===50) applied.modelPage.limit=5;
   if (page === "HOME") {
     applied.time = { kind: "PRESET", preset: "TODAY" };
     applied.filters = {};
@@ -242,34 +271,35 @@ export function createStatisticsQueryState(
           const context = await dependencies.fetchContext(controller.signal);
           if (currentGeneration !== generation || controller.signal.aborted) return;
           state.context = context;
+          if (state.applied.time.kind === "ABSOLUTE" && !state.customDraft.start_local && !state.customDraft.end_local) {
+            state.customDraft = absoluteTimeDraft(state.applied.time.range, context.timezone);
+          }
           publish();
         }
         let resolved: StatisticsResolvedRange | null = null;
         let data: StatisticsPage;
         if (page === "HOME") {
           const metric = state.applied.metric === "COST" ? "COST" : "VALUATION";
-          data = await dependencies.queryHome(metric, controller.signal);
+          data = await dependencies.queryHome({metric,view:state.applied.view,grouping:state.applied.grouping,model_page:state.applied.modelPage,order:state.applied.order,expected_definition:state.context?.operations_definition}, controller.signal);
         } else {
-          if (state.applied.time.kind === "CUSTOM" && fixedRange) {
-            resolved = fixedRange;
-          } else {
-            resolved = await dependencies.resolveRange(state.applied.time, controller.signal);
-          }
-          if (currentGeneration !== generation || controller.signal.aborted) return;
+          const time=state.applied.time;
+          if(time.kind==="CUSTOM") resolved=fixedRange ?? await dependencies.resolveRange(time,controller.signal);
+          if(currentGeneration!==generation || controller.signal.aborted) return;
           data = await dependencies.queryUsage({
-            range: resolved.range,
-            filters: { ...state.applied.filters },
-            metric: state.applied.metric,
-          }, controller.signal);
+            ...(time.kind==="PRESET" ? {preset:time.preset} : {range:time.kind==="ABSOLUTE" ? {...time.range} : resolved!.range}),
+            filters:{...state.applied.filters},metric:state.applied.metric,
+            view:state.applied.view,grouping:state.applied.grouping,model_page:{...state.applied.modelPage},order:state.applied.order,
+            expected_definition:state.context?.operations_definition,
+          },controller.signal);
         }
         if (currentGeneration !== generation || controller.signal.aborted) return;
         state.data = data;
-        state.resolved = resolved ?? {
+        state.resolved = {
           timezone: data.timezone,
           snapshot_ms: data.snapshot_ms,
-          range: data.range,
+          range: data.current.range,
           granularity: data.granularity,
-          point_count: data.trend.length,
+          point_count: data.current.trend.length,
         };
         state.phase = "READY";
         state.error = null;
@@ -278,6 +308,10 @@ export function createStatisticsQueryState(
         state.phase = "ERROR";
         state.error = errorMessage(error);
         state.fieldErrors = fieldErrors(error);
+        if (error && typeof error === "object" && "response" in error &&
+          (error as {response?:{data?:{symbol?:string}}}).response?.data?.symbol === "STATISTICS_DEFINITION_CONFLICT") {
+          state.context = null;
+        }
       } finally {
         if (currentGeneration === generation) {
           active = null;
@@ -308,16 +342,22 @@ export function createStatisticsQueryState(
   function setFilters(filters: StatisticsFilters) {
     if (page !== "USAGE") return;
     const next = { ...state.applied.filters, ...filters };
-    if (filters.provider_id != null) next.model_id = undefined;
-    if (filters.model_id != null) next.provider_id = undefined;
-    updateApplied({ ...state.applied, filters: next });
+    updateApplied({ ...state.applied, filters: next,modelPage:{...state.applied.modelPage,offset:0} });
   }
 
   function setMetric(metric: StatisticsMoneyMetric) {
-    if (page === "HOME" && metric === "WALLET_DEBIT") return;
+    if ((page === "HOME" || state.applied.view==="COMPONENT") && metric === "WALLET_DEBIT") return;
     if (state.applied.metric === metric) return;
-    updateApplied({ ...state.applied, metric });
+    updateApplied({ ...state.applied, metric,modelPage:{...state.applied.modelPage,offset:0} });
   }
+
+  function setView(view:OperationsView) {
+    if(view==="COMPONENT" && state.applied.metric==="WALLET_DEBIT") return false;
+    updateApplied({...state.applied,view,modelPage:{...state.applied.modelPage,offset:0}});return true;
+  }
+  function setGrouping(grouping:OperationsGrouping) {updateApplied({...state.applied,grouping,modelPage:{...state.applied.modelPage,offset:0}});}
+  function setOrder(order:OperationsOrder) {updateApplied({...state.applied,order,modelPage:{...state.applied.modelPage,offset:0}});}
+  function setModelPage(modelPage:{limit:number;offset:number}) {if(Number.isSafeInteger(modelPage.offset) && modelPage.offset>=0 && Number.isSafeInteger(modelPage.limit) && modelPage.limit>=1 && modelPage.limit<=100) updateApplied({...state.applied,modelPage});}
 
   function setCustomDraft(patch: Partial<Omit<StatisticsCustomTime, "kind">>) {
     applyController?.abort();
@@ -392,12 +432,21 @@ export function createStatisticsQueryState(
     publish();
   }
 
+  function invalidateAccount() {
+    abortActive();
+    applyController?.abort();applyController=null;fixedRange=null;
+    state.data=null;state.context=null;state.resolved=null;state.error=null;state.fieldErrors=[];
+    state.phase="IDLE";state.customDraft=emptyCustomDraft();state.applied=defaultStatisticsSelection();
+    if(page==="HOME") state.applied.modelPage.limit=5;
+    notifyApplied();publish();
+  }
+
   return {
     snapshot,
     subscribe(listener: (value: StatisticsQuerySnapshot) => void) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    start, stop, refresh, setPreset, setFilters, setMetric, setCustomDraft, applyCustom,
+    start, stop, invalidateAccount, refresh, setPreset, setFilters, setMetric, setView,setGrouping,setOrder,setModelPage,setCustomDraft, applyCustom,
   };
 }

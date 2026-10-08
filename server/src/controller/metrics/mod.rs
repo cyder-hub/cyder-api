@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::{
     Json,
-    extract::{Query, State},
+    extract::{Extension, Query, State},
     routing::{get, post},
 };
 use chrono::Utc;
@@ -68,10 +68,7 @@ async fn preview_metrics_reconciliation(
     Json(payload): Json<MetricsReconciliationRequest>,
 ) -> Result<HttpResult<MetricsReconciliationPreviewResponse>, ManagerApiError> {
     let params = reconciliation_params(payload, true)?;
-    let summary = app_state
-        .metrics()
-        .reconcile_request_records(params)
-        .await?;
+    let summary = app_state.metrics().preview_request_records(params).await?;
     Ok(HttpResult::new(MetricsReconciliationPreviewResponse {
         summary,
     }))
@@ -79,6 +76,7 @@ async fn preview_metrics_reconciliation(
 
 async fn run_metrics_reconciliation(
     State(app_state): State<Arc<AppState>>,
+    Extension(actor): Extension<crate::service::operation_audit::VerifiedOperationActor>,
     Json(payload): Json<MetricsReconciliationRequest>,
 ) -> Result<HttpResult<MetricsReconciliationSummary>, ManagerApiError> {
     let dry_run = payload.dry_run.unwrap_or(false);
@@ -86,18 +84,22 @@ async fn run_metrics_reconciliation(
     Ok(HttpResult::new(
         app_state
             .metrics()
-            .reconcile_request_records(params)
+            .reconcile_request_records_audited(&actor, params)
             .await?,
     ))
 }
 
 async fn repair_metrics_reconciliation(
     State(app_state): State<Arc<AppState>>,
+    Extension(actor): Extension<crate::service::operation_audit::VerifiedOperationActor>,
     Json(payload): Json<MetricsRepairRequest>,
 ) -> Result<HttpResult<MetricsRepairSummary>, ManagerApiError> {
     let params = repair_params(payload)?;
     Ok(HttpResult::new(
-        app_state.metrics().repair_request_records(params).await?,
+        app_state
+            .metrics()
+            .repair_request_records_audited(&actor, params)
+            .await?,
     ))
 }
 

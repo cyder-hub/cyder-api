@@ -22,6 +22,22 @@ use super::credential::NewUserSession;
 
 pub struct UserSessionRepository;
 
+#[derive(QueryableByName)]
+struct LogoutOwnerRow {
+    #[diesel(sql_type = Text)]
+    role: String,
+    #[diesel(sql_type = Bool)]
+    is_enabled: bool,
+    #[diesel(sql_type = Text)]
+    credential_epoch: String,
+}
+
+#[derive(QueryableByName)]
+struct LogoutCountRow {
+    #[diesel(sql_type = BigInt)]
+    value: i64,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct UserAuthSession {
     pub id: i64,
@@ -394,6 +410,7 @@ impl UserSessionRepository {
         })).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn revoke_all(
         database: &DatabaseRuntime,
         user_id: i64,
@@ -411,6 +428,39 @@ impl UserSessionRepository {
                         .bind::<BigInt,_>(now).bind::<Text,_>(&reason).bind::<BigInt,_>(user_id), &mut **conn,
                 ).await
             }).map_err(UserSessionRepositoryError::from)
+        })).await
+    }
+
+    pub async fn revoke_self_sessions(
+        database: &DatabaseRuntime,
+        user_id: i64,
+        current_session_id: i64,
+        expected_epoch: String,
+        now: i64,
+        source: crate::operation_audit::SelfSecurityAudit,
+    ) -> Result<usize, UserSessionRepositoryError> {
+        if user_id <= 0
+            || current_session_id <= 0
+            || now < 0
+            || validate_manager_credential_epoch(&expected_epoch).is_err()
+        {
+            return Err(UserSessionRepositoryError::InvalidInput);
+        }
+        let backend = database.backend();
+        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, write_transaction(UserSessionRepositoryError), async move |conn| {
+                let sql = if backend == DatabaseBackendKind::Postgres { "SELECT role,is_enabled,credential_epoch FROM users WHERE id=$1 FOR UPDATE" } else { "SELECT role,is_enabled,credential_epoch FROM users WHERE id=$1" };
+                let owner = diesel_async::RunQueryDsl::get_result::<LogoutOwnerRow>(diesel::sql_query(sql).bind::<BigInt,_>(user_id), &mut *conn).await.optional()?.ok_or(UserSessionRepositoryError::InvalidInput)?;
+                if !owner.is_enabled || owner.credential_epoch != expected_epoch { return Err(UserSessionRepositoryError::InvalidInput); }
+                let active = diesel_async::RunQueryDsl::get_result::<LogoutCountRow>(diesel::sql_query("SELECT COUNT(*) AS value FROM user_auth_session WHERE id=$1 AND user_id=$2 AND credential_epoch=$3 AND revoked_at IS NULL AND idle_expires_at>$4 AND absolute_expires_at>$4")
+                    .bind::<BigInt,_>(current_session_id).bind::<BigInt,_>(user_id).bind::<Text,_>(&expected_epoch).bind::<BigInt,_>(now), &mut *conn).await?.value;
+                if active != 1 { return Err(UserSessionRepositoryError::InvalidInput); }
+                let changed = diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE user_auth_session SET revoked_at=CASE WHEN created_at>$1 THEN created_at ELSE $1 END,revoked_reason='logout-all' WHERE user_id=$2 AND revoked_at IS NULL AND idle_expires_at>$1 AND absolute_expires_at>$1")
+                    .bind::<BigInt,_>(now).bind::<BigInt,_>(user_id), &mut *conn).await?;
+                source.require(cyder_domain::operation_audit::OperationKind::SelfLogoutAll, user_id, UserRole::from_str(&owner.role).map_err(|_| UserSessionRepositoryError::Inconsistent)?, None, &cyder_domain::operation_audit::AuditSummary::Security { password_changed: false, totp_changed: false, sessions_invalidated: true, credential_revision: None })?;
+                crate::operation_audit::self_security::append_self_security_audit!(conn, source);
+                Ok(changed)
+            })
         })).await
     }
 

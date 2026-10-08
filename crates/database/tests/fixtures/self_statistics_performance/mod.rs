@@ -70,14 +70,26 @@ pub async fn current_database(backend: Backend, expected_pg_name: &str) -> TestD
         Backend::Postgres => {
             let url = std::env::var("CYDER_TEST_POSTGRES_URL")
                 .expect("explicit dedicated PostgreSQL URL");
+            let address = url
+                .strip_prefix("postgres://")
+                .or_else(|| url.strip_prefix("postgresql://"))
+                .expect("explicit PostgreSQL URI scheme");
+            let (authority, name) = address.split_once('/').expect("explicit database path");
+            let (credential, host) = authority.rsplit_once('@').expect("explicit test user");
             assert!(
-                url.starts_with("postgres://postgres@127.0.0.1:")
-                    || url.starts_with("postgresql://postgres@127.0.0.1:"),
+                credential == "postgres" || credential.starts_with("postgres:"),
+                "postgres fixture user is required"
+            );
+            let port = host
+                .strip_prefix("127.0.0.1:")
+                .and_then(|port| port.parse::<u16>().ok());
+            assert!(
+                port.is_some_and(|port| port > 0),
                 "capacity tests require an explicit loopback service owned by the task"
             );
-            assert!(
-                url.ends_with(&format!("/{expected_pg_name}")),
-                "exact dedicated database name is required"
+            assert_eq!(
+                name, expected_pg_name,
+                "exact dedicated database name without URI overrides is required"
             );
             TestDatabase::reset_dedicated_postgres17_schema(&url, expected_pg_name, "postgres");
             TestDatabase::new_postgres(&url).await
@@ -93,13 +105,13 @@ pub async fn current_database(backend: Backend, expected_pg_name: &str) -> TestD
         .unwrap(),
     );
     database.refresh_statistics_schema_boundary();
-    assert_eq!(database.statistics_schema_epoch(), 2);
+    assert_eq!(database.statistics_schema_epoch(), 3);
     assert_eq!(
         scalar(
             &database,
             "SELECT CAST(COUNT(*) AS TEXT) AS value FROM __diesel_schema_migrations"
         ),
-        "22"
+        "24"
     );
     database
 }
@@ -155,6 +167,25 @@ pub async fn seed(
     assert_eq!(
         scalar(
             database,
+            &format!(
+                "SELECT CAST(COUNT(*) AS TEXT) AS value FROM statistics_ingest_state WHERE schema_epoch<>{}",
+                cyder_database::statistics::STATISTICS_SCHEMA_EPOCH
+            )
+        ),
+        "0",
+        "capacity fixture markers must use the activated statistics epoch"
+    );
+    assert_eq!(
+        scalar(
+            database,
+            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM request_usage_quantity WHERE (availability='KNOWN' AND (source IS NULL OR source NOT IN ('PROVIDER_REPORTED','GATEWAY_OBSERVED','CONTRACT_GUARANTEED','CALCULATED_RESIDUAL') OR unknown_reason IS NOT NULL)) OR (availability='UNKNOWN' AND (source IS NOT NULL OR unknown_reason IS NULL OR unknown_reason<>'NOT_OBSERVED'))"
+        ),
+        "0",
+        "synthetic capacity evidence follows the closed persisted usage contract"
+    );
+    assert_eq!(
+        scalar(
+            database,
             "SELECT CAST(COUNT(*) AS TEXT) AS value FROM request_record"
         ),
         REQUESTS.to_string()
@@ -182,7 +213,7 @@ pub async fn seed(
     );
     println!(
         "{}",
-        serde_json::json!({"backend":backend.name(),"schema_steps":22,"statistics_epoch":2,"requests":REQUESTS,"days":90,"users":2,"keys":6,"physical_models":100,"logical_models":6,"as_of_ms":as_of_ms,"seed_finished":true})
+        serde_json::json!({"backend":backend.name(),"schema_steps":24,"statistics_epoch":3,"requests":REQUESTS,"days":90,"users":2,"keys":6,"physical_models":100,"logical_models":6,"as_of_ms":as_of_ms,"seed_finished":true})
     );
     fixture
 }

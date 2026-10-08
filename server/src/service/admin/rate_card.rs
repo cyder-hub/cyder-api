@@ -20,10 +20,19 @@ use cyder_domain::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::mutation::AdminMutationRunner;
+use super::{
+    audit::{MutationCommandActor, PreparedMutationAudit, audited_repository_write},
+    mutation::AdminMutationRunner,
+};
+use crate::service::operation_audit::VerifiedOperationActor;
+use cyder_domain::operation_audit::{
+    AuditSummary, OperationId, OperationKind, OperationLinks, OperationResult, OperationTarget,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum RateCardAdminError {
+    #[error("operation audit preparation failed")]
+    AuditUnavailable(#[from] crate::service::operation_audit::OperationAuditServiceError),
     #[error(transparent)]
     Contract(#[from] RateCardV2Error),
     #[error(transparent)]
@@ -147,6 +156,7 @@ pub struct PricingAdjustmentListPage {
     pub items: Vec<PricingAdjustmentDetail>,
 }
 
+#[derive(Clone)]
 pub struct RateCardAdminService {
     mutation_runner: Arc<AdminMutationRunner>,
 }
@@ -173,6 +183,19 @@ impl RateCardAdminService {
         .map_err(|error| RateCardAdminError::Internal(error.to_string()))?
     }
 
+    async fn write_audited<T, F>(&self, operation: F) -> Result<T, RateCardAdminError>
+    where
+        T: Send + 'static,
+        F: std::future::Future<Output = Result<(T, PreparedMutationAudit), RateCardAdminError>>
+            + Send
+            + 'static,
+    {
+        let (value, audit) = self.write(operation).await?;
+        audit.record_sync(&self.mutation_runner, true).await;
+        Ok(value)
+    }
+
+    #[cfg(test)]
     pub async fn create(
         &self,
         input: CreateRateCardInput,
@@ -222,8 +245,42 @@ impl RateCardAdminService {
         self.get(id).await
     }
 
+    #[cfg(test)]
     pub async fn create_v3(
         &self,
+        input: CreateRateCardV3Input,
+    ) -> Result<RateCardDetail, RateCardAdminError> {
+        self.create_v3_with_actor(MutationCommandActor::HistoricalFixture, input)
+            .await
+    }
+
+    pub(crate) async fn create_v3_audited(
+        &self,
+        actor: &VerifiedOperationActor,
+        input: CreateRateCardV3Input,
+    ) -> Result<RateCardDetail, RateCardAdminError> {
+        actor.mark_command_started();
+        let evidence_actor = actor.clone();
+        let command_actor = MutationCommandActor::Verified(actor.clone());
+        let service = self.clone();
+        super::await_cancellation_safe(async move {
+            super::audit::record_failed_command(
+                &service.mutation_runner,
+                &evidence_actor,
+                OperationKind::RateCardCreate,
+                None,
+                service.create_v3_with_actor(command_actor, input),
+                rate_card_failure,
+            )
+            .await
+        })
+        .await
+        .map_err(|error| RateCardAdminError::Internal(error.to_string()))?
+    }
+
+    async fn create_v3_with_actor(
+        &self,
+        actor: MutationCommandActor,
         input: CreateRateCardV3Input,
     ) -> Result<RateCardDetail, RateCardAdminError> {
         let database = self.mutation_runner.database();
@@ -264,7 +321,8 @@ impl RateCardAdminService {
             })],
         };
         aggregate.validate(now)?;
-        self.write(async move {
+        let runner = Arc::clone(&self.mutation_runner);
+        self.write_audited(async move {
             let _schedule_guard = if let Some(schedule_id) = schedule_id {
                 let guard = catalog.lock_pricing_schedule_reference(schedule_id).await;
                 catalog
@@ -274,11 +332,30 @@ impl RateCardAdminService {
             } else {
                 None
             };
-            CatalogV2Repository::insert_rate_card_v3(&database, aggregate, now).await?;
-            Ok(())
+            let audit = actor.prepare(
+                &runner,
+                OperationKind::RateCardCreate,
+                OperationTarget::RateCard { id },
+                pricing_summary(
+                    Some(version_id),
+                    None,
+                    Some(aggregate.root.currency_code.clone()),
+                    Some(effective_from),
+                )?,
+                Some(0),
+                OperationLinks::default(),
+            )?;
+            let detail = project_rate_card(aggregate.clone())?;
+            audited_repository_write!(
+                audit,
+                CatalogV2Repository,
+                insert_rate_card_v3,
+                insert_rate_card_v3_audited,
+                (&database, aggregate, now)
+            )?;
+            Ok((detail, audit))
         })
-        .await?;
-        self.get(id).await
+        .await
     }
 
     pub async fn list(&self) -> Result<Vec<RateCardDetail>, RateCardAdminError> {
@@ -308,6 +385,7 @@ impl RateCardAdminService {
         )
     }
 
+    #[cfg(test)]
     pub async fn create_version(
         &self,
         id: i64,
@@ -339,16 +417,54 @@ impl RateCardAdminService {
         self.get(id).await
     }
 
+    #[cfg(test)]
     pub async fn create_version_v3(
         &self,
+        id: i64,
+        input: CreateRateCardVersionV3Input,
+    ) -> Result<RateCardDetail, RateCardAdminError> {
+        self.create_version_v3_with_actor(MutationCommandActor::HistoricalFixture, id, input)
+            .await
+    }
+
+    pub(crate) async fn create_version_v3_audited(
+        &self,
+        actor: &VerifiedOperationActor,
+        id: i64,
+        input: CreateRateCardVersionV3Input,
+    ) -> Result<RateCardDetail, RateCardAdminError> {
+        actor.mark_command_started();
+        let evidence_actor = actor.clone();
+        let command_actor = MutationCommandActor::Verified(actor.clone());
+        let service = self.clone();
+        super::await_cancellation_safe(async move {
+            super::audit::record_failed_command(
+                &service.mutation_runner,
+                &evidence_actor,
+                OperationKind::RateCardVersionCreate,
+                Some(id),
+                service.create_version_v3_with_actor(command_actor, id, input),
+                rate_card_failure,
+            )
+            .await
+        })
+        .await
+        .map_err(|error| RateCardAdminError::Internal(error.to_string()))?
+    }
+
+    async fn create_version_v3_with_actor(
+        &self,
+        actor: MutationCommandActor,
         id: i64,
         input: CreateRateCardVersionV3Input,
     ) -> Result<RateCardDetail, RateCardAdminError> {
         let database = self.mutation_runner.database();
         let catalog = self.mutation_runner.catalog();
         let now = chrono::Utc::now().timestamp_millis().max(0);
-        self.write(async move {
-            let aggregate = CatalogV2Repository::get_rate_card_mixed(&database, id, now).await?;
+        let runner = Arc::clone(&self.mutation_runner);
+        self.write_audited(async move {
+            let mut aggregate =
+                CatalogV2Repository::get_rate_card_mixed(&database, id, now).await?;
             let pricing = ValidatedPricingPayloadV3::try_new(aggregate.root.scene, input.pricing)?;
             let _schedule_guard = if let Some(schedule_id) = pricing.schedule_id() {
                 let guard = catalog.lock_pricing_schedule_reference(schedule_id).await;
@@ -366,20 +482,45 @@ impl RateCardAdminService {
                 pricing,
                 now,
             )?;
-            CatalogV2Repository::commit_rate_card_version_v3(
-                &database,
-                id,
-                aggregate.root.scene,
-                plan,
-                now,
-            )
-            .await?;
-            Ok(())
+            let cyder_domain::cost::rate_card::v3::RateCardVersionPlanV3::Create {
+                new_revision,
+                ref version,
+                ..
+            } = plan;
+            let audit = actor.prepare(
+                &runner,
+                OperationKind::RateCardVersionCreate,
+                OperationTarget::RateCard { id },
+                pricing_summary(
+                    Some(version.id),
+                    None,
+                    Some(aggregate.root.currency_code.clone()),
+                    Some(version.effective_from),
+                )?,
+                Some(new_revision),
+                OperationLinks::default(),
+            )?;
+            aggregate.root.revision = new_revision;
+            aggregate.root.updated_at = now;
+            aggregate.current_version_id = version.id;
+            aggregate
+                .versions
+                .push(RateCardVersionAny::V3(version.clone()));
+            let scene = aggregate.root.scene;
+            let detail = project_rate_card(aggregate)?;
+            audited_repository_write!(
+                audit,
+                CatalogV2Repository,
+                commit_rate_card_version_v3,
+                commit_rate_card_version_v3_audited,
+                (&database, id, scene, plan, now)
+            )?;
+            Ok((detail, audit))
         })
-        .await?;
-        self.get(id).await
+        .await
     }
 
+    #[cfg(test)]
     pub async fn cancel_version(
         &self,
         id: i64,
@@ -387,16 +528,111 @@ impl RateCardAdminService {
         expected_revision: i64,
         reason: String,
     ) -> Result<RateCardDetail, RateCardAdminError> {
+        self.cancel_version_with_actor(
+            MutationCommandActor::HistoricalFixture,
+            id,
+            version_id,
+            expected_revision,
+            reason,
+        )
+        .await
+    }
+
+    pub(crate) async fn cancel_version_audited(
+        &self,
+        actor: &VerifiedOperationActor,
+        id: i64,
+        version_id: i64,
+        expected_revision: i64,
+        reason: String,
+    ) -> Result<RateCardDetail, RateCardAdminError> {
+        actor.mark_command_started();
+        let evidence_actor = actor.clone();
+        let command_actor = MutationCommandActor::Verified(actor.clone());
+        let service = self.clone();
+        super::await_cancellation_safe(async move {
+            super::audit::record_failed_command(
+                &service.mutation_runner,
+                &evidence_actor,
+                OperationKind::RateCardVersionCancel,
+                Some(id),
+                service.cancel_version_with_actor(
+                    command_actor,
+                    id,
+                    version_id,
+                    expected_revision,
+                    reason,
+                ),
+                rate_card_failure,
+            )
+            .await
+        })
+        .await
+        .map_err(|error| RateCardAdminError::Internal(error.to_string()))?
+    }
+
+    async fn cancel_version_with_actor(
+        &self,
+        actor: MutationCommandActor,
+        id: i64,
+        version_id: i64,
+        expected_revision: i64,
+        reason: String,
+    ) -> Result<RateCardDetail, RateCardAdminError> {
         let database = self.mutation_runner.database();
         let now = chrono::Utc::now().timestamp_millis().max(0);
-        self.write(async move {
-            let aggregate = CatalogV2Repository::get_rate_card_mixed(&database, id, now).await?;
+        let runner = Arc::clone(&self.mutation_runner);
+        self.write_audited(async move {
+            let mut aggregate =
+                CatalogV2Repository::get_rate_card_mixed(&database, id, now).await?;
             let plan = aggregate.plan_cancel(expected_revision, version_id, now, reason)?;
-            CatalogV2Repository::cancel_rate_card_version_mixed(&database, id, plan).await?;
-            Ok(())
+            let cyder_domain::cost::rate_card::v3::RateCardCancellationPlanMixed::Cancel {
+                new_revision,
+                ref reason,
+                ..
+            } = plan;
+            let version = aggregate
+                .versions
+                .iter_mut()
+                .find(|value| value.id() == version_id)
+                .ok_or_else(|| RateCardAdminError::NotFound(None))?;
+            let effective_from = version.effective_from();
+            match version {
+                RateCardVersionAny::V2(value) => {
+                    value.cancelled_at = Some(now);
+                    value.cancellation_reason = Some(reason.clone());
+                }
+                RateCardVersionAny::V3(value) => {
+                    value.cancelled_at = Some(now);
+                    value.cancellation_reason = Some(reason.clone());
+                }
+            }
+            aggregate.root.revision = new_revision;
+            aggregate.root.updated_at = now;
+            let audit = actor.prepare(
+                &runner,
+                OperationKind::RateCardVersionCancel,
+                OperationTarget::RateCard { id },
+                pricing_summary(
+                    Some(version_id),
+                    None,
+                    Some(aggregate.root.currency_code.clone()),
+                    Some(effective_from),
+                )?,
+                Some(new_revision),
+                OperationLinks::default(),
+            )?;
+            let detail = project_rate_card(aggregate)?;
+            audited_repository_write!(
+                audit,
+                CatalogV2Repository,
+                cancel_rate_card_version_mixed,
+                cancel_rate_card_version_mixed_audited,
+                (&database, id, plan)
+            )?;
+            Ok((detail, audit))
         })
-        .await?;
-        self.get(id).await
+        .await
     }
 
     pub async fn list_adjustments(
@@ -413,8 +649,42 @@ impl RateCardAdminService {
         )
     }
 
+    #[cfg(test)]
     pub async fn create_adjustment(
         &self,
+        input: CreatePricingAdjustmentInput,
+    ) -> Result<PricingAdjustmentDetail, RateCardAdminError> {
+        self.create_adjustment_with_actor(MutationCommandActor::HistoricalFixture, input)
+            .await
+    }
+
+    pub(crate) async fn create_adjustment_audited(
+        &self,
+        actor: &VerifiedOperationActor,
+        input: CreatePricingAdjustmentInput,
+    ) -> Result<PricingAdjustmentDetail, RateCardAdminError> {
+        actor.mark_command_started();
+        let evidence_actor = actor.clone();
+        let command_actor = MutationCommandActor::Verified(actor.clone());
+        let service = self.clone();
+        super::await_cancellation_safe(async move {
+            super::audit::record_failed_command(
+                &service.mutation_runner,
+                &evidence_actor,
+                OperationKind::PricingAdjustmentCreate,
+                None,
+                service.create_adjustment_with_actor(command_actor, input),
+                rate_card_failure,
+            )
+            .await
+        })
+        .await
+        .map_err(|error| RateCardAdminError::Internal(error.to_string()))?
+    }
+
+    async fn create_adjustment_with_actor(
+        &self,
+        actor: MutationCommandActor,
         input: CreatePricingAdjustmentInput,
     ) -> Result<PricingAdjustmentDetail, RateCardAdminError> {
         let database = self.mutation_runner.database();
@@ -432,39 +702,169 @@ impl RateCardAdminService {
             created_at: now,
         };
         value.validate()?;
-        let written = value.clone();
-        self.write(async move {
-            CatalogV2Repository::insert_adjustment(&database, written).await?;
-            Ok(())
+        let runner = Arc::clone(&self.mutation_runner);
+        self.write_audited(async move {
+            let audit = actor.prepare(
+                &runner,
+                OperationKind::PricingAdjustmentCreate,
+                OperationTarget::PricingAdjustment {
+                    model_id: value.model_id,
+                    id: value.id,
+                },
+                pricing_summary(None, Some(value.factor_ppm), None, Some(value.starts_at))?,
+                None,
+                OperationLinks::default(),
+            )?;
+            let detail = project_adjustment(value.clone(), now);
+            audited_repository_write!(
+                audit,
+                CatalogV2Repository,
+                insert_adjustment,
+                insert_adjustment_audited,
+                (&database, value)
+            )?;
+            Ok((detail, audit))
         })
-        .await?;
-        Ok(project_adjustment(value, now))
+        .await
     }
 
+    #[cfg(test)]
     pub async fn stop_adjustment(
         &self,
         id: i64,
         stopped_at: i64,
     ) -> Result<PricingAdjustmentDetail, RateCardAdminError> {
-        let database = self.mutation_runner.database();
-        self.write(async move {
-            CatalogV2Repository::stop_adjustment(&database, id, stopped_at).await?;
-            Ok(())
-        })
-        .await?;
-        self.list_adjustments(None)
-            .await?
-            .into_iter()
-            .find(|item| item.id == id)
-            .ok_or_else(|| RateCardAdminError::NotFound(Some(format!("Pricing Adjustment {id}"))))
+        self.stop_adjustment_with_actor(MutationCommandActor::HistoricalFixture, id, stopped_at)
+            .await
     }
 
+    pub(crate) async fn stop_adjustment_audited(
+        &self,
+        actor: &VerifiedOperationActor,
+        id: i64,
+        stopped_at: i64,
+    ) -> Result<PricingAdjustmentDetail, RateCardAdminError> {
+        actor.mark_command_started();
+        let evidence_actor = actor.clone();
+        let command_actor = MutationCommandActor::Verified(actor.clone());
+        let service = self.clone();
+        super::await_cancellation_safe(async move {
+            super::audit::record_failed_command(
+                &service.mutation_runner,
+                &evidence_actor,
+                OperationKind::PricingAdjustmentStop,
+                Some(id),
+                service.stop_adjustment_with_actor(command_actor, id, stopped_at),
+                rate_card_failure,
+            )
+            .await
+        })
+        .await
+        .map_err(|error| RateCardAdminError::Internal(error.to_string()))?
+    }
+
+    async fn stop_adjustment_with_actor(
+        &self,
+        actor: MutationCommandActor,
+        id: i64,
+        stopped_at: i64,
+    ) -> Result<PricingAdjustmentDetail, RateCardAdminError> {
+        let database = self.mutation_runner.database();
+        let runner = Arc::clone(&self.mutation_runner);
+        self.write_audited(async move {
+            let mut value = CatalogV2Repository::list_adjustments(&database, None)
+                .await?
+                .into_iter()
+                .find(|value| value.id == id)
+                .ok_or_else(|| RateCardAdminError::NotFound(None))?;
+            let audit = actor.prepare(
+                &runner,
+                OperationKind::PricingAdjustmentStop,
+                OperationTarget::PricingAdjustment {
+                    model_id: value.model_id,
+                    id,
+                },
+                pricing_summary(None, Some(value.factor_ppm), None, Some(stopped_at))?,
+                None,
+                OperationLinks::default(),
+            )?;
+            value.stopped_at = Some(stopped_at);
+            let detail = project_adjustment(value, chrono::Utc::now().timestamp_millis().max(0));
+            audited_repository_write!(
+                audit,
+                CatalogV2Repository,
+                stop_adjustment,
+                stop_adjustment_audited,
+                (&database, id, stopped_at)
+            )?;
+            Ok((detail, audit))
+        })
+        .await
+    }
+
+    #[cfg(test)]
     pub async fn delete_adjustment(&self, id: i64) -> Result<(), RateCardAdminError> {
+        self.delete_adjustment_with_actor(MutationCommandActor::HistoricalFixture, id)
+            .await
+    }
+
+    pub(crate) async fn delete_adjustment_audited(
+        &self,
+        actor: &VerifiedOperationActor,
+        id: i64,
+    ) -> Result<(), RateCardAdminError> {
+        actor.mark_command_started();
+        let evidence_actor = actor.clone();
+        let command_actor = MutationCommandActor::Verified(actor.clone());
+        let service = self.clone();
+        super::await_cancellation_safe(async move {
+            super::audit::record_failed_command(
+                &service.mutation_runner,
+                &evidence_actor,
+                OperationKind::PricingAdjustmentDelete,
+                Some(id),
+                service.delete_adjustment_with_actor(command_actor, id),
+                rate_card_failure,
+            )
+            .await
+        })
+        .await
+        .map_err(|error| RateCardAdminError::Internal(error.to_string()))?
+    }
+
+    async fn delete_adjustment_with_actor(
+        &self,
+        actor: MutationCommandActor,
+        id: i64,
+    ) -> Result<(), RateCardAdminError> {
         let database = self.mutation_runner.database();
         let now = chrono::Utc::now().timestamp_millis().max(0);
-        self.write(async move {
-            CatalogV2Repository::delete_adjustment(&database, id, now).await?;
-            Ok(())
+        let runner = Arc::clone(&self.mutation_runner);
+        self.write_audited(async move {
+            let value = CatalogV2Repository::list_adjustments(&database, None)
+                .await?
+                .into_iter()
+                .find(|value| value.id == id)
+                .ok_or_else(|| RateCardAdminError::NotFound(None))?;
+            let audit = actor.prepare(
+                &runner,
+                OperationKind::PricingAdjustmentDelete,
+                OperationTarget::PricingAdjustment {
+                    model_id: value.model_id,
+                    id,
+                },
+                pricing_summary(None, Some(value.factor_ppm), None, Some(value.starts_at))?,
+                None,
+                OperationLinks::default(),
+            )?;
+            audited_repository_write!(
+                audit,
+                CatalogV2Repository,
+                delete_adjustment,
+                delete_adjustment_audited,
+                (&database, id, now)
+            )?;
+            Ok(((), audit))
         })
         .await
     }
@@ -542,5 +942,44 @@ fn project_adjustment(value: PricingAdjustmentV2, now: i64) -> PricingAdjustment
         stopped_at: value.stopped_at,
         created_at: value.created_at,
         phase,
+    }
+}
+
+fn pricing_summary(
+    version_id: Option<i64>,
+    factor_ppm: Option<i64>,
+    currency: Option<CurrencyCode>,
+    effective_from: Option<i64>,
+) -> Result<AuditSummary, RateCardAdminError> {
+    Ok(AuditSummary::Pricing {
+        version_id: version_id
+            .map(OperationId::new)
+            .transpose()
+            .map_err(|_| RateCardAdminError::InvalidInput(None))?,
+        factor_ppm: factor_ppm
+            .map(u32::try_from)
+            .transpose()
+            .map_err(|_| RateCardAdminError::InvalidInput(None))?,
+        currency,
+        effective_from,
+    })
+}
+fn rate_card_failure(error: &RateCardAdminError) -> Option<OperationResult> {
+    match error {
+        RateCardAdminError::Persistence(error) => super::audit::catalog_failure(error),
+        RateCardAdminError::Contract(RateCardV2Error::RevisionConflict)
+        | RateCardAdminError::ContractV3(RateCardV3Error::RevisionConflict) => {
+            Some(OperationResult::Conflict)
+        }
+        RateCardAdminError::Contract(_)
+        | RateCardAdminError::ContractV3(_)
+        | RateCardAdminError::InvalidInput(_) => Some(OperationResult::InvalidInput),
+        RateCardAdminError::NotFound(_) => Some(OperationResult::NotFound),
+        RateCardAdminError::AuditUnavailable(_) => Some(OperationResult::StorageUnavailable),
+        RateCardAdminError::ScheduleCatalog(
+            crate::service::catalog::PricingScheduleCatalogError::CommittedSync { .. },
+        )
+        | RateCardAdminError::Internal(_) => None,
+        RateCardAdminError::ScheduleCatalog(_) => Some(OperationResult::StorageUnavailable),
     }
 }

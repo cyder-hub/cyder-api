@@ -32,6 +32,8 @@ pub mod logical_public_name;
 #[cfg(any(test, feature = "test-support"))]
 pub mod manager_auth;
 pub mod model_diagnostics;
+pub mod operation_audit;
+pub mod operations;
 pub mod pricing_schedule;
 pub mod provider;
 pub mod query_v2;

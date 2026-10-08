@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {
-  USERNAME_PATTERN, USER_PAGE_SIZE, buildUserUpdate,
+  USERNAME_PATTERN, USER_PAGE_SIZE, buildUserUpdate, committedUserReceipt, committedUserChildReceipt,
   exactUsernameMatch, parseOptionalPositiveInteger, userSearchParams, validatedDefaultCurrency,
 } from "../src/pages/user/userState.ts";
 
@@ -79,4 +79,24 @@ test("current User management surfaces use owner-scoped endpoints and omit Key c
   assert.match(detail, /UserKeyDialog/);
   assert.doesNotMatch(detail + keyDialog, /apiKeyConsumption|ApiKeyConsumptionPanel|quota_daily|quota_monthly|KeyRuntimeSnapshot/);
   assert.match(router, /path: "api_key",\s*redirect: \(to\) => \(\{ name: RouteName.User, query: to.query \}\)/);
+});
+
+test("saved User receipt requires the complete server contract and valid stable identity", () => {
+  const body = { code:1547, symbol:"USER_COMMITTED_RESULT_UNAVAILABLE", committed:true, resource:{type:"USER",id:42,revision:0} };
+  const error = (data=body, status=503) => ({isAxiosError:true,response:{status,data}});
+  assert.deepEqual(committedUserReceipt(error()), {id:42,revision:0});
+  assert.equal(committedUserReceipt(error(body,500)),null);
+  for (const data of [{...body,code:1202},{...body,symbol:"RUNTIME_SYNC_FAILED"},{...body,committed:null},{...body,resource:{...body.resource,type:"USER_GROUP_ACCESS"}},...[-1,0,1.5,"42",Number.MAX_SAFE_INTEGER+1].map(id=>({...body,resource:{...body.resource,id}})),...[-1,1.5,"0",Number.MAX_SAFE_INTEGER+1].map(revision=>({...body,resource:{...body.resource,revision}}))]) assert.equal(committedUserReceipt(error(data)),null);
+});
+
+
+test("saved User child receipts require their exact code, kind and safe owner identity", () => {
+  for (const [code, type] of [[1548, "USER_WALLET"], [1549, "USER_PLAN"], [1550, "USER_KEY"]]) {
+    const response = { status: 503, data: { code, symbol: `${type}_COMMITTED_RESULT_UNAVAILABLE`, committed: true, resource: { type, user_id: 7, id: 9, revision: 0 } } };
+    assert.deepEqual(committedUserChildReceipt({ response }), { type, userId: 7, id: 9, revision: 0 });
+    for (const change of [{ status: 500 }, { data: { ...response.data, committed: false } }, { data: { ...response.data, symbol: "UNKNOWN" } }, { data: { ...response.data, resource: { ...response.data.resource, type: "USER" } } }, { data: { ...response.data, resource: { ...response.data.resource, user_id: 0 } } }, { data: { ...response.data, resource: { ...response.data.resource, revision: -1 } } }, { data: { ...response.data, resource: { ...response.data.resource, id: 1.5 } } }]) {
+      assert.equal(committedUserChildReceipt({ response: { ...response, ...change } }), null);
+    }
+  }
+  assert.equal(committedUserChildReceipt(null), null);
 });

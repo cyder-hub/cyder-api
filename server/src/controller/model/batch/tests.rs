@@ -8,8 +8,8 @@ use tower::ServiceExt;
 
 #[tokio::test]
 async fn strict_batch_payload_rejects_null_duplicate_mixed_and_card_fields_with_bounded_http() {
-    let (db, state, provider) =
-        crate::service::admin::model::import_models::tests::fixture("batch-http.sqlite").await;
+    let (state, _, provider) =
+        crate::service::admin::model::audit_tests::fixture("batch-http.sqlite").await;
     let imported = state
         .admin()
         .model
@@ -23,7 +23,13 @@ async fn strict_batch_payload_rejects_null_duplicate_mixed_and_card_fields_with_
         .await
         .unwrap();
     let id = imported.results[0].model_id.unwrap();
-    let router = super::super::create_model_controller_router().with_state(state.clone());
+    let router = super::super::create_model_controller_router()
+        .with_state(state.clone())
+        .layer(axum::Extension(
+            crate::service::admin::model::audit_tests::actor(
+                cyder_domain::user::UserOperation::ModelManagement,
+            ),
+        ));
     let valid = json!({"kind":"MODEL_STATE","targets":[{"model_id":id,"expected_revision":0}],"patch":{"is_enabled":false}});
     let mut invalid = Vec::new();
     for patch in [
@@ -108,6 +114,6 @@ async fn strict_batch_payload_rejects_null_duplicate_mixed_and_card_fields_with_
             }
         );
     }
-    state.evidence_writer().close_and_drain().await;
-    db.runtime().close_and_drain().await;
+    state.shutdown_persistence().await;
+    state.database().close_and_drain().await;
 }

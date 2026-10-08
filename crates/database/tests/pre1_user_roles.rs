@@ -207,8 +207,8 @@ async fn upgrade(db: &TestDatabase, steps: usize) {
     }
     let before = graph(db);
     drop(start(db).unwrap());
-    assert_eq!(previous::markers(db).len(), 22);
-    assert_eq!(previous::markers(db).last().unwrap(), "20261001130000");
+    assert_eq!(previous::markers(db).len(), 25);
+    assert_eq!(previous::markers(db).last().unwrap(), "20261004090000");
     let after = graph(db);
     // Older origins introduce new columns and a migrated admin; the 20-step
     // origin must preserve every original table, column, row and binary byte.
@@ -217,11 +217,70 @@ async fn upgrade(db: &TestDatabase, steps: usize) {
             |graph: &std::collections::BTreeMap<String, (Vec<String>, Vec<String>)>| {
                 graph
                     .iter()
-                    .filter(|(table, _)| !table.starts_with("statistics_"))
+                    .filter(|(table, _)| {
+                        !table.starts_with("statistics_")
+                            && !["operation_audit", "operation_audit_stage"]
+                                .contains(&table.as_str())
+                    })
                     .map(|(table, rows)| (table.clone(), rows.clone()))
                     .collect::<std::collections::BTreeMap<_, _>>()
             };
-        assert_eq!(source_only(&after), source_only(&before));
+        let mut retained_after = source_only(&after);
+        for table in [
+            "operations_notification_settings",
+            "operations_notification_gate",
+            "operations_event",
+            "operations_event_stage",
+            "operations_notification_admission",
+            "operations_notification_outbox",
+            "operations_notification_attempt",
+        ] {
+            assert!(
+                !before.contains_key(table),
+                "source unexpectedly contains {table}"
+            );
+            let added = retained_after
+                .remove(table)
+                .expect("registered notification table");
+            assert_eq!(
+                added.1.len(),
+                usize::from(matches!(
+                    table,
+                    "operations_notification_settings" | "operations_notification_gate"
+                )),
+                "initial rows in {table}"
+            );
+        }
+        assert_eq!(retained_after, source_only(&before));
+        assert_eq!(
+            rows(
+                db,
+                "SELECT CAST(revision AS TEXT)||':'||CAST(updated_at AS TEXT) AS value FROM operations_notification_settings WHERE id=1"
+            ),
+            ["1:0"]
+        );
+        let settings = rows(
+            db,
+            "SELECT settings_payload AS value FROM operations_notification_settings WHERE id=1",
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&settings[0]).unwrap(),
+            serde_json::json!({"revision":1,"webhook":{"enabled":false,"endpoint_configured":false,"signing_key_configured":false},"smtp":null,"rules":[]})
+        );
+        assert_eq!(
+            rows(
+                db,
+                "SELECT secrets_payload AS value FROM operations_notification_settings WHERE id=1"
+            ),
+            ["{}"]
+        );
+        assert_eq!(
+            rows(
+                db,
+                "SELECT CAST(pending_count AS TEXT)||':'||CAST(dispatching_count AS TEXT)||':'||CAST(scan_due_at AS TEXT)||':'||CAST(scan_id AS TEXT) AS value FROM operations_notification_gate WHERE id=1"
+            ),
+            ["0:0:0:0"]
+        );
     } else {
         for (table, snapshot) in &before {
             if table.starts_with("statistics_") {
@@ -280,7 +339,7 @@ async fn migration_rollback(db: &TestDatabase) {
     .await
     .unwrap();
     drop(start(db).unwrap());
-    assert_eq!(previous::markers(db).len(), 22);
+    assert_eq!(previous::markers(db).len(), 25);
 }
 async fn constraints(db: &TestDatabase) {
     current(db).await;
@@ -620,7 +679,7 @@ async fn sqlite_supported_origins_upgrade_preserves_history() {
     }
     let db = TestDatabase::new_sqlite_default("role-empty.sqlite").await;
     drop(start(&db).unwrap());
-    assert_eq!(previous::markers(&db).len(), 22);
+    assert_eq!(previous::markers(&db).len(), 25);
     db.runtime().close_and_drain().await;
 }
 macro_rules! sqlite_case {
@@ -656,7 +715,7 @@ async fn postgres17_supported_origins_upgrade_preserves_history() {
     TestDatabase::reset_dedicated_postgres17_schema(&url, PG_DB, "postgres");
     let db = TestDatabase::new_postgres(&url).await;
     drop(start(&db).unwrap());
-    assert_eq!(previous::markers(&db).len(), 22);
+    assert_eq!(previous::markers(&db).len(), 25);
     db.runtime().close_and_drain().await;
 }
 macro_rules! postgres_case {

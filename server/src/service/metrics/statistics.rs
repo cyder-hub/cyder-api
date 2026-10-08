@@ -1,176 +1,14 @@
-//! Display bucket boundaries for the shared statistics contract. Persistent
-//! minute/day rollups remain UTC; these buckets are an application-timezone
-//! presentation layer over exact half-open query bounds.
+//! Display buckets shared with the fixed prior-period plan.
 
-use chrono::{Datelike, Duration, LocalResult, NaiveDate, Offset, TimeZone, Timelike};
+pub(crate) use cyder_domain::statistics::buckets::{StatisticsBucket, plan_display_buckets};
+
+#[cfg(test)]
+use cyder_domain::statistics::buckets::StatisticsPlanError;
+
+#[cfg(test)]
 use cyder_domain::statistics::{
     MAX_STATISTICS_POINTS, StatisticsGranularity, StatisticsRange, StatisticsTimezone,
 };
-use serde::Serialize;
-use thiserror::Error;
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct StatisticsBucket {
-    pub start_ms: i64,
-    pub end_ms: i64,
-    pub local_start: String,
-    pub utc_offset_seconds: i32,
-    pub partial_start: bool,
-    pub partial_end: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
-pub(crate) enum StatisticsPlanError {
-    #[error("statistics bucket boundary is invalid")]
-    InvalidBoundary,
-    #[error("statistics series exceeds 1,000 points")]
-    TooManyPoints,
-}
-
-pub(crate) fn plan_display_buckets(
-    range: StatisticsRange,
-    timezone: StatisticsTimezone,
-    granularity: StatisticsGranularity,
-) -> Result<Vec<StatisticsBucket>, StatisticsPlanError> {
-    if range.start_ms == range.end_ms && range.start_ms >= 0 {
-        return Ok(Vec::new());
-    }
-    let tz = timezone.timezone();
-    let first = tz
-        .timestamp_millis_opt(range.start_ms)
-        .single()
-        .ok_or(StatisticsPlanError::InvalidBoundary)?;
-    let mut boundaries = Vec::new();
-    match granularity {
-        StatisticsGranularity::FiveMinute | StatisticsGranularity::Hour => {
-            let step = if granularity == StatisticsGranularity::FiveMinute {
-                300_000
-            } else {
-                3_600_000
-            };
-            let local = first.naive_local();
-            let minute = if granularity == StatisticsGranularity::FiveMinute {
-                local.minute() / 5 * 5
-            } else {
-                0
-            };
-            let floor = local
-                .with_minute(minute)
-                .and_then(|value| value.with_second(0))
-                .and_then(|value| value.with_nanosecond(0))
-                .ok_or(StatisticsPlanError::InvalidBoundary)?;
-            let anchor = match tz.from_local_datetime(&floor) {
-                LocalResult::Single(value) => value.timestamp_millis(),
-                LocalResult::Ambiguous(first, second) => {
-                    [first.timestamp_millis(), second.timestamp_millis()]
-                        .into_iter()
-                        .filter(|candidate| *candidate <= range.start_ms)
-                        .max()
-                        .ok_or(StatisticsPlanError::InvalidBoundary)?
-                }
-                LocalResult::None => return Err(StatisticsPlanError::InvalidBoundary),
-            };
-            boundaries.push(anchor);
-            while *boundaries.last().unwrap() < range.end_ms {
-                if boundaries.len() > MAX_STATISTICS_POINTS {
-                    return Err(StatisticsPlanError::TooManyPoints);
-                }
-                boundaries.push(
-                    boundaries
-                        .last()
-                        .unwrap()
-                        .checked_add(step)
-                        .ok_or(StatisticsPlanError::InvalidBoundary)?,
-                );
-            }
-        }
-        StatisticsGranularity::Day | StatisticsGranularity::Month => {
-            let monthly = granularity == StatisticsGranularity::Month;
-            let mut date = if monthly {
-                NaiveDate::from_ymd_opt(first.year(), first.month(), 1)
-                    .ok_or(StatisticsPlanError::InvalidBoundary)?
-            } else {
-                first.date_naive()
-            };
-            loop {
-                let boundary = calendar_midnight(tz, date)?;
-                boundaries.push(boundary);
-                if boundary >= range.end_ms {
-                    break;
-                }
-                if boundaries.len() > MAX_STATISTICS_POINTS {
-                    return Err(StatisticsPlanError::TooManyPoints);
-                }
-                date = if monthly {
-                    if date.month() == 12 {
-                        NaiveDate::from_ymd_opt(date.year() + 1, 1, 1)
-                    } else {
-                        NaiveDate::from_ymd_opt(date.year(), date.month() + 1, 1)
-                    }
-                } else {
-                    date.succ_opt()
-                }
-                .ok_or(StatisticsPlanError::InvalidBoundary)?;
-            }
-        }
-    }
-    let mut result = Vec::with_capacity(boundaries.len().saturating_sub(1));
-    for pair in boundaries.windows(2) {
-        let start_ms = pair[0].max(range.start_ms);
-        let end_ms = pair[1].min(range.end_ms);
-        if end_ms <= start_ms {
-            continue;
-        }
-        if result.len() == MAX_STATISTICS_POINTS {
-            return Err(StatisticsPlanError::TooManyPoints);
-        }
-        let local = tz
-            .timestamp_millis_opt(start_ms)
-            .single()
-            .ok_or(StatisticsPlanError::InvalidBoundary)?;
-        result.push(StatisticsBucket {
-            start_ms,
-            end_ms,
-            local_start: local.to_rfc3339(),
-            utc_offset_seconds: local.offset().fix().local_minus_utc(),
-            partial_start: start_ms != pair[0],
-            partial_end: end_ms != pair[1],
-        });
-    }
-    if result
-        .first()
-        .is_none_or(|bucket| bucket.start_ms != range.start_ms)
-        || result
-            .last()
-            .is_none_or(|bucket| bucket.end_ms != range.end_ms)
-        || result
-            .windows(2)
-            .any(|pair| pair[0].end_ms != pair[1].start_ms)
-    {
-        return Err(StatisticsPlanError::InvalidBoundary);
-    }
-    Ok(result)
-}
-
-fn calendar_midnight(tz: chrono_tz::Tz, date: NaiveDate) -> Result<i64, StatisticsPlanError> {
-    let mut local = date
-        .and_hms_opt(0, 0, 0)
-        .ok_or(StatisticsPlanError::InvalidBoundary)?;
-    for _ in 0..=1_440 {
-        match tz.from_local_datetime(&local) {
-            LocalResult::Single(value) => return Ok(value.timestamp_millis()),
-            LocalResult::Ambiguous(first, second) => {
-                return Ok(first.timestamp_millis().min(second.timestamp_millis()));
-            }
-            LocalResult::None => {
-                local = local
-                    .checked_add_signed(Duration::minutes(1))
-                    .ok_or(StatisticsPlanError::InvalidBoundary)?
-            }
-        }
-    }
-    Err(StatisticsPlanError::InvalidBoundary)
-}
 
 #[cfg(test)]
 mod tests {
@@ -309,5 +147,28 @@ mod tests {
         assert_eq!(month.len(), 1);
         assert_eq!(month[0].end_ms - month[0].start_ms, 29 * 86_400_000);
         assert!(!month[0].partial_start && !month[0].partial_end);
+    }
+
+    #[test]
+    fn valid_start_after_partial_hour_dst_gap_uses_first_valid_floor() {
+        let start = ms("2026-10-04T02:45:00+11:00");
+        let end = ms("2026-10-04T05:00:00+11:00");
+        let buckets = plan_display_buckets(
+            StatisticsRange::try_new(start, end, end).unwrap(),
+            StatisticsTimezone::parse("Australia/Lord_Howe").unwrap(),
+            StatisticsGranularity::Hour,
+        )
+        .unwrap();
+        assert_eq!(buckets.first().unwrap().start_ms, start);
+        assert_eq!(
+            buckets.first().unwrap().end_ms,
+            ms("2026-10-04T03:30:00+11:00")
+        );
+        assert!(buckets.first().unwrap().partial_start);
+        assert_eq!(buckets.last().unwrap().end_ms, end);
+        assert_eq!(
+            buckets.iter().map(|b| b.end_ms - b.start_ms).sum::<i64>(),
+            end - start
+        );
     }
 }

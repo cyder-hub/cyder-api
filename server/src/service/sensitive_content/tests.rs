@@ -511,8 +511,8 @@ async fn app_state_owns_isolated_services_and_drains_jobs_without_adding_supervi
     let second_id = user(&second_db, "instance_user").await;
     let first = create_test_app_state_with_secret_encryption_key(first_db, KEY).await;
     let second = create_test_app_state_with_secret_encryption_key(second_db, KEY).await;
-    assert_eq!(first.task_supervision_snapshot().tasks.len(), 11);
-    assert_eq!(second.task_supervision_snapshot().tasks.len(), 11);
+    assert_eq!(first.task_supervision_snapshot().tasks.len(), 13);
+    assert_eq!(second.task_supervision_snapshot().tasks.len(), 13);
     assert!(!Arc::ptr_eq(
         first.sensitive_content(),
         second.sensitive_content()

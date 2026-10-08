@@ -551,9 +551,9 @@ async fn r104_r107_openrouter_token_and_image_operations_settle_exact_amounts() 
         json!({}),
     )
     .await;
-    assert_eq!(all["request"]["total_count"], 5);
+    assert_eq!(all["current"]["totals"]["requests"]["total"], 5);
     assert_eq!(
-        all["money"]["totals"]["known_usd_picos"],
+        super::accounting::statistics_money(&all)["known_usd_picos"],
         expected_total.to_string()
     );
     for (operation, amount) in [
@@ -572,18 +572,36 @@ async fn r104_r107_openrouter_token_and_image_operations_settle_exact_amounts() 
             json!({ "operation": operation }),
         )
         .await;
-        assert_eq!(page["request"]["total_count"], 1, "{operation}");
         assert_eq!(
-            page["money"]["totals"]["known_usd_picos"],
+            page["current"]["totals"]["requests"]["total"], 1,
+            "{operation}"
+        );
+        assert_eq!(
+            super::accounting::statistics_money(&page)["known_usd_picos"],
             amount.to_string(),
             "{operation}"
         );
         if operation == "CONVERSATION" {
-            assert_eq!(page["token"]["uncached_input"]["known_sum"], "72");
-            assert_eq!(page["token"]["cache_read_input"]["known_sum"], "32");
-            assert_eq!(page["token"]["cache_write_input"]["known_sum"], "16");
-            assert_eq!(page["token"]["output"]["known_sum"], "64");
-            assert_eq!(page["token"]["total_known_lower_bound"], "184");
+            assert_eq!(
+                page["current"]["totals"]["tokens"]["uncached_input"]["known_sum"],
+                "72"
+            );
+            assert_eq!(
+                page["current"]["totals"]["tokens"]["cache_read_input"]["known_sum"],
+                "32"
+            );
+            assert_eq!(
+                page["current"]["totals"]["tokens"]["cache_write_input"]["known_sum"],
+                "16"
+            );
+            assert_eq!(
+                page["current"]["totals"]["tokens"]["output"]["known_sum"],
+                "64"
+            );
+            assert_eq!(
+                page["current"]["totals"]["tokens"]["total_known_lower_bound"],
+                "184"
+            );
         }
     }
 

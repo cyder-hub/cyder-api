@@ -1461,3 +1461,36 @@ diesel::allow_tables_to_appear_in_same_query!(
     statistics_ingest_state,
     statistics_rebuild_state,
 );
+
+diesel::table! {
+    operation_audit (id) {
+        id -> BigInt,
+        actor_user_id -> BigInt,
+        actor_role -> Text,
+        actor_username -> Text,
+        operation_kind -> Text,
+        permission -> Text,
+        boundary -> Text,
+        target_kind -> Text,
+        target_key -> Text,
+        occurred_at -> BigInt,
+        revision -> Nullable<BigInt>,
+        parent_operation_id -> Nullable<BigInt>,
+        request_id -> Nullable<Text>,
+        schema_version -> BigInt,
+        denied -> Bool,
+        root_payload -> Text,
+        first_stage_sequence -> BigInt,
+    }
+}
+diesel::table! {
+    operation_audit_stage (operation_id, sequence) {
+        operation_id -> BigInt,
+        sequence -> BigInt,
+        phase -> Text,
+        result -> Text,
+        occurred_at -> BigInt,
+        request_id -> Nullable<Text>,
+        stage_payload -> Text,
+    }
+}

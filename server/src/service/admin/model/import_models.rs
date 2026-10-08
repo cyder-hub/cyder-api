@@ -1,3 +1,5 @@
+use super::super::audit::BatchAudit;
+use cyder_domain::operation_audit::OperationResult;
 use std::collections::BTreeSet;
 
 use cyder_domain::{
@@ -94,16 +96,53 @@ fn current_provider_is_expected(
 impl ModelAdminService {
     /// A direct administrator default-create command. No discovery receipt,
     /// credential, upstream existence proof or network call is required.
+    #[cfg(test)]
     pub(crate) async fn import_models(
         &self,
         provider_id: i64,
         request: ImportModelsRequest,
-    ) -> Result<ImportModelsResponse, &'static str> {
+    ) -> Result<ImportModelsResponse, ModelCommandError> {
+        self.import_models_with_actor(
+            MutationCommandActor::HistoricalFixture,
+            provider_id,
+            request,
+        )
+        .await
+    }
+    pub(crate) async fn import_models_audited(
+        &self,
+        actor: &VerifiedOperationActor,
+        provider_id: i64,
+        request: ImportModelsRequest,
+    ) -> Result<ImportModelsResponse, ModelCommandError> {
+        actor.mark_command_started();
+        super::super::audit::record_failed_command(
+            &self.mutation_runner,
+            actor,
+            OperationKind::ModelImportCommand,
+            Some(provider_id),
+            self.import_models_with_actor(
+                MutationCommandActor::Verified(actor.clone()),
+                provider_id,
+                request,
+            ),
+            command_failure,
+        )
+        .await
+    }
+    async fn import_models_with_actor(
+        &self,
+        actor: MutationCommandActor,
+        provider_id: i64,
+        request: ImportModelsRequest,
+    ) -> Result<ImportModelsResponse, ModelCommandError> {
         if request.expected_provider_revision < 0
             || request.upstream_ids.is_empty()
             || request.upstream_ids.len() > MAX_IMPORT_MODELS
         {
-            return Err("select 1 to 100 model IDs and a nonnegative Provider revision");
+            return Err(ModelCommandError::InvalidInput(
+                "select 1 to 100 model IDs and a nonnegative Provider revision",
+            ));
         }
         let mut seen = BTreeSet::new();
         let ids: Vec<_> = request
@@ -111,16 +150,51 @@ impl ModelAdminService {
             .into_iter()
             .filter(|id| seen.insert(id.clone()))
             .collect();
+        let parent = BatchAudit::start(
+            &actor,
+            &self.mutation_runner,
+            OperationKind::ModelImportCommand,
+            OperationTarget::Provider { id: provider_id },
+            ids.len(),
+        )
+        .await
+        .map_err(|_| ModelCommandError::AuditUnavailable)?;
         let mut results = Vec::with_capacity(ids.len());
         for id in ids {
             // The request future owns only this loop. Once run_models_catalog_write
             // starts, its existing detached writer owns the item through commit
             // and publication. Dropping this caller prevents subsequent items.
             results.push(
-                self.import_one(provider_id, request.expected_provider_revision, id)
-                    .await,
+                self.import_one(
+                    actor.clone(),
+                    parent.child_links(),
+                    provider_id,
+                    request.expected_provider_revision,
+                    id,
+                )
+                .await,
             );
         }
+        let failure = if results
+            .iter()
+            .any(|value| value.status == ImportModelStatus::CommittedSyncFailed)
+        {
+            Some(OperationResult::RuntimeSyncFailed)
+        } else {
+            results
+                .iter()
+                .find(|value| value.status == ImportModelStatus::Failed)
+                .map(|value| match value.reason {
+                    Some(ImportModelReason::InvalidName) => OperationResult::InvalidInput,
+                    Some(
+                        ImportModelReason::PublicNameConflict
+                        | ImportModelReason::ProviderRevisionConflict,
+                    ) => OperationResult::Conflict,
+                    Some(ImportModelReason::ProviderNotFound) => OperationResult::NotFound,
+                    _ => OperationResult::StorageUnavailable,
+                })
+        };
+        parent.finish(failure).await;
         Ok(ImportModelsResponse {
             provider_id,
             expected_provider_revision: request.expected_provider_revision,
@@ -128,7 +202,14 @@ impl ModelAdminService {
         })
     }
 
-    async fn import_one(&self, provider_id: i64, expected: i64, id: String) -> ImportModelResult {
+    async fn import_one(
+        &self,
+        actor: MutationCommandActor,
+        links: OperationLinks,
+        provider_id: i64,
+        expected: i64,
+        id: String,
+    ) -> ImportModelResult {
         if normalize_initial_upstream_name(&id, Some(&id)).is_err() {
             return ImportModelResult::failed(id, ImportModelReason::InvalidName);
         }
@@ -146,11 +227,32 @@ impl ModelAdminService {
             Err(_) => return ImportModelResult::failed(id, ImportModelReason::InvalidName),
         };
         let model_id = model.root.id;
+        let audit = match actor.prepare(
+            &self.mutation_runner,
+            OperationKind::ModelImport,
+            OperationTarget::PhysicalModel {
+                provider_id,
+                id: model_id,
+            },
+            AuditSummary::Model {
+                is_enabled: Some(true),
+                billing_changed: true,
+                public_names_changed: true,
+                billing_scene: None,
+                billing_profile_id: None,
+            },
+            Some(0),
+            links,
+        ) {
+            Ok(value) => value,
+            Err(_) => return ImportModelResult::failed(id, ImportModelReason::Persistence),
+        };
+        let persisted_audit = audit.clone();
         let database = self.mutation_runner.database();
         let input_id = id.clone();
         let outcome = self
             .mutation_runner
-            .run_models_catalog_write(
+            .run_models_catalog_write_audited(
                 AdminModelsCatalogWriter::ModelCreate { provider_id },
                 async move {
                     // Both the Catalog and Accounting fences have been acquired
@@ -178,10 +280,13 @@ impl ModelAdminService {
                     if current.iter().any(|model| model.public_name == input_id) {
                         return Err(ImportModelReason::PublicNameConflict);
                     }
-                    CatalogV2Repository::insert_model_with_accounting_profiles(
-                        &database, model, profiles,
+                    audited_repository_write!(
+                        persisted_audit,
+                        CatalogV2Repository,
+                        insert_model_with_accounting_profiles,
+                        insert_model_with_accounting_profiles_audited,
+                        (&database, model, profiles)
                     )
-                    .await
                     .map_err(|_| ImportModelReason::Persistence)?;
                     Ok(ImportModelResult {
                         upstream_id: input_id,
@@ -199,6 +304,7 @@ impl ModelAdminService {
                         Some(0),
                     )
                 },
+                move |_| audit,
             )
             .await;
         match outcome {

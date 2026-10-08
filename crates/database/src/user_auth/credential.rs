@@ -1,3 +1,8 @@
+use crate::operation_audit::{
+    DatabaseMutationAudit,
+    mutation::{MutationAudit, append_mutation_audit},
+};
+use cyder_domain::operation_audit::{AuditSummary, OperationKind, OperationTarget};
 use std::str::FromStr;
 
 use cyder_domain::{
@@ -299,11 +304,19 @@ impl UserAuthRepository {
         })).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn create_user(
         database: &DatabaseRuntime,
         input: CreateAuthenticatedUserInput,
     ) -> Result<CreatedAuthenticatedUser, UserAuthRepositoryError> {
-        Self::create_user_inner(database, input, CreateFailurePoint::None).await
+        Self::create_user_inner(
+            database,
+            database.id_generator().generate_id(),
+            input,
+            CreateFailurePoint::None,
+            MutationAudit::HistoricalFixture,
+        )
+        .await
     }
 
     /// Failure injection is used only by candidate transaction tests.
@@ -313,15 +326,39 @@ impl UserAuthRepository {
         input: CreateAuthenticatedUserInput,
         failure: CreateFailurePoint,
     ) -> Result<CreatedAuthenticatedUser, UserAuthRepositoryError> {
-        Self::create_user_inner(database, input, failure).await
+        Self::create_user_inner(
+            database,
+            database.id_generator().generate_id(),
+            input,
+            failure,
+            MutationAudit::HistoricalFixture,
+        )
+        .await
+    }
+
+    pub async fn create_user_audited(
+        database: &DatabaseRuntime,
+        user_id: i64,
+        input: CreateAuthenticatedUserInput,
+        audit: DatabaseMutationAudit,
+    ) -> Result<CreatedAuthenticatedUser, UserAuthRepositoryError> {
+        Self::create_user_inner(
+            database,
+            user_id,
+            input,
+            CreateFailurePoint::None,
+            MutationAudit::Required(audit),
+        )
+        .await
     }
 
     async fn create_user_inner(
         database: &DatabaseRuntime,
+        user_id: i64,
         input: CreateAuthenticatedUserInput,
         failure: CreateFailurePoint,
+        audit: MutationAudit,
     ) -> Result<CreatedAuthenticatedUser, UserAuthRepositoryError> {
-        let user_id = database.id_generator().generate_id();
         let account_id = database.id_generator().generate_id();
         let user = UserRoot::create(user_id, input.username, input.nickname, input.now_ms)?;
         let credential = UserCredentialState::new_user(
@@ -417,6 +454,10 @@ impl UserAuthRepository {
                                 return Err(UserAuthRepositoryError::InjectedFailure("default membership"));
                             }
                         }
+                        audit.require(OperationKind::UserCreate, OperationTarget::User { id: user_id }, Some(0))?;
+                        audit.require_summary(&AuditSummary::User { is_enabled: Some(true), role: Some(UserRole::User), limits_changed: false,
+                            credential_revision: Some(credential.credential_revision()) })?;
+                        append_mutation_audit!(conn, audit);
                         Ok(CreatedAuthenticatedUser { user_id, account_id, credential_revision: credential.credential_revision() })
                     })
                 })
@@ -469,6 +510,7 @@ impl UserAuthRepository {
         Ok(UserCredentialSummary::from(&state))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn reset_user_password(
         database: &DatabaseRuntime,
         user_id: i64,
@@ -476,6 +518,48 @@ impl UserAuthRepository {
         new_verifier: String,
         new_epoch: String,
         now_sec: i64,
+    ) -> Result<i64, UserAuthRepositoryError> {
+        Self::reset_user_password_with_audit(
+            database,
+            user_id,
+            expected_credential_revision,
+            new_verifier,
+            new_epoch,
+            now_sec,
+            MutationAudit::HistoricalFixture,
+        )
+        .await
+    }
+
+    pub async fn reset_user_password_audited(
+        database: &DatabaseRuntime,
+        user_id: i64,
+        expected_credential_revision: i64,
+        new_verifier: String,
+        new_epoch: String,
+        now_sec: i64,
+        audit: DatabaseMutationAudit,
+    ) -> Result<i64, UserAuthRepositoryError> {
+        Self::reset_user_password_with_audit(
+            database,
+            user_id,
+            expected_credential_revision,
+            new_verifier,
+            new_epoch,
+            now_sec,
+            MutationAudit::Required(audit),
+        )
+        .await
+    }
+
+    async fn reset_user_password_with_audit(
+        database: &DatabaseRuntime,
+        user_id: i64,
+        expected_credential_revision: i64,
+        new_verifier: String,
+        new_epoch: String,
+        now_sec: i64,
+        audit: MutationAudit,
     ) -> Result<i64, UserAuthRepositoryError> {
         if user_id <= 0 {
             return Err(UserAuthRepositoryError::InvalidUser(UserError::InvalidId));
@@ -511,11 +595,16 @@ impl UserAuthRepository {
                     diesel::sql_query("UPDATE user_auth_session SET revoked_at=CASE WHEN created_at>$1 THEN created_at ELSE $1 END,revoked_reason='password-reset' WHERE user_id=$2 AND revoked_at IS NULL")
                         .bind::<BigInt,_>(now_sec).bind::<BigInt,_>(user_id), &mut *conn,
                 ).await?;
+                audit.require(OperationKind::UserPasswordReset, OperationTarget::User { id: user_id }, Some(next.credential_revision()))?;
+                audit.require_summary(&AuditSummary::Security { password_changed: true, totp_changed: false, sessions_invalidated: true,
+                    credential_revision: Some(next.credential_revision()) })?;
+                append_mutation_audit!(conn, audit);
                 Ok(next.credential_revision())
             })
         })).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn change_own_password(
         database: &DatabaseRuntime,
         user_id: i64,
@@ -525,6 +614,56 @@ impl UserAuthRepository {
         new_epoch: String,
         now_sec: i64,
         session: NewUserSession,
+    ) -> Result<ChangedPasswordSession, UserAuthRepositoryError> {
+        Self::change_own_password_with_source(
+            database,
+            user_id,
+            current_session_id,
+            expected_credential_revision,
+            new_verifier,
+            new_epoch,
+            now_sec,
+            session,
+            crate::operation_audit::SelfSecurityAudit::HistoricalFixture,
+        )
+        .await
+    }
+
+    pub async fn change_own_password_with_audit_source(
+        database: &DatabaseRuntime,
+        user_id: i64,
+        current_session_id: i64,
+        expected_credential_revision: i64,
+        new_verifier: String,
+        new_epoch: String,
+        now_sec: i64,
+        session: NewUserSession,
+        source: crate::operation_audit::SelfSecurityAudit,
+    ) -> Result<ChangedPasswordSession, UserAuthRepositoryError> {
+        Self::change_own_password_with_source(
+            database,
+            user_id,
+            current_session_id,
+            expected_credential_revision,
+            new_verifier,
+            new_epoch,
+            now_sec,
+            session,
+            source,
+        )
+        .await
+    }
+
+    async fn change_own_password_with_source(
+        database: &DatabaseRuntime,
+        user_id: i64,
+        current_session_id: i64,
+        expected_credential_revision: i64,
+        new_verifier: String,
+        new_epoch: String,
+        now_sec: i64,
+        session: NewUserSession,
+        source: crate::operation_audit::SelfSecurityAudit,
     ) -> Result<ChangedPasswordSession, UserAuthRepositoryError> {
         if user_id <= 0 || current_session_id <= 0 {
             return Err(UserAuthRepositoryError::SessionConflict);
@@ -590,11 +729,14 @@ impl UserAuthRepository {
                         .bind::<BigInt,_>(session.idle_expires_at)
                         .bind::<BigInt,_>(session.absolute_expires_at), &mut *conn,
                 ).await?;
+                source.require(OperationKind::SelfPasswordChange, user_id, current.role(), Some(next.credential_revision()), &AuditSummary::Security { password_changed: true, totp_changed: false, sessions_invalidated: true, credential_revision: Some(next.credential_revision()) })?;
+                crate::operation_audit::self_security::append_self_security_audit!(conn, source);
                 Ok(ChangedPasswordSession { session_id: new_session_id, credential_revision: next.credential_revision() })
             })
         })).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn disable_user(
         database: &DatabaseRuntime,
         user_id: i64,

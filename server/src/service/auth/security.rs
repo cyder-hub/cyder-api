@@ -1,8 +1,15 @@
 //! Sole-admin security commands. Database commit is the old-epoch cutover.
 
+use crate::service::{
+    admin::audit::{MutationCommandActor, audited_repository_write},
+    operation_audit::VerifiedOperationActor,
+};
 use cyder_database::user_auth::{
     UserAuthRepository, UserAuthRepositoryError, UserSecurityMutationInput,
     UserSecurityMutationResult,
+};
+use cyder_domain::operation_audit::{
+    AuditSummary, OperationKind, OperationLinks, OperationPhase, OperationResult, OperationTarget,
 };
 use cyder_domain::user::{ExpectedUserRevisions, UserRole};
 use serde::Serialize;
@@ -57,6 +64,8 @@ impl From<&UserSecurityMutationResult> for UserSecurityResponse {
 
 #[derive(Debug, Error)]
 pub(crate) enum UserSecurityMutationError {
+    #[error("operation audit preparation failed")]
+    AuditUnavailable(#[from] crate::service::operation_audit::OperationAuditServiceError),
     #[error(transparent)]
     Authorization(#[from] UserSessionError),
     #[error("invalid User security command")]
@@ -72,8 +81,80 @@ pub(crate) enum UserSecurityMutationError {
 }
 
 impl AuthService {
+    #[cfg(test)]
     pub(crate) async fn mutate_user_security(
         &self,
+        access_token: &str,
+        approval_ticket: Uuid,
+        user_id: i64,
+        expected: ExpectedUserRevisions,
+        command: UserSecurityCommand,
+    ) -> Result<UserSecurityResponse, UserSecurityMutationError> {
+        self.mutate_user_security_with_actor(
+            MutationCommandActor::HistoricalFixture,
+            access_token,
+            approval_ticket,
+            user_id,
+            expected,
+            command,
+        )
+        .await
+    }
+    pub(crate) async fn mutate_user_security_audited(
+        &self,
+        actor: &VerifiedOperationActor,
+        access_token: &str,
+        approval_ticket: Uuid,
+        user_id: i64,
+        expected: ExpectedUserRevisions,
+        command: UserSecurityCommand,
+    ) -> Result<UserSecurityResponse, UserSecurityMutationError> {
+        actor.mark_command_started();
+        let actor = actor.clone();
+        let service = self.clone();
+        let access_token = access_token.to_owned();
+        tokio::spawn(async move {
+            let outcome = service
+                .mutate_user_security_with_actor(
+                    MutationCommandActor::Verified(actor.clone()),
+                    &access_token,
+                    approval_ticket,
+                    user_id,
+                    expected,
+                    command,
+                )
+                .await;
+            if let Err(error) = &outcome {
+                if let Some(result) = security_failure(error) {
+                    let kind = match command {
+                        UserSecurityCommand::ChangeRole(_) => OperationKind::UserRoleChange,
+                        UserSecurityCommand::ClearTotp => OperationKind::UserTotpClear,
+                    };
+                    service
+                        .operation_audit
+                        .record_command_failure(
+                            &actor,
+                            kind,
+                            Some(user_id),
+                            if result == OperationResult::Forbidden {
+                                OperationPhase::Denied
+                            } else {
+                                OperationPhase::Failed
+                            },
+                            result,
+                        )
+                        .await;
+                }
+            }
+            outcome
+        })
+        .await
+        .map_err(|_| UserSecurityMutationError::OutcomeUnknown { user_id })?
+    }
+
+    async fn mutate_user_security_with_actor(
+        &self,
+        evidence_actor: MutationCommandActor,
         access_token: &str,
         approval_ticket: Uuid,
         user_id: i64,
@@ -83,6 +164,10 @@ impl AuthService {
         // A service caller must prove the same current privilege and one-use
         // approval as the HTTP guard. JWT role claims never grant authority.
         let actor = self.authorize_admin(access_token).await?;
+        if matches!(&evidence_actor, MutationCommandActor::Verified(evidence) if evidence.actor().user_id() != actor.user_id || evidence.actor().role() != actor.role)
+        {
+            return Err(UserSessionError::Forbidden.into());
+        }
         if user_id <= 0
             || expected.revision < 0
             || expected.credential_revision < 0
@@ -113,7 +198,13 @@ impl AuthService {
         let actor_user_id = actor.user_id;
         tokio::spawn(async move {
             service
-                .mutate_user_security_owned(actor_user_id, user_id, expected, command)
+                .mutate_user_security_owned(
+                    evidence_actor,
+                    actor_user_id,
+                    user_id,
+                    expected,
+                    command,
+                )
                 .await
         })
         .await
@@ -131,6 +222,7 @@ impl AuthService {
 
     async fn mutate_user_security_owned(
         &self,
+        actor: MutationCommandActor,
         actor_user_id: i64,
         user_id: i64,
         expected: ExpectedUserRevisions,
@@ -148,13 +240,48 @@ impl AuthService {
             now_ms,
             now_sec,
         };
+        let kind = match command {
+            UserSecurityCommand::ChangeRole(_) => OperationKind::UserRoleChange,
+            UserSecurityCommand::ClearTotp => OperationKind::UserTotpClear,
+        };
+        let credential_revision = expected.credential_revision.saturating_add(1);
+        let summary = match command {
+            UserSecurityCommand::ChangeRole(role) => AuditSummary::User {
+                is_enabled: None,
+                role: Some(role),
+                limits_changed: false,
+                credential_revision: Some(credential_revision),
+            },
+            UserSecurityCommand::ClearTotp => AuditSummary::Security {
+                password_changed: false,
+                totp_changed: true,
+                sessions_invalidated: true,
+                credential_revision: Some(credential_revision),
+            },
+        };
+        let audit = actor.prepare_with_service(
+            &self.operation_audit,
+            kind,
+            OperationTarget::User { id: user_id },
+            summary,
+            Some(expected.revision.saturating_add(1)),
+            OperationLinks::default(),
+        )?;
         let persisted = match command {
-            UserSecurityCommand::ChangeRole(role) => {
-                UserAuthRepository::change_user_role(&self.database, input, role).await
-            }
-            UserSecurityCommand::ClearTotp => {
-                UserAuthRepository::clear_user_totp(&self.database, input).await
-            }
+            UserSecurityCommand::ChangeRole(role) => audited_repository_write!(
+                audit,
+                UserAuthRepository,
+                change_user_role,
+                change_user_role_audited,
+                (&self.database, input, role)
+            ),
+            UserSecurityCommand::ClearTotp => audited_repository_write!(
+                audit,
+                UserAuthRepository,
+                clear_user_totp,
+                clear_user_totp_audited,
+                (&self.database, input)
+            ),
         };
         let result = match persisted {
             Ok(result) => result,
@@ -183,8 +310,16 @@ impl AuthService {
                 });
             }
         };
-        self.complete_user_security_mutation(actor_user_id, command, result)
-            .await
+        let changed = result.changed;
+        let outcome = self
+            .complete_user_security_mutation(actor_user_id, command, result)
+            .await;
+        if changed {
+            audit
+                .record_sync_with_service(&self.operation_audit, outcome.is_ok())
+                .await;
+        }
+        outcome
     }
 
     pub(super) async fn complete_user_security_mutation(
@@ -221,5 +356,30 @@ impl AuthService {
             return Err(UserSecurityMutationError::CommittedButUnpublished { result: response });
         }
         Ok(response)
+    }
+}
+
+fn security_failure(error: &UserSecurityMutationError) -> Option<OperationResult> {
+    match error {
+        UserSecurityMutationError::Repository(UserAuthRepositoryError::Runtime(error)) => {
+            crate::service::admin::audit::persistence_failure(error)
+        }
+        UserSecurityMutationError::Repository(
+            UserAuthRepositoryError::CredentialRevisionConflict
+            | UserAuthRepositoryError::UserRevisionConflict,
+        ) => Some(OperationResult::Conflict),
+        UserSecurityMutationError::Repository(UserAuthRepositoryError::NotFound(_)) => {
+            Some(OperationResult::NotFound)
+        }
+        UserSecurityMutationError::Repository(UserAuthRepositoryError::AdministratorTarget)
+        | UserSecurityMutationError::Authorization(
+            UserSessionError::Forbidden | UserSessionError::Invalid,
+        ) => Some(OperationResult::Forbidden),
+        UserSecurityMutationError::InvalidInput => Some(OperationResult::InvalidInput),
+        UserSecurityMutationError::AuditUnavailable(_)
+        | UserSecurityMutationError::Authorization(_)
+        | UserSecurityMutationError::Repository(_) => Some(OperationResult::StorageUnavailable),
+        UserSecurityMutationError::CommittedButUnpublished { .. }
+        | UserSecurityMutationError::OutcomeUnknown { .. } => None,
     }
 }

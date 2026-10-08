@@ -266,6 +266,7 @@ pub(super) use {
 
 pub struct RequestPatchVersionedWriter;
 impl RequestPatchVersionedWriter {
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn create(
         database: &DatabaseRuntime,
         aggregate: VersionedRequestPatchVariant,
@@ -285,6 +286,7 @@ impl RequestPatchVersionedWriter {
             })
             .await
     }
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn commit_version(
         database: &DatabaseRuntime,
         root: RequestPatchVariantRoot,
@@ -305,6 +307,7 @@ impl RequestPatchVersionedWriter {
             })
             .await
     }
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn soft_delete(
         database: &DatabaseRuntime,
         variant_id: i64,

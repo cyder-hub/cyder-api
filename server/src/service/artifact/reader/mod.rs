@@ -36,6 +36,7 @@ pub(crate) enum ArtifactReadEncoding {
 pub(crate) struct ArtifactReadStream {
     receiver: mpsc::Receiver<Result<Bytes, ArtifactReadStreamError>>,
     completion: oneshot::Receiver<()>,
+    verified: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) content_length: u64,
     pub(crate) encoding: ArtifactReadEncoding,
     pub(crate) content_type: ArtifactContentTypeV4,
@@ -43,6 +44,11 @@ pub(crate) struct ArtifactReadStream {
 }
 
 impl ArtifactReadStream {
+    /// Set only after integrity verification and its lifecycle write succeed,
+    /// before the withheld final chunk can be released to the HTTP consumer.
+    pub(crate) fn verification(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        Arc::clone(&self.verified)
+    }
     pub(crate) async fn next_chunk(&mut self) -> Option<Result<Bytes, ArtifactReadStreamError>> {
         self.receiver.recv().await
     }
@@ -312,6 +318,8 @@ impl ArtifactReader {
         let verifier_expected_content_sha256 = prepared.expected_content_sha256.clone();
         let (sender, receiver) = mpsc::channel(READ_CHANNEL_CAPACITY);
         let (completion_sender, completion) = oneshot::channel();
+        let verified = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let verification = Arc::clone(&verified);
         tokio::spawn(async move {
             let verifier_sender = sender.clone();
             let outcome = tokio::task::spawn_blocking(move || {
@@ -335,6 +343,8 @@ impl ArtifactReader {
             })
             .await
             .unwrap_or(BlockingReadOutcome::StorageFailed(None));
+
+            let integrity_verified = matches!(outcome, BlockingReadOutcome::Verified(_));
 
             let at = now_millis();
             let (lifecycle_result, terminal) = match outcome {
@@ -379,8 +389,13 @@ impl ArtifactReader {
                 let _ = sender
                     .send(Err(ArtifactReadStreamError::StorageUnavailable))
                     .await;
-            } else if let Some(terminal) = terminal {
-                let _ = sender.send(terminal).await;
+            } else {
+                if integrity_verified && matches!(lifecycle_result, Ok(true)) {
+                    verification.store(true, std::sync::atomic::Ordering::Release);
+                }
+                if let Some(terminal) = terminal {
+                    let _ = sender.send(terminal).await;
+                }
             }
             let _ = completion_sender.send(());
         });
@@ -388,6 +403,7 @@ impl ArtifactReader {
         ArtifactReadStream {
             receiver,
             completion,
+            verified,
             content_length,
             encoding,
             content_type,

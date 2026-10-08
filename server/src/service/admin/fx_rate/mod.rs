@@ -1,4 +1,12 @@
-use std::sync::Arc;
+use super::audit::{MutationCommandActor, PreparedMutationAudit};
+use crate::service::operation_audit::VerifiedOperationActor;
+use cyder_domain::operation_audit::{
+    AuditSummary, OperationKind, OperationLinks, OperationPhase, OperationResult, OperationTarget,
+};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicI64, Ordering},
+};
 
 use chrono::{TimeZone, Utc};
 use serde::Serialize;
@@ -56,6 +64,12 @@ impl FxRateMutationEventKind {
 
 #[derive(Debug, Error)]
 pub enum FxRateAdminError {
+    #[error("operation audit preparation failed")]
+    AuditUnavailable(#[from] crate::service::operation_audit::OperationAuditServiceError),
+    #[error("FX source configuration was saved; read the current state before retrying")]
+    CommittedSourceUnavailable { revision: i64 },
+    #[error(transparent)]
+    Persistence(cyder_database::error::PersistenceError),
     #[error("invalid FX manager command: {0}")]
     Validation(String),
     #[error("FX fact cursor was not found")]
@@ -91,8 +105,8 @@ impl From<FxRateRepositoryError> for FxRateAdminError {
             FxRateRepositoryError::GlobalRateMissing { .. }
             | FxRateRepositoryError::PairMissing { .. }
             | FxRateRepositoryError::Integrity(_)
-            | FxRateRepositoryError::Database { .. }
-            | FxRateRepositoryError::Persistence(_) => Self::Internal,
+            | FxRateRepositoryError::Database { .. } => Self::Internal,
+            FxRateRepositoryError::Persistence(error) => Self::Persistence(error),
         }
     }
 }
@@ -103,6 +117,7 @@ impl From<FxRateServiceError> for FxRateAdminError {
             FxRateServiceError::Repository(error) => error.into(),
             FxRateServiceError::Provider(_) => Self::Unavailable,
             FxRateServiceError::RefreshInProgress => Self::RefreshInProgress,
+            FxRateServiceError::AuditUnavailable(error) => Self::AuditUnavailable(error),
         }
     }
 }
@@ -358,18 +373,85 @@ impl FxRateAdminService {
         Ok(FxCurrentRatesView { as_of, pairs })
     }
 
+    pub(crate) async fn record_manual_audited(
+        &self,
+        actor: &VerifiedOperationActor,
+        command: RecordManualFxRateCommand,
+    ) -> Result<ManualFxRateResult, FxRateAdminError> {
+        actor.mark_command_started();
+        let evidence_actor = actor.clone();
+        let command_actor = MutationCommandActor::Verified(actor.clone());
+        let service = self.clone();
+        await_cancellation_safe(async move {
+            super::audit::record_failed_command(
+                &service.mutation_runner,
+                &evidence_actor,
+                OperationKind::FxManualRecord,
+                None,
+                service.record_manual_owned(command_actor, command),
+                fx_failure,
+            )
+            .await
+        })
+        .await
+        .map_err(|_| FxRateAdminError::MutationTask)?
+    }
+
+    pub(crate) async fn configure_automatic_source_audited(
+        &self,
+        actor: &VerifiedOperationActor,
+        command: ConfigureAutomaticFxSourceCommand,
+    ) -> Result<FxRefreshResult, FxRateAdminError> {
+        actor.mark_command_started();
+        let evidence_actor = actor.clone();
+        let command_actor = MutationCommandActor::Verified(actor.clone());
+        let configured = Arc::new(AtomicBool::new(false));
+        let service = self.clone();
+        await_cancellation_safe(async move {
+            let outcome = service
+                .configure_automatic_source_owned(command_actor, command, Arc::clone(&configured))
+                .await;
+            if let Err(error) = &outcome {
+                if !configured.load(Ordering::Acquire) {
+                    if let Some(result) = fx_failure(error) {
+                        service
+                            .mutation_runner
+                            .operation_audit()
+                            .record_command_failure(
+                                &evidence_actor,
+                                OperationKind::FxSourceConfigure,
+                                None,
+                                OperationPhase::Failed,
+                                result,
+                            )
+                            .await;
+                    }
+                }
+            }
+            outcome
+        })
+        .await
+        .map_err(|_| FxRateAdminError::MutationTask)?
+    }
+
+    #[cfg(test)]
     pub async fn record_manual(
         &self,
         command: RecordManualFxRateCommand,
     ) -> Result<ManualFxRateResult, FxRateAdminError> {
         let service = self.clone();
-        await_cancellation_safe(async move { service.record_manual_owned(command).await })
-            .await
-            .map_err(|_| FxRateAdminError::MutationTask)?
+        await_cancellation_safe(async move {
+            service
+                .record_manual_owned(MutationCommandActor::HistoricalFixture, command)
+                .await
+        })
+        .await
+        .map_err(|_| FxRateAdminError::MutationTask)?
     }
 
     async fn record_manual_owned(
         &self,
+        actor: MutationCommandActor,
         command: RecordManualFxRateCommand,
     ) -> Result<ManualFxRateResult, FxRateAdminError> {
         if command.rate_picos <= 0 {
@@ -388,17 +470,40 @@ impl FxRateAdminService {
             .ok_or_else(|| FxRateAdminError::Validation("current time is invalid".to_string()))?
             .with_timezone(&self.timezone.timezone())
             .date_naive();
-        let result = self
-            .fx_rate
-            .record_manual(FxManualObservationInput::try_new(
-                command.operation_id,
-                pair.clone(),
-                ratio,
-                command.reason,
-                now,
-                server_local_date,
-            )?)
-            .await?;
+        let audit = actor.prepare(
+            &self.mutation_runner,
+            OperationKind::FxManualRecord,
+            OperationTarget::Fx {},
+            AuditSummary::Fx {
+                base_currency: Some(pair.base().clone()),
+                quote_currency: Some(pair.quote().clone()),
+                rate_numerator: Some(ratio.numerator()),
+                rate_denominator: Some(ratio.denominator()),
+                automatic_enabled: None,
+            },
+            None,
+            OperationLinks::default(),
+        )?;
+        let input = FxManualObservationInput::try_new(
+            command.operation_id,
+            pair.clone(),
+            ratio,
+            command.reason,
+            now,
+            server_local_date,
+        )?;
+        let result = match &audit {
+            PreparedMutationAudit::Required(evidence) => {
+                self.fx_rate
+                    .record_manual_audited(input, evidence.clone())
+                    .await?
+            }
+            #[cfg(test)]
+            PreparedMutationAudit::HistoricalFixture => self.fx_rate.record_manual(input).await?,
+        };
+        if result.created {
+            audit.record_sync(&self.mutation_runner, true).await;
+        }
         let direct_fact_id = result
             .observation
             .facts
@@ -419,21 +524,30 @@ impl FxRateAdminService {
         self.project_manual_result(result, now).await
     }
 
+    #[cfg(test)]
     pub async fn configure_automatic_source(
         &self,
         command: ConfigureAutomaticFxSourceCommand,
     ) -> Result<FxRefreshResult, FxRateAdminError> {
         let service = self.clone();
-        await_cancellation_safe(
-            async move { service.configure_automatic_source_owned(command).await },
-        )
+        await_cancellation_safe(async move {
+            service
+                .configure_automatic_source_owned(
+                    MutationCommandActor::HistoricalFixture,
+                    command,
+                    Arc::new(AtomicBool::new(false)),
+                )
+                .await
+        })
         .await
         .map_err(|_| FxRateAdminError::MutationTask)?
     }
 
     async fn configure_automatic_source_owned(
         &self,
+        actor: MutationCommandActor,
         command: ConfigureAutomaticFxSourceCommand,
+        configured: Arc<AtomicBool>,
     ) -> Result<FxRefreshResult, FxRateAdminError> {
         if command.expected_revision < 0 {
             return Err(FxRateAdminError::Validation(
@@ -442,15 +556,76 @@ impl FxRateAdminService {
         }
         let now = current_time_ms();
         let server_local_date = local_date(now, self.timezone)?;
-        let outcome = self
-            .fx_rate
-            .configure_automatic_source(
-                command.expected_revision,
-                command.enabled,
-                now,
-                server_local_date,
-            )
-            .await?;
+        // The repository checks a real increment in its transaction. A no-op
+        // remains valid at the largest revision and does not append this audit.
+        let new_revision = command.expected_revision.saturating_add(1);
+        let audit = actor.prepare(
+            &self.mutation_runner,
+            OperationKind::FxSourceConfigure,
+            OperationTarget::Fx {},
+            AuditSummary::Fx {
+                base_currency: None,
+                quote_currency: None,
+                rate_numerator: None,
+                rate_denominator: None,
+                automatic_enabled: Some(command.enabled),
+            },
+            Some(new_revision),
+            OperationLinks::default(),
+        )?;
+        let configured_marker = Arc::clone(&configured);
+        let committed_revision = Arc::new(AtomicI64::new(command.expected_revision));
+        let revision_marker = Arc::clone(&committed_revision);
+        let runner = Arc::clone(&self.mutation_runner);
+        let outcome = match &audit {
+            PreparedMutationAudit::Required(evidence) => {
+                let sync_audit = audit.clone();
+                self.fx_rate
+                    .configure_automatic_source_audited(
+                        command.expected_revision,
+                        command.enabled,
+                        now,
+                        server_local_date,
+                        evidence.clone(),
+                        match &actor {
+                            MutationCommandActor::Verified(actor) => actor,
+                            #[cfg(test)]
+                            MutationCommandActor::HistoricalFixture => {
+                                unreachable!("fixture has no required audit")
+                            }
+                        },
+                        Arc::clone(self.mutation_runner.operation_audit()),
+                        move |state| async move {
+                            revision_marker.store(state.revision, Ordering::Release);
+                            configured_marker.store(true, Ordering::Release);
+                            if state.revision != command.expected_revision {
+                                sync_audit.record_sync(&runner, true).await;
+                            }
+                        },
+                    )
+                    .await
+            }
+            #[cfg(test)]
+            PreparedMutationAudit::HistoricalFixture => {
+                self.fx_rate
+                    .configure_automatic_source(
+                        command.expected_revision,
+                        command.enabled,
+                        now,
+                        server_local_date,
+                    )
+                    .await
+            }
+        }
+        .map_err(|error| {
+            if configured.load(Ordering::Acquire) {
+                FxRateAdminError::CommittedSourceUnavailable {
+                    revision: committed_revision.load(Ordering::Acquire),
+                }
+            } else {
+                error.into()
+            }
+        })?;
         let state = final_source_state(&outcome);
         let mut fields = vec![
             AdminMutationEventField::new("fx_rate_provider", provider_name(FxRateProvider::Ecb)),
@@ -469,9 +644,20 @@ impl FxRateAdminService {
             fields,
         )
         .await;
-        self.project_refresh(outcome.refresh, state, now).await
+        self.project_refresh(outcome.refresh, state, now)
+            .await
+            .map_err(|error| {
+                if configured.load(Ordering::Acquire) {
+                    FxRateAdminError::CommittedSourceUnavailable {
+                        revision: committed_revision.load(Ordering::Acquire),
+                    }
+                } else {
+                    error
+                }
+            })
     }
 
+    #[cfg(test)]
     pub async fn refresh(&self) -> Result<FxRefreshResult, FxRateAdminError> {
         let service = self.clone();
         await_cancellation_safe(async move { service.refresh_owned().await })
@@ -479,6 +665,57 @@ impl FxRateAdminService {
             .map_err(|_| FxRateAdminError::MutationTask)?
     }
 
+    pub(crate) async fn refresh_audited(
+        &self,
+        actor: &VerifiedOperationActor,
+    ) -> Result<FxRefreshResult, FxRateAdminError> {
+        use crate::service::operation_audit::execution::{ExecutionAudit, ExecutionOutcome};
+        actor.mark_command_started();
+        let actor = actor.clone();
+        let service = self.clone();
+        await_cancellation_safe(async move {
+            let now = current_time_ms();
+            let date = local_date(now, service.timezone)?;
+            let guard = ExecutionAudit::start(
+                Arc::clone(service.mutation_runner.operation_audit()),
+                &actor,
+                OperationKind::FxRefresh,
+                OperationTarget::Fx {},
+                OperationLinks::default(),
+            )
+            .await?;
+            let outcome = service.fx_rate.refresh(now, date).await;
+            let audit_outcome = match &outcome {
+                Ok(FxAutomaticRefreshOutcome::Failed { .. }) => {
+                    ExecutionOutcome::Failed(OperationResult::TransportFailed)
+                }
+                Ok(_) => ExecutionOutcome::Succeeded,
+                Err(error) => fx_execution_failure(error),
+            };
+            guard.finish(audit_outcome, None).await;
+            let outcome = outcome?;
+            let state = refresh_source_state(&outcome).clone();
+            let mut fields = vec![
+                AdminMutationEventField::new(
+                    "fx_rate_provider",
+                    provider_name(FxRateProvider::Ecb),
+                ),
+                AdminMutationEventField::new("revision", state.revision),
+            ];
+            fields.extend(AdminMutationEventField::optional(
+                "fact_id",
+                refresh_observation_id(Some(&outcome)),
+            ));
+            service
+                .emit_mutation_event(FxRateMutationEventKind::RefreshCompleted, fields)
+                .await;
+            service.project_refresh(Some(outcome), state, now).await
+        })
+        .await
+        .map_err(|_| FxRateAdminError::MutationTask)?
+    }
+
+    #[cfg(test)]
     async fn refresh_owned(&self) -> Result<FxRefreshResult, FxRateAdminError> {
         let now = current_time_ms();
         let outcome = self
@@ -784,6 +1021,54 @@ const fn provider_name(provider: FxRateProvider) -> &'static str {
 
 fn current_time_ms() -> i64 {
     Utc::now().timestamp_millis().max(0)
+}
+
+fn fx_failure(error: &FxRateAdminError) -> Option<OperationResult> {
+    match error {
+        FxRateAdminError::Validation(_) => Some(OperationResult::InvalidInput),
+        FxRateAdminError::ContentConflict
+        | FxRateAdminError::SourceRevisionConflict { .. }
+        | FxRateAdminError::SourceStateConflict
+        | FxRateAdminError::RefreshInProgress => Some(OperationResult::Conflict),
+        FxRateAdminError::CursorNotFound => Some(OperationResult::NotFound),
+        FxRateAdminError::Persistence(error) => super::audit::persistence_failure(error),
+        FxRateAdminError::AuditUnavailable(_)
+        | FxRateAdminError::Unavailable
+        | FxRateAdminError::Internal => Some(OperationResult::StorageUnavailable),
+        FxRateAdminError::CommittedSourceUnavailable { .. } | FxRateAdminError::MutationTask => {
+            None
+        }
+    }
+}
+
+pub(in crate::service) fn fx_execution_failure(
+    error: &FxRateServiceError,
+) -> crate::service::operation_audit::execution::ExecutionOutcome {
+    use crate::service::operation_audit::execution::ExecutionOutcome;
+    match error {
+        FxRateServiceError::RefreshInProgress => {
+            ExecutionOutcome::Failed(OperationResult::Conflict)
+        }
+        FxRateServiceError::Provider(_) => {
+            ExecutionOutcome::Failed(OperationResult::TransportFailed)
+        }
+        FxRateServiceError::Repository(FxRateRepositoryError::Persistence(error)) => {
+            super::audit::persistence_failure(error)
+                .map_or(ExecutionOutcome::Unknown, ExecutionOutcome::Failed)
+        }
+        FxRateServiceError::Repository(
+            FxRateRepositoryError::Candidate(_)
+            | FxRateRepositoryError::InvalidObservation(_)
+            | FxRateRepositoryError::Conversion(_),
+        ) => ExecutionOutcome::Failed(OperationResult::InvalidInput),
+        FxRateServiceError::Repository(
+            FxRateRepositoryError::ContentConflict
+            | FxRateRepositoryError::SourceRevisionConflict { .. }
+            | FxRateRepositoryError::AutomaticSourceDisabled,
+        ) => ExecutionOutcome::Failed(OperationResult::Conflict),
+        FxRateServiceError::Repository(_) => ExecutionOutcome::Unknown,
+        FxRateServiceError::AuditUnavailable(_) => ExecutionOutcome::Unknown,
+    }
 }
 
 #[cfg(test)]

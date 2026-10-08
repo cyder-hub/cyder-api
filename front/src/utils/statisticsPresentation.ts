@@ -22,12 +22,12 @@ export function tokenValueState(
 
 export function moneyDisplayState(
   money: StatisticsMoneySummary,
-  projection: StatisticsPage["projection"],
+  projection: StatisticsPage["current"]["projection"],
 ): StatisticsDisplayState {
   if (projection.mode === "BUILDING") return "BUILDING";
   if (projection.mode === "LAGGING") return "LAGGING";
   if (money.complete) return "COMPLETE";
-  return money.usd_known_count ? "PARTIAL" : "UNKNOWN";
+  return money.known_usd_components ? "PARTIAL" : "UNKNOWN";
 }
 
 export function quantityChartValue(quantity: {
@@ -40,14 +40,14 @@ export function quantityChartValue(quantity: {
   return Number.isFinite(numeric) ? numeric : null;
 }
 
-export function tokenTrendSeries(trend: StatisticsPage["trend"]): {
+export function tokenTrendSeries(trend: StatisticsPage["current"]["trend"]): {
   uncached: (number | null)[];
   cacheWrite: (number | null)[];
   cacheRead: (number | null)[];
   output: (number | null)[];
 } {
   const get = (key: keyof Pick<StatisticsTokenTotals, "uncached_input" | "cache_write_input" | "cache_read_input" | "output">) =>
-    trend.map((point) => quantityChartValue(point.token[key]));
+    trend.map((point) => quantityChartValue(point.totals.tokens[key]));
   return {
     uncached: get("uncached_input"),
     cacheWrite: get("cache_write_input"),
@@ -56,27 +56,27 @@ export function tokenTrendSeries(trend: StatisticsPage["trend"]): {
   };
 }
 
-export function requestTrendSeries(trend: StatisticsPage["trend"]): {
+export function requestTrendSeries(trend: StatisticsPage["current"]["trend"]): {
   total: number[];
   success: number[];
   failure: number[];
 } {
   return {
-    total: trend.map((point) => point.request.total_count),
-    success: trend.map((point) => point.request.success_count),
-    failure: trend.map((point) => point.request.failure_count),
+    total: trend.map((point) => point.totals.requests.total),
+    success: trend.map((point) => point.totals.requests.success),
+    failure: trend.map((point) => point.totals.requests.error+point.totals.requests.cancelled),
   };
 }
 
-export function moneyTrendSeries(trend: StatisticsPage["trend"]): (number | null)[] {
-  return trend.map((point) => picosToChartNumber(point.money.usd_value_picos));
+export function moneyTrendSeries(trend: StatisticsPage["current"]["trend"], metric:StatisticsPage["metric"]="VALUATION"): (number | null)[] {
+  return trend.map((point) => picosToChartNumber(selectedMoney(point.totals,metric).usd_value_picos));
 }
 
-export function ttftTrendSeries(trend: StatisticsPage["trend"]): (number | null)[] {
+export function ttftTrendSeries(trend: StatisticsPage["current"]["trend"]): (number | null)[] {
   return trend.map((point) => {
-    const timing = point.request.ttft_ms;
-    if (timing.count === 0) return null;
-    const value = Number(timing.sum) / timing.count;
+    const timing = point.totals.quality.ttft;
+    if (timing.valid_samples === 0) return null;
+    const value = Number(timing.sum_ms) / timing.valid_samples;
     return Number.isFinite(value) ? value : null;
   });
 }
@@ -95,4 +95,14 @@ export function formatAverageMs(sum: string, count: number, fractionalDigits = 1
   const fraction = fractionalDigits
     ? `.${(rounded % scale).toString().padStart(fractionalDigits, "0")}` : "";
   return `${whole}${fraction}`;
+}
+
+export function selectedMoney(totals:StatisticsPage["current"]["totals"],metric:StatisticsPage["metric"]):StatisticsMoneySummary {
+  if(metric==="VALUATION") return totals.valuation;
+  if(metric==="COST") return totals.cost;
+  if(totals.wallet_usd===null) throw new Error("Wallet debit is available only in REQUEST view");
+  return totals.wallet_usd;
+}
+export function modelRowIdentity(row:StatisticsPage["models"]["items"][number]):string {
+  return `${row.group.kind}:${row.group.id ?? ""}`;
 }

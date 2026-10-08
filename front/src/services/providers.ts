@@ -27,12 +27,12 @@ export function getProviderDetailList(): Promise<ProviderListItem[]> {
   return request("/api/admin/provider/detail/list");
 }
 
-export function getProviderSummaryList(): Promise<ProviderSummaryItem[]> {
-  return request.get("/api/admin/provider/summary/list");
+export function getProviderSummaryList(signal?: AbortSignal): Promise<ProviderSummaryItem[]> {
+  return request.get("/api/admin/provider/summary/list", { signal });
 }
 
-export function getChannelDefinitions(): Promise<ChannelDefinition[]> {
-  return request.get("/api/admin/provider/channel-definitions");
+export function getChannelDefinitions(signal?: AbortSignal): Promise<ChannelDefinition[]> {
+  return request.get("/api/admin/provider/channel-definitions", { signal });
 }
 
 export function getProviderBalanceQueryOptions(): Promise<ProviderBalanceQueryOptions> {
@@ -102,8 +102,8 @@ export function createProviderCredential(
   return request.post(`/api/admin/provider/${id}/credentials`, payload);
 }
 
-export function getProviderCredentials(id: number | string): Promise<ProviderCredentialSummary[]> {
-  return request.get(`/api/admin/provider/${id}/credentials`);
+export function getProviderCredentials(id: number | string, signal?: AbortSignal): Promise<ProviderCredentialSummary[]> {
+  return request.get(`/api/admin/provider/${id}/credentials`, { signal });
 }
 
 export function updateProviderCredential(

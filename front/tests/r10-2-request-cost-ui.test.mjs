@@ -84,7 +84,7 @@ test("request list stays request-cardinal with current filters, stable numbered 
 test("cost operations retain status, reconciliation, and USD backfill endpoints", async () => {
   const [service, page, types] = await Promise.all([
     read("src/services/costAnalysis.ts"),
-    read("src/pages/cost/CostPage.vue"),
+    read("src/components/CostAnalysisMaintenance.vue"),
     read("src/services/types/costAnalysis.ts"),
   ]);
   for (const endpoint of ["/status", "/reconciliation/run", "/usd-backfill"]) {
@@ -108,13 +108,14 @@ test("Dashboard uses the unified statistics home while provider runtime remains 
     read("src/pages/dashboard/components/HomeChartGroup.vue"),
     read("src/services/statistics.ts"),
     read("src/services/types/providerRuntime.ts"),
-    read("src/pages/provider-runtime/ProviderRuntimePage.vue"),
+    read("src/components/ProviderRuntimeOverview.vue"),
   ]);
   assert.match(dashboard, /DashboardHomeOverview/);
   assert.doesNotMatch(dashboard, /DashboardPeriodOverview/);
   assert.match(home, /DashboardFxRates/);
   assert.match(home, /data-home-chart-groups/);
-  assert.match(group, /combination_ttft/);
+  assert.match(group, /row\.current\.quality\.ttft/);
+  assert.doesNotMatch(group,/combination_ttft/);
   assert.match(statisticsService, /getHomeStatistics/);
   assert.match(runtimeTypes, /cancelled_count/);
   assert.match(runtime, /item\.cancelled_count/);

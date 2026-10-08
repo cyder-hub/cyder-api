@@ -10,6 +10,7 @@ import { useModelStore } from "@/store/modelStore";
 import { useProviderStore } from "@/store/providerStore";
 import { normalizeError } from "@/utils/error";
 import type { EditingModelData } from "../types";
+import { modelCommittedReceipt } from "./modelCommittedReceipt";
 import { hydrateModelNames, modelNameError, normalizedModelNames } from "./modelNameState";
 
 export function useModelEdit(
@@ -149,6 +150,21 @@ export function useModelEdit(
       ]).catch(() => undefined);
       return true;
     } catch (caught) {
+      const receipt = modelCommittedReceipt(caught);
+      if (receipt?.resource_id === draft.id) {
+        toastController.warn(t("modelEditPage.alert.committedSyncFailed"));
+        try {
+          const detail = await modelService.getModelDetail(receipt.resource_id);
+          if (modelId.value === draft.id) {
+            modelDetail.value = detail;
+            editingData.value = projectEditingData(detail);
+          }
+        } catch {
+          toastController.warn(t("modelEditPage.alert.committedReadFailed"));
+        }
+        void modelStore.fetchModels().catch(() => undefined);
+        return false;
+      }
       const error = normalizeError(caught, t("common.unknownError"));
       toastController.error(
         t("modelEditPage.alert.saveFailed", { error: error.message }),

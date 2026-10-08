@@ -55,6 +55,18 @@ async fn sqlite_plan_replace_disable_and_revision_contract_is_versioned() {
     .await
     .unwrap();
     let account_id = created.detail.credit_account.id;
+    // Migrate the retained Key/account before invoking the current User-owned
+    // plan commands. The account ID and all financial/version assertions stay.
+    drop(
+        crate::startup::StartupDatabaseConnection::establish_with_id_generator_and_currency(
+            database.database_url(),
+            std::time::Duration::from_secs(5),
+            database.runtime().id_generator(),
+            AccountCurrency::Cny,
+        )
+        .unwrap(),
+    );
+    database.refresh_statistics_schema_boundary();
     let now = chrono::Utc::now().timestamp_millis();
 
     let first = CreditReplenishmentRepository::replace(
@@ -116,7 +128,7 @@ async fn sqlite_plan_replace_disable_and_revision_contract_is_versioned() {
     assert_eq!(reenabled.latest_version.version_no, 2);
     assert!(reenabled.enabled);
 
-    CreditAccountRepository::close(database.runtime().as_ref(), account_id, now + 4)
+    CreditReplenishmentRepository::disable(database.runtime().as_ref(), account_id, 3, now + 4)
         .await
         .unwrap();
     let closed_plan =
@@ -127,6 +139,44 @@ async fn sqlite_plan_replace_disable_and_revision_contract_is_versioned() {
     assert_eq!(closed_plan.revision, 4);
     assert!(!closed_plan.enabled);
     assert_eq!(closed_plan.next_scheduled_at, None);
+}
+
+#[tokio::test]
+async fn sqlite_source_account_close_disables_its_retained_plan() {
+    // Account closing belongs to the frozen pre-User source schema. Current
+    // User-owned plan disable is covered above without calling that old API.
+    let database = TestDatabase::new_sqlite_default("source-credit-plan-close.sqlite").await;
+    let created = crate::api_key::ApiKeyRepository::create_test_aggregate(
+        database.runtime().as_ref(),
+        &key_payload(),
+    )
+    .await
+    .unwrap();
+    let account_id = created.detail.credit_account.id;
+    let now = chrono::Utc::now().timestamp_millis();
+    let plan = CreditReplenishmentRepository::replace(
+        database.runtime().as_ref(),
+        account_id,
+        0,
+        fixed(),
+        chrono_tz::UTC,
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(plan.revision, 1);
+    CreditAccountRepository::close(database.runtime().as_ref(), account_id, now + 1)
+        .await
+        .unwrap();
+    let closed =
+        CreditReplenishmentRepository::load_by_account(database.runtime().as_ref(), account_id)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(closed.revision, 2);
+    assert_eq!(closed.latest_version.version_no, 1);
+    assert!(!closed.enabled);
+    assert_eq!(closed.next_scheduled_at, None);
 }
 
 #[tokio::test]

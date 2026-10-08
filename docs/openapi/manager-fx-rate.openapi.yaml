@@ -15,6 +15,12 @@ x-cyder-admin-errors:
   '401': absent, invalid, expired, or revoked access credential
   '403': authenticated User lacks the required operation permission or action approval
 x-cyder-roles: [admin, manager]
+x-cyder-operation-audit:
+  actor: current verified browser session and fixed PricingManagement route permission
+  transaction: business writes and initial COMMITTED append share one database transaction
+  failure: closed FAILED or DENIED attempts contain no input body, names, descriptions or reasons
+  noop: no fictitious COMMITTED for a manual FX replay or unchanged automatic source settings
+  history: retained price, FX and CostFact facts are not rewritten by operation audit
 paths:
   /api/admin/fx-rates/status:
     get:
@@ -94,13 +100,19 @@ paths:
   /api/admin/fx-rates/automatic-source:
     put:
       operationId: configureAutomaticFxSource
-      description: Enables or disables the closed ECB source with optimistic revision matching. Enabling owns one immediate single-flight refresh.
-      x-cyder-error-codes: [1100, 1410, 1411, 1414, 1522, 1524, 1525, 1526]
+      description: Enables or disables the closed ECB source with optimistic revision matching. Enabling owns one immediate single-flight refresh. Configuration COMMITTED and its runtime synchronization precede a separate durable FX_REFRESH STARTED barrier. If that barrier is unavailable, no refresh is dispatched and the saved configuration is returned as code 1527; do not replay it.
+      x-cyder-error-codes: [1100, 1410, 1411, 1414, 1522, 1524, 1525, 1526, 1527]
       requestBody:
         required: true
         content:
           application/json:
             schema: { $ref: "#/components/schemas/AutomaticFxSourceRequest" }
+      x-cyder-committed-followup-error:
+        code: 1527
+        symbol: FX_SOURCE_COMMITTED_FOLLOWUP_FAILED
+        committed: true
+        resource: {type: FX_SOURCE, revision: non-negative saved source revision}
+        consumer: read current status; do not replay configuration automatically
       responses:
         "200": { $ref: "#/components/responses/FxRefreshSuccess" }
         "400": { $ref: "#/components/responses/ManagerError" }
@@ -111,7 +123,7 @@ paths:
   /api/admin/fx-rates/refresh:
     post:
       operationId: refreshFxRates
-      description: Attempts one immediate refresh. Disabled sources return DISABLED without network access; an existing refresh returns a stable conflict.
+      description: Attempts one immediate refresh after durable STARTED operation admission. Disabled sources return DISABLED without network access; an existing refresh returns a stable conflict. Known execution outcomes are appended; interruption or uncertain persistence stays UNKNOWN. Audit settlement never repeats the refresh.
       x-cyder-error-codes: [1100, 1410, 1411, 1414, 1524, 1525, 1526]
       responses:
         "200": { $ref: "#/components/responses/FxRefreshSuccess" }

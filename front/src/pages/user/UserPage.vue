@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { RouteName } from "@/router/route-names";
-import { onMounted, ref, watch } from "vue";
+import { onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
 import CrudPageLayout from "@/components/CrudPageLayout.vue";
@@ -18,7 +18,8 @@ import { isManagerReauthCancelled } from "@/services/managerReauth";
 import { toastController } from "@/services/uiFeedback";
 import { normalizeError } from "@/utils/error";
 import { useAuthStore } from "@/store/authStore";
-import { USER_PAGE_SIZE, USERNAME_PATTERN, exactUsernameMatch, userSearchParams, validatedDefaultCurrency } from "./userState";
+import { USER_PAGE_SIZE, USERNAME_PATTERN, committedUserReceipt, exactUsernameMatch, userSearchParams, validatedDefaultCurrency } from "./userState";
+import { currentAccountGeneration, onAccountScopeChange } from "@/services/accountScope";
 import OneTimeUserPasswordDialog from "./OneTimeUserPasswordDialog.vue";
 import UserManagementTabs from "./UserManagementTabs.vue";
 
@@ -26,6 +27,15 @@ const { t } = useI18n();
 const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
+const generation = currentAccountGeneration();
+let disposed = false;
+const isCurrent = () => !disposed && generation === currentAccountGeneration();
+const removeScopeListener = onAccountScopeChange(() => {
+  createOpen.value = false; issuedPassword.value = null; issuedUsername.value = ""; issuedUserId.value = null;
+  data.value = { items: [], total: 0 }; recoveredUser.value = null; currency.value = null;
+  username.value = ""; nickname.value = ""; createUncertain.value = false;
+});
+onUnmounted(() => { disposed = true; removeScopeListener(); });
 const page = ref(0);
 const data = ref<UserPage>({ items: [], total: 0 });
 const loading = ref(true);
@@ -52,9 +62,10 @@ async function load() {
   loading.value = true;
   error.value = null;
   try {
-    data.value = await listUsers(userSearchParams(searchMode.value, appliedTerm.value, page.value));
+    const result = await listUsers(userSearchParams(searchMode.value, appliedTerm.value, page.value));
+    if (isCurrent()) data.value = result;
   } catch (cause) {
-    error.value = normalizeError(cause, t("common.unknownError")).message;
+    if (isCurrent()) error.value = normalizeError(cause, t("common.unknownError")).message;
   } finally {
     loading.value = false;
   }
@@ -64,7 +75,7 @@ function changePage(delta: number) { page.value += delta; void load(); }
 async function loadDefaultCurrency() {
   currencyLoading.value = true;
   currencyError.value = false;
-  try { currency.value = validatedDefaultCurrency((await getUserDefaults()).default_currency); }
+  try { const result = validatedDefaultCurrency((await getUserDefaults()).default_currency); if (isCurrent()) currency.value = result; }
   catch { currency.value = null; currencyError.value = true; }
   finally { currencyLoading.value = false; }
 }
@@ -80,6 +91,7 @@ async function checkCreateOutcome() {
     recoveredUser.value = null;
     for (let offset = 0; ; offset += USER_PAGE_SIZE) {
       const page = await listUsers({ name: username.value, limit: USER_PAGE_SIZE, offset });
+      if (!isCurrent()) return;
       recoveredUser.value = exactUsernameMatch(page.items, username.value);
       if (recoveredUser.value || offset + page.items.length >= page.total || page.items.length === 0) break;
     }
@@ -101,12 +113,19 @@ async function submitCreate() {
   saving.value = true;
   try {
     const result = await createUser({ username: username.value, nickname: nickname.value, currency_code: currency.value, opening_balance_micros: amount });
+    if (!isCurrent()) return;
     createOpen.value = false;
     issuedUsername.value = result.user.username;
     issuedUserId.value = result.user.id;
     issuedPassword.value = result.password;
   } catch (cause) {
-    if (!isManagerReauthCancelled(cause)) {
+    if (!isCurrent()) return;
+    const saved = committedUserReceipt(cause);
+    if (saved) {
+      createOpen.value = false;
+      issuedPassword.value = null;
+      await router.push({ name: RouteName.UserDetail, params: { id: saved.id }, query: { saved: "1", created: "1" } });
+    } else if (!isManagerReauthCancelled(cause)) {
       createUncertain.value = true;
       await checkCreateOutcome();
     }

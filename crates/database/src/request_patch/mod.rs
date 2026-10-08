@@ -9,6 +9,10 @@ use crate::logical_public_name::{
     LogicalPublicNameRepositoryError, logical_public_name_transaction, validate_final_state,
     validate_projected_final_state, verify_impact_contract_version, verify_impact_fingerprint,
 };
+use crate::operation_audit::{
+    DatabaseMutationAudit,
+    mutation::{MutationAudit, append_mutation_audit},
+};
 use crate::runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute};
 #[cfg(any(test, feature = "test-support"))]
 use cyder_domain::canonical::{CanonicalJsonCodec, ContentDigest};
@@ -19,6 +23,7 @@ use cyder_domain::logical_model::{
     LogicalPublicNameImpactRoot, LogicalPublicNameImpactRootKind, LogicalPublicNameImpactV2,
     LogicalPublicNamePatchVariantState, LogicalPublicNameRegistry,
 };
+use cyder_domain::operation_audit::{OperationKind, OperationTarget};
 #[cfg(any(test, feature = "test-support"))]
 use cyder_domain::payload::{MAX_REQUEST_PATCH_JSON_DEPTH, MAX_REQUEST_PATCH_PAYLOAD_BYTES};
 use cyder_domain::request_patch::{
@@ -441,6 +446,7 @@ impl RequestPatchVariantRepository {
             affected_model_count,
         })
     }
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn create(
         database: &DatabaseRuntime,
         input: &RequestPatchVariantInput,
@@ -452,6 +458,26 @@ impl RequestPatchVariantRepository {
                 database.id_generator().generate_id(),
                 Some(input.clone()),
                 PatchAccess::Direct,
+                PatchMutationEvidence::HistoricalFixture,
+            )
+            .await?,
+        )
+    }
+
+    pub async fn create_audited(
+        database: &DatabaseRuntime,
+        variant_id: i64,
+        input: &RequestPatchVariantInput,
+        audit: DatabaseMutationAudit,
+    ) -> RequestPatchMutationResult<RequestPatchVariantAggregate> {
+        stored(
+            patch_operation(
+                database,
+                RequestPatchPublicNameMutationOperation::Create,
+                variant_id,
+                Some(input.clone()),
+                PatchAccess::Direct,
+                PatchMutationEvidence::Required(audit),
             )
             .await?,
         )
@@ -466,10 +492,12 @@ impl RequestPatchVariantRepository {
             database.id_generator().generate_id(),
             Some(input.clone()),
             PatchAccess::Preview,
+            PatchMutationEvidence::Preview,
         )
         .await?
         .0)
     }
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn apply_create(
         database: &DatabaseRuntime,
         variant_id: i64,
@@ -485,6 +513,29 @@ impl RequestPatchVariantRepository {
                 variant_id,
                 Some(input.clone()),
                 PatchAccess::Apply(fingerprint),
+                PatchMutationEvidence::HistoricalFixture,
+            )
+            .await?,
+        )
+    }
+
+    pub async fn apply_create_audited(
+        database: &DatabaseRuntime,
+        variant_id: i64,
+        input: &RequestPatchVariantInput,
+        contract_version: u16,
+        fingerprint: LogicalPublicNameImpactFingerprint,
+        audit: DatabaseMutationAudit,
+    ) -> RequestPatchMutationResult<RequestPatchVariantAggregate> {
+        verify_impact_contract_version(contract_version)?;
+        stored(
+            patch_operation(
+                database,
+                RequestPatchPublicNameMutationOperation::Create,
+                variant_id,
+                Some(input.clone()),
+                PatchAccess::Apply(fingerprint),
+                PatchMutationEvidence::Required(audit),
             )
             .await?,
         )
@@ -500,10 +551,12 @@ impl RequestPatchVariantRepository {
             variant_id,
             Some(input.clone()),
             PatchAccess::Preview,
+            PatchMutationEvidence::Preview,
         )
         .await?
         .0)
     }
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn replace(
         database: &DatabaseRuntime,
         variant_id: i64,
@@ -516,10 +569,31 @@ impl RequestPatchVariantRepository {
                 variant_id,
                 Some(input.clone()),
                 PatchAccess::Direct,
+                PatchMutationEvidence::HistoricalFixture,
             )
             .await?,
         )
     }
+
+    pub async fn replace_audited(
+        database: &DatabaseRuntime,
+        variant_id: i64,
+        input: &RequestPatchVariantInput,
+        audit: DatabaseMutationAudit,
+    ) -> RequestPatchMutationResult<RequestPatchVariantAggregate> {
+        stored(
+            patch_operation(
+                database,
+                RequestPatchPublicNameMutationOperation::Replace,
+                variant_id,
+                Some(input.clone()),
+                PatchAccess::Direct,
+                PatchMutationEvidence::Required(audit),
+            )
+            .await?,
+        )
+    }
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn apply_replace(
         database: &DatabaseRuntime,
         variant_id: i64,
@@ -535,6 +609,29 @@ impl RequestPatchVariantRepository {
                 variant_id,
                 Some(input.clone()),
                 PatchAccess::Apply(fingerprint),
+                PatchMutationEvidence::HistoricalFixture,
+            )
+            .await?,
+        )
+    }
+
+    pub async fn apply_replace_audited(
+        database: &DatabaseRuntime,
+        variant_id: i64,
+        input: &RequestPatchVariantInput,
+        contract_version: u16,
+        fingerprint: LogicalPublicNameImpactFingerprint,
+        audit: DatabaseMutationAudit,
+    ) -> RequestPatchMutationResult<RequestPatchVariantAggregate> {
+        verify_impact_contract_version(contract_version)?;
+        stored(
+            patch_operation(
+                database,
+                RequestPatchPublicNameMutationOperation::Replace,
+                variant_id,
+                Some(input.clone()),
+                PatchAccess::Apply(fingerprint),
+                PatchMutationEvidence::Required(audit),
             )
             .await?,
         )
@@ -549,10 +646,12 @@ impl RequestPatchVariantRepository {
             variant_id,
             None,
             PatchAccess::Preview,
+            PatchMutationEvidence::Preview,
         )
         .await?
         .0)
     }
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn soft_delete(
         database: &DatabaseRuntime,
         variant_id: i64,
@@ -564,10 +663,30 @@ impl RequestPatchVariantRepository {
                 variant_id,
                 None,
                 PatchAccess::Direct,
+                PatchMutationEvidence::HistoricalFixture,
             )
             .await?,
         )
     }
+
+    pub async fn soft_delete_audited(
+        database: &DatabaseRuntime,
+        variant_id: i64,
+        audit: DatabaseMutationAudit,
+    ) -> RequestPatchMutationResult<RequestPatchVariantAggregate> {
+        stored(
+            patch_operation(
+                database,
+                RequestPatchPublicNameMutationOperation::Delete,
+                variant_id,
+                None,
+                PatchAccess::Direct,
+                PatchMutationEvidence::Required(audit),
+            )
+            .await?,
+        )
+    }
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn apply_soft_delete(
         database: &DatabaseRuntime,
         variant_id: i64,
@@ -582,6 +701,28 @@ impl RequestPatchVariantRepository {
                 variant_id,
                 None,
                 PatchAccess::Apply(fingerprint),
+                PatchMutationEvidence::HistoricalFixture,
+            )
+            .await?,
+        )
+    }
+
+    pub async fn apply_soft_delete_audited(
+        database: &DatabaseRuntime,
+        variant_id: i64,
+        contract_version: u16,
+        fingerprint: LogicalPublicNameImpactFingerprint,
+        audit: DatabaseMutationAudit,
+    ) -> RequestPatchMutationResult<RequestPatchVariantAggregate> {
+        verify_impact_contract_version(contract_version)?;
+        stored(
+            patch_operation(
+                database,
+                RequestPatchPublicNameMutationOperation::Delete,
+                variant_id,
+                None,
+                PatchAccess::Apply(fingerprint),
+                PatchMutationEvidence::Required(audit),
             )
             .await?,
         )
@@ -805,6 +946,13 @@ enum PatchAccess {
     Direct,
     Apply(LogicalPublicNameImpactFingerprint),
 }
+enum PatchMutationEvidence {
+    Required(DatabaseMutationAudit),
+    Preview,
+    #[cfg(any(test, feature = "test-support"))]
+    HistoricalFixture,
+}
+
 type PatchOutcome = (
     RequestPatchPublicNameMutationPreview,
     Option<RequestPatchVariantAggregate>,
@@ -859,6 +1007,7 @@ async fn patch_operation(
     variant_id: i64,
     input: Option<RequestPatchVariantInput>,
     access: PatchAccess,
+    audit: PatchMutationEvidence,
 ) -> RequestPatchMutationResult<PatchOutcome> {
     let version_id = database.id_generator().generate_id();
     database.run_domain_error(DatabaseWorkload::Foreground, move |connection| {
@@ -878,6 +1027,7 @@ async fn patch_operation(
                 if operation != RequestPatchPublicNameMutationOperation::Create && current.is_none() {
                     return Err(PersistenceError::NotFound(Some("Request Patch Variant not found".into())).into());
                 }
+                let previous_revision = current.as_ref().map(|value| value.root.revision);
                 let (provider_id, request_contract, model_id, suffix, enabled, scope) = if let Some(input) = &input {
                     let (suffix, normalized) = normalize_variant(input,
                         operation == RequestPatchPublicNameMutationOperation::Replace)?;
@@ -962,6 +1112,21 @@ async fn patch_operation(
                     current_patch_query!().filter(request_patch_variant::dsl::id.eq(variant_id))
                         .select(current_patch_projection!()), &mut *conn,
                 ).await.map_err(PersistenceError::from)?.decode().map_err(read_error)?;
+                if previous_revision != Some(result.root.revision) {
+                    let kind = match operation {
+                        RequestPatchPublicNameMutationOperation::Create => OperationKind::RequestPatchCreate,
+                        RequestPatchPublicNameMutationOperation::Replace => OperationKind::RequestPatchReplace,
+                        RequestPatchPublicNameMutationOperation::Delete => OperationKind::RequestPatchDelete,
+                    };
+                    let audit = match audit {
+                        PatchMutationEvidence::Required(audit) => MutationAudit::Required(audit),
+                        #[cfg(any(test, feature = "test-support"))]
+                        PatchMutationEvidence::HistoricalFixture => MutationAudit::HistoricalFixture,
+                        PatchMutationEvidence::Preview => return Err(PersistenceError::ParamInvalid(Some("preview cannot commit a patch mutation".into())).into()),
+                    };
+                    audit.require(kind, OperationTarget::RequestPatch { provider_id, model_id, id: variant_id }, Some(result.root.revision))?;
+                    append_mutation_audit!(conn, audit);
+                }
                 Ok((preview, Some(dto_from_domain(result)?)))
             })
         })

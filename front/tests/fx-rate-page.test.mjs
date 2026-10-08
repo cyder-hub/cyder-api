@@ -6,6 +6,7 @@ import {
   FX_SOURCE_HEALTHS,
   buildFxHealthView,
   buildManualFxRatePayload,
+  committedFxSourceRevision,
   formatFxDecimal,
   formatFxRatio,
   newFxOperationId,
@@ -17,6 +18,22 @@ import { RouteName } from "../src/router/route-names.ts";
 
 const ROOT = new URL("../", import.meta.url);
 const readSource = (path) => readFile(new URL(path, ROOT), "utf8");
+
+test("FX saved source receipt requires the explicit follow-up failure contract", () => {
+  const error = { response: { status: 503, data: {
+    code: 1527, symbol: "FX_SOURCE_COMMITTED_FOLLOWUP_FAILED", committed: true,
+    resource: { type: "FX_SOURCE", revision: 0 },
+  } } };
+  assert.equal(committedFxSourceRevision(error), 0);
+  for (const revision of [-1, "1", 1.5, null, Number.MAX_SAFE_INTEGER + 1]) {
+    const copy = structuredClone(error); copy.response.data.resource.revision = revision;
+    assert.equal(committedFxSourceRevision(copy), null);
+  }
+  const failed = structuredClone(error); failed.response.data.committed = false;
+  assert.equal(committedFxSourceRevision(failed), null);
+  const wrong = structuredClone(error); wrong.response.data.symbol = "RUNTIME_SYNC_FAILED";
+  assert.equal(committedFxSourceRevision(wrong), null);
+});
 
 test("manual FX input serializes an exact positive pico string", () => {
   assert.equal(parseFxRatePicos("7.25"), "7250000000000");

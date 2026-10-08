@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use axum::{
-    Json,
+    Extension, Json,
     extract::{State, rejection::JsonRejection},
     response::{IntoResponse, Response},
     routing::get,
@@ -33,6 +33,7 @@ async fn get_policy(State(state): State<Arc<AppState>>) -> Result<Response, Mana
 
 async fn update_policy(
     State(state): State<Arc<AppState>>,
+    Extension(actor): Extension<crate::service::operation_audit::VerifiedOperationActor>,
     body: Result<Json<UpdatePolicyRequest>, JsonRejection>,
 ) -> Result<Response, Response> {
     let Json(request) = body.map_err(|error| {
@@ -40,7 +41,8 @@ async fn update_policy(
     })?;
     let policy = state
         .user_keys()
-        .update_policy(
+        .update_policy_audited(
+            actor,
             request.expected_revision,
             request.max_keys_per_user,
             chrono::Utc::now().timestamp_millis().max(0),

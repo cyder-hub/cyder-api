@@ -52,6 +52,8 @@ pub struct FxAutomaticSourceCommandOutcome {
 #[derive(Debug, Error)]
 pub enum FxRateServiceError {
     #[error(transparent)]
+    AuditUnavailable(#[from] crate::service::operation_audit::OperationAuditServiceError),
+    #[error(transparent)]
     Repository(#[from] FxRateRepositoryError),
     #[error(transparent)]
     Provider(#[from] FxProviderError),
@@ -105,6 +107,7 @@ impl FxRateService {
         Ok(FxRateRepository::load_source_state(&self.database).await?)
     }
 
+    #[cfg(test)]
     pub async fn record_manual(
         &self,
         input: FxManualObservationInput,
@@ -120,6 +123,77 @@ impl FxRateService {
             },
         );
         Ok(result)
+    }
+
+    pub(crate) async fn record_manual_audited(
+        &self,
+        input: FxManualObservationInput,
+        audit: cyder_database::operation_audit::DatabaseMutationAudit,
+    ) -> Result<AppendFxObservationResult, FxRateServiceError> {
+        Ok(FxRateRepository::append_manual_audited(&self.database, input, audit).await?)
+    }
+
+    pub(crate) async fn configure_automatic_source_audited<F, Fut>(
+        &self,
+        expected_revision: i64,
+        enabled: bool,
+        attempted_at: i64,
+        server_local_date: NaiveDate,
+        audit: cyder_database::operation_audit::DatabaseMutationAudit,
+        actor: &crate::service::operation_audit::VerifiedOperationActor,
+        operation_audit: Arc<crate::service::operation_audit::OperationAuditService>,
+        on_configured: F,
+    ) -> Result<FxAutomaticSourceCommandOutcome, FxRateServiceError>
+    where
+        F: FnOnce(PersistedFxRateSourceState) -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
+        let _refresh_guard = if enabled {
+            Some(self.acquire_refresh_guard()?)
+        } else {
+            None
+        };
+        let configured_state = FxRateRepository::configure_automatic_source_audited(
+            &self.database,
+            expected_revision,
+            enabled,
+            attempted_at,
+            audit,
+        )
+        .await?;
+        on_configured(configured_state.clone()).await;
+        let refresh = if enabled {
+            use crate::service::operation_audit::execution::{ExecutionAudit, ExecutionOutcome};
+            use cyder_domain::operation_audit::{
+                OperationKind, OperationLinks, OperationResult, OperationTarget,
+            };
+            let guard = ExecutionAudit::start(
+                operation_audit,
+                actor,
+                OperationKind::FxRefresh,
+                OperationTarget::Fx {},
+                OperationLinks::default(),
+            )
+            .await?;
+            let result = self
+                .refresh_enabled(configured_state.clone(), attempted_at, server_local_date)
+                .await;
+            let outcome = match &result {
+                Ok(FxAutomaticRefreshOutcome::Failed { .. }) => {
+                    ExecutionOutcome::Failed(OperationResult::TransportFailed)
+                }
+                Ok(_) => ExecutionOutcome::Succeeded,
+                Err(error) => crate::service::admin::fx_rate::fx_execution_failure(error),
+            };
+            guard.finish(outcome, None).await;
+            Some(result?)
+        } else {
+            None
+        };
+        Ok(FxAutomaticSourceCommandOutcome {
+            configured_state,
+            refresh,
+        })
     }
 
     pub async fn refresh(
@@ -233,6 +307,7 @@ impl FxRateService {
         })
     }
 
+    #[cfg(test)]
     pub async fn configure_automatic_source(
         &self,
         expected_revision: i64,
@@ -275,3 +350,6 @@ const fn provider_name(provider: FxRateProvider) -> &'static str {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod audit_tests;

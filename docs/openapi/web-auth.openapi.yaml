@@ -46,6 +46,14 @@ x-cyder-auth-errors:
   '409': bootstrap conflict or credential revision conflict
   '429': bounded authentication work or attempt limit
   '503': authentication storage or secret unavailable
+x-cyder-personal-security-audit:
+  identities: current admin or manager only, always the authenticated User's SELF scope; ordinary user self-service does not enter global operation audit
+  persistedCommands: password change, TOTP enrollment/replacement/disable, verified recovery-code consumption and completed recovery, logout-all
+  transaction: credential/session/code writes and COMMITTED share the existing business transaction; current locked owner role/epoch and original session or recovery proof are checked again
+  cancellation: accepted security work retains its owner through persistence and session/challenge invalidation
+  recoveryIdentity: established only after password and single-use recovery code verification; source-bound setup challenge freezes that identity without inventing a browser session
+  exclusions: login, access, reauthentication, volatile enrollment/replacement preparations, single-session logout and ordinary User self commands
+  secrecy: no password, TOTP material, recovery code, verifier, epoch, cookie or token in audit evidence
 paths:
   /api/auth/bootstrap/status:
     get:

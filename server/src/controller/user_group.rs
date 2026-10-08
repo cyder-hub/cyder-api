@@ -1,5 +1,8 @@
 //! Fixed admin/manager group model access controls.
 
+use crate::service::operation_audit::VerifiedOperationActor;
+use axum::Extension;
+
 use std::sync::Arc;
 
 use axum::{
@@ -95,13 +98,15 @@ async fn list_groups(
 }
 
 async fn create_group(
+    Extension(actor): Extension<VerifiedOperationActor>,
     State(state): State<Arc<AppState>>,
     body: Result<Json<CreateGroupRequest>, JsonRejection>,
 ) -> Result<Response, Response> {
     let request = payload(body)?;
     let group = state
         .user_group_admin()
-        .create(
+        .create_audited(
+            &actor,
             GroupDraft {
                 name: request.name,
                 description: request.description,
@@ -143,6 +148,7 @@ async fn get_group(
 }
 
 async fn update_group(
+    Extension(actor): Extension<VerifiedOperationActor>,
     State(state): State<Arc<AppState>>,
     Path(group_id): Path<i64>,
     body: Result<Json<UpdateGroupRequest>, JsonRejection>,
@@ -150,7 +156,8 @@ async fn update_group(
     let request = payload(body)?;
     let group = state
         .user_group_admin()
-        .update(
+        .update_audited(
+            &actor,
             group_id,
             request.expected_revision,
             GroupDraft {
@@ -168,6 +175,7 @@ async fn update_group(
 }
 
 async fn delete_group(
+    Extension(actor): Extension<VerifiedOperationActor>,
     State(state): State<Arc<AppState>>,
     Path(group_id): Path<i64>,
     body: Result<Json<ExpectedRevision>, JsonRejection>,
@@ -175,7 +183,8 @@ async fn delete_group(
     let request = payload(body)?;
     let deleted = state
         .user_group_admin()
-        .delete(
+        .delete_audited(
+            &actor,
             group_id,
             request.expected_revision,
             chrono::Utc::now().timestamp_millis(),
@@ -196,13 +205,15 @@ async fn get_default(State(state): State<Arc<AppState>>) -> Result<Response, Res
 }
 
 async fn set_default(
+    Extension(actor): Extension<VerifiedOperationActor>,
     State(state): State<Arc<AppState>>,
     body: Result<Json<DefaultGroupRequest>, JsonRejection>,
 ) -> Result<Response, Response> {
     let request = payload(body)?;
     let policy = state
         .user_group_admin()
-        .set_default(
+        .set_default_audited(
+            &actor,
             request.expected_access_revision,
             request.group_id,
             chrono::Utc::now().timestamp_millis(),
@@ -226,6 +237,7 @@ async fn get_membership(
 }
 
 async fn replace_members(
+    Extension(actor): Extension<VerifiedOperationActor>,
     State(state): State<Arc<AppState>>,
     Path(user_id): Path<i64>,
     body: Result<Json<ReplaceMembersRequest>, JsonRejection>,
@@ -233,7 +245,8 @@ async fn replace_members(
     let request = payload(body)?;
     let membership = state
         .user_group_admin()
-        .replace_members(
+        .replace_members_audited(
+            &actor,
             user_id,
             request.expected_access_revision,
             request.group_ids,

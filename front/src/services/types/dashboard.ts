@@ -12,7 +12,9 @@ export type SupervisedTaskId =
   | "fx_rate_refresh"
   | "credit_replenishment"
   | "credit_runtime_reconciliation"
-  | "manager_session_cleanup";
+  | "manager_session_cleanup"
+  | "ops_event_evaluation"
+  | "ops_notification_delivery";
 export type SupervisedTaskPolicy = "CRITICAL" | "DEGRADABLE";
 export type SupervisedTaskState = "DISABLED" | "STARTING" | "RUNNING" | "DEGRADED" | "FAILED" | "STOPPING" | "STOPPED";
 export type SupervisedTaskFailureCategory = "TICK_FAILED" | "UNEXPECTED_RETURN" | "PANIC" | "JOIN_FAILED";

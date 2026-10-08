@@ -261,6 +261,104 @@ mod tests {
     }
 
     #[test]
+    fn personal_and_operations_keep_limit_timeout_and_cancellation_semantics() {
+        use cyder_domain::{
+            enums::{ProxyErrorCode, RequestRecordStatus, UpstreamOutcome},
+            statistics::quality::{
+                QualityFailureCategory, QualityFailureEvidence, classify_quality_failure,
+            },
+        };
+        for (status, code, dispatched, http, personal, operations) in [
+            (
+                RequestRecordStatus::Error,
+                ProxyErrorCode::RateLimitError,
+                false,
+                None,
+                SelfErrorCategory::Limit,
+                QualityFailureCategory::UserRateLimit,
+            ),
+            (
+                RequestRecordStatus::Error,
+                ProxyErrorCode::ConcurrencyLimitError,
+                false,
+                None,
+                SelfErrorCategory::Limit,
+                QualityFailureCategory::UserConcurrency,
+            ),
+            (
+                RequestRecordStatus::Error,
+                ProxyErrorCode::QuotaExhaustedError,
+                false,
+                None,
+                SelfErrorCategory::Limit,
+                QualityFailureCategory::UserQuota,
+            ),
+            (
+                RequestRecordStatus::Error,
+                ProxyErrorCode::UpstreamRateLimitError,
+                true,
+                Some(429),
+                SelfErrorCategory::UpstreamLimit,
+                QualityFailureCategory::UpstreamRateLimit,
+            ),
+            (
+                RequestRecordStatus::Error,
+                ProxyErrorCode::UpstreamTimeoutError,
+                true,
+                None,
+                SelfErrorCategory::UpstreamTimeout,
+                QualityFailureCategory::UpstreamTimeout,
+            ),
+            (
+                RequestRecordStatus::Cancelled,
+                ProxyErrorCode::ClientCancelledError,
+                true,
+                None,
+                SelfErrorCategory::Cancelled,
+                QualityFailureCategory::Cancelled,
+            ),
+            (
+                RequestRecordStatus::Cancelled,
+                ProxyErrorCode::GatewayShutdownError,
+                true,
+                None,
+                SelfErrorCategory::Cancelled,
+                QualityFailureCategory::Cancelled,
+            ),
+        ] {
+            let safe = record_error(status.as_str(), Some(code.as_str())).unwrap();
+            let classified = classify_quality_failure(QualityFailureEvidence {
+                status,
+                code: Some(code),
+                dispatched: Some(dispatched),
+                upstream_outcome: Some(if dispatched {
+                    UpstreamOutcome::Failed
+                } else {
+                    UpstreamOutcome::NotDispatched
+                }),
+                upstream_http_status: http,
+                user_known: true,
+                primary_model_known: dispatched,
+            })
+            .unwrap();
+            assert_eq!(safe.category, personal);
+            assert_eq!(classified.category, operations);
+            assert_eq!(
+                classified.upstream_429_proven,
+                code == ProxyErrorCode::UpstreamRateLimitError
+            );
+            assert_eq!(
+                serde_json::to_value(safe)
+                    .unwrap()
+                    .as_object()
+                    .unwrap()
+                    .len(),
+                3
+            );
+        }
+    }
+
+    #[test]
     fn current_console_reasons_do_not_treat_browser_sessions_as_proxy_keys() {
         for (code, reason) in [
             (1400, "INVALID"),

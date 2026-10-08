@@ -379,7 +379,8 @@ test("provider/model UI has no Source authority and remains mobile-first", async
     readFile(new URL("src/pages/provider/ProviderPage.vue", ROOT), "utf8"),
   ]);
   for (const source of [types, service, page, base, fields, models, createModel, check]) {
-    assert.doesNotMatch(source, /UpstreamSource|initial_source|source_id|path_override|reported_cost_profile|source_config/);
+    // Match retired field identifiers; resource_id is a current commit receipt.
+    assert.doesNotMatch(source, /UpstreamSource|\binitial_source\b|\bsource_id\b|\bpath_override\b|\breported_cost_profile\b|\bsource_config\b/);
   }
   assert.doesNotMatch(service, /\/sources/);
   assert.match(service, /channel-definitions/);

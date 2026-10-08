@@ -343,6 +343,10 @@ pub struct ApiKeyIssuance {
 }
 
 impl ApiKeyIssuance {
+    pub fn id(&self) -> i64 {
+        self.id
+    }
+
     pub fn new(id: i64, secret: &str, encrypted_secret: Option<StoredSecretEnvelope>) -> Self {
         Self {
             id,

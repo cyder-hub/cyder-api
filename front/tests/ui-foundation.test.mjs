@@ -28,7 +28,7 @@ test("shared foundation uses Reka OTP, collapsible, progress, skeleton, and pagi
 
 test("current cost operations and Logical availability stay concise", async () => {
   const [cost, availability] = await Promise.all([
-    source("src/pages/cost/CostPage.vue"),
+    source("src/components/CostAnalysisMaintenance.vue"),
     source("src/pages/logical-model/components/LogicalAvailabilityDrawer.vue"),
   ]);
   assert.match(cost, /runCostAnalysisReconciliation/);

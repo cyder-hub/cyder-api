@@ -12,7 +12,7 @@ import { createPricingSchedule, previewPricingScheduleDraft } from "@/services/p
 import type { PricingSchedulePreview } from "@/services/types/pricingSchedules";
 import PricingScheduleEditor from "./components/PricingScheduleEditor.vue";
 import { createScheduleDraft, toSchedulePayload } from "./composables/scheduleEditor";
-import { defaultScheduleEffectiveFrom, parseFutureScheduleEffectiveFrom, scheduleFailureMessage } from "./composables/schedulePageState";
+import { committedScheduleId, defaultScheduleEffectiveFrom, parseFutureScheduleEffectiveFrom, scheduleFailureMessage } from "./composables/schedulePageState";
 
 const router = useRouter();
 const { t } = useI18n();
@@ -38,7 +38,12 @@ async function save(): Promise<void> {
   try {
     const result = await createPricingSchedule({ name_key: nameKey.value, name: draft.value.name, description: draft.value.description || null, effective_from: timestamp, payload });
     await router.replace({ name: RouteName.PricingScheduleEdit, params: { id: result.id } });
-  } catch (cause) { error.value = scheduleFailureMessage(cause, t("pricingSchedulePage.createFailed")); }
+  } catch (cause) {
+    const savedId = committedScheduleId(cause);
+    if (savedId !== null) {
+      await router.replace({ name: RouteName.PricingScheduleEdit, params: { id: savedId }, query: { saved: "1" } });
+    } else error.value = scheduleFailureMessage(cause, t("pricingSchedulePage.createFailed"));
+  }
   finally { saving.value = false; }
 }
 async function requestPreview(pricingAt: number): Promise<void> {

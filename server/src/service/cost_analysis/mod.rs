@@ -29,6 +29,10 @@ pub const MAX_BUCKETS: usize = 1_000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum CostAnalysisError {
+    #[error("cost reconciliation audit admission failed")]
+    AuditUnavailable,
+    #[error("cost reconciliation command owner failed")]
+    CommandTask,
     #[error("analysis request is invalid: {0}")]
     InvalidRequest(String),
     #[error("Cost Analysis storage operation failed")]
@@ -74,6 +78,10 @@ pub struct UsdBackfillRunV2 {
 
 #[derive(Debug, Error)]
 pub enum UsdBackfillStartError {
+    #[error(transparent)]
+    AuditUnavailable(#[from] crate::service::operation_audit::OperationAuditServiceError),
+    #[error("USD backfill command owner failed")]
+    CommandTask,
     #[error("USD backfill has no work")]
     NoWork,
     #[error("USD backfill is unavailable during shutdown")]
@@ -99,16 +107,22 @@ pub(crate) struct CostAnalysisService {
     reconciliation_notify: Arc<tokio::sync::Notify>,
     accepting: AtomicBool,
     backfill_running: AtomicBool,
+    operation_audit: Arc<crate::service::operation_audit::OperationAuditService>,
 }
 
 impl CostAnalysisService {
-    pub(crate) fn new(database: Arc<DatabaseRuntime>, config: CostAnalysisConfig) -> Self {
+    pub(crate) fn new(
+        database: Arc<DatabaseRuntime>,
+        config: CostAnalysisConfig,
+        operation_audit: Arc<crate::service::operation_audit::OperationAuditService>,
+    ) -> Self {
         Self {
             database,
             config,
             reconciliation_notify: Arc::new(tokio::sync::Notify::new()),
             accepting: AtomicBool::new(true),
             backfill_running: AtomicBool::new(false),
+            operation_audit,
         }
     }
 
@@ -166,7 +180,7 @@ impl CostAnalysisService {
         .await
     }
 
-    pub(crate) async fn reconcile_range(
+    async fn reconcile_range(
         &self,
         from_ms: i64,
         to_ms: i64,
@@ -197,7 +211,97 @@ impl CostAnalysisService {
         })
     }
 
-    pub(crate) async fn start_usd_backfill(
+    pub(crate) async fn reconcile_range_audited(
+        self: &Arc<Self>,
+        actor: &crate::service::operation_audit::VerifiedOperationActor,
+        from_ms: i64,
+        to_ms: i64,
+        limit: usize,
+    ) -> Result<CostAnalysisReconciliationResult, CostAnalysisError> {
+        use crate::service::operation_audit::execution::{ExecutionAudit, ExecutionOutcome};
+        use cyder_domain::operation_audit::{
+            OperationKind, OperationLinks, OperationResult, OperationTarget,
+        };
+        if from_ms < 0 || from_ms >= to_ms || !(1..=5_000).contains(&limit) {
+            return Err(CostAnalysisError::InvalidRequest(
+                "invalid reconciliation range or limit".into(),
+            ));
+        }
+        actor.mark_command_started();
+        let actor = actor.clone();
+        let service = Arc::clone(self);
+        crate::service::admin::await_cancellation_safe(async move {
+            let guard = ExecutionAudit::start(
+                Arc::clone(&service.operation_audit),
+                &actor,
+                OperationKind::CostReconcile,
+                OperationTarget::CostAnalysis {},
+                OperationLinks::default(),
+            )
+            .await
+            .map_err(|_| CostAnalysisError::AuditUnavailable)?;
+            let result = service.reconcile_range(from_ms, to_ms, limit).await;
+            let outcome = match &result {
+                Ok(result) if result.counts.failed == 0 => ExecutionOutcome::Succeeded,
+                Ok(_) => ExecutionOutcome::Failed(OperationResult::StorageUnavailable),
+                // The previous storage facade erased driver certainty; preserve
+                // an unknown result rather than inventing a rollback.
+                Err(_) => ExecutionOutcome::Unknown,
+            };
+            guard.finish(outcome, None).await;
+            result
+        })
+        .await
+        .map_err(|_| CostAnalysisError::CommandTask)?
+    }
+
+    pub(crate) async fn start_usd_backfill_audited(
+        self: &Arc<Self>,
+        actor: &crate::service::operation_audit::VerifiedOperationActor,
+    ) -> Result<UsdBackfillRunV2, UsdBackfillStartError> {
+        use crate::service::operation_audit::execution::{ExecutionAudit, ExecutionOutcome};
+        use cyder_domain::operation_audit::{
+            OperationKind, OperationLinks, OperationResult, OperationTarget,
+        };
+        actor.mark_command_started();
+        let actor = actor.clone();
+        let service = Arc::clone(self);
+        crate::service::admin::await_cancellation_safe(async move {
+            let guard = ExecutionAudit::start(
+                Arc::clone(&service.operation_audit),
+                &actor,
+                OperationKind::CostUsdBackfill,
+                OperationTarget::CostAnalysis {},
+                OperationLinks::default(),
+            )
+            .await?;
+            let result = service.start_usd_backfill().await;
+            let outcome = match &result {
+                Ok(run) if run.failed_count == 0 => ExecutionOutcome::Succeeded,
+                Ok(_) => ExecutionOutcome::Failed(OperationResult::StorageUnavailable),
+                Err(UsdBackfillStartError::NoWork) => {
+                    ExecutionOutcome::Failed(OperationResult::NotFound)
+                }
+                Err(UsdBackfillStartError::AlreadyRunning) => {
+                    ExecutionOutcome::Failed(OperationResult::Conflict)
+                }
+                Err(UsdBackfillStartError::ShuttingDown) => {
+                    ExecutionOutcome::Failed(OperationResult::Cancelled)
+                }
+                Err(UsdBackfillStartError::Storage(error)) => {
+                    crate::service::admin::audit::persistence_failure(error)
+                        .map_or(ExecutionOutcome::Unknown, ExecutionOutcome::Failed)
+                }
+                Err(_) => ExecutionOutcome::Unknown,
+            };
+            guard.finish(outcome, None).await;
+            result
+        })
+        .await
+        .map_err(|_| UsdBackfillStartError::CommandTask)?
+    }
+
+    async fn start_usd_backfill(
         self: &Arc<Self>,
     ) -> Result<UsdBackfillRunV2, UsdBackfillStartError> {
         if !self.accepting.load(Ordering::Acquire) {
@@ -315,6 +419,10 @@ fn project_backfill_run(run: UsdBackfillRunStateV2) -> UsdBackfillRunV2 {
         finished_at: run.finished_at.unwrap_or(run.updated_at),
     }
 }
+
+#[cfg(test)]
+#[path = "execution_audit_tests.rs"]
+mod execution_audit_tests;
 
 async fn project_request(
     database: &DatabaseRuntime,

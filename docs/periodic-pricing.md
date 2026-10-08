@@ -146,3 +146,18 @@ validation is separate from publication-time validation. Editing inputs or
 bindings invalidates a prior result. Retained V2 saved cards keep their original
 pricing semantics. See [Model management](model-management.md) and the
 [Rate Card simulation API](openapi/manager-rate-card.openapi.yaml).
+
+Current management writes retain an immutable operation record in the same
+transaction as each Rate Card, Pricing Adjustment and Pricing Schedule change.
+The record contains the verified operator, resource and version IDs, approved
+currency/time/factor values and the known outcome. Names, descriptions, schedule
+rules, cancellation reasons and manual FX reasons are excluded. A failed audit
+append rolls back the business write. Historical price, FX and CostFact facts
+retain their existing meaning.
+
+If a schedule was saved but runtime publication failed, its saved identity is
+returned and the console reads that schedule before another edit. It does not
+repeat creation. FX source configuration is committed before the existing
+immediate refresh. A failed follow-up cannot erase the saved settings; the
+console reads the current status and shows a saved-settings message. Network
+execution stages are handled separately from these database configuration facts.

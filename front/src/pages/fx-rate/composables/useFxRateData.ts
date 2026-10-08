@@ -10,7 +10,7 @@ import type {
   ManualFxRateResult,
 } from "@/services/types";
 import { normalizeError } from "@/utils/error";
-import { getFxHttpErrorCode } from "./fxRateState";
+import { committedFxSourceRevision, getFxHttpErrorCode } from "./fxRateState";
 
 export function useFxRateData() {
   const status = ref<FxRateStatus | null>(null);
@@ -131,7 +131,8 @@ export function useFxRateData() {
       await reconcile();
       return result;
     } catch (error: unknown) {
-      if (getFxHttpErrorCode(error) === 1524 || getFxHttpErrorCode(error) === 1525) {
+      if (committedFxSourceRevision(error) !== null) await reconcile();
+      else if (getFxHttpErrorCode(error) === 1524 || getFxHttpErrorCode(error) === 1525) {
         await loadStatus().catch(() => undefined);
       }
       throw error;

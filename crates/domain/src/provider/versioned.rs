@@ -363,6 +363,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn source_valid_unicode_provider_names_are_valid_statistics_labels() {
+        for name in ["中".repeat(100), "名".repeat(120), "🦀".repeat(120)] {
+            let mut source = provider();
+            source.root.current_name = name.clone();
+            source.current.name = name.clone();
+            source.validate_for_create().unwrap();
+            crate::statistics::operations::OperationsFrozenIdentity {
+                id: source.root.id,
+                name: Some(name),
+            }
+            .validate()
+            .unwrap();
+        }
+    }
+
     fn balance_config() -> ProviderBalanceQueryConfig {
         ProviderBalanceQueryConfig {
             url: "https://balance.example.test/v1?scope=all".to_string(),

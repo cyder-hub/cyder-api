@@ -11,11 +11,20 @@ use cyder_domain::cost::pricing_schedule::{
 };
 use serde::Serialize;
 
-use super::mutation::AdminMutationRunner;
+use super::{
+    audit::{MutationCommandActor, audited_repository_write},
+    mutation::AdminMutationRunner,
+};
 use crate::service::catalog::{CatalogService, PricingScheduleCatalogError};
+use crate::service::operation_audit::VerifiedOperationActor;
+use cyder_domain::operation_audit::{
+    AuditSummary, OperationId, OperationKind, OperationLinks, OperationResult, OperationTarget,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PricingScheduleAdminError {
+    #[error("operation audit preparation failed")]
+    AuditUnavailable(#[from] crate::service::operation_audit::OperationAuditServiceError),
     #[error(transparent)]
     Contract(#[from] PricingScheduleError),
     #[error(transparent)]
@@ -102,6 +111,7 @@ pub struct PricingScheduleListPage {
     pub items: Vec<PricingScheduleDetail>,
 }
 
+#[derive(Clone)]
 pub struct PricingScheduleAdminService {
     mutation_runner: Arc<AdminMutationRunner>,
 }
@@ -170,10 +180,45 @@ impl PricingScheduleAdminService {
         .await
     }
 
+    #[cfg(test)]
     pub async fn create(
         &self,
         input: CreatePricingScheduleInput,
     ) -> Result<PricingScheduleDetail, PricingScheduleAdminError> {
+        self.create_with_actor(MutationCommandActor::HistoricalFixture, input)
+            .await
+    }
+
+    pub(crate) async fn create_audited(
+        &self,
+        actor: &VerifiedOperationActor,
+        input: CreatePricingScheduleInput,
+    ) -> Result<PricingScheduleDetail, PricingScheduleAdminError> {
+        actor.mark_command_started();
+        let evidence_actor = actor.clone();
+        let command_actor = MutationCommandActor::Verified(actor.clone());
+        let service = self.clone();
+        super::await_cancellation_safe(async move {
+            super::audit::record_failed_command(
+                &service.mutation_runner,
+                &evidence_actor,
+                OperationKind::PricingScheduleCreate,
+                None,
+                service.create_with_actor(command_actor, input),
+                schedule_failure,
+            )
+            .await
+        })
+        .await
+        .map_err(|error| PricingScheduleAdminError::Internal(error.to_string()))?
+    }
+
+    async fn create_with_actor(
+        &self,
+        actor: MutationCommandActor,
+        input: CreatePricingScheduleInput,
+    ) -> Result<PricingScheduleDetail, PricingScheduleAdminError> {
+        let runner = Arc::clone(&self.mutation_runner);
         let catalog = self.mutation_runner.catalog();
         let db = self.mutation_runner.database();
         tokio::spawn(async move {
@@ -207,22 +252,72 @@ impl PricingScheduleAdminService {
                 }],
             };
             aggregate.validate(now)?;
+            let audit = actor.prepare(
+                &runner,
+                OperationKind::PricingScheduleCreate,
+                OperationTarget::PricingSchedule { id: id },
+                AuditSummary::Pricing {
+                    version_id: Some(OperationId::new(version_id).expect("generated ID")),
+                    factor_ppm: None,
+                    currency: None,
+                    effective_from: Some(input.effective_from),
+                },
+                Some(0),
+                OperationLinks::default(),
+            )?;
+            let detail = project_detail(&db, aggregate.clone(), now).await?;
             let fence = catalog.begin_pricing_schedule_mutation(id).await;
-            if let Err(error) =
-                PricingScheduleRepository::insert_with_initial_version(&db, aggregate, now).await
-            {
+            if let Err(error) = audited_repository_write!(
+                audit,
+                PricingScheduleRepository,
+                insert_with_initial_version,
+                insert_with_initial_version_audited,
+                (&db, aggregate, now)
+            ) {
                 catalog
                     .recover_pricing_schedule_after_error(fence, now, &error)
                     .await;
                 return Err(error.into());
             }
-            catalog
+            let sync = catalog
                 .finish_pricing_schedule_mutation_committed(fence, now)
-                .await?;
-            project_detail(
-                &db,
-                PricingScheduleRepository::get(&db, id, now).await?,
-                now,
+                .await;
+            audit.record_sync(&runner, sync.is_ok()).await;
+            sync?;
+            Ok(detail)
+        })
+        .await
+        .map_err(|error| PricingScheduleAdminError::Internal(error.to_string()))?
+    }
+
+    #[cfg(test)]
+    pub async fn update(
+        &self,
+        id: i64,
+        input: UpdatePricingScheduleInput,
+    ) -> Result<PricingScheduleDetail, PricingScheduleAdminError> {
+        self.update_with_actor(MutationCommandActor::HistoricalFixture, id, input)
+            .await
+    }
+
+    pub(crate) async fn update_audited(
+        &self,
+        actor: &VerifiedOperationActor,
+        id: i64,
+        input: UpdatePricingScheduleInput,
+    ) -> Result<PricingScheduleDetail, PricingScheduleAdminError> {
+        actor.mark_command_started();
+        let evidence_actor = actor.clone();
+        let command_actor = MutationCommandActor::Verified(actor.clone());
+        let service = self.clone();
+        super::await_cancellation_safe(async move {
+            super::audit::record_failed_command(
+                &service.mutation_runner,
+                &evidence_actor,
+                OperationKind::PricingScheduleUpdate,
+                Some(id),
+                service.update_with_actor(command_actor, id, input),
+                schedule_failure,
             )
             .await
         })
@@ -230,11 +325,13 @@ impl PricingScheduleAdminService {
         .map_err(|error| PricingScheduleAdminError::Internal(error.to_string()))?
     }
 
-    pub async fn update(
+    async fn update_with_actor(
         &self,
+        actor: MutationCommandActor,
         id: i64,
         input: UpdatePricingScheduleInput,
     ) -> Result<PricingScheduleDetail, PricingScheduleAdminError> {
+        let runner = Arc::clone(&self.mutation_runner);
         let catalog = self.mutation_runner.catalog();
         let db = self.mutation_runner.database();
         tokio::spawn(async move {
@@ -242,6 +339,19 @@ impl PricingScheduleAdminService {
             let new_revision = input.expected_revision.checked_add(1).ok_or_else(|| {
                 PricingScheduleAdminError::InvalidInput("revision overflow".into())
             })?;
+            let audit = actor.prepare(
+                &runner,
+                OperationKind::PricingScheduleUpdate,
+                OperationTarget::PricingSchedule { id: id },
+                AuditSummary::Pricing {
+                    version_id: None,
+                    factor_ppm: None,
+                    currency: None,
+                    effective_from: None,
+                },
+                Some(new_revision),
+                OperationLinks::default(),
+            )?;
             let fence = catalog.begin_pricing_schedule_mutation(id).await;
             let aggregate = match PricingScheduleRepository::get(&db, id, now).await {
                 Ok(value) => value,
@@ -265,22 +375,70 @@ impl PricingScheduleAdminService {
                 },
                 ..aggregate.root
             };
-            if let Err(error) =
-                PricingScheduleRepository::update_root(&db, root, input.expected_revision, now)
-                    .await
-            {
+            let projected = PricingScheduleAggregateV1 {
+                root: root.clone(),
+                versions: aggregate.versions,
+            };
+            let detail = match project_detail(&db, projected, now).await {
+                Ok(value) => value,
+                Err(error) => {
+                    catalog
+                        .finish_pricing_schedule_mutation_uncommitted(fence)
+                        .await;
+                    return Err(error);
+                }
+            };
+            if let Err(error) = audited_repository_write!(
+                audit,
+                PricingScheduleRepository,
+                update_root,
+                update_root_audited,
+                (&db, root, input.expected_revision, now)
+            ) {
                 catalog
                     .recover_pricing_schedule_after_error(fence, now, &error)
                     .await;
                 return Err(error.into());
             }
-            catalog
+            let sync = catalog
                 .finish_pricing_schedule_mutation_committed(fence, now)
-                .await?;
-            project_detail(
-                &db,
-                PricingScheduleRepository::get(&db, id, now).await?,
-                now,
+                .await;
+            audit.record_sync(&runner, sync.is_ok()).await;
+            sync?;
+            Ok(detail)
+        })
+        .await
+        .map_err(|error| PricingScheduleAdminError::Internal(error.to_string()))?
+    }
+
+    #[cfg(test)]
+    pub async fn publish(
+        &self,
+        id: i64,
+        input: PublishPricingScheduleInput,
+    ) -> Result<PricingScheduleDetail, PricingScheduleAdminError> {
+        self.publish_with_actor(MutationCommandActor::HistoricalFixture, id, input)
+            .await
+    }
+
+    pub(crate) async fn publish_audited(
+        &self,
+        actor: &VerifiedOperationActor,
+        id: i64,
+        input: PublishPricingScheduleInput,
+    ) -> Result<PricingScheduleDetail, PricingScheduleAdminError> {
+        actor.mark_command_started();
+        let evidence_actor = actor.clone();
+        let command_actor = MutationCommandActor::Verified(actor.clone());
+        let service = self.clone();
+        super::await_cancellation_safe(async move {
+            super::audit::record_failed_command(
+                &service.mutation_runner,
+                &evidence_actor,
+                OperationKind::PricingScheduleVersionCreate,
+                Some(id),
+                service.publish_with_actor(command_actor, id, input),
+                schedule_failure,
             )
             .await
         })
@@ -288,18 +446,37 @@ impl PricingScheduleAdminService {
         .map_err(|error| PricingScheduleAdminError::Internal(error.to_string()))?
     }
 
-    pub async fn publish(
+    async fn publish_with_actor(
         &self,
+        actor: MutationCommandActor,
         id: i64,
         input: PublishPricingScheduleInput,
     ) -> Result<PricingScheduleDetail, PricingScheduleAdminError> {
+        let runner = Arc::clone(&self.mutation_runner);
         let catalog = self.mutation_runner.catalog();
         let db = self.mutation_runner.database();
         tokio::spawn(async move {
             let now = now();
             let payload = ValidatedPricingScheduleV1::try_new(input.payload)?;
+            let version_id = db.id_generator().generate_id();
+            let new_revision = input.expected_revision.checked_add(1).ok_or_else(|| {
+                PricingScheduleAdminError::InvalidInput("revision overflow".into())
+            })?;
+            let audit = actor.prepare(
+                &runner,
+                OperationKind::PricingScheduleVersionCreate,
+                OperationTarget::PricingSchedule { id: id },
+                AuditSummary::Pricing {
+                    version_id: Some(OperationId::new(version_id).expect("generated ID")),
+                    factor_ppm: None,
+                    currency: None,
+                    effective_from: Some(input.effective_from),
+                },
+                Some(new_revision),
+                OperationLinks::default(),
+            )?;
             let fence = catalog.begin_pricing_schedule_mutation(id).await;
-            let aggregate = match PricingScheduleRepository::get(&db, id, now).await {
+            let mut aggregate = match PricingScheduleRepository::get(&db, id, now).await {
                 Ok(value) => value,
                 Err(error) => {
                     catalog
@@ -310,7 +487,7 @@ impl PricingScheduleAdminService {
             };
             let plan = match aggregate.plan_version(
                 input.expected_revision,
-                db.id_generator().generate_id(),
+                version_id,
                 input.effective_from,
                 payload,
                 now,
@@ -323,27 +500,47 @@ impl PricingScheduleAdminService {
                     return Err(error.into());
                 }
             };
-            if let Err(error) = PricingScheduleRepository::commit_version(&db, id, plan, now).await
-            {
+            let cyder_domain::cost::pricing_schedule::PricingScheduleVersionPlanV1::Create {
+                ref version,
+                ..
+            } = plan;
+            aggregate.root.revision = new_revision;
+            aggregate.root.updated_at = now;
+            aggregate.root.current_version_id = Some(version_id);
+            aggregate.versions.push(version.clone());
+            let detail = match project_detail(&db, aggregate, now).await {
+                Ok(value) => value,
+                Err(error) => {
+                    catalog
+                        .finish_pricing_schedule_mutation_uncommitted(fence)
+                        .await;
+                    return Err(error);
+                }
+            };
+            if let Err(error) = audited_repository_write!(
+                audit,
+                PricingScheduleRepository,
+                commit_version,
+                commit_version_audited,
+                (&db, id, plan, now)
+            ) {
                 catalog
                     .recover_pricing_schedule_after_error(fence, now, &error)
                     .await;
                 return Err(error.into());
             }
-            catalog
+            let sync = catalog
                 .finish_pricing_schedule_mutation_committed(fence, now)
-                .await?;
-            project_detail(
-                &db,
-                PricingScheduleRepository::get(&db, id, now).await?,
-                now,
-            )
-            .await
+                .await;
+            audit.record_sync(&runner, sync.is_ok()).await;
+            sync?;
+            Ok(detail)
         })
         .await
         .map_err(|error| PricingScheduleAdminError::Internal(error.to_string()))?
     }
 
+    #[cfg(test)]
     pub async fn cancel(
         &self,
         id: i64,
@@ -351,12 +548,58 @@ impl PricingScheduleAdminService {
         expected_revision: i64,
         reason: String,
     ) -> Result<PricingScheduleDetail, PricingScheduleAdminError> {
+        self.cancel_with_actor(
+            MutationCommandActor::HistoricalFixture,
+            id,
+            version_id,
+            expected_revision,
+            reason,
+        )
+        .await
+    }
+
+    pub(crate) async fn cancel_audited(
+        &self,
+        actor: &VerifiedOperationActor,
+        id: i64,
+        version_id: i64,
+        expected_revision: i64,
+        reason: String,
+    ) -> Result<PricingScheduleDetail, PricingScheduleAdminError> {
+        actor.mark_command_started();
+        let evidence_actor = actor.clone();
+        let command_actor = MutationCommandActor::Verified(actor.clone());
+        let service = self.clone();
+        super::await_cancellation_safe(async move {
+            super::audit::record_failed_command(
+                &service.mutation_runner,
+                &evidence_actor,
+                OperationKind::PricingScheduleVersionCancel,
+                Some(id),
+                service.cancel_with_actor(command_actor, id, version_id, expected_revision, reason),
+                schedule_failure,
+            )
+            .await
+        })
+        .await
+        .map_err(|error| PricingScheduleAdminError::Internal(error.to_string()))?
+    }
+
+    async fn cancel_with_actor(
+        &self,
+        actor: MutationCommandActor,
+        id: i64,
+        version_id: i64,
+        expected_revision: i64,
+        reason: String,
+    ) -> Result<PricingScheduleDetail, PricingScheduleAdminError> {
+        let runner = Arc::clone(&self.mutation_runner);
         let catalog = self.mutation_runner.catalog();
         let db = self.mutation_runner.database();
         tokio::spawn(async move {
             let now = now();
             let fence = catalog.begin_pricing_schedule_mutation(id).await;
-            let aggregate = match PricingScheduleRepository::get(&db, id, now).await {
+            let mut aggregate = match PricingScheduleRepository::get(&db, id, now).await {
                 Ok(value) => value,
                 Err(error) => {
                     catalog
@@ -374,7 +617,59 @@ impl PricingScheduleAdminService {
                     return Err(error.into());
                 }
             };
-            if let Err(error) = PricingScheduleRepository::cancel_version(&db, id, plan).await {
+            let cyder_domain::cost::pricing_schedule::PricingScheduleCancellationPlanV1::Cancel {
+                new_revision,
+                ref reason,
+                ..
+            } = plan;
+            // plan_cancel already resolved the version in this fenced snapshot.
+            let version = aggregate
+                .versions
+                .iter_mut()
+                .find(|value| value.id == version_id)
+                .expect("validated cancellation version");
+            let effective_from = version.effective_from;
+            version.cancelled_at = Some(now);
+            version.cancellation_reason = Some(reason.clone());
+            aggregate.root.revision = new_revision;
+            aggregate.root.updated_at = now;
+            let audit = match actor.prepare(
+                &runner,
+                OperationKind::PricingScheduleVersionCancel,
+                OperationTarget::PricingSchedule { id: id },
+                AuditSummary::Pricing {
+                    version_id: Some(OperationId::new(version_id).expect("validated version ID")),
+                    factor_ppm: None,
+                    currency: None,
+                    effective_from: Some(effective_from),
+                },
+                Some(new_revision),
+                OperationLinks::default(),
+            ) {
+                Ok(value) => value,
+                Err(error) => {
+                    catalog
+                        .finish_pricing_schedule_mutation_uncommitted(fence)
+                        .await;
+                    return Err(error.into());
+                }
+            };
+            let detail = match project_detail(&db, aggregate, now).await {
+                Ok(value) => value,
+                Err(error) => {
+                    catalog
+                        .finish_pricing_schedule_mutation_uncommitted(fence)
+                        .await;
+                    return Err(error);
+                }
+            };
+            if let Err(error) = audited_repository_write!(
+                audit,
+                PricingScheduleRepository,
+                cancel_version,
+                cancel_version_audited,
+                (&db, id, plan)
+            ) {
                 catalog
                     .recover_pricing_schedule_after_error(fence, now, &error)
                     .await;
@@ -386,15 +681,12 @@ impl PricingScheduleAdminService {
                 }
                 return Err(error.into());
             }
-            catalog
+            let sync = catalog
                 .finish_pricing_schedule_mutation_committed(fence, now)
-                .await?;
-            project_detail(
-                &db,
-                PricingScheduleRepository::get(&db, id, now).await?,
-                now,
-            )
-            .await
+                .await;
+            audit.record_sync(&runner, sync.is_ok()).await;
+            sync?;
+            Ok(detail)
         })
         .await
         .map_err(|error| PricingScheduleAdminError::Internal(error.to_string()))?
@@ -490,6 +782,29 @@ async fn project_detail(
         current_reference_count,
         future_reference_count,
     })
+}
+
+fn schedule_failure(error: &PricingScheduleAdminError) -> Option<OperationResult> {
+    match error {
+        PricingScheduleAdminError::Persistence(PricingSchedulePersistenceError::Persistence(
+            error,
+        )) => super::audit::persistence_failure(error),
+        PricingScheduleAdminError::Persistence(
+            PricingSchedulePersistenceError::RevisionConflict,
+        )
+        | PricingScheduleAdminError::Contract(PricingScheduleError::RevisionConflict)
+        | PricingScheduleAdminError::Persistence(PricingSchedulePersistenceError::Referenced)
+        | PricingScheduleAdminError::Referenced(_) => Some(OperationResult::Conflict),
+        PricingScheduleAdminError::Persistence(PricingSchedulePersistenceError::Inconsistent)
+        | PricingScheduleAdminError::Contract(_)
+        | PricingScheduleAdminError::InvalidInput(_) => Some(OperationResult::InvalidInput),
+        PricingScheduleAdminError::AuditUnavailable(_) => Some(OperationResult::StorageUnavailable),
+        PricingScheduleAdminError::Catalog(PricingScheduleCatalogError::CommittedSync {
+            ..
+        })
+        | PricingScheduleAdminError::Internal(_) => None,
+        PricingScheduleAdminError::Catalog(_) => Some(OperationResult::StorageUnavailable),
+    }
 }
 
 #[cfg(test)]

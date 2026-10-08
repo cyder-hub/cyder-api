@@ -499,6 +499,22 @@ mod tests {
     }
 
     #[test]
+    fn source_valid_unicode_key_names_are_valid_statistics_labels() {
+        for name in ["中".repeat(100), "名".repeat(120), "🦀".repeat(120)] {
+            let mut source = aggregate();
+            source.root.current_name = name.clone();
+            source.current.name = name.clone();
+            source.validate().unwrap();
+            crate::statistics::operations::OperationsFrozenIdentity {
+                id: source.root.id,
+                name: Some(name),
+            }
+            .validate()
+            .unwrap();
+        }
+    }
+
+    #[test]
     fn policy_update_is_complete_versioned_cas_and_noop_aware() {
         let aggregate = aggregate();
         let draft = ApiKeyPolicyDraft {

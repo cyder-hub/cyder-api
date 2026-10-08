@@ -9,6 +9,10 @@ use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub mod buckets;
+pub mod comparison;
+pub mod operations;
+pub mod quality;
 pub mod self_statistics;
 
 use crate::{

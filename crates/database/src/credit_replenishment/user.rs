@@ -2,17 +2,22 @@
 //! existing Key-era writer until the coordinated runtime cutover.
 
 use super::*;
+use crate::operation_audit::{
+    DatabaseMutationAudit,
+    mutation::{MutationAudit, append_mutation_audit},
+};
 use crate::user::{UserRepository, UserUpdateResult};
 use cyder_domain::credit::{UserDueCycleDecision, user_due_cycle_decision};
+use cyder_domain::operation_audit::{AuditSummary, OperationKind, OperationTarget};
 use cyder_domain::user::{UserMutationPlan, UserUpdateDraft};
 use diesel::sql_types::{BigInt, Bool, Integer, Nullable, Text};
 
 #[derive(QueryableByName)]
-struct UserLockRow {
+pub(super) struct UserLockRow {
     #[diesel(sql_type = BigInt)]
-    id: i64,
+    pub(super) id: i64,
     #[diesel(sql_type = Bool)]
-    is_enabled: bool,
+    pub(super) is_enabled: bool,
 }
 
 #[derive(QueryableByName)]
@@ -66,8 +71,8 @@ macro_rules! lock_user {
         } else {
             "SELECT u.id,u.is_enabled FROM users u JOIN credit_account a ON a.user_id=u.id WHERE a.id=$1"
         };
-        diesel_async::RunQueryDsl::get_result::<UserLockRow>(
-            diesel::sql_query(sql).bind::<BigInt, _>($account_id),
+        diesel_async::RunQueryDsl::get_result::<$crate::credit_replenishment::user::UserLockRow>(
+            diesel::sql_query(sql).bind::<diesel::sql_types::BigInt, _>($account_id),
             &mut *$conn,
         )
         .await
@@ -78,6 +83,8 @@ macro_rules! lock_user {
         ))?
     }};
 }
+
+pub(super) use lock_user;
 
 macro_rules! write_cycle {
     ($conn:ident, $generator:expr, $account_id:expr, $plan_id:expr,
@@ -201,6 +208,7 @@ impl UserCreditReplenishmentRepository {
     /// A real disabled-to-enabled CAS and its optional current-cycle top-up
     /// share the account lock and one transaction. Other edits use the User
     /// aggregate's ordinary CAS and never create an enable event.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn update_user(
         database: &DatabaseRuntime,
         user_id: i64,
@@ -208,10 +216,20 @@ impl UserCreditReplenishmentRepository {
         now_ms: i64,
         draft: UserUpdateDraft,
     ) -> Result<UserReenableResult, CreditReplenishmentRepositoryError> {
-        Self::update_user_internal(database, user_id, expected_revision, now_ms, draft, false).await
+        Self::update_user_internal(
+            database,
+            user_id,
+            expected_revision,
+            now_ms,
+            draft,
+            false,
+            MutationAudit::HistoricalFixture,
+        )
+        .await
     }
 
     /// The login schema revokes sessions with the policy write when a User is disabled.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn update_user_authenticated(
         database: &DatabaseRuntime,
         user_id: i64,
@@ -219,7 +237,36 @@ impl UserCreditReplenishmentRepository {
         now_ms: i64,
         draft: UserUpdateDraft,
     ) -> Result<UserReenableResult, CreditReplenishmentRepositoryError> {
-        Self::update_user_internal(database, user_id, expected_revision, now_ms, draft, true).await
+        Self::update_user_internal(
+            database,
+            user_id,
+            expected_revision,
+            now_ms,
+            draft,
+            true,
+            MutationAudit::HistoricalFixture,
+        )
+        .await
+    }
+
+    pub async fn update_user_authenticated_audited(
+        database: &DatabaseRuntime,
+        user_id: i64,
+        expected_revision: i64,
+        now_ms: i64,
+        draft: UserUpdateDraft,
+        audit: DatabaseMutationAudit,
+    ) -> Result<UserReenableResult, CreditReplenishmentRepositoryError> {
+        Self::update_user_internal(
+            database,
+            user_id,
+            expected_revision,
+            now_ms,
+            draft,
+            true,
+            MutationAudit::Required(audit),
+        )
+        .await
     }
 
     async fn update_user_internal(
@@ -229,6 +276,7 @@ impl UserCreditReplenishmentRepository {
         now_ms: i64,
         draft: UserUpdateDraft,
         auth_revocation: bool,
+        audit: MutationAudit,
     ) -> Result<UserReenableResult, CreditReplenishmentRepositoryError> {
         let account = UserRepository::get(database, user_id).await?;
         let plan = account
@@ -236,12 +284,14 @@ impl UserCreditReplenishmentRepository {
             .plan_update(expected_revision, now_ms, draft.clone())
             .map_err(crate::user::UserRepositoryError::InvalidUser)?;
         if auth_revocation && account.user.is_enabled() && !draft.is_enabled {
-            let update = UserRepository::update_with_auth_revocation(
+            let update = UserRepository::update_internal(
                 database,
                 user_id,
                 expected_revision,
                 now_ms,
                 draft,
+                true,
+                audit,
             )
             .await?;
             return Ok(UserReenableResult {
@@ -255,8 +305,16 @@ impl UserCreditReplenishmentRepository {
             ..
         } = plan
         else {
-            let update =
-                UserRepository::update(database, user_id, expected_revision, now_ms, draft).await?;
+            let update = UserRepository::update_internal(
+                database,
+                user_id,
+                expected_revision,
+                now_ms,
+                draft,
+                auth_revocation,
+                audit,
+            )
+            .await?;
             return Ok(UserReenableResult {
                 update,
                 enable_cycle: None,
@@ -326,6 +384,13 @@ impl UserCreditReplenishmentRepository {
                             ).await.map_err(|source| db_error("advance User plan after reenable",source))?;
                         }
                     }
+                    audit.require(OperationKind::UserUpdate, OperationTarget::User { id: state.id }, Some(state.revision))?;
+                    audit.require_summary(&AuditSummary::User {
+                        is_enabled: Some(true), role: None,
+                        limits_changed: account.user.state().rate_limit_rpm != state.rate_limit_rpm || account.user.state().max_concurrent_requests != state.max_concurrent_requests,
+                        credential_revision: None,
+                    })?;
+                    append_mutation_audit!(conn, audit);
                     Ok(UserReenableResult {
                         update:UserUpdateResult {user:next,reenabled:true},enable_cycle,
                     })
@@ -341,6 +406,7 @@ impl UserCreditReplenishmentRepository {
         CreditReplenishmentRepository::load_by_account(database, account_id).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn disable(
         database: &DatabaseRuntime,
         account_id: i64,
@@ -349,6 +415,23 @@ impl UserCreditReplenishmentRepository {
     ) -> Result<CreditReplenishmentPlanSnapshot, CreditReplenishmentRepositoryError> {
         CreditReplenishmentRepository::disable(database, account_id, expected_revision, now_ms)
             .await
+    }
+
+    pub async fn disable_audited(
+        database: &DatabaseRuntime,
+        account_id: i64,
+        expected_revision: i64,
+        now_ms: i64,
+        audit: DatabaseMutationAudit,
+    ) -> Result<CreditReplenishmentPlanSnapshot, CreditReplenishmentRepositoryError> {
+        CreditReplenishmentRepository::disable_internal(
+            database,
+            account_id,
+            expected_revision,
+            now_ms,
+            MutationAudit::Required(audit),
+        )
+        .await
     }
 
     pub async fn execute_due(
@@ -518,6 +601,7 @@ impl UserCreditReplenishmentRepository {
             .await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn replace(
         database: &DatabaseRuntime,
         account_id: i64,
@@ -525,6 +609,48 @@ impl UserCreditReplenishmentRepository {
         payload: CreditReplenishmentPlanPayload,
         timezone: Tz,
         now_ms: i64,
+    ) -> Result<UserPlanMutation, CreditReplenishmentRepositoryError> {
+        Self::replace_internal(
+            database,
+            account_id,
+            expected_revision,
+            payload,
+            timezone,
+            now_ms,
+            MutationAudit::HistoricalFixture,
+        )
+        .await
+    }
+
+    pub async fn replace_audited(
+        database: &DatabaseRuntime,
+        account_id: i64,
+        expected_revision: i64,
+        payload: CreditReplenishmentPlanPayload,
+        timezone: Tz,
+        now_ms: i64,
+        audit: DatabaseMutationAudit,
+    ) -> Result<UserPlanMutation, CreditReplenishmentRepositoryError> {
+        Self::replace_internal(
+            database,
+            account_id,
+            expected_revision,
+            payload,
+            timezone,
+            now_ms,
+            MutationAudit::Required(audit),
+        )
+        .await
+    }
+
+    async fn replace_internal(
+        database: &DatabaseRuntime,
+        account_id: i64,
+        expected_revision: i64,
+        payload: CreditReplenishmentPlanPayload,
+        timezone: Tz,
+        now_ms: i64,
+        audit: MutationAudit,
     ) -> Result<UserPlanMutation, CreditReplenishmentRepositoryError> {
         if account_id <= 0 || expected_revision < 0 {
             return Err(CreditReplenishmentRepositoryError::Validation(
@@ -639,7 +765,21 @@ impl UserCreditReplenishmentRepository {
                                     );
                                 }
                                 let plan = CreditReplenishmentPlanRow {
-                                    id: generator.generate_id(),
+                                    id: match &audit {
+                                        MutationAudit::Required(audit) => {
+                                            match audit.operation().target() {
+                                                OperationTarget::UserPlan { id, .. } => *id,
+                                                _ => {
+                                                    return Err(PersistenceError::ParamInvalid(
+                                                        None,
+                                                    )
+                                                    .into());
+                                                }
+                                            }
+                                        }
+                                        #[cfg(any(test, feature = "test-support"))]
+                                        MutationAudit::HistoricalFixture => generator.generate_id(),
+                                    },
                                     credit_account_id: account_id,
                                     revision: 1,
                                     enabled: true,
@@ -699,10 +839,23 @@ impl UserCreditReplenishmentRepository {
                                 enable_cycle = Some(cycle);
                             }
                         }
-                        Ok(UserPlanMutation {
+                        audit.require(
+                            OperationKind::UserPlanReplace,
+                            OperationTarget::UserPlan {
+                                user_id: user.id,
+                                id: plan.id,
+                            },
+                            Some(plan.revision),
+                        )?;
+                        audit.require_summary(&AuditSummary::Plan {
+                            is_enabled: plan.enabled,
+                        })?;
+                        let result = UserPlanMutation {
                             plan: decode_plan(plan, version)?,
                             enable_cycle,
-                        })
+                        };
+                        append_mutation_audit!(conn, audit);
+                        Ok(result)
                     })
                 })
             })

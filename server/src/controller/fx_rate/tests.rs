@@ -33,6 +33,11 @@ async fn send_direct(
         Body::empty()
     };
     let response = create_fx_rate_router()
+        .layer(axum::Extension(
+            crate::service::admin::model::audit_tests::actor(
+                cyder_domain::user::UserOperation::PricingManagement,
+            ),
+        ))
         .with_state(Arc::clone(app_state))
         .oneshot(builder.body(body).unwrap())
         .await
@@ -63,7 +68,9 @@ fn manual_and_fact_query_parsers_are_strict() {
 
 #[tokio::test]
 async fn fx_rate_controller_manual_idempotency_cursor_and_negative_contracts_work() {
-    let database = TestDatabase::new_sqlite_default("r76-fx-controller.sqlite").await;
+    let database =
+        crate::service::admin::model::audit_tests::current_database("r76-fx-controller.sqlite")
+            .await;
     let app_state = create_test_app_state(database.clone()).await;
 
     let (status, body) = send_direct(&app_state, Method::GET, "/fx-rates/status", None).await;
@@ -231,7 +238,10 @@ async fn fx_rate_controller_manual_idempotency_cursor_and_negative_contracts_wor
 
 #[tokio::test]
 async fn manager_fx_route_enforces_auth_no_store_and_web_security() {
-    let database = TestDatabase::new_sqlite_default("r76-fx-manager-security.sqlite").await;
+    let database = crate::service::admin::model::audit_tests::current_database(
+        "r76-fx-manager-security.sqlite",
+    )
+    .await;
     drop(
         cyder_database::startup::StartupDatabaseConnection::establish(
             database.database_url(),

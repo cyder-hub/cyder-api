@@ -16,7 +16,7 @@ import CreditMoneyInput from "@/components/credit/CreditMoneyInput.vue";
 import CreditPlanFields from "@/components/credit/CreditPlanFields.vue";
 import { buildCreditAdjustmentPayload, buildCreditPlanPayload, emptyCreditPlanDraft, formatCreditAmount, newCreditOperationId, planDraftFromPlan, type CreditPlanDraft } from "@/composables/creditAccountState";
 import { adjustUserWallet, disableUserPlan, getUser, getUserKey, getUserPlan, listUserKeys, replaceUserPlan, resetUserPassword, revealUserKey, revokeUserKey, rotateUserKey, setUserKeySecret, updateUser } from "@/services/users";
-import { getUsageStatistics, resolveStatisticsRange } from "@/services/statistics";
+import { getUsageStatistics } from "@/services/statistics";
 import { isManagerReauthCancelled } from "@/services/managerReauth";
 import { useAuthStore } from "@/store/authStore";
 import { confirm, toastController } from "@/services/uiFeedback";
@@ -26,7 +26,7 @@ import type { User, UserKeyDetail, UserKeyIssued, UserKeyPage, UserPlan } from "
 import { formatIntegerString, formatPicoAmountString } from "@/utils/exactAmounts";
 import { tokenValueState } from "@/utils/statisticsPresentation";
 import { normalizeError } from "@/utils/error";
-import { buildUserUpdate } from "./userState";
+import { buildUserUpdate, committedUserReceipt, committedUserChildReceipt, type UserChildCommittedReceipt } from "./userState";
 import UserKeyDialog from "./UserKeyDialog.vue";
 import OneTimeUserPasswordDialog from "./OneTimeUserPasswordDialog.vue";
 import UserGroupMembershipSection from "@/pages/user-group/UserGroupMembershipSection.vue";
@@ -57,6 +57,14 @@ const nickname = ref("");
 const rpm = ref("");
 const concurrency = ref("");
 const enabled = ref(true);
+const userSavedNotice = ref(route.query.saved === "1");
+const savedUserReadFailed = ref(false);
+const savedUserPending = ref(route.query.saved === "1");
+const childSavedReceipt = ref<UserChildCommittedReceipt | null>(null);
+const childSavedPending = ref(false);
+const childSavedReadFailed = ref(false);
+const childSecretUnavailable = ref(false);
+const childSavedRevoked = ref(false);
 const walletOpen = ref(false);
 const adjustmentOperation = ref<CreditAdjustmentOperation>("ADD");
 const adjustmentAmount = ref("");
@@ -76,7 +84,7 @@ const resetOutcomeUnknown = ref(false);
 const resetError = ref(false);
 const KEY_PAGE_SIZE = 20;
 const usageTokens = computed(() => {
-  const token = usage.value?.token;
+  const token = usage.value?.current.totals.tokens;
   if (!token) return null;
   return tokenValueState(token.total_known_lower_bound, [
     token.uncached_input, token.cache_write_input, token.cache_read_input, token.output,
@@ -84,13 +92,13 @@ const usageTokens = computed(() => {
 });
 const usageWalletDebit = computed(() => {
   const currency = user.value?.wallet.currency_code;
-  const amount = currency ? usage.value?.money.totals.by_currency[currency]?.source_known_picos : null;
+  const amount = currency ? usage.value?.current.totals.wallet?.currencies[currency]?.known_debit_picos : null;
   return formatPicoAmountString(amount, currency);
 });
 const usageWalletPartial = computed(() => {
   const currency = user.value?.wallet.currency_code;
-  const money = currency ? usage.value?.money.totals.by_currency[currency] : null;
-  return !!money && (money.unknown_amount_count > 0 || money.pending_projection_count > 0);
+  const money = currency ? usage.value?.current.totals.wallet?.currencies[currency] : null;
+  return !!money && (money.unknown_requests > 0 || money.pending_requests > 0 || money.partial_requests > 0);
 });
 const formattedCount = (value: string | number) =>
   formatIntegerString(String(value), locale.value) ?? t("homeStats.noValidData");
@@ -103,9 +111,8 @@ async function loadUsage(id: number) {
   usageError.value = false;
   usageLoading.value = true;
   try {
-    const resolved = await resolveStatisticsRange({ kind: "PRESET", preset: "LAST_THIRTY_DAYS" }, controller.signal);
     const page = await getUsageStatistics(
-      { range: resolved.range, filters: { user_id: id }, metric: "WALLET_DEBIT" },
+      { preset:"LAST_THIRTY_DAYS", filters: { user_id: String(id) }, metric: "WALLET_DEBIT" },
       controller.signal,
     );
     if (usageController === controller && !controller.signal.aborted) usage.value = page;
@@ -137,11 +144,11 @@ async function load() {
   try {
     const [nextUser, nextPlan, nextKeys] = await Promise.all([getUser(id, controller.signal), getUserPlan(id, controller.signal), listUserKeys(id, KEY_PAGE_SIZE, keyPage.value * KEY_PAGE_SIZE, controller.signal)]);
     if (!isCurrent(id) || controller.signal.aborted || nextUser.id !== id) return;
-    syncUser(nextUser); plan.value = nextPlan; keys.value = nextKeys;
+    syncUser(nextUser); savedUserPending.value = false; savedUserReadFailed.value = false; plan.value = nextPlan; keys.value = nextKeys;
     void loadUsage(nextUser.id);
     const linked = typeof route.query.key_id === "string" && /^[1-9]\d*$/.test(route.query.key_id) ? Number(route.query.key_id) : null;
     if (linked && Number.isSafeInteger(linked)) await openKey(linked);
-  } catch (cause) { if (isCurrent(id) && !controller.signal.aborted) error.value = normalizeError(cause, t("common.unknownError")).message; }
+  } catch (cause) { if (isCurrent(id) && !controller.signal.aborted) { error.value = normalizeError(cause, t("common.unknownError")).message; if (userSavedNotice.value) savedUserReadFailed.value = true; } }
   finally { if (isCurrent(id) && !controller.signal.aborted) loading.value = false; }
 }
 async function reloadUser(id = userId.value): Promise<void> {
@@ -157,7 +164,7 @@ async function reloadKeys() {
   keys.value = result;
 }
 async function saveUser() {
-  if (!user.value) return;
+  if (!user.value || savedUserPending.value) return;
   const id = user.value.id;
   let payload;
   try { payload = buildUserUpdate({ revision: user.value.revision, nickname: nickname.value, isEnabled: user.value.role === "admin" ? true : enabled.value, rpm: rpm.value, concurrency: concurrency.value }); }
@@ -168,8 +175,19 @@ async function saveUser() {
     if (!isCurrent(id) || result.id !== id) return;
     syncUser(result); toastController.success(t(payload.is_enabled ? "userPage.userEnabledSaved" : "userPage.userDisabledSaved"));
   }
-  catch (cause) { if (isCurrent(id)) toastController.error(normalizeError(cause, t("common.unknownError")).message); }
+  catch (cause) {
+    if (!isCurrent(id)) return;
+    const saved = committedUserReceipt(cause);
+    if (saved?.id === id) {
+      userSavedNotice.value = true; savedUserPending.value = true;
+      await readSavedUser(id);
+    } else toastController.error(normalizeError(cause, t("common.unknownError")).message);
+  }
   finally { busy.value = false; }
+}
+async function readSavedUser(id = userId.value) {
+  try { await reloadUser(id); if (isCurrent(id)) { savedUserReadFailed.value = false; savedUserPending.value = false; } }
+  catch { if (isCurrent(id)) savedUserReadFailed.value = true; }
 }
 async function resetPassword() {
   if (!user.value || user.value.role === "admin") return;
@@ -197,35 +215,76 @@ async function refreshPasswordStatus() {
   catch { resetError.value = true; }
 }
 function closeIssuedPassword() { issuedPassword.value = null; }
-function openWallet() { operationId.value = newCreditOperationId(); adjustmentOperation.value = "ADD"; adjustmentAmount.value = ""; adjustmentReason.value = ""; walletOpen.value = true; }
+async function readSavedChild() {
+  const receipt = childSavedReceipt.value;
+  const id = userId.value;
+  if (!receipt || receipt.userId !== id || !isCurrent(id)) return;
+  try {
+    const [nextUser, nextPlan, nextKeys, nextKey] = await Promise.all([
+      getUser(id), getUserPlan(id), listUserKeys(id, KEY_PAGE_SIZE, 0),
+      receipt.type === "USER_KEY" && !childSavedRevoked.value ? getUserKey(id, receipt.id) : Promise.resolve(null),
+    ]);
+    if (!isCurrent(id) || childSavedReceipt.value !== receipt || nextUser.id !== id) return;
+    if (nextKey && nextKey.key.user_id !== id) return;
+    syncUser(nextUser); plan.value = nextPlan; keys.value = nextKeys; keyPage.value = 0;
+    if (receipt.type === "USER_KEY") { keyDetail.value = nextKey; keyDrawerOpen.value = !!nextKey; }
+    childSavedPending.value = false; childSavedReadFailed.value = false;
+  } catch { if (isCurrent(id) && childSavedReceipt.value === receipt) childSavedReadFailed.value = true; }
+}
+async function childCommitted(receipt: UserChildCommittedReceipt, secretChanged = false, revoked = false) {
+  if (!isCurrent(receipt.userId)) return;
+  childSavedReceipt.value = receipt; childSavedPending.value = true; childSavedReadFailed.value = false;
+  childSecretUnavailable.value = secretChanged; childSavedRevoked.value = revoked;
+  walletOpen.value = false; planOpen.value = false; keyEditorOpen.value = false; setSecretOpen.value = false;
+  adjustmentAmount.value = ""; adjustmentReason.value = ""; newSecret.value = ""; issued.value = null;
+  if (receipt.type === "USER_KEY" && revoked) closeKey(false);
+  if (receipt.type === "USER_KEY" && !revoked) void router.replace({ query: { ...route.query, key_id: String(receipt.id) } });
+  await readSavedChild();
+}
+async function handleChildSaved(cause: unknown, type: UserChildCommittedReceipt["type"], expectedId?: number, secretChanged = false, revoked = false) {
+  const receipt = committedUserChildReceipt(cause);
+  if (!receipt || receipt.type !== type || receipt.userId !== userId.value || (expectedId !== undefined && receipt.id !== expectedId)) return false;
+  await childCommitted(receipt, secretChanged, revoked); return true;
+}
+function openWallet() { if (childSavedPending.value) return; operationId.value = newCreditOperationId(); adjustmentOperation.value = "ADD"; adjustmentAmount.value = ""; adjustmentReason.value = ""; walletOpen.value = true; }
 async function adjustWallet() {
+  if (childSavedPending.value || busy.value) return;
   const id = userId.value;
   let payload;
   try { payload = buildCreditAdjustmentPayload({ operationId: operationId.value, operation: adjustmentOperation.value, amount: adjustmentAmount.value, reason: adjustmentReason.value }); }
   catch { toastController.error(t("userPage.invalidAdjustment")); return; }
   busy.value = true;
-  try { await adjustUserWallet(id, payload); if (!isCurrent(id)) return; await reloadUser(id); if (!isCurrent(id)) return; walletOpen.value = false; toastController.success(t("userPage.walletUpdated")); }
-  catch (cause) { if (isCurrent(id)) toastController.error(normalizeError(cause, t("common.unknownError")).message); }
+  try { const result = await adjustUserWallet(id, payload); if (!isCurrent(id) || !user.value) return; walletOpen.value = false; user.value = { ...user.value, wallet: result.wallet }; toastController.success(t("userPage.walletUpdated")); }
+  catch (cause) { if (isCurrent(id) && !await handleChildSaved(cause, "USER_WALLET", user.value?.wallet.account_id)) toastController.error(normalizeError(cause, t("common.unknownError")).message); }
   finally { busy.value = false; }
 }
-function openPlan() { planDraft.value = planDraftFromPlan(plan.value); planOpen.value = true; }
+function openPlan() { if (childSavedPending.value) return; planDraft.value = planDraftFromPlan(plan.value); planOpen.value = true; }
 async function savePlan() {
+  if (childSavedPending.value || busy.value) return;
   const id = userId.value;
   let payload;
   try { payload = buildCreditPlanPayload(planDraft.value); }
   catch { toastController.error(t("userPage.invalidPlan")); return; }
   busy.value = true;
-  try { const result = await replaceUserPlan(id, plan.value?.revision ?? 0, payload); if (!isCurrent(id)) return; plan.value = result; await reloadUser(id); if (!isCurrent(id)) return; planOpen.value = false; toastController.success(t("userPage.planSaved")); }
-  catch (cause) { if (isCurrent(id)) toastController.error(normalizeError(cause, t("common.unknownError")).message); }
+  try {
+    const result = await replaceUserPlan(id, plan.value?.revision ?? 0, payload);
+    if (!isCurrent(id)) return;
+    plan.value = result; planOpen.value = false;
+    try { await reloadUser(id); }
+    catch { if (isCurrent(id)) await childCommitted({ type: "USER_PLAN", userId: id, id: result.id, revision: result.revision }); return; }
+    if (isCurrent(id)) toastController.success(t("userPage.planSaved"));
+  }
+  catch (cause) { if (isCurrent(id) && !await handleChildSaved(cause, "USER_PLAN", undefined)) toastController.error(normalizeError(cause, t("common.unknownError")).message); }
   finally { busy.value = false; }
 }
 async function disablePlan() {
+  if (childSavedPending.value || busy.value) return;
   const id = userId.value;
   const currentPlan = plan.value;
   if (!currentPlan || !await confirm({ title: t("userPage.disablePlanConfirm"), confirmText: t("userPage.disablePlan") }) || !isCurrent(id)) return;
   busy.value = true;
   try { const result = await disableUserPlan(id, currentPlan.revision); if (!isCurrent(id)) return; plan.value = result; toastController.success(t("userPage.planDisabled")); }
-  catch (cause) { if (isCurrent(id)) toastController.error(normalizeError(cause, t("common.unknownError")).message); }
+  catch (cause) { if (isCurrent(id) && !await handleChildSaved(cause, "USER_PLAN", currentPlan.id)) toastController.error(normalizeError(cause, t("common.unknownError")).message); }
   finally { busy.value = false; }
 }
 async function openKey(id: number) {
@@ -245,8 +304,8 @@ function closeKey(open: boolean) {
     if (route.query.key_id) { const query = { ...route.query }; delete query.key_id; void router.replace({ query }); }
   }
 }
-function editKey() { keyEditorDetail.value = keyDetail.value; keyEditorOpen.value = true; }
-function newKey() { keyEditorDetail.value = null; keyEditorOpen.value = true; }
+function editKey() { if (childSavedPending.value) return; keyEditorDetail.value = keyDetail.value; keyEditorOpen.value = true; }
+function newKey() { if (childSavedPending.value) return; keyEditorDetail.value = null; keyEditorOpen.value = true; }
 async function keySaved(secret: UserKeyIssued | null) {
   const ownerId = userId.value;
   if (!isCurrent(ownerId) || (secret && secret.key.user_id !== ownerId)) return;
@@ -259,6 +318,7 @@ async function keySaved(secret: UserKeyIssued | null) {
   }
 }
 async function keyAction(action: "reveal" | "rotate" | "revoke") {
+  if (childSavedPending.value || busy.value) return;
   const ownerId = userId.value;
   const key = keyDetail.value?.key;
   if (!key || !await confirm({ title: t(`userPage.${action}Confirm`, { name: key.name }), confirmText: t(`userPage.${action}`) })) return;
@@ -276,10 +336,11 @@ async function keyAction(action: "reveal" | "rotate" | "revoke") {
       issued.value = result;
       await openKey(key.id); if (isCurrent(ownerId)) await reloadKeys();
     }
-  } catch (cause) { if (isCurrent(ownerId) && !isManagerReauthCancelled(cause)) toastController.error(normalizeError(cause, t("common.unknownError")).message); }
+  } catch (cause) { if (isCurrent(ownerId) && !isManagerReauthCancelled(cause) && !await handleChildSaved(cause, "USER_KEY", key.id, action === "rotate", action === "revoke")) toastController.error(normalizeError(cause, t("common.unknownError")).message); }
   finally { busy.value = false; }
 }
 async function saveSecret() {
+  if (childSavedPending.value || busy.value) return;
   const ownerId = userId.value;
   const key = keyDetail.value?.key;
   if (!key || !newSecret.value) return;
@@ -290,7 +351,7 @@ async function saveSecret() {
     issued.value = result; newSecret.value = ""; setSecretOpen.value = false;
     await openKey(key.id); if (isCurrent(ownerId)) await reloadKeys();
   }
-  catch (cause) { if (isCurrent(ownerId) && !isManagerReauthCancelled(cause)) toastController.error(normalizeError(cause, t("common.unknownError")).message); }
+  catch (cause) { if (isCurrent(ownerId) && !isManagerReauthCancelled(cause) && !await handleChildSaved(cause, "USER_KEY", key.id)) toastController.error(normalizeError(cause, t("common.unknownError")).message); }
   finally { busy.value = false; }
 }
 async function copySecret() {
@@ -301,6 +362,7 @@ async function copySecret() {
 function keyPageChange(delta: number) { keyPage.value += delta; void reloadKeys(); }
 function clearSensitiveState() {
   issued.value = null; newSecret.value = ""; issuedPassword.value = null;
+  childSavedReceipt.value = null; childSavedPending.value = false; childSavedReadFailed.value = false; childSecretUnavailable.value = false;
   keyDrawerOpen.value = false; keyDetail.value = null; keyEditorOpen.value = false; keyEditorDetail.value = null;
   setSecretOpen.value = false; walletOpen.value = false; planOpen.value = false;
   adjustmentReason.value = ""; adjustmentAmount.value = ""; operationId.value = ""; planDraft.value = emptyCreditPlanDraft();
@@ -316,6 +378,17 @@ onMounted(load);
 
 <template>
   <CrudPageLayout :title="user?.nickname ?? t('userPage.detail')" :loading="loading" :error="error">
+    <template #navigation>
+      <div v-if="childSavedReceipt" role="alert" class="space-y-2 border-b border-amber-200 py-3 text-sm text-amber-900">
+        <p>{{ t(childSavedReadFailed ? 'userPage.childSavedReadFailed' : 'userPage.childSaved', { id: childSavedReceipt.id }) }}</p>
+        <p v-if="childSecretUnavailable">{{ t('userPage.savedKeySecretUnavailable') }}</p>
+        <Button v-if="childSavedPending" variant="outline" size="sm" :disabled="busy" @click="readSavedChild">{{ t('userPage.checkAgain') }}</Button>
+      </div>
+      <div v-if="userSavedNotice" role="alert" class="space-y-2 border-b border-amber-200 py-3 text-sm text-amber-900">
+        <p>{{ t(savedUserReadFailed ? 'userPage.savedReadFailed' : route.query.created === '1' ? 'userPage.createdSaved' : 'userPage.commandSaved') }}</p>
+        <Button v-if="savedUserPending" variant="outline" size="sm" :disabled="busy" @click="readSavedUser()">{{ t('userPage.checkAgain') }}</Button>
+      </div>
+    </template>
     <template #actions><Button variant="outline" @click="router.push({ name: RouteName.User })">{{ t("userPage.back") }}</Button></template>
     <template #error="{ error: message }"><div role="alert" class="space-y-2 rounded-lg border p-5 text-sm text-red-700">{{ message }}<Button variant="outline" @click="load">{{ t("userPage.retry") }}</Button></div></template>
     <div v-if="user" class="space-y-6">
@@ -326,12 +399,12 @@ onMounted(load);
           <div><Label for="detail-rpm">{{ t("userPage.rpm") }}</Label><Input id="detail-rpm" v-model="rpm" inputmode="numeric" class="mt-1" :placeholder="t('userPage.unlimited')" /><p class="mt-1 text-xs text-gray-500">{{ t("userPage.blankUnlimited") }}</p></div>
           <div><Label for="detail-concurrency">{{ t("userPage.concurrency") }}</Label><Input id="detail-concurrency" v-model="concurrency" inputmode="numeric" class="mt-1" :placeholder="t('userPage.unlimited')" /><p class="mt-1 text-xs text-gray-500">{{ t("userPage.blankUnlimited") }}</p></div>
         </div>
-        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><div v-if="user.role !== 'admin'" class="flex items-center gap-3"><Switch id="detail-enabled" v-model="enabled" /><Label for="detail-enabled">{{ t("userPage.enabled") }}</Label><span class="text-xs text-gray-500">{{ t("userPage.enabledHelp") }}</span></div><Button :disabled="busy" @click="saveUser">{{ t("userPage.save") }}</Button></div>
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><div v-if="user.role !== 'admin'" class="flex items-center gap-3"><Switch id="detail-enabled" v-model="enabled" /><Label for="detail-enabled">{{ t("userPage.enabled") }}</Label><span class="text-xs text-gray-500">{{ t("userPage.enabledHelp") }}</span></div><Button :disabled="busy || savedUserPending" @click="saveUser">{{ t("userPage.save") }}</Button></div>
       </section>
       <UserGroupMembershipSection :user-id="user.id" />
       <UserSecuritySection :key="user.id" :user="user" :refresh="reloadUser" />
       <section class="space-y-3 rounded-xl border border-gray-200 p-4 sm:p-5"><div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><div><h2 class="text-base font-semibold">{{ t("userPage.loginCredential") }}</h2><p class="mt-1 text-sm" :class="user.has_password ? 'text-gray-600' : 'text-amber-700'">{{ t(user.has_password ? 'userPage.passwordReady' : 'userPage.passwordMissing') }}</p><p class="text-xs text-gray-500">{{ t("userPage.credentialRevision", { revision: user.credential_revision }) }}</p></div><Button v-if="user.role !== 'admin'" variant="outline" :disabled="busy || resetError" @click="resetPassword">{{ t(user.has_password ? 'userPage.resetPassword' : 'userPage.initializePassword') }}</Button></div><div v-if="resetOutcomeUnknown" role="alert" class="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><p>{{ t(resetError ? 'userPage.resetStatusUnavailable' : 'userPage.resetUnknown') }}</p><Button variant="outline" size="sm" :disabled="busy" @click="refreshPasswordStatus">{{ t("userPage.checkAgain") }}</Button></div></section>
-      <section class="space-y-4 rounded-xl border border-gray-200 p-4 sm:p-5"><div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><h2 class="text-base font-semibold">{{ t("userPage.wallet") }}</h2><p class="mt-1 text-2xl font-semibold tabular-nums">{{ formatCreditAmount(user.wallet.available_amount_micros, user.wallet.currency_code, user.wallet.available_sub_micro_nonzero) }}</p><p class="mt-1 text-xs text-gray-500">{{ t("userPage.consumed") }}: {{ formatCreditAmount(user.wallet.consumed_amount_micros, user.wallet.currency_code, user.wallet.consumed_sub_micro_nonzero) }}</p></div><Button variant="outline" @click="openWallet">{{ t("userPage.adjustWallet") }}</Button></div>
+      <section class="space-y-4 rounded-xl border border-gray-200 p-4 sm:p-5"><div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><h2 class="text-base font-semibold">{{ t("userPage.wallet") }}</h2><p class="mt-1 text-2xl font-semibold tabular-nums">{{ formatCreditAmount(user.wallet.available_amount_micros, user.wallet.currency_code, user.wallet.available_sub_micro_nonzero) }}</p><p class="mt-1 text-xs text-gray-500">{{ t("userPage.consumed") }}: {{ formatCreditAmount(user.wallet.consumed_amount_micros, user.wallet.currency_code, user.wallet.consumed_sub_micro_nonzero) }}</p></div><Button variant="outline" :disabled="childSavedPending" @click="openWallet">{{ t("userPage.adjustWallet") }}</Button></div>
         <p v-if="user.wallet.is_negative" class="text-sm text-red-700">{{ t("userPage.negativeBalance") }}</p><p v-if="user.wallet.unknown_exposure_count" class="text-xs text-amber-700">{{ t("userPage.unknownExposure", { count: user.wallet.unknown_exposure_count }) }}</p>
       </section>
       <section id="user-usage-summary" class="space-y-4 rounded-xl border border-gray-200 p-4 sm:p-5">
@@ -342,13 +415,13 @@ onMounted(load);
         <p v-if="usageLoading" class="text-sm text-gray-500">{{ t("common.loading") }}</p>
         <div v-else-if="usageError" class="flex items-center gap-2 text-sm text-gray-600"><span>{{ t("userPage.usageUnavailable") }}</span><Button variant="outline" size="sm" @click="loadUsage(user.id)">{{ t("userPage.retry") }}</Button></div>
         <div v-else-if="usage" class="grid gap-3 sm:grid-cols-3">
-          <div class="rounded-lg bg-gray-50 p-3"><p class="text-xs text-gray-500">{{ t("usageStatistics.cards.requests") }}</p><p class="mt-1 text-lg font-semibold tabular-nums">{{ formattedCount(usage.request.total_count) }}</p></div>
+          <div class="rounded-lg bg-gray-50 p-3"><p class="text-xs text-gray-500">{{ t("usageStatistics.cards.requests") }}</p><p class="mt-1 text-lg font-semibold tabular-nums">{{ formattedCount(usage.current.totals.requests.total) }}</p></div>
           <div class="rounded-lg bg-gray-50 p-3"><p class="text-xs text-gray-500">{{ t("userPage.knownTokens") }}</p><p class="mt-1 text-lg font-semibold tabular-nums">{{ usageTokens?.known === null ? t("homeStats.noValidData") : formattedCount(usageTokens?.known ?? "") }}<span v-if="usageTokens?.partial" class="ml-1 text-xs font-normal text-amber-700">{{ t("homeStats.partial") }}</span></p></div>
           <div class="rounded-lg bg-gray-50 p-3"><p class="text-xs text-gray-500">{{ t("userPage.knownWalletDebit") }}</p><p class="mt-1 text-lg font-semibold tabular-nums">{{ usageWalletDebit ?? t("homeStats.noValidData") }}<span v-if="usageWalletPartial" class="ml-1 text-xs font-normal text-amber-700">{{ t("homeStats.partial") }}</span></p></div>
         </div>
       </section>
-      <section class="space-y-4 rounded-xl border border-gray-200 p-4 sm:p-5"><div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><h2 class="text-base font-semibold">{{ t("userPage.plan") }}</h2><p class="mt-1 text-sm text-gray-500">{{ plan ? `${t(`creditAccount.plan.modes.${plan.mode}`)} · ${t(`creditAccount.plan.intervals.${plan.interval}`)} · ${t(plan.enabled ? 'userPage.enabled' : 'userPage.disabled')}` : t("userPage.noPlan") }}</p><p v-if="plan?.next_scheduled_at" class="mt-1 text-xs text-gray-500">{{ t("userPage.nextGrant") }}: {{ new Date(plan.next_scheduled_at).toLocaleString() }}</p></div><div class="flex gap-2"><Button variant="outline" @click="openPlan">{{ t(plan ? 'userPage.editPlan' : 'userPage.createPlan') }}</Button><Button v-if="plan?.enabled" variant="outline" :disabled="busy" @click="disablePlan">{{ t("userPage.disablePlan") }}</Button></div></div></section>
-      <section class="space-y-4 rounded-xl border border-gray-200 p-4 sm:p-5"><div class="flex items-center justify-between"><div><h2 class="text-base font-semibold">{{ t("userPage.keys") }}</h2><p class="text-xs text-gray-500">{{ t("userPage.keyCount", { count: keys.total }) }}</p></div><Button @click="newKey">{{ t("userPage.issueKey") }}</Button></div>
+      <section class="space-y-4 rounded-xl border border-gray-200 p-4 sm:p-5"><div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><h2 class="text-base font-semibold">{{ t("userPage.plan") }}</h2><p class="mt-1 text-sm text-gray-500">{{ plan ? `${t(`creditAccount.plan.modes.${plan.mode}`)} · ${t(`creditAccount.plan.intervals.${plan.interval}`)} · ${t(plan.enabled ? 'userPage.enabled' : 'userPage.disabled')}` : t("userPage.noPlan") }}</p><p v-if="plan?.next_scheduled_at" class="mt-1 text-xs text-gray-500">{{ t("userPage.nextGrant") }}: {{ new Date(plan.next_scheduled_at).toLocaleString() }}</p></div><div class="flex gap-2"><Button variant="outline" :disabled="childSavedPending" @click="openPlan">{{ t(plan ? 'userPage.editPlan' : 'userPage.createPlan') }}</Button><Button v-if="plan?.enabled" variant="outline" :disabled="busy || childSavedPending" @click="disablePlan">{{ t("userPage.disablePlan") }}</Button></div></div></section>
+      <section class="space-y-4 rounded-xl border border-gray-200 p-4 sm:p-5"><div class="flex items-center justify-between"><div><h2 class="text-base font-semibold">{{ t("userPage.keys") }}</h2><p class="text-xs text-gray-500">{{ t("userPage.keyCount", { count: keys.total }) }}</p></div><Button :disabled="childSavedPending" @click="newKey">{{ t("userPage.issueKey") }}</Button></div>
         <p v-if="keys.total === 0" class="py-5 text-center text-sm text-gray-500">{{ t("userPage.noKeys") }}</p>
         <div v-for="key in keys.items" :key="key.id" class="flex flex-col gap-3 border-t border-gray-100 py-3 sm:flex-row sm:items-center sm:justify-between"><div><p class="font-medium">{{ key.name }}</p><p class="font-mono text-xs text-gray-500">{{ key.key_prefix }}…{{ key.key_last4 }}</p><p class="text-xs text-gray-500">{{ t(key.is_enabled ? 'userPage.enabled' : 'userPage.disabled') }}<span v-if="key.expires_at"> · {{ t("userPage.expiresAt") }} {{ new Date(key.expires_at).toLocaleString() }}</span></p></div><Button variant="outline" size="sm" @click="openKey(key.id)">{{ t("userPage.manageKey") }}</Button></div>
         <div v-if="keys.total > KEY_PAGE_SIZE" class="flex justify-end gap-2"><Button variant="outline" size="sm" :disabled="keyPage === 0" @click="keyPageChange(-1)">{{ t("userPage.previous") }}</Button><Button variant="outline" size="sm" :disabled="(keyPage + 1) * KEY_PAGE_SIZE >= keys.total" @click="keyPageChange(1)">{{ t("userPage.next") }}</Button></div>
@@ -357,7 +430,7 @@ onMounted(load);
     <template #modals>
       <Dialog :open="walletOpen" @update:open="walletOpen = $event"><DialogContent><DialogHeader><DialogTitle>{{ t("userPage.adjustWallet") }}</DialogTitle></DialogHeader><form id="wallet-adjust-form" class="space-y-4" @submit.prevent="adjustWallet"><div><Label for="wallet-operation">{{ t("userPage.operation") }}</Label><Select v-model="adjustmentOperation"><SelectTrigger id="wallet-operation" class="mt-1 w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="ADD">{{ t("userPage.add") }}</SelectItem><SelectItem value="DEDUCT">{{ t("userPage.deduct") }}</SelectItem><SelectItem value="SET_TO">{{ t("userPage.setTo") }}</SelectItem></SelectContent></Select></div><CreditMoneyInput id="wallet-amount" v-model="adjustmentAmount" :label="t('userPage.amount')" :currency="user?.wallet.currency_code ?? 'CNY'" required /><div><Label for="wallet-reason">{{ t("userPage.reason") }}</Label><Textarea id="wallet-reason" v-model="adjustmentReason" maxlength="500" required class="mt-1" /></div></form><DialogFooter><Button variant="outline" @click="walletOpen = false">{{ t("common.cancel") }}</Button><Button type="submit" form="wallet-adjust-form" :disabled="busy">{{ t("userPage.save") }}</Button></DialogFooter></DialogContent></Dialog>
       <Dialog :open="planOpen" @update:open="planOpen = $event"><DialogContent><DialogHeader><DialogTitle>{{ t(plan ? 'userPage.editPlan' : 'userPage.createPlan') }}</DialogTitle></DialogHeader><form id="user-plan-form" @submit.prevent="savePlan"><CreditPlanFields id-prefix="user-plan" v-model="planDraft" :currency="user?.wallet.currency_code ?? 'CNY'" /></form><DialogFooter><Button variant="outline" @click="planOpen = false">{{ t("common.cancel") }}</Button><Button type="submit" form="user-plan-form" :disabled="busy">{{ t("userPage.save") }}</Button></DialogFooter></DialogContent></Dialog>
-      <UserKeyDialog v-if="user" :key="user.id" v-model:open="keyEditorOpen" :user-id="user.id" :detail="keyEditorDetail" @saved="keySaved" />
+      <UserKeyDialog v-if="user" :key="user.id" v-model:open="keyEditorOpen" :user-id="user.id" :detail="keyEditorDetail" @saved="keySaved" @committed="childCommitted" />
       <Drawer :open="keyDrawerOpen" @update:open="closeKey"><DrawerContent class="flex flex-col p-0"><DrawerHeader class="border-b border-gray-200 px-4 py-4"><DrawerTitle>{{ keyDetail?.key.name ?? t('userPage.keys') }}</DrawerTitle></DrawerHeader><div v-if="keyDetail" class="space-y-5 overflow-y-auto p-4 text-sm"><p class="font-mono text-xs text-gray-500">{{ keyDetail.key.key_prefix }}…{{ keyDetail.key.key_last4 }}</p><p>{{ t(keyDetail.key.is_enabled ? 'userPage.enabled' : 'userPage.disabled') }}</p><p v-if="keyDetail.key.description" class="text-gray-600">{{ keyDetail.key.description }}</p><p v-if="keyDetail.key.expires_at" class="text-gray-600">{{ t("userPage.expiresAt") }}: {{ new Date(keyDetail.key.expires_at).toLocaleString() }}</p><div class="flex flex-wrap gap-2"><Button variant="outline" size="sm" @click="editKey">{{ t("userPage.editKey") }}</Button><Button v-if="keyDetail.key.can_reveal" variant="outline" size="sm" :disabled="busy" @click="keyAction('reveal')">{{ t("userPage.reveal") }}</Button><Button variant="outline" size="sm" :disabled="busy" @click="keyAction('rotate')">{{ t("userPage.rotate") }}</Button><Button variant="outline" size="sm" @click="newSecret = ''; setSecretOpen = true">{{ t("userPage.setSecret") }}</Button><Button variant="destructive" size="sm" :disabled="busy" @click="keyAction('revoke')">{{ t("userPage.revoke") }}</Button></div></div></DrawerContent></Drawer>
       <Dialog :open="issued !== null" @update:open="() => undefined"><DialogContent layer="nested" :show-close-button="false" @escape-key-down.prevent @pointer-down-outside.prevent @interact-outside.prevent><DialogHeader><DialogTitle>{{ t("userPage.secretTitle") }}</DialogTitle></DialogHeader><p class="text-sm text-gray-500">{{ t(issued?.key.can_reveal ? 'userPage.secretRecoverable' : 'userPage.secretOneTime') }}</p><Textarea v-if="issued" :model-value="issued.api_key" readonly class="font-mono" /><DialogFooter><Button variant="outline" @click="copySecret">{{ t("userPage.copy") }}</Button><Button @click="issued = null">{{ t("userPage.secretAcknowledge") }}</Button></DialogFooter></DialogContent></Dialog>
       <Dialog :open="setSecretOpen" @update:open="setSecretOpen = $event"><DialogContent layer="nested"><DialogHeader><DialogTitle>{{ t("userPage.setSecret") }}</DialogTitle></DialogHeader><form id="set-user-key-secret-form" @submit.prevent="saveSecret"><Label for="new-user-key-secret">{{ t("userPage.newSecret") }}</Label><Input id="new-user-key-secret" v-model="newSecret" autocomplete="off" spellcheck="false" required class="mt-1 font-mono" /></form><DialogFooter><Button variant="outline" @click="setSecretOpen = false">{{ t("common.cancel") }}</Button><Button type="submit" form="set-user-key-secret-form" :disabled="busy || !newSecret">{{ t("userPage.save") }}</Button></DialogFooter></DialogContent></Dialog>

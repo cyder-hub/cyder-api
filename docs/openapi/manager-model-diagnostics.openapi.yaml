@@ -30,6 +30,19 @@ paths:
     put:
       operationId: updateModelDiagnosticSettings
       x-cyder-roles: [admin]
+      description: >-
+        The selector, actual incremented revision and COMMITTED operation evidence
+        share the same transaction. Accepted repeated selections still increment
+        the revision. HTTP cancellation does not cancel the existing command owner.
+        HTTP 503/code 1236 MODEL_DIAGNOSTIC_SETTINGS_COMMITTED_RESULT_UNAVAILABLE
+        includes committed=true and resource {type: DIAGNOSTIC_SETTINGS, revision}.
+        Read current settings before another command; do not replay the saved write.
+      x-cyder-committed-readback-error:
+        code: 1236
+        symbol: MODEL_DIAGNOSTIC_SETTINGS_COMMITTED_RESULT_UNAVAILABLE
+        committed: true
+        resource: { type: DIAGNOSTIC_SETTINGS, revision: non-negative saved revision }
+        consumer: read current settings; do not replay the saved write
       requestBody:
         required: true
         content:
@@ -69,6 +82,12 @@ paths:
       description: >-
         Executes exactly one prepared case. The fourth simultaneous case is rejected immediately
         with MODEL_DIAGNOSTIC_BUSY; no server-side queue, job, polling, or retry is created.
+        Durable STARTED admission precedes execution and its request/financial evidence.
+        Audit admission failure prevents dispatch. Known results are appended with the
+        actual request ID; an interrupted or unconfirmed result remains UNKNOWN.
+        Previous-process STARTED records are settled as UNKNOWN on startup without
+        executing the command again. Existing templates, consumer identity, billing,
+        concurrency and cancellation behavior are preserved.
       requestBody:
         required: true
         content:
@@ -244,3 +263,11 @@ components:
               code: { type: integer }
               symbol: { type: string }
               msg: { type: string }
+              committed: { type: boolean, const: true }
+              resource:
+                type: object
+                additionalProperties: false
+                required: [type, revision]
+                properties:
+                  type: { type: string, const: DIAGNOSTIC_SETTINGS }
+                  revision: { type: integer, format: int64, minimum: 0 }

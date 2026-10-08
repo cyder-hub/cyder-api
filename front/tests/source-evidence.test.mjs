@@ -42,7 +42,7 @@ test("runtime and request projections have no Source authority or retired identi
   const sources = await Promise.all([
     readSource("src/services/types/providerRuntime.ts"),
     readSource("src/services/types/records.ts"),
-    readSource("src/pages/provider-runtime/ProviderRuntimePage.vue"),
+    readSource("src/components/ProviderRuntimeOverview.vue"),
     readSource("src/pages/record/RecordPage.vue"),
   ]);
   for (const source of sources) {

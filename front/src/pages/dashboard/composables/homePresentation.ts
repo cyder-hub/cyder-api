@@ -1,22 +1,23 @@
 import type { StatisticsPage } from "../../../services/types/statistics";
 import { formatRatioPercent } from "../../../utils/exactAmounts.ts";
-import { moneyDisplayState, moneyTrendSeries, requestTrendSeries, tokenValueState } from "../../../utils/statisticsPresentation.ts";
+import { moneyDisplayState, moneyTrendSeries, requestTrendSeries, tokenValueState, selectedMoney } from "../../../utils/statisticsPresentation.ts";
 
 export function buildHomeMetrics(page: StatisticsPage) {
-  const tokenLeaves = [page.token.uncached_input, page.token.cache_write_input, page.token.cache_read_input, page.token.output];
+  const totals=page.current.totals;const money=selectedMoney(totals,page.metric);
+  const tokenLeaves = [totals.tokens.uncached_input, totals.tokens.cache_write_input, totals.tokens.cache_read_input, totals.tokens.output];
   const unknownTokenSamples = tokenLeaves.reduce((sum, item) => sum + item.unknown_samples, 0);
-  const inputState = tokenValueState(page.token.input_known_lower_bound, tokenLeaves.slice(0, 3));
-  const outputState = tokenValueState(page.token.output.known_sum, [page.token.output]);
-  const totalState = tokenValueState(page.token.total_known_lower_bound, tokenLeaves);
+  const inputState = tokenValueState(totals.tokens.input_known_lower_bound, tokenLeaves.slice(0, 3));
+  const outputState = tokenValueState(totals.tokens.output.known_sum, [totals.tokens.output]);
+  const totalState = tokenValueState(totals.tokens.total_known_lower_bound, tokenLeaves);
   const lifetimeInput = (
     BigInt(page.lifetime.uncached_input_sum)
     + BigInt(page.lifetime.cache_write_input_sum)
     + BigInt(page.lifetime.cache_read_input_sum)
   ).toString();
   return {
-    todayRequests: page.request.total_count,
+    todayRequests: totals.requests.total,
     lifetimeRequests: page.lifetime.request_count,
-    averageTtft: page.request.ttft_ms,
+    averageTtft: totals.quality.ttft,
     todayKnownInput: inputState.known,
     todayKnownOutput: outputState.known,
     todayKnownTotal: totalState.known,
@@ -24,25 +25,22 @@ export function buildHomeMetrics(page: StatisticsPage) {
     todayOutputPartial: outputState.partial,
     lifetimeInput,
     lifetimeOutput: page.lifetime.output_sum,
-    todayCacheHit: formatRatioPercent(page.token.cache_ratio.read_tokens, page.token.cache_ratio.total_input_tokens),
+    todayCacheHit: formatRatioPercent(totals.tokens.cache_ratio.read_tokens, totals.tokens.cache_ratio.total_input_tokens),
     lifetimeCacheHit: formatRatioPercent(page.lifetime.cache_ratio_read_sum, page.lifetime.cache_ratio_input_sum),
-    knownUsd: page.money.totals.usd_known_count === 0 && !page.money.totals.complete
-      ? null : page.money.totals.known_usd_picos,
-    sourceAmounts: Object.entries(page.money.totals.by_currency)
-      .filter(([, value]) => value.source_known_count > 0)
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([currency, value]) => ({ currency, picos: value.source_known_picos })),
-    moneyState: moneyDisplayState(page.money.totals, page.projection),
+    knownUsd: money.known_usd_components === 0 && !money.complete
+      ? null : money.known_usd_picos,
+    sourceAmounts:Object.entries(money.source_picos).sort(([a],[b])=>a.localeCompare(b)).map(([currency,picos])=>({currency,picos})),
+    moneyState: moneyDisplayState(money, page.current.projection),
     tokenPartial: unknownTokenSamples > 0,
-    requestSpark: requestTrendSeries(page.trend).total,
-    tokenSpark: page.trend.map(({ token }) => {
+    requestSpark: requestTrendSeries(page.current.trend).total,
+    tokenSpark: page.current.trend.map(({ totals:{tokens:token} }) => {
       const leaves = [token.uncached_input, token.cache_write_input, token.cache_read_input, token.output];
       if (tokenValueState(token.total_known_lower_bound, leaves).known === null) return null;
       const value = Number(token.total_known_lower_bound);
       return Number.isFinite(value) ? value : null;
     }),
-    moneySpark: moneyTrendSeries(page.trend),
-    cacheSpark: page.trend.map(({ token }) => {
+    moneySpark: moneyTrendSeries(page.current.trend,page.metric),
+    cacheSpark: page.current.trend.map(({ totals:{tokens:token} }) => {
       const total = Number(token.cache_ratio.total_input_tokens);
       if (!Number.isFinite(total) || total === 0) return null;
       const read = Number(token.cache_ratio.read_tokens);

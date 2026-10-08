@@ -19,6 +19,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import * as modelService from "@/services/models";
+import { modelCommittedReceipt } from "../composables/modelCommittedReceipt";
 import { getRateCardList } from "@/services/rateCards";
 import type {
   AccountingMode,
@@ -155,6 +156,13 @@ async function save(scene: BillingScene): Promise<void> {
     toastController.success(t("rateCardV2.messages.sceneSaved"));
     emit("refresh");
   } catch (error) {
+    const receipt = modelCommittedReceipt(error);
+    if (receipt?.resource_id === props.modelId) {
+      draft.error = t("modelEditPage.alert.committedSyncFailed");
+      toastController.warn(draft.error);
+      emit("refresh");
+      return;
+    }
     draft.error = normalizeError(
       error,
       t("rateCardV2.errors.saveScene"),

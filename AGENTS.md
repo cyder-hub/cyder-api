@@ -43,14 +43,18 @@ The codebase already has:
 - User governance with shared RPM/concurrency, a shared wallet and replenishment plan; Key expiry and credential state remain Key-scoped
 - admin/manager-managed User Groups with DENY-precedence Provider/physical/Logical Model rules and one optional default group for newly created Users; admin governs the database-backed global Key-count policy (default 5)
 - seven personal console pages: Home, Records, Statistics, Credit, Models, Keys and Sensitive content under `/app/account`, plus Profile; all three identities share their own User-bound views
-- whole-request personal statistics on epoch 2, exact posted wallet transactions, call-name-specific cURL/Python/TypeScript connection examples, and closed safe failure categories/actions
-- a 22-step paired SQLite/PostgreSQL migration chain; step 21 adds fixed roles/User TOTP and step 22 resets only rebuildable statistics, preserving source and financial facts
+- whole-request personal statistics on epoch 3, exact posted wallet transactions, call-name-specific cURL/Python/TypeScript connection examples, and closed safe failure categories/actions
+- a 25-step paired SQLite/PostgreSQL migration chain; step 23 adds durable operation audit, step 24 resets only rebuildable statistics to epoch 3 and adds operations projections, and step 25 adds operations notifications, preserving source and financial facts
 - immutable UsageFact evidence for billable gateway operations, with current Evidence V20 User attribution
 - versioned Rate Cards, FX and Pricing Adjustment inputs, immutable CostFacts, cost analysis, and User-wallet monetary governance
 - provider runtime aggregation and dashboard operational signals
 - optional current-process Prometheus/OpenMetrics export at fixed root `/metrics`, with dedicated optional Bearer auth, bounded scrape concurrency, hard Provider/Source series budgets, and no database history replay
-- fixed 11-task single-instance supervision with a bind-time startup barrier, critical Evidence shutdown/exit behavior, owner-preserving Writer drain/Join, and read-only Manager, Prometheus, and Dashboard projections
+- fixed 13-task single-instance supervision with a bind-time startup barrier, critical Evidence shutdown/exit behavior, owner-preserving Writer drain/Join, and read-only Manager, Prometheus, and Dashboard projections
 - bounded two-stage process shutdown with stop-accept, a linearized dispatch fence, request/stream grace and force cancellation, ordered persistence/worker/database drain, and an absolute global deadline
+- append-only durable management operation records, atomic business commits and sensitive-read release barriers; see [operation audit](docs/operation-audit.md)
+- dual-view historical operations statistics with fixed previous-period comparisons and versioned integer quality histograms
+- bounded operations evaluation and durable HTTPS Webhook/TLS SMTP delivery under two DEGRADABLE owners; see [operations notifications](docs/operations-notifications.md)
+- reference Grafana/Prometheus assets under `deploy/observability`, without external deployment
 - request patch rules with explain/conflict/runtime trace
 - request-level log persistence with status, timing, and token summaries
 
@@ -61,9 +65,9 @@ CostFact, Cost Analysis, and Credit Account contracts from explicit new domain
 models. These active domains do not read, adapt, or expose legacy cost facts.
 
 Model routes, request attempts, retry/fallback, request replay/bundles,
-alert/notification delivery, and the generic System Config control plane were
+legacy alert/notification delivery, and the generic System Config control plane were
 deliberately removed before 1.0. Do not restore their old DTOs, tables,
-configuration layers, or disabled skeletons. Future designs must begin from
+configuration layers, or disabled skeletons. The current operations notification domain is separately designed and does not adapt those retired contracts. Future designs must begin from
 explicit domain contracts and respect the ownership rules in
 [`docs/backend-architecture.md`](docs/backend-architecture.md).
 
@@ -314,6 +318,7 @@ For Codex/AI agent execution, keep `rtk` as the outer command runner and do not 
 
 ## Testing And Verification
 
+- Million-scale dataset tests and verification are no longer required (user instruction, 2026-10-04). Explicitly mark similar future validation as skipped/not required and do not run it. Preserve existing results as historical evidence; continue focused correctness, integration and bounded-resource checks.
 - Add tests for new backend functionality.
 - Prefer integration coverage for routing/governance/logging behavior changes.
 - If you touch transform logic, add or update transform tests.

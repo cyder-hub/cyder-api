@@ -1,5 +1,11 @@
 //! Relational persistence for reusable, immutable pricing schedules.
 
+use crate::operation_audit::{
+    DatabaseMutationAudit,
+    mutation::{MutationAudit, append_mutation_audit},
+};
+use cyder_domain::operation_audit::{AuditSummary, OperationId, OperationKind, OperationTarget};
+
 use cyder_domain::{
     canonical::ContentDigest,
     cost::pricing_schedule::{
@@ -183,10 +189,41 @@ struct OwnerRow {
 pub struct PricingScheduleRepository;
 
 impl PricingScheduleRepository {
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn insert_with_initial_version(
         database: &DatabaseRuntime,
         aggregate: PricingScheduleAggregateV1,
         now: i64,
+    ) -> Result<(), PricingSchedulePersistenceError> {
+        Self::insert_with_initial_version_with_audit(
+            database,
+            aggregate,
+            now,
+            MutationAudit::HistoricalFixture,
+        )
+        .await
+    }
+
+    pub async fn insert_with_initial_version_audited(
+        database: &DatabaseRuntime,
+        aggregate: PricingScheduleAggregateV1,
+        now: i64,
+        audit: DatabaseMutationAudit,
+    ) -> Result<(), PricingSchedulePersistenceError> {
+        Self::insert_with_initial_version_with_audit(
+            database,
+            aggregate,
+            now,
+            MutationAudit::Required(audit),
+        )
+        .await
+    }
+
+    async fn insert_with_initial_version_with_audit(
+        database: &DatabaseRuntime,
+        aggregate: PricingScheduleAggregateV1,
+        now: i64,
+        audit: MutationAudit,
     ) -> Result<(), PricingSchedulePersistenceError> {
         aggregate
             .validate(now)
@@ -216,12 +253,17 @@ impl PricingScheduleRepository {
                         .bind::<BigInt,_>(version.id).bind::<BigInt,_>(aggregate.root.id), &mut *conn)
                         .await.map_err(PersistenceError::from)?;
                     load_schedule(conn, aggregate.root.id, now).await?;
+audit.require(OperationKind::PricingScheduleCreate, OperationTarget::PricingSchedule { id: aggregate.root.id }, Some(aggregate.root.revision))?;
+audit.require_summary(&(AuditSummary::Pricing { version_id: Some(OperationId::new(version.id).map_err(|_| PricingSchedulePersistenceError::Inconsistent)?), factor_ppm: None, currency: None, effective_from: Some(version.effective_from) }))?;
+append_mutation_audit!(conn, audit);
+
                     Ok(())
                 }).await
             })
         })).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn insert_root(
         database: &DatabaseRuntime,
         root: PricingScheduleRootV1,
@@ -334,11 +376,46 @@ impl PricingScheduleRepository {
             .await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn commit_version(
         database: &DatabaseRuntime,
         schedule_id: i64,
         plan: PricingScheduleVersionPlanV1,
         now: i64,
+    ) -> Result<i64, PricingSchedulePersistenceError> {
+        Self::commit_version_with_audit(
+            database,
+            schedule_id,
+            plan,
+            now,
+            MutationAudit::HistoricalFixture,
+        )
+        .await
+    }
+
+    pub async fn commit_version_audited(
+        database: &DatabaseRuntime,
+        schedule_id: i64,
+        plan: PricingScheduleVersionPlanV1,
+        now: i64,
+        audit: DatabaseMutationAudit,
+    ) -> Result<i64, PricingSchedulePersistenceError> {
+        Self::commit_version_with_audit(
+            database,
+            schedule_id,
+            plan,
+            now,
+            MutationAudit::Required(audit),
+        )
+        .await
+    }
+
+    async fn commit_version_with_audit(
+        database: &DatabaseRuntime,
+        schedule_id: i64,
+        plan: PricingScheduleVersionPlanV1,
+        now: i64,
+        audit: MutationAudit,
     ) -> Result<i64, PricingSchedulePersistenceError> {
         let PricingScheduleVersionPlanV1::Create {
             expected_revision,
@@ -373,16 +450,46 @@ impl PricingScheduleRepository {
                     ).await.map_err(PersistenceError::from)?;
                     if affected != 1 { return Err(PricingSchedulePersistenceError::RevisionConflict); }
                     load_schedule(conn, schedule_id, now).await?;
+audit.require(OperationKind::PricingScheduleVersionCreate, OperationTarget::PricingSchedule { id: schedule_id }, Some(new_revision))?;
+audit.require_summary(&(AuditSummary::Pricing { version_id: Some(OperationId::new(version.id).map_err(|_| PricingSchedulePersistenceError::Inconsistent)?), factor_ppm: None, currency: None, effective_from: Some(version.effective_from) }))?;
+append_mutation_audit!(conn, audit);
+
                     Ok(version.id)
                 }).await
             })
         })).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn cancel_version(
         database: &DatabaseRuntime,
         schedule_id: i64,
         plan: PricingScheduleCancellationPlanV1,
+    ) -> Result<(), PricingSchedulePersistenceError> {
+        Self::cancel_version_with_audit(
+            database,
+            schedule_id,
+            plan,
+            MutationAudit::HistoricalFixture,
+        )
+        .await
+    }
+
+    pub async fn cancel_version_audited(
+        database: &DatabaseRuntime,
+        schedule_id: i64,
+        plan: PricingScheduleCancellationPlanV1,
+        audit: DatabaseMutationAudit,
+    ) -> Result<(), PricingSchedulePersistenceError> {
+        Self::cancel_version_with_audit(database, schedule_id, plan, MutationAudit::Required(audit))
+            .await
+    }
+
+    async fn cancel_version_with_audit(
+        database: &DatabaseRuntime,
+        schedule_id: i64,
+        plan: PricingScheduleCancellationPlanV1,
+        audit: MutationAudit,
     ) -> Result<(), PricingSchedulePersistenceError> {
         let PricingScheduleCancellationPlanV1::Cancel {
             expected_revision,
@@ -416,18 +523,57 @@ impl PricingScheduleRepository {
                     let changed = diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE pricing_schedule_version SET cancelled_at=$1,cancellation_reason=$2 WHERE id=$3 AND schedule_id=$4 AND cancelled_at IS NULL AND effective_from>$1")
                         .bind::<BigInt,_>(cancelled_at).bind::<Text,_>(&reason).bind::<BigInt,_>(version_id).bind::<BigInt,_>(schedule_id), &mut *conn).await.map_err(PersistenceError::from)?;
                     if changed != 1 { return Err(PricingSchedulePersistenceError::Referenced); }
-                    load_schedule(conn, schedule_id, cancelled_at).await?;
+let written = load_schedule(conn, schedule_id, cancelled_at).await?;
+let version = written.versions.iter().find(|version| version.id == version_id).ok_or(PricingSchedulePersistenceError::Inconsistent)?;
+audit.require(OperationKind::PricingScheduleVersionCancel, OperationTarget::PricingSchedule { id: schedule_id }, Some(new_revision))?;
+audit.require_summary(&(AuditSummary::Pricing { version_id: Some(OperationId::new(version_id).map_err(|_| PricingSchedulePersistenceError::Inconsistent)?), factor_ppm: None, currency: None, effective_from: Some(version.effective_from) }))?;
+append_mutation_audit!(conn, audit);
                     Ok(())
                 }).await
             })
         })).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn update_root(
         database: &DatabaseRuntime,
         root: PricingScheduleRootV1,
         expected_revision: i64,
         now: i64,
+    ) -> Result<(), PricingSchedulePersistenceError> {
+        Self::update_root_with_audit(
+            database,
+            root,
+            expected_revision,
+            now,
+            MutationAudit::HistoricalFixture,
+        )
+        .await
+    }
+
+    pub async fn update_root_audited(
+        database: &DatabaseRuntime,
+        root: PricingScheduleRootV1,
+        expected_revision: i64,
+        now: i64,
+        audit: DatabaseMutationAudit,
+    ) -> Result<(), PricingSchedulePersistenceError> {
+        Self::update_root_with_audit(
+            database,
+            root,
+            expected_revision,
+            now,
+            MutationAudit::Required(audit),
+        )
+        .await
+    }
+
+    async fn update_root_with_audit(
+        database: &DatabaseRuntime,
+        root: PricingScheduleRootV1,
+        expected_revision: i64,
+        now: i64,
+        audit: MutationAudit,
     ) -> Result<(), PricingSchedulePersistenceError> {
         if Some(root.revision) != expected_revision.checked_add(1) || root.updated_at != now {
             return Err(PricingSchedulePersistenceError::Inconsistent);
@@ -442,6 +588,10 @@ impl PricingScheduleRepository {
                         .bind::<BigInt,_>(root.id).bind::<BigInt,_>(expected_revision).bind::<Nullable<BigInt>,_>(root.current_version_id), &mut *conn).await.map_err(PersistenceError::from)?;
                     if affected != 1 { return Err(PricingSchedulePersistenceError::RevisionConflict); }
                     load_schedule(conn, root.id, now).await?;
+audit.require(OperationKind::PricingScheduleUpdate, OperationTarget::PricingSchedule { id: root.id }, Some(root.revision))?;
+audit.require_summary(&(AuditSummary::Pricing { version_id: None, factor_ppm: None, currency: None, effective_from: None }))?;
+append_mutation_audit!(conn, audit);
+
                     Ok(())
                 }).await
             })

@@ -8,11 +8,15 @@ use tower::ServiceExt;
 
 #[tokio::test]
 async fn default_import_has_strict_bounded_http_contract_and_per_item_results() {
-    let (db, state, provider) = crate::service::admin::model::import_models::tests::fixture(
-        "model-import-controller.sqlite",
-    )
-    .await;
-    let router = super::super::create_provider_router().with_state(state.clone());
+    let (state, _, provider) =
+        crate::service::admin::model::audit_tests::fixture("model-import-controller.sqlite").await;
+    let router = super::super::create_provider_router()
+        .with_state(state.clone())
+        .layer(axum::Extension(
+            crate::service::admin::model::audit_tests::actor(
+                cyder_domain::user::UserOperation::ProviderManagement,
+            ),
+        ));
     let path = format!("/provider/{provider}/models/import");
     for (payload,status) in [
         (json!({"expected_provider_revision":0,"upstream_ids":["One"," bad ","One","Two"]}).to_string(),StatusCode::OK),
@@ -28,6 +32,6 @@ async fn default_import_has_strict_bounded_http_contract_and_per_item_results() 
         if status==StatusCode::OK { assert_eq!(body["data"]["results"].as_array().unwrap().len(),3);assert_eq!(body["data"]["results"][0]["status"],"CREATED");assert_eq!(body["data"]["results"][1]["reason"],"INVALID_NAME"); }
         if status==StatusCode::PAYLOAD_TOO_LARGE { assert_eq!(body["symbol"],"MODEL_IMPORT_BODY_TOO_LARGE"); }
     }
-    state.evidence_writer().close_and_drain().await;
-    db.runtime().close_and_drain().await;
+    state.shutdown_persistence().await;
+    state.database().close_and_drain().await;
 }

@@ -3,13 +3,15 @@ import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import type { EChartsOption } from "echarts";
 import ECharts from "@/components/ECharts.vue";
-import { Button } from "@/components/ui/button";
+
 import type { StatisticsMoneyMetric, StatisticsPage } from "@/services/types/statistics";
 import { formatIntegerString, formatPicoAmountString } from "@/utils/exactAmounts";
-import { exactMoneyTooltip, moneyTrendSeries, requestTrendSeries, tokenTrendSeries, tokenValueState } from "@/utils/statisticsPresentation";
+import { recordDrilldownQuery } from "@/utils/operationsStatisticsPresentation";
+import { RouteName } from "@/router/route-names";
+import { exactMoneyTooltip,selectedMoney,modelRowIdentity, moneyTrendSeries, requestTrendSeries, tokenTrendSeries, tokenValueState } from "@/utils/statisticsPresentation";
 
 type Kind = "request" | "token" | "money";
-interface RankRow { id: number; label: string; deleted: boolean; partial: boolean; display: string; value: string }
+interface RankRow { id: string; label: string; query:Record<string,string>; deleted: boolean; partial: boolean; display: string; value: string }
 interface Line { name: string; values: (number | null)[]; exact: (index: number) => string }
 
 const props = defineProps<{ kind: Kind; page: StatisticsPage }>();
@@ -18,49 +20,46 @@ const { t, locale } = useI18n();
 const unavailable = () => t("homeStats.noValidData");
 const integer = (value: string | number) => formatIntegerString(String(value), locale.value) ?? unavailable();
 const money = (value: string) => formatPicoAmountString(value, "USD") ?? unavailable();
-const tokenText = (known: string, quantities: StatisticsPage["token"]["output"][]) => {
+const tokenText = (known: string, quantities: StatisticsPage["current"]["totals"]["tokens"]["output"][]) => {
   const state = tokenValueState(known, quantities);
   return state.known === null ? unavailable()
     : `${integer(state.known)}${state.partial ? ` · ${t("homeStats.partial")}` : ""}`;
 };
-const sourceAmounts = computed(() => Object.entries(props.page.money.totals.by_currency)
-  .sort(([left], [right]) => left.localeCompare(right))
-  .filter(([, value]) => value.source_known_count > 0)
-  .map(([currency, value]) => formatPicoAmountString(value.source_known_picos, currency) ?? unavailable()));
+const sourceAmounts=computed(()=>Object.entries(selectedMoney(props.page.current.totals,props.page.metric).source_picos).sort(([a],[b])=>a.localeCompare(b)).map(([currency,amount])=>formatPicoAmountString(amount,currency) ?? unavailable()));
 const summary = computed(() => {
   const page = props.page;
   if (props.kind === "request") return [
-    [t("homeStats.requests"), integer(page.request.total_count)],
-    [t("homeStats.success"), integer(page.request.success_count)],
-    [t("homeStats.failureIncludesCancelled"), integer(page.request.failure_count)],
+    [t("homeStats.requests"), integer(page.current.totals.requests.total)],
+    [t("homeStats.success"), integer(page.current.totals.requests.success)],
+    [t("homeStats.failureIncludesCancelled"), integer((page.current.totals.requests.error+page.current.totals.requests.cancelled))],
   ];
   if (props.kind === "token") return [
-    [t("usageStatistics.totalTokens"), tokenText(page.token.total_known_lower_bound, [page.token.uncached_input, page.token.cache_write_input, page.token.cache_read_input, page.token.output])],
-    [t("homeStats.totalInput"), tokenText(page.token.input_known_lower_bound, [page.token.uncached_input, page.token.cache_write_input, page.token.cache_read_input])],
-    [t("homeStats.output"), tokenText(page.token.output.known_sum, [page.token.output])],
-    [t("homeStats.cacheRead"), tokenText(page.token.cache_read_input.known_sum, [page.token.cache_read_input])],
-    [t("homeStats.cacheWrite"), tokenText(page.token.cache_write_input.known_sum, [page.token.cache_write_input])],
+    [t("usageStatistics.totalTokens"), tokenText(page.current.totals.tokens.total_known_lower_bound, [page.current.totals.tokens.uncached_input, page.current.totals.tokens.cache_write_input, page.current.totals.tokens.cache_read_input, page.current.totals.tokens.output])],
+    [t("homeStats.totalInput"), tokenText(page.current.totals.tokens.input_known_lower_bound, [page.current.totals.tokens.uncached_input, page.current.totals.tokens.cache_write_input, page.current.totals.tokens.cache_read_input])],
+    [t("homeStats.output"), tokenText(page.current.totals.tokens.output.known_sum, [page.current.totals.tokens.output])],
+    [t("homeStats.cacheRead"), tokenText(page.current.totals.tokens.cache_read_input.known_sum, [page.current.totals.tokens.cache_read_input])],
+    [t("homeStats.cacheWrite"), tokenText(page.current.totals.tokens.cache_write_input.known_sum, [page.current.totals.tokens.cache_write_input])],
   ];
   return [
-    [t("homeStats.knownUsd"), page.money.totals.usd_known_count === 0 && !page.money.totals.complete ? unavailable() : money(page.money.totals.known_usd_picos)],
-    [t("homeStats.coverage"), page.money.totals.complete ? t("homeStats.complete") : t("homeStats.partial")],
+    [t("homeStats.knownUsd"), selectedMoney(page.current.totals,page.metric).known_usd_components === 0 && !selectedMoney(page.current.totals,page.metric).complete ? unavailable() : money(selectedMoney(page.current.totals,page.metric).known_usd_picos)],
+    [t("homeStats.coverage"), selectedMoney(page.current.totals,page.metric).complete ? t("homeStats.complete") : t("homeStats.partial")],
   ];
 });
-const labels = computed(() => props.page.trend.map(({ bucket }) => `${bucket.local_start} (${bucket.utc_offset_seconds >= 0 ? "+" : ""}${bucket.utc_offset_seconds / 3600}h)`));
+const labels = computed(() => props.page.current.trend.map(({ bucket }) => `${bucket.local_start} (${bucket.utc_offset_seconds >= 0 ? "+" : ""}${bucket.utc_offset_seconds / 3600}h)`));
 const lines = computed<Line[]>(() => {
-  const trend = props.page.trend;
+  const trend = props.page.current.trend;
   if (props.kind === "request") {
     const series = requestTrendSeries(trend);
     return [
-      { name: t("homeStats.requests"), values: series.total, exact: (index) => integer(trend[index]?.request.total_count ?? 0) },
-      { name: t("homeStats.success"), values: series.success, exact: (index) => integer(trend[index]?.request.success_count ?? 0) },
-      { name: t("homeStats.failureIncludesCancelled"), values: series.failure, exact: (index) => integer(trend[index]?.request.failure_count ?? 0) },
+      { name: t("homeStats.requests"), values: series.total, exact: (index) => integer(trend[index]?.totals.requests.total ?? 0) },
+      { name: t("homeStats.success"), values: series.success, exact: (index) => integer(trend[index]?.totals.requests.success ?? 0) },
+      { name: t("homeStats.failureIncludesCancelled"), values: series.failure, exact: (index) => integer((trend[index]?.totals.requests.error ?? 0)+(trend[index]?.totals.requests.cancelled ?? 0)) },
     ];
   }
   if (props.kind === "token") {
     const series = tokenTrendSeries(trend);
     const line = (name: string, values: (number | null)[], key: "uncached_input" | "cache_read_input" | "cache_write_input" | "output"): Line => ({
-      name, values, exact: (index) => trend[index] ? tokenText(trend[index].token[key].known_sum, [trend[index].token[key]]) : unavailable(),
+      name, values, exact: (index) => trend[index] ? tokenText(trend[index].totals.tokens[key].known_sum, [trend[index].totals.tokens[key]]) : unavailable(),
     });
     return [
       line(t("homeStats.uncachedInput"), series.uncached, "uncached_input"),
@@ -70,9 +69,9 @@ const lines = computed<Line[]>(() => {
     ];
   }
   return [{
-    name: t("homeStats.knownUsd"), values: moneyTrendSeries(trend),
+    name: t("homeStats.knownUsd"), values: moneyTrendSeries(trend,props.page.metric),
     exact: (index) => {
-      const value = trend[index]?.money;
+      const value = trend[index] ? selectedMoney(trend[index].totals,props.page.metric) : undefined;
       if (!value || value.usd_value_picos === null) return unavailable();
       const exact = exactMoneyTooltip(value) ?? unavailable();
       return value.complete ? exact : `${exact} · ${t("homeStats.partial")}`;
@@ -87,7 +86,7 @@ const chartOption = computed<EChartsOption>(() => ({
     formatter: (params: unknown) => {
       const items = (Array.isArray(params) ? params : [params]) as { dataIndex?: number }[];
       const index = items[0]?.dataIndex ?? -1;
-      return index < 0 || index >= props.page.trend.length ? ""
+      return index < 0 || index >= props.page.current.trend.length ? ""
         : [labels.value[index], ...lines.value.map((line) => `${line.name}: ${line.exact(index)}`)].join("\n");
     },
   },
@@ -97,36 +96,14 @@ const chartOption = computed<EChartsOption>(() => ({
   yAxis: { type: "value", min: 0, axisLabel: { color: "#6b7280" }, splitLine: { lineStyle: { color: "#e5e7eb", type: "dashed" } } },
   series: lines.value.map((line) => ({ name: line.name, type: "line" as const, showSymbol: false, connectNulls: false, data: line.values, lineStyle: { width: 2 } })),
 }));
-const identity = (row: { stable_id: number; provider_name: string | null; name: string; deleted: boolean }) => ({
-  id: row.stable_id, label: `${row.provider_name ? `${row.provider_name} / ` : ""}${row.name}`, deleted: row.deleted,
-});
-const partial = (coverage: { unknown_amount_count: number; missing_fx_count: number; unclassified_count: number; pending_projection_count: number }) =>
-  coverage.unknown_amount_count > 0 || coverage.missing_fx_count > 0 || coverage.unclassified_count > 0 || coverage.pending_projection_count > 0;
-const rows = computed((): { combination: RankRow[]; user: RankRow[] } => {
-  const ranks = props.page.ranks;
-  if (props.kind === "request") {
-    const map = (row: typeof ranks.request.combination_count[number]): RankRow => ({
-      ...identity(row), partial: false, display: integer(row.request.total_count), value: String(row.request.total_count),
-    });
-    return { combination: ranks.request.combination_count.map(map), user: ranks.request.user_count.map(map) };
-  }
-  if (props.kind === "token") {
-    const map = (row: typeof ranks.token.combination[number]): RankRow => {
-      const token = row.token;
-      const state = tokenValueState(token.total_known_lower_bound, [token.uncached_input, token.cache_write_input, token.cache_read_input, token.output]);
-      return { ...identity(row), partial: state.partial, display: state.known === null ? unavailable() : integer(state.known), value: token.total_known_lower_bound };
-    };
-    return { combination: ranks.token.combination.map(map), user: ranks.token.user.map(map) };
-  }
-  const map = (row: typeof ranks.money.combination[number]): RankRow => ({
-    ...identity(row), partial: partial(row.coverage), display: money(row.coverage.known_usd_picos), value: row.coverage.known_usd_picos,
-  });
-  return { combination: ranks.money.combination.map(map), user: ranks.money.user.map(map) };
-});
-const rankGroups = computed(() => [
-  { key: "combination", title: t("usageStatistics.combinationTop"), rows: rows.value.combination },
-  { key: "user", title: t("usageStatistics.userTop"), rows: rows.value.user },
-]);
+const rows=computed<RankRow[]>(()=>props.page.models.items.map(row=>{
+  const token=row.current.tokens;const amount=selectedMoney(row.current,props.page.metric);
+  const identity={id:modelRowIdentity(row),label:row.name ?? (row.group.id ? `#${row.group.id}` : t(`usageStatistics.groupKinds.${row.group.kind}`)),query:Object.fromEntries(recordDrilldownQuery(props.page,row.group)),deleted:false};
+  if(props.kind==="request") return {...identity,partial:false,display:integer(row.current.requests.total),value:String(row.current.requests.total)};
+  if(props.kind==="token") {const state=tokenValueState(token.total_known_lower_bound,[token.uncached_input,token.cache_write_input,token.cache_read_input,token.output]);return {...identity,partial:state.partial,display:state.known===null ? unavailable() : integer(state.known),value:token.total_known_lower_bound};}
+  return {...identity,partial:!amount.complete,display:amount.known_usd_components===0 && !amount.complete ? unavailable() : money(amount.known_usd_picos),value:amount.known_usd_picos};
+}));
+const rankGroups=computed(()=>[{key:"models",title:t("usageStatistics.modelsOrdered",{order:t(`usageStatistics.orders.${props.page.models.order}`)}),rows:rows.value}]);
 function rankWidth(value: string, group: RankRow[]): string {
   const max = group.reduce((current, row) => BigInt(row.value) > current ? BigInt(row.value) : current, 0n);
   if (max === 0n) return "0%";
@@ -146,11 +123,7 @@ function rankWidth(value: string, group: RankRow[]): string {
           <span v-for="(value, index) in sourceAmounts" :key="index">{{ value }}</span>
         </div>
       </div>
-      <div v-if="kind === 'money'" class="flex flex-wrap gap-1" :aria-label="t('homeStats.moneyMetric')">
-        <Button v-for="metric in (['VALUATION', 'COST', 'WALLET_DEBIT'] as const)" :key="metric" size="sm" :variant="page.money.metric === metric ? 'default' : 'outline'" @click="emit('metric', metric)">
-          {{ t(`usageStatistics.metrics.${metric}`) }}
-        </Button>
-      </div>
+
     </div>
     <div class="grid min-w-0 gap-4 xl:grid-cols-3">
       <div class="min-w-0 rounded-lg border border-border bg-white p-3" data-usage-trend>
@@ -162,7 +135,7 @@ function rankWidth(value: string, group: RankRow[]): string {
         <ol v-if="group.rows.length" class="mt-3 max-h-64 space-y-3 overflow-y-auto">
           <li v-for="(row, index) in group.rows" :key="row.id" class="min-w-0">
             <div class="flex min-w-0 justify-between gap-2 text-xs">
-              <span class="min-w-0 truncate" :title="row.label">{{ index + 1 }}. {{ row.label }}<span v-if="row.deleted" class="ml-1 text-muted-foreground">{{ t('homeStats.deleted') }}</span></span>
+              <RouterLink :to="{name:RouteName.Record,query:row.query}" class="min-w-0 break-words underline-offset-4 hover:underline focus-visible:underline">{{ page.models.offset + index + 1 }}. {{ row.label }}<span v-if="row.deleted" class="ml-1 text-muted-foreground">{{ t('homeStats.deleted') }}</span></RouterLink>
               <span class="shrink-0 font-medium tabular-nums">{{ row.display }}<span v-if="row.partial" class="ml-1 text-muted-foreground">{{ t('homeStats.partial') }}</span></span>
             </div>
             <div class="mt-1 h-1.5 overflow-hidden rounded-full bg-muted"><div class="h-full rounded-full bg-gray-700" :style="{ width: rankWidth(row.value, group.rows) }" /></div>

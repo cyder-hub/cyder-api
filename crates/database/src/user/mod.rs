@@ -3,6 +3,11 @@
 
 use std::str::FromStr;
 
+use crate::operation_audit::{
+    DatabaseMutationAudit,
+    mutation::{MutationAudit, append_mutation_audit},
+};
+use cyder_domain::operation_audit::{AuditSummary, OperationKind, OperationTarget};
 use cyder_domain::{
     credit::{
         AccountCurrency, CreditAmountError, CreditBalanceProjection, CreditLedgerError,
@@ -34,7 +39,10 @@ pub use key::{
 };
 pub use request::{UserRequestAttribution, UserResourceCounts};
 pub use search::{UserSearch, UserSearchPage};
-pub use wallet::{UserWalletAdjustmentInput, UserWalletAdjustmentResult, UserWalletRepository};
+pub use wallet::{
+    AuditedUserWalletAdjustmentResult, UserWalletAdjustmentInput, UserWalletAdjustmentResult,
+    UserWalletRepository,
+};
 
 pub struct UserRepository;
 
@@ -374,6 +382,7 @@ impl UserRepository {
             .await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn update(
         database: &DatabaseRuntime,
         user_id: i64,
@@ -381,11 +390,21 @@ impl UserRepository {
         now: i64,
         draft: UserUpdateDraft,
     ) -> Result<UserUpdateResult, UserRepositoryError> {
-        Self::update_internal(database, user_id, expected_revision, now, draft, false).await
+        Self::update_internal(
+            database,
+            user_id,
+            expected_revision,
+            now,
+            draft,
+            false,
+            MutationAudit::HistoricalFixture,
+        )
+        .await
     }
 
     /// Use for production disable operations so the policy write, credential
     /// epoch rotation, and session revocation commit together.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn update_with_auth_revocation(
         database: &DatabaseRuntime,
         user_id: i64,
@@ -393,16 +412,46 @@ impl UserRepository {
         now: i64,
         draft: UserUpdateDraft,
     ) -> Result<UserUpdateResult, UserRepositoryError> {
-        Self::update_internal(database, user_id, expected_revision, now, draft, true).await
+        Self::update_internal(
+            database,
+            user_id,
+            expected_revision,
+            now,
+            draft,
+            true,
+            MutationAudit::HistoricalFixture,
+        )
+        .await
     }
 
-    async fn update_internal(
+    pub async fn update_authenticated_audited(
+        database: &DatabaseRuntime,
+        user_id: i64,
+        expected_revision: i64,
+        now: i64,
+        draft: UserUpdateDraft,
+        audit: DatabaseMutationAudit,
+    ) -> Result<UserUpdateResult, UserRepositoryError> {
+        Self::update_internal(
+            database,
+            user_id,
+            expected_revision,
+            now,
+            draft,
+            true,
+            MutationAudit::Required(audit),
+        )
+        .await
+    }
+
+    pub(crate) async fn update_internal(
         database: &DatabaseRuntime,
         user_id: i64,
         expected_revision: i64,
         now: i64,
         draft: UserUpdateDraft,
         auth_revocation: bool,
+        audit: MutationAudit,
     ) -> Result<UserUpdateResult, UserRepositoryError> {
         if user_id <= 0 {
             return Err(UserRepositoryError::InvalidUser(UserError::InvalidId));
@@ -470,6 +519,13 @@ impl UserRepository {
                                 &mut *conn,
                             ).await?;
                         }
+                        audit.require(OperationKind::UserUpdate, OperationTarget::User { id: state.id }, Some(state.revision))?;
+                        audit.require_summary(&AuditSummary::User {
+                            is_enabled: Some(state.is_enabled), role: None,
+                            limits_changed: user.state().rate_limit_rpm != state.rate_limit_rpm || user.state().max_concurrent_requests != state.max_concurrent_requests,
+                            credential_revision: None,
+                        })?;
+                        append_mutation_audit!(conn, audit);
                         Ok(UserUpdateResult { user: next, reenabled })
                         }).await
                     })

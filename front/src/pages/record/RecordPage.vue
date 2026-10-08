@@ -3,6 +3,7 @@
     <div ref="listScrollElement" class="app-page-shell app-page-shell--fill min-h-0 flex-1 overflow-y-auto" data-record-scroll-root @scroll.passive="rememberScroll">
       <div class="app-section app-section--fill min-h-full gap-4 sm:gap-6">
         <PageHeader :title="t('recordPage.title')" />
+        <Button v-if="statisticsBacklink" as-child variant="outline" class="self-start" data-statistics-backlink><RouterLink :to="{name:RouteName.UsageStatistics,query:statisticsBacklink}">{{ t('operationsStatistics.backToStatistics') }}</RouterLink></Button>
         <RecordFilters
           :filters="draftFilters"
           :applied-filters="store.filters"
@@ -23,7 +24,9 @@
           @update-user-search="userSearch = $event"
           @search-users="fetchUserOptions(true)"
           @more-users="fetchUserOptions(false)"
-        />
+        >
+          <template #key-filter><OperationsHistoryFilter kind="API_KEY" :scope="recordHistoryScope" :selected="store.filters.api_key_id || undefined" @select="value=>applyDiscreteFilters({api_key_id:value ?? ''})" /></template>
+        </RecordFilters>
         <RecordTable
           :records="records"
           :loading="loading"
@@ -81,11 +84,15 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter, type LocationQueryRaw } from "vue-router";
 import PageHeader from "@/components/PageHeader.vue";
+import { Button } from "@/components/ui/button";
+import OperationsHistoryFilter from "@/components/OperationsHistoryFilter.vue";
+import { RouteName } from "@/router/route-names";
+import { statisticsBacklinkQuery } from "@/utils/operationsStatisticsPresentation";
 import * as recordService from "@/services/records";
 import * as providerService from "@/services/providers";
 import * as modelService from "@/services/models";
 import * as logicalModelService from "@/services/logicalModels";
-import { getStatisticsContext } from "@/services/statistics";
+import { getOperationsStatisticsOptions } from "@/services/statistics";
 import { toastController } from "@/services/uiFeedback";
 import { normalizeError } from "@/utils/error";
 import { downloadManagerArtifact } from "@/services/managerArtifactRuntime";
@@ -112,6 +119,7 @@ import {
   buildRecordTabQuery,
   mergeRecordFiltersIntoQuery,
   parseRecordRouteState,
+  buildOperationsHistoryScope,
   recordListRouteMatches,
   type PayloadRouteStage,
   type RecordTab,
@@ -122,6 +130,8 @@ import type { FilterOption, RecordFilters as RecordFilterState } from "./types";
 const { t } = useI18n();
 const route = useRoute();
 const router = useRouter();
+const statisticsBacklink=computed(()=>statisticsBacklinkQuery(route.query.statistics_scope));
+const recordHistoryScope=computed(()=>buildOperationsHistoryScope(parseRecordRouteState(route.query).filters));
 const authStore = useAuthStore();
 const listScrollElement = ref<HTMLElement | null>(null);
 const advancedFiltersOpen = ref(false);
@@ -147,13 +157,16 @@ async function fetchUserOptions(reset: boolean) {
   const controller = new AbortController();
   userOptionRequest = controller;
   try {
-    const result = await getStatisticsContext({ entity_kind: "USER", search: userSearch.value.trim(), offset: reset ? 0 : userNextOffset.value ?? 0, limit: 100 }, controller.signal);
+    const result = await getOperationsStatisticsOptions({
+      ...recordHistoryScope.value,
+      kind:"USER",search:userSearch.value.trim(),page:{offset:reset ? 0 : userNextOffset.value ?? 0,limit:100},
+    },controller.signal);
     if (controller.signal.aborted) return;
-    const items = result.options.items.map((user) => ({ value: String(user.id), label: user.name }));
+    const items = result.items.map((user) => ({ value:user.id,label:user.name ?? `#${user.id}` }));
     filterOptions.users = reset ? items : [...filterOptions.users, ...items];
-    userNextOffset.value = result.options.next_offset;
-    const selected = Number(parseRecordRouteState(route.query).filters.user_id);
-    if (selected > 0 && !filterOptions.users.some((option) => option.value === String(selected))) {
+    userNextOffset.value=result.offset+result.items.length<result.total ? result.offset+result.items.length : null;
+    const selected = parseRecordRouteState(route.query).filters.user_id;
+    if (selected && !filterOptions.users.some((option) => option.value === String(selected))) {
       filterOptions.users.unshift({ value: String(selected), label: `#${selected}` });
     }
   } catch (cause) {
@@ -375,6 +388,7 @@ watch(() => route.query, async () => {
   await normalizeRoute();
   await applyRouteState();
 });
+watch(()=>JSON.stringify(recordHistoryScope.value),()=>{void fetchUserOptions(true);});
 watch(() => payload.metadata.value, (metadata) => { if (metadata) payloadAnalysis.reconcileMetadata(metadata); });
 watch(() => authStore.lifecycle, (lifecycle) => {
   if (lifecycle === "anonymous") {

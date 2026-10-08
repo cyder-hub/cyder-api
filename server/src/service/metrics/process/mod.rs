@@ -1,5 +1,6 @@
 mod entity;
 mod labels;
+mod operations;
 mod reconciliation;
 mod runtime;
 
@@ -23,6 +24,7 @@ use labels::{
 pub(crate) use labels::{
     EntityMetricFamily, RecordingComponent, RecordingFailureReason, ScrapeResult,
 };
+pub(crate) use operations::NotificationChannel;
 use prometheus_client::{
     encoding::text::encode,
     metrics::{counter::Counter, family::Family, gauge::Gauge, histogram::Histogram},
@@ -68,6 +70,7 @@ fn request_duration_histogram() -> Histogram {
 
 #[derive(Debug)]
 struct ProcessMetricsInner {
+    operations: operations::OperationsMetrics,
     process_start_time_seconds: Gauge,
     prometheus_scrapes: CounterFamily<ScrapeLabels>,
     entity_budget_exceeded: GaugeFamily<EntityBudgetLabels>,
@@ -101,6 +104,7 @@ impl ProcessMetricsInner {
             entity_budget_overflows.clone(),
         ));
         let inner = Self {
+            operations: operations::OperationsMetrics::default(),
             process_start_time_seconds: Gauge::default(),
             prometheus_scrapes: Family::default(),
             entity_budget_exceeded,
@@ -141,6 +145,7 @@ impl ProcessMetricsInner {
     }
 
     fn register(&self, registry: &mut Registry) {
+        self.operations.register(registry);
         registry.register_with_unit(
             "process_start_time",
             "Unix timestamp when this process metrics registry was created",
@@ -1131,6 +1136,16 @@ mod tests {
     }
 
     fn observe_every_fixed_family(metrics: &ProcessMetrics) {
+        metrics.observe_operations_rule(
+            cyder_domain::operations::RuleKind::UpstreamAvailability,
+            cyder_domain::operations::RuleEvaluation {
+                observation: cyder_domain::operations::ObservationState::Fresh,
+                verdict: cyder_domain::operations::RuleVerdict::Healthy,
+                trigger_hold_ms: 0,
+                recovery_hold_ms: 0,
+                permanent_gap: false,
+            },
+        );
         let inner = metrics.inner.as_ref().expect("metrics should be enabled");
         inner
             .prometheus_scrapes
@@ -1304,6 +1319,21 @@ mod tests {
         observe_every_fixed_family(&metrics);
         let body = metrics.encode_for_test();
         let expected_types = [
+            ("operations_rule_evaluations", "counter"),
+            ("operations_notification_admissions", "counter"),
+            ("operations_notification_attempts", "counter"),
+            ("operations_delivery_senders_active", "gauge"),
+            ("operations_notification_queue_pending", "gauge"),
+            ("operations_notification_queue_dispatching", "gauge"),
+            ("operations_notification_queue_snapshot_known", "gauge"),
+            (
+                "operations_notification_queue_observed_timestamp_seconds",
+                "gauge",
+            ),
+            (
+                "operations_notification_oldest_pending_timestamp_seconds",
+                "gauge",
+            ),
             ("process_start_time_seconds", "gauge"),
             ("prometheus_scrapes", "counter"),
             ("prometheus_entity_budget_exceeded", "gauge"),
@@ -1441,7 +1471,7 @@ mod tests {
             body.lines()
                 .filter(|line| line.starts_with("# HELP "))
                 .count(),
-            21
+            30
         );
         assert!(!body.contains("_created"));
         assert_eq!(body.matches("# EOF\n").count(), 1);

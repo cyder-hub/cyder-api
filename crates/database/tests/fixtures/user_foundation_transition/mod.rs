@@ -2,6 +2,50 @@
 
 pub mod v19;
 
+/// Independent audit storage for frozen Manager authentication fixtures.
+/// These adjuncts do not register a current product migration prefix.
+pub async fn install_operation_audit_for_test(database: &cyder_database::TestDatabase) {
+    let sql = match database.backend() {
+        cyder_database::runtime::DatabaseBackendKind::Sqlite => {
+            include_str!("../../../migrations/sqlite_r102/2026-10-02-090000_operation_audit/up.sql")
+        }
+        cyder_database::runtime::DatabaseBackendKind::Postgres => include_str!(
+            "../../../migrations/postgres_r102/2026-10-02-090000_operation_audit/up.sql"
+        ),
+    };
+    database.execute_batch(sql).await.expect("audit fixture");
+}
+
+/// Current projection tables over a deliberately frozen source fixture.
+/// Only rebuildable projections reset; User/financial facts and auth remain.
+pub async fn install_current_statistics_for_test(database: &cyder_database::TestDatabase) {
+    let sql = match database.backend() {
+        cyder_database::runtime::DatabaseBackendKind::Sqlite => concat!(
+            include_str!(
+                "../../../migrations/sqlite_r102/2026-10-01-130000_self_statistics/up.sql"
+            ),
+            "\n",
+            include_str!(
+                "../../../migrations/sqlite_r102/2026-10-03-100000_operations_statistics/up.sql"
+            )
+        ),
+        cyder_database::runtime::DatabaseBackendKind::Postgres => concat!(
+            include_str!(
+                "../../../migrations/postgres_r102/2026-10-01-130000_self_statistics/up.sql"
+            ),
+            "\n",
+            include_str!(
+                "../../../migrations/postgres_r102/2026-10-03-100000_operations_statistics/up.sql"
+            )
+        ),
+    };
+    database
+        .execute_batch(sql)
+        .await
+        .expect("current statistics fixture");
+    database.use_installed_statistics_epoch_for_test();
+}
+
 /// Current V20 adjunct dependency for tests deliberately retaining their
 /// frozen 17-step accounting baseline. Production never probes or adapts it.
 pub async fn install_sensitive_content_for_test(database: &cyder_database::TestDatabase) {

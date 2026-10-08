@@ -250,6 +250,8 @@ pub struct CatalogPricingAdjustmentResolution {
 }
 
 pub struct CatalogService {
+    #[cfg(feature = "test-support")]
+    models_catalog_sync_failure_once: std::sync::atomic::AtomicBool,
     database: Arc<DatabaseRuntime>,
     pricing_schedule_runtime:
         tokio::sync::Mutex<HashMap<i64, pricing_schedule::ScheduleCacheEntry>>,
@@ -382,6 +384,8 @@ impl CatalogService {
 
         Self {
             database,
+            #[cfg(feature = "test-support")]
+            models_catalog_sync_failure_once: std::sync::atomic::AtomicBool::new(false),
             pricing_schedule_runtime: tokio::sync::Mutex::new(HashMap::new()),
             pricing_schedule_write_locks: tokio::sync::Mutex::new(HashMap::new()),
             pricing_publication_gate: Arc::new(tokio::sync::RwLock::new(())),

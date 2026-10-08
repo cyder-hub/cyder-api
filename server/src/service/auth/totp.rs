@@ -1,3 +1,5 @@
+use super::self_security::SelfSecurityIdentity;
+use cyder_domain::operation_audit::OperationKind;
 use std::{net::IpAddr, sync::Arc};
 
 use cyder_database::user_auth::{
@@ -52,9 +54,13 @@ pub(super) struct UserTotpSetupChallenge {
     secret: Arc<SensitiveSecret>,
     expires_at: i64,
     attempts: u8,
+    audit_identity: SelfSecurityIdentity,
+    operation_kind: OperationKind,
 }
 
 pub(crate) struct UserTotpSetupView {
+    pub access_guard:
+        Option<crate::service::operation_audit::sensitive_access::SensitiveAccessGuard>,
     pub challenge: Uuid,
     pub manual_secret: SensitiveSecret,
     pub otpauth_uri: SensitiveSecret,
@@ -134,6 +140,19 @@ impl AuthService {
         access_token: &str,
         approval: &UserReauthEvidence,
     ) -> Result<UserAuthTokenPair, UserSessionError> {
+        let service = self.clone();
+        let token = access_token.to_owned();
+        let approval = approval.clone();
+        tokio::spawn(async move { service.disable_user_totp_owned(&token, &approval).await })
+            .await
+            .unwrap_or(Err(UserSessionError::OutcomeUnknown))
+    }
+
+    async fn disable_user_totp_owned(
+        &self,
+        access_token: &str,
+        approval: &UserReauthEvidence,
+    ) -> Result<UserAuthTokenPair, UserSessionError> {
         let context = self
             .authorize_operation(access_token, UserReauthScope::TotpManage.operation())
             .await?;
@@ -149,32 +168,53 @@ impl AuthService {
             return Err(UserSessionError::Unavailable);
         }
         let (idle, absolute) = self.session_times(now)?;
-        let session_id = UserTotpRepository::disable(
-            &self.database,
-            DisableTotpInput {
-                user_id: context.user_id,
-                expected_epoch: context.credential_epoch.clone(),
-                expected_step: record.last_accepted_step,
-                current_session_id: context.session_id,
-                new_epoch: Uuid::new_v4().to_string(),
-                now_sec: now,
-                session: self.new_session(idle, absolute),
-            },
-        )
-        .await
-        .map_err(|error| match error {
-            cyder_database::user_auth::UserTotpRepositoryError::Conflict => {
-                UserSessionError::Invalid
-            }
-            _ => UserSessionError::Unavailable,
-        })?;
+        let credential = UserAuthRepository::load(&self.database, context.user_id)
+            .await
+            .map_err(|_| UserSessionError::Unavailable)?;
+        let identity =
+            SelfSecurityIdentity::from_context(&context, OperationKind::SelfTotpDisable)?;
+        let audit = identity.prepare(
+            &self.operation_audit,
+            OperationKind::SelfTotpDisable,
+            Some(credential.credential_revision().saturating_add(1)),
+            false,
+            true,
+        )?;
+        let session_id = self
+            .personal_repository_result(
+                &identity,
+                OperationKind::SelfTotpDisable,
+                UserTotpRepository::disable_with_audit_source(
+                    &self.database,
+                    DisableTotpInput {
+                        user_id: context.user_id,
+                        expected_epoch: context.credential_epoch.clone(),
+                        expected_step: record.last_accepted_step,
+                        current_session_id: context.session_id,
+                        new_epoch: Uuid::new_v4().to_string(),
+                        now_sec: now,
+                        session: self.new_session(idle, absolute),
+                    },
+                    audit.clone(),
+                )
+                .await,
+            )
+            .await
+            .map_err(|error| match error {
+                cyder_database::user_auth::UserTotpRepositoryError::Conflict => {
+                    UserSessionError::Invalid
+                }
+                _ => UserSessionError::Unavailable,
+            })?;
         self.invalidate_replaced_approvals(context.user_id, &context.credential_epoch);
         self.invalidate_replaced_totp_challenges(context.user_id, &context.credential_epoch);
+        self.personal_security_synchronized(&audit).await;
         let session = UserSessionRepository::get_owned(&self.database, context.user_id, session_id)
             .await
-            .map_err(|_| UserSessionError::Unavailable)?
-            .ok_or(UserSessionError::Unavailable)?;
+            .map_err(|_| UserSessionError::OutcomeUnknown)?
+            .ok_or(UserSessionError::OutcomeUnknown)?;
         self.issue_pair(&session, now)
+            .map_err(|_| UserSessionError::OutcomeUnknown)
     }
     pub(super) fn insert_totp_setup_challenge(
         &self,
@@ -184,6 +224,8 @@ impl AuthService {
         expected_step: Option<i64>,
         current_session_id: Option<i64>,
         source: IpAddr,
+        audit_identity: SelfSecurityIdentity,
+        operation_kind: OperationKind,
     ) -> Result<UserTotpSetupView, UserSessionError> {
         let now = (self.now)();
         let expires_at = now
@@ -215,6 +257,8 @@ impl AuthService {
                 secret,
                 expires_at,
                 attempts: 0,
+                audit_identity,
+                operation_kind,
             },
         );
         Ok(UserTotpSetupView {
@@ -222,6 +266,7 @@ impl AuthService {
             manual_secret: SensitiveSecret::new(provisioning.manual_secret().to_owned()),
             otpauth_uri: SensitiveSecret::new(provisioning.otpauth_uri().to_owned()),
             expires_in: CHALLENGE_TTL_SEC as u64,
+            access_guard: None,
         })
     }
 
@@ -245,17 +290,66 @@ impl AuthService {
             Some(record) if record.binding_version == "USER_V1" => Some(record.last_accepted_step),
             Some(_) => return Err(UserSessionError::Unavailable),
         };
-        self.insert_totp_setup_challenge(
+        let kind = if expected_step.is_some() {
+            OperationKind::SelfTotpReplace
+        } else {
+            OperationKind::SelfTotpEnroll
+        };
+        let identity = SelfSecurityIdentity::from_context(&context, kind)?;
+        // Persist issuance before generating a challenge or releasing seed bytes.
+        // Enrollment/replacement commits only when confirmation installs the seed.
+        let access_guard = match &identity {
+            SelfSecurityIdentity::Management(actor) => Some(
+                self.operation_audit
+                    .start_sensitive_access(
+                        actor,
+                        OperationKind::SelfTotpSecretIssue,
+                        cyder_domain::operation_audit::OperationTarget::User {
+                            id: context.user_id,
+                        },
+                        None,
+                        cyder_domain::operation_audit::OperationLinks::default(),
+                    )
+                    .await
+                    .map_err(|_| UserSessionError::Unavailable)?,
+            ),
+            SelfSecurityIdentity::OrdinaryUser(_) => None,
+        };
+        let mut view = self.insert_totp_setup_challenge(
             context.user_id,
             &context.username,
             context.credential_epoch,
             expected_step,
             Some(context.session_id),
             source,
-        )
+            identity,
+            kind,
+        )?;
+        view.access_guard = access_guard;
+        Ok(view)
     }
 
     pub(crate) async fn start_user_totp_recovery(
+        &self,
+        source: IpAddr,
+        username: &str,
+        password: &str,
+        recovery_code: &str,
+    ) -> Result<UserTotpSetupView, UserSessionError> {
+        let service = self.clone();
+        let username = username.to_owned();
+        let password = Zeroizing::new(password.to_owned());
+        let code = Zeroizing::new(recovery_code.to_owned());
+        tokio::spawn(async move {
+            service
+                .start_user_totp_recovery_owned(source, &username, &password, &code)
+                .await
+        })
+        .await
+        .unwrap_or(Err(UserSessionError::OutcomeUnknown))
+    }
+
+    async fn start_user_totp_recovery_owned(
         &self,
         source: IpAddr,
         username: &str,
@@ -302,6 +396,14 @@ impl AuthService {
                 return Err(UserSessionError::Invalid);
             }
         }
+        let identity = self.verified_recovery_identity(&verified).await?;
+        let audit = identity.prepare(
+            &self.operation_audit,
+            OperationKind::SelfTotpRecovery,
+            Some(verified.credential_revision),
+            false,
+            false,
+        )?;
         let setup = self.insert_totp_setup_challenge(
             verified.user_id,
             &cyder_domain::user::Username::parse(username)
@@ -310,17 +412,26 @@ impl AuthService {
             Some(record.last_accepted_step),
             None,
             source,
+            identity.clone(),
+            OperationKind::SelfTotpRecovery,
         )?;
         let row = row.expect("verified recovery row");
-        if let Err(error) = UserRecoveryRepository::consume_and_revoke(
-            &self.database,
-            verified.user_id,
-            &verified.credential_epoch,
-            &row.code_id,
-            &row.code_verifier,
-            now,
-        )
-        .await
+        if let Err(error) = self
+            .personal_repository_result(
+                &identity,
+                OperationKind::SelfTotpRecovery,
+                UserRecoveryRepository::consume_and_revoke_with_audit_source(
+                    &self.database,
+                    verified.user_id,
+                    &verified.credential_epoch,
+                    &row.code_id,
+                    &row.code_verifier,
+                    now,
+                    audit.clone(),
+                )
+                .await,
+            )
+            .await
         {
             self.totp_setup_challenges
                 .lock()
@@ -335,6 +446,7 @@ impl AuthService {
                 _ => Err(UserSessionError::Unavailable),
             };
         }
+        self.personal_security_synchronized(&audit).await;
         self.totp_success(source);
         Ok(setup)
     }
@@ -345,9 +457,34 @@ impl AuthService {
         challenge_id: Uuid,
         code: &str,
     ) -> Result<UserTotpSetupResult, UserSessionError> {
+        let service = self.clone();
+        let code = Zeroizing::new(code.to_owned());
+        tokio::spawn(async move {
+            service
+                .confirm_user_totp_setup_owned(source, challenge_id, &code)
+                .await
+        })
+        .await
+        .unwrap_or(Err(UserSessionError::OutcomeUnknown))
+    }
+
+    async fn confirm_user_totp_setup_owned(
+        &self,
+        source: IpAddr,
+        challenge_id: Uuid,
+        code: &str,
+    ) -> Result<UserTotpSetupResult, UserSessionError> {
         let now = (self.now)();
         self.totp_precheck(source, now)?;
-        let (user_id, credential_epoch, expected_step, current_session_id, secret) = {
+        let (
+            user_id,
+            credential_epoch,
+            expected_step,
+            current_session_id,
+            secret,
+            audit_identity,
+            kind,
+        ) = {
             let mut challenges = self
                 .totp_setup_challenges
                 .lock()
@@ -369,6 +506,8 @@ impl AuthService {
                 state.expected_step,
                 state.current_session_id,
                 Arc::clone(&state.secret),
+                state.audit_identity.clone(),
+                state.operation_kind,
             )
         };
         // Reject superseded or disabled challenges before generating and
@@ -432,40 +571,57 @@ impl AuthService {
             display_codes.push(SensitiveSecret::new(code.display().to_owned()));
         }
         let (idle, absolute) = self.session_times(now)?;
-        let session_id = UserTotpRepository::complete_setup(
-            &self.database,
-            CompleteTotpSetupInput {
-                user_id,
-                expected_epoch: credential_epoch.clone(),
-                expected_step,
-                current_session_id,
-                new_epoch: Uuid::new_v4().to_string(),
-                secret_ciphertext: encrypted.ciphertext().to_vec(),
-                secret_nonce: encrypted.nonce().to_vec(),
-                secret_format_version: encrypted.format_version(),
-                secret_key_fingerprint: encrypted.key_fingerprint().as_str().to_owned(),
-                accepted_step,
-                recovery_codes,
-                now_sec: now,
-                session: self.new_session(idle, absolute),
-            },
-        )
-        .await
-        .map_err(|error| match error {
-            cyder_database::user_auth::UserTotpRepositoryError::Conflict => {
-                UserSessionError::Invalid
-            }
-            _ => UserSessionError::Unavailable,
-        })?;
+        let audit = audit_identity.prepare(
+            &self.operation_audit,
+            kind,
+            Some(current.credential_revision().saturating_add(1)),
+            false,
+            true,
+        )?;
+        let session_id = self
+            .personal_repository_result(
+                &audit_identity,
+                kind,
+                UserTotpRepository::complete_setup_with_audit_source(
+                    &self.database,
+                    CompleteTotpSetupInput {
+                        user_id,
+                        expected_epoch: credential_epoch.clone(),
+                        expected_step,
+                        current_session_id,
+                        new_epoch: Uuid::new_v4().to_string(),
+                        secret_ciphertext: encrypted.ciphertext().to_vec(),
+                        secret_nonce: encrypted.nonce().to_vec(),
+                        secret_format_version: encrypted.format_version(),
+                        secret_key_fingerprint: encrypted.key_fingerprint().as_str().to_owned(),
+                        accepted_step,
+                        recovery_codes,
+                        now_sec: now,
+                        session: self.new_session(idle, absolute),
+                    },
+                    audit.clone(),
+                )
+                .await,
+            )
+            .await
+            .map_err(|error| match error {
+                cyder_database::user_auth::UserTotpRepositoryError::Conflict => {
+                    UserSessionError::Invalid
+                }
+                _ => UserSessionError::Unavailable,
+            })?;
         self.invalidate_replaced_approvals(user_id, &credential_epoch);
         self.invalidate_replaced_totp_challenges(user_id, &credential_epoch);
+        self.personal_security_synchronized(&audit).await;
         self.totp_success(source);
         let session = UserSessionRepository::get_owned(&self.database, user_id, session_id)
             .await
-            .map_err(|_| UserSessionError::Unavailable)?
-            .ok_or(UserSessionError::Unavailable)?;
+            .map_err(|_| UserSessionError::OutcomeUnknown)?
+            .ok_or(UserSessionError::OutcomeUnknown)?;
         Ok(UserTotpSetupResult {
-            tokens: self.issue_pair(&session, now)?,
+            tokens: self
+                .issue_pair(&session, now)
+                .map_err(|_| UserSessionError::OutcomeUnknown)?,
             recovery_codes: display_codes,
         })
     }

@@ -47,6 +47,9 @@ pub enum ManagerApiError {
         expected_revision: i64,
         actual_revision: i64,
     },
+    DiagnosticSettingsSaved {
+        revision: i64,
+    },
     DiagnosticApiKeyUnavailable {
         availability: crate::service::admin::model_diagnostics::DiagnosticApiKeyAvailability,
     },
@@ -66,6 +69,16 @@ pub enum ManagerApiError {
     ModelImportTooLarge,
     ModelBatchTooLarge,
     RuntimeSyncFailed(ManagerRuntimeSyncResource),
+    UserSavedResultUnavailable {
+        user_id: i64,
+        revision: i64,
+    },
+    UserCommandSavedResultUnavailable {
+        user_id: i64,
+        resource: crate::service::admin::user::UserSavedResource,
+        id: i64,
+        revision: i64,
+    },
     UserGroupRevisionConflict,
     UserGroupNameConflict,
     UserModelAccessRevisionConflict,
@@ -172,6 +185,9 @@ impl From<crate::service::user_keys::UserKeyCommandError> for ManagerApiError {
     fn from(error: crate::service::user_keys::UserKeyCommandError) -> Self {
         use crate::service::user_keys::UserKeyCommandError;
         match error {
+            UserKeyCommandError::Audit(_) => {
+                Self::StoreError(Some("operation evidence unavailable".into()))
+            }
             UserKeyCommandError::Policy(error) => error.into(),
             UserKeyCommandError::Repository(error) => Self::from(
                 crate::service::admin::user::UserAdminError::Repository(error),
@@ -180,10 +196,14 @@ impl From<crate::service::user_keys::UserKeyCommandError> for ManagerApiError {
             UserKeyCommandError::CommittedButUnpublished {
                 user_id,
                 key_id,
-                cause,
-            } => Self::StoreError(Some(format!(
-                "User {user_id} Key {key_id} committed without runtime publication: {cause}"
-            ))),
+                revision,
+                ..
+            } => Self::UserCommandSavedResultUnavailable {
+                user_id,
+                resource: crate::service::admin::user::UserSavedResource::Key,
+                id: key_id,
+                revision,
+            },
         }
     }
 }
@@ -195,6 +215,7 @@ impl From<crate::service::admin::user_group::UserGroupAdminError> for ManagerApi
         use cyder_database::user_group::UserGroupRepositoryError;
 
         match error {
+            UserGroupAdminError::AuditUnavailable(_) => Self::StoreError(None),
             UserGroupAdminError::Repository(error) => match error {
                 UserGroupRepositoryError::InvalidGroup(error) => {
                     Self::ParamInvalid(Some(error.to_string()))
@@ -337,10 +358,26 @@ impl From<crate::service::admin::user::UserAdminError> for ManagerApiError {
             }
         }
         match error {
+            UserAdminError::AuditUnavailable(_) => Self::StoreError(None),
+            UserAdminError::SavedUser { user_id, revision } => {
+                Self::UserSavedResultUnavailable { user_id, revision }
+            }
+            UserAdminError::SavedCommand {
+                user_id,
+                resource,
+                id,
+                revision,
+            } => Self::UserCommandSavedResultUnavailable {
+                user_id,
+                resource,
+                id,
+                revision,
+            },
             #[cfg(not(test))]
             UserAdminError::Credential(error) => {
                 use crate::service::auth::CredentialMutationError;
                 match error {
+                    CredentialMutationError::AuditUnavailable(_) => Self::StoreError(None),
                     CredentialMutationError::InvalidInput => {
                         Self::ParamInvalid(Some("invalid User creation input".into()))
                     }
@@ -363,8 +400,8 @@ impl From<crate::service::admin::user::UserAdminError> for ManagerApiError {
                     CredentialMutationError::Busy => {
                         Self::StoreError(Some("password hashing is busy".into()))
                     }
-                    CredentialMutationError::CommittedButUnpublished { .. }
-                    | CredentialMutationError::OutcomeUnknown { .. }
+                    CredentialMutationError::CommittedButUnpublished { user_id } => Self::UserSavedResultUnavailable { user_id, revision: 0 },
+                    CredentialMutationError::OutcomeUnknown { .. }
                     | CredentialMutationError::Unavailable => Self::StoreError(Some(
                         "credential mutation outcome requires inspection".into(),
                     )),
@@ -426,6 +463,10 @@ impl From<crate::service::admin::model_diagnostics::ModelDiagnosticsAdminError>
     fn from(error: crate::service::admin::model_diagnostics::ModelDiagnosticsAdminError) -> Self {
         use crate::service::admin::model_diagnostics::ModelDiagnosticsAdminError;
         match error {
+            ModelDiagnosticsAdminError::AuditUnavailable(_) => Self::StoreError(None),
+            ModelDiagnosticsAdminError::SavedSettings { revision } => {
+                Self::DiagnosticSettingsSaved { revision }
+            }
             ModelDiagnosticsAdminError::ApiKeyUnavailable(availability) => {
                 Self::DiagnosticApiKeyUnavailable { availability }
             }
@@ -447,6 +488,7 @@ impl From<crate::service::admin::rate_card::RateCardAdminError> for ManagerApiEr
         use crate::service::admin::rate_card::RateCardAdminError;
 
         match error {
+            RateCardAdminError::AuditUnavailable(_) => Self::StoreError(None),
             RateCardAdminError::InvalidInput(message) => Self::ParamInvalid(message),
             RateCardAdminError::NotFound(message) => Self::NotFound(message),
             RateCardAdminError::Contract(error) => Self::ParamInvalid(Some(error.to_string())),
@@ -469,6 +511,7 @@ impl From<crate::service::admin::pricing_schedule::PricingScheduleAdminError> fo
         use crate::service::admin::pricing_schedule::PricingScheduleAdminError;
         use cyder_database::pricing_schedule::PricingSchedulePersistenceError;
         match error {
+            PricingScheduleAdminError::AuditUnavailable(_) => Self::StoreError(None),
             PricingScheduleAdminError::Contract(
                 cyder_domain::cost::pricing_schedule::PricingScheduleError::RevisionConflict,
             ) => Self::PricingScheduleRevisionConflict,
@@ -648,6 +691,7 @@ impl From<crate::service::admin::provider::ProviderAdminError> for ManagerApiErr
 
         match error {
             ProviderAdminError::Persistence(error) => error.into(),
+            ProviderAdminError::AuditUnavailable(_) => Self::StoreError(None),
             ProviderAdminError::LogicalModelReferences {
                 provider_id,
                 references,
@@ -756,6 +800,8 @@ impl From<crate::service::metrics::MetricsError> for ManagerApiError {
         use crate::service::metrics::MetricsError;
 
         match error {
+            MetricsError::AuditUnavailable(_) => Self::StoreError(None),
+            MetricsError::CommandTask => Self::InternalServerError(None),
             MetricsError::Persistence(error) => error.into(),
             MetricsError::InvalidInput(message) => Self::ParamInvalid(message),
         }
@@ -787,6 +833,14 @@ impl IntoResponse for ManagerApiError {
                     "manager.runtime_sync_failed",
                     committed = true,
                     resource = runtime_sync_resource_name(resource),
+                );
+            }
+            ManagerApiError::UserSavedResultUnavailable { user_id, revision } => {
+                crate::warn_event!(
+                    "manager.user_saved_result_unavailable",
+                    user_id = user_id,
+                    revision = revision,
+                    committed = true
                 );
             }
             _ => {}
@@ -1034,6 +1088,15 @@ impl IntoResponse for ManagerApiError {
                 )
                     .into_response();
             }
+            ManagerApiError::DiagnosticSettingsSaved { revision } => {
+                return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({
+                    "code": 1236,
+                    "symbol": "MODEL_DIAGNOSTIC_SETTINGS_COMMITTED_RESULT_UNAVAILABLE",
+                    "msg": "diagnostic settings were saved; read current settings before another command",
+                    "committed": true,
+                    "resource": { "type": "DIAGNOSTIC_SETTINGS", "revision": revision },
+                }))).into_response();
+            }
             ManagerApiError::DiagnosticSettingsRevisionConflict {
                 expected_revision,
                 actual_revision,
@@ -1094,6 +1157,31 @@ impl IntoResponse for ManagerApiError {
                     })),
                 )
                     .into_response();
+            }
+            ManagerApiError::UserSavedResultUnavailable { user_id, revision } => {
+                return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"code":1547,"symbol":"USER_COMMITTED_RESULT_UNAVAILABLE","msg":"User command saved; read back current state before a new command","committed":true,"resource":{"type":"USER","id":user_id,"revision":revision}}))).into_response();
+            }
+            ManagerApiError::UserCommandSavedResultUnavailable {
+                user_id,
+                resource,
+                id,
+                revision,
+            } => {
+                use crate::service::admin::user::UserSavedResource;
+                let (code, symbol, kind) = match resource {
+                    UserSavedResource::Wallet => (
+                        1548,
+                        "USER_WALLET_COMMITTED_RESULT_UNAVAILABLE",
+                        "USER_WALLET",
+                    ),
+                    UserSavedResource::Plan => {
+                        (1549, "USER_PLAN_COMMITTED_RESULT_UNAVAILABLE", "USER_PLAN")
+                    }
+                    UserSavedResource::Key => {
+                        (1550, "USER_KEY_COMMITTED_RESULT_UNAVAILABLE", "USER_KEY")
+                    }
+                };
+                return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"code":code,"symbol":symbol,"msg":"User command saved; read back current state before a new command","committed":true,"resource":{"type":kind,"user_id":user_id,"id":id,"revision":revision}}))).into_response();
             }
             ManagerApiError::RuntimeSyncFailed(resource) => {
                 let resource = match resource {
@@ -1222,6 +1310,7 @@ fn simple_manager_error_response(error: ManagerApiError) -> Response {
             | ManagerApiError::ModelsCatalogUnavailable
             | ManagerApiError::ModelAvailabilityInvariant
             | ManagerApiError::DiagnosticSettingsRevisionConflict { .. }
+            | ManagerApiError::DiagnosticSettingsSaved { .. }
             | ManagerApiError::DiagnosticApiKeyUnavailable { .. }
             | ManagerApiError::DiagnosticPlanStale
             | ManagerApiError::DiagnosticCredentialInvalid { .. }
@@ -1236,6 +1325,8 @@ fn simple_manager_error_response(error: ManagerApiError) -> Response {
             | ManagerApiError::ModelDiscoveryTooLarge
             | ManagerApiError::ModelBatchTooLarge
             | ManagerApiError::ModelImportTooLarge
+            | ManagerApiError::UserSavedResultUnavailable { .. }
+            | ManagerApiError::UserCommandSavedResultUnavailable { .. }
             | ManagerApiError::RuntimeSyncFailed(_)
             | ManagerApiError::UserGroupRevisionConflict
             | ManagerApiError::UserGroupNameConflict
@@ -1727,5 +1818,18 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(body["code"], 0);
         assert_ne!(body["committed"], true);
+    }
+}
+
+impl From<crate::service::admin::model::ModelCommandError> for ManagerApiError {
+    fn from(error: crate::service::admin::model::ModelCommandError) -> Self {
+        match error {
+            crate::service::admin::model::ModelCommandError::InvalidInput(message) => {
+                Self::ParamInvalid(Some(message.into()))
+            }
+            crate::service::admin::model::ModelCommandError::AuditUnavailable => {
+                Self::InternalServerError(Some("operation audit unavailable".into()))
+            }
+        }
     }
 }

@@ -252,7 +252,8 @@ export function createProtectedManagerRequestGate(
         && ["get", "put"].includes((request.method ?? "get").toLowerCase());
       const diagnosticWrite = url === "/api/admin/model-diagnostics/settings"
         && !["get", "head"].includes((request.method ?? "get").toLowerCase());
-      if ((accountApi && !groupMembership) || url === "/api/admin/user-key-policy" || diagnosticWrite) {
+      const notificationSettings = /^\/api\/admin\/operations\/settings(?:\/|$)/.test(url);
+      if ((accountApi && !groupMembership) || url === "/api/admin/user-key-policy" || diagnosticWrite || notificationSettings) {
         throw new ManagerAuthorizationRequiredError();
       }
     }

@@ -24,19 +24,21 @@ pub(super) enum PersistenceShutdownPhase {
     RequestEvidenceFinalization,
     RequestRecordDrain,
     CostAnalysisRebuild,
+    OperationsOwners,
     PeriodicWorkers,
     DatabaseRuntime,
 }
 
 impl PersistenceShutdownPhase {
     #[cfg(test)]
-    pub(super) const ORDERED: [Self; 8] = [
+    pub(super) const ORDERED: [Self; 9] = [
         Self::RequestCleanup,
         Self::RequestArtifactReconciler,
         Self::RequestArtifactDrain,
         Self::RequestEvidenceFinalization,
         Self::RequestRecordDrain,
         Self::CostAnalysisRebuild,
+        Self::OperationsOwners,
         Self::PeriodicWorkers,
         Self::DatabaseRuntime,
     ];
@@ -49,6 +51,7 @@ impl PersistenceShutdownPhase {
             Self::RequestEvidenceFinalization => "request_evidence_finalization",
             Self::RequestRecordDrain => "request_record_drain",
             Self::CostAnalysisRebuild => "cost_analysis_rebuild",
+            Self::OperationsOwners => "operations_owners",
             Self::PeriodicWorkers => "periodic_workers",
             Self::DatabaseRuntime => "database_runtime",
         }
@@ -248,6 +251,37 @@ pub(super) async fn run(
         cost_analysis,
     );
     report.record(cost_analysis);
+
+    phase_started(lifecycle, PersistenceShutdownPhase::OperationsOwners);
+    let deadline = lifecycle.clamp_shutdown_deadline(
+        Instant::now()
+            + Duration::from_millis(
+                (cyder_domain::operations::ATTEMPT_DEADLINE_MS
+                    + cyder_domain::operations::EVALUATION_BUDGET_MS) as u64,
+            ),
+    );
+    let commands = lifecycle
+        .operations_control
+        .drain_commands_until(deadline)
+        .await;
+    let evaluation = app_state.operations_events().drain_until(deadline).await;
+    let delivery = app_state
+        .operations_delivery()
+        .cancel_and_join_until(deadline)
+        .await;
+    let operations = ComponentDrainReport {
+        completed: commands && evaluation && delivery,
+        completed_count: usize::from(commands) + usize::from(evaluation) + usize::from(delivery),
+        timed_out: !(commands && evaluation && delivery),
+        unfinished: usize::from(!commands) + usize::from(!evaluation) + usize::from(!delivery),
+        ..Default::default()
+    };
+    phase_completed(
+        lifecycle,
+        PersistenceShutdownPhase::OperationsOwners,
+        operations,
+    );
+    report.record(operations);
 
     phase_started(lifecycle, PersistenceShutdownPhase::PeriodicWorkers);
     let workers = ComponentDrainReport::from(

@@ -76,20 +76,9 @@
                 <span class="truncate">{{ $t(`providerEditPage.diagnostics.case.${row.item.case_id}`) }}</span>
                 <Badge :variant="row.status === 'SUCCEEDED' ? 'secondary' : 'outline'">{{ $t(`providerEditPage.diagnostics.execution.${row.status}`) }}</Badge>
               </summary>
-              <div class="mt-3 grid gap-2 text-xs text-gray-600 sm:grid-cols-4">
-                <span>{{ $t("providerEditPage.diagnostics.inputTokens") }}: {{ row.state?.result?.input_tokens ?? $t("common.notAvailable") }}</span>
-                <span>{{ $t("providerEditPage.diagnostics.outputTokens") }}: {{ row.state?.result?.output_tokens ?? $t("common.notAvailable") }}</span>
-                <span>{{ $t("providerEditPage.diagnostics.elapsed") }}: {{ row.state?.result ? `${row.state.result.elapsed_ms} ms` : $t("common.notAvailable") }}</span>
-                <span>{{ $t("providerEditPage.diagnostics.cost") }}: {{ rowCost(row) }}</span>
-              </div>
-              <div v-if="row.state?.result" class="mt-2 grid gap-2 text-xs text-gray-600 sm:grid-cols-2">
-                <span>{{ $t("providerEditPage.diagnostics.requestStatuses") }}: {{ row.state.result.request_statuses.join(", ") || $t("common.notAvailable") }}</span>
-                <span>{{ $t("providerEditPage.diagnostics.assertionStatus") }}: {{ $t(`providerEditPage.diagnostics.assertion.${row.state.result.assertion_status}`) }}</span>
-                <span>{{ $t("providerEditPage.diagnostics.persistenceStatuses") }}: {{ row.state.result.persistence_statuses.join(", ") || $t("common.notAvailable") }}</span>
-                <span>{{ $t("providerEditPage.diagnostics.billingConfirmation") }}: {{ $t(row.state.result.billing_confirmed ? "providerEditPage.diagnostics.confirmed" : "providerEditPage.diagnostics.unconfirmed") }}</span>
-              </div>
+              <DiagnosticResultFacts class="mt-3" :status="row.status" :result="row.state?.result" />
               <p v-if="row.item.exclusion_reason || row.state?.error || row.state?.result?.error" class="mt-2 break-words text-xs text-red-600">{{ row.item.exclusion_reason || row.state?.error || row.state?.result?.error }}</p>
-              <div v-if="row.state?.result?.request_ids.length" class="mt-2 flex flex-wrap gap-2"><RouterLink v-for="requestId in row.state.result.request_ids" :key="requestId" class="text-xs text-blue-700 underline" :to="{ name: RouteName.Record, query: { request_id: requestId, record_tab: 'overview' } }">{{ requestId }}</RouterLink></div>
+
             </details>
           </div>
         </section>
@@ -113,11 +102,9 @@
 </template>
 
 <script setup lang="ts">
-import { RouteName } from "@/router/route-names";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Loader2 } from "lucide-vue-next";
-import { RouterLink } from "vue-router";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -128,6 +115,7 @@ import { planModelDiagnostics } from "@/services/modelDiagnostics";
 import { confirm } from "@/services/uiFeedback";
 import type { ChannelApiDefinition, ChannelApiId, ChannelCredentialForm, ModelDiagnosticPlan } from "@/services/types";
 import type { LocalEditableModelItem, LocalProviderCredentialItem } from "../types";
+import DiagnosticResultFacts from "./DiagnosticResultFacts.vue";
 import { availableDiagnosticCases, formatDiagnosticPicos } from "../composables/diagnosticViewModel";
 import { diagnosticPlanItemId, type ModelDiagnosticsController } from "../composables/useModelDiagnostics";
 
@@ -265,15 +253,9 @@ const exclusionLabel = (reason: string | undefined) => {
 };
 const completedCount = computed(() => resultRows.value.filter((row) => !["PENDING", "RUNNING"].includes(row.status)).length);
 const costSummary = computed(() => {
-  const known = knownCostTotals.value.map((item) => formatDiagnosticPicos(item.amountPicos, item.currency)).join(" · ") || $t("common.notAvailable");
+  const known = knownCostTotals.value.map((item) => formatDiagnosticPicos(item.amountPicos, item.currency)).join(" · ") || $t("providerEditPage.diagnostics.unknownFact");
   return unknownCostCount.value ? `${known} · ${$t("providerEditPage.diagnostics.unknownCost", { count: unknownCostCount.value })}` : known;
 });
-const rowCost = (row: typeof resultRows.value[number]) => {
-  const result = row.state?.result;
-  if (!result) return $t("common.notAvailable");
-  const known = result.known_costs.map((item) => formatDiagnosticPicos(item.amount_picos, item.currency)).join(" · ") || $t("common.notAvailable");
-  return result.unknown_cost_request_count ? `${known} · ${$t("providerEditPage.diagnostics.unknownCost", { count: result.unknown_cost_request_count })}` : known;
-};
 
 const startRun = async (useDisplayedPreview: boolean) => {
   if (!canPreview.value || running.value || (useDisplayedPreview && !preview.value)) return;

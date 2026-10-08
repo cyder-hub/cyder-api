@@ -1,6 +1,12 @@
 use diesel::prelude::*;
 use thiserror::Error;
 
+use crate::operation_audit::{
+    DatabaseMutationAudit,
+    mutation::{MutationAudit, append_mutation_audit},
+};
+use cyder_domain::operation_audit::{AuditSummary, OperationId, OperationKind, OperationTarget};
+
 use crate::{
     DbResult, db_object,
     error::PersistenceError,
@@ -53,6 +59,12 @@ pub enum DiagnosticSettingsRepositoryError {
     Persistence(#[from] PersistenceError),
 }
 
+impl From<diesel::result::Error> for DiagnosticSettingsRepositoryError {
+    fn from(error: diesel::result::Error) -> Self {
+        PersistenceError::from(error).into()
+    }
+}
+
 pub struct DiagnosticSettingsRepository;
 
 impl DiagnosticSettingsRepository {
@@ -84,70 +96,92 @@ impl DiagnosticSettingsRepository {
             .map_err(Into::into)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn update(
         database: &DatabaseRuntime,
         expected_revision: i64,
         default_api_key_id: Option<i64>,
         updated_at: i64,
     ) -> Result<DiagnosticSettings, DiagnosticSettingsRepositoryError> {
+        Self::update_internal(
+            database,
+            expected_revision,
+            default_api_key_id,
+            updated_at,
+            MutationAudit::HistoricalFixture,
+        )
+        .await
+    }
+
+    pub async fn update_audited(
+        database: &DatabaseRuntime,
+        expected_revision: i64,
+        default_api_key_id: Option<i64>,
+        updated_at: i64,
+        audit: DatabaseMutationAudit,
+    ) -> Result<DiagnosticSettings, DiagnosticSettingsRepositoryError> {
+        Self::update_internal(
+            database,
+            expected_revision,
+            default_api_key_id,
+            updated_at,
+            MutationAudit::Required(audit),
+        )
+        .await
+    }
+
+    async fn update_internal(
+        database: &DatabaseRuntime,
+        expected_revision: i64,
+        default_api_key_id: Option<i64>,
+        updated_at: i64,
+        audit: MutationAudit,
+    ) -> Result<DiagnosticSettings, DiagnosticSettingsRepositoryError> {
         if expected_revision < 0 || updated_at < 0 || default_api_key_id.is_some_and(|id| id <= 0) {
             return Err(PersistenceError::ParamInvalid(Some(
-                "diagnostic settings update is invalid".to_string(),
+                "diagnostic settings update is invalid".into(),
             ))
             .into());
         }
-        let (changed, stored) = database
-            .run_db(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    async_db_execute!(connection as conn, {
-                        let changed = diesel_async::RunQueryDsl::execute(
-                            diesel::update(
-                                diagnostic_settings::table
-                                    .filter(diagnostic_settings::dsl::id.eq(SETTINGS_ID))
-                                    .filter(
-                                        diagnostic_settings::dsl::revision.eq(expected_revision),
-                                    ),
-                            )
-                            .set((
-                                diagnostic_settings::dsl::default_api_key_id.eq(default_api_key_id),
-                                diagnostic_settings::dsl::revision
-                                    .eq(diagnostic_settings::dsl::revision + 1),
-                                diagnostic_settings::dsl::updated_at.eq(updated_at),
-                            )),
-                            &mut **conn,
-                        )
-                        .await
-                        .map_err(|error| {
-                            PersistenceError::DatabaseFatal(Some(format!(
-                                "failed to update diagnostic settings: {error}"
-                            )))
-                        })?;
-                        let stored =
-                            diesel_async::RunQueryDsl::first::<StoredDiagnosticSettingsDb>(
-                                diagnostic_settings::table
-                                    .filter(diagnostic_settings::dsl::id.eq(SETTINGS_ID))
-                                    .select(StoredDiagnosticSettingsDb::as_select()),
-                                &mut **conn,
-                            )
-                            .await
-                            .map(StoredDiagnosticSettingsDb::from_db)
-                            .map_err(|error| {
-                                PersistenceError::DatabaseFatal(Some(format!(
-                                    "failed to reload diagnostic settings: {error}"
-                                )))
-                            })?;
-                        stored.into_domain().map(|stored| (changed, stored))
-                    })
-                })
+        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, {
+                use diesel_async::AsyncConnection;
+                conn.transaction::<DiagnosticSettings, DiagnosticSettingsRepositoryError, _>(async move |conn| {
+                    // Lock the actual singleton before CAS, reload and append.
+                    // It serializes both backends without changing this command's
+                    // existing revision increment for repeated selections.
+                    let locked = diesel_async::RunQueryDsl::execute(
+                        diesel::update(diagnostic_settings::table.filter(diagnostic_settings::dsl::id.eq(SETTINGS_ID)))
+                            .set(diagnostic_settings::dsl::updated_at.eq(diagnostic_settings::dsl::updated_at)),
+                        &mut *conn,
+                    ).await?;
+                    if locked != 1 { return Err(PersistenceError::InternalServerError(None).into()); }
+                    let current = diesel_async::RunQueryDsl::first::<StoredDiagnosticSettingsDb>(
+                        diagnostic_settings::table.filter(diagnostic_settings::dsl::id.eq(SETTINGS_ID))
+                            .select(StoredDiagnosticSettingsDb::as_select()), &mut *conn,
+                    ).await.map(StoredDiagnosticSettingsDb::from_db)?.into_domain()?;
+                    if current.revision != expected_revision {
+                        return Err(DiagnosticSettingsRepositoryError::RevisionConflict { expected_revision, actual_revision: current.revision });
+                    }
+                    let revision = expected_revision.checked_add(1).ok_or(DiagnosticSettingsRepositoryError::RevisionConflict { expected_revision, actual_revision: current.revision })?;
+                    let changed = diesel_async::RunQueryDsl::execute(
+                        diesel::update(diagnostic_settings::table.filter(diagnostic_settings::dsl::id.eq(SETTINGS_ID)).filter(diagnostic_settings::dsl::revision.eq(expected_revision)))
+                            .set((diagnostic_settings::dsl::default_api_key_id.eq(default_api_key_id), diagnostic_settings::dsl::revision.eq(revision), diagnostic_settings::dsl::updated_at.eq(updated_at))),
+                        &mut *conn,
+                    ).await?;
+                    if changed != 1 { return Err(DiagnosticSettingsRepositoryError::RevisionConflict { expected_revision, actual_revision: current.revision }); }
+                    let stored = diesel_async::RunQueryDsl::first::<StoredDiagnosticSettingsDb>(
+                        diagnostic_settings::table.filter(diagnostic_settings::dsl::id.eq(SETTINGS_ID)).select(StoredDiagnosticSettingsDb::as_select()), &mut *conn,
+                    ).await.map(StoredDiagnosticSettingsDb::from_db)?.into_domain()?;
+                    audit.require(OperationKind::DiagnosticSettingsUpdate, OperationTarget::DiagnosticSettings {}, Some(stored.revision))?;
+                    let consumer_key_id = stored.default_api_key_id.map(OperationId::new).transpose()
+                        .map_err(|_| PersistenceError::InternalServerError(None))?;
+                    audit.require_summary(&AuditSummary::DiagnosticSettings { consumer_key_id })?;
+                    append_mutation_audit!(conn, audit);
+                    Ok(stored)
+                }).await
             })
-            .await?;
-        if changed == 0 {
-            return Err(DiagnosticSettingsRepositoryError::RevisionConflict {
-                expected_revision,
-                actual_revision: stored.revision,
-            });
-        }
-        Ok(stored)
+        })).await
     }
 }
 

@@ -129,6 +129,10 @@ management_routes! {
         ("PUT", "/model-diagnostics/settings"),
     ],
     OperationsRead => [
+        ("GET", "/operations/events"),
+        ("GET", "/operations/events/{id}"),
+        ("GET", "/operations/deliveries"),
+        ("GET", "/operations/deliveries/{id}"),
         ("GET", "/provider/runtime/snapshot"),
         ("GET", "/request-evidence/runtime"),
         ("GET", "/request-artifacts/runtime"),
@@ -139,6 +143,7 @@ management_routes! {
         ("GET", "/request-records/{request_id}/artifacts/{artifact_kind}/content"),
         ("GET", "/request-records/{request_id}/diagnostics"),
         ("GET", "/statistics/context"),
+        ("POST", "/statistics/options"),
         ("POST", "/statistics/resolve-range"),
         ("POST", "/statistics/home"),
         ("POST", "/statistics/usage"),
@@ -150,6 +155,16 @@ management_routes! {
         ("POST", "/metrics/reconciliation/preview"),
         ("GET", "/cost-analysis/status"),
         ("GET", "/cost-analysis/usd-backfill"),
+    ],
+    OperationAuditRead => [
+        ("GET", "/operation-records"),
+        ("GET", "/operation-records/options"),
+        ("GET", "/operation-records/{id}"),
+    ],
+    OperationsEventManage => [
+        ("POST", "/operations/events/{id}/silence"),
+        ("POST", "/operations/events/{id}/unsilence"),
+        ("POST", "/operations/events/{id}/resend"),
     ],
     UserManagement => [
         ("GET", "/user"),
@@ -188,6 +203,9 @@ management_routes! {
         ("PUT", "/user-key-policy"),
     ],
     SystemGovernance => [
+        ("GET", "/operations/settings"),
+        ("PUT", "/operations/settings"),
+        ("POST", "/operations/settings/test"),
         ("POST", "/metrics/reconciliation/run"),
         ("POST", "/metrics/reconciliation/repair"),
         ("POST", "/cost-analysis/reconciliation/run"),

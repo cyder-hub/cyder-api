@@ -12,6 +12,9 @@ use thiserror::Error;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use super::self_security::SelfSecurityIdentity;
+use cyder_domain::operation_audit::OperationKind;
+
 use super::{
     AuthService, PasswordAuthenticatedUser, PasswordLoginError, UserMeView, UserReauthEvidence,
     UserReauthScope,
@@ -402,18 +405,49 @@ impl AuthService {
         access_token: &str,
         approval: &UserReauthEvidence,
     ) -> Result<usize, UserSessionError> {
+        let service = self.clone();
+        let access_token = access_token.to_owned();
+        let approval = approval.clone();
+        tokio::spawn(async move { service.logout_all_owned(&access_token, &approval).await })
+            .await
+            .unwrap_or(Err(UserSessionError::OutcomeUnknown))
+    }
+
+    async fn logout_all_owned(
+        &self,
+        access_token: &str,
+        approval: &UserReauthEvidence,
+    ) -> Result<usize, UserSessionError> {
         let context = self.validate_access(access_token).await?;
         if !approval.matches(&context, UserReauthScope::LogoutAll, (self.now)()) {
             return Err(UserSessionError::Forbidden);
         }
-        UserSessionRepository::revoke_all(
-            &self.database,
-            context.user_id,
-            (self.now)(),
-            "logout-all",
-        )
-        .await
-        .map_err(map_session_error)
+        let identity = SelfSecurityIdentity::from_context(&context, OperationKind::SelfLogoutAll)?;
+        let source = identity.prepare(
+            &self.operation_audit,
+            OperationKind::SelfLogoutAll,
+            None,
+            false,
+            false,
+        )?;
+        let revoked = self
+            .personal_repository_result(
+                &identity,
+                OperationKind::SelfLogoutAll,
+                UserSessionRepository::revoke_self_sessions(
+                    &self.database,
+                    context.user_id,
+                    context.session_id,
+                    context.credential_epoch,
+                    (self.now)(),
+                    source.clone(),
+                )
+                .await,
+            )
+            .await
+            .map_err(map_session_error)?;
+        self.personal_security_synchronized(&source).await;
+        Ok(revoked)
     }
 
     pub(crate) async fn change_own_password(
@@ -498,24 +532,44 @@ impl AuthService {
         let (idle, absolute) = self.session_times(now)?;
         let new_epoch = Uuid::new_v4().to_string();
         let new_session = self.new_session(idle, absolute);
-        let changed = UserAuthRepository::change_own_password(
-            &self.database,
-            context.user_id,
-            context.session_id,
-            current.credential_revision(),
-            new_verifier.to_string(),
-            new_epoch,
-            now,
-            new_session,
-        )
-        .await
-        .map_err(map_credential_error)?;
+        let identity =
+            SelfSecurityIdentity::from_context(&context, OperationKind::SelfPasswordChange)?;
+        let source = identity.prepare(
+            &self.operation_audit,
+            OperationKind::SelfPasswordChange,
+            Some(current.credential_revision().saturating_add(1)),
+            true,
+            false,
+        )?;
+        let changed = self
+            .personal_repository_result(
+                &identity,
+                OperationKind::SelfPasswordChange,
+                UserAuthRepository::change_own_password_with_audit_source(
+                    &self.database,
+                    context.user_id,
+                    context.session_id,
+                    current.credential_revision(),
+                    new_verifier.to_string(),
+                    new_epoch,
+                    now,
+                    new_session,
+                    source.clone(),
+                )
+                .await,
+            )
+            .await
+            .map_err(map_credential_error)?;
+        self.invalidate_replaced_approvals(context.user_id, &context.credential_epoch);
+        self.invalidate_replaced_totp_challenges(context.user_id, &context.credential_epoch);
+        self.personal_security_synchronized(&source).await;
         let session =
             UserSessionRepository::get_owned(&self.database, context.user_id, changed.session_id)
                 .await
-                .map_err(map_session_error)?
-                .ok_or(UserSessionError::Unavailable)?;
+                .map_err(|_| UserSessionError::OutcomeUnknown)?
+                .ok_or(UserSessionError::OutcomeUnknown)?;
         self.issue_pair(&session, now)
+            .map_err(|_| UserSessionError::OutcomeUnknown)
     }
 
     pub(crate) async fn cleanup_expired_sessions(&self) -> Result<usize, UserSessionError> {

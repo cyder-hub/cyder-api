@@ -54,3 +54,12 @@ export function parseFutureScheduleEffectiveFrom(value: string, now = Date.now()
   const timestamp = parseLocalDateTime(value);
   return timestamp !== null && timestamp > now ? timestamp : null;
 }
+
+export function committedScheduleId(error: unknown): number | null {
+  if (!axios.isAxiosError(error) || error.response?.status !== 503) return null;
+  const data = error.response.data;
+  if (data?.code !== 1202 || data?.symbol !== "RUNTIME_SYNC_FAILED" || data?.committed !== true
+    || data.resource?.type !== "PRICING_SCHEDULE") return null;
+  const id = data.resource.id;
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}

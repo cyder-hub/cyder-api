@@ -546,8 +546,10 @@ async fn sensitive_content_preview_uses_current_draft_without_any_persistent_req
     );
     state.flush_request_records().await;
     // No provider call is possible: this fixture has no Sources or models.
-    let connection = &mut diesel::SqliteConnection::establish(db.database_url()).unwrap();
-    use diesel::{Connection, RunQueryDsl};
+    let connection =
+        &mut cyder_database::test_support::SqliteFixtureConnection::connect(db.database_url())
+            .unwrap();
+
     #[derive(diesel::QueryableByName)]
     struct Count {
         #[diesel(sql_type=diesel::sql_types::BigInt)]
@@ -560,8 +562,8 @@ async fn sensitive_content_preview_uses_current_draft_without_any_persistent_req
         "request_artifact",
     ] {
         assert_eq!(
-            diesel::sql_query(format!("SELECT COUNT(*) AS count FROM {table}"))
-                .get_result::<Count>(connection)
+            connection
+                .get_result::<Count>(format!("SELECT COUNT(*) AS count FROM {table}"))
                 .unwrap()
                 .count,
             0,

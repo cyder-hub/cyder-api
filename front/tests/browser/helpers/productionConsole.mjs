@@ -65,7 +65,7 @@ class Cdp {
   close() { this.ws.close(); }
 }
 
-export async function productionConsole({ controlledClock = false } = {}) {
+export async function productionConsole({ controlledClock = false, prometheus = false } = {}) {
   const binary = join(root, "target/debug/cyder-api"), dist = join(root, "front/dist");
   assert.ok(existsSync(binary) && existsSync(join(dist, "index.html")), "build product and frontend before browser gate");
   const temporary = mkdtempSync(join(tmpdir(), "cyder-pre1-joint-console-"));
@@ -73,7 +73,7 @@ export async function productionConsole({ controlledClock = false } = {}) {
   for (const path of [artifactDir, dataDir, configDir, dbDir]) mkdirSync(path, { recursive: true, mode: 0o700 });
   symlinkSync(dist, join(temporary, "public"));
   const dbPath = join(dbDir, "joint.sqlite"), base = `http://127.0.0.1:${await freePort()}`, config = join(configDir, "config.yaml");
-  writeFileSync(config, `host: 127.0.0.1\nport: ${new URL(base).port}\njwt_secret: '${randomBytes(48).toString("base64")}'\ndb_url: '${dbPath}'\nmanager_auth:\n  browser_origin: '${base}'\nsecret_encryption:\n  encryption_key: '${randomBytes(32).toString("hex")}'\n`, { mode: 0o600 });
+  writeFileSync(config, `host: 127.0.0.1\nport: ${new URL(base).port}\njwt_secret: '${randomBytes(48).toString("base64")}'\ndb_url: '${dbPath}'\nmanager_auth:\n  browser_origin: '${base}'\nsecret_encryption:\n  encryption_key: '${randomBytes(32).toString("hex")}'\n${prometheus ? "prometheus:\n  enabled: true\n" : ""}`, { mode: 0o600 });
   const env = { ...process.env, CYDER_DATA_DIR: dataDir, CYDER_CONFIG_PATH: config, CYDER_MANAGER_AUTH_BROWSER_ORIGIN: base };
   for (const key of ["CYDER_HOST", "CYDER_PORT", "CYDER_BASE_PATH"]) delete env[key];
   let clockFile = null;
@@ -85,10 +85,20 @@ export async function productionConsole({ controlledClock = false } = {}) {
     writeFileSync(clockFile, "-86400000\n", { mode: 0o600 });
     env.LD_PRELOAD = library; env.PRE1_TEST_CLOCK_OFFSET_FILE = clockFile;
   }
-  const server = spawn(binary, ["serve"], { cwd: temporary, env, stdio: ["ignore", "pipe", "pipe"] });
-  let serverLog = ""; for (const stream of [server.stdout, server.stderr]) stream.on("data", (chunk) => { serverLog += chunk.toString(); });
+  let serverLog = "", server;
+  function startServer() {
+    server = spawn(binary, ["serve"], { cwd: temporary, env, stdio: ["ignore", "pipe", "pipe"] });
+    for (const stream of [server.stdout, server.stderr]) stream.on("data", (chunk) => { serverLog += chunk.toString(); });
+  }
+  async function stopServer() {
+    if (server.exitCode !== null) return;
+    const exited = new Promise((yes) => server.once("exit", yes));
+    server.kill("SIGTERM"); await Promise.race([exited, delay(20_000)]);
+    if (server.exitCode === null) { server.kill("SIGKILL"); await exited; }
+  }
+  startServer();
   let chrome; const tabs = [];
-  async function close() { for (const tab of tabs) tab.close(); chrome?.kill("SIGTERM"); server.kill("SIGTERM"); await Promise.race([new Promise((yes) => server.once("exit", yes)), delay(20_000)]); if (server.exitCode === null) server.kill("SIGKILL"); writeFileSync(join(artifactDir, "server.log"), serverLog, { mode: 0o600 }); }
+  async function close() { for (const tab of tabs) tab.close(); chrome?.kill("SIGTERM"); await stopServer(); writeFileSync(join(artifactDir, "server.log"), serverLog, { mode: 0o600 }); }
   try {
     await wait(async () => { if (server.exitCode !== null) throw new Error(`product exited: ${server.exitCode}`); try { return (await fetch(base + "/api/ready")).status === 200; } catch { return false; } }, "production readiness", 60_000);
     const debugPort = await freePort();
@@ -99,12 +109,16 @@ export async function productionConsole({ controlledClock = false } = {}) {
     tabs.push(browser);
     await browser.send("Browser.grantPermissions", { origin: base, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] });
     async function tab() { const target = await (await fetch(`http://127.0.0.1:${debugPort}/json/new?about:blank`, { method: "PUT" })).json(); const result = new Cdp(target.webSocketDebuggerUrl, base, artifactDir); for (const method of ["Page.enable", "Runtime.enable", "Network.enable"]) await result.send(method); tabs.push(result); return result; }
-    async function api(method, path, body, access) {
-      const response = await fetch(base + path, { method, headers: { Origin: base, "Sec-Fetch-Site": "same-origin", "X-Cyder-Auth": "1", ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...(access ? { Authorization: `Bearer ${access}` } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
+    async function api(method, path, body, access, extraHeaders = {}) {
+      const response = await fetch(base + path, { method, headers: { Origin: base, "Sec-Fetch-Site": "same-origin", "X-Cyder-Auth": "1", ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...(access ? { Authorization: `Bearer ${access}` } : {}), ...extraHeaders }, body: body === undefined ? undefined : JSON.stringify(body) });
       const envelope = await response.json(); return { status: response.status, data: envelope.data, code: envelope.code, error: envelope.error };
     }
     const ok = (response, label) => { assert.equal(response.status, 200, `${label}: status ${response.status}, code ${response.code}`); return response.data; };
     return { base, temporary, artifactDir, dbPath, tab, api, ok, close, version: version.Browser, log: () => serverLog,
+      async restart() {
+        await stopServer(); startServer();
+        await wait(async () => { if (server.exitCode !== null) throw new Error(`restarted product exited: ${server.exitCode}`); try { return (await fetch(base + "/api/ready")).status === 200; } catch { return false; } }, "production restart readiness", 60_000);
+      },
       advanceToRealTime() { assert.ok(clockFile); writeFileSync(clockFile, "0\n", { mode: 0o600 }); } };
   } catch (error) { await close(); throw error; }
 }

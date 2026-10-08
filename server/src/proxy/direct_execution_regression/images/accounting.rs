@@ -18,10 +18,64 @@ pub(super) async fn manager_usage(
     metric: &str,
     filters: Value,
 ) -> Value {
+    manager_usage_view(fixture, token, start_ms, end_ms, metric, filters, "REQUEST").await
+}
+
+pub(super) async fn manager_component_usage(
+    fixture: &ImageRouterFixture,
+    token: &str,
+    start_ms: i64,
+    end_ms: i64,
+    metric: &str,
+    filters: Value,
+) -> Value {
+    manager_usage_view(
+        fixture,
+        token,
+        start_ms,
+        end_ms,
+        metric,
+        filters,
+        "COMPONENT",
+    )
+    .await
+}
+
+pub(super) fn statistics_money(page: &Value) -> &Value {
+    let field = match page["metric"].as_str().expect("statistics metric") {
+        "VALUATION" => "valuation",
+        "COST" => "cost",
+        "WALLET_DEBIT" => "wallet_usd",
+        other => panic!("unexpected statistics metric {other}"),
+    };
+    &page["current"]["totals"][field]
+}
+
+async fn manager_usage_view(
+    fixture: &ImageRouterFixture,
+    token: &str,
+    start_ms: i64,
+    end_ms: i64,
+    metric: &str,
+    filters: Value,
+    view: &str,
+) -> Value {
+    if fixture.database.statistics_schema_epoch() < 3 {
+        user_transition::install_current_statistics_for_test(&fixture.database).await;
+        fixture
+            .app_state
+            .metrics()
+            .start_statistics_rebuild()
+            .await
+            .unwrap();
+        let tick = fixture.app_state.metrics().tick_statistics_worker().await;
+        assert_eq!(tick.failed, 0, "{tick:?}");
+    }
     let body = json!({
         "range": { "start_ms": start_ms, "end_ms": end_ms },
         "filters": filters,
         "metric": metric,
+        "view": view,
     });
     let mut request = Request::builder()
         .method(Method::POST)
@@ -41,11 +95,12 @@ pub(super) async fn manager_usage(
     .oneshot(request)
     .await
     .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    let status = response.status();
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .unwrap();
     let envelope: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(status, StatusCode::OK, "{envelope}");
     assert_eq!(envelope["code"], 0);
     envelope["data"].clone()
 }
@@ -223,20 +278,32 @@ async fn four_accounting_policies_keep_valuation_equal_and_debit_only_wallet_mod
         .unwrap();
     let access = &tokens.access_token;
     let valuation = manager_usage(&fixture, access, start_ms, end_ms, "VALUATION", json!({})).await;
-    assert_eq!(valuation["request"]["total_count"], 4);
-    assert_eq!(valuation["request"]["success_count"], 4);
-    assert_eq!(valuation["money"]["totals"]["known_usd_picos"], "28");
+    assert_eq!(valuation["current"]["totals"]["requests"]["total"], 4);
+    assert_eq!(valuation["current"]["totals"]["requests"]["success"], 4);
     assert_eq!(
-        valuation["ranks"]["request"]["combination_count"][0]["request"]["total_count"],
-        4
+        super::accounting::statistics_money(&valuation)["known_usd_picos"],
+        "28"
     );
     assert_eq!(
-        valuation["ranks"]["request"]["user_count"][0]["request"]["total_count"],
+        valuation["models"]["items"][0]["current"]["requests"]["total"],
         4
     );
+    let user = manager_usage(
+        &fixture,
+        access,
+        start_ms,
+        end_ms,
+        "VALUATION",
+        json!({"user_id":fixture.downstream_user_id}),
+    )
+    .await;
+    assert_eq!(user["current"]["totals"]["requests"]["total"], 4);
     let cost = manager_usage(&fixture, access, start_ms, end_ms, "COST", json!({})).await;
-    assert_eq!(cost["request"]["total_count"], 4);
-    assert_eq!(cost["money"]["totals"]["known_usd_picos"], "14");
+    assert_eq!(cost["current"]["totals"]["requests"]["total"], 4);
+    assert_eq!(
+        super::accounting::statistics_money(&cost)["known_usd_picos"],
+        "14"
+    );
     let wallet = manager_usage(
         &fixture,
         access,
@@ -246,30 +313,47 @@ async fn four_accounting_policies_keep_valuation_equal_and_debit_only_wallet_mod
         json!({}),
     )
     .await;
-    assert_eq!(wallet["request"]["total_count"], 4);
-    assert_eq!(wallet["money"]["totals"]["known_usd_picos"], "14");
+    assert_eq!(wallet["current"]["totals"]["requests"]["total"], 4);
+    assert_eq!(
+        super::accounting::statistics_money(&wallet)["known_usd_picos"],
+        "14"
+    );
     let debit_only = manager_usage(
         &fixture,
         access,
         start_ms,
         end_ms,
         "WALLET_DEBIT",
-        json!({"wallet":"DEBIT"}),
+        json!({}),
     )
     .await;
-    assert_eq!(debit_only["request"]["total_count"], 2);
-    assert_eq!(debit_only["money"]["totals"]["known_usd_picos"], "14");
-    let cost_only = manager_usage(
-        &fixture,
-        access,
-        start_ms,
-        end_ms,
-        "COST",
-        json!({"cost":"INCLUDED"}),
-    )
-    .await;
-    assert_eq!(cost_only["request"]["total_count"], 2);
-    assert_eq!(cost_only["money"]["totals"]["known_usd_picos"], "14");
+    assert_eq!(debit_only["current"]["totals"]["requests"]["total"], 4);
+    assert_eq!(
+        debit_only["current"]["totals"]["wallet"]["currencies"]["USD"]["known_requests"],
+        2
+    );
+    assert_eq!(
+        debit_only["current"]["totals"]["wallet"]["excluded_requests"],
+        2
+    );
+    assert_eq!(
+        super::accounting::statistics_money(&debit_only)["known_usd_picos"],
+        "14"
+    );
+    let cost_only = manager_usage(&fixture, access, start_ms, end_ms, "COST", json!({})).await;
+    assert_eq!(cost_only["current"]["totals"]["requests"]["total"], 4);
+    assert_eq!(
+        super::accounting::statistics_money(&cost_only)["known_usd_components"],
+        2
+    );
+    assert_eq!(
+        super::accounting::statistics_money(&cost_only)["excluded_components"],
+        2
+    );
+    assert_eq!(
+        super::accounting::statistics_money(&cost_only)["known_usd_picos"],
+        "14"
+    );
     fixture.close().await;
     upstream.stop().await;
 }
@@ -377,8 +461,12 @@ async fn adjusted_v2_rate_card_flows_through_wallet_cost_and_manager_statistics(
             json!({}),
         )
         .await;
-        assert_eq!(page["request"]["total_count"], 1);
-        assert_eq!(page["money"]["totals"]["known_usd_picos"], "5", "{metric}");
+        assert_eq!(page["current"]["totals"]["requests"]["total"], 1);
+        assert_eq!(
+            super::accounting::statistics_money(&page)["known_usd_picos"],
+            "5",
+            "{metric}"
+        );
     }
     fixture.close().await;
     upstream.stop().await;
@@ -577,8 +665,11 @@ async fn retained_inline_v2_periodic_card_remains_executable_under_all_accountin
             json!({}),
         )
         .await;
-        assert_eq!(page["request"]["total_count"], 4);
-        assert_eq!(page["money"]["totals"]["known_usd_picos"], amount);
+        assert_eq!(page["current"]["totals"]["requests"]["total"], 4);
+        assert_eq!(
+            super::accounting::statistics_money(&page)["known_usd_picos"],
+            amount
+        );
     }
     fixture.close().await;
     upstream.stop().await;
@@ -663,11 +754,17 @@ async fn cost_only_without_rate_card_dispatches_and_keeps_amount_unknown() {
         json!({}),
     )
     .await;
-    assert_eq!(page["request"]["total_count"], 1);
-    assert_eq!(page["money"]["totals"]["known_usd_picos"], "0");
-    assert_eq!(page["money"]["totals"]["complete"], false);
+    assert_eq!(page["current"]["totals"]["requests"]["total"], 1);
+    assert_eq!(
+        super::accounting::statistics_money(&page)["known_usd_picos"],
+        "0"
+    );
+    assert_eq!(
+        super::accounting::statistics_money(&page)["complete"],
+        false
+    );
     assert!(
-        page["money"]["totals"]["unknown_amount_count"]
+        super::accounting::statistics_money(&page)["unknown_amount_components"]
             .as_u64()
             .unwrap()
             > 0
@@ -888,8 +985,11 @@ async fn failed_statistics_sink_does_not_rollback_v20_evidence_or_wallet_debit()
         json!({}),
     )
     .await;
-    assert_eq!(page["request"]["total_count"], 1);
-    assert_eq!(page["money"]["totals"]["known_usd_picos"], "7");
+    assert_eq!(page["current"]["totals"]["requests"]["total"], 1);
+    assert_eq!(
+        super::accounting::statistics_money(&page)["known_usd_picos"],
+        "7"
+    );
     let repaired = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
         .await
         .unwrap()

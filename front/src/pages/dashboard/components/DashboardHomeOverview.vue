@@ -3,6 +3,9 @@ import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import type { EChartsOption } from "echarts";
 import ECharts from "@/components/ECharts.vue";
+import OperationsStatisticsControls from "@/components/OperationsStatisticsControls.vue";
+import OperationsStatisticsEvidence from "@/components/OperationsStatisticsEvidence.vue";
+import OperationsModelTable from "@/components/OperationsModelTable.vue";
 import { Button } from "@/components/ui/button";
 import { useStatisticsQuery } from "@/composables/useStatisticsQuery";
 import type { StatisticsPage } from "@/services/types/statistics";
@@ -28,7 +31,7 @@ const view = computed(() => data.value ? buildHomeMetrics(data.value) : null);
 const integer = (value: string | number | bigint) => formatIntegerString(String(value), locale.value) ?? t("homeStats.noValidData");
 const picos = (value: string, currency: string) => formatPicoAmountString(value, currency) ?? t("homeStats.noValidData");
 const averageTtft = (page: StatisticsPage) => {
-  const value = formatAverageMs(page.request.ttft_ms.sum, page.request.ttft_ms.count);
+  const value = formatAverageMs(page.current.totals.quality.ttft.sum_ms, page.current.totals.quality.ttft.valid_samples);
   return value === null ? t("homeStats.noValidData") : `${value} ms`;
 };
 const tokenDetail = (known: string | null, partial: boolean) => known === null
@@ -40,10 +43,11 @@ const cards = computed<MetricCard[]>(() => {
   if (!page || !values) return [];
   return [
     {
-      key: "requests", title: t("homeStats.cards.requests"), primary: integer(values.todayRequests),
+      key: "requests", title: t(page.view==='COMPONENT'?'operationsStatistics.involvedRequests':'homeStats.cards.requests'), primary: integer(values.todayRequests),
       details: [
         { label: t("homeStats.averageTtft"), value: averageTtft(page) },
         { label: t("homeStats.lifetimeRequests"), value: integer(values.lifetimeRequests) },
+        { label: t("operationsStatistics.components"), value: integer(page.current.totals.component_count) },
       ],
       spark: values.requestSpark,
     },
@@ -96,11 +100,11 @@ function sparkOption(values: (number | null)[]): EChartsOption {
 const statusText = computed(() => {
   const page = data.value;
   if (!page) return "";
-  const updated = page.projection.data_updated_at == null ? t("homeStats.noDataTime")
+  const updated = page.current.projection.data_updated_at == null ? t("homeStats.noDataTime")
     : new Intl.DateTimeFormat(locale.value, {
       timeZone: page.timezone, dateStyle: "medium", timeStyle: "medium",
-    }).format(new Date(page.projection.data_updated_at));
-  return `${t(`homeStats.states.${page.projection.mode}`)} · ${t("homeStats.dataUpdated", { value: updated })}`;
+    }).format(new Date(page.current.projection.data_updated_at));
+  return `${t(`homeStats.states.${page.current.projection.mode}`)} · ${t("homeStats.dataUpdated", { value: updated })}`;
 });
 const groups = ["token", "request", "money", "ttft"] as const;
 </script>
@@ -136,6 +140,7 @@ const groups = ["token", "request", "money", "ttft"] as const;
     <DashboardFxRates />
 
     <template v-if="data">
+      <OperationsStatisticsControls home :view="query.state.value.applied.view" :grouping="query.state.value.applied.grouping" :metric="query.state.value.applied.metric" @view="query.setView" @grouping="query.setGrouping" @metric="query.setMetric" />
       <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" data-home-cards>
         <section v-for="card in cards" :key="card.key" class="min-w-0 rounded-lg border border-border bg-white p-4" :data-home-card="card.key">
           <h2 class="text-xs font-medium text-muted-foreground">{{ card.title }}</h2>
@@ -151,6 +156,8 @@ const groups = ["token", "request", "money", "ttft"] as const;
         </section>
       </div>
 
+      <OperationsStatisticsEvidence :page="data" />
+      <OperationsModelTable :page="data" :disabled="query.state.value.refreshing" @order="query.setOrder" @page="query.setModelPage" />
       <div class="space-y-6" data-home-chart-groups>
         <HomeChartGroup v-for="kind in groups" :key="kind" :kind="kind" :page="data" @metric="query.setMetric" />
       </div>

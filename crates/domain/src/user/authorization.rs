@@ -17,6 +17,10 @@ pub enum UserOperation {
     PricingManagement,
     GroupManagement,
     OperationsRead,
+    /// Existing events only; destinations and tests remain admin governance.
+    OperationsEventManage,
+    /// Entry permission; every returned operation still uses its business scope.
+    OperationAuditRead,
     DiagnosticsExecute,
     DiagnosticsSettingsRead,
     SecretReveal,
@@ -42,6 +46,8 @@ impl UserRole {
             | PricingManagement
             | GroupManagement
             | OperationsRead
+            | OperationsEventManage
+            | OperationAuditRead
             | DiagnosticsExecute
             | DiagnosticsSettingsRead
             | SecretReveal => self.can_enter_management(),

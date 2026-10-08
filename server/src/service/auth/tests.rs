@@ -8,6 +8,8 @@ use cyder_domain::{credit::AccountCurrency, user::UserRole};
 
 use super::*;
 
+#[path = "tests/audit.rs"]
+mod audit;
 #[path = "../../../../crates/database/tests/fixtures/user_login_baseline/mod.rs"]
 mod fixture;
 #[path = "tests/security.rs"]
@@ -1237,6 +1239,10 @@ async fn assert_preserved_legacy_totp_can_recover(database: &TestDatabase) {
         .state,
         crate::service::secret_encryption::ManagerTotpPreparationState::UnavailablePreserved
     );
+    drop(startup);
+    drop(cyder_database::startup::StartupDatabaseConnection::establish_with_id_generator_and_currency(
+        database.database_url(), std::time::Duration::from_secs(5), database.runtime().id_generator().as_ref(), AccountCurrency::Usd,
+    ).expect("legacy recovery runs on the current production schema while retaining the old binding"));
     let service = service(database);
     let admin_id = rows(
         database,

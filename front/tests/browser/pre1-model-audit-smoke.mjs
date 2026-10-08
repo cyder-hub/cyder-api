@@ -1,0 +1,57 @@
+#!/usr/bin/env node
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { productionConsole, database, delay, root } from "./helpers/productionConsole.mjs";
+
+const app = await productionConsole();
+const messages = JSON.parse(readFileSync(join(root, "front/src/i18n/locales/en/messages.json"), "utf8"));
+try {
+  const password = "model audit browser administrator password";
+  const admin = app.ok(await app.api("POST", "/api/auth/bootstrap", { password }), "bootstrap admin");
+  const config = { channel_type: "OPENAI", config: { base_url_override: null, use_proxy: false, generation_api_policy: { default_api: "responses", disabled_apis: [] } } };
+  const provider = (key) => ({ provider_key: key, name: key, is_enabled: true, channel_type: "OPENAI", channel_config: config, credential_selection_mode: "QUEUE" });
+  const auxiliary = app.ok(await app.api("POST", "/api/admin/provider", provider("model-audit-fault-fixture"), admin.access_token), "auxiliary fixture");
+  const target = app.ok(await app.api("POST", "/api/admin/provider", provider("browser-audited-model-provider"), admin.access_token), "target Provider");
+  const page = await app.tab();
+  await page.login("admin", password);
+  await page.navigate(`/app/admin/provider/edit/${target.id}`);
+  await page.wait("document.querySelector('#provider-key')?.value === 'browser-audited-model-provider'", "saved Provider");
+  await page.click("[role=tab]", messages.providerEditPage.tabs.models);
+  await page.click("button", messages.providerEditPage.buttonAddModel);
+  await page.wait("Boolean(document.querySelector('#upstream_model_name'))", "Model creation drawer");
+  await page.fill("#upstream_model_name", "browser-audited-model");
+  database(app.dbPath, String.raw`import sqlite3,sys
+c=sqlite3.connect(sys.argv[1]); aux=int(sys.argv[2]); assert c.execute('SELECT COUNT(*) FROM provider WHERE id=?',(aux,)).fetchone()[0]==1
+c.executescript(f"""CREATE TRIGGER browser_model_catalog_fault AFTER INSERT ON operation_audit_stage WHEN NEW.sequence=0 AND NEW.phase='COMMITTED' AND (SELECT operation_kind FROM operation_audit WHERE id=NEW.operation_id)='MODEL_CREATE' BEGIN
+INSERT INTO provider_version(id,provider_id,version_no,name,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json)
+SELECT 90000002,provider_id,version_no+1,name,is_enabled,credential_selection_mode,created_at,channel_type,2,json_set(config_json,'$.fixture_invalid',1) FROM provider_version WHERE id=(SELECT current_version_id FROM provider WHERE id={aux});
+UPDATE provider SET current_version_id=90000002,revision=revision+1 WHERE id={aux}; END;"""); c.close()`, [String(auxiliary.id)]);
+  const before = page.requests.length;
+  await page.click("[role=dialog] button", messages.common.save);
+  await page.wait("!document.querySelector('[role=dialog] #upstream_model_name')", "committed creation closes its creation form");
+  await page.wait(`document.body.textContent.includes(${JSON.stringify(messages.modelEditPage.alert.committedSyncFailed)})`, "explicit saved/sync-failed message");
+  await delay(600);
+  const saved = database(app.dbPath, String.raw`import sqlite3,json,sys
+c=sqlite3.connect(sys.argv[1]); m=c.execute("SELECT id,revision FROM model WHERE current_public_name='browser-audited-model'").fetchall(); assert len(m)==1
+a=c.execute("SELECT id,root_payload FROM operation_audit WHERE operation_kind='MODEL_CREATE'").fetchall(); assert len(a)==1
+phases=[r[0] for r in c.execute('SELECT phase FROM operation_audit_stage WHERE operation_id=? ORDER BY sequence',(a[0][0],))]
+print(json.dumps({'id':m[0][0],'revision':m[0][1],'profiles':c.execute('SELECT COUNT(*) FROM model_billing_profile WHERE model_id=?',(m[0][0],)).fetchone()[0],'phases':phases,'root':json.loads(a[0][1])})); c.close()`);
+  assert.deepEqual(saved.phases, ["COMMITTED", "COMMITTED_SYNC_FAILED"]);
+  assert.equal(saved.profiles, 1);
+  assert.equal(saved.root.actor.role, "admin");
+  assert.ok(!JSON.stringify(saved.root).includes("browser-audited-model"));
+  assert.equal(page.requests.slice(before).filter(({ url, method }) => method === "POST" && new URL(url).pathname === "/api/admin/model").length, 1, "committed creation is not replayed");
+  assert.ok(await page.eval("document.body.textContent.includes('browser-audited-model')"), "readback retains the saved Model identity");
+  database(app.dbPath, String.raw`import sqlite3,sys
+c=sqlite3.connect(sys.argv[1]); c.execute('DROP TRIGGER browser_model_catalog_fault'); c.execute('UPDATE provider SET current_version_id=? WHERE id=?',(int(sys.argv[2]),int(sys.argv[3]))); c.commit(); c.close()`, [String(auxiliary.current_version_id), String(auxiliary.id)]);
+  await page.navigate(`/app/admin/model/edit/${saved.id}`);
+  await page.wait("document.querySelector('#upstream_model_name')?.value === 'browser-audited-model'", "saved Model edit readback");
+  await page.viewport(390, 844);
+  await page.screenshot("model-audit-mobile");
+  assert.equal(await page.eval("document.documentElement.scrollWidth <= innerWidth + 1"), true);
+  assert.equal(page.errors.length, 0);
+  console.log(JSON.stringify({ result: "passed", chrome: app.version, persistentModel: 1, modelRequests: 1, stages: saved.phases, artifactDir: app.artifactDir }));
+} finally {
+  await app.close();
+}

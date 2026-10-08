@@ -7,9 +7,11 @@ import type {
 
 export function getProviderRuntimeSnapshot(
   params: ProviderRuntimeListParams = {},
+  signal?: AbortSignal,
 ): Promise<ProviderRuntimeSnapshot> {
   const qs = buildProviderRuntimeSnapshotQuery(params);
   return request.get(
     `/api/admin/provider/runtime/snapshot${qs ? `?${qs}` : ""}`,
+    { signal },
   );
 }

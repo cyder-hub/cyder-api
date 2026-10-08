@@ -1,4 +1,7 @@
-import { onMounted, onUnmounted, shallowRef } from "vue";
+import { onMounted, onUnmounted, shallowRef, watch } from "vue";
+import { onAccountScopeChange } from "@/services/accountScope";
+import { useAuthStore } from "@/store/authStore";
+import { mayPerformUserOperation } from "@/router/management-permissions";
 import {
   getHomeStatistics,
   getStatisticsContext,
@@ -22,7 +25,7 @@ export function useStatisticsQuery(page: StatisticsPageKind) {
     },
     setInterval: (listener, intervalMs) => window.setInterval(listener, intervalMs),
     clearInterval: (handle) => window.clearInterval(handle as number),
-    fetchContext: (signal) => getStatisticsContext({}, signal),
+    fetchContext: (signal) => getStatisticsContext(signal),
     resolveRange: resolveStatisticsRange,
     queryHome: getHomeStatistics,
     queryUsage: getUsageStatistics,
@@ -38,11 +41,17 @@ export function useStatisticsQuery(page: StatisticsPageKind) {
     },
   }, decodeStatisticsSelection(window.location.search, page));
   const state = shallowRef(controller.snapshot());
+  const auth=useAuthStore();
+  const unsubscribeAccount=onAccountScopeChange(controller.invalidateAccount);
+  watch(()=>[auth.lifecycle,auth.subject?.user_id,auth.subject?.role,auth.subject?.is_enabled],()=>{
+    if(auth.lifecycle==='authenticated' && mayPerformUserOperation(auth.subject,'OPERATIONS_READ')) void controller.refresh(true);
+  });
   const unsubscribe = controller.subscribe((next) => { state.value = next; });
   onMounted(controller.start);
   onUnmounted(() => {
     controller.stop();
     unsubscribe();
+    unsubscribeAccount();
   });
   return {
     state,
@@ -50,6 +59,7 @@ export function useStatisticsQuery(page: StatisticsPageKind) {
     setPreset: controller.setPreset,
     setFilters: controller.setFilters,
     setMetric: controller.setMetric,
+    setView:controller.setView,setGrouping:controller.setGrouping,setOrder:controller.setOrder,setModelPage:controller.setModelPage,
     setCustomDraft: controller.setCustomDraft,
     applyCustom: controller.applyCustom,
   };

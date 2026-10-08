@@ -12,6 +12,11 @@ use crate::{
     runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute},
 };
 
+use crate::operation_audit::{
+    DatabaseMutationAudit,
+    mutation::{MutationAudit, append_mutation_audit},
+};
+use cyder_domain::operation_audit::{AuditSummary, OperationKind, OperationTarget};
 pub struct UserKeyPolicyRepository;
 
 #[derive(Debug, Error)]
@@ -67,11 +72,46 @@ impl UserKeyPolicyRepository {
             .await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn update(
         database: &DatabaseRuntime,
         expected_revision: i64,
         max_keys_per_user: i64,
         now_ms: i64,
+    ) -> Result<UserKeyPolicy, UserKeyPolicyRepositoryError> {
+        Self::update_internal(
+            database,
+            expected_revision,
+            max_keys_per_user,
+            now_ms,
+            MutationAudit::HistoricalFixture,
+        )
+        .await
+    }
+
+    pub async fn update_audited(
+        database: &DatabaseRuntime,
+        expected_revision: i64,
+        max_keys_per_user: i64,
+        now_ms: i64,
+        audit: DatabaseMutationAudit,
+    ) -> Result<UserKeyPolicy, UserKeyPolicyRepositoryError> {
+        Self::update_internal(
+            database,
+            expected_revision,
+            max_keys_per_user,
+            now_ms,
+            MutationAudit::Required(audit),
+        )
+        .await
+    }
+
+    async fn update_internal(
+        database: &DatabaseRuntime,
+        expected_revision: i64,
+        max_keys_per_user: i64,
+        now_ms: i64,
+        audit: MutationAudit,
     ) -> Result<UserKeyPolicy, UserKeyPolicyRepositoryError> {
         let requested = UserKeyPolicy::try_new(max_keys_per_user, expected_revision)?;
         if now_ms < 0 {
@@ -103,6 +143,9 @@ impl UserKeyPolicyRepository {
                         &mut *conn,
                     ).await?;
                     if changed != 1 { return Err(UserKeyPolicyRepositoryError::RevisionConflict); }
+                    audit.require(OperationKind::KeyPolicyUpdate, OperationTarget::KeyPolicy {}, Some(next_revision))?;
+                    audit.require_summary(&AuditSummary::KeyPolicy { max_keys: requested.max_keys_per_user() as u32 })?;
+                    append_mutation_audit!(conn, audit);
                     UserKeyPolicy::try_new(i64::from(requested.max_keys_per_user()), next_revision)
                         .map_err(UserKeyPolicyRepositoryError::from)
                 }).await

@@ -556,9 +556,9 @@ async fn r105_r109_xai_image_tool_client_cancel_keeps_frozen_dispatch_identity()
         json!({}),
     )
     .await;
-    assert_eq!(page["request"]["total_count"], 1);
-    assert_eq!(page["request"]["cancelled_count"], 1);
-    assert_eq!(page["request"]["failure_count"], 1);
+    assert_eq!(page["current"]["totals"]["requests"]["total"], 1);
+    assert_eq!(page["current"]["totals"]["requests"]["cancelled"], 1);
+    assert_eq!(page["current"]["totals"]["requests"]["error"], 0);
     upstream.stop().await;
     fixture.close().await;
 }

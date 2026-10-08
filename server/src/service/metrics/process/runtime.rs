@@ -1373,7 +1373,7 @@ mod tests {
             body.lines()
                 .filter(|line| line.starts_with("cyder_api_supervised_task_state{"))
                 .count(),
-            11
+            13
         );
         assert!(!body.contains(
             "cyder_api_supervised_task_last_success_timestamp_seconds{task_id=\"request_evidence_post_commit\"}"
@@ -1391,7 +1391,7 @@ mod tests {
     }
 
     #[test]
-    fn supervised_task_maximum_snapshot_is_exactly_77_series_with_millisecond_conversion() {
+    fn supervised_task_maximum_snapshot_is_exactly_91_series_with_millisecond_conversion() {
         let mut evidence = EvidenceWriterSnapshot::default();
         evidence.last_success_at = Some(2_000);
         evidence.last_error_at = Some(3_000);
@@ -1410,13 +1410,13 @@ mod tests {
             .lines()
             .filter(|line| line.starts_with("cyder_api_supervised_task_") && !line.starts_with('#'))
             .collect::<Vec<_>>();
-        assert_eq!(task_series.len(), 77);
+        assert_eq!(task_series.len(), 91);
         assert_eq!(
             task_series
                 .iter()
                 .filter(|line| line.starts_with("cyder_api_supervised_task_state{"))
                 .count(),
-            11
+            13
         );
         assert!(body.contains(
             "cyder_api_supervised_task_last_success_timestamp_seconds{task_id=\"request_evidence_persistence\"} 2.0\n"

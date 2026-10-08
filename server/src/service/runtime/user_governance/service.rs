@@ -112,6 +112,7 @@ impl UserGovernanceService {
         self.store.snapshot(user_id).await
     }
 
+    #[cfg(test)]
     pub async fn update_user(
         &self,
         user_id: i64,
@@ -119,27 +120,49 @@ impl UserGovernanceService {
         now: i64,
         draft: UserUpdateDraft,
     ) -> Result<UserUpdateResult, UserPolicyUpdateError> {
+        self.write_user_policy(UserCreditReplenishmentRepository::update_user(
+            self.database.as_ref(),
+            user_id,
+            expected_revision,
+            now,
+            draft,
+        ))
+        .await
+    }
+
+    pub(crate) async fn update_user_audited(
+        &self,
+        user_id: i64,
+        expected_revision: i64,
+        now: i64,
+        draft: UserUpdateDraft,
+        audit: cyder_database::operation_audit::DatabaseMutationAudit,
+    ) -> Result<UserUpdateResult, UserPolicyUpdateError> {
+        self.write_user_policy(
+            UserCreditReplenishmentRepository::update_user_authenticated_audited(
+                self.database.as_ref(),
+                user_id,
+                expected_revision,
+                now,
+                draft,
+                audit,
+            ),
+        )
+        .await
+    }
+
+    async fn write_user_policy(
+        &self,
+        write: impl std::future::Future<
+            Output = Result<
+                cyder_database::credit_replenishment::user::UserReenableResult,
+                CreditReplenishmentRepositoryError,
+            >,
+        >,
+    ) -> Result<UserUpdateResult, UserPolicyUpdateError> {
         let _fence = self.policy_fence.write().await;
-        #[cfg(test)]
-        let updated = UserCreditReplenishmentRepository::update_user(
-            self.database.as_ref(),
-            user_id,
-            expected_revision,
-            now,
-            draft,
-        )
-        .await?
-        .update;
-        #[cfg(not(test))]
-        let updated = UserCreditReplenishmentRepository::update_user_authenticated(
-            self.database.as_ref(),
-            user_id,
-            expected_revision,
-            now,
-            draft,
-        )
-        .await?
-        .update;
+        let updated = write.await?.update;
+        let user_id = updated.user.id();
         let revision = updated.user.revision();
         if let Err(error) = self
             .store

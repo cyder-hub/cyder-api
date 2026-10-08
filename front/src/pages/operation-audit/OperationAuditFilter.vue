@@ -1,0 +1,18 @@
+<script setup lang="ts">
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+defineProps<{ id: string; label: string; value: string; allLabel: string; options: Array<{ value: string; label: string }>; disabled?: boolean }>();
+defineEmits<{ change: [value: string] }>();
+</script>
+<template>
+  <div class="flex min-w-0 flex-col gap-2">
+    <Label :for="id">{{ label }}</Label>
+    <Select :model-value="value || 'ALL'" :disabled="disabled" @update:model-value="(next) => $emit('change', String(next) === 'ALL' ? '' : String(next))">
+      <SelectTrigger :id="id" class="w-full"><SelectValue :placeholder="allLabel" /></SelectTrigger>
+      <SelectContent><SelectGroup>
+        <SelectItem value="ALL">{{ allLabel }}</SelectItem>
+        <SelectItem v-for="option in options" :key="option.value" :value="option.value">{{ option.label }}</SelectItem>
+      </SelectGroup></SelectContent>
+    </Select>
+  </div>
+</template>

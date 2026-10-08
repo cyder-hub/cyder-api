@@ -8,6 +8,11 @@ info:
     retained USD V2 is historical valuation. COST is selected from attribution,
     not written as a third USD amount kind. These operations never change
     CostFact, settlement, credit ledger or account balances.
+    Management reconciliation and USD backfill require durable STARTED operation
+    evidence before changing derived data. Existing command owners finish admitted
+    work after HTTP cancellation and append actual known outcomes. An unconfirmed
+    outcome remains UNKNOWN; audit settlement never runs the command again.
+    USD backfill's existing derived-data recovery stays with Cost Analysis.
 x-cyder-default-cache-control: no-store
 servers:
   - url: /

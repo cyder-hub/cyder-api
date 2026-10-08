@@ -60,6 +60,7 @@ import {
   providerChannelPreviewIsCurrent,
   providerChannelPreviewTokenIsCurrent,
   providerUpdateErrorMessage,
+  providerCommittedReceipt,
   rebaseEditingProviderDataFromProvider,
   rebaseProviderBalanceQueryFormState,
   resetProviderBalanceQueryFormState,
@@ -366,6 +367,16 @@ async function handleBootstrap(): Promise<void> {
     toastController.success(t("providerEditPage.alert.bootstrapSaveSuccess"));
     void router.replace({ name: RouteName.ProviderEdit, params: { id: response.provider.id } });
   } catch (caught) {
+    const committed = providerCommittedReceipt(caught);
+    if (committed?.resource_kind === "provider") {
+      // Keep the saved identity even if the following read fails. This page
+      // must not remain a create form for an already committed Provider.
+      editingData.value.id = committed.resource_id;
+      void providerStore.fetchProviders().catch(() => undefined);
+      toastController.warn(t("providerEditPage.alert.committedSyncFailed"));
+      void router.replace({ name: RouteName.ProviderEdit, params: { id: committed.resource_id } });
+      return;
+    }
     toastController.error(
       t("providerEditPage.alert.bootstrapFailed", {
         error: providerUpdateErrorMessage(caught, t("common.unknownError")),
@@ -440,6 +451,21 @@ async function handleUpdateProvider(): Promise<void> {
     providerStore.notifyBalanceConfigurationChanged(data.id);
     toastController.success(t("providerEditPage.alert.baseInfoUpdateSuccess"));
   } catch (caught) {
+    const committed = providerCommittedReceipt(caught);
+    if (committed?.resource_kind === "provider" && committed.resource_id === data.id) {
+      const refreshed = await refreshProviderAfterRevisionConflict(data);
+      if (refreshed) {
+        clearProviderChannelDraftSession(channelDraftSession);
+        syncProviderBootstrapFormState(quickStart, requireDefinition(data.channel_type), data);
+        resetProviderBalanceQueryFormState(balanceQueryState, data.balance_query_config);
+      }
+      providerStore.notifyBalanceConfigurationChanged(data.id);
+      channelConflictNotice.value = t(refreshed
+        ? "providerEditPage.alert.committedSyncFailed"
+        : "providerEditPage.alert.committedReadFailed");
+      toastController.warn(channelConflictNotice.value);
+      return;
+    }
     const operatorError = providerUpdateErrorMessage(caught, t("common.unknownError"));
     if (isProviderRevisionConflict(caught)) {
       const refreshed = await refreshProviderAfterRevisionConflict(data);

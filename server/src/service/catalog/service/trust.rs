@@ -206,6 +206,21 @@ impl CatalogService {
         &self,
         committed_resource: ModelsCatalogCommittedResource,
     ) -> PreparedModelsCatalogCommit {
+        #[cfg(feature = "test-support")]
+        if self
+            .models_catalog_sync_failure_once
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return PreparedModelsCatalogCommit {
+                snapshot: None,
+                committed_resource,
+                error: Some(CatalogSyncError {
+                    stage: CatalogSyncStage::Load,
+                    committed: true,
+                    source: AppStoreError::CacheError("controlled catalog sync failure".into()),
+                }),
+            };
+        }
         match self.sync_models_catalog(true).await {
             Ok(snapshot) => PreparedModelsCatalogCommit {
                 snapshot: Some(snapshot),
@@ -218,6 +233,12 @@ impl CatalogService {
                 error: Some(error),
             },
         }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn fail_models_catalog_sync_once_for_test(&self) {
+        self.models_catalog_sync_failure_once
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub(crate) async fn finish_prepared_models_catalog_mutation(

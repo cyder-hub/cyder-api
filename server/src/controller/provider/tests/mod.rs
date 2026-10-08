@@ -11,10 +11,17 @@ async fn delete_provider_handler_removes_provider_from_manager_list() {
     use cyder_database::TestDatabase;
     use cyder_domain::enums::ProviderApiKeyMode;
 
-    let state = create_test_app_state(
-        TestDatabase::new_sqlite_default("provider-delete-handler.sqlite").await,
-    )
-    .await;
+    let database = TestDatabase::new_sqlite_default("provider-delete-handler.sqlite").await;
+    drop(
+        cyder_database::startup::StartupDatabaseConnection::establish_with_id_generator(
+            database.database_url(),
+            std::time::Duration::from_secs(5),
+            database.runtime().id_generator(),
+        )
+        .unwrap(),
+    );
+    database.refresh_statistics_schema_boundary();
+    let state = create_test_app_state(database).await;
     let provider = state
         .admin()
         .provider
@@ -35,9 +42,26 @@ async fn delete_provider_handler_removes_provider_from_manager_list() {
         .await
         .unwrap();
 
-    delete_provider(State(state.clone()), Path(provider.id))
-        .await
-        .unwrap();
+    let actor = VerifiedOperationActor::from_test_context(
+        &cyder_database::user_auth::AuthRequestContext {
+            user_id: 7,
+            username: cyder_domain::user::Username::parse("operator").unwrap(),
+            nickname: String::new(),
+            role: cyder_domain::user::UserRole::Manager,
+            session_id: 1,
+            session_version: 1,
+            credential_epoch: uuid::Uuid::new_v4().to_string(),
+        },
+        cyder_domain::user::UserOperation::ProviderManagement,
+    )
+    .unwrap();
+    delete_provider(
+        State(state.clone()),
+        AuditExtension(actor),
+        Path(provider.id),
+    )
+    .await
+    .unwrap();
     assert!(
         state
             .admin()

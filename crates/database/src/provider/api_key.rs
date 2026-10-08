@@ -1,10 +1,35 @@
 use super::*;
 
 impl ProviderApiKeyRepository {
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn insert(
         database: &DatabaseRuntime,
         new_key: &NewProviderApiKey,
     ) -> DbResult<ProviderCredentialSummary> {
+        Self::insert_write(database, new_key, MutationAudit::HistoricalFixture).await
+    }
+
+    pub async fn insert_audited(
+        database: &DatabaseRuntime,
+        new_key: &NewProviderApiKey,
+        audit: DatabaseMutationAudit,
+    ) -> DbResult<ProviderCredentialSummary> {
+        Self::insert_write(database, new_key, MutationAudit::Required(audit)).await
+    }
+
+    pub(crate) async fn insert_write(
+        database: &DatabaseRuntime,
+        new_key: &NewProviderApiKey,
+        audit: MutationAudit,
+    ) -> DbResult<ProviderCredentialSummary> {
+        audit.require(
+            OperationKind::ProviderCredentialCreate,
+            OperationTarget::ProviderCredential {
+                provider_id: new_key.provider_id,
+                id: new_key.id,
+            },
+            None,
+        )?;
         let new_key = new_key.clone();
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
@@ -64,12 +89,14 @@ impl ProviderApiKeyRepository {
                                     provider_api_key::dsl::updated_at,
                                     provider_api_key::dsl::credential_form,
                                 ));
-                            diesel_async::RunQueryDsl::get_result::<ProviderApiKeySummaryTuple>(
-                                query, &mut *conn,
-                            )
+                            let created = diesel_async::RunQueryDsl::get_result::<
+                                ProviderApiKeySummaryTuple,
+                            >(query, &mut *conn)
                             .await
                             .map(provider_api_key_summary_from_tuple)
-                            .map_err(|error| map_provider_api_key_write_error("insert", error))
+                            .map_err(|error| map_provider_api_key_write_error("insert", error))?;
+                            append_mutation_audit!(conn, audit);
+                            Ok(created)
                         })
                         .await
                     })
@@ -78,18 +105,61 @@ impl ProviderApiKeyRepository {
             .await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn update_metadata(
         database: &DatabaseRuntime,
         provider_id_value: i64,
         key_id: i64,
         update: &UpdateProviderApiKeyMetadata,
     ) -> DbResult<ProviderCredentialSummary> {
+        Self::update_metadata_write(
+            database,
+            provider_id_value,
+            key_id,
+            update,
+            MutationAudit::HistoricalFixture,
+        )
+        .await
+    }
+
+    pub async fn update_metadata_audited(
+        database: &DatabaseRuntime,
+        provider_id_value: i64,
+        key_id: i64,
+        update: &UpdateProviderApiKeyMetadata,
+        audit: DatabaseMutationAudit,
+    ) -> DbResult<ProviderCredentialSummary> {
+        Self::update_metadata_write(
+            database,
+            provider_id_value,
+            key_id,
+            update,
+            MutationAudit::Required(audit),
+        )
+        .await
+    }
+
+    pub(crate) async fn update_metadata_write(
+        database: &DatabaseRuntime,
+        provider_id_value: i64,
+        key_id: i64,
+        update: &UpdateProviderApiKeyMetadata,
+        audit: MutationAudit,
+    ) -> DbResult<ProviderCredentialSummary> {
+        audit.require(
+            OperationKind::ProviderCredentialUpdate,
+            OperationTarget::ProviderCredential {
+                provider_id: provider_id_value,
+                id: key_id,
+            },
+            None,
+        )?;
         let current_time = Utc::now().timestamp_millis();
         let update = update.clone();
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
-                    async_db_execute!(connection as conn, {
+                    provider_async_transaction!(connection as conn, {
                         use provider_credential as provider_api_key;
                         let query = diesel::update(
                             provider_api_key::table.filter(
@@ -117,9 +187,9 @@ impl ProviderApiKeyRepository {
                             provider_api_key::dsl::updated_at,
                                 provider_api_key::dsl::credential_form,
                         ));
-                        diesel_async::RunQueryDsl::get_result::<ProviderApiKeySummaryTuple>(
+                        let updated = diesel_async::RunQueryDsl::get_result::<ProviderApiKeySummaryTuple>(
                             query,
-                            &mut **conn,
+                            &mut *conn,
                         )
                         .await
                         .map(provider_api_key_summary_from_tuple)
@@ -130,23 +200,64 @@ impl ProviderApiKeyRepository {
                             other => {
                                 map_provider_api_key_write_error("update metadata for", other)
                             }
-                        })
+                        })?;
+                        append_mutation_audit!(conn, audit);
+                        Ok(updated)
                     })
                 })
             })
             .await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn soft_delete(
         database: &DatabaseRuntime,
         provider_id_value: i64,
         key_id: i64,
     ) -> DbResult<usize> {
+        Self::soft_delete_write(
+            database,
+            provider_id_value,
+            key_id,
+            MutationAudit::HistoricalFixture,
+        )
+        .await
+    }
+
+    pub async fn soft_delete_audited(
+        database: &DatabaseRuntime,
+        provider_id_value: i64,
+        key_id: i64,
+        audit: DatabaseMutationAudit,
+    ) -> DbResult<usize> {
+        Self::soft_delete_write(
+            database,
+            provider_id_value,
+            key_id,
+            MutationAudit::Required(audit),
+        )
+        .await
+    }
+
+    pub(crate) async fn soft_delete_write(
+        database: &DatabaseRuntime,
+        provider_id_value: i64,
+        key_id: i64,
+        audit: MutationAudit,
+    ) -> DbResult<usize> {
+        audit.require(
+            OperationKind::ProviderCredentialDelete,
+            OperationTarget::ProviderCredential {
+                provider_id: provider_id_value,
+                id: key_id,
+            },
+            None,
+        )?;
         let current_time = Utc::now().timestamp_millis();
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
-                    async_db_execute!(connection as conn, {
+                    provider_async_transaction!(connection as conn, {
                         use provider_credential as provider_api_key;
                         let query = diesel::update(
                             provider_api_key::table.filter(
@@ -167,9 +278,13 @@ impl ProviderApiKeyRepository {
                             provider_api_key::dsl::secret_hmac.eq(Option::<String>::None),
                             provider_api_key::dsl::updated_at.eq(current_time),
                         ));
-                        diesel_async::RunQueryDsl::execute(query, &mut **conn)
+                        let changed = diesel_async::RunQueryDsl::execute(query, &mut *conn)
                             .await
-                            .map_err(|error| map_provider_api_key_write_error("delete", error))
+                            .map_err(|error| map_provider_api_key_write_error("delete", error))?;
+                        if changed != 0 {
+                            append_mutation_audit!(conn, audit);
+                        }
+                        Ok(changed)
                     })
                 })
             })

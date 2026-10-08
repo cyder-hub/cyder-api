@@ -1005,16 +1005,25 @@ export interface RequestDiagnosticTimeline {
 }
 
 export interface RequestRecordListParams {
+  view?: import("./operationsStatistics").OperationsView;
+  grouping?: import("./operationsStatistics").OperationsGrouping;
+  group_kind?: import("./operationsStatistics").OperationsGroupKind;
+  group_id?: string;
+  primary_model_id?: string;
+  response_mode?: import("./operationsStatistics").OperationsResponseMode;
+  source?: import("./operationsStatistics").OperationsTrafficSource;
+  failure_category?: import("./operationsStatistics").OperationsFailureCategory;
   request_source?: "STANDARD" | "ADMIN_DIAGNOSTIC";
   request_id?: string;
   client_request_id?: string;
-  user_id?: number;
-  provider_id?: number;
-  model_id?: number;
+  user_id?: number | string;
+  api_key_id?: string;
+  provider_id?: number | string;
+  model_id?: number | string;
   channel_type?: ChannelType;
   api_id?: ChannelApiId;
-  provider_credential_id?: number;
-  logical_model_id?: number;
+  provider_credential_id?: number | string;
+  logical_model_id?: number | string;
   requested_model_namespace?: "DIRECT" | "LOGICAL" | "UNKNOWN";
   requested_model_variant?: "BASE" | "SUFFIX" | "UNKNOWN";
   operation?: RequestOperation;

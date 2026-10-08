@@ -17,6 +17,7 @@ import {
   TRANSFORM_SEGMENTS,
 } from "../../../services/types/records.ts";
 import type { PayloadAnalysisMode } from "../payload-analysis/contracts";
+import { OPERATIONS_VIEWS, OPERATIONS_GROUPINGS, OPERATIONS_GROUP_KINDS, OPERATIONS_TRAFFIC_SOURCES, OPERATIONS_RESPONSE_MODES, OPERATIONS_FAILURE_CATEGORIES } from "../../../services/types/operationsStatistics.ts";
 import type {
   RecordFilters,
   RequestedModelNamespaceFilter,
@@ -25,10 +26,13 @@ import type {
 
 export const DEFAULT_RECORD_LIMIT = 50;
 export const DEFAULT_RECORD_FILTERS: RecordFilters = {
+  view: "ALL", grouping: "ALL", group_kind: "ALL", group_id: "", primary_model_id: "",
+  response_mode: "ALL", source: "ALL", failure_category: "ALL",
   request_source: "ALL",
   request_id: "",
   client_request_id: "",
   user_id: "",
+  api_key_id: "",
   provider_id: "",
   model_id: "",
   channel_type: "ALL",
@@ -57,6 +61,7 @@ export const DEFAULT_RECORD_FILTERS: RecordFilters = {
 };
 
 export const RECORD_ADVANCED_FILTER_KEYS: Array<keyof RecordFilters> = [
+  "view", "grouping", "group_kind", "group_id", "primary_model_id", "response_mode", "source", "failure_category",
   "request_id",
   "client_request_id",
   "requested_model_namespace",
@@ -135,10 +140,13 @@ const TRANSFORM_FAILURE_ORIGIN_SET = new Set(TRANSFORM_FAILURE_ORIGINS);
 const TRANSFORM_FAILURE_ORIGIN_IS_NULL_ROUTE_KEY = "transform_failure_origin_is_null";
 
 const ROUTE_FILTER_KEYS: Record<keyof RecordFilters, string> = {
+  view: "view", grouping: "grouping", group_kind: "group_kind", group_id: "group_id", primary_model_id: "primary_model_id",
+  response_mode: "response_mode", source: "source", failure_category: "failure_category",
   request_source: "request_source",
   request_id: "filter_request_id",
   client_request_id: "client_request_id",
   user_id: "user_id",
+  api_key_id: "api_key_id",
   provider_id: "provider_id",
   model_id: "model_id",
   channel_type: "channel_type",
@@ -178,10 +186,6 @@ const single = (value: LocationQuery[string]) => {
 };
 const enumValue = <T extends string>(raw: string, allowed: Set<T>): T | "ALL" =>
   allowed.has(raw as T) ? raw as T : "ALL";
-const positiveIntegerString = (raw: string) => {
-  const value = Number(raw);
-  return raw && Number.isSafeInteger(value) && value > 0 ? String(value) : "";
-};
 const nonNegativeNumberString = (raw: string) => {
   const value = Number(raw);
   return raw && Number.isFinite(value) && value >= 0 ? raw : "";
@@ -195,6 +199,8 @@ const nonNegativeInt64String = (raw: string) => {
     ? raw
     : "";
 };
+const historicalKeyId = (raw: string) =>
+  /^[1-9]\d*$/.test(raw) && nonNegativeInt64String(raw) ? raw : "";
 const recordTabs = new Set<string>(RECORD_TABS);
 const payloadStages = new Set<string>(PAYLOAD_ROUTE_STAGES);
 const payloadModes = new Set<string>(PAYLOAD_ROUTE_MODES);
@@ -232,16 +238,24 @@ export function parseRecordRouteState(query: LocationQuery): ParsedRecordRouteSt
       : enumValue(text("transform_failure_origin"), TRANSFORM_FAILURE_ORIGIN_SET);
   return {
     filters: {
+      view: enumValue(text("view"), new Set(OPERATIONS_VIEWS)),
+      grouping: enumValue(text("grouping"), new Set(OPERATIONS_GROUPINGS)),
+      group_kind: enumValue(text("group_kind"), new Set(OPERATIONS_GROUP_KINDS)),
+      group_id: historicalKeyId(text("group_id")), primary_model_id: historicalKeyId(text("primary_model_id")),
+      response_mode: enumValue(text("response_mode"), new Set(OPERATIONS_RESPONSE_MODES)),
+      source: enumValue(text("source"), new Set(OPERATIONS_TRAFFIC_SOURCES)),
+      failure_category: enumValue(text("failure_category"), new Set(OPERATIONS_FAILURE_CATEGORIES)),
       request_source: enumValue(text("request_source"), REQUEST_SOURCES),
       request_id: text("request_id").trim(),
       client_request_id: text("client_request_id").trim(),
-      user_id: positiveIntegerString(text("user_id")),
-      provider_id: positiveIntegerString(text("provider_id")),
-      model_id: positiveIntegerString(text("model_id")),
+      user_id: historicalKeyId(text("user_id")),
+      api_key_id: historicalKeyId(text("api_key_id")),
+      provider_id: historicalKeyId(text("provider_id")),
+      model_id: historicalKeyId(text("model_id")),
       channel_type: enumValue(text("channel_type"), CHANNEL_TYPES),
       api_id: enumValue(text("api_id"), CHANNEL_API_IDS),
-      provider_credential_id: positiveIntegerString(text("provider_credential_id")),
-      logical_model_id: positiveIntegerString(text("logical_model_id")),
+      provider_credential_id: historicalKeyId(text("provider_credential_id")),
+      logical_model_id: historicalKeyId(text("logical_model_id")),
       requested_model_namespace: enumValue(text("requested_model_namespace"), REQUESTED_MODEL_NAMESPACES),
       requested_model_variant: enumValue(text("requested_model_variant"), REQUESTED_MODEL_VARIANTS),
       operation: enumValue(text("operation"), OPERATIONS),
@@ -280,6 +294,10 @@ const numericParam = (value: string) => {
   const parsed = Number(value);
   return value !== "" && Number.isFinite(parsed) ? parsed : undefined;
 };
+const identityParam = (value: string) => {
+  const exact = historicalKeyId(value);
+  return exact ? (Number.isSafeInteger(Number(exact)) ? Number(exact) : exact) : undefined;
+};
 const timestampParam = (value: string) => {
   if (!value) return undefined;
   const numeric = Number(value);
@@ -288,6 +306,19 @@ const timestampParam = (value: string) => {
   return Number.isFinite(parsed) ? parsed : undefined;
 };
 const selected = <T extends string>(value: T | "ALL") => value === "ALL" ? undefined : value;
+
+/** Shared historical identities; extra record-only predicates are outside this selector contract. */
+export function buildOperationsHistoryScope(filters:RecordFilters):import('../../../services/types/operationsStatistics').OperationsOptionsRequest {
+  const from=timestampParam(filters.received_at_from),to=timestampParam(filters.received_at_to);
+  return {
+    ...(from!==undefined && to!==undefined ? {range:{start_ms:from,end_ms:to}} : {preset:'LAST_THIRTY_DAYS' as const}),
+    view:filters.view==='ALL'?'REQUEST':filters.view,grouping:filters.grouping==='ALL'?'PHYSICAL':filters.grouping,
+    filters:{user_id:filters.user_id||undefined,api_key_id:filters.api_key_id||undefined,provider_id:filters.provider_id||undefined,
+      physical_model_id:filters.model_id||undefined,primary_model_id:filters.primary_model_id||undefined,logical_model_id:filters.logical_model_id||undefined,
+      channel_api:selected(filters.api_id),protocol:selected(filters.downstream_protocol),operation:selected(filters.operation),status:selected(filters.status),
+      response_mode:selected(filters.response_mode),source:selected(filters.source),failure_category:selected(filters.failure_category)},
+  };
+}
 
 export const formatRecordDatetimeLocalValue = (value: string) => {
   if (!value) return "";
@@ -309,16 +340,20 @@ export function buildRecordListParams(
 ): RequestRecordListParams {
   const failureOrigin = filters.transform_failure_origin;
   return {
+    view: selected(filters.view), grouping: selected(filters.grouping), group_kind: selected(filters.group_kind),
+    group_id: historicalKeyId(filters.group_id) || undefined, primary_model_id: historicalKeyId(filters.primary_model_id) || undefined,
+    response_mode: selected(filters.response_mode), source: selected(filters.source), failure_category: selected(filters.failure_category),
     request_source: selected(filters.request_source),
     request_id: filters.request_id || undefined,
     client_request_id: filters.client_request_id || undefined,
-    user_id: numericParam(filters.user_id),
-    provider_id: numericParam(filters.provider_id),
-    model_id: numericParam(filters.model_id),
+    user_id: identityParam(filters.user_id),
+    api_key_id: historicalKeyId(filters.api_key_id) || undefined,
+    provider_id: identityParam(filters.provider_id),
+    model_id: identityParam(filters.model_id),
     channel_type: selected(filters.channel_type),
     api_id: selected(filters.api_id),
-    provider_credential_id: numericParam(filters.provider_credential_id),
-    logical_model_id: numericParam(filters.logical_model_id),
+    provider_credential_id: identityParam(filters.provider_credential_id),
+    logical_model_id: identityParam(filters.logical_model_id),
     requested_model_namespace: selected(filters.requested_model_namespace),
     requested_model_variant: selected(filters.requested_model_variant),
     operation: selected(filters.operation),
@@ -355,7 +390,6 @@ export function mergeRecordFiltersIntoQuery(
   limit = DEFAULT_RECORD_LIMIT,
 ): LocationQueryRaw {
   const next: LocationQueryRaw = { ...current };
-  delete next.api_key_id;
   for (const key of RECORD_LIST_ROUTE_KEYS) delete next[key];
   for (const [filterKey, routeKey] of Object.entries(ROUTE_FILTER_KEYS) as Array<[keyof RecordFilters, string]>) {
     const value = filters[filterKey];
@@ -380,7 +414,6 @@ export const recordListRouteMatches = (
   cursor = "",
   limit = DEFAULT_RECORD_LIMIT,
 ) => {
-  if (query.api_key_id !== undefined) return false;
   const parsed = parseRecordRouteState(query);
   return recordFilterSignature(parsed.filters, parsed.cursor, parsed.limit) ===
     recordFilterSignature(filters, cursor, limit);

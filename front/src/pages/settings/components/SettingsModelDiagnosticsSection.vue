@@ -90,11 +90,11 @@ onBeforeUnmount(dispose);
           <p v-if="error" class="mt-2 text-sm text-destructive" role="alert">{{ error }}</p>
         </div>
         <div class="flex shrink-0 gap-2">
-          <Button v-if="!canWrite || stateError === 'loadFailed'" variant="outline" :disabled="saving" @click="load()">{{ t("common.refresh") }}</Button>
+          <Button v-if="!canWrite || stateError === 'loadFailed' || stateError === 'savedReadbackFailed'" variant="outline" :disabled="saving" @click="load()">{{ t("common.refresh") }}</Button>
           <Button v-if="canWrite && conflict" variant="outline" @click="load(selected)">
             {{ t("settingsPage.modelDiagnostics.reload") }}
           </Button>
-          <Button v-if="canWrite" :disabled="!dirty || saving || loading || stateError === 'loadFailed'" @click="save">
+          <Button v-if="canWrite" :disabled="!dirty || saving || loading || stateError === 'loadFailed' || stateError === 'savedReadbackFailed'" @click="save">
             <Loader2 v-if="saving" class="size-4 animate-spin" />
             {{ t("common.save") }}
           </Button>

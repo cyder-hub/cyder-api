@@ -1,3 +1,5 @@
+use crate::service::operation_audit::VerifiedOperationActor;
+use axum::Extension;
 use std::sync::Arc;
 
 use axum::{
@@ -87,6 +89,7 @@ async fn list_adjustments(
 }
 
 async fn create_adjustment(
+    Extension(actor): Extension<VerifiedOperationActor>,
     State(app_state): State<Arc<AppState>>,
     payload: Result<Json<CreateRequest>, JsonRejection>,
 ) -> Result<HttpResult<PricingAdjustmentDetail>, ManagerApiError> {
@@ -95,19 +98,23 @@ async fn create_adjustment(
         app_state
             .admin()
             .rate_card
-            .create_adjustment(CreatePricingAdjustmentInput {
-                model_id: request.model_id,
-                name: request.name,
-                description: request.description,
-                factor_ppm: request.factor_ppm,
-                starts_at: request.starts_at,
-                ends_at: request.ends_at,
-            })
+            .create_adjustment_audited(
+                &actor,
+                CreatePricingAdjustmentInput {
+                    model_id: request.model_id,
+                    name: request.name,
+                    description: request.description,
+                    factor_ppm: request.factor_ppm,
+                    starts_at: request.starts_at,
+                    ends_at: request.ends_at,
+                },
+            )
             .await?,
     ))
 }
 
 async fn stop_adjustment(
+    Extension(actor): Extension<VerifiedOperationActor>,
     State(app_state): State<Arc<AppState>>,
     Path(id): Path<i64>,
     payload: Result<Json<StopRequest>, JsonRejection>,
@@ -117,16 +124,21 @@ async fn stop_adjustment(
         app_state
             .admin()
             .rate_card
-            .stop_adjustment(id, request.stopped_at)
+            .stop_adjustment_audited(&actor, id, request.stopped_at)
             .await?,
     ))
 }
 
 async fn delete_adjustment(
+    Extension(actor): Extension<VerifiedOperationActor>,
     State(app_state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> Result<HttpResult<()>, ManagerApiError> {
-    app_state.admin().rate_card.delete_adjustment(id).await?;
+    app_state
+        .admin()
+        .rate_card
+        .delete_adjustment_audited(&actor, id)
+        .await?;
     Ok(HttpResult::new(()))
 }
 

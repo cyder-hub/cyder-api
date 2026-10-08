@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { useRouter } from "vue-router";
+import { RouteName } from "@/router/route-names";
+import { modelCommittedReceipt } from "../composables/modelCommittedReceipt";
 import { Loader2 } from "lucide-vue-next";
 
 import { Button } from "@/components/ui/button";
@@ -33,6 +36,7 @@ const emit = defineEmits<{
 }>();
 const { t } = useI18n();
 const modelStore = useModelStore();
+const router = useRouter();
 const isOpen = computed({
   get: () => props.open,
   set: (value: boolean) => emit("update:open", value),
@@ -113,6 +117,21 @@ watch([() => props.open, scenes], ([open, activeScenes]) => {
   for (const scene of activeScenes) void loadCards(scene);
 }, { immediate: true });
 
+function projectSaved(saved: Awaited<ReturnType<typeof modelService.createModel>>): EditingModelData {
+  return {
+    id: saved.id,
+    revision: saved.revision,
+    provider_id: saved.provider_id,
+    ...hydrateModelNames(saved),
+    capabilities: [...saved.capabilities],
+    default_image_tool_model_id: saved.default_image_tool_model_id,
+    billing_profiles: [...saved.billing_profiles],
+    is_enabled: saved.is_enabled,
+    direct_access_enabled: saved.direct_access_enabled,
+    channel_operations: [...saved.channel_operations],
+  };
+}
+
 async function handleSave(): Promise<void> {
   if (isSaving.value) return;
   const nameError = modelNameError(draft.value);
@@ -146,23 +165,26 @@ async function handleSave(): Promise<void> {
         }),
       ),
     });
-    const projected: EditingModelData = {
-      id: saved.id,
-      revision: saved.revision,
-      provider_id: saved.provider_id,
-      ...hydrateModelNames(saved),
-      capabilities: [...saved.capabilities],
-      default_image_tool_model_id: saved.default_image_tool_model_id,
-      billing_profiles: [...saved.billing_profiles],
-      is_enabled: saved.is_enabled,
-      direct_access_enabled: saved.direct_access_enabled,
-      channel_operations: [...saved.channel_operations],
-    };
-    await modelStore.fetchModels();
+    const projected = projectSaved(saved);
+    void modelStore.fetchModels().catch(() => undefined);
     toastController.success(t("modelEditPage.alert.createSuccess"));
     emit("saved", projected);
     isOpen.value = false;
   } catch (caught) {
+    const receipt = modelCommittedReceipt(caught);
+    if (receipt) {
+      isOpen.value = false;
+      toastController.warn(t("modelEditPage.alert.committedSyncFailed"));
+      try {
+        const saved = await modelService.getModelDetail(receipt.resource_id);
+        emit("saved", projectSaved(saved));
+      } catch {
+        toastController.warn(t("modelEditPage.alert.committedReadFailed"));
+        void router.push({ name: RouteName.ModelEdit, params: { id: receipt.resource_id } });
+      }
+      void modelStore.fetchModels().catch(() => undefined);
+      return;
+    }
     const message = caught instanceof Error ? caught.message : t("common.unknownError");
     error.value = message;
     toastController.error(t("modelEditPage.alert.createFailed", { error: message }));

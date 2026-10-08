@@ -2,6 +2,11 @@
 //! scene-owned billing. This module has no retired kind discriminator or single-card
 //! projection.
 
+use crate::operation_audit::{
+    DatabaseMutationAudit,
+    mutation::{MutationAudit, append_mutation_audit},
+};
+use cyder_domain::operation_audit::{AuditSummary, OperationId, OperationKind, OperationTarget};
 use std::collections::BTreeMap;
 
 mod accounting;
@@ -59,6 +64,17 @@ impl From<diesel::result::Error> for CatalogV2PersistenceError {
     fn from(value: diesel::result::Error) -> Self {
         Self::Persistence(value.into())
     }
+}
+
+#[derive(QueryableByName)]
+struct ModelOwnerRow {
+    #[diesel(sql_type = BigInt)]
+    provider_id: i64,
+}
+#[derive(QueryableByName)]
+struct RevisionRow {
+    #[diesel(sql_type = BigInt)]
+    revision: i64,
 }
 
 /// Bounded dispatch read: only the effective version's price graph is loaded.
@@ -397,6 +413,7 @@ impl CatalogV2Repository {
             .await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn insert_model(
         database: &DatabaseRuntime,
         aggregate: VersionedCapabilityModel,
@@ -522,6 +539,7 @@ impl CatalogV2Repository {
             .await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn commit_model(
         database: &DatabaseRuntime,
         plan: CapabilityModelMutationPlan,
@@ -633,11 +651,46 @@ impl CatalogV2Repository {
             .await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn delete_model(
         database: &DatabaseRuntime,
         model_id: i64,
         expected_revision: i64,
         now: i64,
+    ) -> Result<bool, CatalogV2PersistenceError> {
+        Self::delete_model_with_audit(
+            database,
+            model_id,
+            expected_revision,
+            now,
+            MutationAudit::HistoricalFixture,
+        )
+        .await
+    }
+
+    pub async fn delete_model_audited(
+        database: &DatabaseRuntime,
+        model_id: i64,
+        expected_revision: i64,
+        now: i64,
+        audit: DatabaseMutationAudit,
+    ) -> Result<bool, CatalogV2PersistenceError> {
+        Self::delete_model_with_audit(
+            database,
+            model_id,
+            expected_revision,
+            now,
+            MutationAudit::Required(audit),
+        )
+        .await
+    }
+
+    async fn delete_model_with_audit(
+        database: &DatabaseRuntime,
+        model_id: i64,
+        expected_revision: i64,
+        now: i64,
+        audit: MutationAudit,
     ) -> Result<bool, CatalogV2PersistenceError> {
         database
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
@@ -671,6 +724,10 @@ impl CatalogV2Repository {
                             if affected == 0 {
                                 return Err(CatalogV2PersistenceError::RevisionConflict);
                             }
+                            let owner = diesel_async::RunQueryDsl::get_result::<ModelOwnerRow>(diesel::sql_query("SELECT provider_id FROM model WHERE id=$1").bind::<BigInt,_>(model_id), &mut *conn).await.map_err(PersistenceError::from)?;
+                            let revision = expected_revision.checked_add(1).ok_or(CatalogV2PersistenceError::Inconsistent)?;
+                            audit.require_one_of(&[OperationKind::ModelDelete], OperationTarget::PhysicalModel { provider_id: owner.provider_id, id: model_id }, Some(revision))?;
+                            append_mutation_audit!(conn, audit);
                             Ok(true)
                         })
                         .await
@@ -680,11 +737,49 @@ impl CatalogV2Repository {
             .await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn insert_logical_model(
         database: &DatabaseRuntime,
         aggregate: VersionedCapabilityLogicalModel,
         target: &VersionedCapabilityModel,
     ) -> Result<(), CatalogV2PersistenceError> {
+        Self::insert_logical_model_with_audit(
+            database,
+            aggregate,
+            target,
+            MutationAudit::HistoricalFixture,
+        )
+        .await
+    }
+
+    pub async fn insert_logical_model_audited(
+        database: &DatabaseRuntime,
+        aggregate: VersionedCapabilityLogicalModel,
+        target: &VersionedCapabilityModel,
+        audit: DatabaseMutationAudit,
+    ) -> Result<(), CatalogV2PersistenceError> {
+        Self::insert_logical_model_with_audit(
+            database,
+            aggregate,
+            target,
+            MutationAudit::Required(audit),
+        )
+        .await
+    }
+
+    async fn insert_logical_model_with_audit(
+        database: &DatabaseRuntime,
+        aggregate: VersionedCapabilityLogicalModel,
+        target: &VersionedCapabilityModel,
+        audit: MutationAudit,
+    ) -> Result<(), CatalogV2PersistenceError> {
+        audit.require(
+            OperationKind::LogicalModelCreate,
+            OperationTarget::LogicalModel {
+                id: aggregate.root.id,
+            },
+            Some(aggregate.root.revision),
+        )?;
         aggregate
             .validate(target)
             .map_err(|_| CatalogV2PersistenceError::Inconsistent)?;
@@ -700,7 +795,9 @@ impl CatalogV2Repository {
                             .bind::<BigInt,_>(aggregate.root.revision).bind::<Nullable<BigInt>,_>(aggregate.root.deleted_at)
                             .bind::<BigInt,_>(aggregate.root.created_at).bind::<BigInt,_>(aggregate.root.updated_at), &mut *conn
                     ).await.map_err(PersistenceError::from)?;
-                    insert_logical_version(conn, &aggregate.current, &declared).await
+                    insert_logical_version(conn, &aggregate.current, &declared).await?;
+                    append_mutation_audit!(conn, audit);
+                    Ok(())
                 }).await
             })
         })).await
@@ -719,11 +816,46 @@ impl CatalogV2Repository {
         })).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn commit_logical_model(
         database: &DatabaseRuntime,
         logical_model_id: i64,
         plan: CapabilityLogicalModelMutationPlan,
         now: i64,
+    ) -> Result<Option<i64>, CatalogV2PersistenceError> {
+        Self::commit_logical_model_with_audit(
+            database,
+            logical_model_id,
+            plan,
+            now,
+            MutationAudit::HistoricalFixture,
+        )
+        .await
+    }
+
+    pub async fn commit_logical_model_audited(
+        database: &DatabaseRuntime,
+        logical_model_id: i64,
+        plan: CapabilityLogicalModelMutationPlan,
+        now: i64,
+        audit: DatabaseMutationAudit,
+    ) -> Result<Option<i64>, CatalogV2PersistenceError> {
+        Self::commit_logical_model_with_audit(
+            database,
+            logical_model_id,
+            plan,
+            now,
+            MutationAudit::Required(audit),
+        )
+        .await
+    }
+
+    async fn commit_logical_model_with_audit(
+        database: &DatabaseRuntime,
+        logical_model_id: i64,
+        plan: CapabilityLogicalModelMutationPlan,
+        now: i64,
+        audit: MutationAudit,
     ) -> Result<Option<i64>, CatalogV2PersistenceError> {
         match plan {
             CapabilityLogicalModelMutationPlan::Noop => Ok(None),
@@ -732,19 +864,22 @@ impl CatalogV2Repository {
                 new_revision,
                 description,
             } => {
-                let affected = update_logical_root(
-                    database,
-                    logical_model_id,
-                    description,
-                    expected_revision,
-                    new_revision,
-                    now,
-                )
-                .await?;
-                if affected != 1 {
-                    return Err(CatalogV2PersistenceError::RevisionConflict);
-                }
-                Ok(None)
+                audit.require(
+                    OperationKind::LogicalModelUpdate,
+                    OperationTarget::LogicalModel {
+                        id: logical_model_id,
+                    },
+                    Some(new_revision),
+                )?;
+                database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+                    async_db_execute!(connection as conn, no_models, write_transaction(CatalogV2PersistenceError), async move |conn| {
+                        let affected = diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE logical_model SET description=$1,revision=$2,updated_at=$3 WHERE id=$4 AND revision=$5 AND deleted_at IS NULL")
+                            .bind::<Nullable<Text>,_>(description.as_deref()).bind::<BigInt,_>(new_revision).bind::<BigInt,_>(now).bind::<BigInt,_>(logical_model_id).bind::<BigInt,_>(expected_revision), &mut *conn).await.map_err(PersistenceError::from)?;
+                        if affected != 1 { return Err(CatalogV2PersistenceError::RevisionConflict); }
+                        append_mutation_audit!(conn, audit);
+                        Ok(None)
+                    })
+                })).await
             }
             CapabilityLogicalModelMutationPlan::AppendVersion {
                 expected_revision,
@@ -752,6 +887,16 @@ impl CatalogV2Repository {
                 description,
                 version,
             } => {
+                if version.logical_model_id != logical_model_id {
+                    return Err(CatalogV2PersistenceError::InvalidBinding);
+                }
+                audit.require(
+                    OperationKind::LogicalModelUpdate,
+                    OperationTarget::LogicalModel {
+                        id: logical_model_id,
+                    },
+                    Some(new_revision),
+                )?;
                 let declared = declared_capabilities(&version.capability_policy);
                 database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
                     async_db_execute!(connection as conn, no_models, {
@@ -762,6 +907,7 @@ impl CatalogV2Repository {
                                 .bind::<BigInt,_>(new_revision).bind::<BigInt,_>(now).bind::<BigInt,_>(version.logical_model_id).bind::<BigInt,_>(expected_revision), &mut *conn).await.map_err(PersistenceError::from)?;
                             if affected != 1 { return Err(CatalogV2PersistenceError::RevisionConflict); }
                             insert_logical_version(conn, &version, &declared).await?;
+                            append_mutation_audit!(conn, audit);
                             Ok(Some(version.id))
                         }).await
                     })
@@ -770,22 +916,69 @@ impl CatalogV2Repository {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn delete_logical_model(
         database: &DatabaseRuntime,
         logical_model_id: i64,
         expected_revision: i64,
         now: i64,
     ) -> Result<bool, CatalogV2PersistenceError> {
+        Self::delete_logical_model_with_audit(
+            database,
+            logical_model_id,
+            expected_revision,
+            now,
+            MutationAudit::HistoricalFixture,
+        )
+        .await
+    }
+
+    pub async fn delete_logical_model_audited(
+        database: &DatabaseRuntime,
+        logical_model_id: i64,
+        expected_revision: i64,
+        now: i64,
+        audit: DatabaseMutationAudit,
+    ) -> Result<bool, CatalogV2PersistenceError> {
+        Self::delete_logical_model_with_audit(
+            database,
+            logical_model_id,
+            expected_revision,
+            now,
+            MutationAudit::Required(audit),
+        )
+        .await
+    }
+
+    async fn delete_logical_model_with_audit(
+        database: &DatabaseRuntime,
+        logical_model_id: i64,
+        expected_revision: i64,
+        now: i64,
+        audit: MutationAudit,
+    ) -> Result<bool, CatalogV2PersistenceError> {
+        let revision = expected_revision
+            .checked_add(1)
+            .ok_or(CatalogV2PersistenceError::Inconsistent)?;
+        audit.require(
+            OperationKind::LogicalModelDelete,
+            OperationTarget::LogicalModel {
+                id: logical_model_id,
+            },
+            Some(revision),
+        )?;
         database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
-            async_db_execute!(connection as conn, no_models, {
+            async_db_execute!(connection as conn, no_models, write_transaction(CatalogV2PersistenceError), async move |conn| {
                 let affected = diesel_async::RunQueryDsl::execute(
                     diesel::sql_query("UPDATE logical_model SET deleted_at=$1,revision=revision+1,updated_at=$1 WHERE id=$2 AND revision=$3 AND deleted_at IS NULL")
                         .bind::<BigInt,_>(now)
                         .bind::<BigInt,_>(logical_model_id)
                         .bind::<BigInt,_>(expected_revision),
-                    &mut **conn,
+                    &mut *conn,
                 ).await.map_err(PersistenceError::from)?;
-                if affected == 1 { Ok(true) } else { Err(CatalogV2PersistenceError::RevisionConflict) }
+                if affected != 1 { return Err(CatalogV2PersistenceError::RevisionConflict); }
+                append_mutation_audit!(conn, audit);
+                Ok(true)
             })
         })).await
     }
@@ -864,6 +1057,7 @@ impl CatalogV2Repository {
         })).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn insert_rate_card(
         database: &DatabaseRuntime,
         aggregate: RateCardAggregateV2,
@@ -1064,10 +1258,41 @@ impl CatalogV2Repository {
             .await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn insert_rate_card_v3(
         database: &DatabaseRuntime,
         aggregate: RateCardAggregateMixed,
         now: i64,
+    ) -> Result<(), CatalogV2PersistenceError> {
+        Self::insert_rate_card_v3_with_audit(
+            database,
+            aggregate,
+            now,
+            MutationAudit::HistoricalFixture,
+        )
+        .await
+    }
+
+    pub async fn insert_rate_card_v3_audited(
+        database: &DatabaseRuntime,
+        aggregate: RateCardAggregateMixed,
+        now: i64,
+        audit: DatabaseMutationAudit,
+    ) -> Result<(), CatalogV2PersistenceError> {
+        Self::insert_rate_card_v3_with_audit(
+            database,
+            aggregate,
+            now,
+            MutationAudit::Required(audit),
+        )
+        .await
+    }
+
+    async fn insert_rate_card_v3_with_audit(
+        database: &DatabaseRuntime,
+        aggregate: RateCardAggregateMixed,
+        now: i64,
+        audit: MutationAudit,
     ) -> Result<(), CatalogV2PersistenceError> {
         aggregate
             .validate(now)
@@ -1095,18 +1320,60 @@ impl CatalogV2Repository {
                         let RateCardVersionAny::V3(value) = version else { return Err(CatalogV2PersistenceError::Inconsistent) };
                         insert_rate_version_v3(conn, aggregate.root.scene, value, &ids).await?;
                     }
+                    audit.require(OperationKind::RateCardCreate, OperationTarget::RateCard { id: aggregate.root.id }, Some(aggregate.root.revision))?;
+                    audit.require_summary(&(AuditSummary::Pricing { version_id: Some(OperationId::new(aggregate.current_version_id).map_err(|_| CatalogV2PersistenceError::Inconsistent)?), factor_ppm: None, currency: Some(aggregate.root.currency_code.clone()), effective_from: Some(aggregate.versions[0].effective_from()) }))?;
+                    append_mutation_audit!(conn, audit);
                     Ok(())
                 }).await
             })
         })).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn commit_rate_card_version_v3(
         database: &DatabaseRuntime,
         rate_card_id: i64,
         scene: BillingScene,
         plan: RateCardVersionPlanV3,
         now: i64,
+    ) -> Result<i64, CatalogV2PersistenceError> {
+        Self::commit_rate_card_version_v3_with_audit(
+            database,
+            rate_card_id,
+            scene,
+            plan,
+            now,
+            MutationAudit::HistoricalFixture,
+        )
+        .await
+    }
+
+    pub async fn commit_rate_card_version_v3_audited(
+        database: &DatabaseRuntime,
+        rate_card_id: i64,
+        scene: BillingScene,
+        plan: RateCardVersionPlanV3,
+        now: i64,
+        audit: DatabaseMutationAudit,
+    ) -> Result<i64, CatalogV2PersistenceError> {
+        Self::commit_rate_card_version_v3_with_audit(
+            database,
+            rate_card_id,
+            scene,
+            plan,
+            now,
+            MutationAudit::Required(audit),
+        )
+        .await
+    }
+
+    async fn commit_rate_card_version_v3_with_audit(
+        database: &DatabaseRuntime,
+        rate_card_id: i64,
+        scene: BillingScene,
+        plan: RateCardVersionPlanV3,
+        now: i64,
+        audit: MutationAudit,
     ) -> Result<i64, CatalogV2PersistenceError> {
         let RateCardVersionPlanV3::Create {
             expected_revision,
@@ -1132,17 +1399,52 @@ impl CatalogV2Repository {
                         .await.map_err(PersistenceError::from)?;
                     if affected != 1 { return Err(CatalogV2PersistenceError::RevisionConflict); }
                     insert_rate_version_v3(conn, scene, &version, &ids).await?;
-                    load_rate_card_mixed(conn, rate_card_id, now).await?;
+                    let written = load_rate_card_mixed(conn, rate_card_id, now).await?;
+                    audit.require(OperationKind::RateCardVersionCreate, OperationTarget::RateCard { id: rate_card_id }, Some(new_revision))?;
+                    audit.require_summary(&(AuditSummary::Pricing { version_id: Some(OperationId::new(version.id).map_err(|_| CatalogV2PersistenceError::Inconsistent)?), factor_ppm: None, currency: Some(written.root.currency_code), effective_from: Some(version.effective_from) }))?;
+                    append_mutation_audit!(conn, audit);
+
                     Ok(version.id)
                 }).await
             })
         })).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn cancel_rate_card_version_mixed(
         database: &DatabaseRuntime,
         rate_card_id: i64,
         plan: RateCardCancellationPlanMixed,
+    ) -> Result<(), CatalogV2PersistenceError> {
+        Self::cancel_rate_card_version_mixed_with_audit(
+            database,
+            rate_card_id,
+            plan,
+            MutationAudit::HistoricalFixture,
+        )
+        .await
+    }
+
+    pub async fn cancel_rate_card_version_mixed_audited(
+        database: &DatabaseRuntime,
+        rate_card_id: i64,
+        plan: RateCardCancellationPlanMixed,
+        audit: DatabaseMutationAudit,
+    ) -> Result<(), CatalogV2PersistenceError> {
+        Self::cancel_rate_card_version_mixed_with_audit(
+            database,
+            rate_card_id,
+            plan,
+            MutationAudit::Required(audit),
+        )
+        .await
+    }
+
+    async fn cancel_rate_card_version_mixed_with_audit(
+        database: &DatabaseRuntime,
+        rate_card_id: i64,
+        plan: RateCardCancellationPlanMixed,
+        audit: MutationAudit,
     ) -> Result<(), CatalogV2PersistenceError> {
         let RateCardCancellationPlanMixed::Cancel {
             expected_revision,
@@ -1163,7 +1465,12 @@ impl CatalogV2Repository {
                         .bind::<BigInt,_>(cancelled_at).bind::<Text,_>(&reason).bind::<BigInt,_>(version_id)
                         .bind::<BigInt,_>(rate_card_id), &mut *conn).await.map_err(PersistenceError::from)?;
                     if changed != 1 { return Err(CatalogV2PersistenceError::InvalidBinding); }
-                    load_rate_card_mixed(conn, rate_card_id, cancelled_at).await?;
+                    let written = load_rate_card_mixed(conn, rate_card_id, cancelled_at).await?;
+                    let version = written.versions.iter().find(|value| value.id() == version_id).ok_or(CatalogV2PersistenceError::Inconsistent)?;
+                    audit.require(OperationKind::RateCardVersionCancel, OperationTarget::RateCard { id: rate_card_id }, Some(new_revision))?;
+                    audit.require_summary(&(AuditSummary::Pricing { version_id: Some(OperationId::new(version_id).map_err(|_| CatalogV2PersistenceError::Inconsistent)?), factor_ppm: None, currency: Some(written.root.currency_code.clone()), effective_from: Some(version.effective_from()) }))?;
+                    append_mutation_audit!(conn, audit);
+
                     Ok(())
                 }).await
             })
@@ -1207,6 +1514,7 @@ impl CatalogV2Repository {
         Ok((aggregate.root, version))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn commit_rate_card_version(
         database: &DatabaseRuntime,
         rate_card_id: i64,
@@ -1234,6 +1542,7 @@ impl CatalogV2Repository {
         })).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn cancel_rate_card_version(
         database: &DatabaseRuntime,
         rate_card_id: i64,
@@ -1263,20 +1572,46 @@ impl CatalogV2Repository {
         })).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn insert_adjustment(
         database: &DatabaseRuntime,
         adjustment: PricingAdjustmentV2,
+    ) -> Result<(), CatalogV2PersistenceError> {
+        Self::insert_adjustment_with_audit(database, adjustment, MutationAudit::HistoricalFixture)
+            .await
+    }
+
+    pub async fn insert_adjustment_audited(
+        database: &DatabaseRuntime,
+        adjustment: PricingAdjustmentV2,
+        audit: DatabaseMutationAudit,
+    ) -> Result<(), CatalogV2PersistenceError> {
+        Self::insert_adjustment_with_audit(database, adjustment, MutationAudit::Required(audit))
+            .await
+    }
+
+    async fn insert_adjustment_with_audit(
+        database: &DatabaseRuntime,
+        adjustment: PricingAdjustmentV2,
+        audit: MutationAudit,
     ) -> Result<(), CatalogV2PersistenceError> {
         adjustment
             .validate()
             .map_err(|_| CatalogV2PersistenceError::Inconsistent)?;
         database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, {
+                use diesel_async::AsyncConnection;
+                conn.transaction(async move |conn| {
                 let count = diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO pricing_adjustment(id,model_id,name,description,factor_ppm,starts_at,ends_at,stopped_at,created_at) SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9 WHERE NOT EXISTS (SELECT 1 FROM pricing_adjustment WHERE model_id=$2 AND $6 < COALESCE(stopped_at,ends_at) AND starts_at < COALESCE($8,$7))")
                     .bind::<BigInt,_>(adjustment.id).bind::<BigInt,_>(adjustment.model_id).bind::<Text,_>(&adjustment.name)
                     .bind::<Nullable<Text>,_>(adjustment.description.as_deref()).bind::<BigInt,_>(adjustment.factor_ppm).bind::<BigInt,_>(adjustment.starts_at)
-                    .bind::<BigInt,_>(adjustment.ends_at).bind::<Nullable<BigInt>,_>(adjustment.stopped_at).bind::<BigInt,_>(adjustment.created_at), &mut **conn).await.map_err(PersistenceError::from)?;
-                if count == 1 { Ok(()) } else { Err(CatalogV2PersistenceError::InvalidBinding) }
+                    .bind::<BigInt,_>(adjustment.ends_at).bind::<Nullable<BigInt>,_>(adjustment.stopped_at).bind::<BigInt,_>(adjustment.created_at), &mut *conn).await.map_err(PersistenceError::from)?;
+                if count != 1 { return Err(CatalogV2PersistenceError::InvalidBinding); }
+                    audit.require(OperationKind::PricingAdjustmentCreate, OperationTarget::PricingAdjustment { model_id: adjustment.model_id, id: adjustment.id }, None)?;
+                    audit.require_summary(&(AuditSummary::Pricing { version_id: None, factor_ppm: Some(u32::try_from(adjustment.factor_ppm).map_err(|_| CatalogV2PersistenceError::Inconsistent)?), currency: None, effective_from: Some(adjustment.starts_at) }))?;
+                    append_mutation_audit!(conn, audit);
+                    Ok(())
+                }).await
             })
         })).await
     }
@@ -1295,48 +1630,122 @@ impl CatalogV2Repository {
         })).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn stop_adjustment(
         database: &DatabaseRuntime,
         adjustment_id: i64,
         stopped_at: i64,
     ) -> Result<(), CatalogV2PersistenceError> {
+        Self::stop_adjustment_with_audit(
+            database,
+            adjustment_id,
+            stopped_at,
+            MutationAudit::HistoricalFixture,
+        )
+        .await
+    }
+
+    pub async fn stop_adjustment_audited(
+        database: &DatabaseRuntime,
+        adjustment_id: i64,
+        stopped_at: i64,
+        audit: DatabaseMutationAudit,
+    ) -> Result<(), CatalogV2PersistenceError> {
+        Self::stop_adjustment_with_audit(
+            database,
+            adjustment_id,
+            stopped_at,
+            MutationAudit::Required(audit),
+        )
+        .await
+    }
+
+    async fn stop_adjustment_with_audit(
+        database: &DatabaseRuntime,
+        adjustment_id: i64,
+        stopped_at: i64,
+        audit: MutationAudit,
+    ) -> Result<(), CatalogV2PersistenceError> {
         database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, {
+                use diesel_async::AsyncConnection;
+                conn.transaction(async move |conn| {
+let actual = diesel_async::RunQueryDsl::get_result::<AdjustmentRow>(diesel::sql_query("SELECT id,model_id,name,description,factor_ppm,starts_at,ends_at,stopped_at,created_at FROM pricing_adjustment WHERE id=$1").bind::<BigInt,_>(adjustment_id), &mut *conn).await.map_err(PersistenceError::from)?;
                 let affected = diesel_async::RunQueryDsl::execute(
                     diesel::sql_query("UPDATE pricing_adjustment SET stopped_at=$1 WHERE id=$2 AND stopped_at IS NULL AND starts_at <= $1 AND $1 < ends_at")
                         .bind::<BigInt,_>(stopped_at)
                         .bind::<BigInt,_>(adjustment_id),
-                    &mut **conn,
+                    &mut *conn,
                 ).await.map_err(PersistenceError::from)?;
-                if affected == 1 { Ok(()) } else { Err(CatalogV2PersistenceError::InvalidBinding) }
+                if affected != 1 { return Err(CatalogV2PersistenceError::InvalidBinding); }
+                    audit.require(OperationKind::PricingAdjustmentStop, OperationTarget::PricingAdjustment { model_id: actual.model_id, id: adjustment_id }, None)?;
+                    audit.require_summary(&(AuditSummary::Pricing { version_id: None, factor_ppm: Some(u32::try_from(actual.factor_ppm).map_err(|_| CatalogV2PersistenceError::Inconsistent)?), currency: None, effective_from: Some(stopped_at) }))?;
+                    append_mutation_audit!(conn, audit);
+                    Ok(())
+                }).await
             })
         })).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn delete_adjustment(
         database: &DatabaseRuntime,
         adjustment_id: i64,
         now: i64,
     ) -> Result<(), CatalogV2PersistenceError> {
+        Self::delete_adjustment_with_audit(
+            database,
+            adjustment_id,
+            now,
+            MutationAudit::HistoricalFixture,
+        )
+        .await
+    }
+
+    pub async fn delete_adjustment_audited(
+        database: &DatabaseRuntime,
+        adjustment_id: i64,
+        now: i64,
+        audit: DatabaseMutationAudit,
+    ) -> Result<(), CatalogV2PersistenceError> {
+        Self::delete_adjustment_with_audit(
+            database,
+            adjustment_id,
+            now,
+            MutationAudit::Required(audit),
+        )
+        .await
+    }
+
+    async fn delete_adjustment_with_audit(
+        database: &DatabaseRuntime,
+        adjustment_id: i64,
+        now: i64,
+        audit: MutationAudit,
+    ) -> Result<(), CatalogV2PersistenceError> {
         database
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, no_models, {
+                        use diesel_async::AsyncConnection;
+                        conn.transaction(async move |conn| {
+let actual = diesel_async::RunQueryDsl::get_result::<AdjustmentRow>(diesel::sql_query("SELECT id,model_id,name,description,factor_ppm,starts_at,ends_at,stopped_at,created_at FROM pricing_adjustment WHERE id=$1").bind::<BigInt,_>(adjustment_id), &mut *conn).await.map_err(PersistenceError::from)?;
                         let affected = diesel_async::RunQueryDsl::execute(
                             diesel::sql_query(
                                 "DELETE FROM pricing_adjustment WHERE id=$1 AND starts_at>$2",
                             )
                             .bind::<BigInt, _>(adjustment_id)
                             .bind::<BigInt, _>(now),
-                            &mut **conn,
+                            &mut *conn,
                         )
                         .await
                         .map_err(PersistenceError::from)?;
-                        if affected == 1 {
-                            Ok(())
-                        } else {
-                            Err(CatalogV2PersistenceError::InvalidBinding)
-                        }
+                        if affected != 1 { return Err(CatalogV2PersistenceError::InvalidBinding); }
+                        audit.require(OperationKind::PricingAdjustmentDelete, OperationTarget::PricingAdjustment { model_id: actual.model_id, id: adjustment_id }, None)?;
+                        audit.require_summary(&(AuditSummary::Pricing { version_id: None, factor_ppm: Some(u32::try_from(actual.factor_ppm).map_err(|_| CatalogV2PersistenceError::Inconsistent)?), currency: None, effective_from: Some(actual.starts_at) }))?;
+                        append_mutation_audit!(conn, audit);
+                        Ok(())
+                        }).await
                     })
                 })
             })
@@ -1607,17 +2016,6 @@ fn billing_from_row(
         .validate()
         .map_err(|_| CatalogV2PersistenceError::Inconsistent)?;
     Ok(value)
-}
-
-async fn update_logical_root(
-    database: &DatabaseRuntime,
-    id: i64,
-    description: Option<String>,
-    expected: i64,
-    new_revision: i64,
-    now: i64,
-) -> Result<usize, CatalogV2PersistenceError> {
-    database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move { async_db_execute!(connection as conn, no_models, { diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE logical_model SET description=$1,revision=$2,updated_at=$3 WHERE id=$4 AND revision=$5 AND deleted_at IS NULL").bind::<Nullable<Text>,_>(description.as_deref()).bind::<BigInt,_>(new_revision).bind::<BigInt,_>(now).bind::<BigInt,_>(id).bind::<BigInt,_>(expected), &mut **conn).await.map_err(PersistenceError::from).map_err(Into::into) }) })).await
 }
 
 fn declared_capabilities(policy: &LogicalCapabilityPolicy) -> Vec<ModelCapability> {

@@ -242,12 +242,19 @@ impl StatisticsRepository {
         }
         let statistics_epoch = statistics_epoch(database);
         database.run_db(DatabaseWorkload::Background, move |connection| Box::pin(async move {
+            let postgres = matches!(&*connection, crate::runtime::RuntimeConnection::Postgres(_));
             async_db_execute!(connection as conn, no_models, {
                 use diesel_async::AsyncConnection;
                 conn.transaction::<_, PersistenceError, _>(async move |conn| {
+                    if statistics_epoch == super::STATISTICS_SCHEMA_EPOCH {
+                        let lock = if postgres {"SELECT id FROM statistics_rebuild_state WHERE id=1 FOR UPDATE"} else {"UPDATE statistics_rebuild_state SET updated_at=updated_at WHERE id=1"};
+                        diesel_async::RunQueryDsl::execute(diesel::sql_query(lock), &mut *conn).await.map_err(PersistenceError::from)?;
+                        for table in ["statistics_operations_money_state","statistics_operations_key"] {diesel_async::RunQueryDsl::execute(diesel::sql_query(format!("DELETE FROM {table}")), &mut *conn).await.map_err(PersistenceError::from)?;}
+                    }
+
                     let state = diesel_async::RunQueryDsl::get_result::<RebuildRow>(diesel::sql_query("SELECT schema_epoch,status,upper_received_at,upper_request_record_id,cursor_received_at,cursor_request_record_id,last_success_at FROM statistics_rebuild_state WHERE id=1"), &mut *conn).await.map_err(PersistenceError::from)?;
                     validate_statistics_epoch(statistics_epoch, state.schema_epoch)?;
-                    if statistics_epoch == super::STATISTICS_SCHEMA_EPOCH {
+                    if statistics_epoch >= 2 {
                         for table in ["statistics_self_minute", "statistics_self_day"] {
                             diesel_async::RunQueryDsl::execute(diesel::sql_query(format!("DELETE FROM {table}")), &mut *conn).await.map_err(PersistenceError::from)?;
                         }
@@ -280,9 +287,15 @@ impl StatisticsRepository {
         let limit = i64::try_from(limit).unwrap_or(500);
         let statistics_epoch = statistics_epoch(database);
         database.run_db(DatabaseWorkload::Background, move |connection| Box::pin(async move {
+            let postgres = matches!(&*connection, crate::runtime::RuntimeConnection::Postgres(_));
             async_db_execute!(connection as conn, no_models, {
                 use diesel_async::AsyncConnection;
                 conn.transaction::<_, PersistenceError, _>(async move |conn| {
+                    if statistics_epoch == super::STATISTICS_SCHEMA_EPOCH {
+                        let lock = if postgres {"SELECT id FROM statistics_rebuild_state WHERE id=1 FOR UPDATE"} else {"UPDATE statistics_rebuild_state SET updated_at=updated_at WHERE id=1"};
+                        diesel_async::RunQueryDsl::execute(diesel::sql_query(lock), &mut *conn).await.map_err(PersistenceError::from)?;
+                    }
+
                     let mut state = diesel_async::RunQueryDsl::get_result::<RebuildRow>(diesel::sql_query("SELECT schema_epoch,status,upper_received_at,upper_request_record_id,cursor_received_at,cursor_request_record_id,last_success_at FROM statistics_rebuild_state WHERE id=1"), &mut *conn).await.map_err(PersistenceError::from)?;
                     validate_statistics_epoch(statistics_epoch, state.schema_epoch)?;
                     if state.status == "COMPLETED" {
@@ -311,7 +324,7 @@ impl StatisticsRepository {
                             .bind::<BigInt,_>(row.record_id).bind::<Binary,_>(&row.evidence_content_sha256).bind::<BigInt,_>(now), &mut *conn).await.map_err(PersistenceError::from)?;
                         diesel_async::RunQueryDsl::execute(diesel::sql_query(format!("INSERT INTO statistics_ingest_state(request_record_id,family,amount_kind,schema_epoch,source_fingerprint,status,ingested_at) SELECT request_record_id,'MONEY','VALUATION_SOURCE',{statistics_epoch},canonical_sha256,'PENDING',$1 FROM cost_fact WHERE request_record_id=$2 ON CONFLICT(request_record_id,family,amount_kind,schema_epoch) DO NOTHING"))
                             .bind::<BigInt,_>(now).bind::<BigInt,_>(row.record_id), &mut *conn).await.map_err(PersistenceError::from)?;
-                        if statistics_epoch == super::STATISTICS_SCHEMA_EPOCH {
+                        if statistics_epoch >= 2 {
                             diesel_async::RunQueryDsl::execute(diesel::sql_query(format!("INSERT INTO statistics_ingest_state(request_record_id,family,amount_kind,schema_epoch,source_fingerprint,status,ingested_at) VALUES($1,'MONEY','WALLET_SOURCE',{statistics_epoch},$2,'PENDING',$3) ON CONFLICT(request_record_id,family,amount_kind,schema_epoch) DO NOTHING"))
                                 .bind::<BigInt,_>(row.record_id).bind::<Binary,_>(&row.evidence_content_sha256).bind::<BigInt,_>(now), &mut *conn).await.map_err(PersistenceError::from)?;
                         } else {

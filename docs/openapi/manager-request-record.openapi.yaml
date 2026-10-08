@@ -4,6 +4,11 @@ info:
   version: 1.1.0-sensitive-content-summary
   description: Current RequestRecord query for retained V17–V19 and newly written V20 User-attributed evidence, diagnostics V3, exact valuation and ledger debit, USD amount kinds, image specification provenance, Artifact V4, and the independently hashed SensitiveContentSummaryV1 adjunct. Historical absence is null; no policy plaintext or restore map is exposed.
 x-cyder-diagnostics-event-limit: 128
+x-cyder-sensitive-access-audit:
+  scope: Only saved Artifact content/download; metadata/list reads remain ordinary reads. Current admin/manager OperationsRead authorization is required.
+  barrier: After record/Artifact existence and request encoding/range validation, READ_STARTED with only typed request ID and Artifact kind must persist before opening the object or releasing its first byte. Failure returns HTTP 503/code 1312 with no saved body.
+  completion: READ_COMPLETED records only complete server-side byte production after integrity verification and Artifact lifecycle writeback. For PARTIAL captures this describes only the saved bytes; it does not change the capture outcome or prove original upstream completeness, client receipt or human reading. Early response drop, HEAD without body consumption, open/read/integrity/writeback errors yield READ_INTERRUPTED; failed terminal append leaves READ_STARTED.
+  storage: Audit contains no body copy, Secret, header, object key, hash or free-form error. Existing gzip-only negotiation, bounded reader, no-store/nosniff and range rejection apply.
 servers:
   - url: /
 security:
@@ -34,12 +39,22 @@ paths:
         stable numbered pagination; the first numbered response returns snapshot_at and subsequent
         pages must reuse it. Current evidence filters require numbered pagination. Cursor and limit
         remain available only for the unfiltered compatibility query and cannot be combined with
-        numbered pagination.
+        numbered pagination. api_key_id selects the historical credential root recorded on
+        each request; it does not expose current Key configuration or change User ownership.
       parameters:
+        - { name: view, in: query, schema: { type: string, enum: [REQUEST, COMPONENT] }, description: 'Operations drilldown view. Provider/model conditions match PRIMARY in REQUEST and the same actual component in COMPONENT.' }
+        - { name: grouping, in: query, schema: { type: string, enum: [PHYSICAL, LOGICAL] } }
+        - { name: group_kind, in: query, schema: { type: string, enum: [PHYSICAL, LOGICAL, PHYSICAL_DIRECT, UNKNOWN] }, description: 'Optional exact model row. PHYSICAL/LOGICAL require group_id; PHYSICAL_DIRECT/UNKNOWN forbid group_id. Must match grouping.' }
+        - { name: group_id, in: query, schema: { type: string, pattern: '^[1-9][0-9]*$', maxLength: 19 } }
+        - { name: primary_model_id, in: query, schema: { type: string, pattern: '^[1-9][0-9]*$', maxLength: 19 }, description: 'Parent PRIMARY identity; independent of the matched tool component.' }
+        - { name: response_mode, in: query, schema: { type: string, enum: [NOT_FORMED, NON_STREAMING, STREAMING] } }
+        - { name: source, in: query, schema: { type: string, enum: [TRAFFIC, FORMAL_DIAGNOSTIC, UNKNOWN] }, description: 'Frozen evidence traffic source; unknown retained history remains distinct.' }
+        - { name: failure_category, in: query, schema: { type: string, enum: [IDENTITY, AUTHORIZATION, USER_RATE_LIMIT, USER_CONCURRENCY, USER_QUOTA, BALANCE, REQUEST, CONFIGURATION, TRANSFORM, NETWORK, UPSTREAM_AUTHENTICATION, UPSTREAM_RATE_LIMIT, UPSTREAM_TIMEOUT, UPSTREAM_INCOMPLETE_RESPONSE, UPSTREAM_SERVICE, UPSTREAM_REQUEST, UPSTREAM_UNEXPECTED_STATUS, CANCELLED, PERSISTENCE, CAPACITY, DOWNSTREAM_SEND, SENSITIVE_CONTENT, GATEWAY, UNKNOWN] }, description: 'Closed safe parent failure category shared with operations statistics.' }
         - { name: request_source, in: query, schema: { type: string, enum: [STANDARD, ADMIN_DIAGNOSTIC] } }
         - { name: request_id, in: query, schema: { type: string, format: uuid } }
         - { name: client_request_id, in: query, schema: { type: string } }
         - { name: user_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
+        - { name: api_key_id, in: query, schema: { type: string, pattern: '^[1-9][0-9]*$', maxLength: 19 }, description: 'Historical Key root ID as an exact decimal string in 1..9223372036854775807; independent AND condition with user_id.' }
         - { name: provider_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
         - { name: model_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
         - { name: channel_type, in: query, schema: { type: string, enum: [OPENAI, ANTHROPIC, GEMINI, DEEPSEEK, CLINEPASS, CLIPROXYAPI, SILICONFLOW, VERTEX_AI, OPENAI_COMPATIBLE, RESPONSES_COMPATIBLE, ANTHROPIC_COMPATIBLE, GEMINI_COMPATIBLE, OPENROUTER, OPENCODE_ZEN, XAI, NEW_API] } }

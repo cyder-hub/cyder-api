@@ -22,6 +22,8 @@ pub mod metrics;
 pub mod model_availability;
 pub mod model_diagnostics;
 pub(crate) mod model_discovery;
+pub(crate) mod operation_audit;
+pub(crate) mod operations;
 pub(crate) mod price_simulation;
 pub(crate) mod provider_balance;
 pub mod provider_credential;

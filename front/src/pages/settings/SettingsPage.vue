@@ -44,6 +44,7 @@ onMounted(revealSection);
     <main class="min-h-0 flex-1 overflow-y-auto">
       <div class="mx-auto flex w-full max-w-4xl flex-col gap-10 px-4 py-6 sm:px-6 sm:py-10">
         <SecurityPage v-if="mayPerformUserOperation(auth.subject, 'SELF_TOTP')" />
+        <section v-if="mayPerformUserOperation(auth.subject, 'SYSTEM_GOVERNANCE')" class="flex flex-col gap-3 border-b border-border pb-5" data-notification-settings-entry><h2 class="text-base font-semibold">{{ t("operationsSettings.title") }}</h2><div><Button variant="outline" @click="router.push({ name: RouteName.OperationsSettings })">{{ t("operationsSettings.open") }}</Button></div></section>
         <SettingsModelDiagnosticsSection v-if="mayPerformUserOperation(auth.subject, 'DIAGNOSTICS_SETTINGS_READ')" />
         <SettingsUserKeyPolicySection v-if="mayPerformUserOperation(auth.subject, 'KEY_POLICY_MANAGEMENT')" />
         <SettingsCostAnalysisSection />

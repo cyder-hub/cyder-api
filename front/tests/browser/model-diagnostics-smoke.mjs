@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -44,6 +44,7 @@ const definition = {
   config_structure_version: 2, channel_type: "OPENAI", rules_version: 5,
   credential_form: "API_KEY", config_shape: "KNOWN_API_ROOT", options_shape: "NONE",
   default_base_url: "https://api.openai.com/v1", allows_base_url_override: true,
+  model_discovery: { supported: true, public_catalog: false },
   apis: [
     { id: "responses", request_contract: "RESPONSES", operations: ["CONVERSATION"], supports_streaming: true, is_default_generation: true, auth: "BEARER_API_KEY", endpoint: "/responses", constraint_policy: "OPENAI", response_adapter: "RESPONSES" },
     { id: "chat_completions", request_contract: "CHAT_COMPLETIONS", operations: ["CONVERSATION"], supports_streaming: true, is_default_generation: false, auth: "BEARER_API_KEY", endpoint: "/chat/completions", constraint_policy: "OPENAI", response_adapter: "CHAT_COMPLETIONS" },
@@ -56,7 +57,7 @@ const caseRequests = new Map([
 ]);
 const state = {
   settings: { default_api_key_id: null, default_api_key: null, availability: "UNCONFIGURED", revision: 1, updated_at: 1 },
-  active: 0, maximum: 0, executeCount: 0, aborted: 0, planIntents: [], browserErrors: [], executeDelay: 500,
+  cdpMessages: [], httpPaths: [], active: 0, maximum: 0, executeCount: 0, aborted: 0, planIntents: [], browserErrors: [], executeDelay: 500,
 };
 
 function json(res, status, data) {
@@ -76,7 +77,7 @@ function plan(body) {
     provider_credential_id: body.provider_credential_id ?? 21,
     api: { channel_type: "OPENAI", api_id: api }, executable: true,
     max_requests: caseRequests.get(caseId) ?? 1, involved_images: caseId === "CONVERSATION_VISION" ? 1 : 0,
-    ...(body.intent === "PREPARE" ? { execution_credential: `${api}:${caseId}:${model.id}:${Date.now()}` } : {}),
+    ...(body.intent === "PREPARE" ? { execution_credential: `${api}:${caseId}:${model.id}:${Date.now()}:${body.entry_kind}` } : {}),
   }))));
   return {
     intent: body.intent, entry_kind: body.entry_kind, provider_id: 7, provider_version_id: 71,
@@ -89,7 +90,7 @@ function plan(body) {
 const mime = new Map([[".html", "text/html; charset=utf-8"], [".js", "text/javascript; charset=utf-8"], [".css", "text/css; charset=utf-8"], [".svg", "image/svg+xml"], [".woff2", "font/woff2"]]);
 const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
-  const path = url.pathname;
+  const path = url.pathname; state.httpPaths.push(path); state.httpPaths = state.httpPaths.slice(-50);
   if (path === "/api/auth/bootstrap/status") return json(res, 200, { initialized: true });
   if (path === "/api/auth/access") return json(res, 200, { access_token: "browser-token", subject: { user_id: 1, username: "admin", nickname: "Administrator", role: "admin", is_enabled: true }, reauth: { scope: "secret_governance", method: "password", verified_until: 4_000_000_000 } });
   if (path === "/api/admin/provider/channel-definitions") return json(res, 200, [definition]);
@@ -127,7 +128,16 @@ const server = createServer(async (req, res) => {
     settled = true;
     state.active -= 1;
     const caseId = body.execution_credential.split(":")[1];
-    return json(res, 200, { case_id: caseId, result: { status: "SUCCEEDED", assertion_status: "PASSED", request_ids: [`request-${executionIndex}`], request_statuses: ["SUCCESS"], persistence_statuses: ["INSERTED"], billing_confirmed: true, known_costs: [{ currency: "USD", amount_picos: executionIndex === 1 ? "1" : "900719925474099300000" }], unknown_cost_request_count: executionIndex % 4 === 0 ? 1 : 0, component_count: 1, input_tokens: 2, output_tokens: 1, elapsed_ms: state.executeDelay, error: null, failure_code: null } });
+    const result = { status: "SUCCEEDED", assertion_status: "PASSED", request_ids: [`request-${executionIndex}`], request_statuses: ["SUCCESS"], persistence_statuses: ["INSERTED"], billing_confirmed: true, known_costs: [{ currency: "USD", amount_picos: executionIndex === 1 ? "1" : "900719925474099300000" }], unknown_cost_request_count: executionIndex % 4 === 0 ? 1 : 0, component_count: 1, input_tokens: 2, output_tokens: 1, elapsed_ms: state.executeDelay, error: null, failure_code: null };
+    if (body.execution_credential.endsWith(":MODEL_ADVANCED") && caseId === "CONVERSATION_TEXT_NON_STREAMING") {
+      result.status = "FAILED"; result.assertion_status = "FAILED";
+      result.persistence_statuses = ["FAILED"]; result.billing_confirmed = false;
+    }
+    if (body.execution_credential.endsWith(":MODEL_ADVANCED") && caseId === "CONVERSATION_TEXT_STREAMING") {
+      delete result.assertion_status; delete result.request_statuses;
+      delete result.persistence_statuses; delete result.billing_confirmed;
+    }
+    return json(res, 200, { case_id: caseId, result });
   }
   if (path.startsWith("/api/")) return json(res, 200, []);
   const prefix = "/app/";
@@ -143,21 +153,28 @@ await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const appPort = server.address().port;
 const probe = createServer(); await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
 const debugPort = probe.address().port; await new Promise((resolve) => probe.close(resolve));
-const chrome = spawn(chromeBinary, ["--headless=new", "--disable-gpu", "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check", `--remote-debugging-port=${debugPort}`, "--remote-debugging-address=127.0.0.1", `--user-data-dir=${join(temporaryRoot, "profile")}`, "--lang=en-US", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+const chrome = spawn(chromeBinary, ["--headless=new", "--disable-gpu", "--disable-dev-shm-usage", "--disable-background-networking", "--no-proxy-server", "--no-first-run", "--no-default-browser-check", `--remote-debugging-port=${debugPort}`, "--remote-debugging-address=127.0.0.1", `--user-data-dir=${join(temporaryRoot, "profile")}`, "--lang=en-US", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
 let chromeStderr = ""; chrome.stderr.on("data", (chunk) => { chromeStderr += chunk; });
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function poll(path, init) { const deadline = Date.now() + 10_000; while (Date.now() < deadline) { try { const response = await fetch(`http://127.0.0.1:${debugPort}${path}`, init); if (response.ok) return response.json(); } catch {} await delay(80); } throw new Error(`CDP timeout ${path}`); }
 class Cdp {
-  constructor(url) { this.ws = new WebSocket(url); this.id = 0; this.pending = new Map(); this.ready = new Promise((resolve, reject) => { this.ws.onopen = resolve; this.ws.onerror = reject; }); this.ws.onmessage = (event) => { const message = JSON.parse(event.data); if (!message.id) { if (message.method === "Runtime.exceptionThrown") state.browserErrors.push(message.params?.exceptionDetails?.text ?? "exception"); if (message.method === "Runtime.consoleAPICalled" && message.params?.type === "error") state.browserErrors.push(message.params.args?.map((arg) => arg.value ?? arg.description).join(" ")); return; } const pending = this.pending.get(message.id); if (!pending) return; this.pending.delete(message.id); message.error ? pending.reject(new Error(message.error.message)) : pending.resolve(message.result); }; }
-  async send(method, params = {}) { await this.ready; const id = ++this.id; const value = new Promise((resolve, reject) => this.pending.set(id, { resolve, reject })); this.ws.send(JSON.stringify({ id, method, params })); return value; }
-  close() { this.ws.close(); }
+  constructor(url) { this.ws = new WebSocket(url); this.id = 0; this.pending = new Map(); this.ready = new Promise((resolve, reject) => { this.ws.onopen = resolve; this.ws.onerror = reject; }); this.ws.onmessage = (event) => { const message = JSON.parse(event.data); state.cdpMessages.push({ id: message.id, method: message.method, error: message.error, url: message.params?.request?.url, failure: message.params?.errorText }); state.cdpMessages = state.cdpMessages.slice(-20); if (!message.id) { if (message.method === "Runtime.exceptionThrown") state.browserErrors.push(message.params?.exceptionDetails?.text ?? "exception"); if (message.method === "Runtime.consoleAPICalled" && message.params?.type === "error") state.browserErrors.push(message.params.args?.map((arg) => arg.value ?? arg.description).join(" ")); return; } const pending = this.pending.get(message.id); if (!pending) return; this.pending.delete(message.id); message.error ? pending.reject(new Error(message.error.message)) : pending.resolve(message.result); }; }
+  async send(method, params = {}) {
+    await this.ready; const id = ++this.id;
+    const value = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`CDP command timeout: ${method} ${params.url ?? ""}`)); }, method === "Page.navigate" ? 60_000 : 15_000);
+      this.pending.set(id, { resolve: value => { clearTimeout(timer); resolve(value); }, reject: error => { clearTimeout(timer); reject(error); } });
+    });
+    state.cdpMessages.push({ sentId: id, sentMethod: method }); this.ws.send(JSON.stringify({ id, method, params })); return value;
+  }
+  close() { for (const item of this.pending.values()) item.reject(new Error("CDP session closed")); this.pending.clear(); this.ws.close(); }
 }
 
 let cdp;
 const evidence = {};
 try {
   await poll("/json/version");
-  const target = await poll(`/json/new?${encodeURIComponent(`http://127.0.0.1:${appPort}/app/admin/provider/edit/7`)}`, { method: "PUT" });
+  const target = await poll("/json/new?about:blank", { method: "PUT" });
   cdp = new Cdp(target.webSocketDebuggerUrl);
   await Promise.all([cdp.send("Page.enable"), cdp.send("Runtime.enable"), cdp.send("Network.enable")]);
   const evaluate = async (expression) => { const result = await cdp.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }); if (result.exceptionDetails) throw new Error(result.exceptionDetails.text); return result.result.value; };
@@ -172,9 +189,11 @@ try {
   };
   const clickText = (selector, text) => click(textNode(selector, text));
   const key = async (name, code, number) => { await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: name, code, windowsVirtualKeyCode: number }); await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: name, code, windowsVirtualKeyCode: number }); };
-  const viewport = (width, height, mobile) => Promise.all([cdp.send("Emulation.setDeviceMetricsOverride", { width, height, screenWidth: width, screenHeight: height, deviceScaleFactor: 1, mobile }), cdp.send("Emulation.setTouchEmulationEnabled", { enabled: mobile, maxTouchPoints: 1 })]);
-  const navigate = async (path, width = 1440, height = 900, mobile = false) => { await viewport(width, height, mobile); await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/app/admin/${path}` }); await waitFor("document.readyState === 'complete'", path); };
+  const viewport = async (width, height, mobile) => { await cdp.send("Emulation.setDeviceMetricsOverride", { width, height, screenWidth: width, screenHeight: height, deviceScaleFactor: 1, mobile }); await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: mobile, maxTouchPoints: 1 }); };
+  const navigate = async (path, width = 1440, height = 900, mobile = false) => { await cdp.send("Page.bringToFront"); await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/app/admin/${path}` }); await waitFor("document.readyState === 'complete'", path); await viewport(width, height, mobile); };
 
+  assert.equal((await fetch(`http://127.0.0.1:${appPort}/app/admin/settings`)).status, 200, "fixture HTTP readiness");
+  await waitFor("document.readyState === 'complete'", "initial browser target");
   await navigate("settings#model-diagnostics", 390, 844, true);
   await waitFor("document.body.innerText.includes('Diagnostic consumer')", "settings diagnostics");
   assert.equal(await evaluate("(() => { const node=document.querySelector('#diagnostic-consumer-key'); node?.focus(); return document.activeElement===node; })()"), true);
@@ -221,9 +240,19 @@ try {
   await waitFor(`Boolean(${textNode("button", "Run again")})`, "advanced completed", 20_000);
   assert.equal(state.planIntents[beforeAdvancedStartPlans], "PREPARE", "advanced start must prepare the displayed preview fingerprint");
   await evaluate("document.querySelector('[role=dialog] details')?.setAttribute('open', '')");
-  assert.equal(await evaluate("document.body.innerText.includes('Request transport status') && document.body.innerText.includes('Diagnostic assertion') && document.body.innerText.includes('Billing evidence')"), true);
+  assert.equal(await evaluate("document.body.innerText.includes('Request outcome') && document.body.innerText.includes('Diagnostic assertion') && document.body.innerText.includes('Billing evidence')"), true);
   assert.equal(await evaluate("document.body.innerText.includes('900719925.4740993') && document.body.innerText.includes('unknown/incomplete')"), true);
-  evidence.results = { cases: state.executeCount - beforeAdvanced, requestLinks: await evaluate("document.querySelectorAll('a[href*=" + JSON.stringify("request_id") + "]').length") };
+  assert.equal(await evaluate("Boolean(document.querySelector('[role=dialog] details:first-of-type [data-diagnostic-receipt=RECEIVED]')) && Boolean(document.querySelector('[role=dialog] details:first-of-type [data-diagnostic-assertion=FAILED]')) && Boolean(document.querySelector('[role=dialog] details:first-of-type [data-diagnostic-billing=UNCONFIRMED]'))"), true);
+  assert.equal(await evaluate("document.querySelector('[role=dialog] details:first-of-type').innerText.includes('Successful request') && document.querySelector('[role=dialog] details:first-of-type').innerText.includes('Evidence write failed')"), true);
+  assert.equal(await evaluate("document.querySelectorAll('[role=dialog] [data-diagnostic-dispatch=UNKNOWN]').length"), 8);
+  await evaluate("document.querySelector('[role=dialog] details:nth-of-type(2)')?.setAttribute('open', '')");
+  assert.equal(await evaluate("Boolean(document.querySelector('[role=dialog] details:nth-of-type(2) [data-diagnostic-assertion=UNKNOWN]')) && Boolean(document.querySelector('[role=dialog] details:nth-of-type(2) [data-diagnostic-billing=UNKNOWN]'))"), true);
+  await viewport(390, 844, true);
+  assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth+1"), true);
+  const artifactDir = join(tmpdir(), "cyder-pre1-03-task37", "browser-artifacts"); mkdirSync(artifactDir, { recursive: true, mode: 0o700 });
+  const screenshot = await cdp.send("Page.captureScreenshot", { format: "png" }); writeFileSync(join(artifactDir, "diagnostic-results-mobile.png"), Buffer.from(screenshot.data, "base64"), { mode: 0o600 });
+  await viewport(1440, 900, false);
+  evidence.results = { separateFactAxes: true, missingFieldsUnknown: true, artifactDir, cases: state.executeCount - beforeAdvanced, requestLinks: await evaluate("document.querySelectorAll('a[href*=" + JSON.stringify("request_id") + "]').length") };
 
   const beforeCancel = state.executeCount;
   await evaluate(`(() => { const node=${textNode("button", "Run again")}; node?.click(); return Boolean(node); })()`);
@@ -236,22 +265,36 @@ try {
   assert.equal(state.executeCount, afterCancel, "interrupt prevents future dispatch");
   assert.ok(afterCancel - beforeCancel <= 3, "only active slots may have started before interrupt");
   assert.equal(state.aborted, 3, "all active browser requests must be physically aborted");
+  await evaluate("document.querySelector('[role=dialog] details')?.setAttribute('open', '')");
+  assert.equal(await evaluate("Boolean(document.querySelector('[role=dialog] [data-diagnostic-receipt=UNKNOWN]')) && document.querySelector('[role=dialog]').innerText.includes('does not confirm')"), true, "interrupted active request retains dispatch/billing uncertainty");
+  console.log(JSON.stringify({ stage: "cancel_verified" }));
   evidence.cancel = { started: afterCancel - beforeCancel, aborted: state.aborted };
 
+  state.executeDelay = 2_000;
+  const beforeClose = state.executeCount;
   await evaluate(`(() => { const node=${textNode("button", "Run again")}; node?.click(); return Boolean(node); })()`);
   await waitFor(`Boolean(${textNode("button", "Interrupt")})`, "rerun active");
+  { const deadline = Date.now()+5_000; while(state.active < 3 && Date.now()<deadline) await delay(20); }
+  assert.equal(state.active, 3, "close confirmation observes three held execution requests");
   await key("Escape", "Escape", 27);
   await waitFor("document.body.innerText.includes('Interrupt this diagnostic?')", "close confirmation");
-  await evaluate(`(() => { const node=${textNode("button", "Cancel")}; node?.click(); return Boolean(node); })()`);
+  await evaluate(`(() => { const node=${textNode("[role=alertdialog] button", "Cancel")}; node?.click(); return Boolean(node); })()`);
+  await waitFor("!document.querySelector('[role=alertdialog]')", "cancelled confirmation fully unmounted");
   assert.equal(await evaluate("document.body.innerText.includes('Advanced diagnostic · diagnostic-model-1')"), true);
   await key("Escape", "Escape", 27);
-  await waitFor("document.body.innerText.includes('Interrupt this diagnostic?')", "second close confirmation");
-  await evaluate(`(() => { const node=${textNode("button", "Confirm")}; node?.click(); return Boolean(node); })()`);
-  await waitFor("!document.body.innerText.includes('Interrupt this diagnostic?')", "confirmed close");
+  await waitFor("Boolean(document.querySelector('[role=alertdialog][data-state=open]')) && document.body.innerText.includes('Interrupt this diagnostic?')", "new open close confirmation");
+  await evaluate(`(() => { const node=${textNode("[role=alertdialog][data-state=open] button", "Confirm")}; node?.click(); return Boolean(node); })()`);
+  await waitFor("!document.body.innerText.includes('Interrupt this diagnostic?') && !document.querySelector('[role=dialog]')", "confirmed diagnostic window close");
+  await waitFor(`Boolean(${textNode("button", "Check all models")} && !${textNode("button", "Check all models")}.disabled)`, "controller no longer running");
   { const deadline = Date.now() + 5_000; while (state.active > 0 && Date.now() < deadline) await delay(20); }
   assert.equal(state.active, 0, "closing advanced diagnostic drains active requests");
   await delay(500);
+  assert.equal(state.executeCount-beforeClose,3,"confirmed close prevents queued dispatch");
+  assert.equal(state.aborted,6,"confirmed close physically aborts all three held requests");
+  state.executeDelay=500; evidence.close={started:3,aborted:3,windowClosed:true};
+  console.log(JSON.stringify({ stage: "navigating_model_library" }));
   await navigate("model", 390, 844, true);
+  console.log(JSON.stringify({ stage: "model_library_loaded" }));
   await waitFor("Boolean(document.querySelector('[data-diagnostic-status=unchecked]'))", "model library quick icon");
   const libraryPath = await evaluate("location.pathname");
   const beforeLibraryQuick = state.executeCount;

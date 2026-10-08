@@ -61,6 +61,8 @@ mod fx_rate;
 mod logical_model;
 mod model;
 mod model_diagnostics;
+mod operation_audit;
+mod operations;
 mod portable_config;
 mod price_simulation;
 mod pricing_adjustment;
@@ -128,6 +130,8 @@ pub(crate) fn create_web_router_with_public_dir(
         .layer(middleware::from_fn(reject_asset_html_fallback));
     let admin_router = create_state_router()
         .merge(create_request_record_router())
+        .merge(operation_audit::create_operation_audit_router())
+        .merge(operations::create_operations_router())
         .merge(create_cost_analysis_router())
         .merge(create_user_router())
         .merge(create_user_group_router())

@@ -10,40 +10,18 @@ export type StatisticsPreset =
 export type StatisticsGranularity = "FIVE_MINUTE" | "HOUR" | "DAY" | "MONTH";
 export type StatisticsMoneyMetric = "VALUATION" | "COST" | "WALLET_DEBIT";
 export type StatisticsEntityKind = "PROVIDER" | "MODEL" | "USER";
-export type StatisticsWalletFilter = "ALL" | "DEBIT" | "NO_DEBIT";
-export type StatisticsCostFilter = "ALL" | "INCLUDED" | "EXCLUDED" | "UNCLASSIFIED";
 
 export interface StatisticsRange {
   start_ms: number;
   end_ms: number;
 }
 
-export interface StatisticsFilters {
-  provider_id?: number | null;
-  model_id?: number | null;
-  user_id?: number | null;
-  protocol?: DownstreamProtocol | null;
-  operation?: RequestOperation | null;
-  wallet?: StatisticsWalletFilter;
-  cost?: StatisticsCostFilter;
-}
-
-export interface StatisticsEntityOption {
-  id: number;
-  name: string;
-  deleted: boolean;
-  provider_id?: number;
-}
-
+export type StatisticsFilters = import("./operationsStatistics").OperationsFilters;
+export interface StatisticsEntityOption { id:string; name:string | null }
 export interface StatisticsContext {
-  timezone: string;
-  server_time_ms: number;
-  max_range_days: number;
-  max_points: number;
-  presets: StatisticsPreset[];
-  granularities: StatisticsGranularity[];
-  entity_kind: StatisticsEntityKind;
-  options: { items: StatisticsEntityOption[]; next_offset: number | null };
+  operations_definition: import("./operationsStatistics").OperationsDefinition;
+  timezone:string; server_time_ms:number; max_range_days:number; max_points:number;
+  presets:StatisticsPreset[]; granularities:StatisticsGranularity[];
 }
 
 export type StatisticsResolveRequest =
@@ -70,16 +48,6 @@ export interface StatisticsRangeFieldError {
   allowed_offsets_seconds?: [number, number];
 }
 
-export interface StatisticsRequestTotals {
-  total_count: number;
-  success_count: number;
-  error_count: number;
-  cancelled_count: number;
-  failure_count: number;
-  duration_ms: { sum: string; count: number };
-  ttft_ms: { sum: string; count: number };
-}
-
 export interface StatisticsKnownQuantity {
   known_sum: string;
   known_samples: number;
@@ -100,28 +68,7 @@ export interface StatisticsTokenTotals {
   };
 }
 
-export interface StatisticsMoneyCurrency {
-  source_known_picos: string;
-  usd_known_picos: string;
-  source_known_count: number;
-  usd_known_count: number;
-  unknown_amount_count: number;
-  missing_fx_count: number;
-  unclassified_count: number;
-  pending_projection_count: number;
-}
-
-export interface StatisticsMoneySummary {
-  by_currency: Record<string, StatisticsMoneyCurrency>;
-  known_usd_picos: string;
-  usd_value_picos: string | null;
-  usd_known_count: number;
-  unknown_amount_count: number;
-  missing_fx_count: number;
-  unclassified_count: number;
-  pending_projection_count: number;
-  complete: boolean;
-}
+export type StatisticsMoneySummary = import("./operationsStatistics").OperationsMoneyTotals;
 
 export interface StatisticsBucket {
   start_ms: number;
@@ -132,91 +79,5 @@ export interface StatisticsBucket {
   partial_end: boolean;
 }
 
-export interface StatisticsRankIdentity {
-  stable_id: number;
-  provider_id: number | null;
-  provider_name: string | null;
-  name: string;
-  deleted: boolean;
-}
-
-export interface StatisticsRequestRank extends StatisticsRankIdentity {
-  request: StatisticsRequestTotals;
-}
-
-export interface StatisticsTokenRank extends StatisticsRankIdentity {
-  token: StatisticsTokenTotals;
-}
-
-export interface StatisticsMoneyRank extends StatisticsRankIdentity {
-  coverage: {
-    known_usd_picos: string;
-    usd_known_count: number;
-    unknown_amount_count: number;
-    missing_fx_count: number;
-    unclassified_count: number;
-    pending_projection_count: number;
-  };
-  money: StatisticsMoneySummary;
-}
-
-export interface StatisticsPage {
-  page: "HOME" | "USAGE";
-  timezone: string;
-  snapshot_ms: number;
-  range: StatisticsRange;
-  granularity: StatisticsGranularity;
-  snapshot_revision: string;
-  projection: {
-    mode: "BUILDING" | "LAGGING" | "READY";
-    rebuild_status: string;
-    schema_epoch: number;
-    pending_count: number;
-    awaiting_usd_count: number;
-    cursor_received_at: number | null;
-    cursor_request_record_id: number | null;
-    upper_received_at: number | null;
-    upper_request_record_id: number | null;
-    last_success_at: number | null;
-    data_updated_at: number | null;
-  };
-  resources: { providers: number; models: number; users: number; enabled_users: number };
-  lifetime: {
-    request_count: number;
-    success_count: number;
-    error_count: number;
-    cancelled_count: number;
-    uncached_input_sum: string;
-    cache_write_input_sum: string;
-    cache_read_input_sum: string;
-    output_sum: string;
-    cache_ratio_read_sum: string;
-    cache_ratio_input_sum: string;
-    cache_ratio_valid_count: number;
-  };
-  request: StatisticsRequestTotals;
-  token: StatisticsTokenTotals;
-  money: { metric: StatisticsMoneyMetric; totals: StatisticsMoneySummary };
-  trend: {
-    bucket: StatisticsBucket;
-    request: StatisticsRequestTotals;
-    token: StatisticsTokenTotals;
-    money: StatisticsMoneySummary;
-  }[];
-  ranks: {
-    request: {
-      combination_count: StatisticsRequestRank[];
-      combination_ttft: StatisticsRequestRank[];
-      user_count: StatisticsRequestRank[];
-    };
-    token: { combination: StatisticsTokenRank[]; user: StatisticsTokenRank[] };
-    money: { combination: StatisticsMoneyRank[]; user: StatisticsMoneyRank[] };
-  };
-}
-
-export interface StatisticsUsageRequest {
-  range: StatisticsRange;
-  filters?: StatisticsFilters;
-  metric?: StatisticsMoneyMetric;
-}
-import type { DownstreamProtocol, RequestOperation } from "./records";
+export type StatisticsPage = import("./operationsStatistics").OperationsStatisticsPage;
+export type StatisticsUsageRequest = import("./operationsStatistics").OperationsUsageRequest;

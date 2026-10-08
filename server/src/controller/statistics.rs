@@ -11,14 +11,9 @@ use axum::{
     routing::{get, post},
 };
 use chrono::Utc;
-use cyder_database::statistics::{
-    StatisticsBucketRange, StatisticsEntityKind as DbStatisticsEntityKind, StatisticsOptionsPage,
-    StatisticsRepository,
-};
 use cyder_domain::statistics::{
-    CostFilter, MAX_STATISTICS_POINTS, MAX_STATISTICS_RANGE_DAYS, MoneyMetric, StatisticsFilters,
-    StatisticsGranularity, StatisticsPreset, StatisticsRange, StatisticsTimeError,
-    StatisticsTimezone, TimeField, WalletFilter,
+    MAX_STATISTICS_POINTS, MAX_STATISTICS_RANGE_DAYS, StatisticsGranularity, StatisticsPreset,
+    StatisticsRange, StatisticsTimeError, StatisticsTimezone, TimeField,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -27,72 +22,42 @@ use crate::{
     controller::ManagerApiError,
     service::{
         app_state::{AppState, StateRouter, create_state_router},
-        metrics::statistics::plan_display_buckets,
+        metrics::{
+            operations::{
+                OperationsDefinition, OperationsOptionsInput, OperationsOrderInput,
+                OperationsPageInput, OperationsQueryError, OperationsUsageInput,
+            },
+            statistics::plan_display_buckets,
+        },
     },
     utils::HttpResult,
 };
 
-mod response;
-
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct ContextQuery {
-    entity_kind: Option<ManagerStatisticsEntityKind>,
-    search: Option<String>,
-    offset: Option<usize>,
-    limit: Option<usize>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-enum ManagerStatisticsEntityKind {
-    Provider,
-    Model,
-    User,
-}
-
-impl From<ManagerStatisticsEntityKind> for DbStatisticsEntityKind {
-    fn from(value: ManagerStatisticsEntityKind) -> Self {
-        match value {
-            ManagerStatisticsEntityKind::Provider => Self::Provider,
-            ManagerStatisticsEntityKind::Model => Self::Model,
-            ManagerStatisticsEntityKind::User => Self::User,
-        }
-    }
-}
+struct ContextQuery {}
 
 #[derive(Debug, Serialize)]
 struct ContextResponse {
+    operations_definition: OperationsDefinition,
     timezone: &'static str,
     server_time_ms: i64,
     max_range_days: i64,
     max_points: usize,
     presets: [StatisticsPreset; 7],
     granularities: [StatisticsGranularity; 4],
-    entity_kind: ManagerStatisticsEntityKind,
-    options: StatisticsOptionsPage,
 }
 
 async fn context(
     State(app_state): State<Arc<AppState>>,
     payload: Result<Query<ContextQuery>, QueryRejection>,
 ) -> Result<HttpResult<ContextResponse>, ManagerApiError> {
-    let Query(payload) = payload.map_err(|error| {
+    let Query(_payload) = payload.map_err(|error| {
         ManagerApiError::ParamInvalid(Some(format!("invalid statistics context query: {error}")))
     })?;
     let timezone = configured_timezone(&app_state)?;
-    let entity_kind = payload
-        .entity_kind
-        .unwrap_or(ManagerStatisticsEntityKind::Provider);
-    let options = StatisticsRepository::entity_options(
-        app_state.metrics().database(),
-        entity_kind.into(),
-        payload.search.unwrap_or_default(),
-        payload.offset.unwrap_or(0),
-        payload.limit.unwrap_or(50),
-    )
-    .await?;
     Ok(HttpResult::new(ContextResponse {
+        operations_definition: OperationsDefinition::CURRENT,
         timezone: timezone.name(),
         server_time_ms: Utc::now().timestamp_millis().max(0),
         max_range_days: MAX_STATISTICS_RANGE_DAYS,
@@ -112,8 +77,6 @@ async fn context(
             StatisticsGranularity::Day,
             StatisticsGranularity::Month,
         ],
-        entity_kind,
-        options,
     }))
 }
 
@@ -222,6 +185,41 @@ fn configured_timezone(app_state: &AppState) -> Result<StatisticsTimezone, Manag
     })
 }
 
+fn operations_error(error: OperationsQueryError) -> Response {
+    use crate::service::metrics::query_cache::StatisticsQueryCacheError;
+    match error {
+        OperationsQueryError::Invalid(message) => ManagerApiError::ParamInvalid(Some(message)).into_response(),
+        OperationsQueryError::DefinitionConflict(definition) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({"code":1260,"symbol":"STATISTICS_DEFINITION_CONFLICT","msg":"statistics definition changed; refresh the query context","definition":definition})),
+        ).into_response(),
+        OperationsQueryError::Cache(StatisticsQueryCacheError::Timeout) => ManagerApiError::DatabaseFatal(Some("statistics query timed out".into())).into_response(),
+        OperationsQueryError::Cache(StatisticsQueryCacheError::Busy) => (
+            StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({"code":1002,"message":"statistics query capacity exceeded"})),
+        ).into_response(),
+        OperationsQueryError::Cache(StatisticsQueryCacheError::Backend(message)) => ManagerApiError::DatabaseFatal(Some(message)).into_response(),
+    }
+}
+
+async fn historical_options(
+    State(app_state): State<Arc<AppState>>,
+    payload: Result<Json<OperationsOptionsInput>, JsonRejection>,
+) -> Result<HttpResult<Value>, Response> {
+    let Json(input) = payload.map_err(|error| {
+        ManagerApiError::ParamInvalid(Some(format!(
+            "invalid historical statistics options body: {error}"
+        )))
+        .into_response()
+    })?;
+    let timezone = configured_timezone(&app_state).map_err(IntoResponse::into_response)?;
+    let result = app_state
+        .metrics()
+        .operations_options(input, timezone, Utc::now().timestamp_millis().max(0))
+        .await
+        .map_err(operations_error)?;
+    Ok(HttpResult::new((*result).clone()))
+}
+
 async fn resolve_range(
     State(app_state): State<Arc<AppState>>,
     payload: Result<Json<ResolveRangeRequest>, JsonRejection>,
@@ -269,7 +267,7 @@ async fn resolve_range(
     }))
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 enum HomeMoneyMetric {
     #[default]
@@ -277,233 +275,101 @@ enum HomeMoneyMetric {
     Cost,
 }
 
-impl HomeMoneyMetric {
-    fn metric(self) -> MoneyMetric {
-        match self {
-            Self::Valuation => MoneyMetric::Valuation,
-            Self::Cost => MoneyMetric::Cost,
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Valuation => "VALUATION",
-            Self::Cost => "COST",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-enum UsageMoneyMetric {
-    #[default]
-    Valuation,
-    Cost,
-    WalletDebit,
-}
-
-impl UsageMoneyMetric {
-    fn metric(self) -> MoneyMetric {
-        match self {
-            Self::Valuation => MoneyMetric::Valuation,
-            Self::Cost => MoneyMetric::Cost,
-            Self::WalletDebit => MoneyMetric::WalletDebit,
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Valuation => "VALUATION",
-            Self::Cost => "COST",
-            Self::WalletDebit => "WALLET_DEBIT",
-        }
-    }
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct HomeRequest {
-    metric: HomeMoneyMetric,
+fn home_model_limit() -> i64 {
+    5
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct UsageRequest {
-    range: StatisticsRange,
+struct HomePageInput {
+    #[serde(default = "home_model_limit")]
+    limit: i64,
     #[serde(default)]
-    filters: ManagerStatisticsFilters,
-    #[serde(default)]
-    metric: UsageMoneyMetric,
+    offset: i64,
 }
-
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct ManagerStatisticsFilters {
-    provider_id: Option<i64>,
-    model_id: Option<i64>,
-    user_id: Option<i64>,
-    protocol: Option<cyder_domain::enums::DownstreamProtocol>,
-    operation: Option<cyder_domain::enums::RequestOperation>,
-    wallet: WalletFilter,
-    cost: CostFilter,
-}
-
-impl From<ManagerStatisticsFilters> for StatisticsFilters {
-    fn from(value: ManagerStatisticsFilters) -> Self {
+impl Default for HomePageInput {
+    fn default() -> Self {
         Self {
-            provider_id: value.provider_id,
-            model_id: value.model_id,
-            user_id: value.user_id,
-            api_key_id: None,
-            protocol: value.protocol,
-            operation: value.operation,
-            wallet: value.wallet,
-            cost: value.cost,
+            limit: home_model_limit(),
+            offset: 0,
         }
     }
 }
 
-async fn query_page(
-    app_state: Arc<AppState>,
-    page: &'static str,
-    timezone: StatisticsTimezone,
-    snapshot_ms: i64,
-    range: StatisticsRange,
-    filters: StatisticsFilters,
-    money_metric: MoneyMetric,
-    metric_name: &'static str,
-    rank_limit: usize,
-    cache_key: String,
-) -> Result<HttpResult<Value>, Response> {
-    let granularity = if page == "HOME" {
-        StatisticsGranularity::FiveMinute
-    } else {
-        StatisticsGranularity::for_range(range)
-    };
-    let buckets = plan_display_buckets(range, timezone, granularity)
-        .map_err(|error| ManagerApiError::ParamInvalid(Some(error.to_string())).into_response())?;
-    let bucket_ranges = buckets
-        .iter()
-        .map(|bucket| StatisticsBucketRange {
-            start_ms: bucket.start_ms,
-            end_ms: bucket.end_ms,
-        })
-        .collect();
-    let metrics = Arc::clone(app_state.metrics());
-    let cache_owner = Arc::clone(&metrics);
-    let value = cache_owner
-        .cached_statistics(cache_key, move || async move {
-            let snapshot = StatisticsRepository::request_user_snapshot(
-                metrics.database(),
-                range.start_ms,
-                range.end_ms,
-                filters,
-                money_metric,
-                bucket_ranges,
-                rank_limit,
-            )
-            .await
-            .map_err(|error| error.to_string())?;
-            response::page(
-                page,
-                timezone.name(),
-                snapshot_ms,
-                range,
-                granularity,
-                &buckets,
-                metric_name,
-                &snapshot,
-            )
-        })
-        .await
-        .map_err(|error| match error {
-            crate::service::metrics::query_cache::StatisticsQueryCacheError::Timeout => {
-                ManagerApiError::DatabaseFatal(Some("statistics query timed out".into()))
-                    .into_response()
-            }
-            crate::service::metrics::query_cache::StatisticsQueryCacheError::Busy => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({
-                    "code": 1002,
-                    "message": "statistics query capacity exceeded",
-                })),
-            )
-                .into_response(),
-            crate::service::metrics::query_cache::StatisticsQueryCacheError::Backend(message) => {
-                ManagerApiError::DatabaseFatal(Some(message)).into_response()
-            }
-        })?;
-    Ok(HttpResult::new((*value).clone()))
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct HomeRequest {
+    metric: HomeMoneyMetric,
+    view: cyder_domain::statistics::operations::OperationsView,
+    grouping: cyder_domain::statistics::operations::OperationsGrouping,
+    model_page: HomePageInput,
+    order: OperationsOrderInput,
+    expected_definition: Option<OperationsDefinition>,
+}
+impl Default for HomeRequest {
+    fn default() -> Self {
+        Self {
+            metric: HomeMoneyMetric::Valuation,
+            view: Default::default(),
+            grouping: Default::default(),
+            model_page: HomePageInput::default(),
+            order: Default::default(),
+            expected_definition: None,
+        }
+    }
 }
 
 async fn home(
     State(app_state): State<Arc<AppState>>,
     payload: Result<Json<HomeRequest>, JsonRejection>,
 ) -> Result<HttpResult<Value>, Response> {
-    let Json(payload) = payload.map_err(|error| {
+    let Json(input) = payload.map_err(|error| {
         ManagerApiError::ParamInvalid(Some(format!("invalid statistics home body: {error}")))
             .into_response()
     })?;
     let timezone = configured_timezone(&app_state).map_err(IntoResponse::into_response)?;
-    let snapshot_ms = Utc::now().timestamp_millis().max(0);
-    let range = StatisticsRange::from_preset(StatisticsPreset::Today, timezone, snapshot_ms)
-        .map_err(invalid_range)?;
-    let cache_key = format!(
-        "home:{}:{}:{}",
-        timezone.name(),
-        range.start_ms,
-        payload.metric.name()
-    );
-    query_page(
-        app_state,
-        "HOME",
-        timezone,
-        snapshot_ms,
-        range,
-        StatisticsFilters::default(),
-        payload.metric.metric(),
-        payload.metric.name(),
-        5,
-        cache_key,
-    )
-    .await
+    let input = OperationsUsageInput {
+        preset: Some(StatisticsPreset::Today),
+        view: input.view,
+        grouping: input.grouping,
+        metric: match input.metric {
+            HomeMoneyMetric::Valuation => {
+                cyder_domain::statistics::operations::OperationsMoneyMetric::Valuation
+            }
+            HomeMoneyMetric::Cost => {
+                cyder_domain::statistics::operations::OperationsMoneyMetric::Cost
+            }
+        },
+        model_page: OperationsPageInput {
+            limit: input.model_page.limit,
+            offset: input.model_page.offset,
+        },
+        order: input.order,
+        expected_definition: input.expected_definition,
+        ..Default::default()
+    };
+    let value = app_state
+        .metrics()
+        .operations_page(input, timezone, Utc::now().timestamp_millis().max(0))
+        .await
+        .map_err(operations_error)?;
+    Ok(HttpResult::new((*value).clone()))
 }
-
 async fn usage(
     State(app_state): State<Arc<AppState>>,
-    payload: Result<Json<UsageRequest>, JsonRejection>,
+    payload: Result<Json<OperationsUsageInput>, JsonRejection>,
 ) -> Result<HttpResult<Value>, Response> {
-    let Json(payload) = payload.map_err(|error| {
+    let Json(input) = payload.map_err(|error| {
         ManagerApiError::ParamInvalid(Some(format!("invalid statistics usage body: {error}")))
             .into_response()
     })?;
     let timezone = configured_timezone(&app_state).map_err(IntoResponse::into_response)?;
-    let snapshot_ms = Utc::now().timestamp_millis().max(0);
-    let range = payload.range.validate(snapshot_ms).map_err(invalid_range)?;
-    let filters = StatisticsFilters::from(payload.filters)
-        .validate()
-        .map_err(|error| ManagerApiError::ParamInvalid(Some(error.to_string())).into_response())?;
-    let cache_key = format!(
-        "usage:{}:{}:{}:{}:{}",
-        timezone.name(),
-        range.start_ms,
-        range.end_ms,
-        serde_json::to_string(&filters).expect("statistics filters serialize"),
-        payload.metric.name(),
-    );
-    query_page(
-        app_state,
-        "USAGE",
-        timezone,
-        snapshot_ms,
-        range,
-        filters,
-        payload.metric.metric(),
-        payload.metric.name(),
-        10,
-        cache_key,
-    )
-    .await
+    let value = app_state
+        .metrics()
+        .operations_page(input, timezone, Utc::now().timestamp_millis().max(0))
+        .await
+        .map_err(operations_error)?;
+    Ok(HttpResult::new((*value).clone()))
 }
 
 pub(super) fn create_statistics_router() -> StateRouter {
@@ -511,6 +377,7 @@ pub(super) fn create_statistics_router() -> StateRouter {
         "/statistics",
         create_state_router()
             .route("/context", get(context))
+            .route("/options", post(historical_options))
             .route("/resolve-range", post(resolve_range))
             .route("/home", post(home))
             .route("/usage", post(usage))
@@ -530,7 +397,7 @@ mod tests {
         extract::ConnectInfo,
         http::{Method, Request, header},
     };
-    use cyder_database::TestDatabase;
+    use cyder_database::{TestDatabase, statistics::StatisticsRepository};
     use serde_json::{Value, json};
     use tower::ServiceExt;
 
@@ -596,24 +463,16 @@ mod tests {
     async fn context_and_range_http_use_bounded_authoritative_contracts() {
         let database = TestDatabase::new_sqlite_default("statistics-context-http.sqlite").await;
         let app_state = create_test_app_state(database.clone()).await;
-        let (status, context) = send_direct(
-            &app_state,
-            Method::GET,
-            "/statistics/context?entity_kind=MODEL&limit=1",
-            None,
-        )
-        .await;
+        let (status, context) =
+            send_direct(&app_state, Method::GET, "/statistics/context", None).await;
         assert_eq!(status, StatusCode::OK, "{context}");
         assert_eq!(context["data"]["timezone"], "UTC");
         assert_eq!(context["data"]["max_range_days"], MAX_STATISTICS_RANGE_DAYS);
-        assert_eq!(context["data"]["entity_kind"], "MODEL");
         assert_eq!(
-            context["data"]["options"]["items"]
-                .as_array()
-                .unwrap()
-                .len(),
-            0
+            context["data"]["operations_definition"],
+            json!({"statistics_epoch":3,"quality_version":1,"histogram_version":1})
         );
+        assert!(context["data"].get("options").is_none());
         let (status, _) = send_direct(
             &app_state,
             Method::GET,
@@ -655,61 +514,48 @@ mod tests {
         let database = TestDatabase::new_sqlite_default("statistics-pages-http.sqlite").await;
         upgrade_to_user_schema(&database);
         let app_state = create_test_app_state(database.clone()).await;
-        let (status, home) = send_direct(
-            &app_state,
-            Method::POST,
-            "/statistics/home",
-            Some(json!({"metric":"COST"})),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{home}");
-        assert_eq!(home["data"]["page"], "HOME");
-        assert_eq!(home["data"]["money"]["metric"], "COST");
-        assert_eq!(home["data"]["request"]["total_count"], 0);
-        assert_eq!(home["data"]["token"]["total_known_lower_bound"], "0");
-        assert_eq!(home["data"]["money"]["totals"]["known_usd_picos"], "0");
-        assert_eq!(home["data"]["projection"]["mode"], "BUILDING");
-        assert!(home["data"]["projection"]["data_updated_at"].is_null());
-        assert!(home["data"]["trend"].as_array().unwrap().len() <= 288);
-        assert_eq!(
-            home["data"]["trend"].as_array().unwrap().len(),
-            usize::try_from(
-                (home["data"]["range"]["end_ms"].as_i64().unwrap()
-                    - home["data"]["range"]["start_ms"].as_i64().unwrap()
-                    + 299_999)
-                    / 300_000
+        for path in ["/statistics/home", "/statistics/usage"] {
+            let (status, result) = send_direct(
+                &app_state,
+                Method::POST,
+                path,
+                Some(json!({"metric":"COST"})),
             )
-            .unwrap()
-        );
-
-        let end_ms = Utc::now().timestamp_millis() - 60_000;
-        let range = json!({"start_ms":end_ms - 600_000,"end_ms":end_ms});
-        let (status, usage) = send_direct(
-            &app_state,
-            Method::POST,
-            "/statistics/usage",
-            Some(json!({"range":range,"metric":"WALLET_DEBIT","filters":{"wallet":"DEBIT"}})),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{usage}");
-        assert_eq!(usage["data"]["page"], "USAGE");
-        assert_eq!(usage["data"]["money"]["metric"], "WALLET_DEBIT");
-        assert_eq!(usage["data"]["granularity"], "FIVE_MINUTE");
-        assert_eq!(usage["data"]["request"]["total_count"], 0);
-        assert_eq!(usage["data"]["ranks"]["money"]["user"], json!([]));
-        assert_eq!(
-            usage["data"]["trend"].as_array().unwrap().len(),
-            usage["data"]["trend"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|point| point["request"]["total_count"] == 0)
-                .count()
-        );
-
+            .await;
+            assert_eq!(status, StatusCode::OK, "{result}");
+            let data = &result["data"];
+            assert_eq!(data["view"], "REQUEST");
+            assert_eq!(data["metric"], "COST");
+            assert_eq!(data["current"]["totals"]["requests"]["total"], 0);
+            assert_eq!(
+                data["current"]["totals"]["tokens"]["total_known_lower_bound"],
+                "0"
+            );
+            assert_eq!(
+                data["current"]["totals"]["quality"]["ttft"]["valid_samples"],
+                0
+            );
+            assert!(data["current"]["totals"]["quality"]["ttft"]["p99"].is_null());
+            assert_eq!(data["current"]["projection"]["mode"], "BUILDING");
+            assert!(data["current"]["projection"]["data_updated_at"].is_null());
+            assert!(
+                data["current"]["trend"].as_array().unwrap().len()
+                    + data["previous"]["trend"].as_array().unwrap().len()
+                    <= 1000
+            );
+            assert!(
+                data.get("request").is_none() && data.get("ranks").is_none(),
+                "retired page DTO must not remain"
+            );
+        }
+        let end = Utc::now().timestamp_millis() - 60_000;
+        let range = json!({"start_ms":end-600_000,"end_ms":end});
+        let (status,result)=send_direct(&app_state,Method::POST,"/statistics/usage",Some(json!({"range":range,"metric":"WALLET_DEBIT","filters":{"api_key_id":"9223372036854775807"}}))).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert!(result["data"]["current"]["totals"]["wallet"].is_object());
         for (path, body) in [
             ("/statistics/home", json!({"metric":"WALLET_DEBIT"})),
-            ("/statistics/home", json!({"client_timezone":"UTC"})),
+            ("/statistics/home", json!({"range":range})),
             (
                 "/statistics/usage",
                 json!({"range":range,"status":"SUCCESS"}),
@@ -720,25 +566,36 @@ mod tests {
             ),
             (
                 "/statistics/usage",
-                json!({"range":range,"filters":{"provider_id":1,"model_id":2}}),
+                json!({"range":range,"view":"COMPONENT","metric":"WALLET_DEBIT"}),
+            ),
+            (
+                "/statistics/usage",
+                json!({"range":range,"filters":{"wallet":"DEBIT"}}),
             ),
             (
                 "/statistics/usage",
                 json!({"range":range,"filters":{"api_key_id":0}}),
             ),
         ] {
-            let (status, response) = send_direct(&app_state, Method::POST, path, Some(body)).await;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {response}");
+            let (status, result) = send_direct(&app_state, Method::POST, path, Some(body)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {result}");
         }
         database.runtime().close_and_drain().await;
     }
 
     async fn verify_usage_http_against_retained_facts(database: &TestDatabase) {
-        let fixture = include_str!("../../../crates/database/tests/fixtures/r102_query_v2.sql");
+        let mut fixture =
+            include_str!("../../../crates/database/tests/fixtures/r102_query_v2.sql").to_owned();
+        // The legacy QueryV2 fixture used one-byte digest placeholders. The
+        // operations source boundary requires actual 32-byte digest encodings.
+        for byte in ["01", "02", "03", "11", "12", "13"] {
+            fixture = fixture.replace(&format!("X'{byte}'"), &format!("X'{}'", byte.repeat(32)));
+        }
+        fixture = fixture.replace("PROVIDER_OMITTED", "NOT_OBSERVED");
         let fixture = if database.database_url().starts_with("postgres") {
             fixture.replace("X'", "'\\x")
         } else {
-            fixture.to_owned()
+            fixture
         };
         database.execute_batch(fixture).await.unwrap();
         database.execute_batch("INSERT INTO credit_account(id,api_key_id,currency_code,status,revision,created_at,updated_at) VALUES(500,50,'USD','OPEN',0,1,1); INSERT INTO credit_balance_projection(credit_account_id,revision,available_amount_picos,consumed_amount_picos,unknown_exposure_count,updated_at) VALUES(500,0,0,0,0,1);").await.unwrap();
@@ -762,6 +619,10 @@ mod tests {
             .unwrap();
         }
         let usd = "INSERT INTO cost_usd_fact(request_record_id,schema_version,source_coverage,usd_amount_picos,input_fingerprint,canonical_sha256,capture_source,created_at,amount_kind) VALUES (1001,2,'PARTIAL',100,X'41',X'51','BACKFILL',132001,'VALUATION'),(1002,2,'COMPLETE',200,X'42',X'52','BACKFILL',132002,'VALUATION'); INSERT INTO cost_usd_component(request_record_id,component_ordinal,source_currency_code,source_amount_picos,usd_amount_picos,missing_reason,amount_kind) VALUES (1001,0,'USD',100,100,NULL,'VALUATION'),(1001,1,'EUR',NULL,NULL,'AMOUNT_UNKNOWN','VALUATION'),(1002,0,'EUR',200,200,NULL,'VALUATION');";
+        let mut usd = usd.to_owned();
+        for byte in ["41", "51", "42", "52"] {
+            usd = usd.replace(&format!("X'{byte}'"), &format!("X'{}'", byte.repeat(32)));
+        }
         database
             .execute_batch(if database.database_url().starts_with("postgres") {
                 usd.replace("X'", "'\\x")
@@ -781,148 +642,100 @@ mod tests {
             .unwrap();
         }
 
+        use cyder_domain::statistics::operations::*;
         let app_state = create_test_app_state(database.clone()).await;
-        let (status, context) = send_direct(
-            &app_state,
-            Method::GET,
-            "/statistics/context?entity_kind=MODEL&limit=100",
-            None,
+        assert_eq!(app_state.metrics().tick_statistics_worker().await.failed, 0);
+        let sources = StatisticsRepository::prepare_operations_projection_batch(
+            database,
+            vec![1001, 1002, 1003],
         )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{context}");
-        assert!(
-            context["data"]["options"]["items"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|model| model["provider_id"] == 1)
-        );
-        let (status, users) = send_direct(
-            &app_state,
-            Method::GET,
-            "/statistics/context?entity_kind=USER&limit=100",
-            None,
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{users}");
-        assert_eq!(
-            users["data"]["options"]["items"].as_array().unwrap().len(),
-            1
-        );
-        assert_eq!(users["data"]["options"]["items"][0]["name"], "operator-key");
-        let (status, _) = send_direct(
-            &app_state,
-            Method::GET,
-            "/statistics/context?entity_kind=API_KEY",
-            None,
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        let range = json!({"start_ms":0,"end_ms":300_000});
-        let (status, all) = send_direct(
-            &app_state,
-            Method::POST,
-            "/statistics/usage",
-            Some(json!({"range":range,"metric":"VALUATION"})),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{all}");
-        assert_eq!(all["data"]["request"]["total_count"], 3);
-        assert_eq!(all["data"]["token"]["total_known_lower_bound"], "10");
-        assert_eq!(all["data"]["money"]["totals"]["known_usd_picos"], "300");
-        assert_eq!(all["data"]["resources"]["users"], 1);
-        assert_eq!(all["data"]["resources"]["enabled_users"], 1);
-        assert_eq!(all["data"]["trend"][0]["request"], all["data"]["request"]);
-        assert_eq!(all["data"]["trend"][0]["token"], all["data"]["token"]);
-        assert_eq!(
-            all["data"]["trend"][0]["money"],
-            all["data"]["money"]["totals"]
-        );
-        assert_eq!(
-            all["data"]["ranks"]["request"]["user_count"][0]["request"]["total_count"],
-            3
-        );
-        let user_id = users["data"]["options"]["items"][0]["id"].as_i64().unwrap();
-        let (status, user_usage) = send_direct(
-            &app_state,
-            Method::POST,
-            "/statistics/usage",
-            Some(json!({"range":range,"metric":"VALUATION","filters":{"user_id":user_id}})),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{user_usage}");
-        assert_eq!(user_usage["data"]["request"]["total_count"], 3);
-        let (status, _) = send_direct(
-            &app_state,
-            Method::POST,
-            "/statistics/usage",
-            Some(json!({"range":range,"filters":{"api_key_id":50}})),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        let records = app_state
-            .admin()
-            .request_record
-            .list(
-                crate::service::admin::request_record::RequestRecordListInput {
-                    page: Some(1),
-                    page_size: Some(50),
-                    ..Default::default()
-                },
-            )
-            .await
+        .await
+        .unwrap();
+        let user_id = sources
+            .iter()
+            .find_map(|s| s.request.dimensions().user.as_ref().map(|u| u.id))
             .unwrap();
-        let records = serde_json::to_value(records).unwrap();
-        assert_eq!(records["items"].as_array().unwrap().len(), 3);
-        assert!(
-            records["items"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|item| item["user_id"] == user_id && item["user_name"] == "operator-key")
-        );
-        assert_eq!(
-            all["data"]["ranks"]["money"]["combination"][0]["stable_id"],
-            20
-        );
-        assert_eq!(
-            all["data"]["ranks"]["money"]["combination"][0]["coverage"]["known_usd_picos"],
-            "200"
-        );
-        assert!(
-            all["data"]["ranks"]["money"]["combination"][0]["coverage"]["unknown_amount_count"]
-                .as_u64()
-                .unwrap()
-                > 0
-        );
-
-        let (status, model) = send_direct(
-            &app_state,
-            Method::POST,
-            "/statistics/usage",
-            Some(json!({"range":range,"metric":"VALUATION","filters":{"model_id":10}})),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{model}");
-        assert_eq!(model["data"]["request"]["total_count"], 1);
-        assert_eq!(model["data"]["money"]["totals"]["known_usd_picos"], "100");
-        assert_eq!(
-            model["data"]["snapshot_revision"],
-            all["data"]["snapshot_revision"]
-        );
-
-        let (status, cost) = send_direct(
-            &app_state,
-            Method::POST,
-            "/statistics/usage",
-            Some(json!({"range":range,"metric":"COST"})),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{cost}");
-        assert_eq!(cost["data"]["request"], all["data"]["request"]);
-        assert_eq!(cost["data"]["token"], all["data"]["token"]);
-        assert_eq!(cost["data"]["money"]["totals"]["known_usd_picos"], "0");
-        assert_eq!(cost["data"]["ranks"]["money"]["combination"], json!([]));
+        for view in [OperationsView::Request, OperationsView::Component] {
+            for grouping in [OperationsGrouping::Physical, OperationsGrouping::Logical] {
+                for filters in [
+                    OperationsFilters::default(),
+                    OperationsFilters {
+                        user_id: Some(user_id),
+                        api_key_id: Some(50),
+                        ..Default::default()
+                    },
+                    OperationsFilters {
+                        physical_model_id: Some(10),
+                        provider_id: Some(1),
+                        ..Default::default()
+                    },
+                    OperationsFilters {
+                        primary_model_id: Some(10),
+                        physical_model_id: Some(20),
+                        ..Default::default()
+                    },
+                ] {
+                    let selected = OperationsSelection {
+                        view,
+                        grouping,
+                        money_metric: OperationsMoneyMetric::Valuation,
+                        filters,
+                    };
+                    let contributions = sources
+                        .iter()
+                        .map(|s| s.contribution(selected).unwrap())
+                        .collect::<Vec<_>>();
+                    let count = contributions
+                        .iter()
+                        .map(|c| c.total.request.counts.total().unwrap())
+                        .sum::<u64>();
+                    let tokens = contributions
+                        .iter()
+                        .map(|c| c.total.usage.tokens.total_known_lower_bound().unwrap())
+                        .sum::<u128>();
+                    let usd = contributions
+                        .iter()
+                        .map(|c| c.total.money.valuation.known_usd_picos)
+                        .sum::<i128>();
+                    let payload = json!({"range":{"start_ms":0,"end_ms":300_000},"view":view,"grouping":grouping,"filters":filters});
+                    let (status, result) = send_direct(
+                        &app_state,
+                        Method::POST,
+                        "/statistics/usage",
+                        Some(payload.clone()),
+                    )
+                    .await;
+                    assert_eq!(status, StatusCode::OK, "{result}");
+                    let totals = &result["data"]["current"]["totals"];
+                    assert_eq!(totals["requests"]["total"], count, "{selected:?}");
+                    assert_eq!(
+                        totals["tokens"]["total_known_lower_bound"],
+                        tokens.to_string()
+                    );
+                    assert_eq!(totals["valuation"]["known_usd_picos"], usd.to_string());
+                    let trend = &result["data"]["current"]["trend"];
+                    assert_eq!(trend.as_array().unwrap().len(), 1);
+                    assert_eq!(trend[0]["totals"], *totals);
+                    assert_eq!(
+                        totals["quality"]["ttft"]["sum_ms"], "0",
+                        "retained entry-relative first_token is not a dispatch-relative TTFT"
+                    );
+                    if view == OperationsView::Component {
+                        assert!(totals["wallet"].is_null());
+                    }
+                    let mut cost = payload;
+                    cost["metric"] = json!("COST");
+                    let (status, cost) =
+                        send_direct(&app_state, Method::POST, "/statistics/usage", Some(cost))
+                            .await;
+                    assert_eq!(status, StatusCode::OK, "{cost}");
+                    assert_eq!(
+                        cost["data"]["current"]["totals"], *totals,
+                        "selected amount metric does not change source totals"
+                    );
+                }
+            }
+        }
     }
 
     #[tokio::test]
@@ -964,6 +777,11 @@ mod tests {
                 Some(json!({"kind":"PRESET","preset":"TODAY"})),
             ),
             (Method::POST, "/api/admin/statistics/home", Some(json!({}))),
+            (
+                Method::POST,
+                "/api/admin/statistics/options",
+                Some(json!({})),
+            ),
             (
                 Method::POST,
                 "/api/admin/statistics/usage",

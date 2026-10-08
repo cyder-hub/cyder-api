@@ -29,14 +29,14 @@ async fn preview(
 
 async fn apply(
     State(state): State<Arc<AppState>>,
+    Extension(actor): Extension<VerifiedOperationActor>,
     request: Result<Json<BatchRequest>, JsonRejection>,
 ) -> Result<HttpResult<BatchResponse>, ManagerApiError> {
     let result = state
         .admin()
         .model
-        .apply_batch(payload(request)?)
-        .await
-        .map_err(|message| ManagerApiError::ParamInvalid(Some(message.into())))?;
+        .apply_batch_audited(&actor, payload(request)?)
+        .await?;
     Ok(HttpResult::new(result))
 }
 

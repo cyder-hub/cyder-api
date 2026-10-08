@@ -634,7 +634,9 @@ impl StatisticsRepository {
         }
         let statistics_epoch = statistics_epoch(database);
         database.run_projection_db(move |connection| Box::pin(async move {
+            let postgres = matches!(&*connection, crate::runtime::RuntimeConnection::Postgres(_));
             async_db_execute!(connection as conn, no_models, write_transaction(PersistenceError), async move |conn| {
+                    if statistics_epoch == crate::statistics::STATISTICS_SCHEMA_EPOCH {crate::statistics::lock_projection_source(conn,request_record_id,postgres).await?;}
                     let source = diesel_async::RunQueryDsl::get_result::<RequestSourceRow>(diesel::sql_query("SELECT record_id,api_key_id,downstream_protocol,operation,status,received_at,total_duration_ms,first_token_after_ms,evidence_content_sha256 FROM request_record WHERE record_id=$1").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
                     let claimed = diesel_async::RunQueryDsl::execute(diesel::sql_query(format!("UPDATE statistics_ingest_state SET status='INGESTED',ingested_at=$1 WHERE request_record_id=$2 AND family='USAGE' AND amount_kind='NONE' AND schema_epoch={statistics_epoch} AND status='PENDING' AND source_fingerprint=$3")).bind::<BigInt,_>(ingested_at).bind::<BigInt,_>(request_record_id).bind::<Binary,_>(&source.evidence_content_sha256), &mut *conn).await.map_err(PersistenceError::from)?;
                     let inserted = if claimed > 0 { claimed } else {
@@ -645,9 +647,10 @@ impl StatisticsRepository {
                         return if existing.source_fingerprint == source.evidence_content_sha256 { Ok(StatisticsIngestOutcome::Existing) }
                             else { Err(PersistenceError::DatabaseDup(Some("statistics usage source fingerprint conflict".into()))) };
                     }
+                    if statistics_epoch == super::STATISTICS_SCHEMA_EPOCH {let operations=super::operations_projection::load(conn,request_record_id).await?;super::operations_projection::write_usage(conn,&operations,ingested_at).await?;}
                     let components = diesel_async::RunQueryDsl::load::<ComponentPolicyRow>(diesel::sql_query("SELECT e.component_ordinal,e.provider_id,e.model_id,p.current_name AS provider_name,e.public_name AS model_name,c.billing_mode FROM request_execution_component e JOIN provider p ON p.id=e.provider_id LEFT JOIN cost_component c ON c.request_record_id=e.request_record_id AND c.component_ordinal=e.component_ordinal WHERE e.request_record_id=$1 ORDER BY e.component_ordinal").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
                     let leaves = diesel_async::RunQueryDsl::load::<UsageLeafRow>(diesel::sql_query("SELECT component_ordinal,direction,cache_kind,availability,quantity FROM request_usage_quantity WHERE request_record_id=$1 AND measure='TOKEN' AND modality='TEXT' AND purpose='STANDARD' AND observation_scope='COMPONENT' AND accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') ORDER BY component_ordinal,quantity_ordinal").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
-                    if statistics_epoch == super::STATISTICS_SCHEMA_EPOCH {
+                    if statistics_epoch >= 2 {
                         let personal = super::self_projection::load_source(conn, request_record_id).await?;
                         let delta = super::self_projection::usage_delta(personal_tokens(&leaves)?);
                         super::self_projection::write_delta(conn, &personal, delta, ingested_at).await?;

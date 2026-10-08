@@ -19,7 +19,12 @@ use crate::{
 };
 
 mod money;
+mod operations_projection;
 mod options;
+#[cfg(any(test, feature = "test-support"))]
+pub use operations_projection::*;
+mod operations_read;
+pub use operations_read::*;
 mod read;
 mod recovery;
 mod self_home;
@@ -28,6 +33,7 @@ mod self_usage;
 pub use self_usage::*;
 mod snapshot;
 mod usage;
+mod wide;
 pub use money::{StatisticsMoneyKind, StatisticsMoneyRollup, StatisticsMoneyTotals};
 pub use options::{StatisticsEntityKind, StatisticsEntityOption, StatisticsOptionsPage};
 pub use recovery::{StatisticsPendingItem, StatisticsProjectionStatus, StatisticsRebuildProgress};
@@ -44,15 +50,50 @@ pub use usage::StatisticsUsageRollup;
 
 /// All runtime statistics marker writers and readers share this epoch.
 /// Change only together with the registered projection migration and writers.
-pub const STATISTICS_SCHEMA_EPOCH: i64 = 2;
+pub const STATISTICS_SCHEMA_EPOCH: i64 = 3;
 
 pub(crate) fn statistics_epoch(_database: &DatabaseRuntime) -> i64 {
     #[cfg(any(test, feature = "test-support"))]
-    if _database.is_historical_statistics_fixture() {
-        // Pinned pre-personal Schema fixtures retain their original epoch 1.
-        return 1;
+    {
+        let epoch = _database.historical_statistics_epoch();
+        if epoch > 0 {
+            return epoch;
+        }
     }
     STATISTICS_SCHEMA_EPOCH
+}
+
+/// Rebuild excludes current writers; USD and family writers share a request
+/// lock so several SELECTs observe one immutable base plus complete appends.
+/// SQLite's write_transaction already acquires its IMMEDIATE writer lock.
+pub(crate) async fn lock_projection_source<C>(
+    conn: &mut C,
+    id: i64,
+    postgres: bool,
+) -> Result<(), PersistenceError>
+where
+    C: diesel_async::AsyncConnection + Send,
+    C::Backend: 'static
+        + diesel::backend::DieselReserveSpecialization
+        + diesel::sql_types::HasSqlType<BigInt>,
+    i64: diesel::serialize::ToSql<BigInt, C::Backend>,
+{
+    if postgres {
+        diesel_async::RunQueryDsl::execute(
+            diesel::sql_query("SELECT id FROM statistics_rebuild_state WHERE id=1 FOR SHARE"),
+            &mut *conn,
+        )
+        .await
+        .map_err(PersistenceError::from)?;
+        diesel_async::RunQueryDsl::execute(
+            diesel::sql_query("SELECT record_id FROM request_record WHERE record_id=$1 FOR UPDATE")
+                .bind::<BigInt, _>(id),
+            &mut *conn,
+        )
+        .await
+        .map_err(PersistenceError::from)?;
+    }
+    Ok(())
 }
 
 pub(super) fn validate_statistics_epoch(
@@ -433,9 +474,11 @@ impl StatisticsRepository {
         }
         let statistics_epoch = statistics_epoch(database);
         database.run_projection_db(move |connection| Box::pin(async move {
+            let postgres = matches!(&*connection, crate::runtime::RuntimeConnection::Postgres(_));
             async_db_execute!(connection as conn, no_models, write_transaction(PersistenceError), async move |conn| {
-                    let source = diesel_async::RunQueryDsl::get_result::<RequestSourceRow>(diesel::sql_query("SELECT record_id,api_key_id,downstream_protocol,operation,status,received_at,total_duration_ms,first_token_after_ms,evidence_content_sha256 FROM request_record WHERE record_id=$1").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
-                    if source.record_id != request_record_id || source.received_at < 0 || source.total_duration_ms < 0 || source.first_token_after_ms.is_some_and(|v| v < 0) {
+                    if statistics_epoch == crate::statistics::STATISTICS_SCHEMA_EPOCH {crate::statistics::lock_projection_source(conn,request_record_id,postgres).await?;}
+                    let mut source = diesel_async::RunQueryDsl::get_result::<RequestSourceRow>(diesel::sql_query("SELECT record_id,api_key_id,downstream_protocol,operation,status,received_at,total_duration_ms,first_token_after_ms,evidence_content_sha256 FROM request_record WHERE record_id=$1").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
+                    if source.record_id != request_record_id || source.received_at < 0 || (statistics_epoch < STATISTICS_SCHEMA_EPOCH && (source.total_duration_ms < 0 || source.first_token_after_ms.is_some_and(|v| v < 0))) {
                         return Err(PersistenceError::DatabaseFatal(Some("invalid request timing for statistics".into())));
                     }
                     let claimed = diesel_async::RunQueryDsl::execute(diesel::sql_query(format!("UPDATE statistics_ingest_state SET status='INGESTED',ingested_at=$1 WHERE request_record_id=$2 AND family='REQUEST' AND amount_kind='NONE' AND schema_epoch={statistics_epoch} AND status='PENDING' AND source_fingerprint=$3")).bind::<BigInt,_>(ingested_at).bind::<BigInt,_>(request_record_id).bind::<Binary,_>(&source.evidence_content_sha256), &mut *conn).await.map_err(PersistenceError::from)?;
@@ -447,7 +490,16 @@ impl StatisticsRepository {
                         return if existing.source_fingerprint == source.evidence_content_sha256 { Ok(StatisticsIngestOutcome::Existing) }
                             else { Err(PersistenceError::DatabaseDup(Some("statistics request source fingerprint conflict".into()))) };
                     }
+                    let mut duration_count = 1_i64;
                     if statistics_epoch == STATISTICS_SCHEMA_EPOCH {
+                        let operations = operations_projection::load(conn, request_record_id).await?;
+                        operations_projection::write_request(conn, &operations, ingested_at).await?;
+                        let duration = operations.quality.total_duration.histogram.snapshot().min_ms;
+                        duration_count = i64::from(duration.is_some());
+                        source.total_duration_ms = duration.map(i64::try_from).transpose().map_err(|_|operations_projection::integrity("duration overflow"))?.unwrap_or(0);
+                        source.first_token_after_ms = operations.quality.ttft.histogram.snapshot().min_ms.map(i64::try_from).transpose().map_err(|_|operations_projection::integrity("TTFT overflow"))?;
+                    }
+                    if statistics_epoch >= 2 {
                         let personal = self_projection::load_source(conn, request_record_id).await?;
                         self_projection::write_delta(conn, &personal, personal.request_delta()?, ingested_at).await?;
                     }
@@ -477,13 +529,13 @@ impl StatisticsRepository {
                     let day = source.received_at - source.received_at.rem_euclid(86_400_000);
                     for ((scope_type,scope_id),(label,signature)) in scopes {
                         for (table,bucket) in [("statistics_request_minute",minute),("statistics_request_day",day)] {
-                            let query = format!("INSERT INTO {table}(bucket_start_ms,scope_type,scope_id,api_key_id,protocol,operation,policy_signature,request_count,success_count,error_count,cancelled_count,duration_sum_ms,duration_count,ttft_sum_ms,ttft_count,scope_label,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,1,$8,$9,$10,$11,1,$12,$13,$14,$15,$15) ON CONFLICT(bucket_start_ms,scope_type,scope_id,api_key_id,protocol,operation,policy_signature) DO UPDATE SET request_count={table}.request_count+excluded.request_count,success_count={table}.success_count+excluded.success_count,error_count={table}.error_count+excluded.error_count,cancelled_count={table}.cancelled_count+excluded.cancelled_count,duration_sum_ms={table}.duration_sum_ms+excluded.duration_sum_ms,duration_count={table}.duration_count+excluded.duration_count,ttft_sum_ms={table}.ttft_sum_ms+excluded.ttft_sum_ms,ttft_count={table}.ttft_count+excluded.ttft_count,updated_at=excluded.updated_at");
+                            let query = format!("INSERT INTO {table}(bucket_start_ms,scope_type,scope_id,api_key_id,protocol,operation,policy_signature,request_count,success_count,error_count,cancelled_count,duration_sum_ms,duration_count,ttft_sum_ms,ttft_count,scope_label,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,1,$8,$9,$10,$11,$12,$13,$14,$15,$16,$16) ON CONFLICT(bucket_start_ms,scope_type,scope_id,api_key_id,protocol,operation,policy_signature) DO UPDATE SET request_count={table}.request_count+excluded.request_count,success_count={table}.success_count+excluded.success_count,error_count={table}.error_count+excluded.error_count,cancelled_count={table}.cancelled_count+excluded.cancelled_count,duration_sum_ms={table}.duration_sum_ms+excluded.duration_sum_ms,duration_count={table}.duration_count+excluded.duration_count,ttft_sum_ms={table}.ttft_sum_ms+excluded.ttft_sum_ms,ttft_count={table}.ttft_count+excluded.ttft_count,updated_at=excluded.updated_at");
                             diesel_async::RunQueryDsl::execute(diesel::sql_query(query)
                                 .bind::<BigInt,_>(bucket).bind::<Text,_>(scope_type).bind::<BigInt,_>(scope_id)
                                 .bind::<BigInt,_>(source.api_key_id).bind::<Text,_>(&source.downstream_protocol)
                                 .bind::<Text,_>(&source.operation).bind::<BigInt,_>(i64::from(signature.bits()))
                                 .bind::<BigInt,_>(success).bind::<BigInt,_>(error).bind::<BigInt,_>(cancelled)
-                                .bind::<BigInt,_>(source.total_duration_ms).bind::<BigInt,_>(source.first_token_after_ms.unwrap_or(0))
+                                .bind::<BigInt,_>(source.total_duration_ms).bind::<BigInt,_>(duration_count).bind::<BigInt,_>(source.first_token_after_ms.unwrap_or(0))
                                 .bind::<BigInt,_>(i64::from(source.first_token_after_ms.is_some())).bind::<Text,_>(&label)
                                 .bind::<BigInt,_>(ingested_at), &mut *conn).await.map_err(PersistenceError::from)?;
                         }

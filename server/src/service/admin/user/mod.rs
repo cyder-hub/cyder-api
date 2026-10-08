@@ -39,15 +39,38 @@ use crate::{
         secret_encryption::{
             EncryptedSecret, SecretDomain, SecretEncryptionService, SensitiveSecret,
         },
-        user_keys::{UserKeyCommandError, UserKeyCommandService},
+        user_keys::{KeyCommandSource, UserKeyCommandError, UserKeyCommandService},
     },
 };
 
+use super::audit::{MutationCommandActor, PreparedMutationAudit};
 use super::await_cancellation_safe;
 use super::credit_account::{CreditReplenishmentPlanView, project_plan};
+use crate::service::operation_audit::{OperationAuditService, VerifiedOperationActor};
+use cyder_domain::operation_audit::{
+    AuditSummary, OperationKind, OperationLinks, OperationPhase, OperationResult, OperationTarget,
+};
+
+#[derive(Clone, Copy, Debug)]
+pub enum UserSavedResource {
+    Wallet,
+    Plan,
+    Key,
+}
 
 #[derive(Debug, Error)]
 pub enum UserAdminError {
+    #[error(transparent)]
+    AuditUnavailable(#[from] crate::service::operation_audit::OperationAuditServiceError),
+    #[error("User {user_id} revision {revision} saved; read back current state")]
+    SavedUser { user_id: i64, revision: i64 },
+    #[error("User {user_id} {resource:?} {id} revision {revision} saved; read back current state")]
+    SavedCommand {
+        user_id: i64,
+        resource: UserSavedResource,
+        id: i64,
+        revision: i64,
+    },
     #[cfg(not(test))]
     #[error(transparent)]
     Credential(#[from] crate::service::auth::CredentialMutationError),
@@ -81,12 +104,21 @@ pub enum UserAdminError {
 impl From<UserKeyCommandError> for UserAdminError {
     fn from(error: UserKeyCommandError) -> Self {
         match error {
+            UserKeyCommandError::Audit(error) => Self::AuditUnavailable(error),
             UserKeyCommandError::Repository(error) => Self::Repository(error),
             UserKeyCommandError::Policy(error) => Self::KeyPolicy(error),
             UserKeyCommandError::Persistence(error) => Self::Persistence(error),
-            UserKeyCommandError::CommittedButUnpublished { user_id, cause, .. } => {
-                Self::CommittedButUnpublished { user_id, cause }
-            }
+            UserKeyCommandError::CommittedButUnpublished {
+                user_id,
+                key_id,
+                revision,
+                ..
+            } => Self::SavedCommand {
+                user_id,
+                resource: UserSavedResource::Key,
+                id: key_id,
+                revision,
+            },
         }
     }
 }
@@ -279,6 +311,7 @@ pub struct UserAdminService {
     credit_runtime: Arc<CreditRuntimeService>,
     secret_encryption: Arc<SecretEncryptionService>,
     timezone: chrono_tz::Tz,
+    operation_audit: Arc<OperationAuditService>,
     #[cfg(not(test))]
     auth: Arc<crate::service::auth::AuthService>,
 }
@@ -287,6 +320,7 @@ impl UserAdminService {
     #[cfg(not(test))]
     pub(crate) async fn mutate_user_security(
         &self,
+        actor: &crate::service::operation_audit::VerifiedOperationActor,
         access_token: &str,
         approval_ticket: uuid::Uuid,
         user_id: i64,
@@ -297,7 +331,14 @@ impl UserAdminService {
         crate::service::auth::UserSecurityMutationError,
     > {
         self.auth
-            .mutate_user_security(access_token, approval_ticket, user_id, expected, command)
+            .mutate_user_security_audited(
+                actor,
+                access_token,
+                approval_ticket,
+                user_id,
+                expected,
+                command,
+            )
             .await
     }
 
@@ -309,15 +350,19 @@ impl UserAdminService {
     #[cfg(not(test))]
     pub async fn reset_login_user_password(
         &self,
+        actor: &crate::service::operation_audit::VerifiedOperationActor,
         user_id: i64,
         expected_credential_revision: i64,
     ) -> Result<UserPasswordResetResponse, UserAdminError> {
         let issued = self
             .auth
-            .reset_user_password(crate::service::auth::ResetUserPassword {
-                user_id,
-                expected_credential_revision,
-            })
+            .reset_user_password_audited(
+                actor,
+                crate::service::auth::ResetUserPassword {
+                    user_id,
+                    expected_credential_revision,
+                },
+            )
             .await?;
         Ok(UserPasswordResetResponse {
             user_id: issued.user_id,
@@ -329,16 +374,28 @@ impl UserAdminService {
     #[cfg(not(test))]
     pub async fn create_login_user(
         &self,
+        actor: &VerifiedOperationActor,
         request: crate::service::auth::CreateLoginUser,
     ) -> Result<UserCreatedResponse, UserAdminError> {
-        let issued = self.auth.create_user(request).await?;
-        let snapshot = UserRepository::get(&self.database, issued.user_id).await?;
-        self.publish_wallet(&snapshot).await?;
-        let user = self.get_user(issued.user_id).await?;
-        Ok(UserCreatedResponse {
-            user,
-            password: issued.password.expose().to_owned(),
+        let service = self.clone();
+        let actor = actor.clone();
+        await_cancellation_safe(async move {
+            let issued = service.auth.create_user_audited(&actor, request).await?;
+            let user =
+                service
+                    .get_user(issued.user_id)
+                    .await
+                    .map_err(|_| UserAdminError::SavedUser {
+                        user_id: issued.user_id,
+                        revision: 0,
+                    })?;
+            Ok(UserCreatedResponse {
+                user,
+                password: issued.password.expose().to_owned(),
+            })
         })
+        .await
+        .map_err(|_| UserAdminError::MutationTask)?
     }
 
     pub fn new(
@@ -348,6 +405,7 @@ impl UserAdminService {
         credit_runtime: Arc<CreditRuntimeService>,
         secret_encryption: Arc<SecretEncryptionService>,
         timezone: chrono_tz::Tz,
+        operation_audit: Arc<OperationAuditService>,
         #[cfg(not(test))] auth: Arc<crate::service::auth::AuthService>,
     ) -> Self {
         Self {
@@ -357,6 +415,7 @@ impl UserAdminService {
             credit_runtime,
             secret_encryption,
             timezone,
+            operation_audit,
             #[cfg(not(test))]
             auth,
         }
@@ -382,7 +441,11 @@ impl UserAdminService {
     }
 
     fn key_commands(&self) -> UserKeyCommandService {
-        UserKeyCommandService::new(Arc::clone(&self.database), Arc::clone(&self.catalog))
+        UserKeyCommandService::new(
+            Arc::clone(&self.database),
+            Arc::clone(&self.catalog),
+            Arc::clone(&self.operation_audit),
+        )
     }
 
     async fn publish_wallet(&self, account: &UserAccountSnapshot) -> Result<(), UserAdminError> {
@@ -454,19 +517,61 @@ impl UserAdminService {
         Ok(view)
     }
 
+    #[cfg(test)]
     pub async fn adjust_wallet(
         &self,
         user_id: i64,
         request: AdjustUserWalletRequest,
     ) -> Result<UserWalletAdjustmentView, UserAdminError> {
         let service = self.clone();
-        await_cancellation_safe(async move { service.adjust_wallet_owned(user_id, request).await })
-            .await
-            .map_err(|_| UserAdminError::MutationTask)?
+        await_cancellation_safe(async move {
+            service
+                .adjust_wallet_owned(MutationCommandActor::HistoricalFixture, user_id, request)
+                .await
+        })
+        .await
+        .map_err(|_| UserAdminError::MutationTask)?
+    }
+
+    pub(crate) async fn adjust_wallet_audited(
+        &self,
+        actor: VerifiedOperationActor,
+        user_id: i64,
+        request: AdjustUserWalletRequest,
+    ) -> Result<UserWalletAdjustmentView, UserAdminError> {
+        actor.mark_command_started();
+        let service = self.clone();
+        await_cancellation_safe(async move {
+            let result = service
+                .adjust_wallet_owned(
+                    MutationCommandActor::Verified(actor.clone()),
+                    user_id,
+                    request,
+                )
+                .await;
+            if let Err(error) = &result {
+                if let Some(failure) = user_command_failure(error) {
+                    service
+                        .operation_audit
+                        .record_command_failure(
+                            &actor,
+                            OperationKind::UserWalletAdjust,
+                            Some(user_id),
+                            OperationPhase::Failed,
+                            failure,
+                        )
+                        .await;
+                }
+            }
+            result
+        })
+        .await
+        .map_err(|_| UserAdminError::MutationTask)?
     }
 
     async fn adjust_wallet_owned(
         &self,
+        actor: MutationCommandActor,
         user_id: i64,
         request: AdjustUserWalletRequest,
     ) -> Result<UserWalletAdjustmentView, UserAdminError> {
@@ -474,30 +579,83 @@ impl UserAdminService {
             .map_err(|error| UserAdminError::InvalidInput(error.to_string()))?;
         let operation_id = parse_credit_operation_id(&request.operation_id)
             .map_err(|error| UserAdminError::InvalidInput(error.to_string()))?;
-        let result = UserWalletRepository::adjust(
-            &self.database,
-            UserWalletAdjustmentInput {
-                user_id,
-                operation_id,
-                operation: request.operation,
-                amount,
-                reason: request.reason,
-                created_at: chrono::Utc::now().timestamp_millis().max(0),
-            },
-        )
-        .await?;
-        let account = UserRepository::get(&self.database, user_id).await?;
-        self.publish_wallet(&account).await?;
-        let wallet = UserView::from_snapshot(account)?.wallet;
+        let before = UserRepository::get(&self.database, user_id).await?;
+        let input = UserWalletAdjustmentInput {
+            user_id,
+            operation_id,
+            operation: request.operation,
+            amount,
+            reason: request.reason,
+            created_at: chrono::Utc::now().timestamp_millis().max(0),
+        };
+        let write = match &actor {
+            MutationCommandActor::Verified(actor) => {
+                let root = self.operation_audit.prepare(
+                    actor,
+                    OperationKind::UserWalletAdjust,
+                    OperationTarget::UserWallet {
+                        user_id,
+                        id: before.account_id,
+                    },
+                    AuditSummary::Wallet {
+                        operation_id,
+                        operation: input.operation,
+                        requested_amount_picos: amount
+                            .to_picos()
+                            .map_err(UserRepositoryError::from)?,
+                        amount_picos: 0,
+                        currency: before.currency,
+                    },
+                    None,
+                    OperationLinks::default(),
+                )?;
+                let audit =
+                    cyder_database::operation_audit::DatabaseWalletAdjustmentAudit::new(root)
+                        .map_err(
+                            crate::service::operation_audit::OperationAuditServiceError::from,
+                        )?;
+                UserWalletRepository::adjust_audited(&self.database, input, audit).await?
+            }
+            #[cfg(test)]
+            MutationCommandActor::HistoricalFixture => {
+                cyder_database::user::AuditedUserWalletAdjustmentResult {
+                    adjustment: UserWalletRepository::adjust(&self.database, input).await?,
+                    committed_audit: None,
+                }
+            }
+        };
+        let result = write.adjustment;
+        let saved = || UserAdminError::SavedCommand {
+            user_id,
+            resource: UserSavedResource::Wallet,
+            id: result.receipt.credit_account_id,
+            revision: result.receipt.balance_revision,
+        };
+        let synchronized = async {
+            let account = UserRepository::get(&self.database, user_id).await?;
+            self.publish_wallet(&account).await?;
+            Ok::<_, UserAdminError>(account)
+        }
+        .await;
+        if let Some(audit) = write.committed_audit {
+            PreparedMutationAudit::Required(audit)
+                .record_sync_with_service(&self.operation_audit, synchronized.is_ok())
+                .await;
+        }
+        let wallet = UserView::from_snapshot(synchronized.map_err(|_| saved())?)
+            .map_err(|_| saved())?
+            .wallet;
         Ok(UserWalletAdjustmentView {
             operation_id: result.receipt.operation_id.to_string(),
             created: result.created,
             applied_delta_micros: picos_to_json_safe_micros(i128::from(
                 result.receipt.applied_delta_picos,
-            ))?,
+            ))
+            .map_err(|_| saved())?,
             resulting_available_amount_micros: picos_to_json_safe_micros(i128::from(
                 result.receipt.resulting_available_amount_picos,
-            ))?,
+            ))
+            .map_err(|_| saved())?,
             wallet,
         })
     }
@@ -513,6 +671,7 @@ impl UserAdminService {
             .transpose()
     }
 
+    #[cfg(test)]
     pub async fn replace_plan(
         &self,
         user_id: i64,
@@ -522,8 +681,51 @@ impl UserAdminService {
         let service = self.clone();
         await_cancellation_safe(async move {
             service
-                .replace_plan_owned(user_id, expected_revision, payload)
+                .replace_plan_owned(
+                    MutationCommandActor::HistoricalFixture,
+                    user_id,
+                    expected_revision,
+                    payload,
+                )
                 .await
+        })
+        .await
+        .map_err(|_| UserAdminError::MutationTask)?
+    }
+
+    pub(crate) async fn replace_plan_audited(
+        &self,
+        actor: VerifiedOperationActor,
+        user_id: i64,
+        expected_revision: i64,
+        payload: CreditReplenishmentPlanPayload,
+    ) -> Result<CreditReplenishmentPlanView, UserAdminError> {
+        actor.mark_command_started();
+        let service = self.clone();
+        await_cancellation_safe(async move {
+            let result = service
+                .replace_plan_owned(
+                    MutationCommandActor::Verified(actor.clone()),
+                    user_id,
+                    expected_revision,
+                    payload,
+                )
+                .await;
+            if let Err(error) = &result {
+                if let Some(failure) = user_command_failure(error) {
+                    service
+                        .operation_audit
+                        .record_command_failure(
+                            &actor,
+                            OperationKind::UserPlanReplace,
+                            Some(user_id),
+                            OperationPhase::Failed,
+                            failure,
+                        )
+                        .await;
+                }
+            }
+            result
         })
         .await
         .map_err(|_| UserAdminError::MutationTask)?
@@ -531,25 +733,65 @@ impl UserAdminService {
 
     async fn replace_plan_owned(
         &self,
+        actor: MutationCommandActor,
         user_id: i64,
         expected_revision: i64,
         payload: CreditReplenishmentPlanPayload,
     ) -> Result<CreditReplenishmentPlanView, UserAdminError> {
         let user = UserRepository::get(&self.database, user_id).await?;
-        let result = UserCreditReplenishmentRepository::replace(
-            &self.database,
-            user.account_id,
-            expected_revision,
-            payload,
-            self.timezone,
-            chrono::Utc::now().timestamp_millis().max(0),
-        )
-        .await?;
-        self.publish_wallet(&UserRepository::get(&self.database, user_id).await?)
-            .await?;
-        Ok(project_plan(&result.plan)?)
+        let existing =
+            UserCreditReplenishmentRepository::load_by_account(&self.database, user.account_id)
+                .await?;
+        let plan_id = existing
+            .map(|plan| plan.id)
+            .unwrap_or_else(|| self.database.id_generator().generate_id());
+        let revision = expected_revision
+            .checked_add(1)
+            .ok_or(UserRepositoryError::RevisionConflict)?;
+        let audit = actor.prepare_with_service(
+            &self.operation_audit,
+            OperationKind::UserPlanReplace,
+            OperationTarget::UserPlan {
+                user_id,
+                id: plan_id,
+            },
+            AuditSummary::Plan { is_enabled: true },
+            Some(revision),
+            OperationLinks::default(),
+        )?;
+        let result = super::audit::audited_repository_write!(
+            audit,
+            UserCreditReplenishmentRepository,
+            replace,
+            replace_audited,
+            (
+                &self.database,
+                user.account_id,
+                expected_revision,
+                payload,
+                self.timezone,
+                chrono::Utc::now().timestamp_millis().max(0),
+            )
+        )?;
+        let synchronized = async {
+            let account = UserRepository::get(&self.database, user_id).await?;
+            self.publish_wallet(&account).await
+        }
+        .await;
+        audit
+            .record_sync_with_service(&self.operation_audit, synchronized.is_ok())
+            .await;
+        let saved = || UserAdminError::SavedCommand {
+            user_id,
+            resource: UserSavedResource::Plan,
+            id: result.plan.id,
+            revision: result.plan.revision,
+        };
+        synchronized.map_err(|_| saved())?;
+        project_plan(&result.plan).map_err(|_| saved())
     }
 
+    #[cfg(test)]
     pub async fn disable_plan(
         &self,
         user_id: i64,
@@ -557,7 +799,49 @@ impl UserAdminService {
     ) -> Result<CreditReplenishmentPlanView, UserAdminError> {
         let service = self.clone();
         await_cancellation_safe(async move {
-            service.disable_plan_owned(user_id, expected_revision).await
+            service
+                .disable_plan_owned(
+                    MutationCommandActor::HistoricalFixture,
+                    user_id,
+                    expected_revision,
+                )
+                .await
+        })
+        .await
+        .map_err(|_| UserAdminError::MutationTask)?
+    }
+
+    pub(crate) async fn disable_plan_audited(
+        &self,
+        actor: VerifiedOperationActor,
+        user_id: i64,
+        expected_revision: i64,
+    ) -> Result<CreditReplenishmentPlanView, UserAdminError> {
+        actor.mark_command_started();
+        let service = self.clone();
+        await_cancellation_safe(async move {
+            let result = service
+                .disable_plan_owned(
+                    MutationCommandActor::Verified(actor.clone()),
+                    user_id,
+                    expected_revision,
+                )
+                .await;
+            if let Err(error) = &result {
+                if let Some(failure) = user_command_failure(error) {
+                    service
+                        .operation_audit
+                        .record_command_failure(
+                            &actor,
+                            OperationKind::UserPlanDisable,
+                            Some(user_id),
+                            OperationPhase::Failed,
+                            failure,
+                        )
+                        .await;
+                }
+            }
+            result
         })
         .await
         .map_err(|_| UserAdminError::MutationTask)?
@@ -565,18 +849,53 @@ impl UserAdminService {
 
     async fn disable_plan_owned(
         &self,
+        actor: MutationCommandActor,
         user_id: i64,
         expected_revision: i64,
     ) -> Result<CreditReplenishmentPlanView, UserAdminError> {
         let user = UserRepository::get(&self.database, user_id).await?;
-        let plan = UserCreditReplenishmentRepository::disable(
-            &self.database,
-            user.account_id,
-            expected_revision,
-            chrono::Utc::now().timestamp_millis().max(0),
-        )
-        .await?;
-        Ok(project_plan(&plan)?)
+        let existing =
+            UserCreditReplenishmentRepository::load_by_account(&self.database, user.account_id)
+                .await?
+                .ok_or(CreditReplenishmentRepositoryError::PlanNotFound(
+                    user.account_id,
+                ))?;
+        let revision = expected_revision
+            .checked_add(1)
+            .ok_or(UserRepositoryError::RevisionConflict)?;
+        let audit = actor.prepare_with_service(
+            &self.operation_audit,
+            OperationKind::UserPlanDisable,
+            OperationTarget::UserPlan {
+                user_id,
+                id: existing.id,
+            },
+            AuditSummary::Plan { is_enabled: false },
+            Some(revision),
+            OperationLinks::default(),
+        )?;
+        let plan = super::audit::audited_repository_write!(
+            audit,
+            UserCreditReplenishmentRepository,
+            disable,
+            disable_audited,
+            (
+                &self.database,
+                user.account_id,
+                expected_revision,
+                chrono::Utc::now().timestamp_millis().max(0),
+            )
+        )?;
+        // Disable has no runtime cache; its database schedule is authoritative.
+        audit
+            .record_sync_with_service(&self.operation_audit, true)
+            .await;
+        project_plan(&plan).map_err(|_| UserAdminError::SavedCommand {
+            user_id,
+            resource: UserSavedResource::Plan,
+            id: plan.id,
+            revision: plan.revision,
+        })
     }
 
     pub async fn search_users(&self, search: UserSearch) -> Result<UserPage, UserAdminError> {
@@ -601,38 +920,134 @@ impl UserAdminService {
         })
     }
 
+    #[cfg(test)]
     pub async fn update_user(
         &self,
         user_id: i64,
         request: UpdateUserRequest,
     ) -> Result<UserView, UserAdminError> {
         let service = self.clone();
-        await_cancellation_safe(async move { service.update_user_owned(user_id, request).await })
-            .await
-            .map_err(|_| UserAdminError::MutationTask)?
+        await_cancellation_safe(async move {
+            service
+                .update_user_owned(MutationCommandActor::HistoricalFixture, user_id, request)
+                .await
+        })
+        .await
+        .map_err(|_| UserAdminError::MutationTask)?
+    }
+
+    pub(crate) async fn update_user_audited(
+        &self,
+        actor: &VerifiedOperationActor,
+        user_id: i64,
+        request: UpdateUserRequest,
+    ) -> Result<UserView, UserAdminError> {
+        actor.mark_command_started();
+        let service = self.clone();
+        let actor = actor.clone();
+        await_cancellation_safe(async move {
+            let outcome = service
+                .update_user_owned(
+                    MutationCommandActor::Verified(actor.clone()),
+                    user_id,
+                    request,
+                )
+                .await;
+            if let Err(error) = &outcome {
+                if let Some(result) = user_command_failure(error) {
+                    service
+                        .operation_audit
+                        .record_command_failure(
+                            &actor,
+                            OperationKind::UserUpdate,
+                            Some(user_id),
+                            OperationPhase::Failed,
+                            result,
+                        )
+                        .await;
+                }
+            }
+            outcome
+        })
+        .await
+        .map_err(|_| UserAdminError::MutationTask)?
     }
 
     async fn update_user_owned(
         &self,
+        actor: MutationCommandActor,
         user_id: i64,
         request: UpdateUserRequest,
     ) -> Result<UserView, UserAdminError> {
-        self.governance
-            .update_user(
-                user_id,
-                request.expected_revision,
-                chrono::Utc::now().timestamp_millis().max(0),
-                UserUpdateDraft {
-                    nickname: request.nickname,
-                    is_enabled: request.is_enabled,
-                    rate_limit_rpm: request.rate_limit_rpm,
-                    max_concurrent_requests: request.max_concurrent_requests,
-                },
-            )
-            .await?;
-        let snapshot = UserRepository::get(&self.database, user_id).await?;
-        self.publish_wallet(&snapshot).await?;
-        self.get_user(user_id).await
+        let previous = UserRepository::get(&self.database, user_id).await?;
+        let prior = previous.user.state();
+        let expected_revision = request.expected_revision;
+        let audit = actor.prepare_with_service(
+            &self.operation_audit,
+            OperationKind::UserUpdate,
+            OperationTarget::User { id: user_id },
+            AuditSummary::User {
+                is_enabled: Some(request.is_enabled),
+                role: None,
+                limits_changed: prior.rate_limit_rpm != request.rate_limit_rpm
+                    || prior.max_concurrent_requests != request.max_concurrent_requests,
+                credential_revision: None,
+            },
+            Some(expected_revision.saturating_add(1)),
+            OperationLinks::default(),
+        )?;
+        let draft = UserUpdateDraft {
+            nickname: request.nickname,
+            is_enabled: request.is_enabled,
+            rate_limit_rpm: request.rate_limit_rpm,
+            max_concurrent_requests: request.max_concurrent_requests,
+        };
+        let now = chrono::Utc::now().timestamp_millis().max(0);
+        let updated = match &audit {
+            PreparedMutationAudit::Required(evidence) => {
+                self.governance
+                    .update_user_audited(user_id, expected_revision, now, draft, evidence.clone())
+                    .await
+            }
+            #[cfg(test)]
+            PreparedMutationAudit::HistoricalFixture => {
+                self.governance
+                    .update_user(user_id, expected_revision, now, draft)
+                    .await
+            }
+        };
+        let updated = match updated {
+            Ok(result) => result,
+            Err(UserPolicyUpdateError::CommittedButUnpublished { revision, .. }) => {
+                audit
+                    .record_sync_with_service(&self.operation_audit, false)
+                    .await;
+                return Err(UserAdminError::SavedUser { user_id, revision });
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let revision = updated.user.revision();
+        // A NOOP has no durable operation; keep the existing read/publication path.
+        let changed = revision != expected_revision;
+        if !changed {
+            let snapshot = UserRepository::get(&self.database, user_id).await?;
+            self.publish_wallet(&snapshot).await?;
+            return self.get_user(user_id).await;
+        }
+        let synchronized = async {
+            let snapshot = UserRepository::get(&self.database, user_id).await?;
+            self.publish_wallet(&snapshot).await
+        }
+        .await;
+        if changed {
+            audit
+                .record_sync_with_service(&self.operation_audit, synchronized.is_ok())
+                .await;
+        }
+        synchronized.map_err(|_| UserAdminError::SavedUser { user_id, revision })?;
+        self.get_user(user_id)
+            .await
+            .map_err(|_| UserAdminError::SavedUser { user_id, revision })
     }
 
     pub async fn list_keys(
@@ -673,28 +1088,68 @@ impl UserAdminService {
         Ok(UserKeyDetail { key })
     }
 
+    #[cfg(test)]
     pub async fn update_key(
         &self,
         user_id: i64,
         key_id: i64,
         request: UpdateUserKeyRequest,
     ) -> Result<UserKeyDetail, UserAdminError> {
-        let service = self.clone();
-        await_cancellation_safe(
-            async move { service.update_key_owned(user_id, key_id, request).await },
+        self.update_key_with_source(
+            KeyCommandSource::HistoricalFixture,
+            user_id,
+            key_id,
+            request,
         )
         .await
-        .map_err(|_| UserAdminError::MutationTask)?
     }
 
-    async fn update_key_owned(
+    pub(crate) async fn update_key_audited(
         &self,
+        actor: VerifiedOperationActor,
         user_id: i64,
         key_id: i64,
         request: UpdateUserKeyRequest,
     ) -> Result<UserKeyDetail, UserAdminError> {
-        self.key_commands()
-            .update_metadata(
+        self.update_key_with_source(
+            KeyCommandSource::Management {
+                actor,
+                kind: OperationKind::UserKeyUpdate,
+            },
+            user_id,
+            key_id,
+            request,
+        )
+        .await
+    }
+
+    async fn update_key_with_source(
+        &self,
+        source: KeyCommandSource,
+        user_id: i64,
+        key_id: i64,
+        request: UpdateUserKeyRequest,
+    ) -> Result<UserKeyDetail, UserAdminError> {
+        let service = self.clone();
+        self.run_key_command(source.clone(), Some(key_id), async move {
+            service
+                .update_key_owned(source, user_id, key_id, request)
+                .await
+        })
+        .await
+    }
+
+    async fn update_key_owned(
+        &self,
+        source: KeyCommandSource,
+        user_id: i64,
+        key_id: i64,
+        request: UpdateUserKeyRequest,
+    ) -> Result<UserKeyDetail, UserAdminError> {
+        let key = self
+            .key_commands()
+            .update_metadata_with_source(
+                source,
                 user_id,
                 key_id,
                 UpdateUserKeyInput {
@@ -707,22 +1162,54 @@ impl UserAdminService {
                 },
             )
             .await?;
-        self.get_key_detail(user_id, key_id).await
+        Ok(UserKeyDetail {
+            key: self.key_view(key),
+        })
     }
 
+    #[cfg(test)]
     pub async fn issue_key(
         &self,
         user_id: i64,
         request: CreateUserKeyRequest,
     ) -> Result<UserKeyIssued, UserAdminError> {
-        let service = self.clone();
-        await_cancellation_safe(async move { service.issue_key_owned(user_id, request).await })
+        self.issue_key_with_source(KeyCommandSource::HistoricalFixture, user_id, request)
             .await
-            .map_err(|_| UserAdminError::MutationTask)?
+    }
+
+    pub(crate) async fn issue_key_audited(
+        &self,
+        actor: VerifiedOperationActor,
+        user_id: i64,
+        request: CreateUserKeyRequest,
+    ) -> Result<UserKeyIssued, UserAdminError> {
+        self.issue_key_with_source(
+            KeyCommandSource::Management {
+                actor,
+                kind: OperationKind::UserKeyCreate,
+            },
+            user_id,
+            request,
+        )
+        .await
+    }
+
+    async fn issue_key_with_source(
+        &self,
+        source: KeyCommandSource,
+        user_id: i64,
+        request: CreateUserKeyRequest,
+    ) -> Result<UserKeyIssued, UserAdminError> {
+        let service = self.clone();
+        self.run_key_command(source.clone(), None, async move {
+            service.issue_key_owned(source, user_id, request).await
+        })
+        .await
     }
 
     async fn issue_key_owned(
         &self,
+        source: KeyCommandSource,
         user_id: i64,
         request: CreateUserKeyRequest,
     ) -> Result<UserKeyIssued, UserAdminError> {
@@ -745,7 +1232,8 @@ impl UserAdminService {
         );
         let key = self
             .key_commands()
-            .issue(
+            .issue_with_source(
+                source,
                 CreateUserKeyInput {
                     user_id,
                     name: request.name,
@@ -763,29 +1251,101 @@ impl UserAdminService {
         })
     }
 
+    #[cfg(test)]
     pub async fn revoke_key(
         &self,
         user_id: i64,
         key_id: i64,
         expected_revision: i64,
     ) -> Result<(), UserAdminError> {
+        self.revoke_key_with_source(
+            KeyCommandSource::HistoricalFixture,
+            user_id,
+            key_id,
+            expected_revision,
+        )
+        .await
+    }
+
+    pub(crate) async fn revoke_key_audited(
+        &self,
+        actor: VerifiedOperationActor,
+        user_id: i64,
+        key_id: i64,
+        expected_revision: i64,
+    ) -> Result<(), UserAdminError> {
+        self.revoke_key_with_source(
+            KeyCommandSource::Management {
+                actor,
+                kind: OperationKind::UserKeyRevoke,
+            },
+            user_id,
+            key_id,
+            expected_revision,
+        )
+        .await
+    }
+
+    async fn revoke_key_with_source(
+        &self,
+        source: KeyCommandSource,
+        user_id: i64,
+        key_id: i64,
+        expected_revision: i64,
+    ) -> Result<(), UserAdminError> {
         let service = self.clone();
-        await_cancellation_safe(async move {
+        self.run_key_command(source.clone(), Some(key_id), async move {
             service
-                .revoke_key_owned(user_id, key_id, expected_revision)
+                .revoke_key_owned(source, user_id, key_id, expected_revision)
                 .await
         })
         .await
-        .map_err(|_| UserAdminError::MutationTask)?
     }
 
+    #[cfg(test)]
     pub async fn rotate_key(
         &self,
         user_id: i64,
         key_id: i64,
         expected_revision: i64,
     ) -> Result<UserKeyIssued, UserAdminError> {
-        self.replace_key_secret(
+        self.rotate_key_with_source(
+            KeyCommandSource::HistoricalFixture,
+            user_id,
+            key_id,
+            expected_revision,
+        )
+        .await
+    }
+
+    pub(crate) async fn rotate_key_audited(
+        &self,
+        actor: VerifiedOperationActor,
+        user_id: i64,
+        key_id: i64,
+        expected_revision: i64,
+    ) -> Result<UserKeyIssued, UserAdminError> {
+        self.rotate_key_with_source(
+            KeyCommandSource::Management {
+                actor,
+                kind: OperationKind::UserKeyRotate,
+            },
+            user_id,
+            key_id,
+            expected_revision,
+        )
+        .await
+    }
+
+    async fn rotate_key_with_source(
+        &self,
+        source: KeyCommandSource,
+        user_id: i64,
+        key_id: i64,
+        expected_revision: i64,
+    ) -> Result<UserKeyIssued, UserAdminError> {
+        self.replace_key_secret_with_source(
+            source,
             user_id,
             key_id,
             expected_revision,
@@ -794,6 +1354,7 @@ impl UserAdminService {
         .await
     }
 
+    #[cfg(test)]
     pub async fn replace_key_secret(
         &self,
         user_id: i64,
@@ -801,15 +1362,50 @@ impl UserAdminService {
         expected_revision: i64,
         api_key: String,
     ) -> Result<UserKeyIssued, UserAdminError> {
-        if api_key.is_empty() {
-            return Err(UserAdminError::InvalidInput(
-                "API Key secret must not be empty".into(),
-            ));
-        }
+        self.replace_key_secret_with_source(
+            KeyCommandSource::HistoricalFixture,
+            user_id,
+            key_id,
+            expected_revision,
+            api_key,
+        )
+        .await
+    }
+
+    pub(crate) async fn replace_key_secret_audited(
+        &self,
+        actor: VerifiedOperationActor,
+        user_id: i64,
+        key_id: i64,
+        expected_revision: i64,
+        api_key: String,
+    ) -> Result<UserKeyIssued, UserAdminError> {
+        self.replace_key_secret_with_source(
+            KeyCommandSource::Management {
+                actor,
+                kind: OperationKind::UserKeySecretReplace,
+            },
+            user_id,
+            key_id,
+            expected_revision,
+            api_key,
+        )
+        .await
+    }
+
+    async fn replace_key_secret_with_source(
+        &self,
+        source: KeyCommandSource,
+        user_id: i64,
+        key_id: i64,
+        expected_revision: i64,
+        api_key: String,
+    ) -> Result<UserKeyIssued, UserAdminError> {
         let service = self.clone();
-        await_cancellation_safe(async move {
+        self.run_key_command(source.clone(), Some(key_id), async move {
             service
                 .replace_key_secret_owned(
+                    source,
                     user_id,
                     key_id,
                     expected_revision,
@@ -818,16 +1414,21 @@ impl UserAdminService {
                 .await
         })
         .await
-        .map_err(|_| UserAdminError::MutationTask)?
     }
 
     async fn replace_key_secret_owned(
         &self,
+        source: KeyCommandSource,
         user_id: i64,
         key_id: i64,
         expected_revision: i64,
         secret: SensitiveSecret,
     ) -> Result<UserKeyIssued, UserAdminError> {
+        if secret.expose().is_empty() {
+            return Err(UserAdminError::InvalidInput(
+                "API Key secret must not be empty".into(),
+            ));
+        }
         let credential_id = crate::service::id_generator::generate_id();
         let encrypted = if self.secret_encryption.downstream_mode() == DownstreamSecretMode::OneTime
         {
@@ -846,7 +1447,8 @@ impl UserAdminService {
         );
         let key = self
             .key_commands()
-            .replace_credential(
+            .replace_credential_with_source(
+                source,
                 user_id,
                 key_id,
                 expected_revision,
@@ -860,6 +1462,7 @@ impl UserAdminService {
         })
     }
 
+    #[cfg(test)]
     pub async fn reveal_key(
         &self,
         user_id: i64,
@@ -883,14 +1486,108 @@ impl UserAdminService {
         })
     }
 
+    pub(crate) async fn reveal_key_audited(
+        &self,
+        actor: &VerifiedOperationActor,
+        user_id: i64,
+        key_id: i64,
+    ) -> Result<
+        crate::service::operation_audit::sensitive_access::SensitiveAccess<UserKeyIssued>,
+        UserAdminError,
+    > {
+        let key = UserKeyRepository::get_for_user(&self.database, user_id, key_id).await?;
+        let view = self.key_view(key);
+        if !view.can_reveal {
+            return Err(UserAdminError::SecretUnavailable);
+        }
+        let guard = self
+            .operation_audit
+            .start_sensitive_access(
+                actor,
+                OperationKind::UserKeyReveal,
+                OperationTarget::UserKey {
+                    user_id,
+                    id: key_id,
+                },
+                // Access identifies the stable owned Key; its separately
+                // loaded current credential can advance after metadata read.
+                None,
+                OperationLinks::default(),
+            )
+            .await?;
+        let read = async {
+            let stored = ApiKeyRepository::get_stored_secret(&self.database, key_id).await?;
+            let encrypted = EncryptedSecret::from_stored_envelope(stored.envelope)
+                .map_err(|_| UserAdminError::SecretUnavailable)?;
+            self.secret_encryption
+                .decrypt_current(SecretDomain::DownstreamApiKey(key_id), &encrypted)
+                .map_err(|_| UserAdminError::SecretUnavailable)
+        }
+        .await;
+        match read {
+            Ok(secret) => Ok(
+                crate::service::operation_audit::sensitive_access::SensitiveAccess {
+                    value: UserKeyIssued {
+                        key: view,
+                        api_key: secret.to_unprotected_string(),
+                    },
+                    guard,
+                },
+            ),
+            Err(error) => {
+                guard
+                    .interrupt(cyder_domain::operation_audit::OperationResult::TransportFailed)
+                    .await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn run_key_command<T, F>(
+        &self,
+        source: KeyCommandSource,
+        requested_id: Option<i64>,
+        future: F,
+    ) -> Result<T, UserAdminError>
+    where
+        T: Send + 'static,
+        F: std::future::Future<Output = Result<T, UserAdminError>> + Send + 'static,
+    {
+        if let KeyCommandSource::Management { actor, .. } = &source {
+            actor.mark_command_started();
+        }
+        let audit = Arc::clone(&self.operation_audit);
+        await_cancellation_safe(async move {
+            let result = future.await;
+            if let (KeyCommandSource::Management { actor, kind }, Err(error)) = (&source, &result) {
+                if let Some(failure) = user_command_failure(error) {
+                    audit
+                        .record_command_failure(
+                            actor,
+                            *kind,
+                            requested_id,
+                            OperationPhase::Failed,
+                            failure,
+                        )
+                        .await;
+                }
+            }
+            result
+        })
+        .await
+        .map_err(|_| UserAdminError::MutationTask)?
+    }
+
     async fn revoke_key_owned(
         &self,
+        source: KeyCommandSource,
         user_id: i64,
         key_id: i64,
         expected_revision: i64,
     ) -> Result<(), UserAdminError> {
         self.key_commands()
-            .revoke(
+            .revoke_with_source(
+                source,
                 user_id,
                 key_id,
                 expected_revision,
@@ -973,6 +1670,7 @@ mod tests {
             Arc::clone(&runtime),
             Arc::new(MemoryCreditRuntimeStore::default()),
         ));
+        let operation_audit = Arc::new(OperationAuditService::new(Arc::clone(&runtime)));
         let service = UserAdminService::new(
             runtime,
             catalog,
@@ -980,6 +1678,7 @@ mod tests {
             credit_runtime,
             secrets,
             chrono_tz::UTC,
+            operation_audit,
         );
         let created = service
             .create_user(CreateUserRequest {
@@ -1225,6 +1924,7 @@ mod tests {
             Arc::clone(&runtime),
             Arc::new(MemoryCreditRuntimeStore::default()),
         ));
+        let operation_audit = Arc::new(OperationAuditService::new(Arc::clone(&runtime)));
         let service = UserAdminService::new(
             runtime,
             catalog,
@@ -1232,6 +1932,7 @@ mod tests {
             credit_runtime,
             secrets,
             chrono_tz::UTC,
+            operation_audit,
         );
         let user = service
             .create_user(CreateUserRequest {
@@ -1287,5 +1988,73 @@ mod tests {
         );
         assert_eq!(stored, vec!["1"]);
         database.runtime().close_and_drain().await;
+    }
+}
+
+#[cfg(test)]
+mod audit_tests;
+
+fn user_repository_failure(error: &UserRepositoryError) -> Option<OperationResult> {
+    use UserRepositoryError as R;
+    match error {
+        R::NotFound(_) => Some(OperationResult::NotFound),
+        R::RevisionConflict
+        | R::UsernameConflict
+        | R::InvalidUser(cyder_domain::user::UserError::RevisionConflict) => {
+            Some(OperationResult::Conflict)
+        }
+        R::InvalidUser(
+            cyder_domain::user::UserError::AdminCannotBeDisabled
+            | cyder_domain::user::UserError::AdministratorTarget,
+        ) => Some(OperationResult::Forbidden),
+        R::AdjustmentConflict | R::KeyConflict | R::KeyLimitExceeded { .. } => {
+            Some(OperationResult::Conflict)
+        }
+        R::InvalidUser(_) | R::InvalidAmount(_) | R::InvalidLedger(_) | R::InvalidKey(_) => {
+            Some(OperationResult::InvalidInput)
+        }
+        R::Runtime(error) => super::audit::persistence_failure(error),
+        _ => Some(OperationResult::StorageUnavailable),
+    }
+}
+
+fn user_command_failure(error: &UserAdminError) -> Option<OperationResult> {
+    match error {
+        UserAdminError::Persistence(error) => super::audit::persistence_failure(error),
+        UserAdminError::Repository(error)
+        | UserAdminError::Policy(UserPolicyUpdateError::Repository(error)) => {
+            user_repository_failure(error)
+        }
+        UserAdminError::Replenishment(error)
+        | UserAdminError::Policy(UserPolicyUpdateError::Replenishment(error)) => match error {
+            CreditReplenishmentRepositoryError::AccountNotFound(_)
+            | CreditReplenishmentRepositoryError::PlanNotFound(_)
+            | CreditReplenishmentRepositoryError::PlanIdNotFound(_) => {
+                Some(OperationResult::NotFound)
+            }
+            CreditReplenishmentRepositoryError::Persistence(error) => {
+                super::audit::persistence_failure(error)
+            }
+            CreditReplenishmentRepositoryError::User(error) => user_repository_failure(error),
+            CreditReplenishmentRepositoryError::RevisionConflict { .. }
+            | CreditReplenishmentRepositoryError::AlreadyDisabled => {
+                Some(OperationResult::Conflict)
+            }
+            CreditReplenishmentRepositoryError::Validation(_)
+            | CreditReplenishmentRepositoryError::Amount(_)
+            | CreditReplenishmentRepositoryError::Schedule(_) => {
+                Some(OperationResult::InvalidInput)
+            }
+            _ => Some(OperationResult::StorageUnavailable),
+        },
+        UserAdminError::AuditUnavailable(_) | UserAdminError::SecretProtection => {
+            Some(OperationResult::StorageUnavailable)
+        }
+        UserAdminError::SavedUser { .. }
+        | UserAdminError::SavedCommand { .. }
+        | UserAdminError::Policy(UserPolicyUpdateError::CommittedButUnpublished { .. })
+        | UserAdminError::CommittedButUnpublished { .. }
+        | UserAdminError::MutationTask => None,
+        _ => Some(OperationResult::InvalidInput),
     }
 }

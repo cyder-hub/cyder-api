@@ -1656,3 +1656,369 @@ diesel::allow_tables_to_appear_in_same_query!(
     statistics_rebuild_state,
     users,
 );
+
+diesel::table! {
+    operation_audit (id) {
+        id -> BigInt,
+        actor_user_id -> BigInt,
+        actor_role -> Text,
+        actor_username -> Text,
+        operation_kind -> Text,
+        permission -> Text,
+        boundary -> Text,
+        target_kind -> Text,
+        target_key -> Text,
+        occurred_at -> BigInt,
+        revision -> Nullable<BigInt>,
+        parent_operation_id -> Nullable<BigInt>,
+        request_id -> Nullable<Text>,
+        schema_version -> BigInt,
+        denied -> Bool,
+        root_payload -> Text,
+        first_stage_sequence -> BigInt,
+    }
+}
+diesel::table! {
+    operation_audit_stage (operation_id, sequence) {
+        operation_id -> BigInt,
+        sequence -> BigInt,
+        phase -> Text,
+        result -> Text,
+        occurred_at -> BigInt,
+        request_id -> Nullable<Text>,
+        stage_payload -> Text,
+    }
+}
+
+diesel::table! {
+    statistics_operations_key (row_key) {
+        row_key -> Text,
+        bucket_width_ms -> BigInt,
+        bucket_start_ms -> BigInt,
+        group_id -> BigInt,
+        user_id -> BigInt,
+        api_key_id -> BigInt,
+        primary_model_id -> BigInt,
+        primary_provider_id -> BigInt,
+        logical_model_id -> BigInt,
+        single_model_id -> BigInt,
+        single_provider_id -> BigInt,
+        model_filter -> BigInt,
+        provider_filter -> BigInt,
+        view -> Text,
+        storage_mode -> Text,
+        group_kind -> Text,
+        primary_api -> Text,
+        single_api -> Text,
+        api_filter -> Text,
+        protocol -> Text,
+        operation -> Text,
+        status -> Text,
+        response_mode -> Text,
+        traffic_source -> Text,
+        failure_category -> Text,
+        user_name -> Nullable<Text>,
+        key_name -> Nullable<Text>,
+        primary_name -> Nullable<Text>,
+        provider_name -> Nullable<Text>,
+        logical_name -> Nullable<Text>,
+        single_name -> Nullable<Text>,
+        label_received_at -> BigInt,
+        label_record_id -> BigInt,
+        updated_at -> BigInt,
+    }
+}
+
+diesel::table! {
+    statistics_operations_request (row_key) {
+        row_key -> Text,
+        success_count -> BigInt,
+        error_count -> BigInt,
+        cancelled_count -> BigInt,
+        output_rate_valid_count -> BigInt,
+        output_rate_missing_count -> BigInt,
+        output_rate_na_count -> BigInt,
+        invalid_timing_count -> BigInt,
+        upstream_429_count -> BigInt,
+        upstream_availability_failure_count -> BigInt,
+        output_rate_tokens_0 -> BigInt,
+        output_rate_tokens_1 -> BigInt,
+        output_rate_tokens_2 -> BigInt,
+        output_rate_tokens_3 -> BigInt,
+        output_rate_tokens_4 -> BigInt,
+        output_rate_tokens_5 -> BigInt,
+        output_rate_tokens_6 -> BigInt,
+        output_rate_tokens_7 -> BigInt,
+        output_rate_interval_ms_0 -> BigInt,
+        output_rate_interval_ms_1 -> BigInt,
+        output_rate_interval_ms_2 -> BigInt,
+        output_rate_interval_ms_3 -> BigInt,
+        output_rate_interval_ms_4 -> BigInt,
+        output_rate_interval_ms_5 -> BigInt,
+        output_rate_interval_ms_6 -> BigInt,
+        output_rate_interval_ms_7 -> BigInt,
+    }
+}
+
+diesel::table! {
+    statistics_operations_usage (row_key) {
+        row_key -> Text,
+        component_count -> BigInt,
+        uncached_known_count -> BigInt,
+        uncached_unknown_count -> BigInt,
+        cache_write_known_count -> BigInt,
+        cache_write_unknown_count -> BigInt,
+        cache_read_known_count -> BigInt,
+        cache_read_unknown_count -> BigInt,
+        output_known_count -> BigInt,
+        output_unknown_count -> BigInt,
+        cache_ratio_valid_count -> BigInt,
+        uncached_sum_0 -> BigInt,
+        uncached_sum_1 -> BigInt,
+        uncached_sum_2 -> BigInt,
+        uncached_sum_3 -> BigInt,
+        uncached_sum_4 -> BigInt,
+        uncached_sum_5 -> BigInt,
+        uncached_sum_6 -> BigInt,
+        uncached_sum_7 -> BigInt,
+        cache_write_sum_0 -> BigInt,
+        cache_write_sum_1 -> BigInt,
+        cache_write_sum_2 -> BigInt,
+        cache_write_sum_3 -> BigInt,
+        cache_write_sum_4 -> BigInt,
+        cache_write_sum_5 -> BigInt,
+        cache_write_sum_6 -> BigInt,
+        cache_write_sum_7 -> BigInt,
+        cache_read_sum_0 -> BigInt,
+        cache_read_sum_1 -> BigInt,
+        cache_read_sum_2 -> BigInt,
+        cache_read_sum_3 -> BigInt,
+        cache_read_sum_4 -> BigInt,
+        cache_read_sum_5 -> BigInt,
+        cache_read_sum_6 -> BigInt,
+        cache_read_sum_7 -> BigInt,
+        output_sum_0 -> BigInt,
+        output_sum_1 -> BigInt,
+        output_sum_2 -> BigInt,
+        output_sum_3 -> BigInt,
+        output_sum_4 -> BigInt,
+        output_sum_5 -> BigInt,
+        output_sum_6 -> BigInt,
+        output_sum_7 -> BigInt,
+        cache_ratio_read_sum_0 -> BigInt,
+        cache_ratio_read_sum_1 -> BigInt,
+        cache_ratio_read_sum_2 -> BigInt,
+        cache_ratio_read_sum_3 -> BigInt,
+        cache_ratio_read_sum_4 -> BigInt,
+        cache_ratio_read_sum_5 -> BigInt,
+        cache_ratio_read_sum_6 -> BigInt,
+        cache_ratio_read_sum_7 -> BigInt,
+        cache_ratio_input_sum_0 -> BigInt,
+        cache_ratio_input_sum_1 -> BigInt,
+        cache_ratio_input_sum_2 -> BigInt,
+        cache_ratio_input_sum_3 -> BigInt,
+        cache_ratio_input_sum_4 -> BigInt,
+        cache_ratio_input_sum_5 -> BigInt,
+        cache_ratio_input_sum_6 -> BigInt,
+        cache_ratio_input_sum_7 -> BigInt,
+    }
+}
+
+diesel::table! {
+    statistics_operations_quantity (row_key,measure,direction,modality,cache_kind,purpose,observation_scope) {
+        row_key -> Text,
+        measure -> Text,
+        direction -> Text,
+        modality -> Text,
+        cache_kind -> Text,
+        purpose -> Text,
+        observation_scope -> Text,
+        known_count -> BigInt,
+        unknown_count -> BigInt,
+        quantity_sum_0 -> BigInt,
+        quantity_sum_1 -> BigInt,
+        quantity_sum_2 -> BigInt,
+        quantity_sum_3 -> BigInt,
+        quantity_sum_4 -> BigInt,
+        quantity_sum_5 -> BigInt,
+        quantity_sum_6 -> BigInt,
+        quantity_sum_7 -> BigInt,
+    }
+}
+
+diesel::table! {
+    statistics_operations_quality (row_key,metric) {
+        row_key -> Text,
+        metric -> Text,
+        definition_version -> BigInt,
+        histogram_version -> BigInt,
+        sample_count -> BigInt,
+        missing_count -> BigInt,
+        na_count -> BigInt,
+        sum_ms_0 -> BigInt,
+        sum_ms_1 -> BigInt,
+        sum_ms_2 -> BigInt,
+        sum_ms_3 -> BigInt,
+        sum_ms_4 -> BigInt,
+        sum_ms_5 -> BigInt,
+        sum_ms_6 -> BigInt,
+        sum_ms_7 -> BigInt,
+        min_ms -> Nullable<BigInt>,
+        max_ms -> Nullable<BigInt>,
+    }
+}
+
+diesel::table! {
+    statistics_operations_histogram (row_key,metric,bucket_id) {
+        row_key -> Text,
+        metric -> Text,
+        bucket_id -> BigInt,
+        sample_count -> BigInt,
+    }
+}
+
+diesel::table! {
+    statistics_operations_money (row_key,metric,currency_code) {
+        row_key -> Text,
+        metric -> Text,
+        currency_code -> Text,
+        known_source_count -> BigInt,
+        known_usd_count -> BigInt,
+        unknown_amount_count -> BigInt,
+        excluded_count -> BigInt,
+        affected_request_count -> BigInt,
+        affected_component_count -> BigInt,
+        wallet_known_count -> BigInt,
+        wallet_unknown_count -> BigInt,
+        wallet_pending_count -> BigInt,
+        wallet_partial_count -> BigInt,
+        wallet_excluded_count -> BigInt,
+        request_unpriced -> BigInt,
+        request_unknown_usage -> BigInt,
+        request_missing_fx -> BigInt,
+        request_pending_settlement -> BigInt,
+        request_uncertain_settlement -> BigInt,
+        request_pending_projection -> BigInt,
+        request_unclassified_policy -> BigInt,
+        component_unpriced -> BigInt,
+        component_unknown_usage -> BigInt,
+        component_missing_fx -> BigInt,
+        component_pending_settlement -> BigInt,
+        component_uncertain_settlement -> BigInt,
+        component_pending_projection -> BigInt,
+        component_unclassified_policy -> BigInt,
+        source_picos_0 -> BigInt,
+        source_picos_1 -> BigInt,
+        source_picos_2 -> BigInt,
+        source_picos_3 -> BigInt,
+        source_picos_4 -> BigInt,
+        source_picos_5 -> BigInt,
+        source_picos_6 -> BigInt,
+        source_picos_7 -> BigInt,
+        usd_picos_0 -> BigInt,
+        usd_picos_1 -> BigInt,
+        usd_picos_2 -> BigInt,
+        usd_picos_3 -> BigInt,
+        usd_picos_4 -> BigInt,
+        usd_picos_5 -> BigInt,
+        usd_picos_6 -> BigInt,
+        usd_picos_7 -> BigInt,
+    }
+}
+
+diesel::table! {
+    statistics_operations_money_state (request_record_id) {
+        request_record_id -> BigInt,
+        source_fingerprint -> Bytea,
+        projection_fingerprint -> Bytea,
+        usd_mask -> BigInt,
+        updated_at -> BigInt,
+    }
+}
+
+diesel::table! {
+    operations_notification_settings (id) {
+        id -> BigInt,
+        revision -> BigInt,
+        settings_payload -> Text,
+        secrets_payload -> Text,
+        updated_at -> BigInt,
+    }
+}
+
+diesel::table! {
+    operations_notification_gate (id) {
+        id -> BigInt,
+        pending_count -> BigInt,
+        dispatching_count -> BigInt,
+        scan_due_at -> BigInt,
+        scan_id -> BigInt,
+    }
+}
+
+diesel::table! {
+    operations_event (id) {
+        id -> BigInt,
+        event_key -> Text,
+        version -> BigInt,
+        row_revision -> BigInt,
+        lifecycle -> Text,
+        observation -> Text,
+        occurred_at -> BigInt,
+        last_seen -> BigInt,
+        terminal_at -> Nullable<BigInt>,
+        event_payload -> Text,
+        next_notification_sequence -> BigInt,
+    }
+}
+
+diesel::table! {
+    operations_event_stage (event_id, sequence) {
+        event_id -> BigInt,
+        sequence -> BigInt,
+        lifecycle -> Text,
+        occurred_at -> BigInt,
+    }
+}
+
+diesel::table! {
+    operations_notification_admission (id) {
+        id -> BigInt,
+        event_id -> Nullable<BigInt>,
+        event_version -> Nullable<BigInt>,
+        phase -> Text,
+        notice_sequence -> BigInt,
+        settings_revision -> BigInt,
+        destination_key -> Text,
+        decision -> Text,
+        occurred_at -> BigInt,
+    }
+}
+
+diesel::table! {
+    operations_notification_outbox (id) {
+        id -> BigInt,
+        event_id -> Nullable<BigInt>,
+        settings_revision -> BigInt,
+        state -> Text,
+        created_at -> BigInt,
+        expires_at -> BigInt,
+        next_attempt_at -> BigInt,
+        lease_token -> Nullable<BigInt>,
+        lease_until -> Nullable<BigInt>,
+        terminal_at -> Nullable<BigInt>,
+        job_payload -> Text,
+    }
+}
+
+diesel::table! {
+    operations_notification_attempt (id) {
+        id -> BigInt,
+        notification_id -> BigInt,
+        attempt_number -> BigInt,
+        started_at -> BigInt,
+        finished_at -> Nullable<BigInt>,
+        outcome -> Nullable<Text>,
+        result_payload -> Nullable<Text>,
+    }
+}

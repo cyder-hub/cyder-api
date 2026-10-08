@@ -66,6 +66,12 @@ another API. See the [official compatibility table](https://api-docs.deepseek.co
 
 Returning to configuration keeps the current choices. **Run again** always creates a new PREVIEW/PREPARE plan, new Request IDs, and new charges. No prompt editor, arbitrary request body, file upload, structured-output probe, retry, or automatic credential/API fallback exists.
 
+## Result interpretation
+
+Quick and advanced results share independent fields for browser queue/execution state, received execution receipt, request outcome, assertion outcome, Evidence persistence, billing confirmation and exact costs. A received receipt can describe a successful request with a failed assertion or failed persistence. Missing facts stay UNKNOWN. The current execution DTO does not carry a separate upstream-dispatch receipt, so the UI always marks that fact UNKNOWN rather than inferring it from browser state or HTTP status.
+
+Interrupting or losing the connection leaves the receipt and cost uncertain when no receipt was received; it does not prove that upstream work stopped or that no charge occurred. Ordinary Request Record links remain the durable troubleshooting entry. No new diagnostic cases, probes, default selections, concurrency, persistent queue or billing path are added.
+
 ## Concurrency, cancellation, and persistence
 
 All diagnostics in one Provider page share three frontend execution slots. AppState also has a fixed three-permit diagnostic semaphore; a fourth simultaneous case fails immediately as `MODEL_DIAGNOSTIC_BUSY`. Cases are not stored in localStorage, queued on the server, polled, or recovered after navigation/restart.

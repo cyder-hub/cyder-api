@@ -51,7 +51,16 @@ fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
         .filter_map(|parameter| parameter["name"].as_str())
         .collect::<std::collections::BTreeSet<_>>();
     for name in [
+        "view",
+        "grouping",
+        "group_kind",
+        "group_id",
+        "primary_model_id",
+        "response_mode",
+        "source",
+        "failure_category",
         "user_id",
+        "api_key_id",
         "provider_id",
         "model_id",
         "status",

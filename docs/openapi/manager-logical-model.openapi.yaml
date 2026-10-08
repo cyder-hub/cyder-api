@@ -8,6 +8,11 @@ servers:
 security:
   - managerAccessToken: []
 x-cyder-admin-authorization: Access JWT plus current User/session/epoch check permits admin or manager for the documented operations; ordinary Users receive HTTP 403. Unclassified operations remain admin-only.
+x-cyder-operation-audit:
+  actor: Only the current verified management session supplies identity.
+  transaction: Create, note-only update, immutable-version update and soft deletion append COMMITTED in the same durable transaction; initial evidence failure rolls back the change. NOOP and CAS conflict append no COMMITTED.
+  runtime: The existing owned catalog writer preserves committed changes and known runtime stages through caller cancellation. COMMITTED_SYNC_FAILED keeps the existing committed=true Logical Model receipt; read saved state before another change.
+  failures: Known failures carry only a closed result and an explicitly unresolved requested identity, without names, descriptions, arbitrary errors or invented target ownership. Failed attempts cannot become a commit.
 x-cyder-admin-errors:
   '401': absent, invalid, expired, or revoked access credential
   '403': authenticated User lacks the required operation permission or action approval

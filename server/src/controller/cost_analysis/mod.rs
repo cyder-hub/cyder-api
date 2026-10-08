@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::{
     Json,
-    extract::{State, rejection::JsonRejection},
+    extract::{Extension, State, rejection::JsonRejection},
     http::StatusCode,
     routing::{get, post},
 };
@@ -36,11 +36,20 @@ async fn status(
         .status()
         .await
         .map(HttpResult::new)
-        .map_err(|_| ManagerApiError::DatabaseFatal(None))
+        .map_err(|error| match error {
+            crate::service::cost_analysis::CostAnalysisError::AuditUnavailable => {
+                ManagerApiError::StoreError(None)
+            }
+            crate::service::cost_analysis::CostAnalysisError::CommandTask => {
+                ManagerApiError::InternalServerError(None)
+            }
+            _ => ManagerApiError::DatabaseFatal(None),
+        })
 }
 
 async fn reconcile(
     State(app_state): State<Arc<AppState>>,
+    Extension(actor): Extension<crate::service::operation_audit::VerifiedOperationActor>,
     payload: Result<Json<ReconciliationRequest>, JsonRejection>,
 ) -> Result<HttpResult<CostAnalysisReconciliationResult>, ManagerApiError> {
     let Json(payload) = payload.map_err(|error| {
@@ -48,21 +57,34 @@ async fn reconcile(
     })?;
     app_state
         .cost_analysis()
-        .reconcile_range(
+        .reconcile_range_audited(
+            &actor,
             payload.start_time,
             payload.end_time,
             payload.limit.unwrap_or(500),
         )
         .await
         .map(HttpResult::new)
-        .map_err(|_| ManagerApiError::DatabaseFatal(None))
+        .map_err(|error| match error {
+            crate::service::cost_analysis::CostAnalysisError::InvalidRequest(message) => {
+                ManagerApiError::ParamInvalid(Some(message))
+            }
+            crate::service::cost_analysis::CostAnalysisError::AuditUnavailable => {
+                ManagerApiError::StoreError(None)
+            }
+            crate::service::cost_analysis::CostAnalysisError::CommandTask => {
+                ManagerApiError::InternalServerError(None)
+            }
+            _ => ManagerApiError::DatabaseFatal(None),
+        })
 }
 
 async fn usd_backfill_start(
     State(app_state): State<Arc<AppState>>,
+    Extension(actor): Extension<crate::service::operation_audit::VerifiedOperationActor>,
 ) -> Result<HttpResult<UsdBackfillRunV2>, ManagerApiError> {
     app_state
-        .start_usd_backfill()
+        .start_usd_backfill(&actor)
         .await
         .map(HttpResult::new)
         .map_err(|error| match error {
@@ -76,6 +98,8 @@ async fn usd_backfill_start(
                 ManagerApiError::DatabaseDup(Some("USD backfill is already running".into()))
             }
             UsdBackfillStartError::Storage(_) => ManagerApiError::DatabaseFatal(None),
+            UsdBackfillStartError::AuditUnavailable(_) => ManagerApiError::StoreError(None),
+            UsdBackfillStartError::CommandTask => ManagerApiError::InternalServerError(None),
         })
 }
 

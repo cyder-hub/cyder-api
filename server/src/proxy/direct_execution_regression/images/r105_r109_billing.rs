@@ -244,26 +244,43 @@ async fn r105_r109_host_and_tool_keep_separate_rated_components() {
             json!({}),
         )
         .await;
-        assert_eq!(valuation["request"]["total_count"], 1);
-        assert_eq!(valuation["money"]["totals"]["known_usd_picos"], "7");
+        assert_eq!(valuation["current"]["totals"]["requests"]["total"], 1);
         assert_eq!(
-            valuation["ranks"]["request"]["combination_count"]
-                .as_array()
-                .unwrap()
-                .len(),
-            2
+            super::accounting::statistics_money(&valuation)["known_usd_picos"],
+            "7"
         );
+        let components = super::accounting::manager_component_usage(
+            &fixture,
+            access,
+            start_ms,
+            end_ms,
+            "VALUATION",
+            json!({}),
+        )
+        .await;
+        assert_eq!(components["current"]["totals"]["component_count"], 2);
+        assert_eq!(
+            super::accounting::statistics_money(&components)["known_usd_picos"],
+            "7"
+        );
+        assert_eq!(components["models"]["items"].as_array().unwrap().len(), 2);
         assert!(
-            valuation["ranks"]["request"]["combination_count"]
+            components["models"]["items"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .all(|row| row["request"]["total_count"] == 1)
+                .all(|row| row["current"]["requests"]["total"] == 1)
         );
-        assert_eq!(
-            valuation["ranks"]["request"]["user_count"][0]["request"]["total_count"],
-            1
-        );
+        let user = super::accounting::manager_usage(
+            &fixture,
+            access,
+            start_ms,
+            end_ms,
+            "VALUATION",
+            json!({"user_id":fixture.downstream_user_id}),
+        )
+        .await;
+        assert_eq!(user["current"]["totals"]["requests"]["total"], 1);
         let provider = super::accounting::manager_usage(
             &fixture,
             access,
@@ -273,20 +290,20 @@ async fn r105_r109_host_and_tool_keep_separate_rated_components() {
             json!({"provider_id":fixture.provider_id}),
         )
         .await;
-        assert_eq!(provider["request"]["total_count"], 1);
-        assert_eq!(provider["money"]["totals"]["known_usd_picos"], "7");
-        let cost = super::accounting::manager_usage(
-            &fixture,
-            access,
-            start_ms,
-            end_ms,
-            "COST",
-            json!({"cost":"INCLUDED"}),
-        )
-        .await;
-        assert_eq!(cost["request"]["total_count"], 1);
-        assert_eq!(cost["money"]["totals"]["known_usd_picos"], "2");
-        let tool = super::accounting::manager_usage(
+        assert_eq!(provider["current"]["totals"]["requests"]["total"], 1);
+        assert_eq!(
+            super::accounting::statistics_money(&provider)["known_usd_picos"],
+            "7"
+        );
+        let cost =
+            super::accounting::manager_usage(&fixture, access, start_ms, end_ms, "COST", json!({}))
+                .await;
+        assert_eq!(cost["current"]["totals"]["requests"]["total"], 1);
+        assert_eq!(
+            super::accounting::statistics_money(&cost)["known_usd_picos"],
+            "2"
+        );
+        let tool = super::accounting::manager_component_usage(
             &fixture,
             access,
             start_ms,
@@ -295,19 +312,25 @@ async fn r105_r109_host_and_tool_keep_separate_rated_components() {
             json!({"model_id":tool_id}),
         )
         .await;
-        assert_eq!(tool["request"]["total_count"], 1);
-        assert_eq!(tool["money"]["totals"]["known_usd_picos"], "2");
+        assert_eq!(tool["current"]["totals"]["requests"]["total"], 1);
+        assert_eq!(
+            super::accounting::statistics_money(&tool)["known_usd_picos"],
+            "2"
+        );
         let wallet = super::accounting::manager_usage(
             &fixture,
             access,
             start_ms,
             end_ms,
             "WALLET_DEBIT",
-            json!({"wallet":"DEBIT"}),
+            json!({}),
         )
         .await;
-        assert_eq!(wallet["request"]["total_count"], 1);
-        assert_eq!(wallet["money"]["totals"]["known_usd_picos"], "5");
+        assert_eq!(wallet["current"]["totals"]["requests"]["total"], 1);
+        assert_eq!(
+            super::accounting::statistics_money(&wallet)["known_usd_picos"],
+            "5"
+        );
         upstream.stop().await;
         fixture.close().await;
     }

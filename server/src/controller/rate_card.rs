@@ -1,3 +1,5 @@
+use crate::service::operation_audit::VerifiedOperationActor;
+use axum::Extension;
 use std::sync::Arc;
 
 use axum::{
@@ -82,6 +84,7 @@ async fn list_rate_cards(
 }
 
 async fn create_rate_card(
+    Extension(actor): Extension<VerifiedOperationActor>,
     State(app_state): State<Arc<AppState>>,
     payload: Result<Json<CreateRateCardRequest>, JsonRejection>,
 ) -> Result<HttpResult<RateCardDetail>, ManagerApiError> {
@@ -95,14 +98,17 @@ async fn create_rate_card(
         app_state
             .admin()
             .rate_card
-            .create_v3(CreateRateCardV3Input {
-                name: request.name,
-                description: request.description,
-                scene: request.scene,
-                currency_code: request.currency_code,
-                effective_from: request.effective_from,
-                pricing: request.pricing,
-            })
+            .create_v3_audited(
+                &actor,
+                CreateRateCardV3Input {
+                    name: request.name,
+                    description: request.description,
+                    scene: request.scene,
+                    currency_code: request.currency_code,
+                    effective_from: request.effective_from,
+                    pricing: request.pricing,
+                },
+            )
             .await?,
     ))
 }
@@ -123,6 +129,7 @@ async fn legacy_schedule_check(
 }
 
 async fn create_version(
+    Extension(actor): Extension<VerifiedOperationActor>,
     State(app_state): State<Arc<AppState>>,
     Path(id): Path<i64>,
     payload: Result<Json<CreateVersionRequest>, JsonRejection>,
@@ -137,7 +144,8 @@ async fn create_version(
         app_state
             .admin()
             .rate_card
-            .create_version_v3(
+            .create_version_v3_audited(
+                &actor,
                 id,
                 CreateRateCardVersionV3Input {
                     expected_revision: request.expected_revision,
@@ -150,6 +158,7 @@ async fn create_version(
 }
 
 async fn cancel_version(
+    Extension(actor): Extension<VerifiedOperationActor>,
     State(app_state): State<Arc<AppState>>,
     Path((id, version_id)): Path<(i64, i64)>,
     payload: Result<Json<CancelVersionRequest>, JsonRejection>,
@@ -159,7 +168,8 @@ async fn cancel_version(
         app_state
             .admin()
             .rate_card
-            .cancel_version(
+            .cancel_version_audited(
+                &actor,
                 id,
                 version_id,
                 request.expected_revision,
@@ -211,6 +221,11 @@ mod tests {
             Body::empty()
         };
         let response = create_rate_card_router()
+            .layer(axum::Extension(
+                crate::service::admin::model::audit_tests::actor(
+                    cyder_domain::user::UserOperation::PricingManagement,
+                ),
+            ))
             .with_state(state.clone())
             .oneshot(request.body(body).unwrap())
             .await
@@ -225,7 +240,10 @@ mod tests {
 
     #[tokio::test]
     async fn rate_card_routes_require_v3_writes_and_read_mixed_history() {
-        let db = TestDatabase::new_sqlite_default("rate-card-v3-routes.sqlite").await;
+        let db = crate::service::admin::model::audit_tests::current_database(
+            "rate-card-v3-routes.sqlite",
+        )
+        .await;
         let state = create_test_app_state(db.clone()).await;
         let profile = json!({
             "tier_basis": null,

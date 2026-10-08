@@ -35,10 +35,10 @@ async fn assert_upgrade(database: &TestDatabase) {
     let old_graph = fixture::source_graph(database);
     drop(start(database).expect("18-to-22 migration should succeed"));
     let markers = fixture::foundation::markers(database);
-    assert_eq!(markers.len(), 22);
-    assert_eq!(markers.last().unwrap(), "20261001130000");
+    assert_eq!(markers.len(), 25);
+    assert_eq!(markers.last().unwrap(), "20261004090000");
     database.refresh_statistics_schema_boundary();
-    assert_eq!(database.statistics_schema_epoch(), 2);
+    assert_eq!(database.statistics_schema_epoch(), 3);
     let graph = fixture::source_graph(database);
     for (table, snapshot) in &old_graph {
         if table.starts_with("statistics_") {
@@ -130,7 +130,7 @@ async fn assert_failed_tail_rolls_back(database: &TestDatabase) {
         .unwrap();
     assert_eq!(fixture::source_graph(database), old_graph);
     drop(start(database).expect("tail should recover after the conflicting object is removed"));
-    assert_eq!(fixture::foundation::markers(database).len(), 22);
+    assert_eq!(fixture::foundation::markers(database).len(), 25);
     database.runtime().close_and_drain().await;
 }
 

@@ -16,6 +16,26 @@ use crate::runtime::{
 };
 
 use super::UserRepositoryError;
+use crate::operation_audit::{
+    DatabaseMutationAudit, DatabaseWalletAdjustmentAudit,
+    mutation::{MutationAudit, append_mutation_audit},
+};
+use cyder_domain::credit::AccountCurrency;
+use std::str::FromStr;
+
+#[derive(Clone)]
+enum WalletAudit {
+    Required(DatabaseWalletAdjustmentAudit),
+    #[cfg(any(test, feature = "test-support"))]
+    HistoricalFixture,
+}
+
+#[derive(Clone, Debug)]
+pub struct AuditedUserWalletAdjustmentResult {
+    pub adjustment: UserWalletAdjustmentResult,
+    /// Replay has no new commit or synchronization stage.
+    pub committed_audit: Option<DatabaseMutationAudit>,
+}
 
 pub struct UserWalletRepository;
 
@@ -41,6 +61,8 @@ struct WalletRow {
     account_id: i64,
     #[diesel(sql_type = Text)]
     status: String,
+    #[diesel(sql_type = Text)]
+    currency_code: String,
     #[diesel(sql_type = BigInt)]
     account_created_at: i64,
     #[diesel(sql_type = BigInt)]
@@ -100,10 +122,31 @@ fn transaction_kind_name(operation: CreditAdjustmentOperation) -> &'static str {
 }
 
 impl UserWalletRepository {
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn adjust(
         database: &DatabaseRuntime,
         input: UserWalletAdjustmentInput,
     ) -> Result<UserWalletAdjustmentResult, UserRepositoryError> {
+        Ok(
+            Self::adjust_internal(database, input, WalletAudit::HistoricalFixture)
+                .await?
+                .adjustment,
+        )
+    }
+
+    pub async fn adjust_audited(
+        database: &DatabaseRuntime,
+        input: UserWalletAdjustmentInput,
+        audit: DatabaseWalletAdjustmentAudit,
+    ) -> Result<AuditedUserWalletAdjustmentResult, UserRepositoryError> {
+        Self::adjust_internal(database, input, WalletAudit::Required(audit)).await
+    }
+
+    async fn adjust_internal(
+        database: &DatabaseRuntime,
+        input: UserWalletAdjustmentInput,
+        audit: WalletAudit,
+    ) -> Result<AuditedUserWalletAdjustmentResult, UserRepositoryError> {
         if input.user_id <= 0 || input.created_at < 0 {
             return Err(UserRepositoryError::InvalidKey(
                 "invalid User wallet adjustment identity".into(),
@@ -117,9 +160,9 @@ impl UserWalletRepository {
         database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, write_transaction(UserRepositoryError), async move |conn| {
                     let query = if backend == DatabaseBackendKind::Postgres {
-                        "SELECT a.id AS account_id,a.status,a.created_at AS account_created_at,b.revision,b.available_amount_picos,b.consumed_amount_picos,b.unknown_exposure_count,b.updated_at AS projection_updated_at FROM users u JOIN credit_account a ON a.user_id=u.id JOIN credit_balance_projection b ON b.credit_account_id=a.id WHERE u.id=$1 FOR UPDATE OF a,b"
+                        "SELECT a.id AS account_id,a.status,a.currency_code,a.created_at AS account_created_at,b.revision,b.available_amount_picos,b.consumed_amount_picos,b.unknown_exposure_count,b.updated_at AS projection_updated_at FROM users u JOIN credit_account a ON a.user_id=u.id JOIN credit_balance_projection b ON b.credit_account_id=a.id WHERE u.id=$1 FOR UPDATE OF a,b"
                     } else {
-                        "SELECT a.id AS account_id,a.status,a.created_at AS account_created_at,b.revision,b.available_amount_picos,b.consumed_amount_picos,b.unknown_exposure_count,b.updated_at AS projection_updated_at FROM users u JOIN credit_account a ON a.user_id=u.id JOIN credit_balance_projection b ON b.credit_account_id=a.id WHERE u.id=$1"
+                        "SELECT a.id AS account_id,a.status,a.currency_code,a.created_at AS account_created_at,b.revision,b.available_amount_picos,b.consumed_amount_picos,b.unknown_exposure_count,b.updated_at AS projection_updated_at FROM users u JOIN credit_account a ON a.user_id=u.id JOIN credit_balance_projection b ON b.credit_account_id=a.id WHERE u.id=$1"
                     };
                     let wallet = diesel_async::RunQueryDsl::get_result::<WalletRow>(
                         diesel::sql_query(query).bind::<BigInt,_>(input.user_id), &mut *conn,
@@ -145,7 +188,7 @@ impl UserWalletRepository {
                         if transaction.as_ref().map(|row| (row.kind.as_str(),row.amount_picos)) != expected {
                             return Err(UserRepositoryError::Inconsistent);
                         }
-                        return Ok(UserWalletAdjustmentResult {
+                        let adjustment = UserWalletAdjustmentResult {
                             receipt: CreditAdjustmentReceiptFact {
                                 operation_id: input.operation_id, credit_account_id: wallet.account_id,
                                 operation: input.operation, requested_amount_picos,
@@ -154,7 +197,16 @@ impl UserWalletRepository {
                                 balance_revision: existing.balance_revision, reason: existing.reason,
                                 created_at: existing.created_at,
                             }, created: false,
-                        });
+                        };
+                        match &audit {
+                            WalletAudit::Required(audit) => {
+                                audit.bind_receipt(input.user_id, AccountCurrency::from_str(&wallet.currency_code).map_err(|_| UserRepositoryError::Inconsistent)?, &adjustment.receipt)
+                                    .map_err(|_| crate::error::PersistenceError::ParamInvalid(None))?;
+                            }
+                            #[cfg(any(test, feature = "test-support"))]
+                            WalletAudit::HistoricalFixture => {}
+                        }
+                        return Ok(AuditedUserWalletAdjustmentResult { committed_audit: None, adjustment });
                     }
                     if wallet.status != "OPEN" || input.created_at < wallet.account_created_at
                         || input.created_at < wallet.projection_updated_at
@@ -167,6 +219,13 @@ impl UserWalletRepository {
                             unknown_exposure_count: u64::try_from(wallet.unknown_exposure_count).map_err(|_| UserRepositoryError::Inconsistent)?,
                         }, wallet.revision, input.created_at,
                     )?;
+                    let bound = match &audit {
+                        WalletAudit::Required(audit) => Some(audit.bind_receipt(input.user_id,
+                            AccountCurrency::from_str(&wallet.currency_code).map_err(|_| UserRepositoryError::Inconsistent)?, &plan.receipt)
+                            .map_err(|_| crate::error::PersistenceError::ParamInvalid(Some("wallet evidence does not match the receipt".into())))?),
+                        #[cfg(any(test, feature = "test-support"))]
+                        WalletAudit::HistoricalFixture => None,
+                    };
                     diesel_async::RunQueryDsl::execute(
                         diesel::sql_query("INSERT INTO credit_adjustment_receipt(operation_id,credit_account_id,operation,requested_amount_picos,applied_delta_picos,resulting_available_amount_picos,balance_revision,reason,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
                             .bind::<Text,_>(&operation_id).bind::<BigInt,_>(wallet.account_id)
@@ -192,7 +251,10 @@ impl UserWalletRepository {
                         ).await?;
                         if changed != 1 { return Err(UserRepositoryError::AdjustmentConflict); }
                     }
-                    Ok(UserWalletAdjustmentResult { receipt: plan.receipt, created: true })
+                    if let Some(bound) = &bound {
+                        append_mutation_audit!(conn, MutationAudit::Required(bound.clone()));
+                    }
+                    Ok(AuditedUserWalletAdjustmentResult { adjustment: UserWalletAdjustmentResult { receipt: plan.receipt, created: true }, committed_audit: bound })
             })
         })).await
     }

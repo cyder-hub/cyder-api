@@ -4,7 +4,7 @@ import { ref } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { acceptAccountSubject, clearAccountSubject, AccountScopeSupersededError } from "../src/services/accountScope.ts";
 import { createUserSecurityActions } from "../src/pages/user/userSecurityState.ts";
-import { createDiagnosticSettingsState } from "../src/pages/settings/diagnosticSettingsState.ts";
+import { createDiagnosticSettingsState, committedDiagnosticSettingsRevision } from "../src/pages/settings/diagnosticSettingsState.ts";
 import { createProtectedManagerRequestGate, ManagerAuthorizationRequiredError } from "../src/services/httpAuthRefresh.ts";
 import { registerManagerReauthPresenter, runWithManagerReauth } from "../src/services/managerReauth.ts";
 import { useAuthStore } from "../src/store/authStore.ts";
@@ -141,6 +141,27 @@ test("administrator diagnostic revisions rebase after conflict without automatic
   assert.deepEqual(writes, [{ expected_revision: 3, default_api_key_id: 6 }]);
   assert.equal(h.state.conflict.value, true); assert.equal(h.state.settings.value.revision, 4); assert.equal(h.state.selected.value, "6");
   await h.state.save(); assert.deepEqual(writes[1], { expected_revision: 4, default_api_key_id: 6 }); assert.equal(h.calls.saved, 1); h.dispose();
+});
+
+test("saved diagnostic settings require an exact receipt and read back without repeating the write", async () => {
+  const data = { code:1236, symbol:"MODEL_DIAGNOSTIC_SETTINGS_COMMITTED_RESULT_UNAVAILABLE", committed:true, resource:{type:"DIAGNOSTIC_SETTINGS",revision:4} };
+  const saved = {response:{status:503,data}};
+  assert.equal(committedDiagnosticSettingsRevision(saved),4);
+  for (const bad of [{...data,code:1232},{...data,symbol:"USER_MODEL_ACCESS_UNAVAILABLE"},{...data,committed:false},{...data,resource:{type:"USER",revision:4}},...[-1,1.5,"4",Number.MAX_SAFE_INTEGER+1].map(revision=>({...data,resource:{type:"DIAGNOSTIC_SETTINGS",revision}}))]) assert.equal(committedDiagnosticSettingsRevision({response:{status:503,data:bad}}),null);
+  assert.equal(committedDiagnosticSettingsRevision({response:{status:500,data}}),null);
+  for (const failRead of [false,true]) {
+    let reads=0; let writes=0;
+    const h=diagnosticHarness("admin", {
+      get:async()=>{ if (++reads>1 && failRead) throw Error("controlled read failure"); return settings(reads===1?3:4,reads===1?5:6); },
+      update:async()=>{writes++;throw saved;},
+    });
+    await h.state.load();h.state.selected.value="6";await h.state.save();
+    assert.equal(writes,1);assert.equal(reads,2);
+    assert.equal(h.state.error.value,failRead?"savedReadbackFailed":null);
+    assert.equal(h.state.settings.value?.revision,failRead?undefined:4);
+    assert.equal(h.calls.saved,failRead?0:1);
+    await h.state.save();assert.equal(writes,1);h.dispose();
+  }
 });
 
 test("late diagnostic reads and role changes cannot install the previous identity or Key options", async () => {

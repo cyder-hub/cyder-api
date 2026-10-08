@@ -1,3 +1,4 @@
+import axios from "axios";
 import type { UserSearch, UpdateUserPayload } from "@/services/types/users";
 
 export const USER_PAGE_SIZE = 20;
@@ -42,4 +43,34 @@ export function validatedDefaultCurrency(value: unknown): AccountCurrency {
 
 export function exactUsernameMatch(users: User[], username: string): User | null {
   return users.find((user) => user.username === username) ?? null;
+}
+
+export function committedUserReceipt(error: unknown): { id: number; revision: number } | null {
+  if (!axios.isAxiosError(error) || error.response?.status !== 503) return null;
+  const data = error.response.data;
+  if (data?.code !== 1547 || data?.symbol !== "USER_COMMITTED_RESULT_UNAVAILABLE" || data?.committed !== true || data.resource?.type !== "USER") return null;
+  const { id, revision } = data.resource;
+  return Number.isSafeInteger(id) && id > 0 && Number.isSafeInteger(revision) && revision >= 0 ? { id, revision } : null;
+}
+
+export interface UserChildCommittedReceipt {
+  type: "USER_WALLET" | "USER_PLAN" | "USER_KEY";
+  userId: number;
+  id: number;
+  revision: number;
+}
+
+export function committedUserChildReceipt(error: unknown): UserChildCommittedReceipt | null {
+  const response = (error as { response?: { status?: number; data?: Record<string, unknown> } } | null)?.response;
+  if (response?.status !== 503) return null;
+  const data = response.data;
+  const expected = data?.code === 1548 ? ["USER_WALLET_COMMITTED_RESULT_UNAVAILABLE", "USER_WALLET"]
+    : data?.code === 1549 ? ["USER_PLAN_COMMITTED_RESULT_UNAVAILABLE", "USER_PLAN"]
+    : data?.code === 1550 ? ["USER_KEY_COMMITTED_RESULT_UNAVAILABLE", "USER_KEY"] : null;
+  if (!expected || data?.symbol !== expected[0] || data.committed !== true) return null;
+  const resource = data.resource as { type?: unknown; user_id?: unknown; id?: unknown; revision?: unknown } | undefined;
+  if (resource?.type !== expected[1] || !Number.isSafeInteger(resource.user_id) || (resource.user_id as number) <= 0
+    || !Number.isSafeInteger(resource.id) || (resource.id as number) <= 0
+    || !Number.isSafeInteger(resource.revision) || (resource.revision as number) < 0) return null;
+  return { type: resource.type as UserChildCommittedReceipt["type"], userId: resource.user_id as number, id: resource.id as number, revision: resource.revision as number };
 }

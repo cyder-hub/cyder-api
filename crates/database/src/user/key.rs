@@ -13,6 +13,11 @@ use crate::{
 };
 
 use super::UserRepositoryError;
+use crate::operation_audit::{
+    UserKeyAudit,
+    user_key::{append_user_key_audit, validate_personal_key_source},
+};
+use cyder_domain::operation_audit::{AuditSummary, OperationKind};
 
 pub struct UserKeyRepository;
 
@@ -201,11 +206,39 @@ fn map_key_error(error: DieselError) -> UserRepositoryError {
 }
 
 impl UserKeyRepository {
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn update_metadata_for_user(
         database: &DatabaseRuntime,
         user_id: i64,
         key_id: i64,
         input: UpdateUserKeyInput,
+    ) -> Result<UserKeySnapshot, UserRepositoryError> {
+        Self::update_metadata_for_user_internal(
+            database,
+            user_id,
+            key_id,
+            input,
+            UserKeyAudit::HistoricalFixture,
+        )
+        .await
+    }
+
+    pub async fn update_metadata_for_user_with_audit_source(
+        database: &DatabaseRuntime,
+        user_id: i64,
+        key_id: i64,
+        input: UpdateUserKeyInput,
+        source: UserKeyAudit,
+    ) -> Result<UserKeySnapshot, UserRepositoryError> {
+        Self::update_metadata_for_user_internal(database, user_id, key_id, input, source).await
+    }
+
+    async fn update_metadata_for_user_internal(
+        database: &DatabaseRuntime,
+        user_id: i64,
+        key_id: i64,
+        input: UpdateUserKeyInput,
+        source: UserKeyAudit,
     ) -> Result<UserKeySnapshot, UserRepositoryError> {
         if user_id <= 0
             || key_id <= 0
@@ -228,6 +261,7 @@ impl UserKeyRepository {
             async_db_execute!(connection as conn, no_models, {
                 use diesel_async::AsyncConnection;
                 conn.transaction::<UserKeySnapshot, UserRepositoryError, _>(async move |conn| {
+                    validate_personal_key_source!(conn, source, user_id, input.updated_at);
                     let current = diesel_async::RunQueryDsl::get_result::<KeyRow>(
                         diesel::sql_query(format!("{KEY_SELECT} k.user_id=$1 AND k.id=$2"))
                             .bind::<BigInt,_>(user_id).bind::<BigInt,_>(key_id), &mut *conn,
@@ -257,12 +291,16 @@ impl UserKeyRepository {
                         diesel::sql_query(format!("{KEY_SELECT} k.user_id=$1 AND k.id=$2"))
                             .bind::<BigInt,_>(user_id).bind::<BigInt,_>(key_id), &mut *conn,
                     ).await?;
+                    source.require(&[OperationKind::UserKeyUpdate], user_id, key_id, fresh.revision,
+                        &AuditSummary::Key { is_enabled: Some(fresh.is_enabled), credential_changed: false })?;
+                    append_user_key_audit!(conn, source);
                     Ok(fresh.into())
                 }).await
             })
         })).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn rotate_credential_for_user(
         database: &DatabaseRuntime,
         user_id: i64,
@@ -270,6 +308,48 @@ impl UserKeyRepository {
         expected_revision: i64,
         issuance: &ApiKeyIssuance,
         now: i64,
+    ) -> Result<UserKeySnapshot, UserRepositoryError> {
+        Self::rotate_credential_for_user_internal(
+            database,
+            user_id,
+            key_id,
+            expected_revision,
+            issuance,
+            now,
+            UserKeyAudit::HistoricalFixture,
+        )
+        .await
+    }
+
+    pub async fn rotate_credential_for_user_with_audit_source(
+        database: &DatabaseRuntime,
+        user_id: i64,
+        key_id: i64,
+        expected_revision: i64,
+        issuance: &ApiKeyIssuance,
+        now: i64,
+        source: UserKeyAudit,
+    ) -> Result<UserKeySnapshot, UserRepositoryError> {
+        Self::rotate_credential_for_user_internal(
+            database,
+            user_id,
+            key_id,
+            expected_revision,
+            issuance,
+            now,
+            source,
+        )
+        .await
+    }
+
+    async fn rotate_credential_for_user_internal(
+        database: &DatabaseRuntime,
+        user_id: i64,
+        key_id: i64,
+        expected_revision: i64,
+        issuance: &ApiKeyIssuance,
+        now: i64,
+        source: UserKeyAudit,
     ) -> Result<UserKeySnapshot, UserRepositoryError> {
         if user_id <= 0 || key_id <= 0 || expected_revision < 0 || issuance.id <= 0 || now < 0 {
             return Err(UserRepositoryError::InvalidKey(
@@ -293,6 +373,8 @@ impl UserKeyRepository {
                 use diesel_async::AsyncConnection;
                 conn.transaction::<UserKeySnapshot, UserRepositoryError, _>(async move |conn| {
                     let max_keys_per_user = lock_key_policy!(conn);
+                    validate_personal_key_source!(conn, source, user_id, now);
+
                     let current = diesel_async::RunQueryDsl::get_result::<KeyRow>(
                         diesel::sql_query(format!("{KEY_SELECT} k.user_id=$1 AND k.id=$2"))
                             .bind::<BigInt,_>(user_id).bind::<BigInt,_>(key_id), &mut *conn,
@@ -326,6 +408,12 @@ impl UserKeyRepository {
                         diesel::sql_query(format!("{KEY_SELECT} k.user_id=$1 AND k.id=$2"))
                             .bind::<BigInt,_>(user_id).bind::<BigInt,_>(key_id), &mut *conn,
                     ).await?;
+                    let kinds = if matches!(source, UserKeyAudit::Personal { .. }) {
+                        &[OperationKind::UserKeyRotate][..]
+                    } else { &[OperationKind::UserKeyRotate, OperationKind::UserKeySecretReplace][..] };
+                    source.require(kinds, user_id, key_id, fresh.revision,
+                        &AuditSummary::Key { is_enabled: None, credential_changed: true })?;
+                    append_user_key_audit!(conn, source);
                     Ok(fresh.into())
                 }).await
             })
@@ -419,10 +507,29 @@ impl UserKeyRepository {
         })).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn issue(
         database: &DatabaseRuntime,
         input: CreateUserKeyInput,
         issuance: &ApiKeyIssuance,
+    ) -> Result<UserKeySnapshot, UserRepositoryError> {
+        Self::issue_internal(database, input, issuance, UserKeyAudit::HistoricalFixture).await
+    }
+
+    pub async fn issue_with_audit_source(
+        database: &DatabaseRuntime,
+        input: CreateUserKeyInput,
+        issuance: &ApiKeyIssuance,
+        source: UserKeyAudit,
+    ) -> Result<UserKeySnapshot, UserRepositoryError> {
+        Self::issue_internal(database, input, issuance, source).await
+    }
+
+    async fn issue_internal(
+        database: &DatabaseRuntime,
+        input: CreateUserKeyInput,
+        issuance: &ApiKeyIssuance,
+        source: UserKeyAudit,
     ) -> Result<UserKeySnapshot, UserRepositoryError> {
         if input.user_id <= 0 || issuance.id <= 0 {
             return Err(UserRepositoryError::InvalidKey(
@@ -464,6 +571,7 @@ impl UserKeyRepository {
                     use diesel_async::AsyncConnection;
                     conn.transaction::<UserKeySnapshot, UserRepositoryError, _>(async move |conn| {
                         let max_keys_per_user = lock_key_policy!(conn);
+                        validate_personal_key_source!(conn, source, input.user_id, input.created_at);
                         let owner = diesel_async::RunQueryDsl::get_result::<IdRow>(
                             diesel::sql_query("SELECT id FROM users WHERE id=$1")
                                 .bind::<BigInt,_>(input.user_id), &mut *conn,
@@ -497,6 +605,9 @@ impl UserKeyRepository {
                             diesel::sql_query(format!("{KEY_SELECT} k.id=$1"))
                                 .bind::<BigInt,_>(key_id), &mut *conn,
                         ).await?;
+                        source.require(&[OperationKind::UserKeyCreate], row.user_id, row.id, row.revision,
+                            &AuditSummary::Key { is_enabled: Some(row.is_enabled), credential_changed: true })?;
+                        append_user_key_audit!(conn, source);
                         Ok(row.into())
                     }).await
                 })
@@ -529,11 +640,39 @@ impl UserKeyRepository {
             .await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn revoke(
         database: &DatabaseRuntime,
         key_id: i64,
         expected_revision: i64,
         now: i64,
+    ) -> Result<(), UserRepositoryError> {
+        Self::revoke_internal(
+            database,
+            key_id,
+            expected_revision,
+            now,
+            UserKeyAudit::HistoricalFixture,
+        )
+        .await
+    }
+
+    pub async fn revoke_with_audit_source(
+        database: &DatabaseRuntime,
+        key_id: i64,
+        expected_revision: i64,
+        now: i64,
+        source: UserKeyAudit,
+    ) -> Result<(), UserRepositoryError> {
+        Self::revoke_internal(database, key_id, expected_revision, now, source).await
+    }
+
+    async fn revoke_internal(
+        database: &DatabaseRuntime,
+        key_id: i64,
+        expected_revision: i64,
+        now: i64,
+        source: UserKeyAudit,
     ) -> Result<(), UserRepositoryError> {
         if key_id <= 0 || expected_revision < 0 || now < 0 {
             return Err(UserRepositoryError::InvalidKey(
@@ -546,6 +685,11 @@ impl UserKeyRepository {
                     use diesel_async::AsyncConnection;
                     conn.transaction::<(), UserRepositoryError, _>(async move |conn| {
                         lock_key_policy!(conn);
+                        let owner = diesel_async::RunQueryDsl::get_result::<IdRow>(
+                            diesel::sql_query("SELECT user_id AS id FROM api_key WHERE id=$1 AND deleted_at IS NULL")
+                                .bind::<BigInt,_>(key_id), &mut *conn,
+                        ).await.optional()?.ok_or(UserRepositoryError::NotFound(key_id))?.id;
+                        validate_personal_key_source!(conn, source, owner, now);
                         let next_revision = expected_revision.checked_add(1)
                             .ok_or_else(|| UserRepositoryError::InvalidKey("revision overflow".into()))?;
                         let changed = diesel_async::RunQueryDsl::execute(
@@ -559,6 +703,9 @@ impl UserKeyRepository {
                                 .bind::<BigInt,_>(now).bind::<BigInt,_>(key_id), &mut *conn,
                         ).await?;
                         if revoked != 1 { return Err(UserRepositoryError::Inconsistent); }
+                        source.require(&[OperationKind::UserKeyRevoke], owner, key_id, next_revision,
+                            &AuditSummary::Key { is_enabled: Some(false), credential_changed: true })?;
+                        append_user_key_audit!(conn, source);
                         Ok(())
                     }).await
                 })

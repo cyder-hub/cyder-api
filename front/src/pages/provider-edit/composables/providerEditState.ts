@@ -161,6 +161,28 @@ export function providerUpdateErrorMessage(
   return fallback;
 }
 
+export interface ProviderCommitReceipt {
+  resource_kind: "provider" | "provider_credential";
+  resource_id: number;
+  revision: number | null;
+}
+
+export function providerCommittedReceipt(error: unknown): ProviderCommitReceipt | null {
+  if (typeof error !== "object" || error === null || !("response" in error)) return null;
+  const response = (error as { response?: { status?: number; data?: {
+    code?: unknown; symbol?: unknown; committed?: unknown;
+    resource?: { type?: unknown; receipt?: Partial<ProviderCommitReceipt> };
+  } } }).response;
+  const data = response?.data;
+  const receipt = data?.resource?.receipt;
+  if (response?.status !== 503 || data?.code !== 1202 || data.symbol !== "RUNTIME_SYNC_FAILED" ||
+      data.committed !== true || data.resource?.type !== "PROVIDER" || !receipt ||
+      (receipt.resource_kind !== "provider" && receipt.resource_kind !== "provider_credential") ||
+      !Number.isSafeInteger(receipt.resource_id) || (receipt.resource_id ?? 0) <= 0 ||
+      (receipt.revision !== null && (!Number.isSafeInteger(receipt.revision) || (receipt.revision ?? -1) < 0))) return null;
+  return { resource_kind: receipt.resource_kind, resource_id: receipt.resource_id!, revision: receipt.revision! };
+}
+
 function normalizedProviderBalanceQueryConfig(
   state: ProviderBalanceQueryFormState,
 ): ProviderBalanceQueryConfig | null {

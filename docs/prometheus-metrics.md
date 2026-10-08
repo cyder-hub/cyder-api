@@ -185,7 +185,7 @@ shown final `_seconds` suffix.
 
 | Metric | Type | Labels or condition |
 | --- | --- | --- |
-| `supervised_task_state` | Gauge | `task_id,policy,state`; exactly one current state with value `1` for each of the 11 fixed tasks |
+| `supervised_task_state` | Gauge | `task_id,policy,state`; exactly one current state with value `1` for each of the 13 fixed tasks |
 | `supervised_task_last_success_timestamp_seconds` | Gauge | `task_id`; absent until a successful task tick is known |
 | `supervised_task_last_failure_timestamp_seconds` | Gauge | `task_id,category`; absent until a failure is known and exposes only the most recent category |
 | `supervised_task_failures_total` | Counter | `task_id,category`; absent while the corresponding in-process count is zero |
@@ -205,13 +205,15 @@ The `task_id` catalog is fixed in this exact order:
 | 9 | `credit_replenishment` | `DEGRADABLE` |
 | 10 | `credit_runtime_reconciliation` | `DEGRADABLE` |
 | 11 | `manager_session_cleanup` | `DEGRADABLE` |
+| 12 | `ops_event_evaluation` | `DEGRADABLE` |
+| 13 | `ops_notification_delivery` | `DEGRADABLE` |
 
 `policy` is
 `CRITICAL|DEGRADABLE`; `state` is
 `DISABLED|STARTING|RUNNING|DEGRADED|FAILED|STOPPING|STOPPED`; and `category` is
 `TICK_FAILED|UNEXPECTED_RETURN|PANIC|JOIN_FAILED`. Millisecond timestamps are
-converted exactly to seconds. A scrape adds at most 77 supervised-task series:
-11 current states, 11 success times, 11 latest-failure times, and 44 category
+converted exactly to seconds. A scrape adds at most 91 supervised-task series:
+13 current states, 13 success times, 13 latest-failure times, and 52 category
 counters. It does not expose summary, `started_at`, restart counts, health,
 readiness, raw errors, panic payloads, Join errors, thread names, or task
 history.
@@ -260,13 +262,31 @@ returns. Scraping never asks that worker or the database to count pending work.
 When the historical metrics worker is disabled, all three reconciliation
 families remain absent.
 
+## Operations observation catalog
+
+The current process additionally exports the following fixed-cardinality families. Rule evaluations/admissions/finished transport attempts are observed once in this process; persistent history is never replayed into these counters. Durable test-command replay and existing dedup admissions do not increment new-admission counters. SMTP `accepted` means relay acceptance, not mailbox receipt; `unknown` can lead to duplicates on retry.
+
+| Metric | Kind | Labels / meaning |
+| --- | --- | --- |
+| `cyder_api_operations_rule_evaluations_total` | Counter | Fixed seven `rule` values, `observation` (`fresh`, `no_samples`, `unavailable`, `building`) and `verdict` (`fault`, `healthy`, `observe`); no scope identity |
+| `cyder_api_operations_notification_admissions_total` | Counter | Closed `decision`: queued, silenced, unconfigured, disabled, backpressure, recursive_delivery_failure |
+| `cyder_api_operations_notification_attempts_total` | Counter | Fixed `channel` webhook/smtp and `outcome` accepted/retryable/permanent_failure/unknown; only durably finished attempts |
+| `cyder_api_operations_delivery_senders_active` | Gauge | Current owned sender slots, including claim/result database work and transport; maximum4 |
+| `cyder_api_operations_notification_queue_pending` | Gauge | Last observed unfinished queue count including dispatching; fixed10000 limit |
+| `cyder_api_operations_notification_queue_dispatching` | Gauge | Last observed persistent in-flight attempt count |
+| `cyder_api_operations_notification_queue_snapshot_known` | Gauge | Starts0 (unknown);1 only after successful bounded queue read; failure restores0 while retaining old values |
+| `cyder_api_operations_notification_queue_observed_timestamp_seconds` | Gauge | Timestamp of last successful queue observation; use freshness (example90s) |
+| `cyder_api_operations_notification_oldest_pending_timestamp_seconds` | Gauge | Oldest unfinished job creation time; age applies only to a known fresh nonempty queue |
+
+The existing evaluation owner publishes queue observations with its remaining read budget and existing backend owner/rollback guard. Scrapes read gauges only and never open database queries or add a task. Fixed rule/result labels contain no email, URL, User, Key or Request ID. Counter absence does not mean zero traffic or healthy upstreams. A current process reset leaves business facts and pending jobs intact.
+
+Reference [Grafana/Prometheus assets](../deploy/observability/README.md) distinguish scrape availability from process liveness, missing data, no traffic, business/task degradation and notification faults. Their process P95 uses the existing coarse Prometheus buckets, which differ from historical versioned integer histogram bounds and low-sample/coverage semantics. Assets are static examples, validated with pinned Prometheus3.5.0; they do not deploy monitoring or certify final notification delivery.
+
 ## Ownership exclusions and follow-up
 
 R8.2 does not expose API Key, Provider Credential, Model, Logical Model, Request ID,
 names, URLs, request/response bodies, secret material, error bodies, replay,
-rollup buckets, or arbitrary diagnostic context as labels or values. It adds no
-Manager Metrics UI/API, alert rules, notification delivery, reset endpoint,
-dynamic configuration, database table, trace, or OTLP exporter.
+rollup buckets, or arbitrary diagnostic context as labels or values. The exporter itself adds no Manager Metrics UI/API, delivery path, reset endpoint, dynamic configuration, database table, trace or OTLP exporter. The separate operations domain owns durable notifications, and static external alert examples live under `deploy/observability`; neither changes these exporter ownership limits.
 
 R8.3 owns liveness/readiness and dependency criticality through `/api/health` and
 `/api/ready`. A scrape never invokes either endpoint or its Database probe. The

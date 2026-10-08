@@ -560,7 +560,7 @@ async fn logout_all(
 }
 
 fn setup_response(setup: crate::service::auth::UserTotpSetupView) -> Response {
-    no_store(
+    let response = no_store(
         HttpResult::new(SetupResponse {
             setup_challenge: setup.challenge.to_string(),
             manual_secret: setup.manual_secret.expose().to_owned(),
@@ -568,7 +568,11 @@ fn setup_response(setup: crate::service::auth::UserTotpSetupView) -> Response {
             expires_in: setup.expires_in,
         })
         .into_response(),
-    )
+    );
+    match setup.access_guard {
+        Some(guard) => guard.protect(response),
+        None => response,
+    }
 }
 
 async fn recovery_start(

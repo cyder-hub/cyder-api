@@ -27,28 +27,26 @@ const token = (uncached, write, read, output) => ({
 function page() {
   const tokens = token(quantity("10"), quantity("40"), quantity("50"), quantity("20"));
   const money = {
-    by_currency: {
-      USD: { source_known_picos: "1000000000000", source_known_count: 1 },
-      EUR: { source_known_picos: "0", source_known_count: 0, unknown_amount_count: 1 },
-    },
+    source_picos:{USD:"1000000000000"},
     known_usd_picos: "1000000000000", usd_value_picos: "1000000000000",
-    usd_known_count: 1, unknown_amount_count: 1, missing_fx_count: 0,
+    known_usd_components: 1, unknown_amount_count: 1, missing_fx_count: 0,
     unclassified_count: 0, pending_projection_count: 0, complete: false,
   };
   return {
-    request: { total_count: 2, ttft_ms: { sum: "100", count: 2 } },
-    token: tokens,
     lifetime: {
       request_count: 100,
       uncached_input_sum: "9007199254740993", cache_write_input_sum: "40", cache_read_input_sum: "50",
       output_sum: "20", cache_ratio_read_sum: "200", cache_ratio_input_sum: "400",
     },
-    money: { metric: "VALUATION", totals: money },
-    projection: { mode: "READY" },
-    trend: [
-      { request: { total_count: 2 }, token: tokens, money },
-      { request: { total_count: 0 }, token: token(quantity("0", 0, 1), quantity("0", 0, 1), quantity("0", 0, 1), quantity("0", 0, 1)), money: { ...money, usd_value_picos: null } },
-    ],
+    metric:"VALUATION",
+    current:{
+      totals:{requests:{total:2},tokens,valuation:money,cost:money,quality:{ttft:{sum_ms:"100",valid_samples:2}}},
+      projection:{mode:"READY"},
+      trend:[
+        {totals:{requests:{total:2},tokens,valuation:money,cost:money}},
+        {totals:{requests:{total:0},tokens:token(quantity("0",0,1),quantity("0",0,1),quantity("0",0,1),quantity("0",0,1)),valuation:{...money,usd_value_picos:null},cost:{...money,usd_value_picos:null}}},
+      ],
+    },
   };
 }
 
@@ -73,11 +71,11 @@ test("home cards use one additive token denominator, retained lifetime, and part
 test("switching amount metric changes only amount presentation inputs", () => {
   const valuation = page();
   const cost = structuredClone(valuation);
-  cost.money.metric = "COST";
-  cost.money.totals.known_usd_picos = "0";
-  cost.money.totals.usd_known_count = 0;
-  cost.money.totals.complete = false;
-  cost.money.totals.by_currency = {};
+  cost.metric = "COST";
+  cost.current.totals.cost.known_usd_picos = "0";
+  cost.current.totals.cost.known_usd_components = 0;
+  cost.current.totals.cost.complete = false;
+  cost.current.totals.cost.source_picos = {};
   const before = buildHomeMetrics(valuation);
   const after = buildHomeMetrics(cost);
   assert.equal(after.knownUsd, null);
@@ -89,14 +87,14 @@ test("switching amount metric changes only amount presentation inputs", () => {
 
 test("home token card input and output use their own sample coverage", () => {
   const data = page();
-  data.token = token(quantity("0", 0, 1), quantity("0", 0, 0), quantity("0", 0, 0), quantity("5"));
+  data.current.totals.tokens = token(quantity("0", 0, 1), quantity("0", 0, 0), quantity("0", 0, 0), quantity("5"));
   const unavailableInput = buildHomeMetrics(data);
   assert.equal(unavailableInput.todayKnownInput, null);
   assert.equal(unavailableInput.todayKnownOutput, "5");
   assert.equal(unavailableInput.todayKnownTotal, "5");
   assert.equal(unavailableInput.tokenPartial, true);
 
-  data.token = token(quantity("3", 1, 1), quantity("0", 0, 0), quantity("0", 0, 0), quantity("0", 0, 1));
+  data.current.totals.tokens = token(quantity("3", 1, 1), quantity("0", 0, 0), quantity("0", 0, 0), quantity("0", 0, 1));
   const partialInput = buildHomeMetrics(data);
   assert.equal(partialInput.todayKnownInput, "3");
   assert.equal(partialInput.todayInputPartial, true);

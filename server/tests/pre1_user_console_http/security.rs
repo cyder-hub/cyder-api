@@ -170,6 +170,9 @@ fn non_auth_assets(db: &str) -> Vec<String> {
         .into_iter()
         .filter(|table| {
             ![
+                // Operation evidence is appended; existing business assets stay exact.
+                "operation_audit:",
+                "operation_audit_stage:",
                 "users:",
                 "user_auth_session:",
                 "user_totp:",

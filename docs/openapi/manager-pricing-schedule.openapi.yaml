@@ -12,6 +12,12 @@ x-cyder-admin-errors:
   '401': absent, invalid, expired, or revoked access credential
   '403': authenticated User lacks the required operation permission or action approval
 x-cyder-roles: [admin, manager]
+x-cyder-operation-audit:
+  actor: current verified browser session and fixed PricingManagement route permission
+  transaction: business writes and initial COMMITTED append share one database transaction
+  failure: closed FAILED or DENIED attempts contain no input body, names, descriptions or reasons
+  noop: no fictitious COMMITTED for a manual FX replay or unchanged automatic source settings
+  history: retained price, FX and CostFact facts are not rewritten by operation audit
 paths:
   /api/admin/pricing-schedule/list:
     get:

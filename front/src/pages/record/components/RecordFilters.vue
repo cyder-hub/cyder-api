@@ -20,6 +20,7 @@
         :options="statusOptions"
         @update:model-value="select('status', $event)"
       />
+      <slot name="key-filter" />
       <FilterSelect
         :label="t('recordPage.filter.requestSourceLabel')"
         :model-value="filters.request_source"
@@ -224,8 +225,11 @@ const optionSets = computed<Record<string, FilterOption[]>>(() => ({
   error_code: errorCodeOptions.value,
 }));
 const FILTER_LABEL_KEYS: Record<keyof RecordFilters, string> = {
+  view: "statisticsViewLabel", grouping: "statisticsGroupingLabel", group_kind: "statisticsGroupLabel", group_id: "statisticsGroupIdLabel",
+  primary_model_id: "primaryModelLabel", response_mode: "responseModeLabel", source: "statisticsSourceLabel", failure_category: "failureCategoryLabel",
   request_source: "requestSourceLabel",
   request_id: "requestIdLabel", client_request_id: "clientRequestIdLabel", user_id: "userIdLabel",
+  api_key_id: "historicalKeyLabel",
   provider_id: "providerIdLabel", model_id: "modelIdLabel", channel_type: "channelTypeLabel",
   api_id: "apiIdLabel", provider_credential_id: "providerCredentialIdLabel", logical_model_id: "logicalModelIdLabel",
   requested_model_namespace: "requestedNamespaceLabel", requested_model_variant: "requestedVariantLabel",

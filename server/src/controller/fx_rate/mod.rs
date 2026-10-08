@@ -1,3 +1,5 @@
+use crate::service::operation_audit::VerifiedOperationActor;
+use axum::Extension;
 use std::sync::Arc;
 
 use axum::{
@@ -30,11 +32,13 @@ struct FxRateHttpError {
     status: StatusCode,
     code: usize,
     message: String,
+    committed_revision: Option<i64>,
 }
 
 impl FxRateHttpError {
     fn validation(message: impl Into<String>) -> Self {
         Self {
+            committed_revision: None,
             status: StatusCode::BAD_REQUEST,
             code: 1522,
             message: message.into(),
@@ -43,6 +47,7 @@ impl FxRateHttpError {
 
     fn cursor() -> Self {
         Self {
+            committed_revision: None,
             status: StatusCode::BAD_REQUEST,
             code: 1523,
             message: "FX fact cursor was not found".to_string(),
@@ -51,6 +56,7 @@ impl FxRateHttpError {
 
     fn not_found() -> Self {
         Self {
+            committed_revision: None,
             status: StatusCode::NOT_FOUND,
             code: 1002,
             message: "FX fact was not found".to_string(),
@@ -59,6 +65,7 @@ impl FxRateHttpError {
 
     fn conflict(code: usize, message: impl Into<String>) -> Self {
         Self {
+            committed_revision: None,
             status: StatusCode::CONFLICT,
             code,
             message: message.into(),
@@ -67,6 +74,7 @@ impl FxRateHttpError {
 
     fn internal() -> Self {
         Self {
+            committed_revision: None,
             status: StatusCode::INTERNAL_SERVER_ERROR,
             code: 1100,
             message: "FX rate operation failed".to_string(),
@@ -75,6 +83,7 @@ impl FxRateHttpError {
 
     fn unavailable() -> Self {
         Self {
+            committed_revision: None,
             status: StatusCode::SERVICE_UNAVAILABLE,
             code: 1526,
             message: "FX rate operation is temporarily unavailable".to_string(),
@@ -85,6 +94,16 @@ impl FxRateHttpError {
 impl From<FxRateAdminError> for FxRateHttpError {
     fn from(error: FxRateAdminError) -> Self {
         match error {
+            FxRateAdminError::CommittedSourceUnavailable { revision } => Self {
+                committed_revision: Some(revision),
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: 1527,
+                message: "FX source configuration committed; read current state before retrying"
+                    .into(),
+            },
+            FxRateAdminError::AuditUnavailable(_) | FxRateAdminError::Persistence(_) => {
+                Self::internal()
+            }
             FxRateAdminError::Validation(message) => Self::validation(message),
             FxRateAdminError::RefreshInProgress => {
                 Self::conflict(1525, "FX automatic refresh is already in progress")
@@ -108,6 +127,12 @@ impl From<FxRateAdminError> for FxRateHttpError {
 
 impl IntoResponse for FxRateHttpError {
     fn into_response(self) -> Response {
+        if let Some(revision) = self.committed_revision {
+            return (self.status, Json(serde_json::json!({
+                "code": self.code, "symbol": "FX_SOURCE_COMMITTED_FOLLOWUP_FAILED", "msg": self.message,
+                "committed": true, "resource": { "type": "FX_SOURCE", "revision": revision },
+            }))).into_response();
+        }
         (
             self.status,
             Json(serde_json::json!({
@@ -182,6 +207,7 @@ async fn get_current_fx_rates(
 }
 
 async fn record_manual_fx_rate(
+    Extension(actor): Extension<VerifiedOperationActor>,
     State(app_state): State<Arc<AppState>>,
     payload: Result<Json<ManualFxRateRequest>, JsonRejection>,
 ) -> Result<HttpResult<ManualFxRateResult>, FxRateHttpError> {
@@ -202,18 +228,22 @@ async fn record_manual_fx_rate(
         app_state
             .admin()
             .fx_rate
-            .record_manual(RecordManualFxRateCommand {
-                operation_id,
-                base_currency,
-                quote_currency,
-                rate_picos,
-                reason,
-            })
+            .record_manual_audited(
+                &actor,
+                RecordManualFxRateCommand {
+                    operation_id,
+                    base_currency,
+                    quote_currency,
+                    rate_picos,
+                    reason,
+                },
+            )
             .await?,
     ))
 }
 
 async fn configure_automatic_fx_source(
+    Extension(actor): Extension<VerifiedOperationActor>,
     State(app_state): State<Arc<AppState>>,
     payload: Result<Json<AutomaticFxSourceRequest>, JsonRejection>,
 ) -> Result<HttpResult<FxRefreshResult>, FxRateHttpError> {
@@ -227,18 +257,24 @@ async fn configure_automatic_fx_source(
         app_state
             .admin()
             .fx_rate
-            .configure_automatic_source(ConfigureAutomaticFxSourceCommand {
-                expected_revision: request.expected_revision,
-                enabled: request.enabled,
-            })
+            .configure_automatic_source_audited(
+                &actor,
+                ConfigureAutomaticFxSourceCommand {
+                    expected_revision: request.expected_revision,
+                    enabled: request.enabled,
+                },
+            )
             .await?,
     ))
 }
 
 async fn refresh_fx_rate(
     State(app_state): State<Arc<AppState>>,
+    Extension(actor): Extension<VerifiedOperationActor>,
 ) -> Result<HttpResult<FxRefreshResult>, FxRateHttpError> {
-    Ok(HttpResult::new(app_state.admin().fx_rate.refresh().await?))
+    Ok(HttpResult::new(
+        app_state.admin().fx_rate.refresh_audited(&actor).await?,
+    ))
 }
 
 fn parse_fact_query(

@@ -1,3 +1,5 @@
+use crate::service::operation_audit::VerifiedOperationActor;
+use axum::Extension;
 use std::sync::Arc;
 
 use axum::{
@@ -82,6 +84,7 @@ fn json_error(error: JsonRejection) -> ManagerApiError {
 
 async fn create_logical_model(
     State(app_state): State<Arc<AppState>>,
+    Extension(actor): Extension<VerifiedOperationActor>,
     payload: Result<Json<CreateLogicalModelPayload>, JsonRejection>,
 ) -> Result<HttpResult<LogicalModelView>, ManagerApiError> {
     let Json(payload) = payload.map_err(json_error)?;
@@ -89,13 +92,16 @@ async fn create_logical_model(
         app_state
             .admin()
             .logical_model
-            .create(CreateLogicalModelInput {
-                public_name: payload.public_name,
-                description: payload.description,
-                target_model_id: payload.target_model_id,
-                is_enabled: payload.is_enabled,
-                capability_policy: payload.capability_policy,
-            })
+            .create_audited(
+                &actor,
+                CreateLogicalModelInput {
+                    public_name: payload.public_name,
+                    description: payload.description,
+                    target_model_id: payload.target_model_id,
+                    is_enabled: payload.is_enabled,
+                    capability_policy: payload.capability_policy,
+                },
+            )
             .await?,
     ))
 }
@@ -139,6 +145,7 @@ async fn get_logical_model(
 
 async fn update_logical_model(
     State(app_state): State<Arc<AppState>>,
+    Extension(actor): Extension<VerifiedOperationActor>,
     Path(id): Path<i64>,
     payload: Result<Json<UpdateLogicalModelPayload>, JsonRejection>,
 ) -> Result<HttpResult<LogicalModelView>, ManagerApiError> {
@@ -147,7 +154,8 @@ async fn update_logical_model(
         app_state
             .admin()
             .logical_model
-            .update(
+            .update_audited(
+                &actor,
                 id,
                 UpdateLogicalModelInput {
                     expected_revision: payload.expected_revision,
@@ -166,6 +174,7 @@ async fn update_logical_model(
 
 async fn delete_logical_model(
     State(app_state): State<Arc<AppState>>,
+    Extension(actor): Extension<VerifiedOperationActor>,
     Path(id): Path<i64>,
     payload: Result<Json<DeleteLogicalModelPayload>, JsonRejection>,
 ) -> Result<HttpResult<()>, ManagerApiError> {
@@ -173,7 +182,7 @@ async fn delete_logical_model(
     app_state
         .admin()
         .logical_model
-        .delete(id, payload.expected_revision)
+        .delete_audited(&actor, id, payload.expected_revision)
         .await?;
     Ok(HttpResult::new(()))
 }

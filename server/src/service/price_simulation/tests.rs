@@ -73,7 +73,6 @@ pub(crate) async fn fixture(name: &str) -> (TestDatabase, Arc<CatalogService>) {
 
 #[tokio::test]
 async fn saved_disabled_model_and_draft_share_price_and_preserve_every_business_table() {
-    use diesel::{Connection, RunQueryDsl};
     #[derive(diesel::QueryableByName)]
     struct ChangeCount {
         #[diesel(sql_type=diesel::sql_types::BigInt)]
@@ -81,7 +80,8 @@ async fn saved_disabled_model_and_draft_share_price_and_preserve_every_business_
     }
     let (db, catalog) = fixture("price-simulation-readonly.sqlite").await;
     let runtime = db.runtime();
-    let mut connection = diesel::SqliteConnection::establish(db.database_url()).unwrap();
+    let mut connection =
+        cyder_database::test_support::SqliteFixtureConnection::connect(db.database_url()).unwrap();
     // A database-level authorizer substitute: install abort triggers on every
     // business table, proving the whole read path cannot insert/update/delete.
     #[derive(diesel::QueryableByName)]
@@ -89,18 +89,18 @@ async fn saved_disabled_model_and_draft_share_price_and_preserve_every_business_
         #[diesel(sql_type=diesel::sql_types::Text)]
         name: String,
     }
-    let tables = diesel::sql_query(
-        "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'",
-    )
-    .load::<Table>(&mut connection)
-    .unwrap();
+    let tables = connection
+        .load::<Table>(
+            "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+        )
+        .unwrap();
     for (i, table) in tables.iter().enumerate() {
         for op in ["INSERT", "UPDATE", "DELETE"] {
             db.execute_batch(format!("CREATE TRIGGER simulation_readonly_{i}_{op} BEFORE {op} ON \"{}\" BEGIN SELECT RAISE(ABORT,'simulation attempted business write'); END;",table.name.replace('"',"\"\""))).await.unwrap();
         }
     }
-    let before = diesel::sql_query("SELECT total_changes() AS changes")
-        .get_result::<ChangeCount>(&mut connection)
+    let before = connection
+        .get_result::<ChangeCount>("SELECT total_changes() AS changes")
         .unwrap()
         .changes;
     let generation = catalog.pricing_generation();
@@ -123,8 +123,8 @@ async fn saved_disabled_model_and_draft_share_price_and_preserve_every_business_
     assert!(draft.context.model_id.is_none());
     assert!(draft.adjustment_factor_ppm.is_none());
     assert_eq!(catalog.pricing_generation(), generation);
-    let after = diesel::sql_query("SELECT total_changes() AS changes")
-        .get_result::<ChangeCount>(&mut connection)
+    let after = connection
+        .get_result::<ChangeCount>("SELECT total_changes() AS changes")
         .unwrap()
         .changes;
     assert_eq!(before, after);

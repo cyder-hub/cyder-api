@@ -7,6 +7,35 @@ use std::time::Instant;
 #[allow(dead_code)]
 mod fixture;
 
+async fn login(router: &Router, username: &str, password: &str) -> String {
+    let (status, body, _) = send(
+        router,
+        request(
+            Method::POST,
+            "/api/auth/login/password",
+            None,
+            Some(json!({"username":username,"password":password})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["data"]["access_token"].as_str().unwrap().to_owned()
+}
+
+async fn renew_measured_subject(router: &Router, access: &mut String, issued: &mut Instant) {
+    // The complete acceptance can outlast the normal ten-minute access token.
+    // Real reauthentication occurs between cases, outside all latency samples;
+    // production credential lifetimes and the query budget remain unchanged.
+    if issued.elapsed() >= Duration::from_secs(240) {
+        *access = login(router, "pre1_capacity_0", USER_PASSWORD).await;
+        *issued = Instant::now();
+        println!(
+            "{}",
+            json!({"capacity_subject_reauthenticated":true,"outside_query_measurements":true})
+        );
+    }
+}
+
 fn assert_safe(value: &Value) {
     assert_eq!(value["code"], 0, "{value}");
     let value = &value["data"];
@@ -370,10 +399,7 @@ async fn run(backend: fixture::Backend) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{bootstrap}");
-    let admin = bootstrap["data"]["access_token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    assert!(bootstrap["data"]["access_token"].is_string());
     let mut users = Vec::new();
     for index in 0..2 {
         let (status, login, _) = send(
@@ -389,13 +415,15 @@ async fn run(backend: fixture::Backend) {
         assert_eq!(status, StatusCode::OK, "{login}");
         users.push(login["data"]["access_token"].as_str().unwrap().to_owned());
     }
-    let users: [String; 2] = users.try_into().unwrap();
+    let mut users: [String; 2] = users.try_into().unwrap();
+    let mut subject_issued = Instant::now();
     for preset in SelfStatisticsPreset::ALL {
         for (name, filters) in [
             ("all", SelfStatisticsFilters::default()),
             ("physical-key-operation", fixture::verify::combined(false)),
             ("logical-key-operation", fixture::verify::combined(true)),
         ] {
+            renew_measured_subject(&router, &mut users[0], &mut subject_issued).await;
             let model=filters.model.map(|m|match m {cyder_domain::statistics::self_statistics::SelfStatisticsModelFilter::Physical{id}=>json!({"kind":"PHYSICAL","id":id.to_string()}),cyder_domain::statistics::self_statistics::SelfStatisticsModelFilter::Logical{id}=>json!({"kind":"LOGICAL","id":id.to_string()})});
             let mut payload =
                 json!({"preset":preset,"physical_page":{"limit":100},"logical_page":{"limit":100}});
@@ -460,6 +488,7 @@ async fn run(backend: fixture::Backend) {
             );
         }
         for offset in [20, 100] {
+            renew_measured_subject(&router, &mut users[0], &mut subject_issued).await;
             let payload = json!({"preset":preset,"physical_page":{"limit":20,"offset":offset},"logical_page":{"limit":2,"offset":2}});
             state
                 .statistics_metrics_for_test()
@@ -513,6 +542,7 @@ async fn run(backend: fixture::Backend) {
             );
         }
         for kind in ["PHYSICAL", "LOGICAL", "API_KEY", "OPERATION"] {
+            renew_measured_subject(&router, &mut users[0], &mut subject_issued).await;
             state
                 .statistics_metrics_for_test()
                 .clear_statistics_query_cache();
@@ -558,6 +588,7 @@ async fn run(backend: fixture::Backend) {
         }
     }
 
+    users[1] = login(&router, "pre1_capacity_1", USER_PASSWORD).await;
     let (status, other, _) = send(&router, request(Method::POST, "/api/me/statistics/usage", Some(&users[1]), Some(json!({"preset":"LAST_THIRTY_DAYS","physical_page":{"limit":100},"logical_page":{"limit":100}})))).await;
     assert_eq!(status, StatusCode::OK, "{other}");
     check_usage(
@@ -569,6 +600,8 @@ async fn run(backend: fixture::Backend) {
     );
     assert_eq!(other["data"]["totals"]["wallet"]["currency"], "CNY");
     let financial = fixture::rebuild::financial_stamp(&database);
+    renew_measured_subject(&router, &mut users[0], &mut subject_issued).await;
+    let admin = login(&router, "admin", ADMIN_PASSWORD).await;
     mixed_budget(&router, &state, &admin, &users).await;
     // Exercise the existing Metrics owner under the million-row source. One
     // tick scans at most 500 sources and processes the existing bounded queue.
@@ -616,13 +649,13 @@ async fn run(backend: fixture::Backend) {
 }
 
 #[tokio::test]
-#[ignore = "fixed million-request SQLite production API capacity acceptance"]
+#[ignore = "retired: million-scale verification is no longer required; explicitly skip (2026-10-04)"]
 async fn statistics_capacity_sqlite_million_requests_and_shared_budget() {
     run(fixture::Backend::Sqlite).await;
 }
 
 #[tokio::test]
-#[ignore = "explicit dedicated loopback PostgreSQL 17 production API capacity acceptance"]
+#[ignore = "retired: million-scale verification is no longer required; explicitly skip (2026-10-04)"]
 async fn statistics_capacity_postgres17_million_requests_and_shared_budget() {
     run(fixture::Backend::Postgres).await;
 }

@@ -7,6 +7,7 @@ import {
   defaultDiagnosticCases,
   formatDiagnosticPicos,
   availableDiagnosticCases,
+  diagnosticResultFacts,
 } from "../src/pages/provider-edit/composables/diagnosticViewModel.ts";
 
 const ROOT = new URL("../", import.meta.url);
@@ -58,15 +59,17 @@ test("diagnostic money formatting preserves pico precision beyond Number safety"
 });
 
 test("advanced dialog keeps config/results, formal links, cancellation and close guards in one responsive dialog", async () => {
-  const [dialog, page] = await Promise.all([
+  const [dialog, page, facts] = await Promise.all([
     readFile(new URL("src/pages/provider-edit/components/ProviderDiagnosticDialog.vue", ROOT), "utf8"),
     readFile(new URL("src/pages/provider-edit/ProviderEditPage.vue", ROOT), "utf8"),
+    readFile(new URL("src/pages/provider-edit/components/DiagnosticResultFacts.vue", ROOT), "utf8"),
   ]);
   assert.match(dialog, /sm:max-w-4xl/);
   assert.match(dialog, /overflow-y-auto/);
   assert.match(dialog, /phase === 'config'/);
   assert.match(dialog, /groupedRows/);
-  assert.match(dialog, /query: \{ request_id: requestId/);
+  assert.match(facts, /query: \{ request_id: requestId/);
+  assert.match(dialog, /<DiagnosticResultFacts/);
   assert.match(dialog, /controller\.cancel/);
   assert.match(page, /beforeunload/);
   const beforeUnloadHandler = page.match(/const beforeUnload = [\s\S]+?window\.addEventListener/)?.[0] ?? "";
@@ -75,9 +78,69 @@ test("advanced dialog keeps config/results, formal links, cancellation and close
   assert.match(dialog, /preview_fingerprint|prepareAndStart/);
   assert.match(dialog, /startRun\(true\)/);
   assert.match(dialog, /startRun\(false\)/);
-  assert.match(dialog, /request_statuses/);
-  assert.match(dialog, /assertion_status/);
-  assert.match(dialog, /billing_confirmed/);
+  assert.match(facts, /facts\.requestStatuses/);
+  assert.match(facts, /data-diagnostic-assertion/);
+  assert.match(facts, /data-diagnostic-billing/);
   assert.match(page, /onBeforeRouteLeave[\s\S]*diagnostics\.isRunning\.value/);
   assert.doesNotMatch(page, /diagnostics\.dispose\(\)/);
+});
+
+test("received execution, successful transport, failed assertion and failed persistence remain independent", () => {
+  const facts = diagnosticResultFacts("FAILED", {
+    assertion_status: "FAILED", request_statuses: ["SUCCESS"],
+    persistence_statuses: ["FAILED"], billing_confirmed: false,
+    known_costs: [{ currency: "USD", amount_picos: "1" }], unknown_cost_request_count: 1,
+    request_ids: ["record-1"],
+  });
+  assert.equal(facts.receipt, "RECEIVED");
+  assert.deepEqual(facts.requestStatuses, ["SUCCESS"]);
+  assert.equal(facts.assertion, "FAILED");
+  assert.deepEqual(facts.persistenceStatuses, ["FAILED"]);
+  assert.equal(facts.billing, "UNCONFIRMED");
+  assert.equal(facts.dispatch, "UNKNOWN");
+  assert.deepEqual(facts.knownCosts, ["USD 0.000000000001"]);
+  assert.equal(facts.unknownCostRequestCount, 1);
+});
+
+test("missing result fields never imply no charge, persisted evidence, passed assertion or upstream dispatch", () => {
+  for (const result of [null, undefined, {}]) {
+    const facts = diagnosticResultFacts("INTERRUPTED", result);
+    assert.equal(facts.dispatch, "UNKNOWN");
+    assert.equal(facts.assertion, "UNKNOWN");
+    assert.equal(facts.billing, "UNKNOWN");
+    assert.deepEqual(facts.requestStatuses, ["UNKNOWN"]);
+    assert.deepEqual(facts.persistenceStatuses, ["UNKNOWN"]);
+    assert.equal(facts.unknownCostRequestCount, null);
+    assert.deepEqual(facts.knownCosts, []);
+  }
+  assert.equal(diagnosticResultFacts("FAILED", null).receipt, "UNKNOWN");
+  assert.equal(diagnosticResultFacts("INTERRUPTED", null).receipt, "UNKNOWN");
+  assert.equal(diagnosticResultFacts("RUNNING", null).receipt, "WAITING");
+});
+
+test("browser queue and exclusions describe local stage without fabricating upstream facts", () => {
+  for (const [status, stage] of [["PENDING", "QUEUED"], ["NOT_EXECUTED", "NOT_STARTED"], ["NOT_APPLICABLE", "EXCLUDED"]]) {
+    const facts = diagnosticResultFacts(status, null);
+    assert.equal(facts.stage, stage);
+    assert.equal(facts.receipt, "NOT_REQUESTED");
+    assert.equal(facts.dispatch, "UNKNOWN");
+  }
+  assert.equal(diagnosticResultFacts("SUCCEEDED", {}).stage, "FINISHED");
+  assert.equal(diagnosticResultFacts(undefined, null).stage, "UNKNOWN");
+});
+
+test("explicit zero, exact currencies, repeated record links and closed unknown enum values are preserved", () => {
+  const facts = diagnosticResultFacts("SUCCEEDED", {
+    assertion_status: "PASSED", request_statuses: ["SUCCESS", "FUTURE"],
+    persistence_statuses: ["INSERTED", "ALREADY_PERSISTED", "FUTURE"], billing_confirmed: true,
+    known_costs: [{ currency: "USD", amount_picos: "0" }, { currency: "CNY", amount_picos: "900719925474099300000" }],
+    unknown_cost_request_count: 0, input_tokens: 0, output_tokens: null, elapsed_ms: 0,
+    request_ids: ["a", "a", "", "b"],
+  });
+  assert.deepEqual(facts.knownCosts, ["USD 0", "CNY 900719925.4740993"]);
+  assert.deepEqual(facts.requestIds, ["a", "b"]);
+  assert.equal(facts.inputTokens, 0); assert.equal(facts.outputTokens, null); assert.equal(facts.elapsedMs, 0);
+  assert.deepEqual(facts.requestStatuses, ["SUCCESS", "UNKNOWN"]);
+  assert.deepEqual(facts.persistenceStatuses, ["INSERTED", "ALREADY_PERSISTED", "UNKNOWN"]);
+  assert.equal(facts.billing, "CONFIRMED");
 });

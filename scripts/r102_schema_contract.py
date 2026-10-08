@@ -12,6 +12,7 @@ import pathlib
 import shutil
 import sqlite3
 import subprocess
+import tomllib
 import urllib.parse
 import uuid
 
@@ -54,11 +55,21 @@ def ddl(backend: str) -> str:
 def validate_migration_files(backend: str) -> None:
     root = ROOT / "crates/database/migrations" / f"{backend}_r102"
     actual = sorted(path.name for path in root.iterdir() if path.is_dir())
-    assert actual == [folder for _, folder in MIGRATIONS] + [
+    current_tails = [
         "2026-09-26-120000_user_foundation",
         "2026-09-28-120000_user_login",
         "2026-09-29-120000_user_console_phase2",
+        "2026-09-30-120000_sensitive_content",
+        "2026-10-01-120000_user_roles",
+        "2026-10-01-130000_self_statistics",
+        "2026-10-02-090000_operation_audit",
+        "2026-10-03-100000_operations_statistics",
+        "2026-10-04-090000_operations_notifications",
     ]
+    assert actual == [folder for _, folder in MIGRATIONS] + current_tails
+    for folder in current_tails:
+        assert (root / folder / "up.sql").is_file()
+        assert not (root / folder / "down.sql").exists()
     for index, (_, folder) in enumerate(MIGRATIONS):
         assert (root / folder / "up.sql").is_file()
         assert (root / folder / "down.sql").is_file() is (index < 2)
@@ -481,7 +492,10 @@ def main() -> int:
     parser.add_argument("--postgres-container", default="cyder-r102-schema-pg")
     args = parser.parse_args()
     expected_layout()
-    assert "64-column-tables" not in (ROOT / "crates/database/Cargo.toml").read_text()
+    # The historical source layout stays within 32 columns. Current operations
+    # keys use wider typed tables, so the product explicitly enables Diesel 64.
+    manifest = tomllib.loads((ROOT / "crates/database/Cargo.toml").read_text())
+    assert "64-column-tables" in manifest["dependencies"]["diesel"]["features"]
     count = (
         run_sqlite()
         if args.backend == "sqlite"

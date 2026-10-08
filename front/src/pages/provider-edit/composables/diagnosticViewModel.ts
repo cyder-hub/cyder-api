@@ -1,4 +1,4 @@
-import type { ChannelApiDefinition, ChannelRequestOperation, DiagnosticEntryKind, ModelCapability } from "@/services/types";
+import type { ChannelApiDefinition, ChannelRequestOperation, DiagnosticEntryKind, DiagnosticExecutionStatus, ModelCapability, ModelDiagnosticCaseResult } from "@/services/types";
 
 export type QuickDiagnosticEntryKind = Exclude<DiagnosticEntryKind, "MODEL_ADVANCED">;
 
@@ -77,4 +77,46 @@ export function formatDiagnosticPicos(amountPicos: string, currency: string): st
   const whole = digits.slice(0, -12);
   const fraction = digits.slice(-12).replace(/0+$/, "");
   return `${currency} ${negative ? "-" : ""}${whole}${fraction ? `.${fraction}` : ""}`;
+}
+
+// These are separate observations. A received result does not prove an
+// assertion passed, evidence persisted, billing completed or upstream dispatch.
+export function diagnosticResultFacts(
+  status: DiagnosticExecutionStatus | undefined,
+  result: Partial<ModelDiagnosticCaseResult> | null | undefined,
+) {
+  const stage = status === "PENDING" ? "QUEUED"
+    : status === "RUNNING" ? "EXECUTING"
+    : status === "NOT_EXECUTED" ? "NOT_STARTED"
+    : status === "NOT_APPLICABLE" ? "EXCLUDED"
+    : status === "INTERRUPTED" ? "INTERRUPTED"
+    : status === "SUCCEEDED" || status === "FAILED" ? "FINISHED" : "UNKNOWN";
+  const receipt = result ? "RECEIVED"
+    : stage === "QUEUED" || stage === "NOT_STARTED" || stage === "EXCLUDED" ? "NOT_REQUESTED"
+    : stage === "EXECUTING" ? "WAITING" : "UNKNOWN";
+  const assertion = result?.assertion_status;
+  const requestStatuses = result?.request_statuses;
+  const persistenceStatuses = result?.persistence_statuses;
+  const finite = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+  return {
+    stage,
+    receipt,
+    // The current execute DTO has no upstream dispatch or server-stage fact.
+    dispatch: "UNKNOWN" as const,
+    assertion: assertion === "PASSED" || assertion === "FAILED" || assertion === "NOT_EVALUATED" ? assertion : "UNKNOWN",
+    billing: result?.billing_confirmed === true ? "CONFIRMED" : result?.billing_confirmed === false ? "UNCONFIRMED" : "UNKNOWN",
+    requestStatuses: Array.isArray(requestStatuses) && requestStatuses.length
+      ? requestStatuses.map(value => value === "SUCCESS" || value === "ERROR" || value === "CANCELLED" ? value : "UNKNOWN") : ["UNKNOWN"],
+    persistenceStatuses: Array.isArray(persistenceStatuses) && persistenceStatuses.length
+      ? persistenceStatuses.map(value => ["INSERTED", "ALREADY_PERSISTED", "FAILED", "UNAVAILABLE"].includes(value) ? value : "UNKNOWN") : ["UNKNOWN"],
+    requestIds: Array.isArray(result?.request_ids)
+      ? [...new Set(result.request_ids.filter(value => typeof value === "string" && value.trim().length > 0))] : [],
+    knownCosts: Array.isArray(result?.known_costs) ? result.known_costs
+      .filter(value => typeof value?.currency === "string" && value.currency.length > 0 && typeof value.amount_picos === "string" && /^-?\d+$/.test(value.amount_picos))
+      .map(value => formatDiagnosticPicos(value.amount_picos, value.currency)) : [],
+    unknownCostRequestCount: finite(result?.unknown_cost_request_count),
+    inputTokens: finite(result?.input_tokens),
+    outputTokens: finite(result?.output_tokens),
+    elapsedMs: finite(result?.elapsed_ms),
+  };
 }

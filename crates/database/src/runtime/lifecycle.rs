@@ -75,7 +75,7 @@ impl DatabaseRuntime {
         Ok(Self {
             inner: Arc::new(DatabaseRuntimeInner {
                 #[cfg(any(test, feature = "test-support"))]
-                historical_statistics_fixture: std::sync::atomic::AtomicBool::new(false),
+                historical_statistics_fixture: std::sync::atomic::AtomicI64::new(0),
                 id_generator,
                 pool,
                 projection_pool,

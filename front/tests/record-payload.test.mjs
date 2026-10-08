@@ -403,6 +403,7 @@ test("artifact numeric errors have exhaustive typed operator presentations", () 
     [1306, ["corrupt", "recordPage.payload.errors.corrupt"]],
     [1309, ["storage-unavailable", "recordPage.payload.errors.storageUnavailable"]],
     [1311, ["evidence-inconsistent", "recordPage.payload.errors.evidenceInconsistent"]],
+    [1312, ["audit-unavailable", "recordPage.payload.errors.auditUnavailable"]],
   ]);
   for (const [code, [kind, key]] of expected) {
     assert.deepEqual(

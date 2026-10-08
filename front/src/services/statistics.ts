@@ -1,8 +1,6 @@
 import { request } from "./http";
 import type {
   StatisticsContext,
-  StatisticsEntityKind,
-  StatisticsMoneyMetric,
   StatisticsPage,
   StatisticsResolveRequest,
   StatisticsResolvedRange,
@@ -11,20 +9,15 @@ import type {
 
 const BASE = "/api/admin/statistics";
 
-export function getStatisticsContext(
-  query: {
-    entity_kind?: StatisticsEntityKind;
-    search?: string;
-    offset?: number;
-    limit?: number;
-  } = {},
+export function getOperationsStatisticsOptions(
+  payload: import("./types/operationsStatistics").OperationsOptionsRequest,
   signal?: AbortSignal,
-): Promise<StatisticsContext> {
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(query)) {
-    if (value !== undefined && value !== "") params.set(key, String(value));
-  }
-  return request.get(`${BASE}/context${params.size ? `?${params}` : ""}`, { signal });
+): Promise<import("./types/operationsStatistics").OperationsOptions> {
+  return request.post(`${BASE}/options`, payload, { signal });
+}
+
+export function getStatisticsContext(signal?:AbortSignal):Promise<StatisticsContext> {
+  return request.get(`${BASE}/context`,{signal});
 }
 
 export function resolveStatisticsRange(
@@ -35,10 +28,10 @@ export function resolveStatisticsRange(
 }
 
 export function getHomeStatistics(
-  metric: Extract<StatisticsMoneyMetric, "VALUATION" | "COST">,
+  input: import("./types/operationsStatistics").OperationsHomeRequest,
   signal?: AbortSignal,
 ): Promise<StatisticsPage> {
-  return request.post(`${BASE}/home`, { metric }, { signal });
+  return request.post(`${BASE}/home`, input, { signal });
 }
 
 export function getUsageStatistics(

@@ -101,7 +101,7 @@ test("all main list pages opt into one table scroll owner and preserve page chro
 
 test("embedded and multi-section tables keep one local scroll owner per semantic region", async () => {
   const longTableFiles = [
-    "src/pages/provider-runtime/ProviderRuntimePage.vue",
+    "src/components/ProviderRuntimeOverview.vue",
     "src/pages/provider-edit/components/ProviderModelList.vue",
     "src/pages/fx-rate/components/FxFactList.vue",
   ];

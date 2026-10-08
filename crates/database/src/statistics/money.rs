@@ -995,7 +995,10 @@ impl StatisticsRepository {
         }
         let statistics_epoch = statistics_epoch(database);
         database.run_projection_db(move |connection| Box::pin(async move {
+            let postgres = matches!(&*connection, crate::runtime::RuntimeConnection::Postgres(_));
             async_db_execute!(connection as conn, no_models, write_transaction(PersistenceError), async move |conn| {
+                    if statistics_epoch == crate::statistics::STATISTICS_SCHEMA_EPOCH {crate::statistics::lock_projection_source(conn,request_record_id,postgres).await?;}
+                    if statistics_epoch == super::STATISTICS_SCHEMA_EPOCH {let operations=super::operations_projection::load(conn,request_record_id).await?;super::operations_projection::refresh_money(conn,&operations,ingested_at).await?;}
                     let source = diesel_async::RunQueryDsl::get_result::<RequestSourceRow>(diesel::sql_query("SELECT record_id,api_key_id,downstream_protocol,operation,status,received_at,total_duration_ms,first_token_after_ms,evidence_content_sha256 FROM request_record WHERE record_id=$1").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
                     let amount_kind = kind.as_str();
                     let marker = kind.marker(usd);
@@ -1046,7 +1049,7 @@ impl StatisticsRepository {
                                     let unknown_terminal = header.debit_amount_picos.is_none()
                                         && (header.settlement_status == "UNSETTLED"
                                             || (header.settlement_status == "PARTIALLY_SETTLED" && header.settled_amount_picos == Some(0)));
-                                    if statistics_epoch == super::STATISTICS_SCHEMA_EPOCH && unknown_terminal {
+                                    if statistics_epoch >= 2 && unknown_terminal {
                                         personal_wallet = Some(verified_personal_wallet(&header, &rows)?);
                                         (wallet_fingerprint(&header, &rows), Vec::new())
                                     } else {
@@ -1077,12 +1080,12 @@ impl StatisticsRepository {
                                 if allocated != actual_debit {
                                     return Err(PersistenceError::DatabaseFatal(Some("wallet component sum differs from debit".into())));
                                 }
-                                if statistics_epoch == super::STATISTICS_SCHEMA_EPOCH {
+                                if statistics_epoch >= 2 {
                                     personal_wallet = Some(verified_personal_wallet(&header, &rows)?);
                                 }
                                 (wallet_fingerprint(&header,&rows),rows)
                                     }
-                                } else if statistics_epoch == super::STATISTICS_SCHEMA_EPOCH {
+                                } else if statistics_epoch >= 2 {
                                     personal_wallet = Some(SelfStatisticsWalletObservation::Unknown);
                                     (source.evidence_content_sha256.clone(), Vec::new())
                                 } else {
@@ -1140,7 +1143,7 @@ impl StatisticsRepository {
                         return if existing.source_fingerprint == fingerprint { Ok(StatisticsIngestOutcome::Existing) }
                             else { Err(PersistenceError::DatabaseDup(Some("statistics money source fingerprint conflict".into()))) };
                     }
-                    if statistics_epoch == super::STATISTICS_SCHEMA_EPOCH && !usd && kind == StatisticsMoneyKind::WalletDebit {
+                    if statistics_epoch >= 2 && !usd && kind == StatisticsMoneyKind::WalletDebit {
                         let personal = super::self_projection::load_source(conn, request_record_id).await?;
                         let observation = personal_wallet.ok_or_else(|| PersistenceError::DatabaseFatal(Some("personal wallet source has no verified observation".into())))?;
                         if observation == SelfStatisticsWalletObservation::Pending {

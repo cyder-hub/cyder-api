@@ -24,12 +24,13 @@ use cyder_domain::{
         ArtifactKindV4, TransformAction, TransformFailureOrigin, TransformProjectionOutcome,
         TransformReasonCode, TransformSegmentV3,
     },
+    statistics::{operations::*, quality::QualityFailureCategory},
 };
 use serde::Serialize;
 
 mod artifact;
 
-pub(crate) use artifact::RequestArtifactListView;
+pub(crate) use artifact::{RequestArtifactAccessOpenError, RequestArtifactListView};
 
 #[derive(Debug, thiserror::Error)]
 pub enum RequestRecordReadError {
@@ -65,10 +66,18 @@ pub enum RequestArtifactContentReadError {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RequestRecordListFiltersInput {
+    pub view: Option<OperationsView>,
+    pub grouping: Option<OperationsGrouping>,
+    pub group: Option<OperationsGroup>,
+    pub primary_model_id: Option<i64>,
+    pub response_mode: Option<ActualResponseMode>,
+    pub source: Option<OperationsTrafficSource>,
+    pub failure_category: Option<QualityFailureCategory>,
     pub request_source: Option<RequestRecordSourceFilter>,
     pub request_id: Option<String>,
     pub client_request_id: Option<String>,
     pub user_id: Option<i64>,
+    pub api_key_id: Option<i64>,
     pub provider_id: Option<i64>,
     pub model_id: Option<i64>,
     pub channel_type: Option<ChannelType>,
@@ -116,21 +125,58 @@ impl RequestRecordListFiltersInput {
     }
 
     fn into_v2(self) -> RequestListFiltersV2 {
+        let operations = (self.view.is_some()
+            || self.grouping.is_some()
+            || self.group.is_some()
+            || self.primary_model_id.is_some()
+            || self.response_mode.is_some()
+            || self.source.is_some()
+            || self.failure_category.is_some())
+        .then(
+            || cyder_database::statistics::StatisticsOperationsRecordSelection {
+                selection: OperationsSelection {
+                    view: self.view.unwrap_or_default(),
+                    grouping: self.grouping.unwrap_or_default(),
+                    money_metric: OperationsMoneyMetric::Valuation,
+                    filters: OperationsFilters {
+                        user_id: self.user_id,
+                        api_key_id: self.api_key_id,
+                        physical_model_id: self.model_id,
+                        primary_model_id: self.primary_model_id,
+                        logical_model_id: self.logical_model_id,
+                        provider_id: self.provider_id,
+                        channel_api: self.api_id,
+                        protocol: self.downstream_protocol,
+                        operation: self.operation,
+                        status: self.status,
+                        response_mode: self.response_mode,
+                        source: self.source,
+                        failure_category: self.failure_category,
+                    },
+                },
+                group: self.group,
+            },
+        );
+        let legacy = operations.is_none();
         RequestListFiltersV2 {
+            operations,
             request_source: self.request_source.map(|value| match value {
                 RequestRecordSourceFilter::Standard => "STANDARD".to_string(),
                 RequestRecordSourceFilter::AdminDiagnostic => "ADMIN_DIAGNOSTIC".to_string(),
             }),
             request_id: self.request_id,
             client_request_id: self.client_request_id,
-            api_key_id: None,
-            user_id: self.user_id,
-            provider_id: self.provider_id,
-            model_id: self.model_id,
+            api_key_id: self.api_key_id.filter(|_| legacy),
+            user_id: self.user_id.filter(|_| legacy),
+            provider_id: self.provider_id.filter(|_| legacy),
+            model_id: self.model_id.filter(|_| legacy),
             channel_type: self.channel_type.map(|value| value.as_str().to_string()),
-            api_id: self.api_id.map(|value| value.as_str().to_string()),
+            api_id: self
+                .api_id
+                .filter(|_| legacy)
+                .map(|value| value.as_str().to_string()),
             provider_credential_id: self.provider_credential_id,
-            logical_model_id: self.logical_model_id,
+            logical_model_id: self.logical_model_id.filter(|_| legacy),
             requested_model_namespace: self.requested_model_namespace.map(|value| match value {
                 RequestedModelNamespace::Direct => "PHYSICAL".into(),
                 RequestedModelNamespace::Logical => "LOGICAL".into(),
@@ -141,14 +187,22 @@ impl RequestRecordListFiltersInput {
                 RequestedModelVariant::Suffix => "SUFFIX".into(),
                 RequestedModelVariant::Unknown => "__UNKNOWN__".into(),
             }),
-            operation: self.operation.map(|value| value.as_str().to_string()),
-            status: self.status.map(|value| value.as_str().to_string()),
-            downstream_protocol: self.downstream_protocol.map(|value| match value {
-                DownstreamProtocol::Openai => "OPENAI".into(),
-                DownstreamProtocol::Responses => "RESPONSES".into(),
-                DownstreamProtocol::Anthropic => "ANTHROPIC".into(),
-                DownstreamProtocol::Gemini => "GEMINI".into(),
-            }),
+            operation: self
+                .operation
+                .filter(|_| legacy)
+                .map(|value| value.as_str().to_string()),
+            status: self
+                .status
+                .filter(|_| legacy)
+                .map(|value| value.as_str().to_string()),
+            downstream_protocol: self.downstream_protocol.filter(|_| legacy).map(
+                |value| match value {
+                    DownstreamProtocol::Openai => "OPENAI".into(),
+                    DownstreamProtocol::Responses => "RESPONSES".into(),
+                    DownstreamProtocol::Anthropic => "ANTHROPIC".into(),
+                    DownstreamProtocol::Gemini => "GEMINI".into(),
+                },
+            ),
             visibility: self.visibility.map(|value| value.as_str().to_string()),
             error_code: self.error_code.map(|value| value.as_str().to_string()),
             received_at_from: self.received_at_from,
@@ -235,11 +289,18 @@ pub(crate) struct RequestDiagnosticTimelineView {
 
 pub struct RequestRecordReadService {
     database: Arc<DatabaseRuntime>,
+    operation_audit: Arc<crate::service::operation_audit::OperationAuditService>,
 }
 
 impl RequestRecordReadService {
-    pub(crate) fn new(database: Arc<DatabaseRuntime>) -> Self {
-        Self { database }
+    pub(crate) fn new(
+        database: Arc<DatabaseRuntime>,
+        operation_audit: Arc<crate::service::operation_audit::OperationAuditService>,
+    ) -> Self {
+        Self {
+            database,
+            operation_audit,
+        }
     }
 
     async fn with_user_attribution(

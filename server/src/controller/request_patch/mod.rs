@@ -1,3 +1,5 @@
+use crate::service::operation_audit::VerifiedOperationActor;
+use axum::Extension;
 use std::sync::Arc;
 
 use axum::{
@@ -155,6 +157,7 @@ async fn list_model_variants(
 
 async fn create_provider_variant(
     State(app_state): State<Arc<AppState>>,
+    Extension(actor): Extension<VerifiedOperationActor>,
     Path(provider_id): Path<i64>,
     Json(input): Json<RequestPatchVariantInput>,
 ) -> Result<HttpResult<RequestPatchAdminVariantAggregate>, ManagerApiError> {
@@ -162,13 +165,14 @@ async fn create_provider_variant(
         app_state
             .admin()
             .request_patch
-            .create_variant(provider_id, None, input)
+            .create_variant_audited(&actor, provider_id, None, input)
             .await?,
     ))
 }
 
 async fn create_model_variant(
     State(app_state): State<Arc<AppState>>,
+    Extension(actor): Extension<VerifiedOperationActor>,
     Path((provider_id, model_id)): Path<(i64, i64)>,
     Json(input): Json<RequestPatchVariantInput>,
 ) -> Result<HttpResult<RequestPatchAdminVariantAggregate>, ManagerApiError> {
@@ -176,13 +180,14 @@ async fn create_model_variant(
         app_state
             .admin()
             .request_patch
-            .create_variant(provider_id, Some(model_id), input)
+            .create_variant_audited(&actor, provider_id, Some(model_id), input)
             .await?,
     ))
 }
 
 async fn replace_provider_variant(
     State(app_state): State<Arc<AppState>>,
+    Extension(actor): Extension<VerifiedOperationActor>,
     Path((provider_id, variant_id)): Path<(i64, i64)>,
     Json(input): Json<RequestPatchVariantInput>,
 ) -> Result<HttpResult<RequestPatchAdminVariantAggregate>, ManagerApiError> {
@@ -190,13 +195,14 @@ async fn replace_provider_variant(
         app_state
             .admin()
             .request_patch
-            .replace_variant(provider_id, None, variant_id, input)
+            .replace_variant_audited(&actor, provider_id, None, variant_id, input)
             .await?,
     ))
 }
 
 async fn replace_model_variant(
     State(app_state): State<Arc<AppState>>,
+    Extension(actor): Extension<VerifiedOperationActor>,
     Path((provider_id, model_id, variant_id)): Path<(i64, i64, i64)>,
     Json(input): Json<RequestPatchVariantInput>,
 ) -> Result<HttpResult<RequestPatchAdminVariantAggregate>, ManagerApiError> {
@@ -204,7 +210,7 @@ async fn replace_model_variant(
         app_state
             .admin()
             .request_patch
-            .replace_variant(provider_id, Some(model_id), variant_id, input)
+            .replace_variant_audited(&actor, provider_id, Some(model_id), variant_id, input)
             .await?,
     ))
 }
@@ -260,6 +266,7 @@ async fn apply_mutation(
     provider_id: i64,
     model_id: Option<i64>,
     payload: RequestPatchMutationApplyPayload,
+    actor: &VerifiedOperationActor,
 ) -> Result<RequestPatchAdminVariantAggregate, ManagerApiError> {
     let service = &app_state.admin().request_patch;
     Ok(match payload {
@@ -270,7 +277,8 @@ async fn apply_mutation(
             state_fingerprint,
         } => {
             service
-                .apply_create(
+                .apply_create_audited(
+                    actor,
                     provider_id,
                     model_id,
                     variant_id,
@@ -287,7 +295,8 @@ async fn apply_mutation(
             state_fingerprint,
         } => {
             service
-                .apply_replace(
+                .apply_replace_audited(
+                    actor,
                     provider_id,
                     model_id,
                     variant_id,
@@ -303,7 +312,8 @@ async fn apply_mutation(
             state_fingerprint,
         } => {
             service
-                .apply_delete(
+                .apply_delete_audited(
+                    actor,
                     provider_id,
                     model_id,
                     variant_id,
@@ -317,21 +327,23 @@ async fn apply_mutation(
 
 async fn apply_provider_mutation(
     State(app_state): State<Arc<AppState>>,
+    Extension(actor): Extension<VerifiedOperationActor>,
     Path(provider_id): Path<i64>,
     Json(payload): Json<RequestPatchMutationApplyPayload>,
 ) -> Result<HttpResult<RequestPatchAdminVariantAggregate>, ManagerApiError> {
     Ok(HttpResult::new(
-        apply_mutation(&app_state, provider_id, None, payload).await?,
+        apply_mutation(&app_state, provider_id, None, payload, &actor).await?,
     ))
 }
 
 async fn apply_model_mutation(
     State(app_state): State<Arc<AppState>>,
+    Extension(actor): Extension<VerifiedOperationActor>,
     Path((provider_id, model_id)): Path<(i64, i64)>,
     Json(payload): Json<RequestPatchMutationApplyPayload>,
 ) -> Result<HttpResult<RequestPatchAdminVariantAggregate>, ManagerApiError> {
     Ok(HttpResult::new(
-        apply_mutation(&app_state, provider_id, Some(model_id), payload).await?,
+        apply_mutation(&app_state, provider_id, Some(model_id), payload, &actor).await?,
     ))
 }
 

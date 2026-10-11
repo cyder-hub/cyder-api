@@ -14,7 +14,7 @@ use serde::Serialize;
 
 use super::{PersistenceError, integrity};
 
-#[derive(QueryableByName, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, QueryableByName, Serialize)]
 pub(super) struct UsdRow {
     #[diesel(sql_type = Text)]
     pub amount_kind: String,
@@ -28,7 +28,7 @@ pub(super) struct UsdRow {
     pub usd_amount_picos: Option<i64>,
 }
 
-#[derive(QueryableByName, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, QueryableByName, Serialize)]
 pub(super) struct AppendRow {
     #[diesel(sql_type = Text)]
     pub amount_kind: String,
@@ -36,7 +36,7 @@ pub(super) struct AppendRow {
     pub fingerprint: Vec<u8>,
 }
 
-#[derive(QueryableByName, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, QueryableByName, Serialize)]
 pub(super) struct IssueRow {
     #[diesel(sql_type = Nullable<BigInt>)]
     pub component_ordinal: Option<i64>,
@@ -44,7 +44,7 @@ pub(super) struct IssueRow {
     pub code: String,
 }
 
-#[derive(Clone, QueryableByName, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, QueryableByName, Serialize)]
 pub(super) struct WalletRow {
     #[diesel(sql_type = Text)]
     pub status: String,
@@ -129,7 +129,7 @@ mod tests {
     }
 }
 
-#[derive(QueryableByName, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, QueryableByName, Serialize)]
 pub(super) struct AllocationRow {
     #[diesel(sql_type = BigInt)]
     pub component_ordinal: i64,

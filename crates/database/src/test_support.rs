@@ -15,7 +15,7 @@ use tempfile::TempDir;
 
 use crate::{
     DatabaseIoConfig,
-    runtime::{DatabaseRuntime, DatabaseWorkload, RuntimeConnection},
+    runtime::{DatabaseBackendKind, DatabaseRuntime, DatabaseWorkload, RuntimeConnection},
     startup::StartupDatabaseConnection,
 };
 
@@ -43,6 +43,11 @@ fn historical_statistics_boundary(runtime: &DatabaseRuntime, url: &str) {
         _ => crate::statistics::STATISTICS_SCHEMA_EPOCH,
     };
     runtime.set_historical_statistics_fixture(historical);
+    runtime.set_historical_summary_available(
+        version
+            .as_deref()
+            .is_some_and(|v| v >= crate::bootstrap::statistics_summary::VERSION),
+    );
 }
 
 pub(crate) fn test_id_generator() -> &'static Arc<cyder_domain::id::IdGenerator> {
@@ -280,6 +285,191 @@ impl TestDatabase {
         }
     }
 
+    /// Instance-owned sync Diesel probe of the real startup runner; only
+    /// statement categories/counts are retained, never SQL or bind values.
+    pub fn restart_statistics_schema_for_test(
+        &self,
+    ) -> Result<crate::statistics::StatisticsSummaryStartupProbe, String> {
+        use diesel::connection::InstrumentationEvent;
+        let probe = Arc::new(std::sync::Mutex::new(
+            crate::statistics::StatisticsSummaryStartupProbe::default(),
+        ));
+        let instrument = |probe: Arc<
+            std::sync::Mutex<crate::statistics::StatisticsSummaryStartupProbe>,
+        >| {
+            move |event: InstrumentationEvent<'_>| {
+                let mut value = probe.lock().unwrap();
+                match event {
+                    InstrumentationEvent::StartQuery { query, .. } => {
+                        let sql = query.to_string();
+                        if sql.trim_start().starts_with("SELECT") {
+                            value.source_scan_queries += u64::from(
+                                sql.contains("FROM statistics_ingest_state")
+                                    || sql.contains("FROM statistics_operations_money_state"),
+                            );
+                            value.control_reads += u64::from(
+                                sql.contains("FROM statistics_projection_summary_control"),
+                            );
+                            value.shard_reads +=
+                                u64::from(sql.contains("FROM statistics_projection_summary_shard"));
+                        }
+                    }
+                    InstrumentationEvent::FinishQuery { error, .. } => {
+                        value.query_errors += u64::from(error.is_some())
+                    }
+                    _ => {}
+                }
+            }
+        };
+        match self.backend() {
+            DatabaseBackendKind::Sqlite => {
+                let mut connection =
+                    SqliteConnection::establish(self.database_url()).map_err(|e| e.to_string())?;
+                connection.set_instrumentation(instrument(probe.clone()));
+                crate::bootstrap::run_sqlite_migrations_with_generator_and_currency(
+                    &mut connection,
+                    self.runtime().id_generator(),
+                    cyder_domain::credit::AccountCurrency::Usd,
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            DatabaseBackendKind::Postgres => {
+                let mut connection =
+                    PgConnection::establish(self.database_url()).map_err(|e| e.to_string())?;
+                connection.set_instrumentation(instrument(probe.clone()));
+                crate::bootstrap::run_postgres_migrations_with_generator_and_currency(
+                    &mut connection,
+                    self.runtime().id_generator(),
+                    cyder_domain::credit::AccountCurrency::Usd,
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        self.refresh_statistics_schema_boundary();
+        let result = probe.lock().unwrap().clone();
+        Ok(result)
+    }
+
+    /// Explicit historical25 fixture through the same production migration
+    /// runner, stopping before the separately registered summary step.
+    pub fn upgrade_to_notifications_boundary_for_test(&self) -> Result<(), String> {
+        match self.backend() {
+            DatabaseBackendKind::Sqlite => {
+                let mut connection =
+                    SqliteConnection::establish(self.database_url()).map_err(|e| e.to_string())?;
+                crate::bootstrap::run_sqlite_notifications_boundary_for_test(
+                    &mut connection,
+                    self.runtime().id_generator(),
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            DatabaseBackendKind::Postgres => {
+                let mut connection =
+                    PgConnection::establish(self.database_url()).map_err(|e| e.to_string())?;
+                crate::bootstrap::run_postgres_notifications_boundary_for_test(
+                    &mut connection,
+                    self.runtime().id_generator(),
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        self.refresh_statistics_schema_boundary();
+        Ok(())
+    }
+
+    /// Explicit candidate fixture only; normal startup stays on the registered
+    /// chain until the separate production activation task.
+    pub fn apply_candidate_statistics_summary(
+        &self,
+        options: crate::statistics::StatisticsSummaryTestOptions,
+    ) -> Result<crate::statistics::StatisticsSummaryInitialization, String> {
+        self.apply_candidate_statistics_summary_inner(options, false)
+    }
+
+    /// The fixture owns a deferred FK table, producing an actual commit error.
+    pub fn apply_candidate_statistics_summary_commit_failure_for_test(
+        &self,
+        options: crate::statistics::StatisticsSummaryTestOptions,
+    ) -> Result<crate::statistics::StatisticsSummaryInitialization, String> {
+        self.apply_candidate_statistics_summary_inner(options, true)
+    }
+
+    fn apply_candidate_statistics_summary_inner(
+        &self,
+        options: crate::statistics::StatisticsSummaryTestOptions,
+        force_commit_failure: bool,
+    ) -> Result<crate::statistics::StatisticsSummaryInitialization, String> {
+        let options = crate::bootstrap::statistics_summary::InitializeOptions { test: options };
+        let result = match self.backend() {
+            DatabaseBackendKind::Sqlite => {
+                let mut connection =
+                    SqliteConnection::establish(self.database_url()).map_err(|e| e.to_string())?;
+                connection
+                    .batch_execute("PRAGMA foreign_keys=ON;")
+                    .map_err(|e| e.to_string())?;
+                connection
+                    .immediate_transaction::<_, Box<dyn std::error::Error + Send + Sync>, _>(|tx| {
+                        let report=crate::bootstrap::statistics_summary::apply_sqlite(tx, &options)?;
+                        if force_commit_failure {tx.batch_execute("INSERT INTO optimization_summary_commit_failure(id,request_record_id) VALUES(1,-1);")?;}
+                        Ok(report)
+                    })
+                    .map_err(|e| e.to_string())
+            }
+            DatabaseBackendKind::Postgres => {
+                let mut connection =
+                    PgConnection::establish(self.database_url()).map_err(|e| e.to_string())?;
+                connection
+                    .transaction::<_, Box<dyn std::error::Error + Send + Sync>, _>(|tx| {
+                        let report=crate::bootstrap::statistics_summary::apply_postgres(tx, &options)?;
+                        if force_commit_failure {tx.batch_execute("INSERT INTO optimization_summary_commit_failure(id,request_record_id) VALUES(1,-1);")?;}
+                        Ok(report)
+                    })
+                    .map_err(|e| e.to_string())
+            }
+        };
+        if result.is_ok() {
+            self.refresh_statistics_schema_boundary();
+        }
+        result
+    }
+
+    /// Uses the production startup repair helper, including page failures.
+    /// Only the optional deferred FK injection belongs to this fixture adapter.
+    pub fn repair_statistics_summary_for_test(
+        &self,
+        options: crate::statistics::StatisticsSummaryTestOptions,
+        force_commit_failure: bool,
+    ) -> Result<crate::statistics::StatisticsSummaryInitialization, String> {
+        let options = crate::bootstrap::statistics_summary::InitializeOptions { test: options };
+        let result = match self.backend() {
+            DatabaseBackendKind::Sqlite => {
+                let mut connection =
+                    SqliteConnection::establish(self.database_url()).map_err(|e| e.to_string())?;
+                connection
+                    .batch_execute("PRAGMA foreign_keys=ON;")
+                    .map_err(|e| e.to_string())?;
+                connection.immediate_transaction::<_,Box<dyn std::error::Error+Send+Sync>,_>(|tx| {
+                    let report=crate::bootstrap::statistics_summary::repair_sqlite(tx,&options)?;
+                    if force_commit_failure {tx.batch_execute("INSERT INTO optimization_summary_commit_failure(id,request_record_id) VALUES(1,-1);")?;}
+                    Ok(report)
+                }).map_err(|e| e.to_string())
+            }
+            DatabaseBackendKind::Postgres => {
+                let mut connection =
+                    PgConnection::establish(self.database_url()).map_err(|e| e.to_string())?;
+                connection.transaction::<_,Box<dyn std::error::Error+Send+Sync>,_>(|tx| {
+                    let report=crate::bootstrap::statistics_summary::repair_postgres(tx,&options)?;
+                    if force_commit_failure {tx.batch_execute("INSERT INTO optimization_summary_commit_failure(id,request_record_id) VALUES(1,-1);")?;}
+                    Ok(report)
+                }).map_err(|e| e.to_string())
+            }
+        };
+        if result.is_ok() {
+            self.refresh_statistics_schema_boundary();
+        }
+        result
+    }
+
     pub fn runtime(&self) -> Arc<DatabaseRuntime> {
         Arc::clone(&self.inner.runtime)
     }
@@ -321,6 +511,46 @@ impl TestDatabase {
         .value;
         assert_eq!(epoch, crate::statistics::STATISTICS_SCHEMA_EPOCH);
         self.inner.runtime.set_historical_statistics_fixture(epoch);
+    }
+
+    /// Current summary adjunct for tests retaining a frozen source/auth prefix.
+    /// Reuse production DDL and initialization without registering migrations or
+    /// changing source, financial facts, or existing projection rows.
+    pub fn install_statistics_summary_adjunct_for_test(
+        &self,
+    ) -> Result<crate::statistics::StatisticsSummaryInitialization, String> {
+        let options = crate::bootstrap::statistics_summary::InitializeOptions::default();
+        let report = match self.backend() {
+            DatabaseBackendKind::Sqlite => {
+                let mut connection =
+                    SqliteConnection::establish(self.database_url()).map_err(|e| e.to_string())?;
+                connection
+                    .batch_execute("PRAGMA foreign_keys=ON;")
+                    .map_err(|e| e.to_string())?;
+                connection
+                    .immediate_transaction::<_, Box<dyn std::error::Error + Send + Sync>, _>(|tx| {
+                        tx.batch_execute(include_str!(
+                            "../migrations/sqlite_r102/2026-10-08-100000_operations_statistics_summary/up.sql"
+                        ))?;
+                        crate::bootstrap::statistics_summary::initialize_sqlite(tx, &options)
+                    })
+                    .map_err(|e| e.to_string())?
+            }
+            DatabaseBackendKind::Postgres => {
+                let mut connection =
+                    PgConnection::establish(self.database_url()).map_err(|e| e.to_string())?;
+                connection
+                    .transaction::<_, Box<dyn std::error::Error + Send + Sync>, _>(|tx| {
+                        tx.batch_execute(include_str!(
+                            "../migrations/postgres_r102/2026-10-08-100000_operations_statistics_summary/up.sql"
+                        ))?;
+                        crate::bootstrap::statistics_summary::initialize_postgres(tx, &options)
+                    })
+                    .map_err(|e| e.to_string())?
+            }
+        };
+        self.inner.runtime.set_historical_summary_available(true);
+        Ok(report)
     }
 
     pub async fn execute_batch(&self, statement: impl Into<String>) -> crate::DbResult<()> {

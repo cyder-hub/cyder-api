@@ -588,7 +588,7 @@ mod tests {
             include_str!("../../../crates/database/tests/fixtures/r102_query_v2.sql").to_owned();
         // The legacy QueryV2 fixture used one-byte digest placeholders. The
         // operations source boundary requires actual 32-byte digest encodings.
-        for byte in ["01", "02", "03", "11", "12", "13"] {
+        for byte in ["01", "02", "03", "11", "12", "13", "21", "22", "31", "32"] {
             fixture = fixture.replace(&format!("X'{byte}'"), &format!("X'{}'", byte.repeat(32)));
         }
         fixture = fixture.replace("PROVIDER_OMITTED", "NOT_OBSERVED");

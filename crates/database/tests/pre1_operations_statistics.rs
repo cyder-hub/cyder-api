@@ -12,6 +12,7 @@ use cyder_domain::{
     statistics::{operations::*, quality::QualityHistogram},
 };
 use fixture::baseline::accounting::snapshot::rows;
+use fixture::oracle::{empty_read, range_oracle};
 
 const PG_DATABASE: &str = "cyder_pre1_operations_statistics_test";
 const NOW: i64 = 1_800_000_000_000;
@@ -106,7 +107,7 @@ async fn prepare(database: &TestDatabase, id: i64) -> OperationsProjectionSource
         "builder does not consume markers"
     );
     assert_eq!(STATISTICS_SCHEMA_EPOCH, 3);
-    assert_eq!(fixture::baseline::markers(database).len(), 25);
+    assert_eq!(fixture::baseline::markers(database).len(), 26);
     value
 }
 
@@ -683,6 +684,150 @@ async fn cost_issue_boundary(database: &TestDatabase) {
     );
 }
 
+async fn maximum_request(database: &TestDatabase) {
+    use cyder_database::statistics::ingest_budget::*;
+    use cyder_domain::{cost::rating::v4::MAX_COST_ISSUES_V4, usage::v2::*};
+    let id = seeded(database, true).await;
+    let original = prepare(database, id).await;
+    let template = original
+        .request
+        .components()
+        .last()
+        .unwrap()
+        .identity()
+        .ordinal;
+    // The current schema permits one component of each of the two roles.
+    // Domain projection separately permits eight and is exercised below.
+    let current = prepare(database, id).await;
+    let keys = fixture::maximum::quantity_keys();
+    for component in current.request.components() {
+        let input = component.identity();
+        let present = input
+            .quantities
+            .iter()
+            .map(|q| q.key)
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut ordinal = input.quantities.len();
+        for key in keys.iter().filter(|k| !present.contains(k)) {
+            if ordinal == MAX_QUANTITIES_PER_COMPONENT {
+                break;
+            }
+            let encoded = [
+                serde_json::to_value(key.measure),
+                serde_json::to_value(key.direction),
+                serde_json::to_value(key.modality),
+                serde_json::to_value(key.cache),
+                serde_json::to_value(key.purpose),
+                serde_json::to_value(key.scope),
+            ]
+            .map(|v| format!("'{}'", v.unwrap().as_str().unwrap()))
+            .join(",");
+            database.execute_batch(format!("INSERT INTO request_usage_quantity(request_record_id,component_ordinal,quantity_ordinal,measure,direction,modality,cache_kind,purpose,observation_scope,accounting_role,availability,quantity,source) VALUES({id},{},{ordinal},{encoded},'BILLABLE_LEAF','KNOWN',1,'GATEWAY_OBSERVED')", input.ordinal)).await.unwrap();
+            ordinal += 1;
+        }
+        assert_eq!(ordinal, MAX_QUANTITIES_PER_COMPONENT);
+    }
+    let existing = scalar(
+        database,
+        &format!("SELECT COUNT(*) AS value FROM cost_issue WHERE request_record_id={id}"),
+    ) as usize;
+    let first = scalar(
+        database,
+        &format!(
+            "SELECT COALESCE(MAX(issue_ordinal),-1)+1 AS value FROM cost_issue WHERE request_record_id={id} AND component_ordinal={template}"
+        ),
+    );
+    for offset in 0..MAX_COST_ISSUES_V4 - existing {
+        database.execute_batch(format!("INSERT INTO cost_issue(request_record_id,component_ordinal,issue_ordinal,code) VALUES({id},{template},{},'PRICE_UNAVAILABLE')", first + offset as i64)).await.unwrap();
+    }
+    let source = prepare(database, id).await;
+    assert_eq!(source.request.components().len(), 2);
+    assert!(
+        source
+            .request
+            .components()
+            .iter()
+            .all(|c| c.identity().quantities.len() == MAX_QUANTITIES_PER_COMPONENT)
+    );
+    assert!(source.prepared_rows().unwrap().len() <= MAX_OPERATIONS_PREPARED_ROWS);
+    assert!(source.storage_row_count().unwrap() <= MAX_OPERATIONS_STORAGE_ROWS);
+    let facts = immutable_facts(database);
+    ingest_all(database, id).await;
+    assert_eq!(immutable_facts(database), facts);
+    let key_rows = scalar(
+        database,
+        "SELECT COUNT(*) AS value FROM statistics_operations_key",
+    ) as usize;
+    assert!(key_rows <= MAX_OPERATIONS_STORAGE_ROWS);
+    let metric_rows: usize = projection_snapshot(database)
+        .values()
+        .map(|(_, rows)| rows.len())
+        .sum();
+    assert!(metric_rows + key_rows <= MAX_OPERATIONS_METRIC_ROWS);
+    let projection = projection_snapshot(database);
+    ingest_all(database, id).await;
+    assert_eq!(projection_snapshot(database), projection);
+    assert_eq!(immutable_facts(database), facts);
+    assert!(MAX_BATCH_EXPANDED_ROWS >= MAX_SINGLE_REQUEST_EXPANDED_ROWS);
+    // Exercise the sparse identity shape without duplicating the domain oracle.
+    let distinct = (0..MAX_USAGE_COMPONENTS)
+        .map(|index| {
+            let mut input = source.request.components()[index % 2].identity().clone();
+            input.ordinal = index as u16;
+            input.role = if index == 0 {
+                UsageComponentRole::Primary
+            } else {
+                UsageComponentRole::HostedImageTool
+            };
+            for quantity in &mut input.quantities {
+                quantity.component_ordinal = input.ordinal;
+            }
+            input.model.as_mut().unwrap().id = 100 + index as i64;
+            input.provider.as_mut().unwrap().id = 200 + index as i64;
+            OperationsComponent::try_new(input).unwrap()
+        })
+        .collect();
+    let mut sparse = source;
+    sparse.request = OperationsRequest::try_new(
+        sparse.request.dimensions().clone(),
+        distinct,
+        cyder_domain::statistics::self_statistics::SelfStatisticsWalletObservation::Unknown,
+    )
+    .unwrap();
+    assert!(sparse.prepared_rows().unwrap().len() <= MAX_OPERATIONS_PREPARED_ROWS);
+    assert_eq!(sparse.request.components().len(), MAX_USAGE_COMPONENTS);
+    assert!(sparse.storage_row_count().unwrap() <= MAX_OPERATIONS_STORAGE_ROWS);
+    let components = sparse
+        .contribution(selection(
+            OperationsView::Component,
+            OperationsGrouping::Physical,
+        ))
+        .unwrap();
+    assert_eq!(components.groups.len(), MAX_USAGE_COMPONENTS);
+    assert_eq!(components.total.request.counts.total().unwrap(), 1);
+    let mut overfull = sparse.request.components()[0].identity().clone();
+    overfull.quantities.push(overfull.quantities[0]);
+    assert_eq!(
+        OperationsComponent::try_new(overfull),
+        Err(OperationsError::InvalidUsage)
+    );
+    let mut overfull = sparse.request.components().to_vec();
+    let mut extra = overfull[1].identity().clone();
+    extra.ordinal = MAX_USAGE_COMPONENTS as u16;
+    for quantity in &mut extra.quantities {
+        quantity.component_ordinal = extra.ordinal;
+    }
+    overfull.push(OperationsComponent::try_new(extra).unwrap());
+    assert_eq!(
+        OperationsRequest::try_new(
+            sparse.request.dimensions().clone(),
+            overfull,
+            cyder_domain::statistics::self_statistics::SelfStatisticsWalletObservation::Unknown
+        ),
+        Err(OperationsError::InvalidComponents)
+    );
+}
+
 fn immutable_facts(
     database: &TestDatabase,
 ) -> std::collections::BTreeMap<String, (Vec<String>, Vec<String>)> {
@@ -1108,7 +1253,7 @@ async fn migration_rollback(database: &TestDatabase) {
     fixture::start(database).unwrap();
     database.refresh_statistics_schema_boundary();
     assert_eq!(database.statistics_schema_epoch(), 3);
-    assert_eq!(fixture::baseline::markers(database).len(), 25);
+    assert_eq!(fixture::baseline::markers(database).len(), 26);
     let mut after = immutable_facts(database);
     // The successful retry also applies migration 25. Compare every original
     // non-statistics table, and check its exact new notification tables rather
@@ -1227,6 +1372,20 @@ sqlite_case!(
     sqlite_cost_issue_domain_limit_and_safe_snapshot_fingerprint,
     cost_issue_boundary
 );
+sqlite_case!(
+    sqlite_maximum_request_is_independently_ingestible,
+    maximum_request
+);
+
+#[tokio::test]
+#[ignore = "requires isolated loopback PostgreSQL 17 fixture"]
+async fn postgres17_maximum_request_is_independently_ingestible() {
+    let url = fixture::baseline::accounting::dedicated_postgres_url(PG_DATABASE);
+    TestDatabase::reset_dedicated_postgres17_schema(&url, PG_DATABASE, "postgres");
+    let database = TestDatabase::new_postgres(&url).await;
+    maximum_request(&database).await;
+    database.runtime().close_and_drain().await;
+}
 
 sqlite_case!(sqlite_atomic_epoch3_activation_and_restart, activation);
 sqlite_case!(sqlite_actual_wide_sql_carry_borrow_and_errors, numeric_sql);
@@ -1930,69 +2089,6 @@ async fn postgres17_bulk_edge_source_matches_single_source_without_mutations() {
     let database = TestDatabase::new_postgres(&url).await;
     bulk_edge_source(&database).await;
     database.runtime().close_and_drain().await;
-}
-
-fn empty_read(view: OperationsView) -> cyder_database::statistics::StatisticsOperationsTotals {
-    cyder_database::statistics::StatisticsOperationsTotals {
-        totals: OperationsTotals::empty(view),
-        quality: Default::default(),
-        wallet_usd: (view == OperationsView::Request).then(OperationsMoneyTotals::default),
-        invalid_timing_count: 0,
-        upstream_429_count: 0,
-        upstream_availability_failure_count: 0,
-    }
-}
-
-fn range_oracle(
-    sources: &[OperationsProjectionSource],
-    selected: OperationsSelection,
-    range: cyder_domain::statistics::StatisticsRange,
-) -> cyder_database::statistics::StatisticsOperationsTotals {
-    let mut expected = empty_read(selected.view);
-    for source in sources.iter().filter(|s| {
-        range.start_ms <= s.request.dimensions().received_at
-            && s.request.dimensions().received_at < range.end_ms
-    }) {
-        let cell = source.contribution(selected).unwrap().total;
-        if cell.request.counts.total().unwrap() == 0 {
-            continue;
-        }
-        expected
-            .totals
-            .merge(&OperationsTotals {
-                requests: cell.request.counts,
-                component_count: cell.usage.component_count,
-                tokens: cell.usage.tokens,
-                usage: cell.usage.usage,
-                valuation: cell.money.valuation,
-                cost: cell.money.cost,
-                wallet: cell.money.wallet,
-            })
-            .unwrap();
-        let mut quality = cell.request.quality;
-        if selected.filters.status.is_none()
-            && source.request.dimensions().status != RequestRecordStatus::Success
-        {
-            quality = cyder_domain::statistics::quality::OperationsQualityTotals {
-                requests: quality.requests,
-                ..Default::default()
-            };
-        }
-        expected.quality.merge(&quality).unwrap();
-        if let (Some(total), Some(value)) = (&mut expected.wallet_usd, cell.money.wallet_usd) {
-            total.merge(&value).unwrap();
-        }
-        expected.invalid_timing_count +=
-            u64::from(selected.view == OperationsView::Request && source.invalid_timing);
-        expected.upstream_429_count +=
-            u64::from(cell.request.failure.is_some_and(|f| f.upstream_429_proven));
-        expected.upstream_availability_failure_count += u64::from(
-            cell.request
-                .failure
-                .is_some_and(|f| f.upstream_availability_failure),
-        );
-    }
-    expected
 }
 
 async fn exact_edge_reads(database: &TestDatabase) {

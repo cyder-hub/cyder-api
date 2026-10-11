@@ -31,6 +31,7 @@ pub struct StatisticsOperationsNativePlan {
 }
 fn queries(
     query: &StatisticsOperationsQuery,
+    postgres: bool,
 ) -> Result<Vec<(String, String, scope::Scope)>, PersistenceError> {
     let mut result = Vec::new();
     let segments = segments::Segments::query(query);
@@ -110,7 +111,15 @@ fn queries(
     }
     result.push((
         "state".into(),
-        state::SQL.into(),
+        state::page_sql(postgres).into(),
+        scope::Scope {
+            predicate: String::new(),
+            values: vec![],
+        },
+    ));
+    result.push((
+        "projection_status".into(),
+        state::projection_sql(postgres).into(),
         scope::Scope {
             predicate: String::new(),
             values: vec![],
@@ -126,7 +135,8 @@ impl crate::statistics::StatisticsRepository {
         use crate::runtime::{DatabaseWorkload, RuntimeConnection, db_execute as async_db_execute};
         use diesel_async::AsyncConnection;
         query.validate()?;
-        let queries = queries(&query)?;
+        let postgres = database.backend() == crate::runtime::DatabaseBackendKind::Postgres;
+        let queries = queries(&query, postgres)?;
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {

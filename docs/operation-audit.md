@@ -1,6 +1,6 @@
 # Durable operation audit
 
-Management operation records are an append-only durable domain, separate from ordinary best-effort Manager logs and immutable request/financial Evidence. The current SQLite/PostgreSQL migration chain has 25 steps: step 23 adds this domain, step 24 advances rebuildable statistics to epoch 3, and step 25 adds operations notifications. None rewrites source or financial facts.
+Management operation records are an append-only durable domain, separate from ordinary best-effort Manager logs and immutable request/financial Evidence. The current SQLite/PostgreSQL migration chain has 26 steps: step 23 adds this domain, step 24 advances rebuildable statistics to epoch 3, step 25 adds operations notifications, and step 26 initializes the fixed statistics summary while preserving existing projections. None rewrites source or financial facts.
 
 ## Admission, commit and phases
 

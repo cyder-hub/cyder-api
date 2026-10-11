@@ -22,7 +22,7 @@ async fn sqlite_sensitive_content_supported_16_17_18_origins_reach_current_schem
             TestDatabase::new_sqlite_default(&format!("sensitive-origin-{steps}.sqlite")).await;
         fixture::install(&database, steps).await;
         drop(fixture::start(&database).unwrap());
-        assert_eq!(fixture::markers(&database).len(), 25);
+        assert_eq!(fixture::markers(&database).len(), 26);
         assert_eq!(
             fixture::table_count(&database, "user_sensitive_content_policy"),
             0
@@ -70,7 +70,7 @@ fn sqlite_sensitive_content_empty_startup_reaches_current_schema_without_enablin
             .get_result::<Count>(&mut conn)
             .unwrap()
             .count,
-        25
+        26
     );
     assert_eq!(
         diesel::sql_query("SELECT COUNT(*) AS count FROM user_sensitive_content_policy")

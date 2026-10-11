@@ -345,10 +345,10 @@ All million-scale data tests and verification are **SKIPPED_NOT_REQUIRED**. Requ
 
 ### RequestRecord evidence and operations
 
-The current terminal schema uses an ordered 25-step SQLite/PostgreSQL chain.
+The current terminal schema uses an ordered 26-step SQLite/PostgreSQL chain.
 Step 20 adds encrypted User sensitive-content policy and immutable request summaries;
 step 21 adds fixed roles and User-owned TOTP; step 22 rebuilds statistics at epoch 2
-without rewriting source requests, pricing, settlements or wallet ledger facts. Step 23 adds durable operation records; step 24 advances the shared statistics epoch to 3 and adds rebuildable operations projections; step 25 adds operations events, settings and notification delivery. A new database runs the
+without rewriting source requests, pricing, settlements or wallet ledger facts. Step 23 adds durable operation records; step 24 advances the shared statistics epoch to 3 and adds rebuildable operations projections; step 25 adds operations events, settings and notification delivery. Step 26 initializes a fixed 16-shard transactional statistics summary without clearing existing projections or changing epoch 3. See [statistics optimization](docs/operations-statistics-optimization.md) for the bounded batch, upgrade, and measured performance limits. A new database runs the
 full chain; an existing database at a supported contiguous prefix runs its pending
 increments in one outer transaction. The historical R10.2 increment retained Manager authentication,
 all downstream API Keys and their then-current governance state, Provider/Model/Logical/Patch
@@ -577,7 +577,7 @@ for backups, rehearsal, fixed routes, and the rollback boundary. An older
 R2.11 migration also cleared its own historical session format; those old
 tokens are not compatible with the current login flow.
 
-The current paired database chain has **25 steps**. Step 19 introduces User
+The current paired database chain has **26 steps**. Step 19 introduces User
 Groups and the Key-count policy. Existing Users receive no automatic group;
 configure and assign their groups before expecting model access. Retained Key
 ACL rows remain historical evidence and no longer authorize requests. Existing

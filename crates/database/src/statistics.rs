@@ -18,15 +18,29 @@ use crate::{
     runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute},
 };
 
+mod ingest_batch;
+#[cfg(any(test, feature = "test-support"))]
+pub use ingest_batch::StatisticsBatchTestOptions;
+pub use ingest_batch::{
+    StatisticsBatchContinuation, StatisticsBatchControl, StatisticsBatchRequestResult,
+    StatisticsBatchResult,
+};
+pub mod ingest_budget;
+mod ingest_context;
 mod money;
 mod operations_projection;
 mod options;
+pub(crate) use operations_projection::statement::Statement as StatisticsStatement;
 #[cfg(any(test, feature = "test-support"))]
 pub use operations_projection::*;
 mod operations_read;
 pub use operations_read::*;
 mod read;
 mod recovery;
+pub(crate) mod summary;
+pub use summary::StatisticsSummaryInitialization;
+#[cfg(any(test, feature = "test-support"))]
+pub use summary::{StatisticsSummaryStartupProbe, StatisticsSummaryTestOptions};
 mod self_home;
 mod self_projection;
 mod self_usage;
@@ -36,7 +50,10 @@ mod usage;
 mod wide;
 pub use money::{StatisticsMoneyKind, StatisticsMoneyRollup, StatisticsMoneyTotals};
 pub use options::{StatisticsEntityKind, StatisticsEntityOption, StatisticsOptionsPage};
-pub use recovery::{StatisticsPendingItem, StatisticsProjectionStatus, StatisticsRebuildProgress};
+pub use recovery::{
+    StatisticsPendingItem, StatisticsPendingRequest, StatisticsProjectionStatus,
+    StatisticsRebuildProgress, StatisticsRequestCursor,
+};
 pub use self_home::{StatisticsSelfHome, StatisticsSelfTotals};
 pub use snapshot::{
     StatisticsBucketRange, StatisticsMoneyRank, StatisticsMoneyRankCoverage,
@@ -210,7 +227,7 @@ impl From<RequestRollupRow> for StatisticsRequestRollup {
     }
 }
 
-#[derive(QueryableByName)]
+#[derive(Clone, QueryableByName)]
 struct RequestSourceRow {
     #[diesel(sql_type = BigInt)]
     record_id: i64,
@@ -472,78 +489,208 @@ impl StatisticsRepository {
                 "invalid statistics ingest identity".into(),
             )));
         }
-        let statistics_epoch = statistics_epoch(database);
-        database.run_projection_db(move |connection| Box::pin(async move {
-            let postgres = matches!(&*connection, crate::runtime::RuntimeConnection::Postgres(_));
-            async_db_execute!(connection as conn, no_models, write_transaction(PersistenceError), async move |conn| {
-                    if statistics_epoch == crate::statistics::STATISTICS_SCHEMA_EPOCH {crate::statistics::lock_projection_source(conn,request_record_id,postgres).await?;}
-                    let mut source = diesel_async::RunQueryDsl::get_result::<RequestSourceRow>(diesel::sql_query("SELECT record_id,api_key_id,downstream_protocol,operation,status,received_at,total_duration_ms,first_token_after_ms,evidence_content_sha256 FROM request_record WHERE record_id=$1").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
-                    if source.record_id != request_record_id || source.received_at < 0 || (statistics_epoch < STATISTICS_SCHEMA_EPOCH && (source.total_duration_ms < 0 || source.first_token_after_ms.is_some_and(|v| v < 0))) {
-                        return Err(PersistenceError::DatabaseFatal(Some("invalid request timing for statistics".into())));
-                    }
-                    let claimed = diesel_async::RunQueryDsl::execute(diesel::sql_query(format!("UPDATE statistics_ingest_state SET status='INGESTED',ingested_at=$1 WHERE request_record_id=$2 AND family='REQUEST' AND amount_kind='NONE' AND schema_epoch={statistics_epoch} AND status='PENDING' AND source_fingerprint=$3")).bind::<BigInt,_>(ingested_at).bind::<BigInt,_>(request_record_id).bind::<Binary,_>(&source.evidence_content_sha256), &mut *conn).await.map_err(PersistenceError::from)?;
-                    let inserted = if claimed > 0 { claimed } else {
-                        diesel_async::RunQueryDsl::execute(diesel::sql_query(format!("INSERT INTO statistics_ingest_state(request_record_id,family,amount_kind,schema_epoch,source_fingerprint,status,ingested_at) VALUES($1,'REQUEST','NONE',{statistics_epoch},$2,'INGESTED',$3) ON CONFLICT(request_record_id,family,amount_kind,schema_epoch) DO NOTHING")).bind::<BigInt,_>(request_record_id).bind::<Binary,_>(&source.evidence_content_sha256).bind::<BigInt,_>(ingested_at), &mut *conn).await.map_err(PersistenceError::from)?
-                    };
-                    if inserted == 0 {
-                        let existing = diesel_async::RunQueryDsl::get_result::<FingerprintRow>(diesel::sql_query(format!("SELECT source_fingerprint FROM statistics_ingest_state WHERE request_record_id=$1 AND family='REQUEST' AND amount_kind='NONE' AND schema_epoch={statistics_epoch}")).bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
-                        return if existing.source_fingerprint == source.evidence_content_sha256 { Ok(StatisticsIngestOutcome::Existing) }
-                            else { Err(PersistenceError::DatabaseDup(Some("statistics request source fingerprint conflict".into()))) };
-                    }
-                    let mut duration_count = 1_i64;
-                    if statistics_epoch == STATISTICS_SCHEMA_EPOCH {
-                        let operations = operations_projection::load(conn, request_record_id).await?;
-                        operations_projection::write_request(conn, &operations, ingested_at).await?;
-                        let duration = operations.quality.total_duration.histogram.snapshot().min_ms;
-                        duration_count = i64::from(duration.is_some());
-                        source.total_duration_ms = duration.map(i64::try_from).transpose().map_err(|_|operations_projection::integrity("duration overflow"))?.unwrap_or(0);
-                        source.first_token_after_ms = operations.quality.ttft.histogram.snapshot().min_ms.map(i64::try_from).transpose().map_err(|_|operations_projection::integrity("TTFT overflow"))?;
-                    }
-                    if statistics_epoch >= 2 {
-                        let personal = self_projection::load_source(conn, request_record_id).await?;
-                        self_projection::write_delta(conn, &personal, personal.request_delta()?, ingested_at).await?;
-                    }
-                    let components = diesel_async::RunQueryDsl::load::<ComponentPolicyRow>(diesel::sql_query("SELECT e.component_ordinal,e.provider_id,e.model_id,pv.name AS provider_name,e.public_name AS model_name,c.billing_mode FROM request_execution_component e JOIN provider_version pv ON pv.id=e.provider_version_id LEFT JOIN cost_component c ON c.request_record_id=e.request_record_id AND c.component_ordinal=e.component_ordinal WHERE e.request_record_id=$1 ORDER BY e.component_ordinal").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
-                    let mut scopes: BTreeMap<(&'static str,i64),(String,PolicySignature)> = BTreeMap::new();
-                    scopes.insert(("GLOBAL",0),("All requests".into(),PolicySignature::default()));
-                    for component in components {
-                        if component.component_ordinal < 0 { return Err(PersistenceError::DatabaseFatal(Some("invalid component ordinal for statistics".into()))); }
-                        let policy = component.billing_mode.as_deref().map(RetainedAccountingPolicy::from_storage).transpose()
-                            .map_err(|_| PersistenceError::DatabaseFatal(Some("invalid retained statistics policy".into())))?;
-                        for (scope_type,scope_id,label) in [
-                            ("GLOBAL",0,"All requests".to_string()),
-                            ("PROVIDER",component.provider_id,component.provider_name),
-                            ("MODEL",component.model_id,component.model_name),
-                        ] {
-                            let entry = scopes.entry((scope_type,scope_id)).or_insert_with(|| (label,PolicySignature::default()));
-                            if let Some(policy) = policy { entry.1.add(policy); }
-                        }
-                    }
-                    let (success,error,cancelled) = match source.status.as_str() {
-                        "SUCCESS" => (1_i64,0_i64,0_i64),
-                        "ERROR" => (0,1,0),
-                        "CANCELLED" => (0,0,1),
-                        _ => return Err(PersistenceError::DatabaseFatal(Some("unknown terminal statistics status".into()))),
-                    };
-                    let minute = source.received_at - source.received_at.rem_euclid(60_000);
-                    let day = source.received_at - source.received_at.rem_euclid(86_400_000);
-                    for ((scope_type,scope_id),(label,signature)) in scopes {
-                        for (table,bucket) in [("statistics_request_minute",minute),("statistics_request_day",day)] {
-                            let query = format!("INSERT INTO {table}(bucket_start_ms,scope_type,scope_id,api_key_id,protocol,operation,policy_signature,request_count,success_count,error_count,cancelled_count,duration_sum_ms,duration_count,ttft_sum_ms,ttft_count,scope_label,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,1,$8,$9,$10,$11,$12,$13,$14,$15,$16,$16) ON CONFLICT(bucket_start_ms,scope_type,scope_id,api_key_id,protocol,operation,policy_signature) DO UPDATE SET request_count={table}.request_count+excluded.request_count,success_count={table}.success_count+excluded.success_count,error_count={table}.error_count+excluded.error_count,cancelled_count={table}.cancelled_count+excluded.cancelled_count,duration_sum_ms={table}.duration_sum_ms+excluded.duration_sum_ms,duration_count={table}.duration_count+excluded.duration_count,ttft_sum_ms={table}.ttft_sum_ms+excluded.ttft_sum_ms,ttft_count={table}.ttft_count+excluded.ttft_count,updated_at=excluded.updated_at");
-                            diesel_async::RunQueryDsl::execute(diesel::sql_query(query)
-                                .bind::<BigInt,_>(bucket).bind::<Text,_>(scope_type).bind::<BigInt,_>(scope_id)
-                                .bind::<BigInt,_>(source.api_key_id).bind::<Text,_>(&source.downstream_protocol)
-                                .bind::<Text,_>(&source.operation).bind::<BigInt,_>(i64::from(signature.bits()))
-                                .bind::<BigInt,_>(success).bind::<BigInt,_>(error).bind::<BigInt,_>(cancelled)
-                                .bind::<BigInt,_>(source.total_duration_ms).bind::<BigInt,_>(duration_count).bind::<BigInt,_>(source.first_token_after_ms.unwrap_or(0))
-                                .bind::<BigInt,_>(i64::from(source.first_token_after_ms.is_some())).bind::<Text,_>(&label)
-                                .bind::<BigInt,_>(ingested_at), &mut *conn).await.map_err(PersistenceError::from)?;
-                        }
-                    }
-                    diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE statistics_lifetime SET request_count=request_count+1,success_count=success_count+$1,error_count=error_count+$2,cancelled_count=cancelled_count+$3,updated_at=$4 WHERE id=1")
-                        .bind::<BigInt,_>(success).bind::<BigInt,_>(error).bind::<BigInt,_>(cancelled).bind::<BigInt,_>(ingested_at), &mut *conn).await.map_err(PersistenceError::from)?;
-                    Ok(StatisticsIngestOutcome::Inserted)
-                })
-        })).await
+        ingest_batch::ingest_selected(
+            database,
+            request_record_id,
+            ingest_batch::Family::Request,
+            ingested_at,
+        )
+        .await
+    }
+    pub(in crate::statistics) async fn ingest_request_on_connection<C>(
+        conn: &mut C,
+        context: &mut ingest_context::IngestContext,
+        ingested_at: i64,
+    ) -> Result<StatisticsIngestOutcome, PersistenceError>
+    where
+        C: diesel_async::AsyncConnection + Send,
+        C::Backend: 'static
+            + diesel::backend::DieselReserveSpecialization
+            + diesel::sql_types::HasSqlType<diesel::sql_types::BigInt>
+            + diesel::sql_types::HasSqlType<diesel::sql_types::Text>
+            + diesel::sql_types::HasSqlType<diesel::sql_types::Binary>
+            + diesel::sql_types::HasSqlType<diesel::sql_types::Bool>,
+        i64: diesel::deserialize::FromSql<diesel::sql_types::BigInt, C::Backend>
+            + diesel::serialize::ToSql<diesel::sql_types::BigInt, C::Backend>,
+        String: diesel::deserialize::FromSql<diesel::sql_types::Text, C::Backend>
+            + diesel::serialize::ToSql<diesel::sql_types::Text, C::Backend>,
+        str: diesel::serialize::ToSql<diesel::sql_types::Text, C::Backend>,
+        Vec<u8>: diesel::deserialize::FromSql<diesel::sql_types::Binary, C::Backend>
+            + diesel::serialize::ToSql<diesel::sql_types::Binary, C::Backend>,
+        bool: diesel::deserialize::FromSql<diesel::sql_types::Bool, C::Backend>
+            + diesel::serialize::ToSql<diesel::sql_types::Bool, C::Backend>,
+    {
+        let request_record_id = context.request_record_id();
+        let statistics_epoch = context.statistics_epoch();
+        let mut source = context.request(conn).await?;
+        if source.record_id != request_record_id
+            || source.received_at < 0
+            || (statistics_epoch < STATISTICS_SCHEMA_EPOCH
+                && (source.total_duration_ms < 0
+                    || source.first_token_after_ms.is_some_and(|v| v < 0)))
+        {
+            return Err(PersistenceError::DatabaseFatal(Some(
+                "invalid request timing for statistics".into(),
+            )));
+        }
+        if let Some(outcome) = context.check_marker(
+            "REQUEST",
+            "NONE",
+            &source.evidence_content_sha256,
+            &source.evidence_content_sha256,
+        )? {
+            return Ok(outcome);
+        }
+        crate::statistics::ingest_batch::check_budget()?;
+        let claimed = diesel_async::RunQueryDsl::execute(diesel::sql_query(format!("UPDATE statistics_ingest_state SET status='INGESTED',ingested_at=$1 WHERE request_record_id=$2 AND family='REQUEST' AND amount_kind='NONE' AND schema_epoch={statistics_epoch} AND status='PENDING' AND source_fingerprint=$3")).bind::<BigInt,_>(ingested_at).bind::<BigInt,_>(request_record_id).bind::<Binary,_>(&source.evidence_content_sha256), &mut *conn).await.map_err(PersistenceError::from)?;
+        let inserted = if claimed > 0 {
+            claimed
+        } else {
+            crate::statistics::ingest_batch::check_budget()?;
+            diesel_async::RunQueryDsl::execute(diesel::sql_query(format!("INSERT INTO statistics_ingest_state(request_record_id,family,amount_kind,schema_epoch,source_fingerprint,status,ingested_at) VALUES($1,'REQUEST','NONE',{statistics_epoch},$2,'INGESTED',$3) ON CONFLICT(request_record_id,family,amount_kind,schema_epoch) DO NOTHING")).bind::<BigInt,_>(request_record_id).bind::<Binary,_>(&source.evidence_content_sha256).bind::<BigInt,_>(ingested_at), &mut *conn).await.map_err(PersistenceError::from)?
+        };
+        if inserted == 0 {
+            crate::statistics::ingest_batch::check_budget()?;
+            let existing = diesel_async::RunQueryDsl::get_result::<FingerprintRow>(diesel::sql_query(format!("SELECT source_fingerprint FROM statistics_ingest_state WHERE request_record_id=$1 AND family='REQUEST' AND amount_kind='NONE' AND schema_epoch={statistics_epoch}")).bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
+            return if existing.source_fingerprint == source.evidence_content_sha256 {
+                Ok(StatisticsIngestOutcome::Existing)
+            } else {
+                Err(PersistenceError::DatabaseDup(Some(
+                    "statistics request source fingerprint conflict".into(),
+                )))
+            };
+        }
+        let mut duration_count = 1_i64;
+        if statistics_epoch == STATISTICS_SCHEMA_EPOCH {
+            let operations = context.operations(conn).await?;
+            operations_projection::write_request(conn, operations, ingested_at).await?;
+            let duration = operations
+                .source()
+                .quality
+                .total_duration
+                .histogram
+                .snapshot()
+                .min_ms;
+            duration_count = i64::from(duration.is_some());
+            source.total_duration_ms = duration
+                .map(i64::try_from)
+                .transpose()
+                .map_err(|_| operations_projection::integrity("duration overflow"))?
+                .unwrap_or(0);
+            source.first_token_after_ms = operations
+                .source()
+                .quality
+                .ttft
+                .histogram
+                .snapshot()
+                .min_ms
+                .map(i64::try_from)
+                .transpose()
+                .map_err(|_| operations_projection::integrity("TTFT overflow"))?;
+        }
+        if statistics_epoch >= 2 {
+            let personal = context.personal(conn).await?;
+            self_projection::write_delta(conn, &personal, personal.request_delta()?, ingested_at)
+                .await?;
+        }
+        crate::statistics::ingest_batch::check_budget()?;
+        let components = diesel_async::RunQueryDsl::load::<ComponentPolicyRow>(diesel::sql_query("SELECT e.component_ordinal,e.provider_id,e.model_id,pv.name AS provider_name,e.public_name AS model_name,c.billing_mode FROM request_execution_component e JOIN provider_version pv ON pv.id=e.provider_version_id LEFT JOIN cost_component c ON c.request_record_id=e.request_record_id AND c.component_ordinal=e.component_ordinal WHERE e.request_record_id=$1 ORDER BY e.component_ordinal").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
+        let mut scopes: BTreeMap<(&'static str, i64), (String, PolicySignature)> = BTreeMap::new();
+        scopes.insert(
+            ("GLOBAL", 0),
+            ("All requests".into(), PolicySignature::default()),
+        );
+        for component in components {
+            if component.component_ordinal < 0 {
+                return Err(PersistenceError::DatabaseFatal(Some(
+                    "invalid component ordinal for statistics".into(),
+                )));
+            }
+            let policy = component
+                .billing_mode
+                .as_deref()
+                .map(RetainedAccountingPolicy::from_storage)
+                .transpose()
+                .map_err(|_| {
+                    PersistenceError::DatabaseFatal(Some(
+                        "invalid retained statistics policy".into(),
+                    ))
+                })?;
+            for (scope_type, scope_id, label) in [
+                ("GLOBAL", 0, "All requests".to_string()),
+                ("PROVIDER", component.provider_id, component.provider_name),
+                ("MODEL", component.model_id, component.model_name),
+            ] {
+                let entry = scopes
+                    .entry((scope_type, scope_id))
+                    .or_insert_with(|| (label, PolicySignature::default()));
+                if let Some(policy) = policy {
+                    entry.1.add(policy);
+                }
+            }
+        }
+        let (success, error, cancelled) = match source.status.as_str() {
+            "SUCCESS" => (1_i64, 0_i64, 0_i64),
+            "ERROR" => (0, 1, 0),
+            "CANCELLED" => (0, 0, 1),
+            _ => {
+                return Err(PersistenceError::DatabaseFatal(Some(
+                    "unknown terminal statistics status".into(),
+                )));
+            }
+        };
+        let minute = source.received_at - source.received_at.rem_euclid(60_000);
+        let day = source.received_at - source.received_at.rem_euclid(86_400_000);
+        for ((scope_type, scope_id), (label, signature)) in scopes {
+            for (table, bucket) in [
+                ("statistics_request_minute", minute),
+                ("statistics_request_day", day),
+            ] {
+                use ingest_batch::accumulator::{Metadata, Row, Value};
+                Row::new(
+                    table,
+                    vec![
+                        ("bucket_start_ms", Value::Integer(bucket)),
+                        ("scope_type", Value::Text(scope_type.into())),
+                        ("scope_id", Value::Integer(scope_id)),
+                        ("api_key_id", Value::Integer(source.api_key_id)),
+                        ("protocol", Value::Text(source.downstream_protocol.clone())),
+                        ("operation", Value::Text(source.operation.clone())),
+                        (
+                            "policy_signature",
+                            Value::Integer(i64::from(signature.bits())),
+                        ),
+                    ],
+                    vec![
+                        ("request_count", 1),
+                        ("success_count", success),
+                        ("error_count", error),
+                        ("cancelled_count", cancelled),
+                        ("duration_sum_ms", source.total_duration_ms),
+                        ("duration_count", duration_count),
+                        ("ttft_sum_ms", source.first_token_after_ms.unwrap_or(0)),
+                        (
+                            "ttft_count",
+                            i64::from(source.first_token_after_ms.is_some()),
+                        ),
+                    ],
+                    vec![],
+                    Metadata::Legacy {
+                        label: Some(label.clone()),
+                        created: ingested_at,
+                        updated: ingested_at,
+                    },
+                )?
+                .apply(conn)
+                .await?;
+            }
+        }
+        ingest_batch::accumulator::lifetime(
+            conn,
+            [1, success, error, cancelled, 0, 0, 0, 0, 0, 0, 0],
+            ingested_at,
+        )
+        .await?;
+        Ok(StatisticsIngestOutcome::Inserted)
     }
 }

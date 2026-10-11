@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 
 use super::{OperationsProjectionCell, OperationsProjectionSource, PersistenceError, integrity};
 
-pub(super) const KEY_NUMERIC: [&str; 12] = [
+pub(in crate::statistics) const KEY_NUMERIC: [&str; 12] = [
     "bucket_width_ms",
     "bucket_start_ms",
     "group_id",
@@ -21,7 +21,7 @@ pub(super) const KEY_NUMERIC: [&str; 12] = [
     "model_filter",
     "provider_filter",
 ];
-pub(super) const KEY_TEXT: [&str; 12] = [
+pub(in crate::statistics) const KEY_TEXT: [&str; 12] = [
     "view",
     "storage_mode",
     "group_kind",
@@ -35,7 +35,7 @@ pub(super) const KEY_TEXT: [&str; 12] = [
     "traffic_source",
     "failure_category",
 ];
-pub(super) const LABELS: [&str; 6] = [
+pub(in crate::statistics) const LABELS: [&str; 6] = [
     "user_name",
     "key_name",
     "primary_name",
@@ -63,6 +63,30 @@ pub(super) struct Row {
     pub label_received_at: i64,
     pub label_record_id: i64,
     pub cell: OperationsProjectionCell,
+    pub selection: OperationsSelection,
+    pub group: Option<OperationsGroup>,
+}
+
+impl Row {
+    /// Fold labels in input order for the later batch key accumulator. SQL and
+    /// this reducer share strict (received_at, record_id) ordering and COALESCE.
+    pub(super) fn merge_key_labels(&mut self, incoming: &Self) -> Result<(), PersistenceError> {
+        if self.key.numbers != incoming.key.numbers || self.key.text != incoming.key.text {
+            return Err(integrity("cannot merge different operation keys"));
+        }
+        if (incoming.label_received_at, incoming.label_record_id)
+            > (self.label_received_at, self.label_record_id)
+        {
+            for (current, next) in self.labels.iter_mut().zip(&incoming.labels) {
+                if let Some(next) = next {
+                    *current = Some(next.clone());
+                }
+            }
+            self.label_received_at = incoming.label_received_at;
+            self.label_record_id = incoming.label_record_id;
+        }
+        Ok(())
+    }
 }
 
 fn wire<T: Serialize>(value: T) -> Result<String, PersistenceError> {
@@ -156,6 +180,18 @@ pub(super) fn rows(source: &OperationsProjectionSource) -> Result<Vec<Row>, Pers
                 .and_then(|m| m.name.clone())
         };
         result.push(Row {
+            selection: OperationsSelection {
+                view: key.view,
+                grouping: key.grouping.unwrap_or(OperationsGrouping::Physical),
+                money_metric: OperationsMoneyMetric::Valuation,
+                filters: OperationsFilters {
+                    physical_model_id: key.component_model_filter,
+                    provider_id: key.component_provider_filter,
+                    channel_api: key.component_api_filter,
+                    ..Default::default()
+                },
+            },
+            group: key.group,
             key: storage_key,
             labels: [
                 dimensions.user.as_ref().and_then(|u| u.name.clone()),

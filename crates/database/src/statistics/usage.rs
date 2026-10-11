@@ -10,8 +10,7 @@ use diesel::{
 
 use super::{
     ComponentPolicyRow, DatabaseRuntime, DatabaseWorkload, FingerprintRow, PersistenceError,
-    ReadScope, RequestSourceRow, StatisticsIngestOutcome, StatisticsRepository, async_db_execute,
-    read::ReadPlan, statistics_epoch,
+    ReadScope, StatisticsIngestOutcome, StatisticsRepository, async_db_execute, read::ReadPlan,
 };
 
 fn personal_tokens(leaves: &[UsageLeafRow]) -> Result<TokenTotals, PersistenceError> {
@@ -359,36 +358,6 @@ pub(super) const USAGE_NUMERIC_COLUMNS: [&str; 15] = [
     "cache_ratio_valid_count",
 ];
 
-fn usage_upsert_sql(table: &str) -> String {
-    let columns = [
-        "bucket_start_ms",
-        "scope_type",
-        "scope_id",
-        "api_key_id",
-        "protocol",
-        "operation",
-        "policy",
-    ]
-    .into_iter()
-    .chain(USAGE_NUMERIC_COLUMNS)
-    .chain(["created_at", "updated_at"])
-    .collect::<Vec<_>>()
-    .join(",");
-    let values = (1..=24)
-        .map(|index| format!("${index}"))
-        .collect::<Vec<_>>()
-        .join(",");
-    let updates = USAGE_NUMERIC_COLUMNS
-        .into_iter()
-        .map(|column| format!("{column}={table}.{column}+excluded.{column}"))
-        .chain(["updated_at=excluded.updated_at".into()])
-        .collect::<Vec<_>>()
-        .join(",");
-    format!(
-        "INSERT INTO {table}({columns}) VALUES({values}) ON CONFLICT(bucket_start_ms,scope_type,scope_id,api_key_id,protocol,operation,policy) DO UPDATE SET {updates}"
-    )
-}
-
 async fn sum_usage_rollups(
     database: &DatabaseRuntime,
     from_ms: i64,
@@ -545,7 +514,6 @@ pub(super) fn usage_trend_leaf_totals(
         .map(|(index, rows)| Ok((index, partial_usage_totals(rows)?)))
         .collect()
 }
-
 impl StatisticsRepository {
     pub async fn usage_exact_totals(
         database: &DatabaseRuntime,
@@ -632,77 +600,179 @@ impl StatisticsRepository {
                 "invalid statistics usage ingest identity".into(),
             )));
         }
-        let statistics_epoch = statistics_epoch(database);
-        database.run_projection_db(move |connection| Box::pin(async move {
-            let postgres = matches!(&*connection, crate::runtime::RuntimeConnection::Postgres(_));
-            async_db_execute!(connection as conn, no_models, write_transaction(PersistenceError), async move |conn| {
-                    if statistics_epoch == crate::statistics::STATISTICS_SCHEMA_EPOCH {crate::statistics::lock_projection_source(conn,request_record_id,postgres).await?;}
-                    let source = diesel_async::RunQueryDsl::get_result::<RequestSourceRow>(diesel::sql_query("SELECT record_id,api_key_id,downstream_protocol,operation,status,received_at,total_duration_ms,first_token_after_ms,evidence_content_sha256 FROM request_record WHERE record_id=$1").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
-                    let claimed = diesel_async::RunQueryDsl::execute(diesel::sql_query(format!("UPDATE statistics_ingest_state SET status='INGESTED',ingested_at=$1 WHERE request_record_id=$2 AND family='USAGE' AND amount_kind='NONE' AND schema_epoch={statistics_epoch} AND status='PENDING' AND source_fingerprint=$3")).bind::<BigInt,_>(ingested_at).bind::<BigInt,_>(request_record_id).bind::<Binary,_>(&source.evidence_content_sha256), &mut *conn).await.map_err(PersistenceError::from)?;
-                    let inserted = if claimed > 0 { claimed } else {
-                        diesel_async::RunQueryDsl::execute(diesel::sql_query(format!("INSERT INTO statistics_ingest_state(request_record_id,family,amount_kind,schema_epoch,source_fingerprint,status,ingested_at) VALUES($1,'USAGE','NONE',{statistics_epoch},$2,'INGESTED',$3) ON CONFLICT(request_record_id,family,amount_kind,schema_epoch) DO NOTHING")).bind::<BigInt,_>(request_record_id).bind::<Binary,_>(&source.evidence_content_sha256).bind::<BigInt,_>(ingested_at), &mut *conn).await.map_err(PersistenceError::from)?
-                    };
-                    if inserted == 0 {
-                        let existing = diesel_async::RunQueryDsl::get_result::<FingerprintRow>(diesel::sql_query(format!("SELECT source_fingerprint FROM statistics_ingest_state WHERE request_record_id=$1 AND family='USAGE' AND amount_kind='NONE' AND schema_epoch={statistics_epoch}")).bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
-                        return if existing.source_fingerprint == source.evidence_content_sha256 { Ok(StatisticsIngestOutcome::Existing) }
-                            else { Err(PersistenceError::DatabaseDup(Some("statistics usage source fingerprint conflict".into()))) };
-                    }
-                    if statistics_epoch == super::STATISTICS_SCHEMA_EPOCH {let operations=super::operations_projection::load(conn,request_record_id).await?;super::operations_projection::write_usage(conn,&operations,ingested_at).await?;}
-                    let components = diesel_async::RunQueryDsl::load::<ComponentPolicyRow>(diesel::sql_query("SELECT e.component_ordinal,e.provider_id,e.model_id,p.current_name AS provider_name,e.public_name AS model_name,c.billing_mode FROM request_execution_component e JOIN provider p ON p.id=e.provider_id LEFT JOIN cost_component c ON c.request_record_id=e.request_record_id AND c.component_ordinal=e.component_ordinal WHERE e.request_record_id=$1 ORDER BY e.component_ordinal").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
-                    let leaves = diesel_async::RunQueryDsl::load::<UsageLeafRow>(diesel::sql_query("SELECT component_ordinal,direction,cache_kind,availability,quantity FROM request_usage_quantity WHERE request_record_id=$1 AND measure='TOKEN' AND modality='TEXT' AND purpose='STANDARD' AND observation_scope='COMPONENT' AND accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') ORDER BY component_ordinal,quantity_ordinal").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
-                    if statistics_epoch >= 2 {
-                        let personal = super::self_projection::load_source(conn, request_record_id).await?;
-                        let delta = super::self_projection::usage_delta(personal_tokens(&leaves)?);
-                        super::self_projection::write_delta(conn, &personal, delta, ingested_at).await?;
-                    }
-                    let mut by_component: BTreeMap<i64,ComponentLeaves> = BTreeMap::new();
-                    for row in leaves {
-                        by_component.entry(row.component_ordinal).or_default().add(row)?;
-                    }
-                    let mut by_scope: BTreeMap<(&'static str,i64,String),TokenTotals> = BTreeMap::new();
-                    let mut lifetime = TokenTotals::default();
-                    for component in components {
-                        let Some(leaves) = by_component.remove(&component.component_ordinal) else { continue; };
-                        let totals = leaves.totals()?;
-                        lifetime.merge(totals).map_err(arithmetic)?;
-                        let policy = component.billing_mode.unwrap_or_else(|| "NO_POLICY".into());
-                        for (scope_type,scope_id) in [("GLOBAL",0),("PROVIDER",component.provider_id),("MODEL",component.model_id)] {
-                            by_scope.entry((scope_type,scope_id,policy.clone())).or_default().merge(totals).map_err(arithmetic)?;
-                        }
-                    }
-                    if !by_component.is_empty() {
-                        return Err(PersistenceError::DatabaseFatal(Some("orphan token component for statistics".into())));
-                    }
-                    let minute = source.received_at - source.received_at.rem_euclid(60_000);
-                    let day = source.received_at - source.received_at.rem_euclid(86_400_000);
-                    for ((scope_type,scope_id,policy),totals) in by_scope {
-                        let values = [
-                            amount(totals.uncached_input.known_sum)?,count(totals.uncached_input.known_samples)?,count(totals.uncached_input.unknown_samples)?,
-                            amount(totals.cache_write_input.known_sum)?,count(totals.cache_write_input.known_samples)?,count(totals.cache_write_input.unknown_samples)?,
-                            amount(totals.cache_read_input.known_sum)?,count(totals.cache_read_input.known_samples)?,count(totals.cache_read_input.unknown_samples)?,
-                            amount(totals.output.known_sum)?,count(totals.output.known_samples)?,count(totals.output.unknown_samples)?,
-                            amount(totals.cache_ratio.read_tokens)?,amount(totals.cache_ratio.total_input_tokens)?,count(totals.cache_ratio.valid_components)?,
-                        ];
-                        for (table,bucket) in [("statistics_usage_minute",minute),("statistics_usage_day",day)] {
-                            diesel_async::RunQueryDsl::execute(diesel::sql_query(usage_upsert_sql(table))
-                                .bind::<BigInt,_>(bucket).bind::<Text,_>(scope_type).bind::<BigInt,_>(scope_id)
-                                .bind::<BigInt,_>(source.api_key_id).bind::<Text,_>(&source.downstream_protocol)
-                                .bind::<Text,_>(&source.operation).bind::<Text,_>(&policy)
-                                .bind::<BigInt,_>(values[0]).bind::<BigInt,_>(values[1]).bind::<BigInt,_>(values[2])
-                                .bind::<BigInt,_>(values[3]).bind::<BigInt,_>(values[4]).bind::<BigInt,_>(values[5])
-                                .bind::<BigInt,_>(values[6]).bind::<BigInt,_>(values[7]).bind::<BigInt,_>(values[8])
-                                .bind::<BigInt,_>(values[9]).bind::<BigInt,_>(values[10]).bind::<BigInt,_>(values[11])
-                                .bind::<BigInt,_>(values[12]).bind::<BigInt,_>(values[13]).bind::<BigInt,_>(values[14])
-                                .bind::<BigInt,_>(ingested_at).bind::<BigInt,_>(ingested_at), &mut *conn).await.map_err(PersistenceError::from)?;
-                        }
-                    }
-                    diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE statistics_lifetime SET uncached_input_sum=uncached_input_sum+$1,cache_write_input_sum=cache_write_input_sum+$2,cache_read_input_sum=cache_read_input_sum+$3,output_sum=output_sum+$4,cache_ratio_read_sum=cache_ratio_read_sum+$5,cache_ratio_input_sum=cache_ratio_input_sum+$6,cache_ratio_valid_count=cache_ratio_valid_count+$7,updated_at=$8 WHERE id=1")
-                        .bind::<BigInt,_>(amount(lifetime.uncached_input.known_sum)?).bind::<BigInt,_>(amount(lifetime.cache_write_input.known_sum)?)
-                        .bind::<BigInt,_>(amount(lifetime.cache_read_input.known_sum)?).bind::<BigInt,_>(amount(lifetime.output.known_sum)?)
-                        .bind::<BigInt,_>(amount(lifetime.cache_ratio.read_tokens)?).bind::<BigInt,_>(amount(lifetime.cache_ratio.total_input_tokens)?)
-                        .bind::<BigInt,_>(count(lifetime.cache_ratio.valid_components)?).bind::<BigInt,_>(ingested_at), &mut *conn).await.map_err(PersistenceError::from)?;
-                    Ok(StatisticsIngestOutcome::Inserted)
-                })
-        })).await
+        super::ingest_batch::ingest_selected(
+            database,
+            request_record_id,
+            super::ingest_batch::Family::Usage,
+            ingested_at,
+        )
+        .await
+    }
+    pub(super) async fn ingest_usage_on_connection<C>(
+        conn: &mut C,
+        context: &mut super::ingest_context::IngestContext,
+        ingested_at: i64,
+    ) -> Result<StatisticsIngestOutcome, PersistenceError>
+    where
+        C: diesel_async::AsyncConnection + Send,
+        C::Backend: 'static
+            + diesel::backend::DieselReserveSpecialization
+            + diesel::sql_types::HasSqlType<diesel::sql_types::BigInt>
+            + diesel::sql_types::HasSqlType<diesel::sql_types::Text>
+            + diesel::sql_types::HasSqlType<diesel::sql_types::Binary>
+            + diesel::sql_types::HasSqlType<diesel::sql_types::Bool>,
+        i64: diesel::deserialize::FromSql<diesel::sql_types::BigInt, C::Backend>
+            + diesel::serialize::ToSql<diesel::sql_types::BigInt, C::Backend>,
+        String: diesel::deserialize::FromSql<diesel::sql_types::Text, C::Backend>
+            + diesel::serialize::ToSql<diesel::sql_types::Text, C::Backend>,
+        str: diesel::serialize::ToSql<diesel::sql_types::Text, C::Backend>,
+        Vec<u8>: diesel::deserialize::FromSql<diesel::sql_types::Binary, C::Backend>
+            + diesel::serialize::ToSql<diesel::sql_types::Binary, C::Backend>,
+        bool: diesel::deserialize::FromSql<diesel::sql_types::Bool, C::Backend>
+            + diesel::serialize::ToSql<diesel::sql_types::Bool, C::Backend>,
+    {
+        let request_record_id = context.request_record_id();
+        let statistics_epoch = context.statistics_epoch();
+        let source = context.request(conn).await?;
+        if let Some(outcome) = context.check_marker(
+            "USAGE",
+            "NONE",
+            &source.evidence_content_sha256,
+            &source.evidence_content_sha256,
+        )? {
+            return Ok(outcome);
+        }
+        crate::statistics::ingest_batch::check_budget()?;
+        let claimed = diesel_async::RunQueryDsl::execute(diesel::sql_query(format!("UPDATE statistics_ingest_state SET status='INGESTED',ingested_at=$1 WHERE request_record_id=$2 AND family='USAGE' AND amount_kind='NONE' AND schema_epoch={statistics_epoch} AND status='PENDING' AND source_fingerprint=$3")).bind::<BigInt,_>(ingested_at).bind::<BigInt,_>(request_record_id).bind::<Binary,_>(&source.evidence_content_sha256), &mut *conn).await.map_err(PersistenceError::from)?;
+        let inserted = if claimed > 0 {
+            claimed
+        } else {
+            crate::statistics::ingest_batch::check_budget()?;
+            diesel_async::RunQueryDsl::execute(diesel::sql_query(format!("INSERT INTO statistics_ingest_state(request_record_id,family,amount_kind,schema_epoch,source_fingerprint,status,ingested_at) VALUES($1,'USAGE','NONE',{statistics_epoch},$2,'INGESTED',$3) ON CONFLICT(request_record_id,family,amount_kind,schema_epoch) DO NOTHING")).bind::<BigInt,_>(request_record_id).bind::<Binary,_>(&source.evidence_content_sha256).bind::<BigInt,_>(ingested_at), &mut *conn).await.map_err(PersistenceError::from)?
+        };
+        if inserted == 0 {
+            crate::statistics::ingest_batch::check_budget()?;
+            let existing = diesel_async::RunQueryDsl::get_result::<FingerprintRow>(diesel::sql_query(format!("SELECT source_fingerprint FROM statistics_ingest_state WHERE request_record_id=$1 AND family='USAGE' AND amount_kind='NONE' AND schema_epoch={statistics_epoch}")).bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
+            return if existing.source_fingerprint == source.evidence_content_sha256 {
+                Ok(StatisticsIngestOutcome::Existing)
+            } else {
+                Err(PersistenceError::DatabaseDup(Some(
+                    "statistics usage source fingerprint conflict".into(),
+                )))
+            };
+        }
+        if statistics_epoch == super::STATISTICS_SCHEMA_EPOCH {
+            let operations = context.operations(conn).await?;
+            super::operations_projection::write_usage(conn, operations, ingested_at).await?;
+        }
+        crate::statistics::ingest_batch::check_budget()?;
+        let components = diesel_async::RunQueryDsl::load::<ComponentPolicyRow>(diesel::sql_query("SELECT e.component_ordinal,e.provider_id,e.model_id,p.current_name AS provider_name,e.public_name AS model_name,c.billing_mode FROM request_execution_component e JOIN provider p ON p.id=e.provider_id LEFT JOIN cost_component c ON c.request_record_id=e.request_record_id AND c.component_ordinal=e.component_ordinal WHERE e.request_record_id=$1 ORDER BY e.component_ordinal").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
+        crate::statistics::ingest_batch::check_budget()?;
+        let leaves = diesel_async::RunQueryDsl::load::<UsageLeafRow>(diesel::sql_query("SELECT component_ordinal,direction,cache_kind,availability,quantity FROM request_usage_quantity WHERE request_record_id=$1 AND measure='TOKEN' AND modality='TEXT' AND purpose='STANDARD' AND observation_scope='COMPONENT' AND accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') ORDER BY component_ordinal,quantity_ordinal").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
+        if statistics_epoch >= 2 {
+            let personal = context.personal(conn).await?;
+            let delta = super::self_projection::usage_delta(personal_tokens(&leaves)?);
+            super::self_projection::write_delta(conn, &personal, delta, ingested_at).await?;
+        }
+        let mut by_component: BTreeMap<i64, ComponentLeaves> = BTreeMap::new();
+        for row in leaves {
+            by_component
+                .entry(row.component_ordinal)
+                .or_default()
+                .add(row)?;
+        }
+        let mut by_scope: BTreeMap<(&'static str, i64, String), TokenTotals> = BTreeMap::new();
+        let mut lifetime = TokenTotals::default();
+        for component in components {
+            let Some(leaves) = by_component.remove(&component.component_ordinal) else {
+                continue;
+            };
+            let totals = leaves.totals()?;
+            lifetime.merge(totals).map_err(arithmetic)?;
+            let policy = component.billing_mode.unwrap_or_else(|| "NO_POLICY".into());
+            for (scope_type, scope_id) in [
+                ("GLOBAL", 0),
+                ("PROVIDER", component.provider_id),
+                ("MODEL", component.model_id),
+            ] {
+                by_scope
+                    .entry((scope_type, scope_id, policy.clone()))
+                    .or_default()
+                    .merge(totals)
+                    .map_err(arithmetic)?;
+            }
+        }
+        if !by_component.is_empty() {
+            return Err(PersistenceError::DatabaseFatal(Some(
+                "orphan token component for statistics".into(),
+            )));
+        }
+        let minute = source.received_at - source.received_at.rem_euclid(60_000);
+        let day = source.received_at - source.received_at.rem_euclid(86_400_000);
+        for ((scope_type, scope_id, policy), totals) in by_scope {
+            let values = [
+                amount(totals.uncached_input.known_sum)?,
+                count(totals.uncached_input.known_samples)?,
+                count(totals.uncached_input.unknown_samples)?,
+                amount(totals.cache_write_input.known_sum)?,
+                count(totals.cache_write_input.known_samples)?,
+                count(totals.cache_write_input.unknown_samples)?,
+                amount(totals.cache_read_input.known_sum)?,
+                count(totals.cache_read_input.known_samples)?,
+                count(totals.cache_read_input.unknown_samples)?,
+                amount(totals.output.known_sum)?,
+                count(totals.output.known_samples)?,
+                count(totals.output.unknown_samples)?,
+                amount(totals.cache_ratio.read_tokens)?,
+                amount(totals.cache_ratio.total_input_tokens)?,
+                count(totals.cache_ratio.valid_components)?,
+            ];
+            for (table, bucket) in [
+                ("statistics_usage_minute", minute),
+                ("statistics_usage_day", day),
+            ] {
+                use super::ingest_batch::accumulator::{Metadata, Row, Value};
+                Row::new(
+                    table,
+                    vec![
+                        ("bucket_start_ms", Value::Integer(bucket)),
+                        ("scope_type", Value::Text(scope_type.into())),
+                        ("scope_id", Value::Integer(scope_id)),
+                        ("api_key_id", Value::Integer(source.api_key_id)),
+                        ("protocol", Value::Text(source.downstream_protocol.clone())),
+                        ("operation", Value::Text(source.operation.clone())),
+                        ("policy", Value::Text(policy.clone())),
+                    ],
+                    USAGE_NUMERIC_COLUMNS.into_iter().zip(values).collect(),
+                    vec![],
+                    Metadata::Legacy {
+                        label: None,
+                        created: ingested_at,
+                        updated: ingested_at,
+                    },
+                )?
+                .apply(conn)
+                .await?;
+            }
+        }
+        super::ingest_batch::accumulator::lifetime(
+            conn,
+            [
+                0,
+                0,
+                0,
+                0,
+                amount(lifetime.uncached_input.known_sum)?,
+                amount(lifetime.cache_write_input.known_sum)?,
+                amount(lifetime.cache_read_input.known_sum)?,
+                amount(lifetime.output.known_sum)?,
+                amount(lifetime.cache_ratio.read_tokens)?,
+                amount(lifetime.cache_ratio.total_input_tokens)?,
+                count(lifetime.cache_ratio.valid_components)?,
+            ],
+            ingested_at,
+        )
+        .await?;
+        Ok(StatisticsIngestOutcome::Inserted)
     }
 }

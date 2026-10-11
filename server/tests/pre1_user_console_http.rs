@@ -534,6 +534,7 @@ async fn production_management_operation_matrix_and_member_selector() {
     connection::verify(&router, &admin_access, manager, user).await;
     errors::verify(&router, &db_url, &admin_access, manager, user, *user_id).await;
     let before = business_snapshot(&db_url);
+    let last_audit = latest_audit_id(&db_url);
     for (method, path, body) in [
         (
             Method::POST,
@@ -584,10 +585,11 @@ async fn production_management_operation_matrix_and_member_selector() {
         );
     }
     assert_eq!(
-        business_snapshot(&db_url),
-        before,
-        "forbidden commands have zero persisted side effects"
+        without_operation_audit(business_snapshot(&db_url)),
+        without_operation_audit(before),
+        "forbidden commands cannot change business or financial facts"
     );
+    assert_forbidden_audits(&db_url, last_audit, *manager_id);
     for scope in [
         "user_create",
         "user_password_reset",
@@ -646,6 +648,88 @@ async fn production_management_operation_matrix_and_member_selector() {
     security::verify(&router, &database, &db_url, &admin_access, group_id).await;
     state.shutdown_persistence().await;
     database.close_and_drain().await;
+}
+
+fn without_operation_audit(rows: Vec<String>) -> Vec<String> {
+    rows.into_iter()
+        .filter(|row| {
+            !row.starts_with("operation_audit:") && !row.starts_with("operation_audit_stage:")
+        })
+        .collect()
+}
+
+fn latest_audit_id(url: &str) -> i64 {
+    use diesel::{RunQueryDsl, sql_types::BigInt};
+    #[derive(diesel::QueryableByName)]
+    struct Id {
+        #[diesel(sql_type = BigInt)]
+        value: i64,
+    }
+    let mut connection = diesel::SqliteConnection::establish(url).unwrap();
+    diesel::sql_query("SELECT COALESCE(MAX(id),0) AS value FROM operation_audit")
+        .get_result::<Id>(&mut connection)
+        .unwrap()
+        .value
+}
+
+fn assert_forbidden_audits(url: &str, last_audit: i64, manager_id: i64) {
+    use diesel::{
+        RunQueryDsl,
+        sql_types::{BigInt, Bool, Text},
+    };
+    #[derive(diesel::QueryableByName)]
+    struct Denied {
+        #[diesel(sql_type = Text)]
+        operation_kind: String,
+        #[diesel(sql_type = BigInt)]
+        actor_user_id: i64,
+        #[diesel(sql_type = Text)]
+        actor_role: String,
+        #[diesel(sql_type = Bool)]
+        denied: bool,
+        #[diesel(sql_type = BigInt)]
+        sequence: i64,
+        #[diesel(sql_type = Text)]
+        phase: String,
+        #[diesel(sql_type = Text)]
+        result: String,
+    }
+    let mut connection = diesel::SqliteConnection::establish(url).unwrap();
+    let rows = diesel::sql_query("SELECT a.operation_kind,a.actor_user_id,a.actor_role,a.denied,s.sequence,s.phase,s.result FROM operation_audit a JOIN operation_audit_stage s ON s.operation_id=a.id WHERE a.id>$1 ORDER BY a.id,s.sequence")
+        .bind::<BigInt,_>(last_audit)
+        .load::<Denied>(&mut connection)
+        .unwrap();
+    assert_eq!(
+        rows.len(),
+        8,
+        "each forbidden command has exactly one denial stage"
+    );
+    let mut kinds = std::collections::BTreeSet::new();
+    for row in rows {
+        assert_eq!(row.actor_user_id, manager_id);
+        assert_eq!(row.actor_role, "manager");
+        assert!(row.denied);
+        assert_eq!(row.sequence, 0);
+        assert_eq!(row.phase, "DENIED");
+        assert_eq!(row.result, "FORBIDDEN");
+        kinds.insert(row.operation_kind);
+    }
+    assert_eq!(
+        kinds,
+        [
+            "USER_CREATE",
+            "USER_UPDATE",
+            "USER_WALLET_ADJUST",
+            "USER_KEY_CREATE",
+            "KEY_POLICY_UPDATE",
+            "DIAGNOSTIC_SETTINGS_UPDATE",
+            "COST_USD_BACKFILL",
+            "STATISTICS_REPAIR"
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+    );
 }
 
 fn business_snapshot(url: &str) -> Vec<String> {

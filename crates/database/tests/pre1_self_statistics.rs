@@ -222,10 +222,10 @@ async fn assert_upgrade_and_rebuild(database: &TestDatabase) {
     database.refresh_statistics_schema_boundary();
     assert_eq!(STATISTICS_SCHEMA_EPOCH, 3);
     assert_eq!(database.statistics_schema_epoch(), 3);
-    assert_eq!(baseline::markers(database).len(), 25);
+    assert_eq!(baseline::markers(database).len(), 26);
     assert_eq!(
         baseline::markers(database).last().unwrap(),
-        "20261004090000"
+        "20261008100000"
     );
     assert_eq!(source_snapshot(database), before);
     assert_eq!(
@@ -689,7 +689,7 @@ async fn assert_frozen_logical_order_and_missing_primary(database: &TestDatabase
 async fn assert_empty_current(database: &TestDatabase) {
     start(database).unwrap();
     database.refresh_statistics_schema_boundary();
-    assert_eq!(baseline::markers(database).len(), 25);
+    assert_eq!(baseline::markers(database).len(), 26);
     let before = StatisticsRepository::projection_status(database)
         .await
         .unwrap();

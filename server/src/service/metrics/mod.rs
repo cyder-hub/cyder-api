@@ -1,7 +1,10 @@
+mod dispatch;
 pub(crate) mod operations;
 pub(crate) mod process;
 pub(crate) mod query_cache;
 pub mod service;
+#[cfg(test)]
+pub(crate) use service::current_statistics_tests::drain_statistics_for_test;
 pub(crate) mod statistics;
 pub mod types;
 #[cfg(any(test, feature = "test-support"))]

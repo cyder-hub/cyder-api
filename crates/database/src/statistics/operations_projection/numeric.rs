@@ -23,10 +23,10 @@ pub(super) fn columns(counts: &[&str], wide: &[&str]) -> Vec<String> {
 
 pub(super) async fn apply<C>(
     conn: &mut C,
-    table: &str,
-    keys: &[(&str, String)],
-    counts: &[&str],
-    wide: &[&str],
+    table: &'static str,
+    keys: &[(&'static str, String)],
+    counts: &[&'static str],
+    wide: &[&'static str],
     values: &[i64],
     subtract: bool,
 ) -> Result<(), PersistenceError>
@@ -39,6 +39,42 @@ where
     let columns = columns(counts, wide);
     if values.len() != columns.len() || values.iter().any(|v| *v < 0) {
         return Err(integrity("invalid family numeric shape"));
+    }
+    if matches!(
+        table,
+        "statistics_operations_request"
+            | "statistics_operations_usage"
+            | "statistics_operations_quantity"
+            | "statistics_operations_money"
+    ) {
+        use crate::statistics::ingest_batch::accumulator::{Metadata, Row, Value};
+        let exact = wide
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let limbs: [i64; 8] = values[counts.len() + i * 8..counts.len() + (i + 1) * 8]
+                    .try_into()
+                    .expect("shape checked above");
+                if limbs.iter().any(|value| *value > 65535) {
+                    return Err(integrity("invalid family wide limb"));
+                }
+                super::super::wide::sum_limbs(limbs)
+                    .map(|value| (*name, value))
+                    .map_err(integrity)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let row = Row::new(
+            table,
+            keys.iter()
+                .map(|(name, value)| (*name, Value::Text(value.clone())))
+                .collect(),
+            counts.iter().copied().zip(values.iter().copied()).collect(),
+            exact,
+            Metadata::None,
+        )?;
+        return if subtract { row.withdrawal() } else { row }
+            .apply(conn)
+            .await;
     }
     let key_columns = keys
         .iter()
@@ -123,6 +159,16 @@ where
 {
     use super::storage::{KEY_NUMERIC, KEY_TEXT, LABELS};
     let hash = row.key.hash()?;
+    if crate::statistics::ingest_batch::accumulator::stage_key(
+        &hash,
+        &row.key.numbers,
+        &row.key.text,
+        &row.labels,
+        (row.label_received_at, row.label_record_id),
+        now,
+    )? {
+        return Ok(hash);
+    }
     let names = ["row_key"]
         .into_iter()
         .chain(KEY_NUMERIC)
@@ -137,7 +183,7 @@ where
     let latest = "EXCLUDED.label_received_at>statistics_operations_key.label_received_at OR (EXCLUDED.label_received_at=statistics_operations_key.label_received_at AND EXCLUDED.label_record_id>statistics_operations_key.label_record_id)";
     let labels = LABELS.iter().map(|name| format!("{name}=CASE WHEN {latest} THEN COALESCE(EXCLUDED.{name},statistics_operations_key.{name}) ELSE statistics_operations_key.{name} END")).collect::<Vec<_>>().join(",");
     let sql = format!(
-        "INSERT INTO statistics_operations_key({}) VALUES({slots}) ON CONFLICT(row_key) DO UPDATE SET {labels},label_received_at=CASE WHEN {latest} THEN EXCLUDED.label_received_at ELSE statistics_operations_key.label_received_at END,label_record_id=CASE WHEN {latest} THEN EXCLUDED.label_record_id ELSE statistics_operations_key.label_record_id END,updated_at=EXCLUDED.updated_at",
+        "INSERT INTO statistics_operations_key({}) VALUES({slots}) ON CONFLICT(row_key) DO UPDATE SET {labels},label_received_at=CASE WHEN {latest} THEN EXCLUDED.label_received_at ELSE statistics_operations_key.label_received_at END,label_record_id=CASE WHEN {latest} THEN EXCLUDED.label_record_id ELSE statistics_operations_key.label_record_id END,updated_at=EXCLUDED.updated_at WHERE ({latest}) OR EXCLUDED.updated_at<>statistics_operations_key.updated_at",
         names.join(",")
     );
     let mut query =

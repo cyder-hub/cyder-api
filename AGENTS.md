@@ -44,7 +44,7 @@ The codebase already has:
 - admin/manager-managed User Groups with DENY-precedence Provider/physical/Logical Model rules and one optional default group for newly created Users; admin governs the database-backed global Key-count policy (default 5)
 - seven personal console pages: Home, Records, Statistics, Credit, Models, Keys and Sensitive content under `/app/account`, plus Profile; all three identities share their own User-bound views
 - whole-request personal statistics on epoch 3, exact posted wallet transactions, call-name-specific cURL/Python/TypeScript connection examples, and closed safe failure categories/actions
-- a 25-step paired SQLite/PostgreSQL migration chain; step 23 adds durable operation audit, step 24 resets only rebuildable statistics to epoch 3 and adds operations projections, and step 25 adds operations notifications, preserving source and financial facts
+- a 26-step paired SQLite/PostgreSQL migration chain; step 23 adds durable operation audit, step 24 resets only rebuildable statistics to epoch 3 and adds operations projections, step 25 adds operations notifications, and step 26 initializes a fixed 16-shard transactional statistics summary while preserving existing projections, source and financial facts
 - immutable UsageFact evidence for billable gateway operations, with current Evidence V20 User attribution
 - versioned Rate Cards, FX and Pricing Adjustment inputs, immutable CostFacts, cost analysis, and User-wallet monetary governance
 - provider runtime aggregation and dashboard operational signals

@@ -8,7 +8,7 @@ use diesel::{
     backend::DieselReserveSpecialization,
     deserialize::FromSql,
     serialize::ToSql,
-    sql_types::{BigInt, Binary, Bool, HasSqlType, Nullable, Text},
+    sql_types::{BigInt, Binary, Bool, HasSqlType, Text},
 };
 use thiserror::Error;
 
@@ -137,14 +137,22 @@ impl TerminalStoreV20 {
             .and_then(|credit| credit.transaction)
             .map(|_| database.id_generator().generate_id());
         let statistics_epoch = crate::statistics::statistics_epoch(database);
+        let summary_enabled = database.statistics_summary_enabled();
         database
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
+                    let postgres =
+                        matches!(&*connection, crate::runtime::RuntimeConnection::Postgres(_));
                     async_db_execute!(
                         connection as conn,
                         no_models,
                         write_transaction(TerminalStoreV20Error),
                         async move |conn| {
+                            if summary_enabled {
+                                crate::statistics::summary::lock_rebuild_shared(conn, postgres)
+                                    .await?;
+                            }
+
                             if let Some(existing) = load_existing_digest(conn, &request_id).await? {
                                 let sensitive_digest =
                                     SensitiveSummaryRepository::digest_in_transaction(
@@ -241,11 +249,7 @@ where
     OwnerRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
 {
     let row = diesel_async::RunQueryDsl::get_result::<OwnerRow>(
-        diesel::sql_query("SELECT u.id AS id FROM users u JOIN api_key k ON k.user_id=u.id JOIN credit_account a ON a.user_id=u.id WHERE u.id=$1 AND u.username=$2 AND k.id=$3 AND ($4 IS NULL OR a.id=$4)")
-            .bind::<BigInt, _>(user_id)
-            .bind::<Text, _>(username)
-            .bind::<BigInt, _>(api_key_id)
-            .bind::<Nullable<BigInt>, _>(account_id),
+        crate::terminal_v19::lookup::Owner::new(user_id, username, api_key_id, account_id),
         conn,
     )
     .await

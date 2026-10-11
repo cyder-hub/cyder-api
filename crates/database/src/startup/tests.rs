@@ -843,7 +843,7 @@ fn postgres_r106_r108_current_prefix_preserves_rows_and_rolls_back_failures() {
     drop(fixture);
 
     drop(
-        StartupDatabaseConnection::establish(&db_url, Duration::from_secs(5))
+        StartupDatabaseConnection::establish_source_for_test(&db_url, Duration::from_secs(5))
             .expect("PostgreSQL current prefix should apply the channel increment"),
     );
     let mut upgraded = PgConnection::establish(&db_url).expect("upgraded PostgreSQL should open");
@@ -892,7 +892,7 @@ fn postgres_r106_r108_current_prefix_preserves_rows_and_rolls_back_failures() {
     );
     drop(upgraded);
     drop(
-        StartupDatabaseConnection::establish(&db_url, Duration::from_secs(5))
+        StartupDatabaseConnection::establish_source_for_test(&db_url, Duration::from_secs(5))
             .expect("terminal PostgreSQL schema should restart without replay"),
     );
 
@@ -915,9 +915,10 @@ fn postgres_r106_r108_current_prefix_preserves_rows_and_rolls_back_failures() {
         )
         .expect("guarded invalid PostgreSQL source fixture should install");
     drop(invalid);
-    let error = StartupDatabaseConnection::establish(&db_url, Duration::from_secs(5))
-        .err()
-        .expect("invalid retained PostgreSQL row must fail the increment");
+    let error =
+        StartupDatabaseConnection::establish_source_for_test(&db_url, Duration::from_secs(5))
+            .err()
+            .expect("invalid retained PostgreSQL row must fail the increment");
     assert!(matches!(
         error,
         DatabaseInitError::Migration {
@@ -979,9 +980,10 @@ fn postgres_startup_upgrades_r101_and_r103_prefixes_and_preserves_retained_state
         drop(fixture);
 
         drop(
-            StartupDatabaseConnection::establish(&db_url, Duration::from_secs(5)).unwrap_or_else(
-                |error| panic!("PostgreSQL {source} database should upgrade: {error}"),
-            ),
+            StartupDatabaseConnection::establish_source_for_test(&db_url, Duration::from_secs(5))
+                .unwrap_or_else(|error| {
+                    panic!("PostgreSQL {source} database should upgrade: {error}")
+                }),
         );
 
         let mut upgraded =
@@ -1032,11 +1034,11 @@ fn postgres_startup_upgrades_r101_and_r103_prefixes_and_preserves_retained_state
                 .get_result::<IntegerValue>(&mut upgraded)
                 .unwrap()
                 .value,
-            12
+            16
         );
         drop(upgraded);
         drop(
-            StartupDatabaseConnection::establish(&db_url, Duration::from_secs(5))
+            StartupDatabaseConnection::establish_source_for_test(&db_url, Duration::from_secs(5))
                 .expect("upgraded PostgreSQL R10.2 database should restart"),
         );
     }
@@ -1121,7 +1123,7 @@ fn sqlite_startup_runs_the_registered_chain_without_catalog_fingerprinting() {
             .get_result::<IntegerValue>(&mut fixture)
             .unwrap()
             .value,
-        25
+        26
     );
     assert_eq!(
         diesel::sql_query(
@@ -1132,7 +1134,7 @@ fn sqlite_startup_runs_the_registered_chain_without_catalog_fingerprinting() {
         .into_iter()
         .map(|row| row.value)
         .collect::<Vec<_>>(),
-        ["20261004090000", "20261003100000"]
+        ["20261008100000", "20261004090000"]
     );
     assert_eq!(
         diesel::sql_query("SELECT value FROM unrelated_data WHERE id=1")
@@ -1396,7 +1398,7 @@ fn postgres_r104_r107_current_prefix_preserves_rows_and_rolls_back_failures() {
     drop(fixture);
 
     drop(
-        StartupDatabaseConnection::establish(&db_url, Duration::from_secs(5))
+        StartupDatabaseConnection::establish_source_for_test(&db_url, Duration::from_secs(5))
             .expect("PostgreSQL five-migration prefix should apply R10.4/R10.7"),
     );
     let mut upgraded = PgConnection::establish(&db_url).expect("upgraded PostgreSQL should open");
@@ -1474,9 +1476,10 @@ fn postgres_r104_r107_current_prefix_preserves_rows_and_rolls_back_failures() {
         )
         .expect("failure injection should install");
     drop(failure_fixture);
-    let error = StartupDatabaseConnection::establish(&db_url, Duration::from_secs(5))
-        .err()
-        .expect("a rejected channel identity must fail the increment");
+    let error =
+        StartupDatabaseConnection::establish_source_for_test(&db_url, Duration::from_secs(5))
+            .err()
+            .expect("a rejected channel identity must fail the increment");
     assert!(matches!(
         error,
         DatabaseInitError::Migration {
@@ -1774,7 +1777,7 @@ fn postgres_r105_r109_current_prefix_preserves_v2_diagnostics_and_rolls_back_fai
     ).is_err(), "new channels must not accept Config V1");
     drop(upgraded);
     drop(
-        StartupDatabaseConnection::establish(&db_url, Duration::from_secs(5))
+        StartupDatabaseConnection::establish_source_for_test(&db_url, Duration::from_secs(5))
             .expect("current PostgreSQL version should restart without rewriting retained facts"),
     );
 
@@ -1790,7 +1793,7 @@ fn postgres_r105_r109_current_prefix_preserves_v2_diagnostics_and_rolls_back_fai
     ).expect("invalid row should be seeded only in the isolated rollback fixture");
     drop(failure);
     assert!(matches!(
-        StartupDatabaseConnection::establish(&db_url, Duration::from_secs(5)),
+        StartupDatabaseConnection::establish_source_for_test(&db_url, Duration::from_secs(5)),
         Err(DatabaseInitError::Migration {
             backend: "postgres",
             ..

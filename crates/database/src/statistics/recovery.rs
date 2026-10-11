@@ -19,6 +19,36 @@ pub struct StatisticsPendingItem {
     pub amount_kind: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct StatisticsRequestCursor {
+    pub received_at: i64,
+    pub request_record_id: i64,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StatisticsPendingRequest {
+    pub cursor: StatisticsRequestCursor,
+    pub pending_count: usize,
+    pub request_pending: bool,
+}
+#[derive(QueryableByName)]
+struct PendingRequestRow {
+    #[diesel(sql_type=BigInt)]
+    received_at: i64,
+    #[diesel(sql_type=BigInt)]
+    request_record_id: i64,
+    #[diesel(sql_type=BigInt)]
+    pending_count: i64,
+    #[diesel(sql_type=BigInt)]
+    request_pending: i64,
+}
+#[derive(QueryableByName)]
+struct RequestWatermarkRow {
+    #[diesel(sql_type=BigInt)]
+    received_at: i64,
+    #[diesel(sql_type=BigInt)]
+    request_record_id: i64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StatisticsRebuildProgress {
     pub scanned: usize,
@@ -61,6 +91,7 @@ struct PendingRow {
     amount_kind: String,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(QueryableByName)]
 struct ProjectionStatusRow {
     #[diesel(sql_type = BigInt)]
@@ -114,6 +145,41 @@ struct RebuildRow {
 }
 
 impl StatisticsRepository {
+    /// Pending requests are deduplicated before LIMIT. Six marker families per
+    /// request keep 833 candidates within the existing 5000-marker work bound.
+    pub async fn pending_requests_page(
+        database: &DatabaseRuntime,
+        after: Option<StatisticsRequestCursor>,
+        upper: Option<StatisticsRequestCursor>,
+        limit: usize,
+    ) -> Result<Vec<StatisticsPendingRequest>, PersistenceError> {
+        if !(1..=833).contains(&limit) {
+            return Err(PersistenceError::ParamInvalid(Some(
+                "invalid pending request limit".into(),
+            )));
+        }
+        let epoch = statistics_epoch(database);
+        let limit = limit as i64;
+        database.run_db(DatabaseWorkload::Background,move|connection|Box::pin(async move {
+            async_db_execute!(connection as conn,no_models,{
+                let rows=diesel_async::RunQueryDsl::load::<PendingRequestRow>(diesel::sql_query("SELECT r.received_at,r.record_id AS request_record_id,COUNT(*) AS pending_count,CAST(MAX(CASE WHEN i.family='REQUEST' THEN 1 ELSE 0 END) AS BIGINT) AS request_pending FROM request_record r JOIN statistics_ingest_state i ON i.request_record_id=r.record_id WHERE i.schema_epoch=$1 AND i.status='PENDING' AND ($2 IS NULL OR r.received_at>$2 OR (r.received_at=$2 AND r.record_id>$3)) AND ($4 IS NULL OR r.received_at<$4 OR (r.received_at=$4 AND r.record_id<=$5)) GROUP BY r.received_at,r.record_id ORDER BY r.received_at,r.record_id LIMIT $6")
+                    .bind::<BigInt,_>(epoch).bind::<Nullable<BigInt>,_>(after.map(|c|c.received_at)).bind::<Nullable<BigInt>,_>(after.map(|c|c.request_record_id)).bind::<Nullable<BigInt>,_>(upper.map(|c|c.received_at)).bind::<Nullable<BigInt>,_>(upper.map(|c|c.request_record_id)).bind::<BigInt,_>(limit),&mut **conn).await.map_err(PersistenceError::from)?;
+                rows.into_iter().map(|r|{
+                    if !(1..=6).contains(&r.pending_count) {return Err(PersistenceError::DatabaseFatal(Some("invalid pending marker count".into())));}
+                    Ok(StatisticsPendingRequest{cursor:StatisticsRequestCursor{received_at:r.received_at,request_record_id:r.request_record_id},pending_count:r.pending_count as usize,request_pending:r.request_pending!=0})
+                }).collect()
+            })
+        })).await
+    }
+    pub async fn request_discovery_watermark(
+        database: &DatabaseRuntime,
+    ) -> Result<Option<StatisticsRequestCursor>, PersistenceError> {
+        database.run_db(DatabaseWorkload::Background,move|connection|Box::pin(async move {
+            async_db_execute!(connection as conn,no_models,{
+                diesel_async::RunQueryDsl::get_result::<RequestWatermarkRow>(diesel::sql_query("SELECT received_at,record_id AS request_record_id FROM request_record ORDER BY received_at DESC,record_id DESC LIMIT 1"),&mut **conn).await.optional().map(|r|r.map(|r|StatisticsRequestCursor{received_at:r.received_at,request_record_id:r.request_record_id})).map_err(PersistenceError::from)
+            })
+        })).await
+    }
     pub async fn pending_items_for_request(
         database: &DatabaseRuntime,
         request_record_id: i64,
@@ -211,8 +277,17 @@ impl StatisticsRepository {
         database: &DatabaseRuntime,
     ) -> Result<StatisticsProjectionStatus, PersistenceError> {
         let statistics_epoch = statistics_epoch(database);
+        let summary_enabled = database.statistics_summary_enabled();
         database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, {
+                if summary_enabled {
+                    let rows = diesel_async::RunQueryDsl::load::<super::operations_read::state::StateRow>(super::operations_read::state::Query::<false>, &mut **conn).await.map_err(PersistenceError::from)?;
+                    let state = super::operations_read::state::State::decode(rows)?;
+                    validate_statistics_epoch(statistics_epoch, state.schema_epoch)?;
+                    return Ok(state.projection_status());
+                }
+                #[cfg(any(test, feature = "test-support"))]
+                {
                 let state = diesel_async::RunQueryDsl::get_result::<ProjectionStatusRow>(diesel::sql_query("SELECT s.schema_epoch,s.status,s.upper_received_at,s.upper_request_record_id,s.cursor_received_at,s.cursor_request_record_id,s.last_success_at,(SELECT COUNT(*) FROM statistics_ingest_state i WHERE i.status='PENDING' AND i.schema_epoch=s.schema_epoch) AS pending_count,(SELECT COUNT(*) FROM statistics_ingest_state i WHERE i.status='AWAITING_USD' AND i.schema_epoch=s.schema_epoch) AS awaiting_usd_count,(SELECT MAX(i.ingested_at) FROM statistics_ingest_state i WHERE i.status IN ('INGESTED','AWAITING_USD') AND i.schema_epoch=s.schema_epoch) AS data_updated_at FROM statistics_rebuild_state s WHERE s.id=1"), &mut **conn).await.map_err(PersistenceError::from)?;
                 validate_statistics_epoch(statistics_epoch, state.schema_epoch)?;
                 Ok(StatisticsProjectionStatus {
@@ -225,6 +300,9 @@ impl StatisticsRepository {
                     last_success_at: state.last_success_at,
                     data_updated_at: state.data_updated_at,
                 })
+                }
+                #[cfg(not(any(test, feature = "test-support")))]
+                Err(PersistenceError::DatabaseFatal(Some("current statistics summary unavailable".into())))
             })
         })).await
     }
@@ -241,6 +319,7 @@ impl StatisticsRepository {
             )));
         }
         let statistics_epoch = statistics_epoch(database);
+        let summary_enabled = database.statistics_summary_enabled();
         database.run_db(DatabaseWorkload::Background, move |connection| Box::pin(async move {
             let postgres = matches!(&*connection, crate::runtime::RuntimeConnection::Postgres(_));
             async_db_execute!(connection as conn, no_models, {
@@ -249,6 +328,7 @@ impl StatisticsRepository {
                     if statistics_epoch == super::STATISTICS_SCHEMA_EPOCH {
                         let lock = if postgres {"SELECT id FROM statistics_rebuild_state WHERE id=1 FOR UPDATE"} else {"UPDATE statistics_rebuild_state SET updated_at=updated_at WHERE id=1"};
                         diesel_async::RunQueryDsl::execute(diesel::sql_query(lock), &mut *conn).await.map_err(PersistenceError::from)?;
+                        if summary_enabled { super::summary::prelock_shards(conn,&(0..16).collect::<Vec<_>>(),postgres).await?; }
                         for table in ["statistics_operations_money_state","statistics_operations_key"] {diesel_async::RunQueryDsl::execute(diesel::sql_query(format!("DELETE FROM {table}")), &mut *conn).await.map_err(PersistenceError::from)?;}
                     }
 
@@ -286,6 +366,7 @@ impl StatisticsRepository {
         }
         let limit = i64::try_from(limit).unwrap_or(500);
         let statistics_epoch = statistics_epoch(database);
+        let summary_enabled = database.statistics_summary_enabled();
         database.run_db(DatabaseWorkload::Background, move |connection| Box::pin(async move {
             let postgres = matches!(&*connection, crate::runtime::RuntimeConnection::Postgres(_));
             async_db_execute!(connection as conn, no_models, {
@@ -294,6 +375,7 @@ impl StatisticsRepository {
                     if statistics_epoch == super::STATISTICS_SCHEMA_EPOCH {
                         let lock = if postgres {"SELECT id FROM statistics_rebuild_state WHERE id=1 FOR UPDATE"} else {"UPDATE statistics_rebuild_state SET updated_at=updated_at WHERE id=1"};
                         diesel_async::RunQueryDsl::execute(diesel::sql_query(lock), &mut *conn).await.map_err(PersistenceError::from)?;
+                        if summary_enabled { super::summary::prelock_shards(conn,&(0..16).collect::<Vec<_>>(),postgres).await?; }
                     }
 
                     let mut state = diesel_async::RunQueryDsl::get_result::<RebuildRow>(diesel::sql_query("SELECT schema_epoch,status,upper_received_at,upper_request_record_id,cursor_received_at,cursor_request_record_id,last_success_at FROM statistics_rebuild_state WHERE id=1"), &mut *conn).await.map_err(PersistenceError::from)?;

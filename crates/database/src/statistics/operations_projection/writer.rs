@@ -1,18 +1,18 @@
 //! These functions run inside the existing marker transaction. Only REQUEST
 //! owns participation/quality; USD refreshes replace only MONEY contributions.
 
-use super::{OperationsProjectionSource, PersistenceError, integrity, numeric, storage};
+use super::{PersistenceError, PreparedOperationsSource, integrity, numeric, storage};
 use cyder_domain::statistics::{operations::*, quality::QualityMetric};
 use diesel::{
     backend::DieselReserveSpecialization,
     serialize::ToSql,
     sql_types::{BigInt, HasSqlType, Nullable, Text},
 };
-use diesel_async::{AsyncConnection, RunQueryDsl};
+use diesel_async::AsyncConnection;
 
 pub(in crate::statistics) async fn write_request<C>(
     conn: &mut C,
-    source: &OperationsProjectionSource,
+    prepared: &mut PreparedOperationsSource,
     now: i64,
 ) -> Result<(), PersistenceError>
 where
@@ -23,7 +23,8 @@ where
     Option<i64>: ToSql<Nullable<BigInt>, C::Backend>,
     Option<String>: ToSql<Nullable<Text>, C::Backend>,
 {
-    for row in storage::rows(source)? {
+    let invalid_timing = prepared.source.invalid_timing;
+    for row in prepared.rows()? {
         let key = numeric::write_key(conn, &row, now).await?;
         numeric::apply(
             conn,
@@ -31,7 +32,7 @@ where
             &[("row_key", key.clone())],
             &storage::REQUEST_COUNTS,
             &["output_rate_tokens", "output_rate_interval_ms"],
-            &storage::request_values(&row, source.invalid_timing)?,
+            &storage::request_values(&row, invalid_timing)?,
             false,
         )
         .await?;
@@ -70,58 +71,56 @@ where
     if counts.iter().all(|v| *v == 0) {
         return Ok(());
     }
-    let count_names = ["sample_count", "missing_count", "na_count"];
-    let columns = numeric::columns(&count_names, &["sum_ms"]);
-    let updates = count_names
-        .iter()
-        .map(|c| format!("{c}=statistics_operations_quality.{c}+EXCLUDED.{c}"))
-        .chain(super::super::wide::update_columns(
-            "statistics_operations_quality",
-            "sum_ms",
-            false,
-        ))
-        .collect::<Vec<_>>()
-        .join(",");
-    let extrema = ["min_ms","max_ms"].into_iter().map(|c| {
-        let comparison = if c=="min_ms" {"<"} else {">"};
-        format!("{c}=CASE WHEN statistics_operations_quality.{c} IS NULL THEN EXCLUDED.{c} WHEN EXCLUDED.{c} IS NULL THEN statistics_operations_quality.{c} WHEN EXCLUDED.{c}{comparison}statistics_operations_quality.{c} THEN EXCLUDED.{c} ELSE statistics_operations_quality.{c} END")
-    }).collect::<Vec<_>>().join(",");
-    let slots = (3..=15)
-        .map(|i| format!("${i}"))
-        .collect::<Vec<_>>()
-        .join(",");
-    let sql = format!(
-        "INSERT INTO statistics_operations_quality(row_key,metric,definition_version,histogram_version,{},min_ms,max_ms) VALUES($1,$2,1,1,{slots}) ON CONFLICT(row_key,metric) DO UPDATE SET {updates},{extrema}",
-        columns.join(",")
-    );
-    let mut query = super::statement::Statement::<C::Backend>::new(sql)
-        .bind::<Text, _>(key.to_owned())
-        .bind::<Text, _>(metric.to_owned());
-    for v in counts
-        .into_iter()
-        .chain(super::super::wide::limbs(snapshot.sum_ms))
-    {
-        query = query.bind::<BigInt, _>(v);
-    }
-    for v in [snapshot.min_ms, snapshot.max_ms] {
-        query = query.bind::<Nullable<BigInt>, _>(
-            v.map(i64::try_from)
-                .transpose()
-                .map_err(|_| integrity("quality extrema overflow"))?,
-        );
-    }
-    query.execute(conn).await.map_err(PersistenceError::from)?;
+    use crate::statistics::ingest_batch::accumulator::{Metadata, Row, Value};
+    let extrema = [snapshot.min_ms, snapshot.max_ms].map(|v| {
+        v.map(i64::try_from)
+            .transpose()
+            .map_err(|_| integrity("quality extrema overflow"))
+    });
+    let [min, max] = extrema;
+    Row::new(
+        "statistics_operations_quality",
+        vec![
+            ("row_key", Value::Text(key.into())),
+            ("metric", Value::Text(metric.into())),
+        ],
+        vec![
+            ("sample_count", counts[0]),
+            ("missing_count", counts[1]),
+            ("na_count", counts[2]),
+        ],
+        vec![("sum_ms", snapshot.sum_ms)],
+        Metadata::Quality {
+            min: min?,
+            max: max?,
+        },
+    )?
+    .apply(conn)
+    .await?;
     for (bucket, count) in &snapshot.buckets {
-        super::statement::Statement::<C::Backend>::new("INSERT INTO statistics_operations_histogram(row_key,metric,bucket_id,sample_count) VALUES($1,$2,$3,$4) ON CONFLICT(row_key,metric,bucket_id) DO UPDATE SET sample_count=statistics_operations_histogram.sample_count+EXCLUDED.sample_count".into())
-            .bind::<Text,_>(key.to_owned()).bind::<Text,_>(metric.to_owned()).bind::<BigInt,_>(i64::from(*bucket))
-            .bind::<BigInt,_>(i64::try_from(*count).map_err(|_|integrity("histogram count overflow"))?).execute(conn).await.map_err(PersistenceError::from)?;
+        Row::new(
+            "statistics_operations_histogram",
+            vec![
+                ("row_key", Value::Text(key.into())),
+                ("metric", Value::Text(metric.into())),
+                ("bucket_id", Value::Integer(i64::from(*bucket))),
+            ],
+            vec![(
+                "sample_count",
+                i64::try_from(*count).map_err(|_| integrity("histogram count overflow"))?,
+            )],
+            vec![],
+            Metadata::None,
+        )?
+        .apply(conn)
+        .await?;
     }
     Ok(())
 }
 
 pub(in crate::statistics) async fn write_usage<C>(
     conn: &mut C,
-    source: &OperationsProjectionSource,
+    prepared: &mut PreparedOperationsSource,
     now: i64,
 ) -> Result<(), PersistenceError>
 where
@@ -131,7 +130,7 @@ where
     String: ToSql<Text, C::Backend>,
     Option<String>: ToSql<Nullable<Text>, C::Backend>,
 {
-    for row in storage::rows(source)? {
+    for row in prepared.rows()? {
         let key = numeric::write_key(conn, &row, now).await?;
         numeric::apply(
             conn,
@@ -220,7 +219,7 @@ fn gaps(g: OperationsGapCounts) -> [u64; 7] {
 
 pub(in crate::statistics) async fn write_money<C>(
     conn: &mut C,
-    source: &OperationsProjectionSource,
+    prepared: &mut PreparedOperationsSource,
     now: i64,
     subtract: bool,
 ) -> Result<(), PersistenceError>
@@ -231,7 +230,7 @@ where
     String: ToSql<Text, C::Backend>,
     Option<String>: ToSql<Nullable<Text>, C::Backend>,
 {
-    for row in storage::rows(source)? {
+    for row in prepared.rows()? {
         let key = numeric::write_key(conn, &row, now).await?;
         let money = &row.cell.money;
         let mut metrics = vec![

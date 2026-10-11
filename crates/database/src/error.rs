@@ -48,6 +48,8 @@ pub enum PersistenceError {
     },
     #[error("database readiness probe cannot start immediately for {backend}")]
     ReadinessUnavailable { backend: DatabaseBackendKind },
+    #[error("statistics multi-request transaction budget exceeded")]
+    StatisticsBatchBudgetExceeded,
     #[error("database operation result channel closed")]
     ResultChannelClosed,
 }
@@ -64,6 +66,13 @@ fn sqlite_busy_message(message: &str) -> bool {
 
 impl From<diesel::result::Error> for PersistenceError {
     fn from(error: diesel::result::Error) -> Self {
+        if let diesel::result::Error::QueryBuilderError(ref cause) = error {
+            if cause.downcast_ref::<PersistenceError>()
+                == Some(&PersistenceError::StatisticsBatchBudgetExceeded)
+            {
+                return Self::StatisticsBatchBudgetExceeded;
+            }
+        }
         let message = error.to_string();
         if sqlite_busy_message(&message) {
             return Self::SqliteBusy(Some(message));

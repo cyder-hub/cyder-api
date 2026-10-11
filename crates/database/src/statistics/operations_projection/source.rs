@@ -26,6 +26,8 @@ use super::{
 };
 
 mod batch;
+mod query;
+use super::statement::Statement;
 pub(in crate::statistics) use batch::load_batch;
 
 #[derive(QueryableByName)]
@@ -78,7 +80,7 @@ pub(super) struct HeaderRow {
     first_token_after_ms: Option<i64>,
 }
 
-#[derive(QueryableByName, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, QueryableByName, Serialize)]
 pub(super) struct ComponentRow {
     #[diesel(sql_type = BigInt)]
     pub component_ordinal: i64,
@@ -212,26 +214,26 @@ where
             "invalid request record ID".into(),
         )));
     }
-    let header = diesel::sql_query("SELECT r.record_id,r.received_at,r.evidence_schema_version,r.evidence_content_sha256,u.id AS trusted_user_id,r.username_snapshot,r.api_key_id,k.name AS key_name,r.logical_model_id,COALESCE(lv.public_name,rd.base_requested_model_name,r.requested_model_name) AS logical_name,r.downstream_protocol,r.operation,r.status,rd.actual_response_mode,rd.upstream_outcome,rd.upstream_http_status,r.error_code,cs.api_id,dc.source AS diagnostic_source,r.total_duration_ms,r.upstream_request_sent_after_ms,r.first_response_body_after_ms,r.first_token_after_ms FROM request_record r LEFT JOIN api_key a ON a.id=r.api_key_id LEFT JOIN users u ON u.id=r.user_id AND a.user_id=r.user_id LEFT JOIN api_key_version k ON k.id=r.api_key_version_id AND k.api_key_id=r.api_key_id LEFT JOIN logical_model_version lv ON lv.id=r.logical_model_version_id AND lv.logical_model_id=r.logical_model_id LEFT JOIN request_record_detail rd ON rd.request_record_id=r.record_id LEFT JOIN request_channel_api_snapshot cs ON cs.request_record_id=r.record_id LEFT JOIN request_diagnostic_context dc ON dc.request_record_id=r.record_id WHERE r.record_id=$1")
+    let header = Statement::<C::Backend>::new("SELECT r.record_id,r.received_at,r.evidence_schema_version,r.evidence_content_sha256,u.id AS trusted_user_id,r.username_snapshot,r.api_key_id,k.name AS key_name,r.logical_model_id,COALESCE(lv.public_name,rd.base_requested_model_name,r.requested_model_name) AS logical_name,r.downstream_protocol,r.operation,r.status,rd.actual_response_mode,rd.upstream_outcome,rd.upstream_http_status,r.error_code,cs.api_id,dc.source AS diagnostic_source,r.total_duration_ms,r.upstream_request_sent_after_ms,r.first_response_body_after_ms,r.first_token_after_ms FROM request_record r LEFT JOIN api_key a ON a.id=r.api_key_id LEFT JOIN users u ON u.id=r.user_id AND a.user_id=r.user_id LEFT JOIN api_key_version k ON k.id=r.api_key_version_id AND k.api_key_id=r.api_key_id LEFT JOIN logical_model_version lv ON lv.id=r.logical_model_version_id AND lv.logical_model_id=r.logical_model_id LEFT JOIN request_record_detail rd ON rd.request_record_id=r.record_id LEFT JOIN request_channel_api_snapshot cs ON cs.request_record_id=r.record_id LEFT JOIN request_diagnostic_context dc ON dc.request_record_id=r.record_id WHERE r.record_id=$1".into())
         .bind::<BigInt,_>(id).get_result::<HeaderRow>(conn).await.map_err(PersistenceError::from)?;
     if header.evidence_content_sha256.len() != 32 {
         return Err(integrity("invalid evidence digest"));
     }
-    let components = diesel::sql_query("SELECT e.component_ordinal,e.component_role,e.model_id,e.public_name,e.provider_id,pv.name AS provider_name,e.usage_finality,COALESCE(c.billing_mode,bpv.billing_mode) AS billing_mode,c.status AS cost_status,c.currency_code,c.adjusted_subtotal_picos AS amount_picos FROM request_execution_component e LEFT JOIN provider_version pv ON pv.id=e.provider_version_id AND pv.provider_id=e.provider_id LEFT JOIN model_billing_profile_version bpv ON bpv.id=e.billing_profile_version_id AND bpv.profile_id=e.billing_profile_id LEFT JOIN cost_component c ON c.request_record_id=e.request_record_id AND c.component_ordinal=e.component_ordinal WHERE e.request_record_id=$1 ORDER BY e.component_ordinal LIMIT 9")
+    let components = Statement::<C::Backend>::new("SELECT e.component_ordinal,e.component_role,e.model_id,e.public_name,e.provider_id,pv.name AS provider_name,e.usage_finality,COALESCE(c.billing_mode,bpv.billing_mode) AS billing_mode,c.status AS cost_status,c.currency_code,c.adjusted_subtotal_picos AS amount_picos FROM request_execution_component e LEFT JOIN provider_version pv ON pv.id=e.provider_version_id AND pv.provider_id=e.provider_id LEFT JOIN model_billing_profile_version bpv ON bpv.id=e.billing_profile_version_id AND bpv.profile_id=e.billing_profile_id LEFT JOIN cost_component c ON c.request_record_id=e.request_record_id AND c.component_ordinal=e.component_ordinal WHERE e.request_record_id=$1 ORDER BY e.component_ordinal LIMIT 9".into())
         .bind::<BigInt,_>(id).load::<ComponentRow>(conn).await.map_err(PersistenceError::from)?;
-    let quantities = diesel::sql_query("SELECT component_ordinal,measure,direction,modality,cache_kind,purpose,observation_scope,accounting_role,availability,quantity,source,unknown_reason FROM request_usage_quantity WHERE request_record_id=$1 ORDER BY component_ordinal,quantity_ordinal LIMIT 257")
+    let quantities = Statement::<C::Backend>::new("SELECT component_ordinal,measure,direction,modality,cache_kind,purpose,observation_scope,accounting_role,availability,quantity,source,unknown_reason FROM request_usage_quantity WHERE request_record_id=$1 ORDER BY component_ordinal,quantity_ordinal LIMIT 257".into())
         .bind::<BigInt,_>(id).load::<QuantityRow>(conn).await.map_err(PersistenceError::from)?;
-    let issues = diesel::sql_query(format!("SELECT component_ordinal,code FROM cost_issue WHERE request_record_id=$1 ORDER BY component_ordinal,issue_ordinal LIMIT {}", MAX_COST_ISSUES_V4 + 1))
+    let issues = Statement::<C::Backend>::new(format!("SELECT component_ordinal,code FROM cost_issue WHERE request_record_id=$1 ORDER BY component_ordinal,issue_ordinal LIMIT {}", MAX_COST_ISSUES_V4 + 1))
         .bind::<BigInt,_>(id).load::<IssueRow>(conn).await.map_err(PersistenceError::from)?;
-    let usd = diesel::sql_query("SELECT amount_kind,component_ordinal,source_currency_code,source_amount_picos,usd_amount_picos FROM cost_usd_component WHERE request_record_id=$1 AND amount_kind='VALUATION' ORDER BY component_ordinal LIMIT 9")
+    let usd = Statement::<C::Backend>::new("SELECT amount_kind,component_ordinal,source_currency_code,source_amount_picos,usd_amount_picos FROM cost_usd_component WHERE request_record_id=$1 AND amount_kind='VALUATION' ORDER BY component_ordinal LIMIT 9".into())
         .bind::<BigInt,_>(id).load::<UsdRow>(conn).await.map_err(PersistenceError::from)?;
-    let wallet_usd = diesel::sql_query("SELECT amount_kind,component_ordinal,source_currency_code,source_amount_picos,usd_amount_picos FROM cost_usd_component WHERE request_record_id=$1 AND amount_kind='WALLET_DEBIT' ORDER BY component_ordinal LIMIT 9")
+    let wallet_usd = Statement::<C::Backend>::new("SELECT amount_kind,component_ordinal,source_currency_code,source_amount_picos,usd_amount_picos FROM cost_usd_component WHERE request_record_id=$1 AND amount_kind='WALLET_DEBIT' ORDER BY component_ordinal LIMIT 9".into())
         .bind::<BigInt,_>(id).load::<UsdRow>(conn).await.map_err(PersistenceError::from)?;
-    let appends = diesel::sql_query("SELECT amount_kind,canonical_sha256 AS fingerprint FROM cost_usd_fact WHERE request_record_id=$1 ORDER BY amount_kind LIMIT 3")
+    let appends = Statement::<C::Backend>::new("SELECT amount_kind,canonical_sha256 AS fingerprint FROM cost_usd_fact WHERE request_record_id=$1 ORDER BY amount_kind LIMIT 3".into())
         .bind::<BigInt,_>(id).load::<AppendRow>(conn).await.map_err(PersistenceError::from)?;
-    let wallets = diesel::sql_query("SELECT s.status,s.api_key_id,s.credit_account_id AS account_id,a.user_id AS account_user_id,a.currency_code AS account_currency,s.account_currency_code AS currency,s.converted_amount_picos AS amount,t.credit_account_id AS debit_account_id,da.currency_code AS debit_currency,t.amount_picos AS debit_amount FROM credit_settlement s LEFT JOIN credit_account a ON a.id=s.credit_account_id LEFT JOIN credit_transaction t ON t.request_record_id=s.request_record_id AND t.kind='COST_DEBIT' LEFT JOIN credit_account da ON da.id=t.credit_account_id WHERE s.request_record_id=$1 LIMIT 2")
+    let wallets = Statement::<C::Backend>::new("SELECT s.status,s.api_key_id,s.credit_account_id AS account_id,a.user_id AS account_user_id,a.currency_code AS account_currency,s.account_currency_code AS currency,s.converted_amount_picos AS amount,t.credit_account_id AS debit_account_id,da.currency_code AS debit_currency,t.amount_picos AS debit_amount FROM credit_settlement s LEFT JOIN credit_account a ON a.id=s.credit_account_id LEFT JOIN credit_transaction t ON t.request_record_id=s.request_record_id AND t.kind='COST_DEBIT' LEFT JOIN credit_account da ON da.id=t.credit_account_id WHERE s.request_record_id=$1 LIMIT 2".into())
         .bind::<BigInt,_>(id).load::<WalletRow>(conn).await.map_err(PersistenceError::from)?;
-    let allocations = diesel::sql_query("SELECT component_ordinal,account_currency_code AS currency,converted_amount_picos AS amount FROM credit_settlement_component WHERE request_record_id=$1 ORDER BY component_ordinal LIMIT 9")
+    let allocations = Statement::<C::Backend>::new("SELECT component_ordinal,account_currency_code AS currency,converted_amount_picos AS amount FROM credit_settlement_component WHERE request_record_id=$1 ORDER BY component_ordinal LIMIT 9".into())
         .bind::<BigInt,_>(id).load::<AllocationRow>(conn).await.map_err(PersistenceError::from)?;
     assemble(
         SourceGraph {
@@ -265,14 +267,16 @@ fn assemble(
     graph: SourceGraph,
     requested_usd_mask: Option<u8>,
 ) -> Result<OperationsProjectionSource, PersistenceError> {
+    #[cfg(any(test, feature = "test-support"))]
+    let _measurement = crate::runtime::measurement::measure_source_assembly();
     let SourceGraph {
         header,
         components,
         quantities,
         issues,
-        mut usd,
-        mut wallet_usd,
-        mut appends,
+        usd,
+        wallet_usd,
+        appends,
         mut wallets,
         allocations,
     } = graph;
@@ -305,42 +309,6 @@ fn assemble(
     }) {
         return Err(integrity("source child lacks execution component"));
     }
-    let observed_usd_mask = appends.iter().try_fold(0_u8, |mask, append| {
-        if append.fingerprint.len() != 32 {
-            return Err(integrity("invalid USD append digest"));
-        }
-        match append.amount_kind.as_str() {
-            "VALUATION" => Ok(mask | 1),
-            "WALLET_DEBIT" => Ok(mask | 2),
-            _ => Err(integrity("invalid USD append kind")),
-        }
-    })?;
-    if (observed_usd_mask & 1 == 0 && !usd.is_empty())
-        || (observed_usd_mask & 2 == 0 && !wallet_usd.is_empty())
-    {
-        return Err(integrity("USD component has no immutable parent fact"));
-    }
-    let usd_mask = requested_usd_mask.unwrap_or(observed_usd_mask);
-    if usd_mask & !3 != 0 || usd_mask & !observed_usd_mask != 0 {
-        return Err(integrity("prior USD append is no longer retained"));
-    }
-    if usd_mask & 1 == 0 {
-        usd.clear();
-    }
-    if usd_mask & 2 == 0 {
-        wallet_usd.clear();
-    }
-    appends.retain(|a| {
-        (a.amount_kind == "VALUATION" && usd_mask & 1 != 0)
-            || (a.amount_kind == "WALLET_DEBIT" && usd_mask & 2 != 0)
-    });
-    let wallet_header = wallets.pop();
-    let wallet_observation = wallet(
-        wallet_header.as_ref(),
-        &allocations,
-        header.trusted_user_id,
-        header.api_key_id,
-    )?;
     let wallet_applicable = if components.is_empty() {
         header.api_id.is_some() || header.upstream_outcome.as_deref() != Some("NOT_DISPATCHED")
     } else {
@@ -353,27 +321,21 @@ fn assemble(
                 .is_none_or(|p| p.requires_wallet())
         })
     };
-    let wallet_usd_totals = super::wallet_usd::project(
-        wallet_observation,
-        &allocations,
-        &wallet_usd,
-        wallet_applicable,
-    )?;
-    let mut fingerprint = Sha256::new();
-    fingerprint.update(b"operations.money.snapshot.v1\0");
-    fingerprint.update(&header.evidence_content_sha256);
-    fingerprint.update(
-        serde_json::to_vec(&(
-            &components,
-            &issues,
-            &usd,
-            &wallet_usd,
-            &appends,
-            &wallet_header,
-            &allocations,
-        ))
-        .map_err(|_| integrity("money snapshot encoding"))?,
-    );
+    let money_inputs = std::sync::Arc::new(MoneySnapshotInputs {
+        evidence_fingerprint: header.evidence_content_sha256.clone(),
+        trusted_user_id: header.trusted_user_id,
+        api_key_id: header.api_key_id,
+        components: components.clone(),
+        issues: issues.clone(),
+        usd,
+        wallet_usd,
+        appends,
+        wallet_header: wallets.pop(),
+        allocations,
+    });
+    let money_snapshot = money_inputs.snapshot(requested_usd_mask, wallet_applicable)?;
+    let usd = &money_snapshot.usd;
+    let wallet_observation = money_snapshot.wallet;
     let status: RequestRecordStatus = closed(&header.status)?;
     let mode: Option<ActualResponseMode> = header
         .actual_response_mode
@@ -506,12 +468,156 @@ fn assemble(
         quality,
         failure,
         source_fingerprint: header.evidence_content_sha256,
-        money_fingerprint: fingerprint.finalize().to_vec(),
+        money_fingerprint: money_snapshot.fingerprint,
         invalid_timing,
-        wallet_usd: wallet_usd_totals,
-        usd_mask,
+        wallet_usd: money_snapshot.wallet_usd,
+        usd_mask: money_snapshot.mask,
+        money_inputs,
         wallet_applicable,
     })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct MoneySnapshotInputs {
+    evidence_fingerprint: Vec<u8>,
+    trusted_user_id: Option<i64>,
+    api_key_id: i64,
+    components: Vec<ComponentRow>,
+    issues: Vec<IssueRow>,
+    usd: Vec<UsdRow>,
+    wallet_usd: Vec<UsdRow>,
+    appends: Vec<AppendRow>,
+    wallet_header: Option<WalletRow>,
+    allocations: Vec<AllocationRow>,
+}
+
+struct MoneySnapshot {
+    mask: u8,
+    usd: Vec<UsdRow>,
+    wallet: cyder_domain::statistics::self_statistics::SelfStatisticsWalletObservation,
+    wallet_usd: OperationsMoneyTotals,
+    fingerprint: Vec<u8>,
+}
+
+impl MoneySnapshotInputs {
+    fn snapshot(
+        &self,
+        requested: Option<u8>,
+        applicable: bool,
+    ) -> Result<MoneySnapshot, PersistenceError> {
+        let observed = self.appends.iter().try_fold(0_u8, |mask, append| {
+            if append.fingerprint.len() != 32 {
+                return Err(integrity("invalid USD append digest"));
+            }
+            match append.amount_kind.as_str() {
+                "VALUATION" => Ok(mask | 1),
+                "WALLET_DEBIT" => Ok(mask | 2),
+                _ => Err(integrity("invalid USD append kind")),
+            }
+        })?;
+        if (observed & 1 == 0 && !self.usd.is_empty())
+            || (observed & 2 == 0 && !self.wallet_usd.is_empty())
+        {
+            return Err(integrity("USD component has no immutable parent fact"));
+        }
+        let mask = requested.unwrap_or(observed);
+        if mask & !3 != 0 || mask & !observed != 0 {
+            return Err(integrity("prior USD append is no longer retained"));
+        }
+        let usd = if mask & 1 != 0 {
+            self.usd.clone()
+        } else {
+            vec![]
+        };
+        let wallet_usd = if mask & 2 != 0 {
+            self.wallet_usd.clone()
+        } else {
+            vec![]
+        };
+        let appends = self
+            .appends
+            .iter()
+            .filter(|a| {
+                (a.amount_kind == "VALUATION" && mask & 1 != 0)
+                    || (a.amount_kind == "WALLET_DEBIT" && mask & 2 != 0)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let wallet = wallet(
+            self.wallet_header.as_ref(),
+            &self.allocations,
+            self.trusted_user_id,
+            self.api_key_id,
+        )?;
+        let wallet_usd_totals =
+            super::wallet_usd::project(wallet, &self.allocations, &wallet_usd, applicable)?;
+        let mut fingerprint = Sha256::new();
+        fingerprint.update(b"operations.money.snapshot.v1\0");
+        fingerprint.update(&self.evidence_fingerprint);
+        fingerprint.update(
+            serde_json::to_vec(&(
+                &self.components,
+                &self.issues,
+                &usd,
+                &wallet_usd,
+                &appends,
+                &self.wallet_header,
+                &self.allocations,
+            ))
+            .map_err(|_| integrity("money snapshot encoding"))?,
+        );
+        Ok(MoneySnapshot {
+            mask,
+            usd,
+            wallet,
+            wallet_usd: wallet_usd_totals,
+            fingerprint: fingerprint.finalize().to_vec(),
+        })
+    }
+}
+
+impl OperationsProjectionSource {
+    /// Reconstruct only the old monetary view from this transaction's retained
+    /// inputs. Request identity, quantities and quality come from the same graph.
+    pub(in crate::statistics) fn at_usd_mask(&self, mask: u8) -> Result<Self, PersistenceError> {
+        let snapshot = self
+            .money_inputs
+            .snapshot(Some(mask), self.wallet_applicable)?;
+        let components = self
+            .request
+            .components()
+            .iter()
+            .map(|component| {
+                let mut input = component.identity().clone();
+                let row = self
+                    .money_inputs
+                    .components
+                    .iter()
+                    .find(|r| r.component_ordinal == i64::from(input.ordinal))
+                    .ok_or_else(|| integrity("missing frozen money component"))?;
+                let usd = snapshot
+                    .usd
+                    .iter()
+                    .find(|r| r.component_ordinal == row.component_ordinal);
+                input.valuation =
+                    observation(row, usd, &self.money_inputs.issues, snapshot.wallet, false)?;
+                input.cost =
+                    observation(row, usd, &self.money_inputs.issues, snapshot.wallet, true)?;
+                OperationsComponent::try_new(input).map_err(integrity)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut value = self.clone();
+        value.request = OperationsRequest::try_new(
+            self.request.dimensions().clone(),
+            components,
+            snapshot.wallet,
+        )
+        .map_err(integrity)?;
+        value.money_fingerprint = snapshot.fingerprint;
+        value.wallet_usd = snapshot.wallet_usd;
+        value.usd_mask = snapshot.mask;
+        Ok(value)
+    }
 }
 
 #[derive(QueryableByName)]
@@ -526,7 +632,7 @@ pub(super) struct MoneyStateRow {
 
 pub(in crate::statistics) async fn refresh_money<C>(
     conn: &mut C,
-    current: &OperationsProjectionSource,
+    prepared: &mut super::PreparedOperationsSource,
     now: i64,
 ) -> Result<(), PersistenceError>
 where
@@ -551,26 +657,31 @@ where
     MoneyStateRow: FromSqlRow<Untyped, C::Backend>,
 {
     use diesel::OptionalExtension;
-    let id = current.request.dimensions().request_record_id;
+    let id = prepared.source.request.dimensions().request_record_id;
+    let source_fingerprint = prepared.source.source_fingerprint.clone();
+    let money_fingerprint = prepared.source.money_fingerprint.clone();
+    let usd_mask = prepared.source.usd_mask;
+    crate::statistics::ingest_batch::check_budget()?;
     let prior=diesel::sql_query("SELECT source_fingerprint,projection_fingerprint,usd_mask FROM statistics_operations_money_state WHERE request_record_id=$1")
         .bind::<BigInt,_>(id).get_result::<MoneyStateRow>(conn).await.optional().map_err(PersistenceError::from)?;
     if let Some(prior) = prior {
-        if prior.source_fingerprint != current.source_fingerprint {
+        if prior.source_fingerprint != source_fingerprint {
             return Err(integrity("money source identity changed"));
         }
-        if prior.projection_fingerprint == current.money_fingerprint {
+        if prior.projection_fingerprint == money_fingerprint {
             return Ok(());
         }
         let mask = u8::try_from(prior.usd_mask).map_err(|_| integrity("stored USD mask"))?;
-        let previous = load_masked(conn, id, Some(mask)).await?;
-        if previous.money_fingerprint != prior.projection_fingerprint {
+        let mut previous = prepared.at_usd_mask(mask)?;
+        if previous.source.money_fingerprint != prior.projection_fingerprint {
             return Err(integrity("immutable money source changed"));
         }
-        super::writer::write_money(conn, &previous, now, true).await?;
+        super::writer::write_money(conn, &mut previous, now, true).await?;
     }
-    super::writer::write_money(conn, current, now, false).await?;
+    super::writer::write_money(conn, prepared, now, false).await?;
+    crate::statistics::ingest_batch::check_budget()?;
     diesel::sql_query("INSERT INTO statistics_operations_money_state(request_record_id,source_fingerprint,projection_fingerprint,usd_mask,updated_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT(request_record_id) DO UPDATE SET projection_fingerprint=EXCLUDED.projection_fingerprint,usd_mask=EXCLUDED.usd_mask,updated_at=EXCLUDED.updated_at")
-        .bind::<BigInt,_>(id).bind::<Binary,_>(current.source_fingerprint.clone()).bind::<Binary,_>(current.money_fingerprint.clone())
-        .bind::<BigInt,_>(i64::from(current.usd_mask)).bind::<BigInt,_>(now).execute(conn).await.map_err(PersistenceError::from)?;
+        .bind::<BigInt,_>(id).bind::<Binary,_>(source_fingerprint).bind::<Binary,_>(money_fingerprint)
+        .bind::<BigInt,_>(i64::from(usd_mask)).bind::<BigInt,_>(now).execute(conn).await.map_err(PersistenceError::from)?;
     Ok(())
 }

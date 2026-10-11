@@ -1,0 +1,809 @@
+{
+  "diagnostic_only": true,
+  "formal_acceptance": false,
+  "warning": "Two observations per group. Identical selected groups/process order for candidate/control; no two-round proof. Historical full-suite process sequence differs.",
+  "groups": [
+    {
+      "backend": "sqlite",
+      "shape": "dense",
+      "requests": 32,
+      "control": {
+        "elapsed_us": {
+          "raw": [
+            257888,
+            259904
+          ],
+          "median": 258896.0,
+          "max": 259904
+        },
+        "rss_kib": {
+          "raw": [
+            52456,
+            52728
+          ],
+          "median": 52592.0,
+          "max": 52728
+        },
+        "cpu_ticks": {
+          "raw": [
+            25,
+            26
+          ],
+          "median": 25.5,
+          "max": 26
+        },
+        "transactions": {
+          "raw": [
+            3,
+            3
+          ],
+          "median": 3.0,
+          "max": 3
+        },
+        "source_assemblies": {
+          "raw": [
+            64,
+            64
+          ],
+          "median": 64.0,
+          "max": 64
+        }
+      },
+      "static_names": {
+        "elapsed_us": {
+          "raw": [
+            203371,
+            254057
+          ],
+          "median": 228714.0,
+          "max": 254057
+        },
+        "rss_kib": {
+          "raw": [
+            50176,
+            52532
+          ],
+          "median": 51354.0,
+          "max": 52532
+        },
+        "cpu_ticks": {
+          "raw": [
+            19,
+            25
+          ],
+          "median": 22.0,
+          "max": 25
+        },
+        "transactions": {
+          "raw": [
+            3,
+            3
+          ],
+          "median": 3.0,
+          "max": 3
+        },
+        "source_assemblies": {
+          "raw": [
+            64,
+            64
+          ],
+          "median": 64.0,
+          "max": 64
+        }
+      }
+    },
+    {
+      "backend": "sqlite",
+      "shape": "sparse",
+      "requests": 256,
+      "control": {
+        "elapsed_us": {
+          "raw": [
+            17213844,
+            17110518
+          ],
+          "median": 17162181.0,
+          "max": 17213844
+        },
+        "rss_kib": {
+          "raw": [
+            68060,
+            67420
+          ],
+          "median": 67740.0,
+          "max": 68060
+        },
+        "cpu_ticks": {
+          "raw": [
+            1550,
+            1532
+          ],
+          "median": 1541.0,
+          "max": 1550
+        },
+        "transactions": {
+          "raw": [
+            72,
+            72
+          ],
+          "median": 72.0,
+          "max": 72
+        },
+        "source_assemblies": {
+          "raw": [
+            512,
+            512
+          ],
+          "median": 512.0,
+          "max": 512
+        }
+      },
+      "static_names": {
+        "elapsed_us": {
+          "raw": [
+            15309269,
+            15546847
+          ],
+          "median": 15428058.0,
+          "max": 15546847
+        },
+        "rss_kib": {
+          "raw": [
+            62236,
+            63368
+          ],
+          "median": 62802.0,
+          "max": 63368
+        },
+        "cpu_ticks": {
+          "raw": [
+            1368,
+            1388
+          ],
+          "median": 1378.0,
+          "max": 1388
+        },
+        "transactions": {
+          "raw": [
+            72,
+            72
+          ],
+          "median": 72.0,
+          "max": 72
+        },
+        "source_assemblies": {
+          "raw": [
+            512,
+            512
+          ],
+          "median": 512.0,
+          "max": 512
+        }
+      }
+    },
+    {
+      "backend": "postgres",
+      "shape": "dense",
+      "requests": 32,
+      "control": {
+        "elapsed_us": {
+          "raw": [
+            644926,
+            598610
+          ],
+          "median": 621768.0,
+          "max": 644926
+        },
+        "rss_kib": {
+          "raw": [
+            36540,
+            36604
+          ],
+          "median": 36572.0,
+          "max": 36604
+        },
+        "cpu_ticks": {
+          "raw": [
+            27,
+            26
+          ],
+          "median": 26.5,
+          "max": 27
+        },
+        "transactions": {
+          "raw": [
+            3,
+            3
+          ],
+          "median": 3.0,
+          "max": 3
+        },
+        "source_assemblies": {
+          "raw": [
+            64,
+            64
+          ],
+          "median": 64.0,
+          "max": 64
+        }
+      },
+      "static_names": {
+        "elapsed_us": {
+          "raw": [
+            544545,
+            572281
+          ],
+          "median": 558413.0,
+          "max": 572281
+        },
+        "rss_kib": {
+          "raw": [
+            35680,
+            35732
+          ],
+          "median": 35706.0,
+          "max": 35732
+        },
+        "cpu_ticks": {
+          "raw": [
+            24,
+            27
+          ],
+          "median": 25.5,
+          "max": 27
+        },
+        "transactions": {
+          "raw": [
+            3,
+            3
+          ],
+          "median": 3.0,
+          "max": 3
+        },
+        "source_assemblies": {
+          "raw": [
+            64,
+            64
+          ],
+          "median": 64.0,
+          "max": 64
+        }
+      }
+    },
+    {
+      "backend": "postgres",
+      "shape": "sparse",
+      "requests": 256,
+      "control": {
+        "elapsed_us": {
+          "raw": [
+            15208223,
+            15002965
+          ],
+          "median": 15105594.0,
+          "max": 15208223
+        },
+        "rss_kib": {
+          "raw": [
+            49652,
+            50180
+          ],
+          "median": 49916.0,
+          "max": 50180
+        },
+        "cpu_ticks": {
+          "raw": [
+            1161,
+            1172
+          ],
+          "median": 1166.5,
+          "max": 1172
+        },
+        "transactions": {
+          "raw": [
+            72,
+            72
+          ],
+          "median": 72.0,
+          "max": 72
+        },
+        "source_assemblies": {
+          "raw": [
+            512,
+            512
+          ],
+          "median": 512.0,
+          "max": 512
+        }
+      },
+      "static_names": {
+        "elapsed_us": {
+          "raw": [
+            14732717,
+            14407506
+          ],
+          "median": 14570111.5,
+          "max": 14732717
+        },
+        "rss_kib": {
+          "raw": [
+            45468,
+            45092
+          ],
+          "median": 45280.0,
+          "max": 45468
+        },
+        "cpu_ticks": {
+          "raw": [
+            1127,
+            1109
+          ],
+          "median": 1118.0,
+          "max": 1127
+        },
+        "transactions": {
+          "raw": [
+            72,
+            72
+          ],
+          "median": 72.0,
+          "max": 72
+        },
+        "source_assemblies": {
+          "raw": [
+            512,
+            512
+          ],
+          "median": 512.0,
+          "max": 512
+        }
+      }
+    }
+  ],
+  "task": 17,
+  "phase": "bounded diagnostic candidate; affected semantic gates running; full performance acceptance pending",
+  "control_environment": {
+    "compiler": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+    "lock_sha256": "78912c61f45d5e1f8f1b2669cad0fdbc4d20c9626ddd32e3e4e639e0e179ca2c",
+    "platform": "Linux-6.1.0-44-amd64-x86_64-with-glibc2.36",
+    "logical_cpus": 32,
+    "binary": {
+      "path": "/tmp/cyder-pre1-03-opt/task17-remediated-test-binary",
+      "sha256": "a79e26623d67463bec75fe9486ea5821e02aac09bc313b960a2a20781b7f6506",
+      "bytes": 581689280
+    },
+    "diagnostic_only": true,
+    "selection": "Dense32 and Sparse256 plain, each1warmup+2observations; existing identical fixture/oracle/sampler path; no formal acceptance claim",
+    "before_binary_preserved": true
+  },
+  "candidate_environment": {
+    "compiler": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+    "lock_sha256": "78912c61f45d5e1f8f1b2669cad0fdbc4d20c9626ddd32e3e4e639e0e179ca2c",
+    "platform": "Linux-6.1.0-44-amd64-x86_64-with-glibc2.36",
+    "logical_cpus": 32,
+    "binary": {
+      "path": "/tmp/cyder-pre1-03-opt/task17-static-names-test-binary",
+      "sha256": "8feceb0016a37e3057e91de7aa7be1ac8c2e0adbda3f7c7ce5594f0599924c99",
+      "bytes": 581714056
+    },
+    "diagnostic_only": true,
+    "selection": "Dense32 and Sparse256 plain, each1warmup+2observations; existing identical fixture/oracle/sampler path; no formal acceptance claim",
+    "before_binary_preserved": true
+  },
+  "candidate_source_sha256": {
+    "crates/database/src/statistics/ingest_batch/accumulator.rs": "fef8a8abb503f375745369f9807d4c5ccb1d8d0998dc415c8f86363305151d67",
+    "crates/database/src/statistics/operations_projection/numeric.rs": "622f67ccdacdf6f3cbb28886c3c88eda63f14a162201faa9faf9b3617f15f0ef",
+    "crates/database/src/statistics/ingest_batch/writer.rs": "de9a2f513933e19b376abb00abe4e2731439f27f272e687319e1d30500121f4e"
+  },
+  "candidate_unit_verification": {
+    "log": "/tmp/cyder-pre1-03-opt/task17-static-names-unit-r3.log",
+    "result": "6 passed; 0 failed"
+  },
+  "changes": "Internal fixed table/key/wide names borrow static str; fixed numeric names borrow Cow. Generated names in the existing test-owned 900-bind boundary remain owned. Actual source/business values remain owned. Conservative row budget unchanged.",
+  "raw_prefixes": [
+    "/tmp/cyder-pre1-03-opt/task17-short-diagnostic-",
+    "/tmp/cyder-pre1-03-opt/task17-static-names-diagnostic-"
+  ],
+  "million": "SKIPPED_NOT_REQUIRED",
+  "hundred_thousand": "NOT_RUN",
+  "capacity_claim": false,
+  "formal_first_round_evidence": {
+    "completed_after_runs": 2,
+    "formal_observations": 120,
+    "warmup_observations": 24,
+    "oracle_and_source_preservation": "144/144 passed",
+    "independent_analysis": "/tmp/cyder-pre1-03-opt/task17-remediated-paired-analysis.json",
+    "deterministic_groups": "24/24 passed",
+    "two_round_acceptance": "pending; zero currently repeatable regressions means second after rounds absent, not pass"
+  },
+  "formal_postgres_two_round_evidence": {
+    "completed_after_runs": 3,
+    "formal_observations": 180,
+    "oracle_and_source_preservation": "216/216 passed",
+    "deterministic_groups": "36/36 passed",
+    "repeatable_degradations": [
+      {
+        "backend": "postgres",
+        "shape": "dense",
+        "requests": 32,
+        "profile": "plain",
+        "metric": "client_sampled_peak_rss_kib",
+        "round1": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.2077887077213314,
+          "max_ratio": 1.208826695371367
+        },
+        "round2": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.202990301724138,
+          "max_ratio": 1.2014224369296833
+        }
+      },
+      {
+        "backend": "postgres",
+        "shape": "dense",
+        "requests": 32,
+        "profile": "plain",
+        "metric": "native_terminal_us_sample_median",
+        "round1": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.0053196542224756,
+          "max_ratio": 1.1197630311554363
+        },
+        "round2": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.1090651558073654,
+          "max_ratio": 1.0348344578691353
+        }
+      },
+      {
+        "backend": "postgres",
+        "shape": "dense",
+        "requests": 32,
+        "profile": "key_probe",
+        "metric": "client_sampled_peak_rss_kib",
+        "round1": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.2033418676728205,
+          "max_ratio": 1.2008032128514057
+        },
+        "round2": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.2158166033640803,
+          "max_ratio": 1.2123463460759152
+        }
+      },
+      {
+        "backend": "postgres",
+        "shape": "dense",
+        "requests": 256,
+        "profile": "plain",
+        "metric": "client_sampled_peak_rss_kib",
+        "round1": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.188424604204516,
+          "max_ratio": 1.1886913961875323
+        },
+        "round2": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.1752803196288182,
+          "max_ratio": 1.1770913770913771
+        }
+      },
+      {
+        "backend": "postgres",
+        "shape": "dense",
+        "requests": 256,
+        "profile": "plain",
+        "metric": "projection_state_us_sample_max",
+        "round1": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.1295081967213114,
+          "max_ratio": 1.0843123704215618
+        },
+        "round2": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.1364421416234887,
+          "max_ratio": 1.1584786053882725
+        }
+      },
+      {
+        "backend": "postgres",
+        "shape": "dense",
+        "requests": 256,
+        "profile": "key_probe",
+        "metric": "client_sampled_peak_rss_kib",
+        "round1": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.192705638903259,
+          "max_ratio": 1.1889804325437694
+        },
+        "round2": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.1927913911577857,
+          "max_ratio": 1.191486608875663
+        }
+      },
+      {
+        "backend": "postgres",
+        "shape": "dense",
+        "requests": 256,
+        "profile": "key_probe",
+        "metric": "projection_state_us_sample_max",
+        "round1": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.1296758104738154,
+          "max_ratio": 1.3200589970501475
+        },
+        "round2": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.2365771812080537,
+          "max_ratio": 1.3442498095963442
+        }
+      },
+      {
+        "backend": "postgres",
+        "shape": "dense",
+        "requests": 1024,
+        "profile": "plain",
+        "metric": "client_sampled_peak_rss_kib",
+        "round1": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.1855192283602656,
+          "max_ratio": 1.193588624173631
+        },
+        "round2": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.1940055179332831,
+          "max_ratio": 1.1908501620543506
+        }
+      },
+      {
+        "backend": "postgres",
+        "shape": "dense",
+        "requests": 1024,
+        "profile": "plain",
+        "metric": "native_terminal_us_sample_median",
+        "round1": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.0369519433275896,
+          "max_ratio": 1.0454143183194373
+        },
+        "round2": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.028513811377386,
+          "max_ratio": 1.0412976725557386
+        }
+      },
+      {
+        "backend": "postgres",
+        "shape": "dense",
+        "requests": 1024,
+        "profile": "key_probe",
+        "metric": "client_sampled_peak_rss_kib",
+        "round1": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.1746309732299225,
+          "max_ratio": 1.192844677137871
+        },
+        "round2": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.177001127395716,
+          "max_ratio": 1.1929584473749688
+        }
+      },
+      {
+        "backend": "postgres",
+        "shape": "dense",
+        "requests": 1024,
+        "profile": "key_probe",
+        "metric": "native_terminal_us_sample_median",
+        "round1": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.0551293657978749,
+          "max_ratio": 1.0465300419189567
+        },
+        "round2": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.0494145758661888,
+          "max_ratio": 1.0390763765541742
+        }
+      },
+      {
+        "backend": "postgres",
+        "shape": "sparse",
+        "requests": 32,
+        "profile": "plain",
+        "metric": "client_sampled_peak_rss_kib",
+        "round1": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.246896551724138,
+          "max_ratio": 1.2494043887147335
+        },
+        "round2": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.2735593657341755,
+          "max_ratio": 1.2806497357225732
+        }
+      },
+      {
+        "backend": "postgres",
+        "shape": "sparse",
+        "requests": 32,
+        "profile": "key_probe",
+        "metric": "client_sampled_peak_rss_kib",
+        "round1": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.2432601880877743,
+          "max_ratio": 1.2492789968652038
+        },
+        "round2": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.2757509346396803,
+          "max_ratio": 1.2816810622663402
+        }
+      },
+      {
+        "backend": "postgres",
+        "shape": "sparse",
+        "requests": 32,
+        "profile": "key_probe",
+        "metric": "native_terminal_us_sample_max",
+        "round1": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.1359619686800895,
+          "max_ratio": 1.1378315735256246
+        },
+        "round2": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.06719389758259,
+          "max_ratio": 1.1970676775560263
+        }
+      },
+      {
+        "backend": "postgres",
+        "shape": "sparse",
+        "requests": 256,
+        "profile": "plain",
+        "metric": "client_sampled_peak_rss_kib",
+        "round1": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.4133483596293515,
+          "max_ratio": 1.4188580015026295
+        },
+        "round2": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.435851700853612,
+          "max_ratio": 1.4383108623759857
+        }
+      },
+      {
+        "backend": "postgres",
+        "shape": "sparse",
+        "requests": 256,
+        "profile": "plain",
+        "metric": "projection_state_us_sample_max",
+        "round1": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.2220394736842106,
+          "max_ratio": 1.2046276211135214
+        },
+        "round2": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.1150293870696892,
+          "max_ratio": 1.2788688138256088
+        }
+      },
+      {
+        "backend": "postgres",
+        "shape": "sparse",
+        "requests": 256,
+        "profile": "key_probe",
+        "metric": "client_sampled_peak_rss_kib",
+        "round1": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.410092662158778,
+          "max_ratio": 1.4171049336338593
+        },
+        "round2": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.4272658035034274,
+          "max_ratio": 1.4310913705583757
+        }
+      },
+      {
+        "backend": "postgres",
+        "shape": "sparse",
+        "requests": 1024,
+        "profile": "plain",
+        "metric": "client_sampled_peak_rss_kib",
+        "round1": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.3992578849721706,
+          "max_ratio": 1.3774993977354855
+        },
+        "round2": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.3639768059917854,
+          "max_ratio": 1.3682371370044584
+        }
+      },
+      {
+        "backend": "postgres",
+        "shape": "sparse",
+        "requests": 1024,
+        "profile": "key_probe",
+        "metric": "client_sampled_peak_rss_kib",
+        "round1": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.3640192539109506,
+          "max_ratio": 1.369047619047619
+        },
+        "round2": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.3625271804783765,
+          "max_ratio": 1.3642710966654628
+        }
+      },
+      {
+        "backend": "postgres",
+        "shape": "sparse",
+        "requests": 1024,
+        "profile": "key_probe",
+        "metric": "native_terminal_us_sample_max",
+        "round1": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.0069429833789185,
+          "max_ratio": 1.055800976517089
+        },
+        "round2": {
+          "median_worse": true,
+          "max_worse": true,
+          "median_ratio": 1.1842093590596585,
+          "max_ratio": 1.1176161403792504
+        }
+      }
+    ],
+    "snapshot": "/tmp/cyder-pre1-03-opt/task17-postgres-two-round-intermediate.json",
+    "acceptance": "NOT_PASSED under current plan; final SQLite run pending"
+  }
+}

@@ -149,6 +149,8 @@ impl DatabaseRuntime {
                 }
             };
         let inner = Arc::clone(&self.inner);
+        #[cfg(any(test, feature = "test-support"))]
+        let measurement = inner.test_measurement.lock().unwrap().clone();
         let backend = self.backend();
         let deadline = inner.operation_deadline;
         let active = ActiveOperationGuard::try_new(Arc::clone(&inner), admission)
@@ -156,17 +158,29 @@ impl DatabaseRuntime {
         let (sender, receiver) = oneshot::channel();
         tokio::spawn(async move {
             let _active = active;
-            let operation_future = DATABASE_OPERATION_SCOPE.scope((), operation(&mut connection));
-            tokio::pin!(operation_future);
-            let deadline_sleep = tokio::time::sleep(deadline);
-            tokio::pin!(deadline_sleep);
-            let (result, deadline_exceeded) = tokio::select! {
+            #[cfg(any(test, feature = "test-support"))]
+            super::measurement::instrument(&mut connection, &measurement);
+            let (result, deadline_exceeded) = {
+                let operation_future =
+                    DATABASE_OPERATION_SCOPE.scope((), operation(&mut connection));
+                #[cfg(any(test, feature = "test-support"))]
+                let operation_future =
+                    super::measurement::TEST_MEASUREMENT.scope(measurement, operation_future);
+                tokio::pin!(operation_future);
+                let deadline_sleep = tokio::time::sleep(deadline);
+                tokio::pin!(deadline_sleep);
+                tokio::select! {
                 result = &mut operation_future => (result, false),
                 () = &mut deadline_sleep => {
                     inner.telemetry.record_deadline(backend, workload);
                     (operation_future.await, true)
                 }
+                }
             };
+            // Clear the test observer before returning the pooled connection:
+            // a later checkout's validation query belongs to no prior owner.
+            #[cfg(any(test, feature = "test-support"))]
+            super::measurement::instrument(&mut connection, &None);
             let result = if deadline_exceeded {
                 Err(PersistenceError::OperationDeadlineExceeded { backend, workload })
             } else {

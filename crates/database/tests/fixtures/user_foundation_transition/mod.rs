@@ -44,6 +44,9 @@ pub async fn install_current_statistics_for_test(database: &cyder_database::Test
         .await
         .expect("current statistics fixture");
     database.use_installed_statistics_epoch_for_test();
+    database
+        .install_statistics_summary_adjunct_for_test()
+        .expect("current statistics summary fixture");
 }
 
 /// Current V20 adjunct dependency for tests deliberately retaining their

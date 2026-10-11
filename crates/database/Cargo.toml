@@ -224,6 +224,10 @@ name = "pre1_operations_statistics"
 path = "tests/pre1_operations_statistics.rs"
 
 [[test]]
+name = "pre1_operations_statistics_optimization"
+path = "tests/pre1_operations_statistics_optimization.rs"
+
+[[test]]
 name = "pre1_operations_statistics_performance"
 path = "tests/pre1_operations_statistics_performance.rs"
 

@@ -1,0 +1,1203 @@
+{
+  "captured_at_utc": "2026-10-10T16:27:06.542856+00:00",
+  "scope": "SQLite two-round selected screening memory review; current PG round1 completed groups only. No complete current SQLite formal runs yet.",
+  "candidate": {
+    "path": "/tmp/cyder-pre1-03-opt/task17-json-status-test-binary",
+    "sha256": "2d96c0adb793aa91f10a0946982f1be31c3473bb16823d079661fe1a79c081ce"
+  },
+  "references": {
+    "sqlite_screen": {
+      "path": "docs/operations-statistics-choice1-json-status-screening-raw.json",
+      "sha256": "6df1184319cfb7ad0dd475e8ed33481dafccfcf914055a1256be6ba82f2fc454"
+    },
+    "original_accepted_version": {
+      "path": "docs/operations-statistics-performance-raw.json",
+      "sha256": "72f5c3391e4142a2bdfa970786ef18a8a17906ada177ec09d5070d49355cb36f"
+    },
+    "pg_log_sha256_at_capture": "81d26384dfc23e5c609ffe9cd8b896cb10e597d9af8611bbcc0162aef7bd3e71"
+  },
+  "sqlite_comparisons": [
+    {
+      "round": 1,
+      "shape": "sparse",
+      "requests": 32,
+      "profile": "plain",
+      "metric": "client_sampled_peak_rss_kib",
+      "control": {
+        "raw_kib": [
+          60164,
+          62408,
+          59180,
+          61524,
+          61120
+        ],
+        "median_kib": 61120,
+        "max_kib": 62408
+      },
+      "candidate": {
+        "raw_kib": [
+          60296,
+          60712,
+          60840,
+          61848,
+          61332
+        ],
+        "median_kib": 60840,
+        "max_kib": 61848
+      },
+      "versus_matched_control": {
+        "median_delta_kib": -280,
+        "max_delta_kib": -560,
+        "median_delta_mib": -0.273,
+        "max_delta_mib": -0.547,
+        "both_increased": false
+      },
+      "before": {
+        "raw_kib": [
+          46200,
+          46196,
+          45020,
+          48696,
+          49744
+        ],
+        "median_kib": 46200,
+        "max_kib": 49744
+      },
+      "versus_before": {
+        "median_delta_kib": 14640,
+        "max_delta_kib": 12104,
+        "median_delta_mib": 14.297,
+        "max_delta_mib": 11.82,
+        "both_increased": true
+      },
+      "remediated_after": {
+        "raw_kib": [
+          59076,
+          59088,
+          58924,
+          59040,
+          59184
+        ],
+        "median_kib": 59076,
+        "max_kib": 59184
+      },
+      "versus_remediated_after": {
+        "median_delta_kib": 1764,
+        "max_delta_kib": 2664,
+        "median_delta_mib": 1.723,
+        "max_delta_mib": 2.602,
+        "both_increased": true
+      }
+    },
+    {
+      "round": 1,
+      "shape": "sparse",
+      "requests": 32,
+      "profile": "plain",
+      "metric": "client_sampled_peak_smaps_rss_kib",
+      "control": {
+        "raw_kib": [
+          62964,
+          65264,
+          62164,
+          64480,
+          63976
+        ],
+        "median_kib": 63976,
+        "max_kib": 65264
+      },
+      "candidate": {
+        "raw_kib": [
+          63524,
+          63776,
+          64032,
+          64824,
+          64356
+        ],
+        "median_kib": 64032,
+        "max_kib": 64824
+      },
+      "versus_matched_control": {
+        "median_delta_kib": 56,
+        "max_delta_kib": -440,
+        "median_delta_mib": 0.055,
+        "max_delta_mib": -0.43,
+        "both_increased": false
+      }
+    },
+    {
+      "round": 1,
+      "shape": "sparse",
+      "requests": 32,
+      "profile": "key_probe",
+      "metric": "client_sampled_peak_rss_kib",
+      "control": {
+        "raw_kib": [
+          59580,
+          59620,
+          60816,
+          61160,
+          61108
+        ],
+        "median_kib": 60816,
+        "max_kib": 61160
+      },
+      "candidate": {
+        "raw_kib": [
+          60952,
+          61172,
+          61440,
+          60104,
+          61576
+        ],
+        "median_kib": 61172,
+        "max_kib": 61576
+      },
+      "versus_matched_control": {
+        "median_delta_kib": 356,
+        "max_delta_kib": 416,
+        "median_delta_mib": 0.348,
+        "max_delta_mib": 0.406,
+        "both_increased": true
+      },
+      "before": {
+        "raw_kib": [
+          50200,
+          50628,
+          50596,
+          49528,
+          49496
+        ],
+        "median_kib": 50200,
+        "max_kib": 50628
+      },
+      "versus_before": {
+        "median_delta_kib": 10972,
+        "max_delta_kib": 10948,
+        "median_delta_mib": 10.715,
+        "max_delta_mib": 10.691,
+        "both_increased": true
+      },
+      "remediated_after": {
+        "raw_kib": [
+          61856,
+          61760,
+          63176,
+          63320,
+          62908
+        ],
+        "median_kib": 62908,
+        "max_kib": 63320
+      },
+      "versus_remediated_after": {
+        "median_delta_kib": -1736,
+        "max_delta_kib": -1744,
+        "median_delta_mib": -1.695,
+        "max_delta_mib": -1.703,
+        "both_increased": false
+      }
+    },
+    {
+      "round": 1,
+      "shape": "sparse",
+      "requests": 32,
+      "profile": "key_probe",
+      "metric": "client_sampled_peak_smaps_rss_kib",
+      "control": {
+        "raw_kib": [
+          62428,
+          62576,
+          63844,
+          64020,
+          63724
+        ],
+        "median_kib": 63724,
+        "max_kib": 64020
+      },
+      "candidate": {
+        "raw_kib": [
+          64008,
+          64288,
+          64720,
+          63200,
+          64436
+        ],
+        "median_kib": 64288,
+        "max_kib": 64720
+      },
+      "versus_matched_control": {
+        "median_delta_kib": 564,
+        "max_delta_kib": 700,
+        "median_delta_mib": 0.551,
+        "max_delta_mib": 0.684,
+        "both_increased": true
+      }
+    },
+    {
+      "round": 2,
+      "shape": "sparse",
+      "requests": 32,
+      "profile": "plain",
+      "metric": "client_sampled_peak_rss_kib",
+      "control": {
+        "raw_kib": [
+          59308,
+          62140,
+          60744,
+          61080,
+          60144
+        ],
+        "median_kib": 60744,
+        "max_kib": 62140
+      },
+      "candidate": {
+        "raw_kib": [
+          61320,
+          67168,
+          70324,
+          71124,
+          69536
+        ],
+        "median_kib": 69536,
+        "max_kib": 71124
+      },
+      "versus_matched_control": {
+        "median_delta_kib": 8792,
+        "max_delta_kib": 8984,
+        "median_delta_mib": 8.586,
+        "max_delta_mib": 8.773,
+        "both_increased": true
+      },
+      "before": {
+        "raw_kib": [
+          44964,
+          44812,
+          45612,
+          45472,
+          43940
+        ],
+        "median_kib": 44964,
+        "max_kib": 45612
+      },
+      "versus_before": {
+        "median_delta_kib": 24572,
+        "max_delta_kib": 25512,
+        "median_delta_mib": 23.996,
+        "max_delta_mib": 24.914,
+        "both_increased": true
+      },
+      "remediated_after": {
+        "raw_kib": [
+          70188,
+          70308,
+          71576,
+          71696,
+          71340
+        ],
+        "median_kib": 71340,
+        "max_kib": 71696
+      },
+      "versus_remediated_after": {
+        "median_delta_kib": -1804,
+        "max_delta_kib": -572,
+        "median_delta_mib": -1.762,
+        "max_delta_mib": -0.559,
+        "both_increased": false
+      }
+    },
+    {
+      "round": 2,
+      "shape": "sparse",
+      "requests": 32,
+      "profile": "plain",
+      "metric": "client_sampled_peak_smaps_rss_kib",
+      "control": {
+        "raw_kib": [
+          62184,
+          65020,
+          63488,
+          64060,
+          63096
+        ],
+        "median_kib": 63488,
+        "max_kib": 65020
+      },
+      "candidate": {
+        "raw_kib": [
+          64464,
+          70400,
+          73556,
+          74384,
+          72600
+        ],
+        "median_kib": 72600,
+        "max_kib": 74384
+      },
+      "versus_matched_control": {
+        "median_delta_kib": 9112,
+        "max_delta_kib": 9364,
+        "median_delta_mib": 8.898,
+        "max_delta_mib": 9.145,
+        "both_increased": true
+      }
+    },
+    {
+      "round": 2,
+      "shape": "sparse",
+      "requests": 32,
+      "profile": "key_probe",
+      "metric": "client_sampled_peak_rss_kib",
+      "control": {
+        "raw_kib": [
+          63192,
+          60596,
+          60992,
+          62728,
+          62524
+        ],
+        "median_kib": 62524,
+        "max_kib": 63192
+      },
+      "candidate": {
+        "raw_kib": [
+          70788,
+          71280,
+          71456,
+          72216,
+          72872
+        ],
+        "median_kib": 71456,
+        "max_kib": 72872
+      },
+      "versus_matched_control": {
+        "median_delta_kib": 8932,
+        "max_delta_kib": 9680,
+        "median_delta_mib": 8.723,
+        "max_delta_mib": 9.453,
+        "both_increased": true
+      },
+      "before": {
+        "raw_kib": [
+          43960,
+          44268,
+          46080,
+          43140,
+          51572
+        ],
+        "median_kib": 44268,
+        "max_kib": 51572
+      },
+      "versus_before": {
+        "median_delta_kib": 27188,
+        "max_delta_kib": 21300,
+        "median_delta_mib": 26.551,
+        "max_delta_mib": 20.801,
+        "both_increased": true
+      },
+      "remediated_after": {
+        "raw_kib": [
+          70368,
+          69384,
+          70332,
+          70844,
+          71200
+        ],
+        "median_kib": 70368,
+        "max_kib": 71200
+      },
+      "versus_remediated_after": {
+        "median_delta_kib": 1088,
+        "max_delta_kib": 1672,
+        "median_delta_mib": 1.062,
+        "max_delta_mib": 1.633,
+        "both_increased": true
+      }
+    },
+    {
+      "round": 2,
+      "shape": "sparse",
+      "requests": 32,
+      "profile": "key_probe",
+      "metric": "client_sampled_peak_smaps_rss_kib",
+      "control": {
+        "raw_kib": [
+          66040,
+          63304,
+          63544,
+          65544,
+          65148
+        ],
+        "median_kib": 65148,
+        "max_kib": 66040
+      },
+      "candidate": {
+        "raw_kib": [
+          73896,
+          74396,
+          74640,
+          75448,
+          76384
+        ],
+        "median_kib": 74640,
+        "max_kib": 76384
+      },
+      "versus_matched_control": {
+        "median_delta_kib": 9492,
+        "max_delta_kib": 10344,
+        "median_delta_mib": 9.27,
+        "max_delta_mib": 10.102,
+        "both_increased": true
+      }
+    }
+  ],
+  "sqlite_repeated_memory_vs_matched_control": [
+    {
+      "shape": "sparse",
+      "requests": 32,
+      "profile": "key_probe",
+      "metric": "client_sampled_peak_rss_kib",
+      "rounds": [
+        {
+          "round": 1,
+          "median_delta_kib": 356,
+          "max_delta_kib": 416,
+          "median_delta_mib": 0.348,
+          "max_delta_mib": 0.406,
+          "both_increased": true
+        },
+        {
+          "round": 2,
+          "median_delta_kib": 8932,
+          "max_delta_kib": 9680,
+          "median_delta_mib": 8.723,
+          "max_delta_mib": 9.453,
+          "both_increased": true
+        }
+      ]
+    },
+    {
+      "shape": "sparse",
+      "requests": 32,
+      "profile": "key_probe",
+      "metric": "client_sampled_peak_smaps_rss_kib",
+      "rounds": [
+        {
+          "round": 1,
+          "median_delta_kib": 564,
+          "max_delta_kib": 700,
+          "median_delta_mib": 0.551,
+          "max_delta_mib": 0.684,
+          "both_increased": true
+        },
+        {
+          "round": 2,
+          "median_delta_kib": 9492,
+          "max_delta_kib": 10344,
+          "median_delta_mib": 9.27,
+          "max_delta_mib": 10.102,
+          "both_increased": true
+        }
+      ]
+    }
+  ],
+  "sqlite_repeat_latency_vs_control": [],
+  "sqlite_repeat_latency_vs_original": [],
+  "pg_round1_samples": 69,
+  "pg_single_round_memory": [
+    {
+      "shape": "dense",
+      "requests": 32,
+      "profile": "key_probe",
+      "current_legacy": {
+        "raw_kib": [
+          39244,
+          39396,
+          39476,
+          39232,
+          39476
+        ],
+        "median_kib": 39396,
+        "max_kib": 39476
+      },
+      "current_precise": {
+        "raw_kib": [
+          39424,
+          39456,
+          39532,
+          39492,
+          39512
+        ],
+        "median_kib": 39492,
+        "max_kib": 39532
+      },
+      "before": {
+        "raw_kib": [
+          29716,
+          29684,
+          29880,
+          29592,
+          29592
+        ],
+        "median_kib": 29684,
+        "max_kib": 29880
+      },
+      "versus_before": {
+        "median_delta_kib": 9712,
+        "max_delta_kib": 9596,
+        "median_delta_mib": 9.484,
+        "max_delta_mib": 9.371,
+        "both_increased": true
+      },
+      "remediated_after": {
+        "raw_kib": [
+          35676,
+          35620,
+          35880,
+          35880,
+          35720
+        ],
+        "median_kib": 35720,
+        "max_kib": 35880
+      },
+      "versus_remediated_after": {
+        "median_delta_kib": 3676,
+        "max_delta_kib": 3596,
+        "median_delta_mib": 3.59,
+        "max_delta_mib": 3.512,
+        "both_increased": true
+      }
+    },
+    {
+      "shape": "dense",
+      "requests": 32,
+      "profile": "plain",
+      "current_legacy": {
+        "raw_kib": [
+          39336,
+          39372,
+          39368,
+          39484,
+          39312
+        ],
+        "median_kib": 39368,
+        "max_kib": 39484
+      },
+      "current_precise": {
+        "raw_kib": [
+          39436,
+          39532,
+          39456,
+          39496,
+          39576
+        ],
+        "median_kib": 39496,
+        "max_kib": 39576
+      },
+      "before": {
+        "raw_kib": [
+          29668,
+          29704,
+          29684,
+          29728,
+          29652
+        ],
+        "median_kib": 29684,
+        "max_kib": 29728
+      },
+      "versus_before": {
+        "median_delta_kib": 9684,
+        "max_delta_kib": 9756,
+        "median_delta_mib": 9.457,
+        "max_delta_mib": 9.527,
+        "both_increased": true
+      },
+      "remediated_after": {
+        "raw_kib": [
+          35852,
+          35852,
+          35856,
+          35936,
+          35780
+        ],
+        "median_kib": 35852,
+        "max_kib": 35936
+      },
+      "versus_remediated_after": {
+        "median_delta_kib": 3516,
+        "max_delta_kib": 3548,
+        "median_delta_mib": 3.434,
+        "max_delta_mib": 3.465,
+        "both_increased": true
+      }
+    },
+    {
+      "shape": "dense",
+      "requests": 256,
+      "profile": "key_probe",
+      "current_legacy": {
+        "raw_kib": [
+          40456,
+          39984,
+          40100,
+          40052,
+          40448
+        ],
+        "median_kib": 40100,
+        "max_kib": 40456
+      },
+      "current_precise": {
+        "raw_kib": [
+          40460,
+          39988,
+          40104,
+          40060,
+          40452
+        ],
+        "median_kib": 40104,
+        "max_kib": 40460
+      },
+      "before": {
+        "raw_kib": [
+          31072,
+          30752,
+          30772,
+          30928,
+          31044
+        ],
+        "median_kib": 30928,
+        "max_kib": 31072
+      },
+      "versus_before": {
+        "median_delta_kib": 9172,
+        "max_delta_kib": 9384,
+        "median_delta_mib": 8.957,
+        "max_delta_mib": 9.164,
+        "both_increased": true
+      },
+      "remediated_after": {
+        "raw_kib": [
+          36888,
+          36888,
+          36888,
+          36924,
+          36944
+        ],
+        "median_kib": 36888,
+        "max_kib": 36944
+      },
+      "versus_remediated_after": {
+        "median_delta_kib": 3212,
+        "max_delta_kib": 3512,
+        "median_delta_mib": 3.137,
+        "max_delta_mib": 3.43,
+        "both_increased": true
+      }
+    },
+    {
+      "shape": "dense",
+      "requests": 256,
+      "profile": "plain",
+      "current_legacy": {
+        "raw_kib": [
+          40080,
+          40372,
+          40400,
+          40420,
+          40436
+        ],
+        "median_kib": 40400,
+        "max_kib": 40436
+      },
+      "current_precise": {
+        "raw_kib": [
+          40084,
+          40376,
+          40404,
+          40424,
+          40440
+        ],
+        "median_kib": 40404,
+        "max_kib": 40440
+      },
+      "before": {
+        "raw_kib": [
+          30784,
+          30804,
+          30824,
+          31056,
+          30968
+        ],
+        "median_kib": 30824,
+        "max_kib": 31056
+      },
+      "versus_before": {
+        "median_delta_kib": 9576,
+        "max_delta_kib": 9380,
+        "median_delta_mib": 9.352,
+        "max_delta_mib": 9.16,
+        "both_increased": true
+      },
+      "remediated_after": {
+        "raw_kib": [
+          36584,
+          36240,
+          36640,
+          36916,
+          36632
+        ],
+        "median_kib": 36632,
+        "max_kib": 36916
+      },
+      "versus_remediated_after": {
+        "median_delta_kib": 3768,
+        "max_delta_kib": 3520,
+        "median_delta_mib": 3.68,
+        "max_delta_mib": 3.438,
+        "both_increased": true
+      }
+    },
+    {
+      "shape": "dense",
+      "requests": 1024,
+      "profile": "key_probe",
+      "current_legacy": {
+        "raw_kib": [
+          41868,
+          41976,
+          42024,
+          41788,
+          41824
+        ],
+        "median_kib": 41868,
+        "max_kib": 42024
+      },
+      "current_precise": {
+        "raw_kib": [
+          41872,
+          41980,
+          42028,
+          41792,
+          41828
+        ],
+        "median_kib": 41872,
+        "max_kib": 42028
+      },
+      "before": {
+        "raw_kib": [
+          32088,
+          31976,
+          32004,
+          31964,
+          31884
+        ],
+        "median_kib": 31976,
+        "max_kib": 32088
+      },
+      "versus_before": {
+        "median_delta_kib": 9892,
+        "max_delta_kib": 9936,
+        "median_delta_mib": 9.66,
+        "max_delta_mib": 9.703,
+        "both_increased": true
+      },
+      "remediated_after": {
+        "raw_kib": [
+          37496,
+          37552,
+          37852,
+          38276,
+          37560
+        ],
+        "median_kib": 37560,
+        "max_kib": 38276
+      },
+      "versus_remediated_after": {
+        "median_delta_kib": 4308,
+        "max_delta_kib": 3748,
+        "median_delta_mib": 4.207,
+        "max_delta_mib": 3.66,
+        "both_increased": true
+      }
+    },
+    {
+      "shape": "dense",
+      "requests": 1024,
+      "profile": "plain",
+      "current_legacy": {
+        "raw_kib": [
+          41984,
+          41696,
+          41736,
+          41360,
+          41540
+        ],
+        "median_kib": 41696,
+        "max_kib": 41984
+      },
+      "current_precise": {
+        "raw_kib": [
+          41988,
+          41700,
+          41740,
+          41364,
+          41544
+        ],
+        "median_kib": 41700,
+        "max_kib": 41988
+      },
+      "before": {
+        "raw_kib": [
+          32012,
+          32068,
+          31888,
+          31932,
+          31928
+        ],
+        "median_kib": 31932,
+        "max_kib": 32068
+      },
+      "versus_before": {
+        "median_delta_kib": 9764,
+        "max_delta_kib": 9916,
+        "median_delta_mib": 9.535,
+        "max_delta_mib": 9.684,
+        "both_increased": true
+      },
+      "remediated_after": {
+        "raw_kib": [
+          37888,
+          37500,
+          37856,
+          38276,
+          37772
+        ],
+        "median_kib": 37856,
+        "max_kib": 38276
+      },
+      "versus_remediated_after": {
+        "median_delta_kib": 3840,
+        "max_delta_kib": 3708,
+        "median_delta_mib": 3.75,
+        "max_delta_mib": 3.621,
+        "both_increased": true
+      }
+    },
+    {
+      "shape": "sparse",
+      "requests": 32,
+      "profile": "key_probe",
+      "current_legacy": {
+        "raw_kib": [
+          43156,
+          43132,
+          43124,
+          43124,
+          43212
+        ],
+        "median_kib": 43132,
+        "max_kib": 43212
+      },
+      "current_precise": {
+        "raw_kib": [
+          43328,
+          43324,
+          43328,
+          43352,
+          43424
+        ],
+        "median_kib": 43328,
+        "max_kib": 43424
+      },
+      "before": {
+        "raw_kib": [
+          31900,
+          31900,
+          31900,
+          31900,
+          31900
+        ],
+        "median_kib": 31900,
+        "max_kib": 31900
+      },
+      "versus_before": {
+        "median_delta_kib": 11232,
+        "max_delta_kib": 11312,
+        "median_delta_mib": 10.969,
+        "max_delta_mib": 11.047,
+        "both_increased": true
+      },
+      "remediated_after": {
+        "raw_kib": [
+          39852,
+          39572,
+          39660,
+          39660,
+          39388
+        ],
+        "median_kib": 39660,
+        "max_kib": 39852
+      },
+      "versus_remediated_after": {
+        "median_delta_kib": 3472,
+        "max_delta_kib": 3360,
+        "median_delta_mib": 3.391,
+        "max_delta_mib": 3.281,
+        "both_increased": true
+      }
+    },
+    {
+      "shape": "sparse",
+      "requests": 32,
+      "profile": "plain",
+      "current_legacy": {
+        "raw_kib": [
+          43100,
+          43104,
+          43192,
+          42868,
+          43168
+        ],
+        "median_kib": 43104,
+        "max_kib": 43192
+      },
+      "current_precise": {
+        "raw_kib": [
+          43352,
+          43364,
+          43436,
+          43032,
+          43424
+        ],
+        "median_kib": 43364,
+        "max_kib": 43436
+      },
+      "before": {
+        "raw_kib": [
+          31900,
+          31900,
+          31900,
+          31900,
+          31900
+        ],
+        "median_kib": 31900,
+        "max_kib": 31900
+      },
+      "versus_before": {
+        "median_delta_kib": 11204,
+        "max_delta_kib": 11292,
+        "median_delta_mib": 10.941,
+        "max_delta_mib": 11.027,
+        "both_increased": true
+      },
+      "remediated_after": {
+        "raw_kib": [
+          39652,
+          39776,
+          39856,
+          39836,
+          39664
+        ],
+        "median_kib": 39776,
+        "max_kib": 39856
+      },
+      "versus_remediated_after": {
+        "median_delta_kib": 3328,
+        "max_delta_kib": 3336,
+        "median_delta_mib": 3.25,
+        "max_delta_mib": 3.258,
+        "both_increased": true
+      }
+    },
+    {
+      "shape": "sparse",
+      "requests": 256,
+      "profile": "key_probe",
+      "current_legacy": {
+        "raw_kib": [
+          48832,
+          48580,
+          48448,
+          48632,
+          48752
+        ],
+        "median_kib": 48632,
+        "max_kib": 48832
+      },
+      "current_precise": {
+        "raw_kib": [
+          48964,
+          48844,
+          48640,
+          48896,
+          48792
+        ],
+        "median_kib": 48844,
+        "max_kib": 48964
+      },
+      "before": {
+        "raw_kib": [
+          31944,
+          31944,
+          31944,
+          31944,
+          31944
+        ],
+        "median_kib": 31944,
+        "max_kib": 31944
+      },
+      "versus_before": {
+        "median_delta_kib": 16688,
+        "max_delta_kib": 16888,
+        "median_delta_mib": 16.297,
+        "max_delta_mib": 16.492,
+        "both_increased": true
+      },
+      "remediated_after": {
+        "raw_kib": [
+          45044,
+          45000,
+          45044,
+          45124,
+          45268
+        ],
+        "median_kib": 45044,
+        "max_kib": 45268
+      },
+      "versus_remediated_after": {
+        "median_delta_kib": 3588,
+        "max_delta_kib": 3564,
+        "median_delta_mib": 3.504,
+        "max_delta_mib": 3.48,
+        "both_increased": true
+      }
+    },
+    {
+      "shape": "sparse",
+      "requests": 256,
+      "profile": "plain",
+      "current_legacy": {
+        "raw_kib": [
+          48732,
+          48476,
+          48368,
+          48888,
+          48748
+        ],
+        "median_kib": 48732,
+        "max_kib": 48888
+      },
+      "current_precise": {
+        "raw_kib": [
+          49000,
+          48608,
+          48572,
+          48940,
+          48820
+        ],
+        "median_kib": 48820,
+        "max_kib": 49000
+      },
+      "before": {
+        "raw_kib": [
+          31900,
+          31900,
+          31944,
+          31944,
+          31944
+        ],
+        "median_kib": 31944,
+        "max_kib": 31944
+      },
+      "versus_before": {
+        "median_delta_kib": 16788,
+        "max_delta_kib": 16944,
+        "median_delta_mib": 16.395,
+        "max_delta_mib": 16.547,
+        "both_increased": true
+      },
+      "remediated_after": {
+        "raw_kib": [
+          45148,
+          44992,
+          45100,
+          45156,
+          45324
+        ],
+        "median_kib": 45148,
+        "max_kib": 45324
+      },
+      "versus_remediated_after": {
+        "median_delta_kib": 3584,
+        "max_delta_kib": 3564,
+        "median_delta_mib": 3.5,
+        "max_delta_mib": 3.48,
+        "both_increased": true
+      }
+    },
+    {
+      "shape": "sparse",
+      "requests": 1024,
+      "profile": "plain",
+      "current_legacy": {
+        "raw_kib": [
+          48856,
+          48892,
+          48888,
+          48796,
+          49104
+        ],
+        "median_kib": 48888,
+        "max_kib": 49104
+      },
+      "current_precise": {
+        "raw_kib": [
+          48960,
+          49120,
+          49152,
+          48832,
+          49160
+        ],
+        "median_kib": 49120,
+        "max_kib": 49160
+      },
+      "before": {
+        "raw_kib": [
+          33156,
+          32340,
+          33208,
+          32152,
+          32308
+        ],
+        "median_kib": 32340,
+        "max_kib": 33208
+      },
+      "versus_before": {
+        "median_delta_kib": 16548,
+        "max_delta_kib": 15896,
+        "median_delta_mib": 16.16,
+        "max_delta_mib": 15.523,
+        "both_increased": true
+      },
+      "remediated_after": {
+        "raw_kib": [
+          45140,
+          45188,
+          45252,
+          45744,
+          45536
+        ],
+        "median_kib": 45252,
+        "max_kib": 45744
+      },
+      "versus_remediated_after": {
+        "median_delta_kib": 3636,
+        "max_delta_kib": 3360,
+        "median_delta_mib": 3.551,
+        "max_delta_mib": 3.281,
+        "both_increased": true
+      }
+    }
+  ],
+  "limits": "Legacy VmRSS is approximate; old before/accepted after have no smaps metric. Selected screening is not full formal acceptance; nearest stream control is not the original accepted version. No causal allocation claim or automatic extension of accepted24 RSS combinations.",
+  "formal_acceptance": false
+}

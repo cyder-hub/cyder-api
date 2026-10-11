@@ -75,7 +75,11 @@ impl DatabaseRuntime {
         Ok(Self {
             inner: Arc::new(DatabaseRuntimeInner {
                 #[cfg(any(test, feature = "test-support"))]
+                test_measurement: Mutex::new(None),
+                #[cfg(any(test, feature = "test-support"))]
                 historical_statistics_fixture: std::sync::atomic::AtomicI64::new(0),
+                #[cfg(any(test, feature = "test-support"))]
+                historical_summary_available: std::sync::atomic::AtomicBool::new(true),
                 id_generator,
                 pool,
                 projection_pool,

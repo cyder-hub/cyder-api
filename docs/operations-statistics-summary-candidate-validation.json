@@ -1,0 +1,637 @@
+{
+  "task": 11,
+  "checks": [
+    {
+      "name": "summary-unit",
+      "exit_code": 0,
+      "elapsed_seconds": 71.84,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 170 filtered out; finished in 0.00s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "bootstrap-default25",
+      "exit_code": 0,
+      "elapsed_seconds": 9.69,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 170 filtered out; finished in 0.00s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "candidate-sqlite",
+      "exit_code": 0,
+      "elapsed_seconds": 52.18,
+      "results": [
+        "test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 59 filtered out; finished in 52.05s"
+      ],
+      "metrics": [
+        {
+          "backend": "sqlite",
+          "case": "cascade",
+          "financial_facts": "preserved",
+          "native_v19_v20": "immutable protections retained",
+          "removed": "permitted legacy V17 record3001",
+          "source_requests": 16,
+          "two_source_oracle": "equal"
+        },
+        {
+          "backend": "sqlite",
+          "candidate_registration": 26,
+          "case": "preservation",
+          "existing_projection": "preserved",
+          "facts": "preserved",
+          "production_registration": 25,
+          "report": {
+            "ddl_elapsed_us": 5263,
+            "initialization_elapsed_us": 382,
+            "marker_pages": 1,
+            "marker_rows": 74,
+            "max_page_rows": 74,
+            "money_pages": 1,
+            "money_rows": 16
+          },
+          "source_requests": 16,
+          "two_source_oracle": "equal"
+        },
+        {
+          "backend": "sqlite",
+          "budget_zero": "DDL and registration rolled back",
+          "case": "rollback",
+          "existing_projection": "preserved",
+          "facts": "preserved",
+          "marker_page_failure": "rolled back",
+          "money_page_failure": "rolled back",
+          "retry": "equal oracle",
+          "source_requests": 16
+        },
+        {
+          "backend": "sqlite",
+          "case": "triggers",
+          "facts": "preserved",
+          "fingerprint_same_mask_time": "revision advanced",
+          "insert_update_delete": "equal",
+          "no_op": "no revision",
+          "source_requests": 16,
+          "two_source_oracle": "equal"
+        },
+        {
+          "backend": "sqlite",
+          "candidate_registration": 26,
+          "case": "pagination",
+          "existing_projection": "preserved",
+          "facts": "preserved",
+          "production_registration": 25,
+          "report": {
+            "ddl_elapsed_us": 2124,
+            "initialization_elapsed_us": 11043,
+            "marker_pages": 9,
+            "marker_rows": 4358,
+            "max_page_rows": 500,
+            "money_pages": 3,
+            "money_rows": 1024
+          },
+          "source_requests": 1024,
+          "two_source_oracle": "equal"
+        }
+      ]
+    },
+    {
+      "name": "postgres17_summary_candidate_preserves_existing_projection",
+      "exit_code": 0,
+      "elapsed_seconds": 9.1,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 63 filtered out; finished in 8.88s"
+      ],
+      "metrics": [
+        {
+          "backend": "postgres17",
+          "candidate_registration": 26,
+          "case": "preservation",
+          "existing_projection": "preserved",
+          "facts": "preserved",
+          "production_registration": 25,
+          "report": {
+            "ddl_elapsed_us": 3596,
+            "initialization_elapsed_us": 2269,
+            "marker_pages": 1,
+            "marker_rows": 74,
+            "max_page_rows": 74,
+            "money_pages": 1,
+            "money_rows": 16
+          },
+          "source_requests": 16,
+          "two_source_oracle": "equal"
+        }
+      ]
+    },
+    {
+      "name": "postgres17_summary_candidate_budget_and_page_failure_roll_back",
+      "exit_code": 0,
+      "elapsed_seconds": 13.85,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 63 filtered out; finished in 13.62s"
+      ],
+      "metrics": [
+        {
+          "backend": "postgres17",
+          "budget_zero": "DDL and registration rolled back",
+          "case": "rollback",
+          "existing_projection": "preserved",
+          "facts": "preserved",
+          "marker_page_failure": "rolled back",
+          "money_page_failure": "rolled back",
+          "retry": "equal oracle",
+          "source_requests": 16
+        }
+      ]
+    },
+    {
+      "name": "postgres17_summary_candidate_triggers_track_mutations",
+      "exit_code": 0,
+      "elapsed_seconds": 15.25,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 63 filtered out; finished in 15.03s"
+      ],
+      "metrics": [
+        {
+          "backend": "postgres17",
+          "case": "triggers",
+          "facts": "preserved",
+          "fingerprint_same_mask_time": "revision advanced",
+          "insert_update_delete": "equal",
+          "no_op": "no revision",
+          "source_requests": 16,
+          "two_source_oracle": "equal"
+        }
+      ]
+    },
+    {
+      "name": "postgres17_summary_candidate_tracks_permitted_legacy_cascade",
+      "exit_code": 0,
+      "elapsed_seconds": 4.68,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 63 filtered out; finished in 4.46s"
+      ],
+      "metrics": [
+        {
+          "backend": "postgres17",
+          "case": "cascade",
+          "financial_facts": "preserved",
+          "native_v19_v20": "immutable protections retained",
+          "removed": "permitted legacy V17 record3001",
+          "source_requests": 16,
+          "two_source_oracle": "equal"
+        }
+      ]
+    },
+    {
+      "name": "postgres17_summary_candidate_paginates_two_sources",
+      "exit_code": 0,
+      "elapsed_seconds": 47.85,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 63 filtered out; finished in 47.62s"
+      ],
+      "metrics": [
+        {
+          "backend": "postgres17",
+          "candidate_registration": 26,
+          "case": "pagination",
+          "existing_projection": "preserved",
+          "facts": "preserved",
+          "production_registration": 25,
+          "report": {
+            "ddl_elapsed_us": 6898,
+            "initialization_elapsed_us": 14226,
+            "marker_pages": 9,
+            "marker_rows": 4358,
+            "max_page_rows": 500,
+            "money_pages": 3,
+            "money_rows": 1024
+          },
+          "source_requests": 1024,
+          "two_source_oracle": "equal"
+        }
+      ]
+    },
+    {
+      "name": "V4-default25",
+      "exit_code": 0,
+      "elapsed_seconds": 322.63,
+      "results": [
+        "test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 32 filtered out; finished in 322.47s"
+      ],
+      "metrics": [
+        {
+          "backend": "sqlite",
+          "case": "cascade",
+          "financial_facts": "preserved",
+          "native_v19_v20": "immutable protections retained",
+          "removed": "permitted legacy V17 record3001",
+          "source_requests": 16,
+          "two_source_oracle": "equal"
+        },
+        {
+          "backend": "sqlite",
+          "candidate_registration": 26,
+          "case": "preservation",
+          "existing_projection": "preserved",
+          "facts": "preserved",
+          "production_registration": 25,
+          "report": {
+            "ddl_elapsed_us": 38498,
+            "initialization_elapsed_us": 972,
+            "marker_pages": 1,
+            "marker_rows": 74,
+            "max_page_rows": 74,
+            "money_pages": 1,
+            "money_rows": 16
+          },
+          "source_requests": 16,
+          "two_source_oracle": "equal"
+        },
+        {
+          "backend": "sqlite",
+          "budget_zero": "DDL and registration rolled back",
+          "case": "rollback",
+          "existing_projection": "preserved",
+          "facts": "preserved",
+          "marker_page_failure": "rolled back",
+          "money_page_failure": "rolled back",
+          "retry": "equal oracle",
+          "source_requests": 16
+        },
+        {
+          "backend": "sqlite",
+          "case": "triggers",
+          "facts": "preserved",
+          "fingerprint_same_mask_time": "revision advanced",
+          "insert_update_delete": "equal",
+          "no_op": "no revision",
+          "source_requests": 16,
+          "two_source_oracle": "equal"
+        },
+        {
+          "backend": "sqlite",
+          "candidate_registration": 26,
+          "case": "pagination",
+          "existing_projection": "preserved",
+          "facts": "preserved",
+          "production_registration": 25,
+          "report": {
+            "ddl_elapsed_us": 12602,
+            "initialization_elapsed_us": 16100,
+            "marker_pages": 9,
+            "marker_rows": 4358,
+            "max_page_rows": 500,
+            "money_pages": 3,
+            "money_rows": 1024
+          },
+          "source_requests": 1024,
+          "two_source_oracle": "equal"
+        }
+      ]
+    },
+    {
+      "name": "V1-default25",
+      "exit_code": 0,
+      "elapsed_seconds": 219.92,
+      "results": [
+        "test result: ok. 31 passed; 0 failed; 15 ignored; 0 measured; 0 filtered out; finished in 209.88s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "V2-default25",
+      "exit_code": 0,
+      "elapsed_seconds": 73.69,
+      "results": [
+        "test result: ok. 4 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 1.04s",
+        "test result: ok. 15 passed; 0 failed; 15 ignored; 0 measured; 0 filtered out; finished in 59.74s",
+        "test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.62s",
+        "test result: ok. 2 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 1.22s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "V0-product",
+      "exit_code": 0,
+      "elapsed_seconds": 61.52,
+      "results": [],
+      "metrics": []
+    },
+    {
+      "name": "V0-fmt",
+      "exit_code": 0,
+      "elapsed_seconds": 5.4,
+      "results": [],
+      "metrics": []
+    },
+    {
+      "name": "V0-diff",
+      "exit_code": 0,
+      "elapsed_seconds": 0.04,
+      "results": [],
+      "metrics": []
+    }
+  ],
+  "exact_pg_cases": [
+    "postgres17_summary_candidate_preserves_existing_projection",
+    "postgres17_summary_candidate_budget_and_page_failure_roll_back",
+    "postgres17_summary_candidate_triggers_track_mutations",
+    "postgres17_summary_candidate_tracks_permitted_legacy_cascade",
+    "postgres17_summary_candidate_paginates_two_sources"
+  ],
+  "metrics": [
+    {
+      "backend": "sqlite",
+      "case": "cascade",
+      "financial_facts": "preserved",
+      "native_v19_v20": "immutable protections retained",
+      "removed": "permitted legacy V17 record3001",
+      "source_requests": 16,
+      "two_source_oracle": "equal"
+    },
+    {
+      "backend": "sqlite",
+      "candidate_registration": 26,
+      "case": "preservation",
+      "existing_projection": "preserved",
+      "facts": "preserved",
+      "production_registration": 25,
+      "report": {
+        "ddl_elapsed_us": 5263,
+        "initialization_elapsed_us": 382,
+        "marker_pages": 1,
+        "marker_rows": 74,
+        "max_page_rows": 74,
+        "money_pages": 1,
+        "money_rows": 16
+      },
+      "source_requests": 16,
+      "two_source_oracle": "equal"
+    },
+    {
+      "backend": "sqlite",
+      "budget_zero": "DDL and registration rolled back",
+      "case": "rollback",
+      "existing_projection": "preserved",
+      "facts": "preserved",
+      "marker_page_failure": "rolled back",
+      "money_page_failure": "rolled back",
+      "retry": "equal oracle",
+      "source_requests": 16
+    },
+    {
+      "backend": "sqlite",
+      "case": "triggers",
+      "facts": "preserved",
+      "fingerprint_same_mask_time": "revision advanced",
+      "insert_update_delete": "equal",
+      "no_op": "no revision",
+      "source_requests": 16,
+      "two_source_oracle": "equal"
+    },
+    {
+      "backend": "sqlite",
+      "candidate_registration": 26,
+      "case": "pagination",
+      "existing_projection": "preserved",
+      "facts": "preserved",
+      "production_registration": 25,
+      "report": {
+        "ddl_elapsed_us": 2124,
+        "initialization_elapsed_us": 11043,
+        "marker_pages": 9,
+        "marker_rows": 4358,
+        "max_page_rows": 500,
+        "money_pages": 3,
+        "money_rows": 1024
+      },
+      "source_requests": 1024,
+      "two_source_oracle": "equal"
+    },
+    {
+      "backend": "postgres17",
+      "candidate_registration": 26,
+      "case": "preservation",
+      "existing_projection": "preserved",
+      "facts": "preserved",
+      "production_registration": 25,
+      "report": {
+        "ddl_elapsed_us": 3596,
+        "initialization_elapsed_us": 2269,
+        "marker_pages": 1,
+        "marker_rows": 74,
+        "max_page_rows": 74,
+        "money_pages": 1,
+        "money_rows": 16
+      },
+      "source_requests": 16,
+      "two_source_oracle": "equal"
+    },
+    {
+      "backend": "postgres17",
+      "budget_zero": "DDL and registration rolled back",
+      "case": "rollback",
+      "existing_projection": "preserved",
+      "facts": "preserved",
+      "marker_page_failure": "rolled back",
+      "money_page_failure": "rolled back",
+      "retry": "equal oracle",
+      "source_requests": 16
+    },
+    {
+      "backend": "postgres17",
+      "case": "triggers",
+      "facts": "preserved",
+      "fingerprint_same_mask_time": "revision advanced",
+      "insert_update_delete": "equal",
+      "no_op": "no revision",
+      "source_requests": 16,
+      "two_source_oracle": "equal"
+    },
+    {
+      "backend": "postgres17",
+      "case": "cascade",
+      "financial_facts": "preserved",
+      "native_v19_v20": "immutable protections retained",
+      "removed": "permitted legacy V17 record3001",
+      "source_requests": 16,
+      "two_source_oracle": "equal"
+    },
+    {
+      "backend": "postgres17",
+      "candidate_registration": 26,
+      "case": "pagination",
+      "existing_projection": "preserved",
+      "facts": "preserved",
+      "production_registration": 25,
+      "report": {
+        "ddl_elapsed_us": 6898,
+        "initialization_elapsed_us": 14226,
+        "marker_pages": 9,
+        "marker_rows": 4358,
+        "max_page_rows": 500,
+        "money_pages": 3,
+        "money_rows": 1024
+      },
+      "source_requests": 1024,
+      "two_source_oracle": "equal"
+    },
+    {
+      "backend": "sqlite",
+      "case": "cascade",
+      "financial_facts": "preserved",
+      "native_v19_v20": "immutable protections retained",
+      "removed": "permitted legacy V17 record3001",
+      "source_requests": 16,
+      "two_source_oracle": "equal"
+    },
+    {
+      "backend": "sqlite",
+      "candidate_registration": 26,
+      "case": "preservation",
+      "existing_projection": "preserved",
+      "facts": "preserved",
+      "production_registration": 25,
+      "report": {
+        "ddl_elapsed_us": 38498,
+        "initialization_elapsed_us": 972,
+        "marker_pages": 1,
+        "marker_rows": 74,
+        "max_page_rows": 74,
+        "money_pages": 1,
+        "money_rows": 16
+      },
+      "source_requests": 16,
+      "two_source_oracle": "equal"
+    },
+    {
+      "backend": "sqlite",
+      "budget_zero": "DDL and registration rolled back",
+      "case": "rollback",
+      "existing_projection": "preserved",
+      "facts": "preserved",
+      "marker_page_failure": "rolled back",
+      "money_page_failure": "rolled back",
+      "retry": "equal oracle",
+      "source_requests": 16
+    },
+    {
+      "backend": "sqlite",
+      "case": "triggers",
+      "facts": "preserved",
+      "fingerprint_same_mask_time": "revision advanced",
+      "insert_update_delete": "equal",
+      "no_op": "no revision",
+      "source_requests": 16,
+      "two_source_oracle": "equal"
+    },
+    {
+      "backend": "sqlite",
+      "candidate_registration": 26,
+      "case": "pagination",
+      "existing_projection": "preserved",
+      "facts": "preserved",
+      "production_registration": 25,
+      "report": {
+        "ddl_elapsed_us": 12602,
+        "initialization_elapsed_us": 16100,
+        "marker_pages": 9,
+        "marker_rows": 4358,
+        "max_page_rows": 500,
+        "money_pages": 3,
+        "money_rows": 1024
+      },
+      "source_requests": 1024,
+      "two_source_oracle": "equal"
+    }
+  ],
+  "source_sha256": {
+    "crates/database/src/bootstrap/mod.rs": "58d801933fdfd754ef42068cec462b15a5782eeaad8f87f7d9a24ba98ccfe30a",
+    "crates/database/src/bootstrap/statistics_summary.rs": "dadd96710e6d3db17541ef9203c6a86f398c1f7cc79a60e03d4e72179c766bd4",
+    "crates/database/src/statistics.rs": "2473bda28eb209998831953d88d1c301f75bda081f2fd6b25af7ee12c36ca611",
+    "crates/database/src/statistics/summary.rs": "27023eae5f1fbbbf2b4af943458df86f4fc0530b859b0290007eecfa6a2aa85f",
+    "crates/database/src/test_support.rs": "0430d686da355525a2b6208dfd50e387668c84f27817ea70c93191e5857fdf97",
+    "crates/database/tests/pre1_operations_statistics_optimization.rs": "2f3cd24aae7e98bce3eb0db3e39571f961710abc2719ecc71c7461885f10c06a",
+    "crates/database/tests/fixtures/operations_statistics_optimization/summary.rs": "b42b7788c8cfa6393e43078ed8084acbb23358b77b28d573223db89ddfd4f57a",
+    "crates/database/tests/fixtures/operations_statistics_optimization/observe.rs": "0daa6de622b877240e4e4dc03232dd2ecb184636a1101163b47a406eed889155",
+    "crates/database/migrations/sqlite_r102/2026-10-08-100000_operations_statistics_summary/up.sql": "084035707d4c659e43f5190b9fc41547f7e482af22a4bd1280f7d5f369f3c28a",
+    "crates/database/migrations/postgres_r102/2026-10-08-100000_operations_statistics_summary/up.sql": "eee0ac1e96ac0a7d98e6b6dd614c517afebf7b7929d3fbc9b2a757586b678028"
+  },
+  "historical_asset_sha256": {
+    "crates/database/migrations/sqlite_r102/2026-09-29-120000_user_console_phase2/up.sql": "1aefc6e9fe451dfc2cf9a9fa6b2a20afd69ade8f57ee505d9f62841ce2ea5fb2",
+    "crates/database/migrations/sqlite_r102/2026-09-24-120000_home_usage_accounting/up.sql": "174fd250c826fcd0acc5c9f67be414de3286a0601907a99bf49f3b8618f18709",
+    "crates/database/migrations/sqlite_r102/2026-09-23-120000_periodic_pricing_transition/up.sql": "640a9f3069880b5670189506188911224d463ef06785965f36451b1530fb558c",
+    "crates/database/migrations/sqlite_r102/2026-09-20-090000_rate_card_root_binding/up.sql": "587522beb4c4050d38760e239404e91acb4e147ebe06f23f4d87eb2d4125a9ed",
+    "crates/database/migrations/sqlite_r102/2026-09-28-120000_user_login/up.sql": "5328e4256f7b060ba4f853917dc9f54e54f6a645418f76967e25e9ca5793eba4",
+    "crates/database/migrations/sqlite_r102/2026-10-02-090000_operation_audit/up.sql": "9232b76a5358b9efc9dc97d311cda0b8f4c3b488fd4b8d7300c2ed3cb1ccd563",
+    "crates/database/migrations/sqlite_r102/2026-09-23-110000_r105_r109_channels/up.sql": "f24010514d559ed0e17fd6ba796d03b4dbb8d2f7f9919c0eb1b212d13a5464d1",
+    "crates/database/migrations/sqlite_r102/2026-09-21-100000_model_billing_profile_defaults/up.sql": "4d91b68577e72bd746aa4908f92d3f017f74b095bbe58786c0950cafd7f5e37c",
+    "crates/database/migrations/sqlite_r102/2026-09-22-100000_request_diagnostic_context/up.sql": "6c5ceca5edc7b54bd47f2ca2040afd132d085293d4584c319c05242d64115fe1",
+    "crates/database/migrations/sqlite_r102/2026-10-01-130000_self_statistics/up.sql": "8c3c3a29a80dbba99d5f1560fe6dc7e2304feb7a797f8be03803b3bdf53d0b93",
+    "crates/database/migrations/sqlite_r102/2026-10-04-090000_operations_notifications/up.sql": "44678c603590850620478c1e80f4f91ab4ee7175404df3ff2a49af510d9587d6",
+    "crates/database/migrations/sqlite_r102/2026-10-01-120000_user_roles/up.sql": "52f13bda59958f748a48026db01e65696039e49819060c0929c89a3e07cb0345",
+    "crates/database/migrations/sqlite_r102/2026-09-26-120000_user_foundation/up.sql": "0ec19545042a053a8738eae13b373d6e5ece1c4f0f5fc64f97b6d2522e32e44d",
+    "crates/database/migrations/sqlite_r102/2026-09-20-100000_r106_r108_channels/up.sql": "3592c08999624e7e59a109c4335fdfa8a64c0e8c426ef037b86cbed8840edcaa",
+    "crates/database/migrations/sqlite_r102/2026-09-23-100000_diagnostic_template_v2/up.sql": "58edcfa07ef8ae99902877a4d8246e00a68b5f27ab0bccbc1fbf1896b90d66b1",
+    "crates/database/migrations/sqlite_r102/2026-09-22-090000_diagnostic_settings/up.sql": "f460346f8e69b6a9decb1fafb5f9a4f5c3072463fc798030892dfca98a8d14a1",
+    "crates/database/migrations/sqlite_r102/2026-09-24-130000_usd_amount_kind/up.sql": "895f205b78c90cc16b1695fa06baf7009da1e66555e9fb2f2f2c631d05d90f5b",
+    "crates/database/migrations/sqlite_r102/2026-10-03-100000_operations_statistics/up.sql": "38a012bb54af367625bc802683b81b61113ad4ee320ff5341ba15277dd35f47e",
+    "crates/database/migrations/sqlite_r102/2026-09-30-120000_sensitive_content/up.sql": "c8747382b105fb51ea951daa7a2df660f45d700c57b59e523bf14dddb6c44134",
+    "crates/database/migrations/sqlite_r102/2026-09-21-110000_request_channel_snapshot_invariants/up.sql": "cb331b66f942cb40756631c05e72e1006d1d2d819454cfadc5a1e78614eaed40",
+    "crates/database/migrations/sqlite_r102/2026-09-21-090000_r104_r107_channels/up.sql": "eef9afd45884c0550187f3c5c121abc6aa5b3eaf65bb274af4fddacd042da3cd",
+    "crates/database/migrations/sqlite_r102/2026-09-16-090000_r101_channel_baseline/down.sql": "a08a9d62670c028b71e58e2e7cff44955ac17e454e52e0b3158b8ea6097e156c",
+    "crates/database/migrations/sqlite_r102/2026-09-16-090000_r101_channel_baseline/up.sql": "30c37ec9bf49069759c4c136d9b4fc799bdd30c51f621a6a59f93b04470ac0f1",
+    "crates/database/migrations/sqlite_r102/2026-09-18-090000_r103_channel_policy/down.sql": "5c1922b3145326a9cd50ae174fb0644ad132edc3c255939cebee0529c24c94b0",
+    "crates/database/migrations/sqlite_r102/2026-09-18-090000_r103_channel_policy/up.sql": "8acfce2c2abfc16e3388e81ea4685b351f455bb7d913567109f58cb83f8d6248",
+    "crates/database/migrations/sqlite_r102/2026-09-24-140000_statistics_rollups/up.sql": "681cd2b7af4a8997f6af813afa52ddd6503cdb43de5af4f8f34c4525e63751e0",
+    "crates/database/migrations/sqlite_r102/2026-09-19-090000_r102_image_capability/up.sql": "4a537caabb1b1f0485375286fd39909dc3191ed841641b450c74100580c296d9",
+    "crates/database/migrations/postgres_r102/2026-09-29-120000_user_console_phase2/up.sql": "e9798d7f4d99be190cf8b0527f5d01c3d9f9ac0ca0195bdc8c95c9572238e2c5",
+    "crates/database/migrations/postgres_r102/2026-09-24-120000_home_usage_accounting/up.sql": "eea4daa9c6e7f46a5bbc340dd40b9633529a7fcbb6cf8b644130ad390353cf6b",
+    "crates/database/migrations/postgres_r102/2026-09-23-120000_periodic_pricing_transition/up.sql": "0663a8432793e9abe4b8eaf5b2a713d9b4219df8157e236e90a6ad03a4bdd405",
+    "crates/database/migrations/postgres_r102/2026-09-20-090000_rate_card_root_binding/up.sql": "2aebdf9ce5b96bafb5082b9a99f2178d42e68c2e10c6b0ab019a598ef3f06211",
+    "crates/database/migrations/postgres_r102/2026-09-28-120000_user_login/up.sql": "e5990b778b2d5d8722a8a7985737d46d7a92782cd3be4eb05f5a81fed2cee1f4",
+    "crates/database/migrations/postgres_r102/2026-10-02-090000_operation_audit/up.sql": "078868b3e89456c328a075da8d3ec6e8b9de32196fc0bac9f1cd87c5b9b327e7",
+    "crates/database/migrations/postgres_r102/2026-09-23-110000_r105_r109_channels/up.sql": "bcc97e667e38197c7ccffe55a8360aa1da97fe54529a1da353ecce7afd9561f5",
+    "crates/database/migrations/postgres_r102/2026-09-21-100000_model_billing_profile_defaults/up.sql": "6ac9c5398bb2bf0c5d49b72c50d13c9e0b731e7e67ca9144d5c38fec9cbd45de",
+    "crates/database/migrations/postgres_r102/2026-09-22-100000_request_diagnostic_context/up.sql": "f5c6ae2d2d1f79c7d64dbfa90f91448571aefacc5792587e716188eb7e33440c",
+    "crates/database/migrations/postgres_r102/2026-10-01-130000_self_statistics/up.sql": "2463c64d9193fdf1fc06ebc40e865d5aa2e399fc55d7aef52057d3a5a87e153f",
+    "crates/database/migrations/postgres_r102/2026-10-04-090000_operations_notifications/up.sql": "44678c603590850620478c1e80f4f91ab4ee7175404df3ff2a49af510d9587d6",
+    "crates/database/migrations/postgres_r102/2026-10-01-120000_user_roles/up.sql": "db34bc3ea8dd9b122378aff74bcafe82102ddb1fa7e07fcab13015c6f29ac9b5",
+    "crates/database/migrations/postgres_r102/2026-09-26-120000_user_foundation/up.sql": "f25faae588595b01bd904644c7add38f010046207acf2b4fdee8cabf592857eb",
+    "crates/database/migrations/postgres_r102/2026-09-20-100000_r106_r108_channels/up.sql": "14bea2c0988a7f874b8c4e49ea4690b5e5f05c13f2d018344e4f993b2bfc70b1",
+    "crates/database/migrations/postgres_r102/2026-09-23-100000_diagnostic_template_v2/up.sql": "83f927ecd880722267097ab2f5305c6576e04970703396e2d5dbad1d20aabfbd",
+    "crates/database/migrations/postgres_r102/2026-09-22-090000_diagnostic_settings/up.sql": "f460346f8e69b6a9decb1fafb5f9a4f5c3072463fc798030892dfca98a8d14a1",
+    "crates/database/migrations/postgres_r102/2026-09-24-130000_usd_amount_kind/up.sql": "ed6de60a45bf1c56898885558422707ffb63c3f3e86fb25a22d046a488244db7",
+    "crates/database/migrations/postgres_r102/2026-10-03-100000_operations_statistics/up.sql": "b127c51364af483a8dac50efc8035b85b7b822283ce1ad6910381e593fa5ae20",
+    "crates/database/migrations/postgres_r102/2026-09-30-120000_sensitive_content/up.sql": "e249764c69c3c5d8dd4ad887552f884ecc94f7eb14caede4709ea27b06bfe037",
+    "crates/database/migrations/postgres_r102/2026-09-21-110000_request_channel_snapshot_invariants/up.sql": "9ddbfe7f37d6f0761d9efc31672d6ad4028d78b0dcb4d34a0ef1dc1346baac02",
+    "crates/database/migrations/postgres_r102/2026-09-21-090000_r104_r107_channels/up.sql": "9e378b20de4214482327aa4d84332c888d9c09b2a6ad993f3bbd2bedc11e26ab",
+    "crates/database/migrations/postgres_r102/2026-09-16-090000_r101_channel_baseline/down.sql": "5a8fa7df731b67a0e913fce7a8564dbc87295bf44475e34c10d0d2e4a069a7a1",
+    "crates/database/migrations/postgres_r102/2026-09-16-090000_r101_channel_baseline/up.sql": "58c0a6e239105e34293989a9ce96e4ef9a037b3f68d0d1a336475de4bf2961fa",
+    "crates/database/migrations/postgres_r102/2026-09-18-090000_r103_channel_policy/down.sql": "b8944843ccb65997056c0b5a33f969bb7c2a612463fd8c98ed41d6acc19b7832",
+    "crates/database/migrations/postgres_r102/2026-09-18-090000_r103_channel_policy/up.sql": "e80dadc23663312d557cfb8cf5abf3e36b6092ff4295e6aa23e87fa120addb94",
+    "crates/database/migrations/postgres_r102/2026-09-24-140000_statistics_rollups/up.sql": "44d6de451e279d69ca9c39b379ed1cb69851cd9ce0ae87bf3fc0d552f74cb15d",
+    "crates/database/migrations/postgres_r102/2026-09-19-090000_r102_image_capability/up.sql": "e7343f28dac1235ef29b2375e1cc67c50eff29ddbf43d2bc2c107e1e0cb20e70"
+  },
+  "schema_epoch": 3,
+  "production_registration_steps": 25,
+  "explicit_candidate_registration_steps": 26,
+  "supervisor_owner_count": 13,
+  "contracts": {
+    "initialization": "caller transaction owns DDL, separate marker and money keyset pages<=500, checked16 accumulators, initialized switch, registration last; source and existing projection rows retained",
+    "budget": "fixed30-second page work budget checked across pages and before final writes; DDL/index cost measured separately; no hard interruption claim for all SQLite/DDL statements",
+    "postgres_timeout": "SET LOCAL statement_timeout30s during candidate work; previous session setting restored before registration and local change rolls back on failure",
+    "triggers": "effective INSERT/UPDATE/DELETE, current epoch marker counts, all money-state masks, same-time fingerprint changes, rebuild revisions; exact no-op has no mutation; source assertions also verify cross-shard revision updates and counter/revision overflow transaction rollback",
+    "cascade": "permitted legacy V17 record deletion; native V19/V20 accounting immutability protections remain; no financial evidence altered",
+    "bounds": "semantic fixtures16;1024 source fixture only for bounded multi-page migration coverage, not capacity certification",
+    "activation": "normal migration chain stays25 and readers use existing paths; task12 activates26"
+  },
+  "million": "SKIPPED_NOT_REQUIRED",
+  "legacy100k": "not run",
+  "performance_claim": false,
+  "raw_logs": "/tmp/cyder-pre1-03-opt/task11-*"
+}

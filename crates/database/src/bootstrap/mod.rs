@@ -16,6 +16,7 @@ use diesel::{
 };
 use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
 
+pub(crate) mod statistics_summary;
 mod user_foundation;
 pub(crate) mod user_login;
 
@@ -92,6 +93,7 @@ enum MigrationState {
     SelfStatistics,
     OperationAudit,
     OperationsStatistics,
+    OperationsNotifications,
     Current,
 }
 
@@ -105,7 +107,7 @@ impl fmt::Display for MigrationRegistrationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} database has an unknown or non-contiguous migration registration {:?}; expected an empty registration or a prefix of [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}]",
+            "{} database has an unknown or non-contiguous migration registration {:?}; expected an empty registration or a prefix of [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}]",
             self.backend,
             self.versions,
             R101_BASELINE_VERSION,
@@ -132,7 +134,8 @@ impl fmt::Display for MigrationRegistrationError {
             SELF_STATISTICS_VERSION,
             OPERATION_AUDIT_VERSION,
             OPERATIONS_STATISTICS_VERSION,
-            OPERATIONS_NOTIFICATIONS_VERSION
+            OPERATIONS_NOTIFICATIONS_VERSION,
+            statistics_summary::VERSION
         )
     }
 }
@@ -192,7 +195,11 @@ fn classify_versions(
             OPERATIONS_STATISTICS_VERSION,
             MigrationState::OperationsStatistics,
         ),
-        (OPERATIONS_NOTIFICATIONS_VERSION, MigrationState::Current),
+        (
+            OPERATIONS_NOTIFICATIONS_VERSION,
+            MigrationState::OperationsNotifications,
+        ),
+        (statistics_summary::VERSION, MigrationState::Current),
     ];
     if versions.len() > CHAIN.len()
         || versions
@@ -288,11 +295,12 @@ fn require_supported_origin(state: MigrationState) -> MigrationBootstrapResult {
             | MigrationState::SelfStatistics
             | MigrationState::OperationAudit
             | MigrationState::OperationsStatistics
+            | MigrationState::OperationsNotifications
             | MigrationState::Current
     ) {
         Ok(())
     } else {
-        Err(std::io::Error::other("Current migration requires an empty database or the exact 16-, 17-, 18-, 19-, 20-, 21-, 22-, 23-, 24-, or 25-step registration").into())
+        Err(std::io::Error::other("Current migration requires an empty database or the exact 16-, 17-, 18-, 19-, 20-, 21-, 22-, 23-, 24-, 25-, or 26-step registration").into())
     }
 }
 
@@ -307,6 +315,23 @@ pub(crate) fn run_sqlite_migrations_with_generator_and_currency(
     connection: &mut SqliteConnection,
     generator: &IdGenerator,
     currency: AccountCurrency,
+) -> MigrationBootstrapResult {
+    run_sqlite_migrations_to_target(connection, generator, currency, true)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn run_sqlite_notifications_boundary_for_test(
+    connection: &mut SqliteConnection,
+    generator: &IdGenerator,
+) -> MigrationBootstrapResult {
+    run_sqlite_migrations_to_target(connection, generator, AccountCurrency::Usd, false)
+}
+
+fn run_sqlite_migrations_to_target(
+    connection: &mut SqliteConnection,
+    generator: &IdGenerator,
+    currency: AccountCurrency,
+    summary: bool,
 ) -> MigrationBootstrapResult {
     let origin = sqlite_migration_state(connection)?;
     require_supported_origin(origin)?;
@@ -417,8 +442,19 @@ pub(crate) fn run_sqlite_migrations_with_generator_and_currency(
                 })?;
             tx.run_migration(migration.as_ref())?;
         }
-        if sqlite_migration_state(tx)? != MigrationState::Current {
+        if summary && sqlite_migration_state(tx)? == MigrationState::OperationsNotifications {
+            statistics_summary::apply_sqlite(tx, &Default::default())?;
+        }
+        let expected = if summary {
+            MigrationState::Current
+        } else {
+            MigrationState::OperationsNotifications
+        };
+        if sqlite_migration_state(tx)? != expected {
             return Err("SQLite migrations did not reach the current registration".into());
+        }
+        if summary {
+            statistics_summary::validate_sqlite(tx)?;
         }
         validate_sqlite_foreign_keys(tx)
     });
@@ -444,6 +480,23 @@ pub(crate) fn run_postgres_migrations_with_generator_and_currency(
     connection: &mut PgConnection,
     generator: &IdGenerator,
     currency: AccountCurrency,
+) -> MigrationBootstrapResult {
+    run_postgres_migrations_to_target(connection, generator, currency, true)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn run_postgres_notifications_boundary_for_test(
+    connection: &mut PgConnection,
+    generator: &IdGenerator,
+) -> MigrationBootstrapResult {
+    run_postgres_migrations_to_target(connection, generator, AccountCurrency::Usd, false)
+}
+
+fn run_postgres_migrations_to_target(
+    connection: &mut PgConnection,
+    generator: &IdGenerator,
+    currency: AccountCurrency,
+    summary: bool,
 ) -> MigrationBootstrapResult {
     let origin = postgres_migration_state(connection)?;
     require_supported_origin(origin)?;
@@ -549,8 +602,19 @@ pub(crate) fn run_postgres_migrations_with_generator_and_currency(
                 })?;
             tx.run_migration(migration.as_ref())?;
         }
-        if postgres_migration_state(tx)? != MigrationState::Current {
+        if summary && postgres_migration_state(tx)? == MigrationState::OperationsNotifications {
+            statistics_summary::apply_postgres(tx, &Default::default())?;
+        }
+        let expected = if summary {
+            MigrationState::Current
+        } else {
+            MigrationState::OperationsNotifications
+        };
+        if postgres_migration_state(tx)? != expected {
             return Err("PostgreSQL migrations did not reach the current registration".into());
+        }
+        if summary {
+            statistics_summary::validate_postgres(tx)?;
         }
         Ok(())
     })?;
@@ -913,6 +977,7 @@ mod tests {
                 OPERATION_AUDIT_VERSION,
                 OPERATIONS_STATISTICS_VERSION,
                 OPERATIONS_NOTIFICATIONS_VERSION,
+                statistics_summary::VERSION,
             ];
             assert_eq!(
                 classify_versions(
@@ -946,6 +1011,14 @@ mod tests {
                 )
                 .unwrap(),
                 MigrationState::SelfStatistics
+            );
+            assert_eq!(
+                classify_versions(
+                    backend,
+                    current[..25].iter().map(|v| (*v).to_owned()).collect()
+                )
+                .unwrap(),
+                MigrationState::OperationsNotifications
             );
             assert_eq!(
                 classify_versions(backend, current.into_iter().map(str::to_owned).collect())

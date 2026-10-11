@@ -1,0 +1,1844 @@
+{
+  "task": 15,
+  "risk_coverage": {
+    "mixed_and_completed_replay": [
+      {
+        "target": "pre1_operations_statistics_optimization",
+        "exact_case": "batch::postgres17_batch_mixed_replay_and_isolation"
+      }
+    ],
+    "budget_rollback": [
+      {
+        "target": "pre1_operations_statistics_optimization",
+        "exact_case": "batch::postgres17_batch_budget_rollback_and_single_fallback"
+      }
+    ],
+    "actual_commit_failure": [
+      {
+        "target": "pre1_operations_statistics_optimization",
+        "exact_case": "recovery_summary::postgres17_summary_recovery_upgrade_real_commit_failure"
+      }
+    ],
+    "bad_item_isolation": [
+      {
+        "target": "pre1_operations_statistics_optimization",
+        "exact_case": "dispatch::postgres17_dispatch_resumes_disjoint_split_stack"
+      }
+    ],
+    "usd_and_snapshot_boundary": [
+      {
+        "target": "pre1_operations_statistics_optimization",
+        "exact_case": "combination::postgres17_combined_snapshot_batch_two_usd_and_terminal"
+      }
+    ],
+    "caller_disconnect_and_rebuild": [
+      {
+        "target": "pre1_operations_statistics_optimization",
+        "exact_case": "combination::postgres17_combined_disconnect_rebuild_recovery_restart"
+      }
+    ],
+    "shard_lock_order": [
+      {
+        "target": "pre1_operations_statistics_optimization",
+        "exact_case": "activation::postgres17_activation_batch_usd_rebuild_lock_order"
+      }
+    ],
+    "permitted_legacy_cascade": [
+      {
+        "target": "pre1_operations_statistics_optimization",
+        "exact_case": "summary::postgres17_summary_candidate_tracks_permitted_legacy_cascade"
+      }
+    ],
+    "same_ms_revision": [
+      {
+        "target": "pre1_operations_statistics_optimization",
+        "exact_case": "read_summary::postgres17_summary_read_revision_and_time_sets"
+      }
+    ],
+    "corrupt_initialization": [
+      {
+        "target": "pre1_operations_statistics_optimization",
+        "exact_case": "recovery_summary::postgres17_summary_recovery_corruption_refused"
+      }
+    ],
+    "migration_pagination": [
+      {
+        "target": "pre1_operations_statistics_optimization",
+        "exact_case": "summary::postgres17_summary_candidate_paginates_two_sources"
+      }
+    ],
+    "repair_and_generation": [
+      {
+        "target": "pre1_operations_statistics_optimization",
+        "exact_case": "recovery_summary::postgres17_summary_recovery_repair_atomic_generation"
+      }
+    ],
+    "rebuild_versions": [
+      {
+        "target": "pre1_operations_statistics_optimization",
+        "exact_case": "recovery_summary::postgres17_summary_recovery_rebuild_versions"
+      }
+    ],
+    "notification_quality": [
+      {
+        "target": "pre1_operations_notifications",
+        "exact_case": "postgres17_evaluation_quality_projection_and_receive_time_ties"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "name": "summary-unit",
+      "exit_code": 0,
+      "elapsed_seconds": 0.14,
+      "results": [
+        "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 170 filtered out; finished in 0.00s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "startup-default",
+      "exit_code": 0,
+      "elapsed_seconds": 26.81,
+      "results": [
+        "test result: ok. 12 passed; 0 failed; 4 ignored; 0 measured; 156 filtered out; finished in 26.68s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "combination-sqlite",
+      "exit_code": 0,
+      "elapsed_seconds": 14.92,
+      "results": [
+        "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 14.79s"
+      ],
+      "metrics": [
+        {
+          "backend": "sqlite",
+          "case": "disconnect_rebuild",
+          "disconnected_caller": "accepted callback owned until drained",
+          "facts": "preserved",
+          "rebuild": "waited then zeroed summary",
+          "replay": "no changes",
+          "restart_scans": 0,
+          "source_lifetime_oracles": "equal after recovery",
+          "source_requests": 16
+        },
+        {
+          "backend": "sqlite",
+          "case": "snapshot_writers",
+          "facts": "preserved after legitimate appends",
+          "fresh_total_delta": 3,
+          "frozen_snapshot": "whole DTO equal",
+          "native_appends": 1,
+          "paused_batch": 2,
+          "replay": "no changes",
+          "source_lifetime_oracles": "equal",
+          "source_requests": 17,
+          "usd_kinds": 2,
+          "usd_mask": 3
+        }
+      ]
+    },
+    {
+      "name": "V4",
+      "exit_code": 0,
+      "elapsed_seconds": 570.73,
+      "results": [
+        "test result: ok. 45 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 570.58s"
+      ],
+      "metrics": [
+        {
+          "backend": "sqlite",
+          "case": "snapshot_writers",
+          "facts": "preserved after legitimate appends",
+          "fresh_total_delta": 3,
+          "frozen_snapshot": "whole DTO equal",
+          "native_appends": 1,
+          "paused_batch": 2,
+          "replay": "no changes",
+          "source_lifetime_oracles": "equal",
+          "source_requests": 17,
+          "usd_kinds": 2,
+          "usd_mask": 3
+        },
+        {
+          "backend": "sqlite",
+          "case": "disconnect_rebuild",
+          "disconnected_caller": "accepted callback owned until drained",
+          "facts": "preserved",
+          "rebuild": "waited then zeroed summary",
+          "replay": "no changes",
+          "restart_scans": 0,
+          "source_lifetime_oracles": "equal after recovery",
+          "source_requests": 16
+        }
+      ]
+    },
+    {
+      "name": "V1",
+      "exit_code": 0,
+      "elapsed_seconds": 231.4,
+      "results": [
+        "test result: ok. 31 passed; 0 failed; 15 ignored; 0 measured; 0 filtered out; finished in 231.16s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "V2",
+      "exit_code": 0,
+      "elapsed_seconds": 68.22,
+      "results": [
+        "test result: ok. 4 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.95s",
+        "test result: ok. 15 passed; 0 failed; 15 ignored; 0 measured; 0 filtered out; finished in 65.29s",
+        "test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.60s",
+        "test result: ok. 2 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 1.21s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "notifications-default",
+      "exit_code": 0,
+      "elapsed_seconds": 30.39,
+      "results": [
+        "test result: ok. 24 passed; 0 failed; 24 ignored; 0 measured; 0 filtered out; finished in 20.68s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-accumulator::postgres17_accumulator_budget_checks_before_expansion",
+      "exit_code": 0,
+      "elapsed_seconds": 7.94,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 7.70s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-accumulator::postgres17_accumulator_label_candidates_match_sequential_sql",
+      "exit_code": 0,
+      "elapsed_seconds": 20.79,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 20.56s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-accumulator::postgres17_accumulator_matches_sequential",
+      "exit_code": 0,
+      "elapsed_seconds": 26.26,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 26.03s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-activation::postgres17_activation_batch_usd_rebuild_lock_order",
+      "exit_code": 0,
+      "elapsed_seconds": 9.38,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 9.14s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-activation::postgres17_activation_native_usd_atomic_before_metrics",
+      "exit_code": 0,
+      "elapsed_seconds": 9.05,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 8.81s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-activation::postgres17_activation_preserves25_and_restart_skips_scans",
+      "exit_code": 0,
+      "elapsed_seconds": 10.0,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 9.78s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-activation::postgres17_activation_terminal_obeys_rebuild_fence",
+      "exit_code": 0,
+      "elapsed_seconds": 2.07,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 1.85s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-batch::postgres17_batch_budget_rollback_and_single_fallback",
+      "exit_code": 0,
+      "elapsed_seconds": 8.9,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 8.67s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-batch::postgres17_batch_cancellation_preserves_owner",
+      "exit_code": 0,
+      "elapsed_seconds": 3.47,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 3.25s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-batch::postgres17_batch_locks_conflicts_and_request_bound",
+      "exit_code": 0,
+      "elapsed_seconds": 10.99,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 10.76s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-batch::postgres17_batch_mixed_replay_and_isolation",
+      "exit_code": 0,
+      "elapsed_seconds": 20.06,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 19.83s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-batch::postgres17_batch_uncertain_commit_replays_from_durable_markers",
+      "exit_code": 0,
+      "elapsed_seconds": 8.26,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 8.04s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-collection::postgres17_collection_matches_single_sql_and_internal_work",
+      "exit_code": 0,
+      "elapsed_seconds": 33.22,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 32.99s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-collection::postgres17_collection_storage_boundaries",
+      "exit_code": 0,
+      "elapsed_seconds": 14.47,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 14.25s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-combination::postgres17_combined_disconnect_rebuild_recovery_restart",
+      "exit_code": 0,
+      "elapsed_seconds": 12.75,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 12.51s"
+      ],
+      "metrics": [
+        {
+          "backend": "postgres17",
+          "case": "disconnect_rebuild",
+          "disconnected_caller": "accepted callback owned until drained",
+          "facts": "preserved",
+          "rebuild": "waited then zeroed summary",
+          "replay": "no changes",
+          "restart_scans": 0,
+          "source_lifetime_oracles": "equal after recovery",
+          "source_requests": 16
+        }
+      ]
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-combination::postgres17_combined_snapshot_batch_two_usd_and_terminal",
+      "exit_code": 0,
+      "elapsed_seconds": 11.78,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 11.56s"
+      ],
+      "metrics": [
+        {
+          "backend": "postgres17",
+          "case": "snapshot_writers",
+          "facts": "preserved after legitimate appends",
+          "fresh_total_delta": 3,
+          "frozen_snapshot": "whole DTO equal",
+          "native_appends": 1,
+          "paused_batch": 2,
+          "replay": "no changes",
+          "source_lifetime_oracles": "equal",
+          "source_requests": 17,
+          "usd_kinds": 2,
+          "usd_mask": 3
+        }
+      ]
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-dispatch::postgres17_dispatch_deadline_accepted_owner_drains",
+      "exit_code": 0,
+      "elapsed_seconds": 8.28,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 8.05s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-dispatch::postgres17_dispatch_deduplicated_durable_candidates",
+      "exit_code": 0,
+      "elapsed_seconds": 6.96,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 6.73s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-dispatch::postgres17_dispatch_owner_guard_survives_caller_abort",
+      "exit_code": 0,
+      "elapsed_seconds": 3.23,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 2.98s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-dispatch::postgres17_dispatch_resumes_disjoint_split_stack",
+      "exit_code": 0,
+      "elapsed_seconds": 7.04,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 6.80s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-money::postgres17_money_concurrent_usd_append_obeys_source_lock",
+      "exit_code": 0,
+      "elapsed_seconds": 10.75,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 10.52s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-money::postgres17_money_independent_late_usd_and_replay",
+      "exit_code": 0,
+      "elapsed_seconds": 29.9,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 29.68s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-money::postgres17_money_withdrawal_missing_legacy_rolls_back_before_additions",
+      "exit_code": 0,
+      "elapsed_seconds": 7.91,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 7.64s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-money::postgres17_money_withdrawal_missing_operations_rolls_back_before_additions",
+      "exit_code": 0,
+      "elapsed_seconds": 7.82,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 7.58s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-money::postgres17_money_withdrawal_pending_borrow_rolls_back_before_additions",
+      "exit_code": 0,
+      "elapsed_seconds": 7.97,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 7.74s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-money::postgres17_money_withdrawal_wide_borrow_rolls_back_before_additions",
+      "exit_code": 0,
+      "elapsed_seconds": 8.0,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 7.71s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-postgres17_bounded_driver_preserves_facts_and_oracle",
+      "exit_code": 0,
+      "elapsed_seconds": 27.59,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 27.35s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-postgres17_cached_source_shapes_preserve_graphs",
+      "exit_code": 0,
+      "elapsed_seconds": 9.91,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 9.67s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-postgres17_key_updates_require_persistent_changes",
+      "exit_code": 0,
+      "elapsed_seconds": 11.68,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 11.46s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-postgres17_measurement_observes_real_queries_and_transaction_completion",
+      "exit_code": 0,
+      "elapsed_seconds": 4.47,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 4.23s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-postgres17_transaction_context_shares_sources_and_preserves_families",
+      "exit_code": 0,
+      "elapsed_seconds": 23.79,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 23.53s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-read_summary::postgres17_summary_read_empty",
+      "exit_code": 0,
+      "elapsed_seconds": 2.13,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 1.90s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-read_summary::postgres17_summary_read_extrema_and_plans",
+      "exit_code": 0,
+      "elapsed_seconds": 5.34,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 5.11s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-read_summary::postgres17_summary_read_revision_and_time_sets",
+      "exit_code": 0,
+      "elapsed_seconds": 11.92,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 11.69s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-recovery_summary::postgres17_summary_recovery_corruption_refused",
+      "exit_code": 0,
+      "elapsed_seconds": 14.97,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 14.75s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-recovery_summary::postgres17_summary_recovery_rebuild_versions",
+      "exit_code": 0,
+      "elapsed_seconds": 9.51,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 9.28s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-recovery_summary::postgres17_summary_recovery_repair_atomic_generation",
+      "exit_code": 0,
+      "elapsed_seconds": 17.81,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 17.58s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-recovery_summary::postgres17_summary_recovery_upgrade_real_commit_failure",
+      "exit_code": 0,
+      "elapsed_seconds": 11.29,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 11.07s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-summary::postgres17_summary_candidate_budget_and_page_failure_roll_back",
+      "exit_code": 0,
+      "elapsed_seconds": 13.45,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 13.22s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-summary::postgres17_summary_candidate_paginates_two_sources",
+      "exit_code": 0,
+      "elapsed_seconds": 49.58,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 49.36s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-summary::postgres17_summary_candidate_preserves_existing_projection",
+      "exit_code": 0,
+      "elapsed_seconds": 8.99,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 8.77s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-summary::postgres17_summary_candidate_tracks_permitted_legacy_cascade",
+      "exit_code": 0,
+      "elapsed_seconds": 4.56,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 4.34s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics_optimization-summary::postgres17_summary_candidate_triggers_track_mutations",
+      "exit_code": 0,
+      "elapsed_seconds": 14.47,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 14.22s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics-postgres17_builder_contracts_and_source_preservation",
+      "exit_code": 0,
+      "elapsed_seconds": 118.7,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 118.46s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics-postgres17_bulk_edge_source_matches_single_source_without_mutations",
+      "exit_code": 0,
+      "elapsed_seconds": 4.75,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 4.45s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics-postgres17_closed_failure_sql_matches_every_domain_branch",
+      "exit_code": 0,
+      "elapsed_seconds": 4.82,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 4.60s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics-postgres17_complete_bucket_reads_match_all_source_families",
+      "exit_code": 0,
+      "elapsed_seconds": 13.5,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 13.27s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics-postgres17_complete_model_pages_use_database_ranking_and_frozen_names",
+      "exit_code": 0,
+      "elapsed_seconds": 11.77,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 11.53s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics-postgres17_exact_edges_and_complete_buckets_match_source_oracle",
+      "exit_code": 0,
+      "elapsed_seconds": 5.57,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 5.34s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics-postgres17_history_options_use_matching_frozen_identities_only",
+      "exit_code": 0,
+      "elapsed_seconds": 4.91,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 4.67s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics-postgres17_maximum_request_is_independently_ingestible",
+      "exit_code": 0,
+      "elapsed_seconds": 22.35,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 22.11s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics-postgres17_ninety_day_multi_user_global_trends_and_native_plans",
+      "exit_code": 0,
+      "elapsed_seconds": 29.23,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 28.99s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics-postgres17_operations_snapshots_survive_real_concurrent_writers",
+      "exit_code": 0,
+      "elapsed_seconds": 1.89,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 1.67s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics-postgres17_projection_coverage_tracks_real_building_lagging_and_ready",
+      "exit_code": 0,
+      "elapsed_seconds": 2.62,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 2.40s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics-postgres17_read_scopes_match_frozen_domain_conjunctions",
+      "exit_code": 0,
+      "elapsed_seconds": 8.36,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 8.13s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics-postgres17_record_drilldown_matches_source_projection",
+      "exit_code": 0,
+      "elapsed_seconds": 10.91,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 10.68s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics-postgres17_unicode_identity_names_ingest_and_read_all_families",
+      "exit_code": 0,
+      "elapsed_seconds": 15.42,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 15.18s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_statistics-postgres17_unified_operations_snapshot_includes_ranked_edges_and_full_heads",
+      "exit_code": 0,
+      "elapsed_seconds": 6.03,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 5.80s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "statistics_recovery-postgres17_rebuild_cursor_and_pending_markers_match_sqlite",
+      "exit_code": 0,
+      "elapsed_seconds": 0.84,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.62s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_self_statistics-postgres17_empty_current_schema_builds_without_fabricating_history",
+      "exit_code": 0,
+      "elapsed_seconds": 0.74,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 0.52s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_self_statistics-postgres17_epoch2_upgrade_and_history_rebuild_preserve_financial_facts",
+      "exit_code": 0,
+      "elapsed_seconds": 10.65,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 10.41s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_self_statistics-postgres17_failed_epoch2_migration_rolls_back_ddl_projection_and_state",
+      "exit_code": 0,
+      "elapsed_seconds": 9.42,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 9.20s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_self_statistics-postgres17_families_are_atomic_idempotent_and_resume_after_restart",
+      "exit_code": 0,
+      "elapsed_seconds": 18.28,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 18.06s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_self_statistics-postgres17_fingerprint_conflicts_never_double_count_personal_or_operator_metrics",
+      "exit_code": 0,
+      "elapsed_seconds": 8.73,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 8.50s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_self_statistics-postgres17_frozen_logical_labels_survive_rebinding_and_reverse_ingest",
+      "exit_code": 0,
+      "elapsed_seconds": 6.12,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 5.89s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_self_statistics-postgres17_tools_and_zero_wallet_preserve_whole_request_coverage",
+      "exit_code": 0,
+      "elapsed_seconds": 9.88,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 9.66s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_self_statistics-postgres17_untrusted_owner_is_rejected_without_personal_assignment",
+      "exit_code": 0,
+      "elapsed_seconds": 8.63,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 8.39s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_self_statistics-read::calendar::postgres17_personal_six_presets_dst_leap_month_midnight_and_query_bounds",
+      "exit_code": 0,
+      "elapsed_seconds": 4.54,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 4.30s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_self_statistics-read::concurrency::postgres17_personal_snapshot_and_history_are_repeatable_during_commits",
+      "exit_code": 0,
+      "elapsed_seconds": 3.11,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 2.86s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_self_statistics-read::coverage::postgres17_personal_pending_is_additive_across_families_groups_and_buckets",
+      "exit_code": 0,
+      "elapsed_seconds": 7.28,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 7.06s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_self_statistics-read::labels::postgres17_personal_filters_use_frozen_targets_names_and_unknown_groups",
+      "exit_code": 0,
+      "elapsed_seconds": 6.19,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 5.97s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_self_statistics-read::postgres17_personal_snapshot_totals_edges_pagination_and_options_are_owned",
+      "exit_code": 0,
+      "elapsed_seconds": 5.73,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 5.50s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_self_statistics-read::usage::postgres17_personal_edges_preserve_cache_tool_zero_and_unknown_evidence",
+      "exit_code": 0,
+      "elapsed_seconds": 3.2,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 2.95s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_self_statistics-read::wide::postgres17_personal_wide_integer_totals_and_page_sort_remain_exact",
+      "exit_code": 0,
+      "elapsed_seconds": 2.22,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 2.00s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "home_usage_accounting-postgres17_retained_free_v2_zero_stays_unknown",
+      "exit_code": 0,
+      "elapsed_seconds": 0.63,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.41s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "home_usage_accounting-postgres17_statistics_rollups_match_retained_facts_and_usd_arrival",
+      "exit_code": 0,
+      "elapsed_seconds": 0.68,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.46s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "user_foundation_statistics-postgres17_multi_key_user_rank_and_recovery",
+      "exit_code": 0,
+      "elapsed_seconds": 1.61,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 1.39s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "user_foundation_statistics-postgres17_user_and_key_filters_intersect_on_retained_facts",
+      "exit_code": 0,
+      "elapsed_seconds": 1.29,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 1.07s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_notifications-postgres17_active_and_unfinished_retention_protection",
+      "exit_code": 0,
+      "elapsed_seconds": 0.76,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 47 filtered out; finished in 0.54s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_notifications-postgres17_atomic_event_outbox_dedup_claim_and_acceptance",
+      "exit_code": 0,
+      "elapsed_seconds": 0.77,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 47 filtered out; finished in 0.54s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_notifications-postgres17_audit_rollback_and_unknown_lease",
+      "exit_code": 0,
+      "elapsed_seconds": 0.79,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 47 filtered out; finished in 0.57s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_notifications-postgres17_claim_freezes_event_and_result_is_atomic",
+      "exit_code": 0,
+      "elapsed_seconds": 0.76,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 47 filtered out; finished in 0.53s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_notifications-postgres17_concurrent_settings_cas",
+      "exit_code": 0,
+      "elapsed_seconds": 0.8,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 47 filtered out; finished in 0.55s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_notifications-postgres17_configuration_cas_and_inflight_boundary",
+      "exit_code": 0,
+      "elapsed_seconds": 0.8,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 47 filtered out; finished in 0.58s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_notifications-postgres17_evaluation_quality_projection_and_receive_time_ties",
+      "exit_code": 0,
+      "elapsed_seconds": 2.81,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 47 filtered out; finished in 2.58s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_notifications-postgres17_evaluation_source_cursor_and_old_unresolved_cost",
+      "exit_code": 0,
+      "elapsed_seconds": 1.68,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 47 filtered out; finished in 1.45s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_notifications-postgres17_evaluation_sql_budget_and_backend_completion",
+      "exit_code": 0,
+      "elapsed_seconds": 0.79,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 47 filtered out; finished in 0.55s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_notifications-postgres17_event_and_audit_atomicity",
+      "exit_code": 0,
+      "elapsed_seconds": 0.8,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 47 filtered out; finished in 0.55s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_notifications-postgres17_event_notice_sequence_and_audited_resend_are_atomic",
+      "exit_code": 0,
+      "elapsed_seconds": 0.87,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 47 filtered out; finished in 0.64s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_notifications-postgres17_event_write_budget_rolls_back_locked_work_and_reuses_connection",
+      "exit_code": 0,
+      "elapsed_seconds": 0.79,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 47 filtered out; finished in 0.57s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_notifications-postgres17_four_senders_and_competing_claims",
+      "exit_code": 0,
+      "elapsed_seconds": 1.0,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 47 filtered out; finished in 0.76s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_notifications-postgres17_management_test_audit_rollback_and_idempotent_read_snapshot",
+      "exit_code": 0,
+      "elapsed_seconds": 0.84,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 47 filtered out; finished in 0.61s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_notifications-postgres17_prefix_upgrade_and_source_financial_preservation",
+      "exit_code": 0,
+      "elapsed_seconds": 1.82,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 47 filtered out; finished in 1.60s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_notifications-postgres17_queue_observation_owned_read",
+      "exit_code": 0,
+      "elapsed_seconds": 0.76,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 47 filtered out; finished in 0.54s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_notifications-postgres17_queue_ten_thousand_bound",
+      "exit_code": 0,
+      "elapsed_seconds": 0.99,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 47 filtered out; finished in 0.77s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_notifications-postgres17_retention_physical_batch_bound_and_progress",
+      "exit_code": 0,
+      "elapsed_seconds": 1.99,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 47 filtered out; finished in 1.73s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_notifications-postgres17_retention_same_instant_finish_claim_and_cleanup",
+      "exit_code": 0,
+      "elapsed_seconds": 0.79,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 47 filtered out; finished in 0.56s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_notifications-postgres17_silence_recovery_and_retention",
+      "exit_code": 0,
+      "elapsed_seconds": 0.81,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 47 filtered out; finished in 0.56s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_notifications-postgres17_silenced_head_page_does_not_starve_later_destination",
+      "exit_code": 0,
+      "elapsed_seconds": 4.84,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 47 filtered out; finished in 4.60s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_notifications-postgres17_startup_secret_cas_accepts_noncanonical_json_and_rejects_stale_payload",
+      "exit_code": 0,
+      "elapsed_seconds": 0.83,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 47 filtered out; finished in 0.60s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_notifications-postgres17_suppressed_test_retention_cutoff_batch_bound_and_progress",
+      "exit_code": 0,
+      "elapsed_seconds": 0.88,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 47 filtered out; finished in 0.65s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "pre1_operations_notifications-postgres17_webhook_and_each_mailbox_results_are_independent",
+      "exit_code": 0,
+      "elapsed_seconds": 0.91,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 47 filtered out; finished in 0.68s"
+      ],
+      "metrics": []
+    },
+    {
+      "name": "V0-product",
+      "exit_code": 0,
+      "elapsed_seconds": 0.21,
+      "results": [],
+      "metrics": []
+    },
+    {
+      "name": "V0-fmt",
+      "exit_code": 0,
+      "elapsed_seconds": 5.35,
+      "results": [],
+      "metrics": []
+    },
+    {
+      "name": "V0-diff",
+      "exit_code": 0,
+      "elapsed_seconds": 0.05,
+      "results": [],
+      "metrics": []
+    }
+  ],
+  "exact_pg_cases": [
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "accumulator::postgres17_accumulator_budget_checks_before_expansion"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "accumulator::postgres17_accumulator_label_candidates_match_sequential_sql"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "accumulator::postgres17_accumulator_matches_sequential"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "activation::postgres17_activation_batch_usd_rebuild_lock_order"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "activation::postgres17_activation_native_usd_atomic_before_metrics"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "activation::postgres17_activation_preserves25_and_restart_skips_scans"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "activation::postgres17_activation_terminal_obeys_rebuild_fence"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "batch::postgres17_batch_budget_rollback_and_single_fallback"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "batch::postgres17_batch_cancellation_preserves_owner"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "batch::postgres17_batch_locks_conflicts_and_request_bound"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "batch::postgres17_batch_mixed_replay_and_isolation"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "batch::postgres17_batch_uncertain_commit_replays_from_durable_markers"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "collection::postgres17_collection_matches_single_sql_and_internal_work"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "collection::postgres17_collection_storage_boundaries"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "combination::postgres17_combined_disconnect_rebuild_recovery_restart"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "combination::postgres17_combined_snapshot_batch_two_usd_and_terminal"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "dispatch::postgres17_dispatch_deadline_accepted_owner_drains"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "dispatch::postgres17_dispatch_deduplicated_durable_candidates"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "dispatch::postgres17_dispatch_owner_guard_survives_caller_abort"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "dispatch::postgres17_dispatch_resumes_disjoint_split_stack"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "money::postgres17_money_concurrent_usd_append_obeys_source_lock"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "money::postgres17_money_independent_late_usd_and_replay"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "money::postgres17_money_withdrawal_missing_legacy_rolls_back_before_additions"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "money::postgres17_money_withdrawal_missing_operations_rolls_back_before_additions"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "money::postgres17_money_withdrawal_pending_borrow_rolls_back_before_additions"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "money::postgres17_money_withdrawal_wide_borrow_rolls_back_before_additions"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "postgres17_bounded_driver_preserves_facts_and_oracle"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "postgres17_cached_source_shapes_preserve_graphs"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "postgres17_key_updates_require_persistent_changes"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "postgres17_measurement_observes_real_queries_and_transaction_completion"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "postgres17_transaction_context_shares_sources_and_preserves_families"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "read_summary::postgres17_summary_read_empty"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "read_summary::postgres17_summary_read_extrema_and_plans"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "read_summary::postgres17_summary_read_revision_and_time_sets"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "recovery_summary::postgres17_summary_recovery_corruption_refused"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "recovery_summary::postgres17_summary_recovery_rebuild_versions"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "recovery_summary::postgres17_summary_recovery_repair_atomic_generation"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "recovery_summary::postgres17_summary_recovery_upgrade_real_commit_failure"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "summary::postgres17_summary_candidate_budget_and_page_failure_roll_back"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "summary::postgres17_summary_candidate_paginates_two_sources"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "summary::postgres17_summary_candidate_preserves_existing_projection"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "summary::postgres17_summary_candidate_tracks_permitted_legacy_cascade"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "summary::postgres17_summary_candidate_triggers_track_mutations"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_builder_contracts_and_source_preservation"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_bulk_edge_source_matches_single_source_without_mutations"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_closed_failure_sql_matches_every_domain_branch"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_complete_bucket_reads_match_all_source_families"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_complete_model_pages_use_database_ranking_and_frozen_names"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_exact_edges_and_complete_buckets_match_source_oracle"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_history_options_use_matching_frozen_identities_only"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_maximum_request_is_independently_ingestible"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_ninety_day_multi_user_global_trends_and_native_plans"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_operations_snapshots_survive_real_concurrent_writers"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_projection_coverage_tracks_real_building_lagging_and_ready"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_read_scopes_match_frozen_domain_conjunctions"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_record_drilldown_matches_source_projection"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_unicode_identity_names_ingest_and_read_all_families"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_unified_operations_snapshot_includes_ranked_edges_and_full_heads"
+    ],
+    [
+      "statistics_recovery",
+      "cyder_home_usage_accounting_test",
+      "postgres17_rebuild_cursor_and_pending_markers_match_sqlite"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "postgres17_empty_current_schema_builds_without_fabricating_history"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "postgres17_epoch2_upgrade_and_history_rebuild_preserve_financial_facts"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "postgres17_failed_epoch2_migration_rolls_back_ddl_projection_and_state"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "postgres17_families_are_atomic_idempotent_and_resume_after_restart"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "postgres17_fingerprint_conflicts_never_double_count_personal_or_operator_metrics"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "postgres17_frozen_logical_labels_survive_rebinding_and_reverse_ingest"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "postgres17_tools_and_zero_wallet_preserve_whole_request_coverage"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "postgres17_untrusted_owner_is_rejected_without_personal_assignment"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "read::calendar::postgres17_personal_six_presets_dst_leap_month_midnight_and_query_bounds"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "read::concurrency::postgres17_personal_snapshot_and_history_are_repeatable_during_commits"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "read::coverage::postgres17_personal_pending_is_additive_across_families_groups_and_buckets"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "read::labels::postgres17_personal_filters_use_frozen_targets_names_and_unknown_groups"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "read::postgres17_personal_snapshot_totals_edges_pagination_and_options_are_owned"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "read::usage::postgres17_personal_edges_preserve_cache_tool_zero_and_unknown_evidence"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "read::wide::postgres17_personal_wide_integer_totals_and_page_sort_remain_exact"
+    ],
+    [
+      "home_usage_accounting",
+      "cyder_home_usage_accounting_test",
+      "postgres17_retained_free_v2_zero_stays_unknown"
+    ],
+    [
+      "home_usage_accounting",
+      "cyder_home_usage_accounting_test",
+      "postgres17_statistics_rollups_match_retained_facts_and_usd_arrival"
+    ],
+    [
+      "user_foundation_statistics",
+      "cyder_user_foundation_test",
+      "postgres17_multi_key_user_rank_and_recovery"
+    ],
+    [
+      "user_foundation_statistics",
+      "cyder_user_foundation_test",
+      "postgres17_user_and_key_filters_intersect_on_retained_facts"
+    ],
+    [
+      "pre1_operations_notifications",
+      "cyder_pre1_operations_notifications_test",
+      "postgres17_active_and_unfinished_retention_protection"
+    ],
+    [
+      "pre1_operations_notifications",
+      "cyder_pre1_operations_notifications_test",
+      "postgres17_atomic_event_outbox_dedup_claim_and_acceptance"
+    ],
+    [
+      "pre1_operations_notifications",
+      "cyder_pre1_operations_notifications_test",
+      "postgres17_audit_rollback_and_unknown_lease"
+    ],
+    [
+      "pre1_operations_notifications",
+      "cyder_pre1_operations_notifications_test",
+      "postgres17_claim_freezes_event_and_result_is_atomic"
+    ],
+    [
+      "pre1_operations_notifications",
+      "cyder_pre1_operations_notifications_test",
+      "postgres17_concurrent_settings_cas"
+    ],
+    [
+      "pre1_operations_notifications",
+      "cyder_pre1_operations_notifications_test",
+      "postgres17_configuration_cas_and_inflight_boundary"
+    ],
+    [
+      "pre1_operations_notifications",
+      "cyder_pre1_operations_notifications_test",
+      "postgres17_evaluation_quality_projection_and_receive_time_ties"
+    ],
+    [
+      "pre1_operations_notifications",
+      "cyder_pre1_operations_notifications_test",
+      "postgres17_evaluation_source_cursor_and_old_unresolved_cost"
+    ],
+    [
+      "pre1_operations_notifications",
+      "cyder_pre1_operations_notifications_test",
+      "postgres17_evaluation_sql_budget_and_backend_completion"
+    ],
+    [
+      "pre1_operations_notifications",
+      "cyder_pre1_operations_notifications_test",
+      "postgres17_event_and_audit_atomicity"
+    ],
+    [
+      "pre1_operations_notifications",
+      "cyder_pre1_operations_notifications_test",
+      "postgres17_event_notice_sequence_and_audited_resend_are_atomic"
+    ],
+    [
+      "pre1_operations_notifications",
+      "cyder_pre1_operations_notifications_test",
+      "postgres17_event_write_budget_rolls_back_locked_work_and_reuses_connection"
+    ],
+    [
+      "pre1_operations_notifications",
+      "cyder_pre1_operations_notifications_test",
+      "postgres17_four_senders_and_competing_claims"
+    ],
+    [
+      "pre1_operations_notifications",
+      "cyder_pre1_operations_notifications_test",
+      "postgres17_management_test_audit_rollback_and_idempotent_read_snapshot"
+    ],
+    [
+      "pre1_operations_notifications",
+      "cyder_pre1_operations_notifications_test",
+      "postgres17_prefix_upgrade_and_source_financial_preservation"
+    ],
+    [
+      "pre1_operations_notifications",
+      "cyder_pre1_operations_notifications_test",
+      "postgres17_queue_observation_owned_read"
+    ],
+    [
+      "pre1_operations_notifications",
+      "cyder_pre1_operations_notifications_test",
+      "postgres17_queue_ten_thousand_bound"
+    ],
+    [
+      "pre1_operations_notifications",
+      "cyder_pre1_operations_notifications_test",
+      "postgres17_retention_physical_batch_bound_and_progress"
+    ],
+    [
+      "pre1_operations_notifications",
+      "cyder_pre1_operations_notifications_test",
+      "postgres17_retention_same_instant_finish_claim_and_cleanup"
+    ],
+    [
+      "pre1_operations_notifications",
+      "cyder_pre1_operations_notifications_test",
+      "postgres17_silence_recovery_and_retention"
+    ],
+    [
+      "pre1_operations_notifications",
+      "cyder_pre1_operations_notifications_test",
+      "postgres17_silenced_head_page_does_not_starve_later_destination"
+    ],
+    [
+      "pre1_operations_notifications",
+      "cyder_pre1_operations_notifications_test",
+      "postgres17_startup_secret_cas_accepts_noncanonical_json_and_rejects_stale_payload"
+    ],
+    [
+      "pre1_operations_notifications",
+      "cyder_pre1_operations_notifications_test",
+      "postgres17_suppressed_test_retention_cutoff_batch_bound_and_progress"
+    ],
+    [
+      "pre1_operations_notifications",
+      "cyder_pre1_operations_notifications_test",
+      "postgres17_webhook_and_each_mailbox_results_are_independent"
+    ]
+  ],
+  "metrics": [
+    {
+      "backend": "sqlite",
+      "case": "disconnect_rebuild",
+      "disconnected_caller": "accepted callback owned until drained",
+      "facts": "preserved",
+      "rebuild": "waited then zeroed summary",
+      "replay": "no changes",
+      "restart_scans": 0,
+      "source_lifetime_oracles": "equal after recovery",
+      "source_requests": 16
+    },
+    {
+      "backend": "sqlite",
+      "case": "snapshot_writers",
+      "facts": "preserved after legitimate appends",
+      "fresh_total_delta": 3,
+      "frozen_snapshot": "whole DTO equal",
+      "native_appends": 1,
+      "paused_batch": 2,
+      "replay": "no changes",
+      "source_lifetime_oracles": "equal",
+      "source_requests": 17,
+      "usd_kinds": 2,
+      "usd_mask": 3
+    },
+    {
+      "backend": "sqlite",
+      "case": "snapshot_writers",
+      "facts": "preserved after legitimate appends",
+      "fresh_total_delta": 3,
+      "frozen_snapshot": "whole DTO equal",
+      "native_appends": 1,
+      "paused_batch": 2,
+      "replay": "no changes",
+      "source_lifetime_oracles": "equal",
+      "source_requests": 17,
+      "usd_kinds": 2,
+      "usd_mask": 3
+    },
+    {
+      "backend": "sqlite",
+      "case": "disconnect_rebuild",
+      "disconnected_caller": "accepted callback owned until drained",
+      "facts": "preserved",
+      "rebuild": "waited then zeroed summary",
+      "replay": "no changes",
+      "restart_scans": 0,
+      "source_lifetime_oracles": "equal after recovery",
+      "source_requests": 16
+    },
+    {
+      "backend": "postgres17",
+      "case": "disconnect_rebuild",
+      "disconnected_caller": "accepted callback owned until drained",
+      "facts": "preserved",
+      "rebuild": "waited then zeroed summary",
+      "replay": "no changes",
+      "restart_scans": 0,
+      "source_lifetime_oracles": "equal after recovery",
+      "source_requests": 16
+    },
+    {
+      "backend": "postgres17",
+      "case": "snapshot_writers",
+      "facts": "preserved after legitimate appends",
+      "fresh_total_delta": 3,
+      "frozen_snapshot": "whole DTO equal",
+      "native_appends": 1,
+      "paused_batch": 2,
+      "replay": "no changes",
+      "source_lifetime_oracles": "equal",
+      "source_requests": 17,
+      "usd_kinds": 2,
+      "usd_mask": 3
+    }
+  ],
+  "source_sha256": {
+    "crates/database/tests/pre1_operations_statistics_optimization.rs": "ac60d33af0ba7ebbaa95f326a1d76490007943c142bce18cf77bd0a42656d4ce",
+    "crates/database/tests/fixtures/operations_statistics_optimization/mod.rs": "e988424b978337c9a17e32322d38b20f8081e19b050911c9a02c815f593c0ff4",
+    "crates/database/tests/fixtures/operations_statistics_optimization/seed.rs": "8361e722b4fe45392d3c006e193276e90ad808fe9ec62cf0926026e09b3bbfff",
+    "crates/database/tests/fixtures/operations_statistics_optimization/combination.rs": "4d23b3f7fb0172e7f36364c42e3d62c79e24613de3af2f22b080b853c47d88e8"
+  },
+  "historical_asset_sha256": {
+    "crates/database/migrations/sqlite_r102/2026-09-29-120000_user_console_phase2/up.sql": "1aefc6e9fe451dfc2cf9a9fa6b2a20afd69ade8f57ee505d9f62841ce2ea5fb2",
+    "crates/database/migrations/sqlite_r102/2026-09-24-120000_home_usage_accounting/up.sql": "174fd250c826fcd0acc5c9f67be414de3286a0601907a99bf49f3b8618f18709",
+    "crates/database/migrations/sqlite_r102/2026-09-23-120000_periodic_pricing_transition/up.sql": "640a9f3069880b5670189506188911224d463ef06785965f36451b1530fb558c",
+    "crates/database/migrations/sqlite_r102/2026-09-20-090000_rate_card_root_binding/up.sql": "587522beb4c4050d38760e239404e91acb4e147ebe06f23f4d87eb2d4125a9ed",
+    "crates/database/migrations/sqlite_r102/2026-09-28-120000_user_login/up.sql": "5328e4256f7b060ba4f853917dc9f54e54f6a645418f76967e25e9ca5793eba4",
+    "crates/database/migrations/sqlite_r102/2026-10-02-090000_operation_audit/up.sql": "9232b76a5358b9efc9dc97d311cda0b8f4c3b488fd4b8d7300c2ed3cb1ccd563",
+    "crates/database/migrations/sqlite_r102/2026-09-23-110000_r105_r109_channels/up.sql": "f24010514d559ed0e17fd6ba796d03b4dbb8d2f7f9919c0eb1b212d13a5464d1",
+    "crates/database/migrations/sqlite_r102/2026-09-21-100000_model_billing_profile_defaults/up.sql": "4d91b68577e72bd746aa4908f92d3f017f74b095bbe58786c0950cafd7f5e37c",
+    "crates/database/migrations/sqlite_r102/2026-09-22-100000_request_diagnostic_context/up.sql": "6c5ceca5edc7b54bd47f2ca2040afd132d085293d4584c319c05242d64115fe1",
+    "crates/database/migrations/sqlite_r102/2026-10-01-130000_self_statistics/up.sql": "8c3c3a29a80dbba99d5f1560fe6dc7e2304feb7a797f8be03803b3bdf53d0b93",
+    "crates/database/migrations/sqlite_r102/2026-10-04-090000_operations_notifications/up.sql": "44678c603590850620478c1e80f4f91ab4ee7175404df3ff2a49af510d9587d6",
+    "crates/database/migrations/sqlite_r102/2026-10-01-120000_user_roles/up.sql": "52f13bda59958f748a48026db01e65696039e49819060c0929c89a3e07cb0345",
+    "crates/database/migrations/sqlite_r102/2026-09-26-120000_user_foundation/up.sql": "0ec19545042a053a8738eae13b373d6e5ece1c4f0f5fc64f97b6d2522e32e44d",
+    "crates/database/migrations/sqlite_r102/2026-09-20-100000_r106_r108_channels/up.sql": "3592c08999624e7e59a109c4335fdfa8a64c0e8c426ef037b86cbed8840edcaa",
+    "crates/database/migrations/sqlite_r102/2026-09-23-100000_diagnostic_template_v2/up.sql": "58edcfa07ef8ae99902877a4d8246e00a68b5f27ab0bccbc1fbf1896b90d66b1",
+    "crates/database/migrations/sqlite_r102/2026-09-22-090000_diagnostic_settings/up.sql": "f460346f8e69b6a9decb1fafb5f9a4f5c3072463fc798030892dfca98a8d14a1",
+    "crates/database/migrations/sqlite_r102/2026-09-24-130000_usd_amount_kind/up.sql": "895f205b78c90cc16b1695fa06baf7009da1e66555e9fb2f2f2c631d05d90f5b",
+    "crates/database/migrations/sqlite_r102/2026-10-03-100000_operations_statistics/up.sql": "38a012bb54af367625bc802683b81b61113ad4ee320ff5341ba15277dd35f47e",
+    "crates/database/migrations/sqlite_r102/2026-09-30-120000_sensitive_content/up.sql": "c8747382b105fb51ea951daa7a2df660f45d700c57b59e523bf14dddb6c44134",
+    "crates/database/migrations/sqlite_r102/2026-09-21-110000_request_channel_snapshot_invariants/up.sql": "cb331b66f942cb40756631c05e72e1006d1d2d819454cfadc5a1e78614eaed40",
+    "crates/database/migrations/sqlite_r102/2026-09-21-090000_r104_r107_channels/up.sql": "eef9afd45884c0550187f3c5c121abc6aa5b3eaf65bb274af4fddacd042da3cd",
+    "crates/database/migrations/sqlite_r102/2026-09-16-090000_r101_channel_baseline/down.sql": "a08a9d62670c028b71e58e2e7cff44955ac17e454e52e0b3158b8ea6097e156c",
+    "crates/database/migrations/sqlite_r102/2026-09-16-090000_r101_channel_baseline/up.sql": "30c37ec9bf49069759c4c136d9b4fc799bdd30c51f621a6a59f93b04470ac0f1",
+    "crates/database/migrations/sqlite_r102/2026-09-18-090000_r103_channel_policy/down.sql": "5c1922b3145326a9cd50ae174fb0644ad132edc3c255939cebee0529c24c94b0",
+    "crates/database/migrations/sqlite_r102/2026-09-18-090000_r103_channel_policy/up.sql": "8acfce2c2abfc16e3388e81ea4685b351f455bb7d913567109f58cb83f8d6248",
+    "crates/database/migrations/sqlite_r102/2026-09-24-140000_statistics_rollups/up.sql": "681cd2b7af4a8997f6af813afa52ddd6503cdb43de5af4f8f34c4525e63751e0",
+    "crates/database/migrations/sqlite_r102/2026-09-19-090000_r102_image_capability/up.sql": "4a537caabb1b1f0485375286fd39909dc3191ed841641b450c74100580c296d9",
+    "crates/database/migrations/postgres_r102/2026-09-29-120000_user_console_phase2/up.sql": "e9798d7f4d99be190cf8b0527f5d01c3d9f9ac0ca0195bdc8c95c9572238e2c5",
+    "crates/database/migrations/postgres_r102/2026-09-24-120000_home_usage_accounting/up.sql": "eea4daa9c6e7f46a5bbc340dd40b9633529a7fcbb6cf8b644130ad390353cf6b",
+    "crates/database/migrations/postgres_r102/2026-09-23-120000_periodic_pricing_transition/up.sql": "0663a8432793e9abe4b8eaf5b2a713d9b4219df8157e236e90a6ad03a4bdd405",
+    "crates/database/migrations/postgres_r102/2026-09-20-090000_rate_card_root_binding/up.sql": "2aebdf9ce5b96bafb5082b9a99f2178d42e68c2e10c6b0ab019a598ef3f06211",
+    "crates/database/migrations/postgres_r102/2026-09-28-120000_user_login/up.sql": "e5990b778b2d5d8722a8a7985737d46d7a92782cd3be4eb05f5a81fed2cee1f4",
+    "crates/database/migrations/postgres_r102/2026-10-02-090000_operation_audit/up.sql": "078868b3e89456c328a075da8d3ec6e8b9de32196fc0bac9f1cd87c5b9b327e7",
+    "crates/database/migrations/postgres_r102/2026-09-23-110000_r105_r109_channels/up.sql": "bcc97e667e38197c7ccffe55a8360aa1da97fe54529a1da353ecce7afd9561f5",
+    "crates/database/migrations/postgres_r102/2026-09-21-100000_model_billing_profile_defaults/up.sql": "6ac9c5398bb2bf0c5d49b72c50d13c9e0b731e7e67ca9144d5c38fec9cbd45de",
+    "crates/database/migrations/postgres_r102/2026-09-22-100000_request_diagnostic_context/up.sql": "f5c6ae2d2d1f79c7d64dbfa90f91448571aefacc5792587e716188eb7e33440c",
+    "crates/database/migrations/postgres_r102/2026-10-01-130000_self_statistics/up.sql": "2463c64d9193fdf1fc06ebc40e865d5aa2e399fc55d7aef52057d3a5a87e153f",
+    "crates/database/migrations/postgres_r102/2026-10-04-090000_operations_notifications/up.sql": "44678c603590850620478c1e80f4f91ab4ee7175404df3ff2a49af510d9587d6",
+    "crates/database/migrations/postgres_r102/2026-10-01-120000_user_roles/up.sql": "db34bc3ea8dd9b122378aff74bcafe82102ddb1fa7e07fcab13015c6f29ac9b5",
+    "crates/database/migrations/postgres_r102/2026-09-26-120000_user_foundation/up.sql": "f25faae588595b01bd904644c7add38f010046207acf2b4fdee8cabf592857eb",
+    "crates/database/migrations/postgres_r102/2026-09-20-100000_r106_r108_channels/up.sql": "14bea2c0988a7f874b8c4e49ea4690b5e5f05c13f2d018344e4f993b2bfc70b1",
+    "crates/database/migrations/postgres_r102/2026-09-23-100000_diagnostic_template_v2/up.sql": "83f927ecd880722267097ab2f5305c6576e04970703396e2d5dbad1d20aabfbd",
+    "crates/database/migrations/postgres_r102/2026-09-22-090000_diagnostic_settings/up.sql": "f460346f8e69b6a9decb1fafb5f9a4f5c3072463fc798030892dfca98a8d14a1",
+    "crates/database/migrations/postgres_r102/2026-09-24-130000_usd_amount_kind/up.sql": "ed6de60a45bf1c56898885558422707ffb63c3f3e86fb25a22d046a488244db7",
+    "crates/database/migrations/postgres_r102/2026-10-03-100000_operations_statistics/up.sql": "b127c51364af483a8dac50efc8035b85b7b822283ce1ad6910381e593fa5ae20",
+    "crates/database/migrations/postgres_r102/2026-09-30-120000_sensitive_content/up.sql": "e249764c69c3c5d8dd4ad887552f884ecc94f7eb14caede4709ea27b06bfe037",
+    "crates/database/migrations/postgres_r102/2026-09-21-110000_request_channel_snapshot_invariants/up.sql": "9ddbfe7f37d6f0761d9efc31672d6ad4028d78b0dcb4d34a0ef1dc1346baac02",
+    "crates/database/migrations/postgres_r102/2026-09-21-090000_r104_r107_channels/up.sql": "9e378b20de4214482327aa4d84332c888d9c09b2a6ad993f3bbd2bedc11e26ab",
+    "crates/database/migrations/postgres_r102/2026-09-16-090000_r101_channel_baseline/down.sql": "5a8fa7df731b67a0e913fce7a8564dbc87295bf44475e34c10d0d2e4a069a7a1",
+    "crates/database/migrations/postgres_r102/2026-09-16-090000_r101_channel_baseline/up.sql": "58c0a6e239105e34293989a9ce96e4ef9a037b3f68d0d1a336475de4bf2961fa",
+    "crates/database/migrations/postgres_r102/2026-09-18-090000_r103_channel_policy/down.sql": "b8944843ccb65997056c0b5a33f969bb7c2a612463fd8c98ed41d6acc19b7832",
+    "crates/database/migrations/postgres_r102/2026-09-18-090000_r103_channel_policy/up.sql": "e80dadc23663312d557cfb8cf5abf3e36b6092ff4295e6aa23e87fa120addb94",
+    "crates/database/migrations/postgres_r102/2026-09-24-140000_statistics_rollups/up.sql": "44d6de451e279d69ca9c39b379ed1cb69851cd9ce0ae87bf3fc0d552f74cb15d",
+    "crates/database/migrations/postgres_r102/2026-09-19-090000_r102_image_capability/up.sql": "e7343f28dac1235ef29b2375e1cc67c50eff29ddbf43d2bc2c107e1e0cb20e70"
+  },
+  "production_registration_steps": 26,
+  "schema_epoch": 3,
+  "supervisor_owner_count": 13,
+  "contracts": {
+    "snapshot_writers": "16 sparse native/retained sources plus one legitimate cancelled terminal append; first-read snapshot frozen while accepted batch and two independent USD transactions commit, then whole DTO remains equal; fresh totals +3, USD mask3 and source/lifetime oracles equal",
+    "disconnect_rebuild": "accepted paused batch retains runtime ownership after caller abort; competing full rebuild waits, then trigger summaries zero and recover through production controlled batch; completed replay and normal restart are stable with zero source scans",
+    "inherited_suite": "all finite V1/V2/V4 PostgreSQL and affected operations notifications exact cases; mixed completed/pending and replay, batch failure/bad-item isolation, real transaction and COMMIT rollback, lock ordering, cascade, same-ms revisions and migration/recovery contracts rerun",
+    "facts": "checksums taken after legitimate USD/native appends; immutable sources and financial facts unchanged through projection replay/rebuild/restart",
+    "fixtures": "existing validated native seed constructor returns its template for the new terminal; no second source algorithm, global override, scale increase or production change"
+  },
+  "process_records": {
+    "first_compile": "new fixture used revision instead of existing snapshot_revision field; fixed and repeated both SQLite tests and all gates; initial compiler failure log retained",
+    "first_parallel_suite": "synchronous source digest and audit inside the held read barrier extended the foreground transaction past its existing deadline under normal parallel load; moved fixture-only native construction before the barrier and digest/audit after release, without changing product budgets or serialization; initial V4 failure and full rerun preserved"
+  },
+  "million": "SKIPPED_NOT_REQUIRED",
+  "legacy100k": "not run",
+  "performance_claim": false,
+  "raw_logs": "/tmp/cyder-pre1-03-opt/task15-*"
+}

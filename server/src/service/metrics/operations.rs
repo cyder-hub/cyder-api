@@ -69,7 +69,9 @@ mod tests {
     use super::*;
     use crate::{
         config::MetricsConfig,
-        service::metrics::{StatisticsQueryTestGate, current_test_database},
+        service::metrics::{
+            StatisticsQueryTestGate, current_test_database, drain_statistics_for_test,
+        },
     };
     use cyder_domain::statistics::StatisticsRange;
     use diesel::sql_types::BigInt;
@@ -88,7 +90,7 @@ mod tests {
             database.runtime(),
             MetricsConfig::default(),
         ));
-        assert_eq!(metrics.tick_statistics_worker().await.failed, 0);
+        drain_statistics_for_test(&database, &metrics).await;
         let mut connection =
             cyder_database::test_support::SqliteFixtureConnection::connect(database.database_url())
                 .unwrap();

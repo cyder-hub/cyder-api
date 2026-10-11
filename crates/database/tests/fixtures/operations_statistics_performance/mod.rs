@@ -106,7 +106,7 @@ pub async fn current_database(backend: Backend, expected_pg_name: &str) -> TestD
             &database,
             "SELECT CAST(COUNT(*) AS TEXT) AS value FROM __diesel_schema_migrations"
         ),
-        "25"
+        "26"
     );
     database
 }
@@ -246,7 +246,7 @@ pub async fn seed_at(
     );
     println!(
         "{}",
-        serde_json::json!({"backend":backend.name(),"requests":fixture.requests(),"days":90,"users":2,"keys":6,"providers":10,"physical_models":100,"logical_models":6,"protocols":4,"operations":6,"statuses":3,"response_modes":3,"schema_steps":25,"statistics_epoch":3,"seed_finished":true})
+        serde_json::json!({"backend":backend.name(),"requests":fixture.requests(),"days":90,"users":2,"keys":6,"providers":10,"physical_models":100,"logical_models":6,"protocols":4,"operations":6,"statuses":3,"response_modes":3,"schema_steps":26,"statistics_epoch":3,"seed_finished":true})
     );
     fixture
 }

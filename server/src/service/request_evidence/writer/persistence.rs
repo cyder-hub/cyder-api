@@ -137,7 +137,9 @@ impl TerminalPersistenceError {
             | PersistenceError::NotFound(_)
             | PersistenceError::ApiKeySecretUnavailable
             | PersistenceError::InternalServerError(_)
-            | PersistenceError::NestedOperation => Self {
+            | PersistenceError::NestedOperation
+            // This error is scoped to statistics; reaching Evidence is an invariant failure.
+            | PersistenceError::StatisticsBatchBudgetExceeded => Self {
                 category: EvidenceErrorCategory::Invariant,
                 transient: false,
             },

@@ -138,6 +138,7 @@ where
     i64: ToSql<BigInt, C::Backend>,
     SelfSourceRow: FromSqlRow<Untyped, C::Backend>,
 {
+    crate::statistics::ingest_batch::check_budget()?;
     let mut rows = diesel_async::RunQueryDsl::load::<SelfSourceRow>(diesel::sql_query(
         "SELECT r.record_id,r.received_at,r.user_id,u.id AS trusted_user_id,r.api_key_id,e.model_id AS primary_model_id,e.public_name AS primary_label,r.logical_model_id,COALESCE(lv.public_name,rd.base_requested_model_name,r.requested_model_name) AS logical_label,k.name AS key_label,r.operation,r.status FROM request_record r JOIN api_key a ON a.id=r.api_key_id LEFT JOIN users u ON u.id=r.user_id AND a.user_id=r.user_id JOIN api_key_version k ON k.id=r.api_key_version_id AND k.api_key_id=r.api_key_id LEFT JOIN request_record_detail rd ON rd.request_record_id=r.record_id LEFT JOIN logical_model_version lv ON lv.id=r.logical_model_version_id AND lv.logical_model_id=r.logical_model_id LEFT JOIN request_execution_component e ON e.request_record_id=r.record_id AND e.component_role='PRIMARY' WHERE r.record_id=$1"
     ).bind::<BigInt,_>(request_record_id), conn).await.map_err(PersistenceError::from)?;
@@ -192,36 +193,6 @@ fn values(totals: SelfStatisticsTotals) -> Result<[i64; 23], PersistenceError> {
     Ok(values)
 }
 
-fn upsert_sql(table: &str) -> String {
-    let numeric = SELF_NUMERIC_COLUMNS.join(",");
-    let updates = SELF_NUMERIC_COLUMNS
-        .iter()
-        .map(|column| format!("{column}={table}.{column}+EXCLUDED.{column}"))
-        .collect::<Vec<_>>()
-        .join(",");
-    let latest = format!(
-        "EXCLUDED.label_received_at>{table}.label_received_at OR (EXCLUDED.label_received_at={table}.label_received_at AND EXCLUDED.label_request_record_id>{table}.label_request_record_id)"
-    );
-    let labels = [
-        "primary_label",
-        "logical_label",
-        "key_label",
-        "label_received_at",
-        "label_request_record_id",
-    ]
-    .map(|column| {
-        format!("{column}=CASE WHEN {latest} THEN EXCLUDED.{column} ELSE {table}.{column} END")
-    })
-    .join(",");
-    let slots = (1..=38)
-        .map(|index| format!("${index}"))
-        .collect::<Vec<_>>()
-        .join(",");
-    format!(
-        "INSERT INTO {table}(bucket_start_ms,user_id,api_key_id,primary_model_id,logical_model_id,call_kind,operation,{numeric},wallet_currency,primary_label,logical_label,key_label,label_received_at,label_request_record_id,created_at,updated_at) VALUES({slots}) ON CONFLICT(bucket_start_ms,user_id,api_key_id,primary_model_id,logical_model_id,call_kind,operation) DO UPDATE SET {updates},{labels},wallet_currency=CASE WHEN {table}.wallet_currency<>'' AND EXCLUDED.wallet_currency<>'' AND {table}.wallet_currency<>EXCLUDED.wallet_currency THEN 'MIXED' WHEN {table}.wallet_currency='' THEN EXCLUDED.wallet_currency ELSE {table}.wallet_currency END,updated_at=EXCLUDED.updated_at"
-    )
-}
-
 pub(super) async fn write_delta<C>(
     conn: &mut C,
     source: &SelfSourceRow,
@@ -230,7 +201,7 @@ pub(super) async fn write_delta<C>(
 ) -> Result<(), PersistenceError>
 where
     C: diesel_async::AsyncConnection + Send,
-    C::Backend: DieselReserveSpecialization + HasSqlType<BigInt> + HasSqlType<Text>,
+    C::Backend: 'static + DieselReserveSpecialization + HasSqlType<BigInt> + HasSqlType<Text>,
     i64: ToSql<BigInt, C::Backend>,
     str: ToSql<Text, C::Backend>,
 {
@@ -249,65 +220,52 @@ where
         ("statistics_self_minute", 60_000),
         ("statistics_self_day", 86_400_000),
     ] {
-        diesel_async::RunQueryDsl::execute(
-            diesel::sql_query(upsert_sql(table))
-                .bind::<BigInt, _>(source.received_at - source.received_at.rem_euclid(width))
-                .bind::<BigInt, _>(dimensions.user_id)
-                .bind::<BigInt, _>(source.api_key_id)
-                .bind::<BigInt, _>(primary_id)
-                .bind::<BigInt, _>(logical_id)
-                .bind::<Text, _>(call_kind)
-                .bind::<Text, _>(dimensions.operation.as_str())
-                .bind::<BigInt, _>(numeric[0])
-                .bind::<BigInt, _>(numeric[1])
-                .bind::<BigInt, _>(numeric[2])
-                .bind::<BigInt, _>(numeric[3])
-                .bind::<BigInt, _>(numeric[4])
-                .bind::<BigInt, _>(numeric[5])
-                .bind::<BigInt, _>(numeric[6])
-                .bind::<BigInt, _>(numeric[7])
-                .bind::<BigInt, _>(numeric[8])
-                .bind::<BigInt, _>(numeric[9])
-                .bind::<BigInt, _>(numeric[10])
-                .bind::<BigInt, _>(numeric[11])
-                .bind::<BigInt, _>(numeric[12])
-                .bind::<BigInt, _>(numeric[13])
-                .bind::<BigInt, _>(numeric[14])
-                .bind::<BigInt, _>(numeric[15])
-                .bind::<BigInt, _>(numeric[16])
-                .bind::<BigInt, _>(numeric[17])
-                .bind::<BigInt, _>(numeric[18])
-                .bind::<BigInt, _>(numeric[19])
-                .bind::<BigInt, _>(numeric[20])
-                .bind::<BigInt, _>(numeric[21])
-                .bind::<BigInt, _>(numeric[22])
-                .bind::<Text, _>(
-                    totals
-                        .wallet
-                        .currency
-                        .map_or("", |currency| currency.as_str()),
-                )
-                .bind::<Text, _>(
+        use super::ingest_batch::accumulator::{Metadata, Row, Value};
+        Row::new(
+            table,
+            vec![
+                (
+                    "bucket_start_ms",
+                    Value::Integer(source.received_at - source.received_at.rem_euclid(width)),
+                ),
+                ("user_id", Value::Integer(dimensions.user_id)),
+                ("api_key_id", Value::Integer(source.api_key_id)),
+                ("primary_model_id", Value::Integer(primary_id)),
+                ("logical_model_id", Value::Integer(logical_id)),
+                ("call_kind", Value::Text(call_kind.into())),
+                (
+                    "operation",
+                    Value::Text(dimensions.operation.as_str().into()),
+                ),
+            ],
+            SELF_NUMERIC_COLUMNS.into_iter().zip(numeric).collect(),
+            vec![],
+            Metadata::Personal {
+                currency: totals
+                    .wallet
+                    .currency
+                    .map_or("", |currency| currency.as_str())
+                    .into(),
+                labels: [
                     dimensions
                         .primary
                         .as_ref()
-                        .map_or("", |model| model.name.as_str()),
-                )
-                .bind::<Text, _>(
+                        .map_or("", |model| model.name.as_str())
+                        .into(),
                     dimensions
                         .logical
                         .as_ref()
-                        .map_or("", |model| model.name.as_str()),
-                )
-                .bind::<Text, _>(source.key_label.as_str())
-                .bind::<BigInt, _>(source.received_at)
-                .bind::<BigInt, _>(source.record_id)
-                .bind::<BigInt, _>(now)
-                .bind::<BigInt, _>(now),
-            &mut *conn,
-        )
-        .await
-        .map_err(PersistenceError::from)?;
+                        .map_or("", |model| model.name.as_str())
+                        .into(),
+                    source.key_label.clone(),
+                ],
+                stamp: (source.received_at, source.record_id),
+                created: now,
+                updated: now,
+            },
+        )?
+        .apply(conn)
+        .await?;
     }
     Ok(())
 }

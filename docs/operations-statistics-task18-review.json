@@ -1,0 +1,3630 @@
+{
+  "task": 18,
+  "state": "COMPLETE_AFTER_USER_CONFIRMED_FINAL_REVIEW",
+  "updated_at_utc": "2026-10-11T00:25:49.514277+00:00",
+  "checks_so_far": {
+    "started_at_utc": "2026-10-10T19:14:25.978628+00:00",
+    "task17_closure_sha256": "71674b11590b9e768073e909921d4ce1a89da11a91c0447b3d79ca56d2d1b277",
+    "compiler": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+    "lock_sha256": "78912c61f45d5e1f8f1b2669cad0fdbc4d20c9626ddd32e3e4e639e0e179ca2c",
+    "checks": [
+      {
+        "name": "fmt",
+        "command": [
+          "rtk",
+          "proxy",
+          "cargo",
+          "fmt",
+          "--all",
+          "--",
+          "--check"
+        ],
+        "exit_code": 0,
+        "elapsed_seconds": 5.67,
+        "log": "/tmp/cyder-pre1-03-opt/task18-final-fmt.log",
+        "log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "test_results": []
+      },
+      {
+        "name": "product-check",
+        "command": [
+          "rtk",
+          "proxy",
+          "cargo",
+          "check",
+          "--locked",
+          "-p",
+          "cyder-database",
+          "-p",
+          "cyder-api"
+        ],
+        "exit_code": 0,
+        "elapsed_seconds": 0.52,
+        "log": "/tmp/cyder-pre1-03-opt/task18-final-product-check.log",
+        "log_sha256": "e4dea7b2796d574fd350a82a53ce107df7ceb53b565924bd8dc82de16d64dc11",
+        "test_results": []
+      },
+      {
+        "name": "default-workspace",
+        "command": [
+          "rtk",
+          "proxy",
+          "cargo",
+          "test",
+          "--locked",
+          "--workspace"
+        ],
+        "exit_code": 101,
+        "elapsed_seconds": 727.57,
+        "log": "/tmp/cyder-pre1-03-opt/task18-final-default-workspace.log",
+        "log_sha256": "3ca1299b534c3325c1db3ec58ada3067350711267a02c71bc690554d4f52e4f7",
+        "test_results": [
+          "test result: FAILED. 1534 passed; 14 failed; 51 ignored; 0 measured; 0 filtered out; finished in 369.65s"
+        ]
+      }
+    ],
+    "million": "SKIPPED_NOT_REQUIRED",
+    "hundred_thousand": "NOT_RUN",
+    "performance_reruns": 0,
+    "default_parallelism": "Cargo defaults; no global --ignored"
+  },
+  "historical_migrations": {
+    "verified": 54,
+    "mismatches": 0,
+    "sha256": {
+      "crates/database/migrations/sqlite_r102/2026-09-29-120000_user_console_phase2/up.sql": "1aefc6e9fe451dfc2cf9a9fa6b2a20afd69ade8f57ee505d9f62841ce2ea5fb2",
+      "crates/database/migrations/sqlite_r102/2026-09-24-120000_home_usage_accounting/up.sql": "174fd250c826fcd0acc5c9f67be414de3286a0601907a99bf49f3b8618f18709",
+      "crates/database/migrations/sqlite_r102/2026-09-23-120000_periodic_pricing_transition/up.sql": "640a9f3069880b5670189506188911224d463ef06785965f36451b1530fb558c",
+      "crates/database/migrations/sqlite_r102/2026-09-20-090000_rate_card_root_binding/up.sql": "587522beb4c4050d38760e239404e91acb4e147ebe06f23f4d87eb2d4125a9ed",
+      "crates/database/migrations/sqlite_r102/2026-09-28-120000_user_login/up.sql": "5328e4256f7b060ba4f853917dc9f54e54f6a645418f76967e25e9ca5793eba4",
+      "crates/database/migrations/sqlite_r102/2026-10-02-090000_operation_audit/up.sql": "9232b76a5358b9efc9dc97d311cda0b8f4c3b488fd4b8d7300c2ed3cb1ccd563",
+      "crates/database/migrations/sqlite_r102/2026-09-23-110000_r105_r109_channels/up.sql": "f24010514d559ed0e17fd6ba796d03b4dbb8d2f7f9919c0eb1b212d13a5464d1",
+      "crates/database/migrations/sqlite_r102/2026-09-21-100000_model_billing_profile_defaults/up.sql": "4d91b68577e72bd746aa4908f92d3f017f74b095bbe58786c0950cafd7f5e37c",
+      "crates/database/migrations/sqlite_r102/2026-09-22-100000_request_diagnostic_context/up.sql": "6c5ceca5edc7b54bd47f2ca2040afd132d085293d4584c319c05242d64115fe1",
+      "crates/database/migrations/sqlite_r102/2026-10-01-130000_self_statistics/up.sql": "8c3c3a29a80dbba99d5f1560fe6dc7e2304feb7a797f8be03803b3bdf53d0b93",
+      "crates/database/migrations/sqlite_r102/2026-10-04-090000_operations_notifications/up.sql": "44678c603590850620478c1e80f4f91ab4ee7175404df3ff2a49af510d9587d6",
+      "crates/database/migrations/sqlite_r102/2026-10-01-120000_user_roles/up.sql": "52f13bda59958f748a48026db01e65696039e49819060c0929c89a3e07cb0345",
+      "crates/database/migrations/sqlite_r102/2026-09-26-120000_user_foundation/up.sql": "0ec19545042a053a8738eae13b373d6e5ece1c4f0f5fc64f97b6d2522e32e44d",
+      "crates/database/migrations/sqlite_r102/2026-09-20-100000_r106_r108_channels/up.sql": "3592c08999624e7e59a109c4335fdfa8a64c0e8c426ef037b86cbed8840edcaa",
+      "crates/database/migrations/sqlite_r102/2026-09-23-100000_diagnostic_template_v2/up.sql": "58edcfa07ef8ae99902877a4d8246e00a68b5f27ab0bccbc1fbf1896b90d66b1",
+      "crates/database/migrations/sqlite_r102/2026-09-22-090000_diagnostic_settings/up.sql": "f460346f8e69b6a9decb1fafb5f9a4f5c3072463fc798030892dfca98a8d14a1",
+      "crates/database/migrations/sqlite_r102/2026-09-24-130000_usd_amount_kind/up.sql": "895f205b78c90cc16b1695fa06baf7009da1e66555e9fb2f2f2c631d05d90f5b",
+      "crates/database/migrations/sqlite_r102/2026-10-03-100000_operations_statistics/up.sql": "38a012bb54af367625bc802683b81b61113ad4ee320ff5341ba15277dd35f47e",
+      "crates/database/migrations/sqlite_r102/2026-09-30-120000_sensitive_content/up.sql": "c8747382b105fb51ea951daa7a2df660f45d700c57b59e523bf14dddb6c44134",
+      "crates/database/migrations/sqlite_r102/2026-09-21-110000_request_channel_snapshot_invariants/up.sql": "cb331b66f942cb40756631c05e72e1006d1d2d819454cfadc5a1e78614eaed40",
+      "crates/database/migrations/sqlite_r102/2026-09-21-090000_r104_r107_channels/up.sql": "eef9afd45884c0550187f3c5c121abc6aa5b3eaf65bb274af4fddacd042da3cd",
+      "crates/database/migrations/sqlite_r102/2026-09-16-090000_r101_channel_baseline/down.sql": "a08a9d62670c028b71e58e2e7cff44955ac17e454e52e0b3158b8ea6097e156c",
+      "crates/database/migrations/sqlite_r102/2026-09-16-090000_r101_channel_baseline/up.sql": "30c37ec9bf49069759c4c136d9b4fc799bdd30c51f621a6a59f93b04470ac0f1",
+      "crates/database/migrations/sqlite_r102/2026-09-18-090000_r103_channel_policy/down.sql": "5c1922b3145326a9cd50ae174fb0644ad132edc3c255939cebee0529c24c94b0",
+      "crates/database/migrations/sqlite_r102/2026-09-18-090000_r103_channel_policy/up.sql": "8acfce2c2abfc16e3388e81ea4685b351f455bb7d913567109f58cb83f8d6248",
+      "crates/database/migrations/sqlite_r102/2026-09-24-140000_statistics_rollups/up.sql": "681cd2b7af4a8997f6af813afa52ddd6503cdb43de5af4f8f34c4525e63751e0",
+      "crates/database/migrations/sqlite_r102/2026-09-19-090000_r102_image_capability/up.sql": "4a537caabb1b1f0485375286fd39909dc3191ed841641b450c74100580c296d9",
+      "crates/database/migrations/postgres_r102/2026-09-29-120000_user_console_phase2/up.sql": "e9798d7f4d99be190cf8b0527f5d01c3d9f9ac0ca0195bdc8c95c9572238e2c5",
+      "crates/database/migrations/postgres_r102/2026-09-24-120000_home_usage_accounting/up.sql": "eea4daa9c6e7f46a5bbc340dd40b9633529a7fcbb6cf8b644130ad390353cf6b",
+      "crates/database/migrations/postgres_r102/2026-09-23-120000_periodic_pricing_transition/up.sql": "0663a8432793e9abe4b8eaf5b2a713d9b4219df8157e236e90a6ad03a4bdd405",
+      "crates/database/migrations/postgres_r102/2026-09-20-090000_rate_card_root_binding/up.sql": "2aebdf9ce5b96bafb5082b9a99f2178d42e68c2e10c6b0ab019a598ef3f06211",
+      "crates/database/migrations/postgres_r102/2026-09-28-120000_user_login/up.sql": "e5990b778b2d5d8722a8a7985737d46d7a92782cd3be4eb05f5a81fed2cee1f4",
+      "crates/database/migrations/postgres_r102/2026-10-02-090000_operation_audit/up.sql": "078868b3e89456c328a075da8d3ec6e8b9de32196fc0bac9f1cd87c5b9b327e7",
+      "crates/database/migrations/postgres_r102/2026-09-23-110000_r105_r109_channels/up.sql": "bcc97e667e38197c7ccffe55a8360aa1da97fe54529a1da353ecce7afd9561f5",
+      "crates/database/migrations/postgres_r102/2026-09-21-100000_model_billing_profile_defaults/up.sql": "6ac9c5398bb2bf0c5d49b72c50d13c9e0b731e7e67ca9144d5c38fec9cbd45de",
+      "crates/database/migrations/postgres_r102/2026-09-22-100000_request_diagnostic_context/up.sql": "f5c6ae2d2d1f79c7d64dbfa90f91448571aefacc5792587e716188eb7e33440c",
+      "crates/database/migrations/postgres_r102/2026-10-01-130000_self_statistics/up.sql": "2463c64d9193fdf1fc06ebc40e865d5aa2e399fc55d7aef52057d3a5a87e153f",
+      "crates/database/migrations/postgres_r102/2026-10-04-090000_operations_notifications/up.sql": "44678c603590850620478c1e80f4f91ab4ee7175404df3ff2a49af510d9587d6",
+      "crates/database/migrations/postgres_r102/2026-10-01-120000_user_roles/up.sql": "db34bc3ea8dd9b122378aff74bcafe82102ddb1fa7e07fcab13015c6f29ac9b5",
+      "crates/database/migrations/postgres_r102/2026-09-26-120000_user_foundation/up.sql": "f25faae588595b01bd904644c7add38f010046207acf2b4fdee8cabf592857eb",
+      "crates/database/migrations/postgres_r102/2026-09-20-100000_r106_r108_channels/up.sql": "14bea2c0988a7f874b8c4e49ea4690b5e5f05c13f2d018344e4f993b2bfc70b1",
+      "crates/database/migrations/postgres_r102/2026-09-23-100000_diagnostic_template_v2/up.sql": "83f927ecd880722267097ab2f5305c6576e04970703396e2d5dbad1d20aabfbd",
+      "crates/database/migrations/postgres_r102/2026-09-22-090000_diagnostic_settings/up.sql": "f460346f8e69b6a9decb1fafb5f9a4f5c3072463fc798030892dfca98a8d14a1",
+      "crates/database/migrations/postgres_r102/2026-09-24-130000_usd_amount_kind/up.sql": "ed6de60a45bf1c56898885558422707ffb63c3f3e86fb25a22d046a488244db7",
+      "crates/database/migrations/postgres_r102/2026-10-03-100000_operations_statistics/up.sql": "b127c51364af483a8dac50efc8035b85b7b822283ce1ad6910381e593fa5ae20",
+      "crates/database/migrations/postgres_r102/2026-09-30-120000_sensitive_content/up.sql": "e249764c69c3c5d8dd4ad887552f884ecc94f7eb14caede4709ea27b06bfe037",
+      "crates/database/migrations/postgres_r102/2026-09-21-110000_request_channel_snapshot_invariants/up.sql": "9ddbfe7f37d6f0761d9efc31672d6ad4028d78b0dcb4d34a0ef1dc1346baac02",
+      "crates/database/migrations/postgres_r102/2026-09-21-090000_r104_r107_channels/up.sql": "9e378b20de4214482327aa4d84332c888d9c09b2a6ad993f3bbd2bedc11e26ab",
+      "crates/database/migrations/postgres_r102/2026-09-16-090000_r101_channel_baseline/down.sql": "5a8fa7df731b67a0e913fce7a8564dbc87295bf44475e34c10d0d2e4a069a7a1",
+      "crates/database/migrations/postgres_r102/2026-09-16-090000_r101_channel_baseline/up.sql": "58c0a6e239105e34293989a9ce96e4ef9a037b3f68d0d1a336475de4bf2961fa",
+      "crates/database/migrations/postgres_r102/2026-09-18-090000_r103_channel_policy/down.sql": "b8944843ccb65997056c0b5a33f969bb7c2a612463fd8c98ed41d6acc19b7832",
+      "crates/database/migrations/postgres_r102/2026-09-18-090000_r103_channel_policy/up.sql": "e80dadc23663312d557cfb8cf5abf3e36b6092ff4295e6aa23e87fa120addb94",
+      "crates/database/migrations/postgres_r102/2026-09-24-140000_statistics_rollups/up.sql": "44d6de451e279d69ca9c39b379ed1cb69851cd9ce0ae87bf3fc0d552f74cb15d",
+      "crates/database/migrations/postgres_r102/2026-09-19-090000_r102_image_capability/up.sql": "e7343f28dac1235ef29b2375e1cc67c50eff29ddbf43d2bc2c107e1e0cb20e70"
+    }
+  },
+  "current_26_asset_scope": "Current activated26SQL/helper match fresh24 initializer/current formal environment; original earlier Task12/remediation26 snapshots are historical before simplified marker INSERT triggers, not current hashes. Historical1-25 assets remain byte-identical.",
+  "task17": "Complete by user2026-10-11 direction; no new performance optimization or repeat runs",
+  "required_next": "None; all prescribed tasks and final self-review complete.",
+  "correctness_remediation": {
+    "updated_at_utc": "2026-10-10T19:42:30.641070+00:00",
+    "root_cause_confirmed": "Historical epoch fixture dispatch and current summary adjunct/digest issues corrected; current complete-view tests must wait bounded real-worker drain before full-view assertions. All failures preserved.",
+    "changes": "Historical test-support epochs reuse the same family core without epoch3 operations preloading; current marker32-byte guard remains. Current statistics adjunct installs production summary DDL and same bounded initializer atomically without registering migration versions. Test-only worker diagnostics restore failure visibility.",
+    "source_sha256": {
+      "crates/database/src/statistics/ingest_batch.rs": "3dc220227e38129534f3d6e3e7bd061ae0f6a1b4be1a27bf1cc634fc3a6dd31b",
+      "crates/database/src/test_support.rs": "f8c329b22b2f759bbcce899206bcad87261251292cb0670ddbbbbdc899f7e966",
+      "crates/database/tests/fixtures/user_foundation_transition/mod.rs": "03739f37faa9659bd80a921f2c89bf331cf9d56a7ac41dd18e10ed1c353e0eb0",
+      "server/src/service/metrics/dispatch.rs": "dcb85df23b0e233af519e0665db8353956c02193ade2ef4c4c0e2d2bbb1dbc51",
+      "server/src/controller/statistics.rs": "8ef7d2629a5af59ca6bd34cab60a940037da65adf25be24fa7ea8fe813cd03c5",
+      "server/src/service/metrics/current_statistics_tests.rs": "3466e4920649e6b31280e35e7d61fb9d6ae9ba6ed03584b1383d21f1c176fb6d",
+      "server/src/service/metrics/service.rs": "13199f4dc59722890a8565d455d3e68da821f47ae5db429d9c052772c9993e5d",
+      "server/src/service/metrics/mod.rs": "b8f0e80f712f1d573ff0e27025989ee436410dbde35e4a28bfae8bfb06cd41a7",
+      "server/src/proxy/direct_execution_regression/images/accounting.rs": "849f5653d4cdf0a715380eaf02acadc6caf53a533519db1a9bede8a8e26e77bd",
+      "server/src/proxy/direct_execution_regression/images/r102_postgres.rs": "0d8c0ca5e79a68a80c5e1f1c00e5b50d81ec530f93974f786004d7485da20b6c"
+    },
+    "checks_started": "task18-worker-correction-r2-plan; consistent frozen four-source SHA checked before/after; active exec session19620",
+    "intermediate_failures_preserved": [
+      "task18-worker-diagnostic-plan-results.json",
+      "task18-worker-correction-plan-results.json"
+    ],
+    "compile_correction": "Dependencies changed during previous compilation caused E0599; that failed attempt retained. Source now frozen for fresh verification.",
+    "performance_scope": "No performance reruns or new optimization; Task17 frozen measured data retained, final correctness changes will be disclosed separately.",
+    "passed": true,
+    "first_corrected_gate": {
+      "checks": 17,
+      "passed": 17,
+      "previous_failures_exact_passed": 14,
+      "metrics_passed": 46,
+      "metrics_ignored_unselected": 2,
+      "artifact": "/tmp/cyder-pre1-03-opt/task18-worker-correction-r3-plan-results.json",
+      "sha256": "fed5afb56fd25b0cede888756816736e709956bbad3ef679818468671b3e6d02"
+    },
+    "current_http_root_cause": "Current marker snapshot guard correctly rejects 1-byte cost input/canonical digest placeholders left by old HTTP fixture. Fixture now normalizes21/22/31/32 as well as evidence/usage digests; production32-byte validation unchanged.",
+    "bounded_test_drain": "Three complete-view worker tests and current-stats proxy helper use actual bounded worker ticks to drain within a finite30s fixture deadline; every tick still requires failed=0 and all original lifetime/finance/amount/status assertions remain. Production5s dispatch/1s multi-request/30s operation budgets unchanged.",
+    "pg_validation": "Prior four exact PG cases passed; after latest test-only drain changes PG cancel exact repeated as affected case.",
+    "pg_test_compile_history": "First extended test passed runtime Arc instead of owning TestDatabase to read-only version inspection and failedE0308; fixed field reference, log retained. No test considered passed without matching one exact case.",
+    "pg_gate": {
+      "checks": [
+        {
+          "name": "pg-native-adjunct",
+          "command": [
+            "rtk",
+            "proxy",
+            "python3",
+            "/tmp/cyder-pre1-03-opt/run_task18_pg.py",
+            "cyder_schema_test",
+            "--raw",
+            "test",
+            "--locked",
+            "-p",
+            "cyder-api",
+            "--lib",
+            "proxy::direct_execution_regression::images::r102_postgres::postgres_metered_image_dispatch_persists_one_v17_graph_and_one_debit",
+            "--",
+            "--ignored",
+            "--exact"
+          ],
+          "exit_code": 0,
+          "elapsed_seconds": 128.28,
+          "log": "/tmp/cyder-pre1-03-opt/task18-pg-correction-r2-plan-pg-native-adjunct.log",
+          "log_sha256": "eb02376eac39d9ca83aa8bf94d1d831c2551d33aa492b0c102013972b87deb1d",
+          "results": [
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1598 filtered out; finished in 2.57s"
+          ],
+          "source_sha256": {
+            "crates/database/src/statistics/ingest_batch.rs": "3dc220227e38129534f3d6e3e7bd061ae0f6a1b4be1a27bf1cc634fc3a6dd31b",
+            "crates/database/src/test_support.rs": "f8c329b22b2f759bbcce899206bcad87261251292cb0670ddbbbbdc899f7e966",
+            "crates/database/tests/fixtures/user_foundation_transition/mod.rs": "03739f37faa9659bd80a921f2c89bf331cf9d56a7ac41dd18e10ed1c353e0eb0",
+            "server/src/service/metrics/dispatch.rs": "dcb85df23b0e233af519e0665db8353956c02193ade2ef4c4c0e2d2bbb1dbc51",
+            "server/src/controller/statistics.rs": "8ef7d2629a5af59ca6bd34cab60a940037da65adf25be24fa7ea8fe813cd03c5",
+            "server/src/service/metrics/current_statistics_tests.rs": "3466e4920649e6b31280e35e7d61fb9d6ae9ba6ed03584b1383d21f1c176fb6d",
+            "server/src/service/metrics/service.rs": "13199f4dc59722890a8565d455d3e68da821f47ae5db429d9c052772c9993e5d",
+            "server/src/service/metrics/mod.rs": "b8f0e80f712f1d573ff0e27025989ee436410dbde35e4a28bfae8bfb06cd41a7",
+            "server/src/proxy/direct_execution_regression/images/accounting.rs": "849f5653d4cdf0a715380eaf02acadc6caf53a533519db1a9bede8a8e26e77bd",
+            "server/src/proxy/direct_execution_regression/images/r102_postgres.rs": "0d8c0ca5e79a68a80c5e1f1c00e5b50d81ec530f93974f786004d7485da20b6c"
+          },
+          "sources_unchanged_during_check": true,
+          "finished_at_utc": "2026-10-10T20:06:09.438603+00:00"
+        },
+        {
+          "name": "pg-statistics-http",
+          "command": [
+            "rtk",
+            "proxy",
+            "python3",
+            "/tmp/cyder-pre1-03-opt/run_task18_pg.py",
+            "cyder_home_usage_accounting_test",
+            "--raw",
+            "test",
+            "--locked",
+            "-p",
+            "cyder-api",
+            "--lib",
+            "controller::statistics::tests::postgres17_usage_http_filters_and_metrics_keep_one_snapshot",
+            "--",
+            "--ignored",
+            "--exact"
+          ],
+          "exit_code": 0,
+          "elapsed_seconds": 2.25,
+          "log": "/tmp/cyder-pre1-03-opt/task18-pg-correction-r2-plan-pg-statistics-http.log",
+          "log_sha256": "f16eb6ef43b816efec6eb2c38a08514e90628f056fd6d97b5c243af898d0ba36",
+          "results": [
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1598 filtered out; finished in 1.89s"
+          ],
+          "source_sha256": {
+            "crates/database/src/statistics/ingest_batch.rs": "3dc220227e38129534f3d6e3e7bd061ae0f6a1b4be1a27bf1cc634fc3a6dd31b",
+            "crates/database/src/test_support.rs": "f8c329b22b2f759bbcce899206bcad87261251292cb0670ddbbbbdc899f7e966",
+            "crates/database/tests/fixtures/user_foundation_transition/mod.rs": "03739f37faa9659bd80a921f2c89bf331cf9d56a7ac41dd18e10ed1c353e0eb0",
+            "server/src/service/metrics/dispatch.rs": "dcb85df23b0e233af519e0665db8353956c02193ade2ef4c4c0e2d2bbb1dbc51",
+            "server/src/controller/statistics.rs": "8ef7d2629a5af59ca6bd34cab60a940037da65adf25be24fa7ea8fe813cd03c5",
+            "server/src/service/metrics/current_statistics_tests.rs": "3466e4920649e6b31280e35e7d61fb9d6ae9ba6ed03584b1383d21f1c176fb6d",
+            "server/src/service/metrics/service.rs": "13199f4dc59722890a8565d455d3e68da821f47ae5db429d9c052772c9993e5d",
+            "server/src/service/metrics/mod.rs": "b8f0e80f712f1d573ff0e27025989ee436410dbde35e4a28bfae8bfb06cd41a7",
+            "server/src/proxy/direct_execution_regression/images/accounting.rs": "849f5653d4cdf0a715380eaf02acadc6caf53a533519db1a9bede8a8e26e77bd",
+            "server/src/proxy/direct_execution_regression/images/r102_postgres.rs": "0d8c0ca5e79a68a80c5e1f1c00e5b50d81ec530f93974f786004d7485da20b6c"
+          },
+          "sources_unchanged_during_check": true,
+          "finished_at_utc": "2026-10-10T20:06:11.693911+00:00"
+        },
+        {
+          "name": "pg-worker-fairness",
+          "command": [
+            "rtk",
+            "proxy",
+            "python3",
+            "/tmp/cyder-pre1-03-opt/run_task18_pg.py",
+            "cyder_pre1_operations_statistics_optimization_test",
+            "--raw",
+            "test",
+            "--locked",
+            "-p",
+            "cyder-api",
+            "--lib",
+            "service::metrics::dispatch::tests::postgres17_dispatch_service_budget_fairness",
+            "--",
+            "--ignored",
+            "--exact"
+          ],
+          "exit_code": 0,
+          "elapsed_seconds": 3.62,
+          "log": "/tmp/cyder-pre1-03-opt/task18-pg-correction-r2-plan-pg-worker-fairness.log",
+          "log_sha256": "02ff9a2d1f3e8955b025dd219d4467f6c1fb2f427a4ff0ea9c2976c7bc613c4a",
+          "results": [
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1598 filtered out; finished in 3.32s"
+          ],
+          "source_sha256": {
+            "crates/database/src/statistics/ingest_batch.rs": "3dc220227e38129534f3d6e3e7bd061ae0f6a1b4be1a27bf1cc634fc3a6dd31b",
+            "crates/database/src/test_support.rs": "f8c329b22b2f759bbcce899206bcad87261251292cb0670ddbbbbdc899f7e966",
+            "crates/database/tests/fixtures/user_foundation_transition/mod.rs": "03739f37faa9659bd80a921f2c89bf331cf9d56a7ac41dd18e10ed1c353e0eb0",
+            "server/src/service/metrics/dispatch.rs": "dcb85df23b0e233af519e0665db8353956c02193ade2ef4c4c0e2d2bbb1dbc51",
+            "server/src/controller/statistics.rs": "8ef7d2629a5af59ca6bd34cab60a940037da65adf25be24fa7ea8fe813cd03c5",
+            "server/src/service/metrics/current_statistics_tests.rs": "3466e4920649e6b31280e35e7d61fb9d6ae9ba6ed03584b1383d21f1c176fb6d",
+            "server/src/service/metrics/service.rs": "13199f4dc59722890a8565d455d3e68da821f47ae5db429d9c052772c9993e5d",
+            "server/src/service/metrics/mod.rs": "b8f0e80f712f1d573ff0e27025989ee436410dbde35e4a28bfae8bfb06cd41a7",
+            "server/src/proxy/direct_execution_regression/images/accounting.rs": "849f5653d4cdf0a715380eaf02acadc6caf53a533519db1a9bede8a8e26e77bd",
+            "server/src/proxy/direct_execution_regression/images/r102_postgres.rs": "0d8c0ca5e79a68a80c5e1f1c00e5b50d81ec530f93974f786004d7485da20b6c"
+          },
+          "sources_unchanged_during_check": true,
+          "finished_at_utc": "2026-10-10T20:06:15.316036+00:00"
+        },
+        {
+          "name": "pg-worker-cancel",
+          "command": [
+            "rtk",
+            "proxy",
+            "python3",
+            "/tmp/cyder-pre1-03-opt/run_task18_pg.py",
+            "cyder_pre1_operations_statistics_optimization_test",
+            "--raw",
+            "test",
+            "--locked",
+            "-p",
+            "cyder-api",
+            "--lib",
+            "service::metrics::dispatch::tests::postgres17_dispatch_service_cancel_restart",
+            "--",
+            "--ignored",
+            "--exact"
+          ],
+          "exit_code": 0,
+          "elapsed_seconds": 1.72,
+          "log": "/tmp/cyder-pre1-03-opt/task18-pg-correction-r2-plan-pg-worker-cancel.log",
+          "log_sha256": "2194fb25280cb08c607011ebd01af2ce5d46f8163f4c991b2321c3a7a86b0c90",
+          "results": [
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1598 filtered out; finished in 1.42s"
+          ],
+          "source_sha256": {
+            "crates/database/src/statistics/ingest_batch.rs": "3dc220227e38129534f3d6e3e7bd061ae0f6a1b4be1a27bf1cc634fc3a6dd31b",
+            "crates/database/src/test_support.rs": "f8c329b22b2f759bbcce899206bcad87261251292cb0670ddbbbbdc899f7e966",
+            "crates/database/tests/fixtures/user_foundation_transition/mod.rs": "03739f37faa9659bd80a921f2c89bf331cf9d56a7ac41dd18e10ed1c353e0eb0",
+            "server/src/service/metrics/dispatch.rs": "dcb85df23b0e233af519e0665db8353956c02193ade2ef4c4c0e2d2bbb1dbc51",
+            "server/src/controller/statistics.rs": "8ef7d2629a5af59ca6bd34cab60a940037da65adf25be24fa7ea8fe813cd03c5",
+            "server/src/service/metrics/current_statistics_tests.rs": "3466e4920649e6b31280e35e7d61fb9d6ae9ba6ed03584b1383d21f1c176fb6d",
+            "server/src/service/metrics/service.rs": "13199f4dc59722890a8565d455d3e68da821f47ae5db429d9c052772c9993e5d",
+            "server/src/service/metrics/mod.rs": "b8f0e80f712f1d573ff0e27025989ee436410dbde35e4a28bfae8bfb06cd41a7",
+            "server/src/proxy/direct_execution_regression/images/accounting.rs": "849f5653d4cdf0a715380eaf02acadc6caf53a533519db1a9bede8a8e26e77bd",
+            "server/src/proxy/direct_execution_regression/images/r102_postgres.rs": "0d8c0ca5e79a68a80c5e1f1c00e5b50d81ec530f93974f786004d7485da20b6c"
+          },
+          "sources_unchanged_during_check": true,
+          "finished_at_utc": "2026-10-10T20:06:17.033864+00:00"
+        }
+      ],
+      "passed": 4,
+      "matched_exact": 4
+    },
+    "remaining_complete_view_fixtures": "Second default server suite1546passed/2failed/51ignored. Both actual panic assertions wrongly require full completion after one bounded tick; operations shared-cache setup and cancellation-restart final view now use same finite real-worker drain. Product deadlines/cache quotas unchanged.",
+    "latest_affected_gate": {
+      "failed_exact_passed": 2,
+      "metrics_passed": 46,
+      "metrics_ignored_unselected": 2,
+      "pg_cancel_exact_passed": 1,
+      "source_sha256": {
+        "crates/database/src/statistics/ingest_batch.rs": "3dc220227e38129534f3d6e3e7bd061ae0f6a1b4be1a27bf1cc634fc3a6dd31b",
+        "crates/database/src/test_support.rs": "f8c329b22b2f759bbcce899206bcad87261251292cb0670ddbbbbdc899f7e966",
+        "crates/database/tests/fixtures/user_foundation_transition/mod.rs": "03739f37faa9659bd80a921f2c89bf331cf9d56a7ac41dd18e10ed1c353e0eb0",
+        "server/src/service/metrics/dispatch.rs": "dcb85df23b0e233af519e0665db8353956c02193ade2ef4c4c0e2d2bbb1dbc51",
+        "server/src/controller/statistics.rs": "8ef7d2629a5af59ca6bd34cab60a940037da65adf25be24fa7ea8fe813cd03c5",
+        "server/src/service/metrics/current_statistics_tests.rs": "3466e4920649e6b31280e35e7d61fb9d6ae9ba6ed03584b1383d21f1c176fb6d",
+        "server/src/service/metrics/service.rs": "13199f4dc59722890a8565d455d3e68da821f47ae5db429d9c052772c9993e5d",
+        "server/src/service/metrics/mod.rs": "b8f0e80f712f1d573ff0e27025989ee436410dbde35e4a28bfae8bfb06cd41a7",
+        "server/src/proxy/direct_execution_regression/images/accounting.rs": "849f5653d4cdf0a715380eaf02acadc6caf53a533519db1a9bede8a8e26e77bd",
+        "server/src/proxy/direct_execution_regression/images/r102_postgres.rs": "0d8c0ca5e79a68a80c5e1f1c00e5b50d81ec530f93974f786004d7485da20b6c",
+        "server/src/service/metrics/dispatch_tests.rs": "7d4816f1b2d84b645288c157c14aced21ac4834a57a93570557426f7d3b87ec5",
+        "server/src/service/metrics/operations.rs": "393af4159c86b55f4801ec7b5192504a0b3ea8fb6e557457898654f13a002e1b"
+      }
+    },
+    "console_failure": "Default pre1_user_console_http before/after comparison included durable audit tables. Actual difference only operation_audit/stage: eight DENIED/FORBIDDEN roots+single stages from eight denied manager commands; all112 other tables unchanged. Test now keeps exact business/financial equality, asserts exactly8 denial stages with same manager/sequence0/kinds, then resumes remaining targets. No product change."
+  },
+  "requirements_inventory": [
+    {
+      "task": 1,
+      "title": "1. 建立语义与消费者保护矩阵",
+      "declared_status": "已完成",
+      "criteria": [
+        "1. 列出无组件、单/多组件、重复模型、同组件 AND、未知身份及冻结标签等价场景。",
+        "2. 原币、金额覆盖、钱包归属、两种迟到 USD 和部分 family 已处理均有保护入口。",
+        "3. 合法最大请求能够被独立处理，预算推导有测试；不将任意字符串长度假定为已受限。"
+      ],
+      "primary_evidence": {
+        "path": "docs/operations-statistics-optimization.md",
+        "sha256": "98916d9e821a2bd70268c25b3da82272ea142d497669f8c09c5e18ef78c4f65f"
+      },
+      "review_state": "CONCRETE_SOURCE_AND_ASSERTION_REVIEWED",
+      "current_source_evidence_sha256": {
+        "crates/database/tests/pre1_operations_statistics_optimization.rs": "0a18c806e6a4ced6a0c3a8c9b17c37d8865b76c2dd140ccee5997896893d9128",
+        "crates/database/tests/pre1_operations_statistics.rs": "e5e0cc8c478edb0316a3835a495836a56658d54101ebe93cffc166e233ad9293",
+        "crates/database/tests/fixtures/operations_statistics/maximum.rs": "01030f463895c9d07b689a33e2983a1b0795efb11fef85043e7a3cff25fd2b0e",
+        "crates/domain/src/statistics/operations/tests.rs": "b9ca07aecffd94c16f9a8b48782b08ff4ea85aab9831635b729544e7d4822627",
+        "crates/database/src/statistics/ingest_budget.rs": "6d8539d0b27a98f75c80cda6b05a5c6f2743bc67e4503c02baa9427acf8bff7c"
+      },
+      "criterion_review": [
+        {
+          "id": "1.1",
+          "requirement": "1. 列出无组件、单/多组件、重复模型、同组件 AND、未知身份及冻结标签等价场景。",
+          "evidence": "Both views retain unique parent counts; domain conjunctive filters, unknown identities, frozen labels and repository source oracle are explicit assertions.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "1.2",
+          "requirement": "2. 原币、金额覆盖、钱包归属、两种迟到 USD 和部分 family 已处理均有保护入口。",
+          "evidence": "Native dense/sparse fixtures include FREE, debit, separate valuation/wallet USD append, partial completed families; domain currency/wallet rules and money suite assert them.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "1.3",
+          "requirement": "3. 合法最大请求能够被独立处理，预算推导有测试；不将任意字符串长度假定为已受限。",
+          "evidence": "Maximum legal components and quantity keys are built from domain contracts; checked expansion constants and legal single fallback remain. Oversize legal labels are not rejected by the SQL batching payload budget.",
+          "state": "REVIEWED"
+        }
+      ]
+    },
+    {
+      "task": 2,
+      "title": "2. 建立有界成本基线",
+      "declared_status": "已完成",
+      "criteria": [
+        "1. 登记 autotests=false 所需 target；普通 sqlite_ 用例有限，benchmark 仅两个明确 ignored 精确用例。",
+        "2. 新增 benchmark 名为 bounded_baseline_sqlite、bounded_baseline_postgres；记录其完整原生调用命令到本文。",
+        "3. 实际采集来源/事务/prepare/写入计数；无法直接测得的项标为静态推导，不伪造数值。"
+      ],
+      "primary_evidence": {
+        "path": "docs/operations-statistics-optimization-baseline.json",
+        "sha256": "a745d85ac422a89c078cdd37fc77306e38158646410909bf87710de9824b289e"
+      },
+      "review_state": "CONCRETE_SOURCE_AND_ASSERTION_REVIEWED",
+      "current_source_evidence_sha256": {
+        "crates/database/Cargo.toml": "f832dff4ba61e0020ac559d05ec1d6fa2e90757de5df21651bcd31a3d8455801",
+        "crates/database/tests/pre1_operations_statistics_optimization.rs": "0a18c806e6a4ced6a0c3a8c9b17c37d8865b76c2dd140ccee5997896893d9128",
+        "crates/database/tests/fixtures/operations_statistics_optimization/benchmark.rs": "a4f7ef65403587bc66aee68efc2d934e4ec14912b3f90292c04bf8dc8389beb4",
+        "crates/database/tests/fixtures/operations_statistics_optimization/resources.rs": "7672406c91d3220344baad0057f5797414b45e5e530ddaf6686e7d6af59adee6",
+        "crates/database/tests/fixtures/operations_statistics_optimization/observe.rs": "0daa6de622b877240e4e4dc03232dd2ecb184636a1101163b47a406eed889155"
+      },
+      "criterion_review": [
+        {
+          "id": "2.1",
+          "requirement": "1. 登记 autotests=false 所需 target；普通 sqlite_ 用例有限，benchmark 仅两个明确 ignored 精确用例。",
+          "evidence": "autotests=false has an explicit optimization target. Ordinary semantic cases remain finite; performance/diagnostic ignored names are explicitly selected, never swept.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "2.2",
+          "requirement": "2. 新增 benchmark 名为 bounded_baseline_sqlite、bounded_baseline_postgres；记录其完整原生调用命令到本文。",
+          "evidence": "bounded_baseline_sqlite/postgres definitions and exact native commands remain in task2 documentation. Later diagnostic ignored cases are separately named and were not part of the baseline default run.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "2.3",
+          "requirement": "3. 实际采集来源/事务/prepare/写入计数；无法直接测得的项标为静态推导，不伪造数值。",
+          "evidence": "Instance-owned measurement records actual reads/writes/prepares/commit/rollback. Backend trigger probes and resource measurements are separate from static row-count bounds.",
+          "state": "REVIEWED"
+        }
+      ],
+      "run_scope": "Completed independent task-stage evidence; not misrepresented as a fresh final-source PG sweep."
+    },
+    {
+      "task": 3,
+      "title": "3. 复用有限形态的来源查询",
+      "declared_status": "已完成",
+      "criteria": [
+        "1. 不同 ID 不产生无限新 SQL 文本；参数类型和 SQL 形态共同确定缓存身份。",
+        "2. 逐请求与批量 assembler 在所有语义样本返回相同冻结图，缺子项和超限仍拒绝。",
+        "3. 热批次 prepare 次数有实际下降证据，并记录数据库内部成本。"
+      ],
+      "primary_evidence": {
+        "path": "docs/operations-statistics-source-cache-validation.json",
+        "sha256": "0b8e6de4a8104952abb12ead9fe492a86f20a037191b5b69e4248d617a64dea2"
+      },
+      "review_state": "CONCRETE_SOURCE_AND_ASSERTION_REVIEWED",
+      "current_source_evidence_sha256": {
+        "crates/database/tests/pre1_operations_statistics_optimization.rs": "0a18c806e6a4ced6a0c3a8c9b17c37d8865b76c2dd140ccee5997896893d9128",
+        "crates/database/src/statistics/operations_projection/source/query.rs": "efc3d3e8ec1088eef85a38ffaa9b63ec4918e982b28b1cbae7637e80422d9196",
+        "crates/database/src/statistics/operations_projection/statement.rs": "5c459a23d800660242352618856d08593fff9ac5c1ffa0a24c34f74edfa08bb2"
+      },
+      "criterion_review": [
+        {
+          "id": "3.1",
+          "requirement": "1. 不同 ID 不产生无限新 SQL 文本；参数类型和 SQL 形态共同确定缓存身份。",
+          "evidence": "Widths1/2/4/8/16/32 use parameter SQL and typed Statement identity. Larger reader batches33..500 retain the documented uncached path.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "3.2",
+          "requirement": "2. 逐请求与批量 assembler 在所有语义样本返回相同冻结图，缺子项和超限仍拒绝。",
+          "evidence": "48-source dense/sparse comparison, shuffled IDs and boundary sizes compare frozen graphs; missing children and cardinality reject cases remain.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "3.3",
+          "requirement": "3. 热批次 prepare 次数有实际下降证据，并记录数据库内部成本。",
+          "evidence": "Cold/hot prepare observations are persisted; hot prepares0 is asserted. Source reads and trigger costs are separately reported.",
+          "state": "REVIEWED"
+        }
+      ],
+      "historical_checks_verified": 11,
+      "run_scope": "Completed independent task-stage evidence; not misrepresented as a fresh final-source PG sweep."
+    },
+    {
+      "task": 4,
+      "title": "4. 在事务内共享来源与预计算结果",
+      "declared_status": "已完成",
+      "criteria": [
+        "1. 运营来源与 prepared rows 每请求每事务只构建一次。",
+        "2. prior usd_mask 从同次已加载来源重建，指纹校验与缺失 append 拒绝保留。",
+        "3. MONEY Existing 路径不遗漏必要刷新；指定 family 的旧调用不顺带认领其他 family。",
+        "4. 旧标签规则、钱包验证和所有仍使用的派生贡献均保持。"
+      ],
+      "primary_evidence": {
+        "path": "docs/operations-statistics-transaction-context-validation.json",
+        "sha256": "cbe1249cad7c6a0b26af351a7201f42416b4e27fae52cd339218c9cf991bb3ec"
+      },
+      "review_state": "CONCRETE_SOURCE_AND_ASSERTION_REVIEWED",
+      "current_source_evidence_sha256": {
+        "crates/database/tests/pre1_operations_statistics_optimization.rs": "0a18c806e6a4ced6a0c3a8c9b17c37d8865b76c2dd140ccee5997896893d9128",
+        "crates/database/src/statistics/ingest_context.rs": "393eda61c37ab9f8ac5fd4c5b42d3765eb73e890d134ef3c57a67d32f0995882",
+        "crates/database/src/statistics/ingest_batch.rs": "3dc220227e38129534f3d6e3e7bd061ae0f6a1b4be1a27bf1cc634fc3a6dd31b",
+        "crates/database/src/statistics/money.rs": "168e3332d1ae1c34144baf4adac12581934bfc6c764d34e362b0169453f95bb5"
+      },
+      "criterion_review": [
+        {
+          "id": "4.1",
+          "requirement": "1. 运营来源与 prepared rows 每请求每事务只构建一次。",
+          "evidence": "Six-family transaction asserts source_assemblies1/prepared_expansions1 and single commit; replay asserts expansion0 while MONEY stays lazy.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "4.2",
+          "requirement": "2. prior usd_mask 从同次已加载来源重建，指纹校验与缺失 append 拒绝保留。",
+          "evidence": "Prior USD mask uses the same source; fingerprint and missing append validation remain in family cores.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "4.3",
+          "requirement": "3. MONEY Existing 路径不遗漏必要刷新；指定 family 的旧调用不顺带认领其他 family。",
+          "evidence": "Existing source marker refreshes usd_mask0 to3; specified REQUEST leaves USAGE/MONEY PENDING.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "4.4",
+          "requirement": "4. 旧标签规则、钱包验证和所有仍使用的派生贡献均保持。",
+          "evidence": "Same family core and oracle preserve old personal/lifetime projections, debit attribution and ordered labels.",
+          "state": "REVIEWED"
+        }
+      ],
+      "historical_checks_verified": 35,
+      "run_scope": "Completed independent task-stage evidence; not misrepresented as a fresh final-source PG sweep."
+    },
+    {
+      "task": 5,
+      "title": "5. 消除无变化的维度键写入",
+      "declared_status": "已完成",
+      "criteria": [
+        "1. 没有持久变化的键实际更新数为零，不能仅减少 Rust 调用计数。",
+        "2. 更早请求不覆盖较新标签，同时间按 record_id，NULL 继续遵守 COALESCE。",
+        "3. updated_at 的真实变化保留；批内保持原输入次序，标签 reducer 对该次序与原 writer 等价。"
+      ],
+      "primary_evidence": {
+        "path": "docs/operations-statistics-key-update-validation.json",
+        "sha256": "a3bfc8b7522460beb8e2bca53a55f7bfd43b468bd8ee37745830c7ddf16d3582"
+      },
+      "review_state": "CONCRETE_SOURCE_AND_ASSERTION_REVIEWED",
+      "current_source_evidence_sha256": {
+        "crates/database/tests/pre1_operations_statistics_optimization.rs": "0a18c806e6a4ced6a0c3a8c9b17c37d8865b76c2dd140ccee5997896893d9128",
+        "crates/database/src/statistics/operations_projection/writer.rs": "c12d01a38c3a27bcceaae1cf5fe02f61bb4686d861379b2751b90fc47f3ba268",
+        "crates/database/tests/fixtures/operations_statistics_optimization/accumulator.rs": "294d070d4d45dd900a10c346f29b9387f76d2ca17ec68005f26e0d1b6ac8b0b1"
+      },
+      "criterion_review": [
+        {
+          "id": "5.1",
+          "requirement": "1. 没有持久变化的键实际更新数为零，不能仅减少 Rust 调用计数。",
+          "evidence": "Real per-key SQL UPDATE probe reports unchanged_updates0, not only call counts.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "5.2",
+          "requirement": "2. 更早请求不覆盖较新标签，同时间按 record_id，NULL 继续遵守 COALESCE。",
+          "evidence": "Ten label steps cover earlier time, same-time record_id and NULL COALESCE with exact persisted labels.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "5.3",
+          "requirement": "3. updated_at 的真实变化保留；批内保持原输入次序，标签 reducer 对该次序与原 writer 等价。",
+          "evidence": "updated_at changes count as real writes; independent high-water/candidate reducer is compared with sequential SQL in original input order.",
+          "state": "REVIEWED"
+        }
+      ],
+      "historical_checks_verified": 22,
+      "run_scope": "Completed independent task-stage evidence; not misrepresented as a fresh final-source PG sweep."
+    },
+    {
+      "task": 6,
+      "title": "6. 建立批次认领与事务所有权",
+      "declared_status": "已完成",
+      "criteria": [
+        "1. PG 重建共享锁→请求 ID 升序；SQLite IMMEDIATE，禁止嵌套 run_db。",
+        "2. 同请求全 marker 只读取并认领当前待处理项；指纹冲突不能静默吞掉。",
+        "3. 失败树最多 2N-1 尝试，永久坏项不阻塞其他请求，截止后保留未处理待办。",
+        "4. 扫描游标不充当投影完成水位。"
+      ],
+      "primary_evidence": {
+        "path": "docs/operations-statistics-batch-ownership-validation.json",
+        "sha256": "ffb27cb2cc221f0f249f4aeb7ac85096ae724b54c179c3d6fd87f009307b0303"
+      },
+      "review_state": "CONCRETE_SOURCE_AND_ASSERTION_REVIEWED",
+      "current_source_evidence_sha256": {
+        "crates/database/tests/fixtures/operations_statistics_optimization/batch.rs": "b9190fc3ce927b78655ca8d8e683c0f5f60ca84c6b1a4038c29e5ed9f7ba9b5e",
+        "crates/database/src/statistics/ingest_batch.rs": "3dc220227e38129534f3d6e3e7bd061ae0f6a1b4be1a27bf1cc634fc3a6dd31b",
+        "crates/database/src/statistics/summary.rs": "5ebd91e18f062604b0e6c98f102f414d584050f340591aa98362715f5effbc2d"
+      },
+      "criterion_review": [
+        {
+          "id": "6.1",
+          "requirement": "1. PG 重建共享锁→请求 ID 升序；SQLite IMMEDIATE，禁止嵌套 run_db。",
+          "evidence": "PG shared rebuild fence precedes sorted request row locks and ascending summary shards; SQLite uses owner write_transaction IMMEDIATE.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "6.2",
+          "requirement": "2. 同请求全 marker 只读取并认领当前待处理项；指纹冲突不能静默吞掉。",
+          "evidence": "All six marker states are read under lock; conflict/unknown shape rejects and selected family ownership remains explicit.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "6.3",
+          "requirement": "3. 失败树最多 2N-1 尝试，永久坏项不阻塞其他请求，截止后保留未处理待办。",
+          "evidence": "All-bad4 produces7 attempts and no commit; mixed bad item leaves durable PENDING while peers commit. Deadline defers work.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "6.4",
+          "requirement": "4. 扫描游标不充当投影完成水位。",
+          "evidence": "complete_rebuild_if_drained refuses completion while isolated PENDING remains, independent of discovery cursor.",
+          "state": "REVIEWED"
+        }
+      ],
+      "historical_checks_verified": 41,
+      "run_scope": "Completed independent task-stage evidence; not misrepresented as a fresh final-source PG sweep."
+    },
+    {
+      "task": 7,
+      "title": "7. 合并请求、用量与质量的批内贡献",
+      "declared_status": "已完成",
+      "criteria": [
+        "1. 组件请求数不跨组相加充当全局请求数，同组件 AND 正确。",
+        "2. 质量稀疏桶、极值、精确和及未知样本分开处理。",
+        "3. 个人/旧统计/lifetime 均合并，保留 u128 与旧 signed 列边界拒绝。",
+        "4. 聚合前检查增量预算，不在超限之后才分配全部图；标签独立保留记录高水位和有效候选，不当作交换律 reducer。"
+      ],
+      "primary_evidence": {
+        "path": "docs/operations-statistics-contribution-validation.json",
+        "sha256": "d181af09eb750cdc20e49d609e1477fd8629bef6959194da6aaeceb99ee5b16d"
+      },
+      "review_state": "CONCRETE_SOURCE_AND_ASSERTION_REVIEWED",
+      "current_source_evidence_sha256": {
+        "crates/database/tests/fixtures/operations_statistics_optimization/accumulator.rs": "294d070d4d45dd900a10c346f29b9387f76d2ca17ec68005f26e0d1b6ac8b0b1",
+        "crates/database/src/statistics/ingest_batch/accumulator.rs": "fef8a8abb503f375745369f9807d4c5ccb1d8d0998dc415c8f86363305151d67",
+        "crates/domain/src/statistics/operations/tests.rs": "b9ca07aecffd94c16f9a8b48782b08ff4ea85aab9831635b729544e7d4822627"
+      },
+      "criterion_review": [
+        {
+          "id": "7.1",
+          "requirement": "1. 组件请求数不跨组相加充当全局请求数，同组件 AND 正确。",
+          "evidence": "Both request/component oracle and domain component dedup/conjunctive tests preserve parent uniqueness.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "7.2",
+          "requirement": "2. 质量稀疏桶、极值、精确和及未知样本分开处理。",
+          "evidence": "Sparse quality histogram/known sums and extrema merge independently; unknown samples do not become zero known amounts.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "7.3",
+          "requirement": "3. 个人/旧统计/lifetime 均合并，保留 u128 与旧 signed 列边界拒绝。",
+          "evidence": "All persisted old/personal/lifetime columns match sequential writer; wide sums and legacy signed overflow reject paths remain.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "7.4",
+          "requirement": "4. 聚合前检查增量预算，不在超限之后才分配全部图；标签独立保留记录高水位和有效候选，不当作交换律 reducer。",
+          "evidence": "Preflight measures row/payload before expansion and splits; labels have a distinct ordered reducer, not a commutative sum.",
+          "state": "REVIEWED"
+        }
+      ],
+      "historical_checks_verified": 48,
+      "run_scope": "Completed independent task-stage evidence; not misrepresented as a fresh final-source PG sweep."
+    },
+    {
+      "task": 8,
+      "title": "8. 合并金额刷新与撤回贡献",
+      "declared_status": "已完成",
+      "criteria": [
+        "1. 旧贡献撤回和新贡献加入分别聚合，借位和缺行校验保留。",
+        "2. 已存在 source marker 与新 USD 混批时，旧 pending_projection 正确撤销。",
+        "3. 原币隔离、实际钱包扣款、未知/不适用/待处理及来源摘要全部不变。"
+      ],
+      "primary_evidence": {
+        "path": "docs/operations-statistics-money-validation.json",
+        "sha256": "c922b91209297cbe00109d8b608b1555bae176ea59a160d3dfb464e4a840bb01"
+      },
+      "review_state": "CONCRETE_SOURCE_AND_ASSERTION_REVIEWED",
+      "current_source_evidence_sha256": {
+        "crates/database/tests/fixtures/operations_statistics_optimization/money.rs": "16e973f2d1ec9b9a742ad774df2e8a4b5f450674e81fbdd931be064880f7117f",
+        "crates/database/src/statistics/ingest_batch/accumulator.rs": "fef8a8abb503f375745369f9807d4c5ccb1d8d0998dc415c8f86363305151d67",
+        "crates/database/src/statistics/operations_projection/money.rs": "e59f9ce9fc09a8550e1ae80173ff8e78e5390ad980c108f5274a4b34173cd54a"
+      },
+      "criterion_review": [
+        {
+          "id": "8.1",
+          "requirement": "1. 旧贡献撤回和新贡献加入分别聚合，借位和缺行校验保留。",
+          "evidence": "Separate withdrawal/addition phases; four missing/borrow injections rollback before additions and preserve projections.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "8.2",
+          "requirement": "2. 已存在 source marker 与新 USD 混批时，旧 pending_projection 正确撤销。",
+          "evidence": "Independent late USD and replay update old pending state using prior mask; concurrent append waits source lock.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "8.3",
+          "requirement": "3. 原币隔离、实际钱包扣款、未知/不适用/待处理及来源摘要全部不变。",
+          "evidence": "Source digest, currency-separated valuation/debit and whole-wallet oracle stay equal; not-applicable/unknown/pending preserved.",
+          "state": "REVIEWED"
+        }
+      ],
+      "historical_checks_verified": 54,
+      "run_scope": "Completed independent task-stage evidence; not misrepresented as a fresh final-source PG sweep."
+    },
+    {
+      "task": 9,
+      "title": "9. 实现资源有界的集合写入",
+      "declared_status": "已完成",
+      "criteria": [
+        "1. 每条 SQL 绑定≤900、行数≤256，并受负载上限约束；SQL 形态有限。",
+        "2. 同一语句没有重复冲突键，金额和宽整数表达式精度保持。",
+        "3. 多请求 1 秒检查预算到期回滚并拆分；单请求沿用现有数据库操作期限，不新增合法请求超时拒绝。",
+        "4. 记录客户端减少量及内部写工作，不能只报最终行数下降。"
+      ],
+      "primary_evidence": {
+        "path": "docs/operations-statistics-collection-validation.json",
+        "sha256": "6ad52dcaef0817cd38fff5c6adc0593990030b549fe8be89103d57ff308c603c"
+      },
+      "review_state": "CONCRETE_SOURCE_AND_ASSERTION_REVIEWED",
+      "current_source_evidence_sha256": {
+        "crates/database/tests/fixtures/operations_statistics_optimization/collection.rs": "adddd7b00aac89cce66ba94f435d49c0e914456a6fed877b778ef05afe274981",
+        "crates/database/tests/fixtures/operations_statistics_optimization/batch.rs": "b9190fc3ce927b78655ca8d8e683c0f5f60ca84c6b1a4038c29e5ed9f7ba9b5e",
+        "crates/database/src/statistics/ingest_batch/writer.rs": "de9a2f513933e19b376abb00abe4e2731439f27f272e687319e1d30500121f4e"
+      },
+      "criterion_review": [
+        {
+          "id": "9.1",
+          "requirement": "1. 每条 SQL 绑定≤900、行数≤256，并受负载上限约束；SQL 形态有限。",
+          "evidence": "Observed binds<=900/rows<=256/payload<=256KiB; a documented legal oversize single is retained and separately counted. Shapes are bounded.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "9.2",
+          "requirement": "2. 同一语句没有重复冲突键，金额和宽整数表达式精度保持。",
+          "evidence": "Duplicate conflict keys reject before statement execution; amount448/u128 expression and row bind boundary assertions remain.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "9.3",
+          "requirement": "3. 多请求 1 秒检查预算到期回滚并拆分；单请求沿用现有数据库操作期限，不新增合法请求超时拒绝。",
+          "evidence": "Actual1s pause causes rollback+split into two singles; singles use existing DB deadline. No additional legal single rejection introduced.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "9.4",
+          "requirement": "4. 记录客户端减少量及内部写工作，不能只报最终行数下降。",
+          "evidence": "Collected vs single SQL counts and actual key trigger UPDATE/noop are independently measured; facts/all columns equal.",
+          "state": "REVIEWED"
+        }
+      ],
+      "historical_checks_verified": 60,
+      "run_scope": "Completed independent task-stage evidence; not misrepresented as a fresh final-source PG sweep."
+    },
+    {
+      "task": 10,
+      "title": "10. 将生产和重建接入同一批量路径",
+      "declared_status": "已完成",
+      "criteria": [
+        "1. 候选去重后分批，PG 2/SQLite 1 不增加，operation_gate 和数据库 owner 保持。",
+        "2. 每 tick 5 秒后停止新派发；记录未处理项，预算结束不报成全部成功。",
+        "3. 发现水位提供一个新到达批机会；有界候选余项和拆分栈跨 tick 延续，坏项不因预算切断而反复抢占队首；重启仍由数据库恢复。",
+        "4. 有限驱动和现有重建 fixture 调同一入口，不保留测试专用快写路径。"
+      ],
+      "primary_evidence": {
+        "path": "docs/operations-statistics-worker-validation.json",
+        "sha256": "92c9d43878c10253cf7ff46ae8ebf1e51fdbfc238eeb1ddbc81ac215eae4548b"
+      },
+      "review_state": "CONCRETE_SOURCE_AND_ASSERTION_REVIEWED",
+      "current_source_evidence_sha256": {
+        "crates/database/tests/fixtures/operations_statistics_optimization/dispatch.rs": "3117862cf0793697a17fbbff4f0f280a8e25d50b73519bfd0c31c84ec888daef",
+        "server/src/service/metrics/dispatch.rs": "dcb85df23b0e233af519e0665db8353956c02193ade2ef4c4c0e2d2bbb1dbc51",
+        "crates/database/src/statistics/ingest_batch.rs": "3dc220227e38129534f3d6e3e7bd061ae0f6a1b4be1a27bf1cc634fc3a6dd31b",
+        "crates/database/tests/fixtures/operations_statistics_optimization/driver.rs": "d8b1b2c522acda7bce9e77450aa2dd04918eaf197caf5dd742be0e9c46cd4165"
+      },
+      "criterion_review": [
+        {
+          "id": "10.1",
+          "requirement": "1. 候选去重后分批，PG 2/SQLite 1 不增加，operation_gate 和数据库 owner 保持。",
+          "evidence": "Dedup durable IDs and max32 batches retain PG2/SQLite1 owner admission and operation_gate.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "10.2",
+          "requirement": "2. 每 tick 5 秒后停止新派发；记录未处理项，预算结束不报成全部成功。",
+          "evidence": "Five-second round stops dispatch; accepted-owner deadline check defers work before transaction and owner continues cleanup.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "10.3",
+          "requirement": "3. 发现水位提供一个新到达批机会；有界候选余项和拆分栈跨 tick 延续，坏项不因预算切断而反复抢占队首；重启仍由数据库恢复。",
+          "evidence": "One fresh discovery batch plus durable continuation/split stack prevent bad-item head starvation; restart recovers DB pending.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "10.4",
+          "requirement": "4. 有限驱动和现有重建 fixture 调同一入口，不保留测试专用快写路径。",
+          "evidence": "Metrics dispatch, finite driver and retained rebuild call the same production batch entry; no alternate fast persistence path.",
+          "state": "REVIEWED"
+        }
+      ],
+      "historical_checks_verified": 67,
+      "run_scope": "Completed independent task-stage evidence; not misrepresented as a fresh final-source PG sweep."
+    },
+    {
+      "task": 11,
+      "title": "11. 建立摘要结构与升级初始化基础",
+      "declared_status": "已完成",
+      "criteria": [
+        "1. 扫描每页≤500 窄列，16 组 checked 累计；initialized=false 到 true 和版本注册同事务。",
+        "2. 两个指标源分别累计，避免 marker×money 联接导致乘法计数。",
+        "3. 有效 UPDATE/DELETE/级联均改变计数或 revision；完全无变化 UPDATE 不推进版本。",
+        "4. 新增定向索引只服务状态极值；记录构建成本、初始化成本和页间预算限制。"
+      ],
+      "primary_evidence": {
+        "path": "docs/operations-statistics-summary-candidate-validation.json",
+        "sha256": "82e653186d9a827b2290175462c38e37d60f4bbc079d9cbdc691d0346054718d"
+      },
+      "review_state": "CONCRETE_SOURCE_AND_ASSERTION_REVIEWED",
+      "current_source_evidence_sha256": {
+        "crates/database/tests/fixtures/operations_statistics_optimization/summary.rs": "c3b0ede1c3df06f9c5ef1783e527ad3a68d9bd8f45639651dd12566dbfc6dd43",
+        "crates/database/src/bootstrap/statistics_summary.rs": "ac72f288f129b17ba0f27450eca18516d09f9343a3b132c024144e46c323a4b3"
+      },
+      "criterion_review": [
+        {
+          "id": "11.1",
+          "requirement": "1. 扫描每页≤500 窄列，16 组 checked 累计；initialized=false 到 true 和版本注册同事务。",
+          "evidence": "Marker and money pages<=500, checked16 accumulators and final initialized transition/register share outer transaction.1024 fixture proves multiple pages.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "11.2",
+          "requirement": "2. 两个指标源分别累计，避免 marker×money 联接导致乘法计数。",
+          "evidence": "Marker and money are scanned independently and independently audited, without multiplying joins.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "11.3",
+          "requirement": "3. 有效 UPDATE/DELETE/级联均改变计数或 revision；完全无变化 UPDATE 不推进版本。",
+          "evidence": "Noop updates leave revision unchanged; status/fingerprint/time/delete/move/cascade advance exact shard/control revisions; overflow rolls back.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "11.4",
+          "requirement": "4. 新增定向索引只服务状态极值；记录构建成本、初始化成本和页间预算限制。",
+          "evidence": "Only index-extrema readers use new narrow indices.24 fresh initializer observations include DDL/index/source pages; reuse pins current SQL/helper.",
+          "state": "REVIEWED"
+        }
+      ],
+      "historical_checks_verified": 14,
+      "run_scope": "Completed independent task-stage evidence; not misrepresented as a fresh final-source PG sweep."
+    },
+    {
+      "task": 12,
+      "title": "12. 激活摘要并整合全部状态维护入口",
+      "declared_status": "已完成",
+      "criteria": [
+        "1. Current 迁移登记与支持起点完整更新；25→26 不清空任何旧投影，较旧起点保留历史迁移原有行为。",
+        "2. 生产批量请求锁完成后预锁所需摘要分片升序，终态/USD 不依赖 Metrics 调度。",
+        "3. 应用层不重复维护触发器已维护的计数；级联删除和 rebuild_state 变化都纳入版本。",
+        "4. 只更新“当前版本”的 25 步断言；明确历史 21/22/24/25 fixture 不机械替换。"
+      ],
+      "primary_evidence": {
+        "path": "docs/operations-statistics-summary-activation-validation.json",
+        "sha256": "9c9891335fab7a370a6b155070dd4f050730266ba0f91ac8aca407f79895cba1"
+      },
+      "review_state": "CONCRETE_SOURCE_AND_ASSERTION_REVIEWED",
+      "current_source_evidence_sha256": {
+        "crates/database/tests/fixtures/operations_statistics_optimization/activation.rs": "771ac714517bad6f157419a7a220fc0317e634eecffaffb3e0618b4afa7c7c30",
+        "crates/database/src/bootstrap/mod.rs": "824e49474f09060fa81fd24998c3d5ca35d064aefb01a82d87128ef3c89348dd",
+        "crates/database/src/statistics/summary.rs": "5ebd91e18f062604b0e6c98f102f414d584050f340591aa98362715f5effbc2d",
+        "crates/database/src/terminal_v19.rs": "1edb8dba3140977c8bcf81c6c23ee060997b83b213d309e1671087953f61326b",
+        "crates/database/src/query_v2.rs": "ac2f614f381d69a3f82424fc1ab1676a3376e9ef3c7a4423e060ad8ad5b414bc"
+      },
+      "criterion_review": [
+        {
+          "id": "12.1",
+          "requirement": "1. Current 迁移登记与支持起点完整更新；25→26 不清空任何旧投影，较旧起点保留历史迁移原有行为。",
+          "evidence": "Current chain registers26; pinned25 upgrade preserves all old projection/source financial digests.54 original migration assets remain byte-identical.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "12.2",
+          "requirement": "2. 生产批量请求锁完成后预锁所需摘要分片升序，终态/USD 不依赖 Metrics 调度。",
+          "evidence": "Batch locks request rows then sorted shards; terminal/independent USD immediately update summary before any Metrics tick.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "12.3",
+          "requirement": "3. 应用层不重复维护触发器已维护的计数；级联删除和 rebuild_state 变化都纳入版本。",
+          "evidence": "Application only prelocks/audits summary; triggers own counter/revision updates including cascade and rebuild control.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "12.4",
+          "requirement": "4. 只更新“当前版本”的 25 步断言；明确历史 21/22/24/25 fixture 不机械替换。",
+          "evidence": "Current chain assertions updated; explicit historical auth/accounting21/22/24/25 fixtures retained. Task18 adjunct installs current DDL without lying about old registrations.",
+          "state": "REVIEWED"
+        }
+      ],
+      "historical_checks_verified": 150,
+      "run_scope": "Completed independent task-stage evidence; not misrepresented as a fresh final-source PG sweep."
+    },
+    {
+      "task": 13,
+      "title": "13. 将状态读取切换到一致性摘要",
+      "declared_status": "已完成",
+      "criteria": [
+        "1. 状态 COUNT/SUM 只读取固定分片；MAX 时间按原读者的状态集合通过索引极值获取。",
+        "2. 当前/前周期、边缘、标签、排序分页仍属于同一个快照。",
+        "3. 同毫秒金额指纹变化、回滚、重建、空库与 source 删除后的极值均正确。",
+        "4. revision 为不透明有界字符串；客户端没有新增解析义务。"
+      ],
+      "primary_evidence": {
+        "path": "docs/operations-statistics-summary-read-validation.json",
+        "sha256": "a629f5dc6f06aa97e8605d21719c9b4db27b58603beb16b5fa6e6a057f509fe5"
+      },
+      "review_state": "CONCRETE_SOURCE_AND_ASSERTION_REVIEWED",
+      "current_source_evidence_sha256": {
+        "crates/database/tests/fixtures/operations_statistics_optimization/read_summary.rs": "3e9355ca1fa65a0fe8bf2d7617ca074495cebe815665e23862605c4759aa3fab",
+        "crates/database/src/statistics/operations_read/state.rs": "1a1a483f95713ca7dac85709ff79c0400ca786574f84a8d67e6b1d484768e396",
+        "crates/database/src/statistics/operations_read/snapshot.rs": "efd3d5c3fe2959d865fb22cd71fb14a12f16c429320599f1414d9a6888fbaf51",
+        "crates/database/src/statistics/summary.rs": "5ebd91e18f062604b0e6c98f102f414d584050f340591aa98362715f5effbc2d"
+      },
+      "criterion_review": [
+        {
+          "id": "13.1",
+          "requirement": "1. 状态 COUNT/SUM 只读取固定分片；MAX 时间按原读者的状态集合通过索引极值获取。",
+          "evidence": "Status validates16 shards (LIMIT17) with checked totals; native plans assert no marker/money historical SUM/COUNT and indexed extrema.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "13.2",
+          "requirement": "2. 当前/前周期、边缘、标签、排序分页仍属于同一个快照。",
+          "evidence": "Operations snapshot still encompasses current/prior/edges/labels/ranking/pages in one read transaction; source oracle/concurrent snapshots retained.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "13.3",
+          "requirement": "3. 同毫秒金额指纹变化、回滚、重建、空库与 source 删除后的极值均正确。",
+          "evidence": "Same-ms fingerprint advances revision, noop/failed mutation does not; empty/delete extrema/corruption/rebuild assertions preserved.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "13.4",
+          "requirement": "4. revision 为不透明有界字符串；客户端没有新增解析义务。",
+          "evidence": "Revision remains opaque bounded string448; public DTO/client has no parsing requirement. JSON integer transport rejects REAL/TEXT/null corruption.",
+          "state": "REVIEWED"
+        }
+      ],
+      "historical_checks_verified": 82,
+      "run_scope": "Completed independent task-stage evidence; not misrepresented as a fresh final-source PG sweep."
+    },
+    {
+      "task": 14,
+      "title": "14. 完成摘要恢复与重建边界",
+      "declared_status": "已完成",
+      "criteria": [
+        "1. 失败升级保留 25 步及原数据；重试成功原子进入 26 步，已初始化后不再次全扫。",
+        "2. 显式投影重建靠触发器/控制版本正确归零和恢复；迁移不调用该入口。",
+        "3. 显式摘要修复只重建摘要并推进 generation，在生产写者启动前事务完成。",
+        "4. 损坏且不可解释的状态明确报错，不静默修复或产生假 READY；诊断不泄露正文/凭据。"
+      ],
+      "primary_evidence": {
+        "path": "docs/operations-statistics-summary-recovery-validation.json",
+        "sha256": "e4a280f511e364f208ea6e74f3ea4e1151d01cfab703889b34e95f0ff7cb962d"
+      },
+      "review_state": "CONCRETE_SOURCE_AND_ASSERTION_REVIEWED",
+      "current_source_evidence_sha256": {
+        "crates/database/tests/fixtures/operations_statistics_optimization/recovery_summary.rs": "34040d3f21e9c01652f3b5e29f971ad978b5790aac6c673e27579e46221d8d8f",
+        "crates/database/src/bootstrap/statistics_summary.rs": "ac72f288f129b17ba0f27450eca18516d09f9343a3b132c024144e46c323a4b3",
+        "crates/database/src/startup/connection.rs": "e4ac0e430712f68d259711f94c20e545fb55eb2f9c70a53bc5aa1ed134cc2267"
+      },
+      "criterion_review": [
+        {
+          "id": "14.1",
+          "requirement": "1. 失败升级保留 25 步及原数据；重试成功原子进入 26 步，已初始化后不再次全扫。",
+          "evidence": "Real deferred-FK COMMIT failure rolls back DDL/register, remains25 and preserves bytes; retry26 and next restart source_scan_queries0.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "14.2",
+          "requirement": "2. 显式投影重建靠触发器/控制版本正确归零和恢复；迁移不调用该入口。",
+          "evidence": "Explicit rebuild advances versions and triggers counters reset/recover; migration initialization preserves projections and never invokes rebuild.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "14.3",
+          "requirement": "3. 显式摘要修复只重建摘要并推进 generation，在生产写者启动前事务完成。",
+          "evidence": "Startup repair uses same bounded16/two-source initializer, advances generation while retaining mutation/rebuild versions and all facts.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "14.4",
+          "requirement": "4. 损坏且不可解释的状态明确报错，不静默修复或产生假 READY；诊断不泄露正文/凭据。",
+          "evidence": "Invalid epoch/control/shard/negative/overflow causes explicit diagnostic error. No silent repair/fake READY or secret/body diagnostics.",
+          "state": "REVIEWED"
+        }
+      ],
+      "historical_checks_verified": 87,
+      "run_scope": "Completed independent task-stage evidence; not misrepresented as a fresh final-source PG sweep."
+    },
+    {
+      "task": 15,
+      "title": "15. 完成双库事务与并发综合验证",
+      "declared_status": "已完成",
+      "criteria": [
+        "1. 已完成/待处理混批、重复提交、批中失败、坏项隔离、重建竞争和断开调用覆盖。",
+        "2. USD 在读取/提交边界前后到达及两种 USD 同时到达均不丢失。",
+        "3. 分片锁顺序、级联删除、同毫秒 revision、初始化失败和恢复均有双库断言。"
+      ],
+      "primary_evidence": {
+        "path": "docs/operations-statistics-combination-validation.json",
+        "sha256": "6f85005ddae55ca839b8458f8013366cd0a84add85ec3c1927a2cf2214bba5cc"
+      },
+      "review_state": "CONCRETE_SOURCE_AND_ASSERTION_REVIEWED",
+      "current_source_evidence_sha256": {
+        "crates/database/tests/fixtures/operations_statistics_optimization/combination.rs": "ac1a13d24015e902408115c96b6526dfee93eb1ef9910c5a7d87d8fdf3a47654",
+        "crates/database/tests/fixtures/operations_statistics_optimization/activation.rs": "771ac714517bad6f157419a7a220fc0317e634eecffaffb3e0618b4afa7c7c30",
+        "crates/database/tests/fixtures/operations_statistics_optimization/batch.rs": "b9190fc3ce927b78655ca8d8e683c0f5f60ca84c6b1a4038c29e5ed9f7ba9b5e",
+        "crates/database/tests/fixtures/operations_statistics_optimization/dispatch.rs": "3117862cf0793697a17fbbff4f0f280a8e25d50b73519bfd0c31c84ec888daef",
+        "crates/database/tests/fixtures/operations_statistics_optimization/recovery_summary.rs": "34040d3f21e9c01652f3b5e29f971ad978b5790aac6c673e27579e46221d8d8f"
+      },
+      "criterion_review": [
+        {
+          "id": "15.1",
+          "requirement": "1. 已完成/待处理混批、重复提交、批中失败、坏项隔离、重建竞争和断开调用覆盖。",
+          "evidence": "Mixed/replay/failure/isolation/rebuild/caller abort and uncertain commit preserve owner and durable markers.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "15.2",
+          "requirement": "2. USD 在读取/提交边界前后到达及两种 USD 同时到达均不丢失。",
+          "evidence": "Two USD append writers are paused around real snapshot/transaction boundary and independently verified after drain.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "15.3",
+          "requirement": "3. 分片锁顺序、级联删除、同毫秒 revision、初始化失败和恢复均有双库断言。",
+          "evidence": "Fourteen named PG risk selectors cover locking/cascade/same-ms revision/real initialization COMMIT/repair; SQLite peers exercise identical assertions.",
+          "state": "REVIEWED"
+        }
+      ],
+      "historical_checks_verified": 112,
+      "run_scope": "Completed independent task-stage evidence; not misrepresented as a fresh final-source PG sweep."
+    },
+    {
+      "task": 16,
+      "title": "16. 完成消费者、预算与生命周期回归",
+      "declared_status": "已完成",
+      "criteria": [
+        "1. 维持 3 秒/2 读/128 键，运行及排队取消、同键合并和迟到结果覆盖。",
+        "2. 个人首页/统计、角色权限、User 隔离及通知质量完整性/分页正确。",
+        "3. 批量负载下真实终态持久化仍推进；固定 13 owner、关停顺序、绝对全局 deadline 保持。"
+      ],
+      "primary_evidence": {
+        "path": "docs/operations-statistics-consumer-validation.json",
+        "sha256": "1116192a65b33d5a78e7d3ec703014b67fd071f771682f8dc2b432258f82bef7"
+      },
+      "review_state": "CONCRETE_SOURCE_AND_ASSERTION_REVIEWED",
+      "current_source_evidence_sha256": {
+        "server/src/service/metrics/query_cache.rs": "7a918aeccdec2e89a3d8fa273dd910b3703b5775ce074dbcc9f257d6a1ac505a",
+        "server/src/service/metrics/query_cache_owned_reads_tests.rs": "342b1cf97185262728e7fd9f1ae9f1a9bef8c5048e17a9adea64713220ca52b8",
+        "server/src/service/metrics/operations.rs": "393af4159c86b55f4801ec7b5192504a0b3ea8fb6e557457898654f13a002e1b",
+        "server/src/service/metrics/dispatch_tests.rs": "7d4816f1b2d84b645288c157c14aced21ac4834a57a93570557426f7d3b87ec5",
+        "server/tests/pre1_operations_statistics_http.rs": "f6289750f76f14e63a3d3c9d75953c35cddeac8c01d47a6774de94d0a6579868",
+        "server/tests/pre1_user_console_http.rs": "1df7d6f98f01f6d37ab9e3fcc6839db35d393d1efcf94351d60d918f97880f23",
+        "server/tests/pre1_operations_runtime.rs": "e635497745a34783169e646a42733e966d5b1871b7f28fc005c1b56eb3e6ea3f",
+        "server/tests/lifecycle_process.rs": "78876931ccddd9945fffb78fd359ff0af1522e182467506473d9f3a634f8304b",
+        "server/src/service/lifecycle/supervision.rs": "67629ccda11a6ede035a3e6266c0e54da061f4ed8fefda4b86c0dce8f97a531e"
+      },
+      "criterion_review": [
+        {
+          "id": "16.1",
+          "requirement": "1. 维持 3 秒/2 读/128 键，运行及排队取消、同键合并和迟到结果覆盖。",
+          "evidence": "3s total queue+run timeout,2 accepted read owners,128 keys; clearing/cancelling keeps owners until backend cleanup, prevents late cache publication.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "16.2",
+          "requirement": "2. 个人首页/统计、角色权限、User 隔离及通知质量完整性/分页正确。",
+          "evidence": "HTTP role/User filter/drilldown/closed schema tests plus personal and notification quality/page suite retain ownership semantics.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "16.3",
+          "requirement": "3. 批量负载下真实终态持久化仍推进；固定 13 owner、关停顺序、绝对全局 deadline 保持。",
+          "evidence": "Real native proxy proceeds under2 active/18 queued statistics callers and notification load;13 owners,ordered drain and absolute deadline verified by process signals.",
+          "state": "REVIEWED"
+        }
+      ],
+      "historical_checks_verified": 37,
+      "run_scope": "Completed independent task-stage evidence; not misrepresented as a fresh final-source PG sweep."
+    },
+    {
+      "task": 17,
+      "title": "17. 对比首轮收益并复评剩余候选",
+      "declared_status": "已完成",
+      "criteria": [
+        "1. 五次样本原值、median/max、构建与 PG 客户端/服务端资源分开记录。",
+        "2. 显式计入触发器内部更新和初始化/索引成本，不将成本转移称作净收益。",
+        "3. 剩余候选逐项给出证据支持程度和是否值得单独设计，不追加实现任务。",
+        "4. 明确百万 SKIPPED_NOT_REQUIRED、十万未运行及无生产容量结论。"
+      ],
+      "primary_evidence": {
+        "path": "docs/operations-statistics-task17-completion.json",
+        "sha256": "71674b11590b9e768073e909921d4ce1a89da11a91c0447b3d79ca56d2d1b277"
+      },
+      "review_state": "CONCRETE_SOURCE_AND_ASSERTION_REVIEWED",
+      "current_source_evidence_sha256": {
+        "docs/operations-statistics-task17-completion.json": "71674b11590b9e768073e909921d4ce1a89da11a91c0447b3d79ca56d2d1b277",
+        "docs/operations-statistics-task17-final-memory-comparison.json": "7b8b41d9f92ba4e1dd85c9c15368120eb538b647bcc9ebbfd817324a7f73c58f",
+        "docs/operations-statistics-choice1-validation.json": "90017aae2589f50f7b7e04fc533d4881fc79341d25f51b4710b8808af49dbf3f"
+      },
+      "criterion_review": [
+        {
+          "id": "17.1",
+          "requirement": "1. 五次样本原值、median/max、构建与 PG 客户端/服务端资源分开记录。",
+          "evidence": "Frozen2d96c0 four after runs288 samples (240 measured48 warmup), each five-sample median/max; client CPU/RSS/precise smaps and PG cgroup are separate. Original before reused with limitations.",
+          "state": "REVIEWED_WITH_DISCLOSED_LIMITATIONS"
+        },
+        {
+          "id": "17.2",
+          "requirement": "2. 显式计入触发器内部更新和初始化/索引成本，不将成本转移称作净收益。",
+          "evidence": "Conservative write upper includes all observer format failures and actual trigger probes; DDL/index/24 fresh initialization retained.4 repeated latency/24 old RSS/17 additional RSS disclosed; strict gate false.",
+          "state": "REVIEWED_WITH_DISCLOSED_LIMITATIONS"
+        },
+        {
+          "id": "17.3",
+          "requirement": "3. 剩余候选逐项给出证据支持程度和是否值得单独设计，不追加实现任务。",
+          "evidence": "O4..O7 remaining suggestions have source evidence/uncertainty and separate design value; no new implementation/performance tasks.",
+          "state": "REVIEWED_WITH_DISCLOSED_LIMITATIONS"
+        },
+        {
+          "id": "17.4",
+          "requirement": "4. 明确百万 SKIPPED_NOT_REQUIRED、十万未运行及无生产容量结论。",
+          "evidence": "Million SKIPPED_NOT_REQUIRED,100k NOT_RUN; debug bounded observations do not certify release/production capacity. Latest user direction closes17 regardless of performance outcome.",
+          "state": "REVIEWED_WITH_DISCLOSED_LIMITATIONS"
+        }
+      ]
+    },
+    {
+      "task": 18,
+      "title": "18. 汇总交付文档与最终审查",
+      "declared_status": "已完成",
+      "criteria": [
+        "1. 运行最终默认 workspace、fmt/check/log_lint；ignored 未选中不计通过。",
+        "2. 逐项核对首轮目标、原投影与事实保留、资源预算、迁移及跨消费者覆盖。",
+        "3. 保留百万跳过和容量未认证说明，不删除失败历史或把中断记为通过。",
+        "4. 先报告审查，用户确认后写入完成审查记录、更新整体状态；追加任务须用户接受。"
+      ],
+      "primary_evidence": {
+        "path": "docs/operations-statistics-task18-review.json",
+        "hash_scope": "No recursive self hash; final review referenced externally"
+      },
+      "review_state": "REVIEWED_AND_USER_CONFIRMED_COMPLETE",
+      "current_source_evidence_sha256": {},
+      "criterion_review": [
+        {
+          "id": "18.1",
+          "requirement": "1. 运行最终默认 workspace、fmt/check/log_lint；ignored 未选中不计通过。",
+          "evidence": "Two monolithic default attempts preserved as failures; affected Metrics + exact PG cancellation rerun and all previously unrun workspace/api bin/integration/doc targets now exit0, fmt/product check/log_lint/diff0. No global ignored sweep.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "18.2",
+          "requirement": "2. 逐项核对首轮目标、原投影与事实保留、资源预算、迁移及跨消费者覆盖。",
+          "evidence": "All65 acceptance criteria are mapped here to current source/behavior assertions and independent historical run records; historical/current hashes and resource boundaries separately audited.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "18.3",
+          "requirement": "3. 保留百万跳过和容量未认证说明，不删除失败历史或把中断记为通过。",
+          "evidence": "First14-failure workspace and intermediate E0599/E0308/reproduction histories retained; no ignored/interrupted attempt relabeled passed; performance reruns0.",
+          "state": "REVIEWED"
+        },
+        {
+          "id": "18.4",
+          "requirement": "4. 先报告审查，用户确认后写入完成审查记录、更新整体状态；追加任务须用户接受。",
+          "evidence": "Concrete audit was reported first. User explicitly replied 确定 on2026-10-11; official completion record and all task/checkpoint/progress statuses updated afterward. No extra tasks/tests/optimization.",
+          "state": "REVIEWED_AND_USER_CONFIRMED"
+        }
+      ]
+    }
+  ],
+  "requirement_count": 65,
+  "current_initialization_assets_verified": {
+    "crates/database/migrations/sqlite_r102/2026-10-08-100000_operations_statistics_summary/up.sql": "c3eb29cfeaea8273172aea094a7c67d2b28a35cd2c0b43fc1721b79a3ab847fe",
+    "crates/database/migrations/postgres_r102/2026-10-08-100000_operations_statistics_summary/up.sql": "916d462d299be5fd46463cba621d078ec8f206ddcddeb5625d3c39ba70826077",
+    "crates/database/src/bootstrap/statistics_summary.rs": "ac72f288f129b17ba0f27450eca18516d09f9343a3b132c024144e46c323a4b3"
+  },
+  "migration_chain_count": {
+    "sqlite_r102": 26,
+    "postgres_r102": 26
+  },
+  "current_audited_source_sha256": {
+    "crates/database/tests/pre1_operations_statistics_optimization.rs": "0a18c806e6a4ced6a0c3a8c9b17c37d8865b76c2dd140ccee5997896893d9128",
+    "crates/database/tests/pre1_operations_statistics.rs": "e5e0cc8c478edb0316a3835a495836a56658d54101ebe93cffc166e233ad9293",
+    "crates/database/tests/fixtures/operations_statistics/maximum.rs": "01030f463895c9d07b689a33e2983a1b0795efb11fef85043e7a3cff25fd2b0e",
+    "crates/domain/src/statistics/operations/tests.rs": "b9ca07aecffd94c16f9a8b48782b08ff4ea85aab9831635b729544e7d4822627",
+    "crates/database/src/statistics/ingest_budget.rs": "6d8539d0b27a98f75c80cda6b05a5c6f2743bc67e4503c02baa9427acf8bff7c",
+    "crates/database/Cargo.toml": "f832dff4ba61e0020ac559d05ec1d6fa2e90757de5df21651bcd31a3d8455801",
+    "crates/database/tests/fixtures/operations_statistics_optimization/benchmark.rs": "a4f7ef65403587bc66aee68efc2d934e4ec14912b3f90292c04bf8dc8389beb4",
+    "crates/database/tests/fixtures/operations_statistics_optimization/resources.rs": "7672406c91d3220344baad0057f5797414b45e5e530ddaf6686e7d6af59adee6",
+    "crates/database/tests/fixtures/operations_statistics_optimization/observe.rs": "0daa6de622b877240e4e4dc03232dd2ecb184636a1101163b47a406eed889155",
+    "crates/database/src/statistics/operations_projection/source/query.rs": "efc3d3e8ec1088eef85a38ffaa9b63ec4918e982b28b1cbae7637e80422d9196",
+    "crates/database/src/statistics/operations_projection/statement.rs": "5c459a23d800660242352618856d08593fff9ac5c1ffa0a24c34f74edfa08bb2",
+    "crates/database/src/statistics/ingest_context.rs": "393eda61c37ab9f8ac5fd4c5b42d3765eb73e890d134ef3c57a67d32f0995882",
+    "crates/database/src/statistics/ingest_batch.rs": "3dc220227e38129534f3d6e3e7bd061ae0f6a1b4be1a27bf1cc634fc3a6dd31b",
+    "crates/database/src/statistics/money.rs": "168e3332d1ae1c34144baf4adac12581934bfc6c764d34e362b0169453f95bb5",
+    "crates/database/src/statistics/operations_projection/writer.rs": "c12d01a38c3a27bcceaae1cf5fe02f61bb4686d861379b2751b90fc47f3ba268",
+    "crates/database/tests/fixtures/operations_statistics_optimization/accumulator.rs": "294d070d4d45dd900a10c346f29b9387f76d2ca17ec68005f26e0d1b6ac8b0b1",
+    "crates/database/tests/fixtures/operations_statistics_optimization/batch.rs": "b9190fc3ce927b78655ca8d8e683c0f5f60ca84c6b1a4038c29e5ed9f7ba9b5e",
+    "crates/database/src/statistics/summary.rs": "5ebd91e18f062604b0e6c98f102f414d584050f340591aa98362715f5effbc2d",
+    "crates/database/src/statistics/ingest_batch/accumulator.rs": "fef8a8abb503f375745369f9807d4c5ccb1d8d0998dc415c8f86363305151d67",
+    "crates/database/tests/fixtures/operations_statistics_optimization/money.rs": "16e973f2d1ec9b9a742ad774df2e8a4b5f450674e81fbdd931be064880f7117f",
+    "crates/database/src/statistics/operations_projection/money.rs": "e59f9ce9fc09a8550e1ae80173ff8e78e5390ad980c108f5274a4b34173cd54a",
+    "crates/database/tests/fixtures/operations_statistics_optimization/collection.rs": "adddd7b00aac89cce66ba94f435d49c0e914456a6fed877b778ef05afe274981",
+    "crates/database/src/statistics/ingest_batch/writer.rs": "de9a2f513933e19b376abb00abe4e2731439f27f272e687319e1d30500121f4e",
+    "crates/database/tests/fixtures/operations_statistics_optimization/dispatch.rs": "3117862cf0793697a17fbbff4f0f280a8e25d50b73519bfd0c31c84ec888daef",
+    "server/src/service/metrics/dispatch.rs": "dcb85df23b0e233af519e0665db8353956c02193ade2ef4c4c0e2d2bbb1dbc51",
+    "crates/database/tests/fixtures/operations_statistics_optimization/driver.rs": "d8b1b2c522acda7bce9e77450aa2dd04918eaf197caf5dd742be0e9c46cd4165",
+    "crates/database/tests/fixtures/operations_statistics_optimization/summary.rs": "c3b0ede1c3df06f9c5ef1783e527ad3a68d9bd8f45639651dd12566dbfc6dd43",
+    "crates/database/src/bootstrap/statistics_summary.rs": "ac72f288f129b17ba0f27450eca18516d09f9343a3b132c024144e46c323a4b3",
+    "crates/database/tests/fixtures/operations_statistics_optimization/activation.rs": "771ac714517bad6f157419a7a220fc0317e634eecffaffb3e0618b4afa7c7c30",
+    "crates/database/src/bootstrap/mod.rs": "824e49474f09060fa81fd24998c3d5ca35d064aefb01a82d87128ef3c89348dd",
+    "crates/database/src/terminal_v19.rs": "1edb8dba3140977c8bcf81c6c23ee060997b83b213d309e1671087953f61326b",
+    "crates/database/src/query_v2.rs": "ac2f614f381d69a3f82424fc1ab1676a3376e9ef3c7a4423e060ad8ad5b414bc",
+    "crates/database/tests/fixtures/operations_statistics_optimization/read_summary.rs": "3e9355ca1fa65a0fe8bf2d7617ca074495cebe815665e23862605c4759aa3fab",
+    "crates/database/src/statistics/operations_read/state.rs": "1a1a483f95713ca7dac85709ff79c0400ca786574f84a8d67e6b1d484768e396",
+    "crates/database/src/statistics/operations_read/snapshot.rs": "efd3d5c3fe2959d865fb22cd71fb14a12f16c429320599f1414d9a6888fbaf51",
+    "crates/database/tests/fixtures/operations_statistics_optimization/recovery_summary.rs": "34040d3f21e9c01652f3b5e29f971ad978b5790aac6c673e27579e46221d8d8f",
+    "crates/database/src/startup/connection.rs": "e4ac0e430712f68d259711f94c20e545fb55eb2f9c70a53bc5aa1ed134cc2267",
+    "crates/database/tests/fixtures/operations_statistics_optimization/combination.rs": "ac1a13d24015e902408115c96b6526dfee93eb1ef9910c5a7d87d8fdf3a47654",
+    "server/src/service/metrics/query_cache.rs": "7a918aeccdec2e89a3d8fa273dd910b3703b5775ce074dbcc9f257d6a1ac505a",
+    "server/src/service/metrics/query_cache_owned_reads_tests.rs": "342b1cf97185262728e7fd9f1ae9f1a9bef8c5048e17a9adea64713220ca52b8",
+    "server/src/service/metrics/operations.rs": "393af4159c86b55f4801ec7b5192504a0b3ea8fb6e557457898654f13a002e1b",
+    "server/src/service/metrics/dispatch_tests.rs": "7d4816f1b2d84b645288c157c14aced21ac4834a57a93570557426f7d3b87ec5",
+    "server/tests/pre1_operations_statistics_http.rs": "f6289750f76f14e63a3d3c9d75953c35cddeac8c01d47a6774de94d0a6579868",
+    "server/tests/pre1_user_console_http.rs": "1df7d6f98f01f6d37ab9e3fcc6839db35d393d1efcf94351d60d918f97880f23",
+    "server/tests/pre1_operations_runtime.rs": "e635497745a34783169e646a42733e966d5b1871b7f28fc005c1b56eb3e6ea3f",
+    "server/tests/lifecycle_process.rs": "78876931ccddd9945fffb78fd359ff0af1522e182467506473d9f3a634f8304b",
+    "server/src/service/lifecycle/supervision.rs": "67629ccda11a6ede035a3e6266c0e54da061f4ed8fefda4b86c0dce8f97a531e",
+    "docs/operations-statistics-task17-completion.json": "71674b11590b9e768073e909921d4ce1a89da11a91c0447b3d79ca56d2d1b277",
+    "docs/operations-statistics-task17-final-memory-comparison.json": "7b8b41d9f92ba4e1dd85c9c15368120eb538b647bcc9ebbfd817324a7f73c58f",
+    "docs/operations-statistics-choice1-validation.json": "90017aae2589f50f7b7e04fc533d4881fc79341d25f51b4710b8808af49dbf3f"
+  },
+  "audit_limits": {
+    "historical_PG_evidence": "Reused actual independent task checks; current Task18 corrections additionally covered by four exact PG cases and final default workspace. No claim all ignored cases rerun on final source.",
+    "performance": "Task17 measured immutable preTask18 binary. Small correctness test-boundary changes are separately verified; no additional performance certification.",
+    "million": "SKIPPED_NOT_REQUIRED",
+    "hundred_thousand": "NOT_RUN",
+    "release_capacity": "NOT_CERTIFIED",
+    "frontend_browser": "NOT_RUN_NO_FRONTEND_CHANGE"
+  },
+  "requirements_source_review_complete": true,
+  "default_workspace_second_attempt": [
+    {
+      "name": "fmt",
+      "command": [
+        "rtk",
+        "proxy",
+        "cargo",
+        "fmt",
+        "--all",
+        "--",
+        "--check"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 5.4,
+      "log": "/tmp/cyder-pre1-03-opt/task18-final-r2-plan-fmt.log",
+      "log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "results": [],
+      "source_sha256": {
+        "crates/database/src/statistics/ingest_batch.rs": "3dc220227e38129534f3d6e3e7bd061ae0f6a1b4be1a27bf1cc634fc3a6dd31b",
+        "crates/database/src/test_support.rs": "f8c329b22b2f759bbcce899206bcad87261251292cb0670ddbbbbdc899f7e966",
+        "crates/database/tests/fixtures/user_foundation_transition/mod.rs": "03739f37faa9659bd80a921f2c89bf331cf9d56a7ac41dd18e10ed1c353e0eb0",
+        "server/src/service/metrics/dispatch.rs": "dcb85df23b0e233af519e0665db8353956c02193ade2ef4c4c0e2d2bbb1dbc51",
+        "server/src/controller/statistics.rs": "8ef7d2629a5af59ca6bd34cab60a940037da65adf25be24fa7ea8fe813cd03c5",
+        "server/src/service/metrics/current_statistics_tests.rs": "3466e4920649e6b31280e35e7d61fb9d6ae9ba6ed03584b1383d21f1c176fb6d",
+        "server/src/service/metrics/service.rs": "13199f4dc59722890a8565d455d3e68da821f47ae5db429d9c052772c9993e5d",
+        "server/src/service/metrics/mod.rs": "b8f0e80f712f1d573ff0e27025989ee436410dbde35e4a28bfae8bfb06cd41a7",
+        "server/src/proxy/direct_execution_regression/images/accounting.rs": "849f5653d4cdf0a715380eaf02acadc6caf53a533519db1a9bede8a8e26e77bd",
+        "server/src/proxy/direct_execution_regression/images/r102_postgres.rs": "0d8c0ca5e79a68a80c5e1f1c00e5b50d81ec530f93974f786004d7485da20b6c"
+      },
+      "sources_unchanged_during_check": true,
+      "finished_at_utc": "2026-10-10T20:07:27.545689+00:00"
+    },
+    {
+      "name": "product-check",
+      "command": [
+        "rtk",
+        "proxy",
+        "cargo",
+        "check",
+        "--locked",
+        "-p",
+        "cyder-database",
+        "-p",
+        "cyder-api"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 72.02,
+      "log": "/tmp/cyder-pre1-03-opt/task18-final-r2-plan-product-check.log",
+      "log_sha256": "c466e7ca6b1e613d4e39f9fb1f7376a937e8436419dfeaf9a0730901bcd002c0",
+      "results": [],
+      "source_sha256": {
+        "crates/database/src/statistics/ingest_batch.rs": "3dc220227e38129534f3d6e3e7bd061ae0f6a1b4be1a27bf1cc634fc3a6dd31b",
+        "crates/database/src/test_support.rs": "f8c329b22b2f759bbcce899206bcad87261251292cb0670ddbbbbdc899f7e966",
+        "crates/database/tests/fixtures/user_foundation_transition/mod.rs": "03739f37faa9659bd80a921f2c89bf331cf9d56a7ac41dd18e10ed1c353e0eb0",
+        "server/src/service/metrics/dispatch.rs": "dcb85df23b0e233af519e0665db8353956c02193ade2ef4c4c0e2d2bbb1dbc51",
+        "server/src/controller/statistics.rs": "8ef7d2629a5af59ca6bd34cab60a940037da65adf25be24fa7ea8fe813cd03c5",
+        "server/src/service/metrics/current_statistics_tests.rs": "3466e4920649e6b31280e35e7d61fb9d6ae9ba6ed03584b1383d21f1c176fb6d",
+        "server/src/service/metrics/service.rs": "13199f4dc59722890a8565d455d3e68da821f47ae5db429d9c052772c9993e5d",
+        "server/src/service/metrics/mod.rs": "b8f0e80f712f1d573ff0e27025989ee436410dbde35e4a28bfae8bfb06cd41a7",
+        "server/src/proxy/direct_execution_regression/images/accounting.rs": "849f5653d4cdf0a715380eaf02acadc6caf53a533519db1a9bede8a8e26e77bd",
+        "server/src/proxy/direct_execution_regression/images/r102_postgres.rs": "0d8c0ca5e79a68a80c5e1f1c00e5b50d81ec530f93974f786004d7485da20b6c"
+      },
+      "sources_unchanged_during_check": true,
+      "finished_at_utc": "2026-10-10T20:08:39.562765+00:00"
+    },
+    {
+      "name": "default-workspace",
+      "command": [
+        "rtk",
+        "proxy",
+        "cargo",
+        "test",
+        "--locked",
+        "--workspace"
+      ],
+      "exit_code": 101,
+      "elapsed_seconds": 550.01,
+      "log": "/tmp/cyder-pre1-03-opt/task18-final-r2-plan-default-workspace.log",
+      "log_sha256": "0fe03caf8147b4db3251cab8bf86017e055dc0961e5a48d9aa29ddd43f011113",
+      "results": [
+        "test result: FAILED. 1546 passed; 2 failed; 51 ignored; 0 measured; 0 filtered out; finished in 397.56s"
+      ],
+      "source_sha256": {
+        "crates/database/src/statistics/ingest_batch.rs": "3dc220227e38129534f3d6e3e7bd061ae0f6a1b4be1a27bf1cc634fc3a6dd31b",
+        "crates/database/src/test_support.rs": "f8c329b22b2f759bbcce899206bcad87261251292cb0670ddbbbbdc899f7e966",
+        "crates/database/tests/fixtures/user_foundation_transition/mod.rs": "03739f37faa9659bd80a921f2c89bf331cf9d56a7ac41dd18e10ed1c353e0eb0",
+        "server/src/service/metrics/dispatch.rs": "dcb85df23b0e233af519e0665db8353956c02193ade2ef4c4c0e2d2bbb1dbc51",
+        "server/src/controller/statistics.rs": "8ef7d2629a5af59ca6bd34cab60a940037da65adf25be24fa7ea8fe813cd03c5",
+        "server/src/service/metrics/current_statistics_tests.rs": "3466e4920649e6b31280e35e7d61fb9d6ae9ba6ed03584b1383d21f1c176fb6d",
+        "server/src/service/metrics/service.rs": "13199f4dc59722890a8565d455d3e68da821f47ae5db429d9c052772c9993e5d",
+        "server/src/service/metrics/mod.rs": "b8f0e80f712f1d573ff0e27025989ee436410dbde35e4a28bfae8bfb06cd41a7",
+        "server/src/proxy/direct_execution_regression/images/accounting.rs": "849f5653d4cdf0a715380eaf02acadc6caf53a533519db1a9bede8a8e26e77bd",
+        "server/src/proxy/direct_execution_regression/images/r102_postgres.rs": "0d8c0ca5e79a68a80c5e1f1c00e5b50d81ec530f93974f786004d7485da20b6c"
+      },
+      "sources_unchanged_during_check": true,
+      "finished_at_utc": "2026-10-10T20:17:49.575667+00:00"
+    }
+  ],
+  "final_validation_strategy": "Per execution contract0.3, after failed final workspace rerun affected metrics subsystem and exact PG cancellation, then execute only all remaining workspace packages and api bin/integration/doc targets; retain original failures rather than claiming monolithic command exit0.",
+  "unchanged_identity_durability_snapshot_boundaries": {
+    "crates/database/src/terminal_v19.rs": "1edb8dba3140977c8bcf81c6c23ee060997b83b213d309e1671087953f61326b",
+    "crates/database/src/terminal_v20.rs": "67319979c2ccf180f5114ed6d4a4f98d9f65f11dfa765155c8e48268961b2130",
+    "crates/database/src/terminal_v19/lookup.rs": "1f8839ec56bcb22947b06e7d1427eff6323edd9ea249fa40271330863a4aa12f",
+    "crates/database/src/terminal_v19/statement.rs": "bf3cef3724daba5c91c1944c3dc4c1492b652b0bb791136c264e96e5e9161737",
+    "crates/database/src/statistics/operations_read/snapshot.rs": "efd3d5c3fe2959d865fb22cd71fb14a12f16c429320599f1414d9a6888fbaf51",
+    "crates/database/src/statistics/operations_read/history.rs": "14832143051410c63a54878ec41e7b55529d56b3b8b6ecb2b1b0dd98a8cc1d75",
+    "crates/database/src/statistics/recovery.rs": "bb312f5afe6bcc93975f3d2d8d33a51ef2a41e2d2aaf1255085d84728de836c6",
+    "crates/database/src/runtime/measurement.rs": "e5b77381e0d6d6b741abc1ab71eaf0a290adb5d2abc98b0818e095623fb694f6"
+  },
+  "verification_scope_contract": "Execution document0.3 permits rerunning affected parts after new changes/failure; preserve monolithic workspace failures and complete only impacted metrics plus all previously unrun targets, not repeated whole suites.",
+  "remaining_checks": "None; confirmation changes documentation/status only. No tests or performance work added.",
+  "official_completion_record": true,
+  "final_default_coverage_in_progress": {
+    "state": "COMPLETE",
+    "remaining_package_tests_passed": 1856,
+    "api_tests_passed": 63,
+    "default_targets_still_pending": []
+  },
+  "verification_raw": {
+    "path": "docs/operations-statistics-task18-verification-raw.json.gz",
+    "sha256": "202914dc60cf345d535f0f0bf9e5eb3405b19677c6226533f55825a7de3858f4",
+    "records": 72,
+    "uncompressed_bytes": 6657357
+  },
+  "final_checks": [
+    {
+      "name": "fmt",
+      "command": [
+        "rtk",
+        "proxy",
+        "cargo",
+        "fmt",
+        "--all",
+        "--",
+        "--check"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 5.4,
+      "log": "/tmp/cyder-pre1-03-opt/task18-final-continuation-plan-fmt.log",
+      "log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "results": [],
+      "source_sha256": {
+        "crates/database/src/statistics/ingest_batch.rs": "3dc220227e38129534f3d6e3e7bd061ae0f6a1b4be1a27bf1cc634fc3a6dd31b",
+        "crates/database/src/test_support.rs": "f8c329b22b2f759bbcce899206bcad87261251292cb0670ddbbbbdc899f7e966",
+        "crates/database/tests/fixtures/user_foundation_transition/mod.rs": "03739f37faa9659bd80a921f2c89bf331cf9d56a7ac41dd18e10ed1c353e0eb0",
+        "server/src/service/metrics/dispatch.rs": "dcb85df23b0e233af519e0665db8353956c02193ade2ef4c4c0e2d2bbb1dbc51",
+        "server/src/controller/statistics.rs": "8ef7d2629a5af59ca6bd34cab60a940037da65adf25be24fa7ea8fe813cd03c5",
+        "server/src/service/metrics/current_statistics_tests.rs": "3466e4920649e6b31280e35e7d61fb9d6ae9ba6ed03584b1383d21f1c176fb6d",
+        "server/src/service/metrics/service.rs": "13199f4dc59722890a8565d455d3e68da821f47ae5db429d9c052772c9993e5d",
+        "server/src/service/metrics/mod.rs": "b8f0e80f712f1d573ff0e27025989ee436410dbde35e4a28bfae8bfb06cd41a7",
+        "server/src/proxy/direct_execution_regression/images/accounting.rs": "849f5653d4cdf0a715380eaf02acadc6caf53a533519db1a9bede8a8e26e77bd",
+        "server/src/proxy/direct_execution_regression/images/r102_postgres.rs": "0d8c0ca5e79a68a80c5e1f1c00e5b50d81ec530f93974f786004d7485da20b6c",
+        "server/src/service/metrics/dispatch_tests.rs": "7d4816f1b2d84b645288c157c14aced21ac4834a57a93570557426f7d3b87ec5",
+        "server/src/service/metrics/operations.rs": "393af4159c86b55f4801ec7b5192504a0b3ea8fb6e557457898654f13a002e1b"
+      },
+      "sources_unchanged_during_check": true,
+      "finished_at_utc": "2026-10-10T20:19:10.763181+00:00"
+    },
+    {
+      "name": "failed-exact-1",
+      "command": [
+        "rtk",
+        "proxy",
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "cyder-api",
+        "--lib",
+        "service::metrics::dispatch::tests::cancelled_tick_keeps_gate_until_envelope_drains_and_restart_recovers",
+        "--",
+        "--exact"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 200.49,
+      "log": "/tmp/cyder-pre1-03-opt/task18-final-continuation-plan-failed-exact-1.log",
+      "log_sha256": "1d927d5cfa971f7cee6a82cf1684bf49958f5a443d9d6db2250a3ebfb69f9c4e",
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1598 filtered out; finished in 0.71s"
+      ],
+      "source_sha256": {
+        "crates/database/src/statistics/ingest_batch.rs": "3dc220227e38129534f3d6e3e7bd061ae0f6a1b4be1a27bf1cc634fc3a6dd31b",
+        "crates/database/src/test_support.rs": "f8c329b22b2f759bbcce899206bcad87261251292cb0670ddbbbbdc899f7e966",
+        "crates/database/tests/fixtures/user_foundation_transition/mod.rs": "03739f37faa9659bd80a921f2c89bf331cf9d56a7ac41dd18e10ed1c353e0eb0",
+        "server/src/service/metrics/dispatch.rs": "dcb85df23b0e233af519e0665db8353956c02193ade2ef4c4c0e2d2bbb1dbc51",
+        "server/src/controller/statistics.rs": "8ef7d2629a5af59ca6bd34cab60a940037da65adf25be24fa7ea8fe813cd03c5",
+        "server/src/service/metrics/current_statistics_tests.rs": "3466e4920649e6b31280e35e7d61fb9d6ae9ba6ed03584b1383d21f1c176fb6d",
+        "server/src/service/metrics/service.rs": "13199f4dc59722890a8565d455d3e68da821f47ae5db429d9c052772c9993e5d",
+        "server/src/service/metrics/mod.rs": "b8f0e80f712f1d573ff0e27025989ee436410dbde35e4a28bfae8bfb06cd41a7",
+        "server/src/proxy/direct_execution_regression/images/accounting.rs": "849f5653d4cdf0a715380eaf02acadc6caf53a533519db1a9bede8a8e26e77bd",
+        "server/src/proxy/direct_execution_regression/images/r102_postgres.rs": "0d8c0ca5e79a68a80c5e1f1c00e5b50d81ec530f93974f786004d7485da20b6c",
+        "server/src/service/metrics/dispatch_tests.rs": "7d4816f1b2d84b645288c157c14aced21ac4834a57a93570557426f7d3b87ec5",
+        "server/src/service/metrics/operations.rs": "393af4159c86b55f4801ec7b5192504a0b3ea8fb6e557457898654f13a002e1b"
+      },
+      "sources_unchanged_during_check": true,
+      "finished_at_utc": "2026-10-10T20:22:31.256923+00:00"
+    },
+    {
+      "name": "failed-exact-2",
+      "command": [
+        "rtk",
+        "proxy",
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "cyder-api",
+        "--lib",
+        "service::metrics::operations::tests::operations_page_and_options_use_the_existing_two_slot_cache_with_other_reads",
+        "--",
+        "--exact"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 1.0,
+      "log": "/tmp/cyder-pre1-03-opt/task18-final-continuation-plan-failed-exact-2.log",
+      "log_sha256": "923c254e07946581c70c30244e936f04ae0420dfcb55722613ef7d874487b1fd",
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1598 filtered out; finished in 0.78s"
+      ],
+      "source_sha256": {
+        "crates/database/src/statistics/ingest_batch.rs": "3dc220227e38129534f3d6e3e7bd061ae0f6a1b4be1a27bf1cc634fc3a6dd31b",
+        "crates/database/src/test_support.rs": "f8c329b22b2f759bbcce899206bcad87261251292cb0670ddbbbbdc899f7e966",
+        "crates/database/tests/fixtures/user_foundation_transition/mod.rs": "03739f37faa9659bd80a921f2c89bf331cf9d56a7ac41dd18e10ed1c353e0eb0",
+        "server/src/service/metrics/dispatch.rs": "dcb85df23b0e233af519e0665db8353956c02193ade2ef4c4c0e2d2bbb1dbc51",
+        "server/src/controller/statistics.rs": "8ef7d2629a5af59ca6bd34cab60a940037da65adf25be24fa7ea8fe813cd03c5",
+        "server/src/service/metrics/current_statistics_tests.rs": "3466e4920649e6b31280e35e7d61fb9d6ae9ba6ed03584b1383d21f1c176fb6d",
+        "server/src/service/metrics/service.rs": "13199f4dc59722890a8565d455d3e68da821f47ae5db429d9c052772c9993e5d",
+        "server/src/service/metrics/mod.rs": "b8f0e80f712f1d573ff0e27025989ee436410dbde35e4a28bfae8bfb06cd41a7",
+        "server/src/proxy/direct_execution_regression/images/accounting.rs": "849f5653d4cdf0a715380eaf02acadc6caf53a533519db1a9bede8a8e26e77bd",
+        "server/src/proxy/direct_execution_regression/images/r102_postgres.rs": "0d8c0ca5e79a68a80c5e1f1c00e5b50d81ec530f93974f786004d7485da20b6c",
+        "server/src/service/metrics/dispatch_tests.rs": "7d4816f1b2d84b645288c157c14aced21ac4834a57a93570557426f7d3b87ec5",
+        "server/src/service/metrics/operations.rs": "393af4159c86b55f4801ec7b5192504a0b3ea8fb6e557457898654f13a002e1b"
+      },
+      "sources_unchanged_during_check": true,
+      "finished_at_utc": "2026-10-10T20:22:32.260813+00:00"
+    },
+    {
+      "name": "metrics",
+      "command": [
+        "rtk",
+        "proxy",
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "cyder-api",
+        "--lib",
+        "service::metrics::"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 7.54,
+      "log": "/tmp/cyder-pre1-03-opt/task18-final-continuation-plan-metrics.log",
+      "log_sha256": "ad7506631c8317a8e5518d3b6c4040c32ebfb0f6cde3fb7f294053e20c5d132e",
+      "results": [
+        "test result: ok. 46 passed; 0 failed; 2 ignored; 0 measured; 1551 filtered out; finished in 7.31s"
+      ],
+      "source_sha256": {
+        "crates/database/src/statistics/ingest_batch.rs": "3dc220227e38129534f3d6e3e7bd061ae0f6a1b4be1a27bf1cc634fc3a6dd31b",
+        "crates/database/src/test_support.rs": "f8c329b22b2f759bbcce899206bcad87261251292cb0670ddbbbbdc899f7e966",
+        "crates/database/tests/fixtures/user_foundation_transition/mod.rs": "03739f37faa9659bd80a921f2c89bf331cf9d56a7ac41dd18e10ed1c353e0eb0",
+        "server/src/service/metrics/dispatch.rs": "dcb85df23b0e233af519e0665db8353956c02193ade2ef4c4c0e2d2bbb1dbc51",
+        "server/src/controller/statistics.rs": "8ef7d2629a5af59ca6bd34cab60a940037da65adf25be24fa7ea8fe813cd03c5",
+        "server/src/service/metrics/current_statistics_tests.rs": "3466e4920649e6b31280e35e7d61fb9d6ae9ba6ed03584b1383d21f1c176fb6d",
+        "server/src/service/metrics/service.rs": "13199f4dc59722890a8565d455d3e68da821f47ae5db429d9c052772c9993e5d",
+        "server/src/service/metrics/mod.rs": "b8f0e80f712f1d573ff0e27025989ee436410dbde35e4a28bfae8bfb06cd41a7",
+        "server/src/proxy/direct_execution_regression/images/accounting.rs": "849f5653d4cdf0a715380eaf02acadc6caf53a533519db1a9bede8a8e26e77bd",
+        "server/src/proxy/direct_execution_regression/images/r102_postgres.rs": "0d8c0ca5e79a68a80c5e1f1c00e5b50d81ec530f93974f786004d7485da20b6c",
+        "server/src/service/metrics/dispatch_tests.rs": "7d4816f1b2d84b645288c157c14aced21ac4834a57a93570557426f7d3b87ec5",
+        "server/src/service/metrics/operations.rs": "393af4159c86b55f4801ec7b5192504a0b3ea8fb6e557457898654f13a002e1b"
+      },
+      "sources_unchanged_during_check": true,
+      "finished_at_utc": "2026-10-10T20:22:39.800841+00:00"
+    },
+    {
+      "name": "pg-cancel",
+      "command": [
+        "rtk",
+        "proxy",
+        "python3",
+        "/tmp/cyder-pre1-03-opt/run_task18_pg.py",
+        "cyder_pre1_operations_statistics_optimization_test",
+        "--raw",
+        "test",
+        "--locked",
+        "-p",
+        "cyder-api",
+        "--lib",
+        "service::metrics::dispatch::tests::postgres17_dispatch_service_cancel_restart",
+        "--",
+        "--ignored",
+        "--exact"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 1.69,
+      "log": "/tmp/cyder-pre1-03-opt/task18-final-continuation-plan-pg-cancel.log",
+      "log_sha256": "74a1490cea85f0071bffc8a2f7a30f92b1cd96ddd246f08b74c00d13bf3e1bbf",
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1598 filtered out; finished in 1.39s"
+      ],
+      "source_sha256": {
+        "crates/database/src/statistics/ingest_batch.rs": "3dc220227e38129534f3d6e3e7bd061ae0f6a1b4be1a27bf1cc634fc3a6dd31b",
+        "crates/database/src/test_support.rs": "f8c329b22b2f759bbcce899206bcad87261251292cb0670ddbbbbdc899f7e966",
+        "crates/database/tests/fixtures/user_foundation_transition/mod.rs": "03739f37faa9659bd80a921f2c89bf331cf9d56a7ac41dd18e10ed1c353e0eb0",
+        "server/src/service/metrics/dispatch.rs": "dcb85df23b0e233af519e0665db8353956c02193ade2ef4c4c0e2d2bbb1dbc51",
+        "server/src/controller/statistics.rs": "8ef7d2629a5af59ca6bd34cab60a940037da65adf25be24fa7ea8fe813cd03c5",
+        "server/src/service/metrics/current_statistics_tests.rs": "3466e4920649e6b31280e35e7d61fb9d6ae9ba6ed03584b1383d21f1c176fb6d",
+        "server/src/service/metrics/service.rs": "13199f4dc59722890a8565d455d3e68da821f47ae5db429d9c052772c9993e5d",
+        "server/src/service/metrics/mod.rs": "b8f0e80f712f1d573ff0e27025989ee436410dbde35e4a28bfae8bfb06cd41a7",
+        "server/src/proxy/direct_execution_regression/images/accounting.rs": "849f5653d4cdf0a715380eaf02acadc6caf53a533519db1a9bede8a8e26e77bd",
+        "server/src/proxy/direct_execution_regression/images/r102_postgres.rs": "0d8c0ca5e79a68a80c5e1f1c00e5b50d81ec530f93974f786004d7485da20b6c",
+        "server/src/service/metrics/dispatch_tests.rs": "7d4816f1b2d84b645288c157c14aced21ac4834a57a93570557426f7d3b87ec5",
+        "server/src/service/metrics/operations.rs": "393af4159c86b55f4801ec7b5192504a0b3ea8fb6e557457898654f13a002e1b"
+      },
+      "sources_unchanged_during_check": true,
+      "finished_at_utc": "2026-10-10T20:22:41.488140+00:00"
+    },
+    {
+      "name": "remaining-workspace",
+      "command": [
+        "rtk",
+        "proxy",
+        "cargo",
+        "test",
+        "--locked",
+        "--workspace",
+        "--exclude",
+        "cyder-api"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 1458.44,
+      "log": "/tmp/cyder-pre1-03-opt/task18-final-continuation-plan-remaining-workspace.log",
+      "log_sha256": "21fdae7b96a66066b831d6dcb1763ccc94ba7b3bbf755f5c30b204732da0443b",
+      "results": [
+        "test result: ok. 162 passed; 0 failed; 13 ignored; 0 measured; 0 filtered out; finished in 40.70s",
+        "test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1.10s",
+        "test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.99s",
+        "test result: ok. 4 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.92s",
+        "test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.36s",
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s",
+        "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 23.50s",
+        "test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+        "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.64s",
+        "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.89s",
+        "test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+        "test result: ok. 15 passed; 0 failed; 15 ignored; 0 measured; 0 filtered out; finished in 19.28s",
+        "test result: ok. 24 passed; 0 failed; 24 ignored; 0 measured; 0 filtered out; finished in 19.38s",
+        "test result: ok. 31 passed; 0 failed; 15 ignored; 0 measured; 0 filtered out; finished in 232.80s",
+        "test result: ok. 49 passed; 0 failed; 63 ignored; 0 measured; 0 filtered out; finished in 630.14s",
+        "test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+        "test result: ok. 5 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 1.59s",
+        "test result: ok. 15 passed; 0 failed; 15 ignored; 0 measured; 0 filtered out; finished in 71.02s",
+        "test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+        "test result: ok. 7 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 79.59s",
+        "test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+        "test result: ok. 15 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 2.58s",
+        "test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+        "test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+        "test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+        "test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.25s",
+        "test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+        "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.68s",
+        "test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.17s",
+        "test result: ok. 0 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+        "test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.59s",
+        "test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.72s",
+        "test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.45s",
+        "test result: ok. 2 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 6.52s",
+        "test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.52s",
+        "test result: ok. 2 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 1.58s",
+        "test result: ok. 7 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 5.75s",
+        "test result: ok. 8 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 1.84s",
+        "test result: ok. 5 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 1.76s",
+        "test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.14s",
+        "test result: ok. 4 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 1.24s",
+        "test result: ok. 2 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 1.21s",
+        "test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.80s",
+        "test result: ok. 4 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 7.35s",
+        "test result: ok. 3 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 1.76s",
+        "test result: ok. 2 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 7.40s",
+        "test result: ok. 4 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 9.88s",
+        "test result: ok. 5 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 15.95s",
+        "test result: ok. 2 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 4.72s",
+        "test result: ok. 3 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 3.86s",
+        "test result: ok. 614 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.15s",
+        "test result: ok. 43 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.37s",
+        "test result: ok. 780 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.21s",
+        "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+        "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s",
+        "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+        "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+      ],
+      "source_sha256": {
+        "crates/database/src/statistics/ingest_batch.rs": "3dc220227e38129534f3d6e3e7bd061ae0f6a1b4be1a27bf1cc634fc3a6dd31b",
+        "crates/database/src/test_support.rs": "f8c329b22b2f759bbcce899206bcad87261251292cb0670ddbbbbdc899f7e966",
+        "crates/database/tests/fixtures/user_foundation_transition/mod.rs": "03739f37faa9659bd80a921f2c89bf331cf9d56a7ac41dd18e10ed1c353e0eb0",
+        "server/src/service/metrics/dispatch.rs": "dcb85df23b0e233af519e0665db8353956c02193ade2ef4c4c0e2d2bbb1dbc51",
+        "server/src/controller/statistics.rs": "8ef7d2629a5af59ca6bd34cab60a940037da65adf25be24fa7ea8fe813cd03c5",
+        "server/src/service/metrics/current_statistics_tests.rs": "3466e4920649e6b31280e35e7d61fb9d6ae9ba6ed03584b1383d21f1c176fb6d",
+        "server/src/service/metrics/service.rs": "13199f4dc59722890a8565d455d3e68da821f47ae5db429d9c052772c9993e5d",
+        "server/src/service/metrics/mod.rs": "b8f0e80f712f1d573ff0e27025989ee436410dbde35e4a28bfae8bfb06cd41a7",
+        "server/src/proxy/direct_execution_regression/images/accounting.rs": "849f5653d4cdf0a715380eaf02acadc6caf53a533519db1a9bede8a8e26e77bd",
+        "server/src/proxy/direct_execution_regression/images/r102_postgres.rs": "0d8c0ca5e79a68a80c5e1f1c00e5b50d81ec530f93974f786004d7485da20b6c",
+        "server/src/service/metrics/dispatch_tests.rs": "7d4816f1b2d84b645288c157c14aced21ac4834a57a93570557426f7d3b87ec5",
+        "server/src/service/metrics/operations.rs": "393af4159c86b55f4801ec7b5192504a0b3ea8fb6e557457898654f13a002e1b"
+      },
+      "sources_unchanged_during_check": true,
+      "finished_at_utc": "2026-10-10T20:46:59.927447+00:00"
+    },
+    {
+      "name": "fmt",
+      "command": [
+        "rtk",
+        "proxy",
+        "cargo",
+        "fmt",
+        "--all",
+        "--",
+        "--check"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 5.43,
+      "log": "/tmp/cyder-pre1-03-opt/task18-final-api-resume-plan-fmt.log",
+      "log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "results": [],
+      "source_sha256": {
+        "crates/database/src/statistics/ingest_batch.rs": "3dc220227e38129534f3d6e3e7bd061ae0f6a1b4be1a27bf1cc634fc3a6dd31b",
+        "crates/database/src/test_support.rs": "f8c329b22b2f759bbcce899206bcad87261251292cb0670ddbbbbdc899f7e966",
+        "crates/database/tests/fixtures/user_foundation_transition/mod.rs": "03739f37faa9659bd80a921f2c89bf331cf9d56a7ac41dd18e10ed1c353e0eb0",
+        "server/src/service/metrics/dispatch.rs": "dcb85df23b0e233af519e0665db8353956c02193ade2ef4c4c0e2d2bbb1dbc51",
+        "server/src/controller/statistics.rs": "8ef7d2629a5af59ca6bd34cab60a940037da65adf25be24fa7ea8fe813cd03c5",
+        "server/src/service/metrics/current_statistics_tests.rs": "3466e4920649e6b31280e35e7d61fb9d6ae9ba6ed03584b1383d21f1c176fb6d",
+        "server/src/service/metrics/service.rs": "13199f4dc59722890a8565d455d3e68da821f47ae5db429d9c052772c9993e5d",
+        "server/src/service/metrics/mod.rs": "b8f0e80f712f1d573ff0e27025989ee436410dbde35e4a28bfae8bfb06cd41a7",
+        "server/src/proxy/direct_execution_regression/images/accounting.rs": "849f5653d4cdf0a715380eaf02acadc6caf53a533519db1a9bede8a8e26e77bd",
+        "server/src/proxy/direct_execution_regression/images/r102_postgres.rs": "0d8c0ca5e79a68a80c5e1f1c00e5b50d81ec530f93974f786004d7485da20b6c",
+        "server/src/service/metrics/dispatch_tests.rs": "7d4816f1b2d84b645288c157c14aced21ac4834a57a93570557426f7d3b87ec5",
+        "server/src/service/metrics/operations.rs": "393af4159c86b55f4801ec7b5192504a0b3ea8fb6e557457898654f13a002e1b",
+        "server/tests/pre1_user_console_http.rs": "1df7d6f98f01f6d37ab9e3fcc6839db35d393d1efcf94351d60d918f97880f23"
+      },
+      "sources_unchanged_during_check": true,
+      "finished_at_utc": "2026-10-10T20:54:59.631735+00:00"
+    },
+    {
+      "name": "console-exact",
+      "command": [
+        "rtk",
+        "proxy",
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "cyder-api",
+        "--test",
+        "pre1_user_console_http",
+        "production_management_operation_matrix_and_member_selector",
+        "--",
+        "--exact"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 57.44,
+      "log": "/tmp/cyder-pre1-03-opt/task18-final-api-resume-plan-console-exact.log",
+      "log_sha256": "f5abf7fb84f62b01b4f5515531621ac58cd7dec049bf5bb08f4a000e15b4fd79",
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 51.19s"
+      ],
+      "source_sha256": {
+        "crates/database/src/statistics/ingest_batch.rs": "3dc220227e38129534f3d6e3e7bd061ae0f6a1b4be1a27bf1cc634fc3a6dd31b",
+        "crates/database/src/test_support.rs": "f8c329b22b2f759bbcce899206bcad87261251292cb0670ddbbbbdc899f7e966",
+        "crates/database/tests/fixtures/user_foundation_transition/mod.rs": "03739f37faa9659bd80a921f2c89bf331cf9d56a7ac41dd18e10ed1c353e0eb0",
+        "server/src/service/metrics/dispatch.rs": "dcb85df23b0e233af519e0665db8353956c02193ade2ef4c4c0e2d2bbb1dbc51",
+        "server/src/controller/statistics.rs": "8ef7d2629a5af59ca6bd34cab60a940037da65adf25be24fa7ea8fe813cd03c5",
+        "server/src/service/metrics/current_statistics_tests.rs": "3466e4920649e6b31280e35e7d61fb9d6ae9ba6ed03584b1383d21f1c176fb6d",
+        "server/src/service/metrics/service.rs": "13199f4dc59722890a8565d455d3e68da821f47ae5db429d9c052772c9993e5d",
+        "server/src/service/metrics/mod.rs": "b8f0e80f712f1d573ff0e27025989ee436410dbde35e4a28bfae8bfb06cd41a7",
+        "server/src/proxy/direct_execution_regression/images/accounting.rs": "849f5653d4cdf0a715380eaf02acadc6caf53a533519db1a9bede8a8e26e77bd",
+        "server/src/proxy/direct_execution_regression/images/r102_postgres.rs": "0d8c0ca5e79a68a80c5e1f1c00e5b50d81ec530f93974f786004d7485da20b6c",
+        "server/src/service/metrics/dispatch_tests.rs": "7d4816f1b2d84b645288c157c14aced21ac4834a57a93570557426f7d3b87ec5",
+        "server/src/service/metrics/operations.rs": "393af4159c86b55f4801ec7b5192504a0b3ea8fb6e557457898654f13a002e1b",
+        "server/tests/pre1_user_console_http.rs": "1df7d6f98f01f6d37ab9e3fcc6839db35d393d1efcf94351d60d918f97880f23"
+      },
+      "sources_unchanged_during_check": true,
+      "finished_at_utc": "2026-10-10T20:55:57.072466+00:00"
+    },
+    {
+      "name": "remaining-api",
+      "command": [
+        "rtk",
+        "proxy",
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "cyder-api",
+        "--test",
+        "pre1_user_totp_http",
+        "--test",
+        "sensitive_content_proxy",
+        "--test",
+        "user_console_http",
+        "--test",
+        "user_login_browser_fixture",
+        "--test",
+        "user_login_http"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 199.22,
+      "log": "/tmp/cyder-pre1-03-opt/task18-final-api-resume-plan-remaining-api.log",
+      "log_sha256": "a683fe989f2f9256d41213ae73d43e7ccfe31db4c7cc7b84936fdd5d9f34cadc",
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 152.35s",
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 25.87s",
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.32s",
+        "test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.41s"
+      ],
+      "source_sha256": {
+        "crates/database/src/statistics/ingest_batch.rs": "3dc220227e38129534f3d6e3e7bd061ae0f6a1b4be1a27bf1cc634fc3a6dd31b",
+        "crates/database/src/test_support.rs": "f8c329b22b2f759bbcce899206bcad87261251292cb0670ddbbbbdc899f7e966",
+        "crates/database/tests/fixtures/user_foundation_transition/mod.rs": "03739f37faa9659bd80a921f2c89bf331cf9d56a7ac41dd18e10ed1c353e0eb0",
+        "server/src/service/metrics/dispatch.rs": "dcb85df23b0e233af519e0665db8353956c02193ade2ef4c4c0e2d2bbb1dbc51",
+        "server/src/controller/statistics.rs": "8ef7d2629a5af59ca6bd34cab60a940037da65adf25be24fa7ea8fe813cd03c5",
+        "server/src/service/metrics/current_statistics_tests.rs": "3466e4920649e6b31280e35e7d61fb9d6ae9ba6ed03584b1383d21f1c176fb6d",
+        "server/src/service/metrics/service.rs": "13199f4dc59722890a8565d455d3e68da821f47ae5db429d9c052772c9993e5d",
+        "server/src/service/metrics/mod.rs": "b8f0e80f712f1d573ff0e27025989ee436410dbde35e4a28bfae8bfb06cd41a7",
+        "server/src/proxy/direct_execution_regression/images/accounting.rs": "849f5653d4cdf0a715380eaf02acadc6caf53a533519db1a9bede8a8e26e77bd",
+        "server/src/proxy/direct_execution_regression/images/r102_postgres.rs": "0d8c0ca5e79a68a80c5e1f1c00e5b50d81ec530f93974f786004d7485da20b6c",
+        "server/src/service/metrics/dispatch_tests.rs": "7d4816f1b2d84b645288c157c14aced21ac4834a57a93570557426f7d3b87ec5",
+        "server/src/service/metrics/operations.rs": "393af4159c86b55f4801ec7b5192504a0b3ea8fb6e557457898654f13a002e1b",
+        "server/tests/pre1_user_console_http.rs": "1df7d6f98f01f6d37ab9e3fcc6839db35d393d1efcf94351d60d918f97880f23"
+      },
+      "sources_unchanged_during_check": true,
+      "finished_at_utc": "2026-10-10T20:59:16.297808+00:00"
+    },
+    {
+      "name": "api-doc",
+      "command": [
+        "rtk",
+        "proxy",
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "cyder-api",
+        "--doc"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 1.46,
+      "log": "/tmp/cyder-pre1-03-opt/task18-final-api-resume-plan-api-doc.log",
+      "log_sha256": "e1f362dfb0f54238c06bf46fe8773696472ebe9bc737453724bac1a3fd2e6328",
+      "results": [
+        "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+      ],
+      "source_sha256": {
+        "crates/database/src/statistics/ingest_batch.rs": "3dc220227e38129534f3d6e3e7bd061ae0f6a1b4be1a27bf1cc634fc3a6dd31b",
+        "crates/database/src/test_support.rs": "f8c329b22b2f759bbcce899206bcad87261251292cb0670ddbbbbdc899f7e966",
+        "crates/database/tests/fixtures/user_foundation_transition/mod.rs": "03739f37faa9659bd80a921f2c89bf331cf9d56a7ac41dd18e10ed1c353e0eb0",
+        "server/src/service/metrics/dispatch.rs": "dcb85df23b0e233af519e0665db8353956c02193ade2ef4c4c0e2d2bbb1dbc51",
+        "server/src/controller/statistics.rs": "8ef7d2629a5af59ca6bd34cab60a940037da65adf25be24fa7ea8fe813cd03c5",
+        "server/src/service/metrics/current_statistics_tests.rs": "3466e4920649e6b31280e35e7d61fb9d6ae9ba6ed03584b1383d21f1c176fb6d",
+        "server/src/service/metrics/service.rs": "13199f4dc59722890a8565d455d3e68da821f47ae5db429d9c052772c9993e5d",
+        "server/src/service/metrics/mod.rs": "b8f0e80f712f1d573ff0e27025989ee436410dbde35e4a28bfae8bfb06cd41a7",
+        "server/src/proxy/direct_execution_regression/images/accounting.rs": "849f5653d4cdf0a715380eaf02acadc6caf53a533519db1a9bede8a8e26e77bd",
+        "server/src/proxy/direct_execution_regression/images/r102_postgres.rs": "0d8c0ca5e79a68a80c5e1f1c00e5b50d81ec530f93974f786004d7485da20b6c",
+        "server/src/service/metrics/dispatch_tests.rs": "7d4816f1b2d84b645288c157c14aced21ac4834a57a93570557426f7d3b87ec5",
+        "server/src/service/metrics/operations.rs": "393af4159c86b55f4801ec7b5192504a0b3ea8fb6e557457898654f13a002e1b",
+        "server/tests/pre1_user_console_http.rs": "1df7d6f98f01f6d37ab9e3fcc6839db35d393d1efcf94351d60d918f97880f23"
+      },
+      "sources_unchanged_during_check": true,
+      "finished_at_utc": "2026-10-10T20:59:17.755646+00:00"
+    },
+    {
+      "name": "product-check",
+      "command": [
+        "rtk",
+        "proxy",
+        "cargo",
+        "check",
+        "--locked",
+        "-p",
+        "cyder-database",
+        "-p",
+        "cyder-api"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 12.57,
+      "log": "/tmp/cyder-pre1-03-opt/task18-final-api-resume-plan-product-check.log",
+      "log_sha256": "abe31f6db69f792f6168e247e60eb9fc6a7f04d95c31578cfdb586e1ae111453",
+      "results": [],
+      "source_sha256": {
+        "crates/database/src/statistics/ingest_batch.rs": "3dc220227e38129534f3d6e3e7bd061ae0f6a1b4be1a27bf1cc634fc3a6dd31b",
+        "crates/database/src/test_support.rs": "f8c329b22b2f759bbcce899206bcad87261251292cb0670ddbbbbdc899f7e966",
+        "crates/database/tests/fixtures/user_foundation_transition/mod.rs": "03739f37faa9659bd80a921f2c89bf331cf9d56a7ac41dd18e10ed1c353e0eb0",
+        "server/src/service/metrics/dispatch.rs": "dcb85df23b0e233af519e0665db8353956c02193ade2ef4c4c0e2d2bbb1dbc51",
+        "server/src/controller/statistics.rs": "8ef7d2629a5af59ca6bd34cab60a940037da65adf25be24fa7ea8fe813cd03c5",
+        "server/src/service/metrics/current_statistics_tests.rs": "3466e4920649e6b31280e35e7d61fb9d6ae9ba6ed03584b1383d21f1c176fb6d",
+        "server/src/service/metrics/service.rs": "13199f4dc59722890a8565d455d3e68da821f47ae5db429d9c052772c9993e5d",
+        "server/src/service/metrics/mod.rs": "b8f0e80f712f1d573ff0e27025989ee436410dbde35e4a28bfae8bfb06cd41a7",
+        "server/src/proxy/direct_execution_regression/images/accounting.rs": "849f5653d4cdf0a715380eaf02acadc6caf53a533519db1a9bede8a8e26e77bd",
+        "server/src/proxy/direct_execution_regression/images/r102_postgres.rs": "0d8c0ca5e79a68a80c5e1f1c00e5b50d81ec530f93974f786004d7485da20b6c",
+        "server/src/service/metrics/dispatch_tests.rs": "7d4816f1b2d84b645288c157c14aced21ac4834a57a93570557426f7d3b87ec5",
+        "server/src/service/metrics/operations.rs": "393af4159c86b55f4801ec7b5192504a0b3ea8fb6e557457898654f13a002e1b",
+        "server/tests/pre1_user_console_http.rs": "1df7d6f98f01f6d37ab9e3fcc6839db35d393d1efcf94351d60d918f97880f23"
+      },
+      "sources_unchanged_during_check": true,
+      "finished_at_utc": "2026-10-10T20:59:30.326927+00:00"
+    },
+    {
+      "name": "log-lint",
+      "command": [
+        "rtk",
+        "proxy",
+        "cargo",
+        "run",
+        "--locked",
+        "-p",
+        "cyder-api",
+        "--bin",
+        "log_lint"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 149.32,
+      "log": "/tmp/cyder-pre1-03-opt/task18-final-api-resume-plan-log-lint.log",
+      "log_sha256": "b04ce2430f5cd5bd6296e54172372554d112b72a96e637cefc417a1e876d9957",
+      "results": [],
+      "source_sha256": {
+        "crates/database/src/statistics/ingest_batch.rs": "3dc220227e38129534f3d6e3e7bd061ae0f6a1b4be1a27bf1cc634fc3a6dd31b",
+        "crates/database/src/test_support.rs": "f8c329b22b2f759bbcce899206bcad87261251292cb0670ddbbbbdc899f7e966",
+        "crates/database/tests/fixtures/user_foundation_transition/mod.rs": "03739f37faa9659bd80a921f2c89bf331cf9d56a7ac41dd18e10ed1c353e0eb0",
+        "server/src/service/metrics/dispatch.rs": "dcb85df23b0e233af519e0665db8353956c02193ade2ef4c4c0e2d2bbb1dbc51",
+        "server/src/controller/statistics.rs": "8ef7d2629a5af59ca6bd34cab60a940037da65adf25be24fa7ea8fe813cd03c5",
+        "server/src/service/metrics/current_statistics_tests.rs": "3466e4920649e6b31280e35e7d61fb9d6ae9ba6ed03584b1383d21f1c176fb6d",
+        "server/src/service/metrics/service.rs": "13199f4dc59722890a8565d455d3e68da821f47ae5db429d9c052772c9993e5d",
+        "server/src/service/metrics/mod.rs": "b8f0e80f712f1d573ff0e27025989ee436410dbde35e4a28bfae8bfb06cd41a7",
+        "server/src/proxy/direct_execution_regression/images/accounting.rs": "849f5653d4cdf0a715380eaf02acadc6caf53a533519db1a9bede8a8e26e77bd",
+        "server/src/proxy/direct_execution_regression/images/r102_postgres.rs": "0d8c0ca5e79a68a80c5e1f1c00e5b50d81ec530f93974f786004d7485da20b6c",
+        "server/src/service/metrics/dispatch_tests.rs": "7d4816f1b2d84b645288c157c14aced21ac4834a57a93570557426f7d3b87ec5",
+        "server/src/service/metrics/operations.rs": "393af4159c86b55f4801ec7b5192504a0b3ea8fb6e557457898654f13a002e1b",
+        "server/tests/pre1_user_console_http.rs": "1df7d6f98f01f6d37ab9e3fcc6839db35d393d1efcf94351d60d918f97880f23"
+      },
+      "sources_unchanged_during_check": true,
+      "finished_at_utc": "2026-10-10T21:01:59.649039+00:00"
+    },
+    {
+      "name": "diff",
+      "command": [
+        "rtk",
+        "proxy",
+        "git",
+        "diff",
+        "--check"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.05,
+      "log": "/tmp/cyder-pre1-03-opt/task18-final-api-resume-plan-diff.log",
+      "log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "results": [],
+      "source_sha256": {
+        "crates/database/src/statistics/ingest_batch.rs": "3dc220227e38129534f3d6e3e7bd061ae0f6a1b4be1a27bf1cc634fc3a6dd31b",
+        "crates/database/src/test_support.rs": "f8c329b22b2f759bbcce899206bcad87261251292cb0670ddbbbbdc899f7e966",
+        "crates/database/tests/fixtures/user_foundation_transition/mod.rs": "03739f37faa9659bd80a921f2c89bf331cf9d56a7ac41dd18e10ed1c353e0eb0",
+        "server/src/service/metrics/dispatch.rs": "dcb85df23b0e233af519e0665db8353956c02193ade2ef4c4c0e2d2bbb1dbc51",
+        "server/src/controller/statistics.rs": "8ef7d2629a5af59ca6bd34cab60a940037da65adf25be24fa7ea8fe813cd03c5",
+        "server/src/service/metrics/current_statistics_tests.rs": "3466e4920649e6b31280e35e7d61fb9d6ae9ba6ed03584b1383d21f1c176fb6d",
+        "server/src/service/metrics/service.rs": "13199f4dc59722890a8565d455d3e68da821f47ae5db429d9c052772c9993e5d",
+        "server/src/service/metrics/mod.rs": "b8f0e80f712f1d573ff0e27025989ee436410dbde35e4a28bfae8bfb06cd41a7",
+        "server/src/proxy/direct_execution_regression/images/accounting.rs": "849f5653d4cdf0a715380eaf02acadc6caf53a533519db1a9bede8a8e26e77bd",
+        "server/src/proxy/direct_execution_regression/images/r102_postgres.rs": "0d8c0ca5e79a68a80c5e1f1c00e5b50d81ec530f93974f786004d7485da20b6c",
+        "server/src/service/metrics/dispatch_tests.rs": "7d4816f1b2d84b645288c157c14aced21ac4834a57a93570557426f7d3b87ec5",
+        "server/src/service/metrics/operations.rs": "393af4159c86b55f4801ec7b5192504a0b3ea8fb6e557457898654f13a002e1b",
+        "server/tests/pre1_user_console_http.rs": "1df7d6f98f01f6d37ab9e3fcc6839db35d393d1efcf94351d60d918f97880f23"
+      },
+      "sources_unchanged_during_check": true,
+      "finished_at_utc": "2026-10-10T21:01:59.696981+00:00"
+    }
+  ],
+  "final_commands_passed": true,
+  "monolithic_default_workspace_exit0": false,
+  "monolithic_failure_history": [
+    {
+      "path": "/tmp/cyder-pre1-03-opt/task18-final-default-workspace.log",
+      "sha256": "3ca1299b534c3325c1db3ec58ada3067350711267a02c71bc690554d4f52e4f7"
+    },
+    {
+      "path": "/tmp/cyder-pre1-03-opt/task18-final-r2-plan-default-workspace.log",
+      "sha256": "0fe03caf8147b4db3251cab8bf86017e055dc0961e5a48d9aa29ddd43f011113"
+    },
+    {
+      "path": "/tmp/cyder-pre1-03-opt/task18-final-continuation-plan-remaining-api.log",
+      "sha256": "1601cea90b253b1f2b0fda6f8c0b7c47d0baced3846fd69452664d8a6c843b5f"
+    }
+  ],
+  "final_default_coverage": {
+    "original_server_lib_passed": 1546,
+    "original_server_lib_failed_corrected": 2,
+    "original_server_lib_ignored_unselected": 51,
+    "affected_metrics": {
+      "passed": 46,
+      "failed": 0,
+      "ignored_unselected": 2,
+      "result_lines": 1
+    },
+    "remaining_workspace": {
+      "passed": 1856,
+      "failed": 0,
+      "ignored_unselected": 242,
+      "result_lines": 58
+    },
+    "api_bin_integrations_before_console": {
+      "passed": 58,
+      "failed": 0,
+      "ignored_unselected": 2,
+      "result_lines": 10
+    },
+    "console_exact_corrected": {
+      "passed": 1,
+      "failed": 0,
+      "ignored_unselected": 0,
+      "result_lines": 1
+    },
+    "console_capacity_ignored_unselected": 4,
+    "remaining_api_integrations": {
+      "passed": 4,
+      "failed": 0,
+      "ignored_unselected": 1,
+      "result_lines": 5
+    },
+    "remaining_api_doc": {
+      "passed": 0,
+      "failed": 0,
+      "ignored_unselected": 0,
+      "result_lines": 1
+    },
+    "count_rule": "Subsystem passes overlap original1546; do not sum all checks as unique tests. Ignored are not passes."
+  },
+  "reviewed_criteria": 65,
+  "pending_criteria": [],
+  "performance_reruns_in_task18": 0,
+  "final_default_unique_nonignored_passed": 3467,
+  "verification_groups": {
+    "V0": "Final fmt/product check/diff exit0",
+    "V1_V2_V4": "Final actual default database targets including31 operations/49 optimization, personal, home/accounting/recovery all pass",
+    "V3": "Final whole cyder-domain614 pass includes actual statistics:: tests",
+    "V5": "Historical108 exact current26 checks reused under protected hashes; Task18 four exact PG plus affected cancel actual one pass each",
+    "V6": "Final server lib pass record + failed exact correction + Metrics46 module with2 ignored; owner/cache/lifecycle preserved",
+    "V7_V8": "Actual default API HTTP/runtime/lifecycle_process all complete, corrected console assert passed; PG stage16 runtime previously actual pass reused",
+    "V9": "Task17 frozen four after/288 samples completed; no Task18 performance repeats",
+    "V10": "Default workspace invoked, failures preserved; per0.3 affected subsystem+unrun scope completed, log_lint0. No claim monolithic exit0",
+    "V11": "Current final SQLite migration/rollback/restart/repair and prior dedicated PG,54 original assets SHA unchanged/3 currentDDLhelper unchanged",
+    "V12": "Actual Task17 native SQL+upper/internal probes/resources plus source-cache/collection/native query plans verified; no runtime COUNT/SUM over marker history"
+  },
+  "final_frozen_source_verified": true,
+  "source_edit_after_final_checks": false,
+  "completed_at_utc": "2026-10-11T00:25:49.514277+00:00",
+  "user_confirmation": {
+    "user_message": "确定",
+    "confirmed_date_asia_shanghai": "2026-10-11",
+    "recorded_at_utc": "2026-10-11T00:25:49.514277+00:00",
+    "scope": "Accept the already reported concrete Task18 final review; write official completion record and task/checkpoint/overall status. No further tests, optimization, commits or deployment.",
+    "preconfirmation_review_sha256": "2a89c78d9eeb4e0eb44bc672b37f35be898c52ceae9f7a763ca2075eebc42e2b"
+  },
+  "overall_task_progress": 100,
+  "checkpoint_C5": "COMPLETE",
+  "prior_confirmation_wait": {
+    "state": "CONCRETE_FINAL_REVIEW_READY_PENDING_USER_CONFIRMATION",
+    "reviewed_criteria": 64,
+    "resolved_by": "Explicit user message 确定; automatic goal continuations were not treated as confirmation."
+  },
+  "documentation_final_audit_before_confirmation": {
+    "links_checked": 132,
+    "missing_links": [],
+    "links": [
+      {
+        "document": "AGENTS.md",
+        "target": "docs/user-foundation.md",
+        "exists": true
+      },
+      {
+        "document": "AGENTS.md",
+        "target": "docs/operation-audit.md",
+        "exists": true
+      },
+      {
+        "document": "AGENTS.md",
+        "target": "docs/operations-notifications.md",
+        "exists": true
+      },
+      {
+        "document": "AGENTS.md",
+        "target": "docs/backend-architecture.md",
+        "exists": true
+      },
+      {
+        "document": "AGENTS.md",
+        "target": "docs/prometheus-metrics.md",
+        "exists": true
+      },
+      {
+        "document": "AGENTS.md",
+        "target": "docs/ollama-openai-compatible.md",
+        "exists": true
+      },
+      {
+        "document": "AGENTS.md",
+        "target": "docs/protocol-compatibility.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/user-console.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/connection-examples.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/backend-architecture.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/provider-balance.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/openapi/manager-logical-model.openapi.yaml",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/openapi/manager-provider.openapi.yaml",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/observability.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/operation-audit.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/operations-notifications.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "deploy/observability/README.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/operations-statistics-optimization.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/r10.2-operator-cutover.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/cliproxyapi-siliconflow.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/openrouter-opencode-zen.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/xai-newapi.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/user-foundation.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/user-console.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/sensitive-content.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/openapi/manager-request-record.openapi.yaml",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/backend-architecture.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/request-payload-artifacts.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/request-payload-artifacts.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/deployment.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/user-foundation.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/home-usage-accounting.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/connection-examples.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/user-console.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/sensitive-content.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/ollama-openai-compatible.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/connection-examples.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/home-usage-accounting.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/capacity-acceptance.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/provider-balance.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/ollama-openai-compatible.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/protocol-compatibility.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/cliproxyapi-siliconflow.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/openrouter-opencode-zen.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/xai-newapi.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/prometheus-metrics.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/web-security-client-identity.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/deployment.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "user-foundation.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "security-hardening.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "model-diagnostics.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "sensitive-content.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "user-console.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "user-foundation.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "observability.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "prometheus-metrics.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "xai-newapi.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "provider-balance.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "xai-newapi.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "deepseek-clinepass.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "protocol-compatibility.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "cliproxyapi-siliconflow.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "request-cost-usd.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "home-usage-accounting.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "operations-statistics-optimization.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "connection-examples.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "model-management.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "periodic-pricing.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "home-usage-accounting.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "operation-audit.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "operations-notifications.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "../deploy/observability/README.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "observability.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "prometheus-metrics.md",
+        "exists": true
+      },
+      {
+        "document": "docs/operation-audit.md",
+        "target": "openapi/manager-operation-audit.openapi.yaml",
+        "exists": true
+      },
+      {
+        "document": "docs/operation-audit.md",
+        "target": "observability.md",
+        "exists": true
+      },
+      {
+        "document": "docs/operation-audit.md",
+        "target": "operations-notifications.md",
+        "exists": true
+      },
+      {
+        "document": "docs/operation-audit.md",
+        "target": "user-foundation.md",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "../crates/database/src/statistics/ingest_budget.rs",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "../crates/database/src/runtime/measurement.rs",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "../crates/database/src/statistics/operations_projection/source/query.rs",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-source-cache-validation.json",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "../crates/database/src/statistics/ingest_context.rs",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-transaction-context-validation.json",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "../crates/database/src/statistics/operations_projection/storage.rs",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-key-update-validation.json",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "../crates/database/src/statistics/ingest_batch.rs",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-batch-ownership-validation.json",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "../crates/database/src/statistics/ingest_batch/accumulator.rs",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-contribution-validation.json",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-money-validation.json",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-collection-validation.json",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-worker-validation.json",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-summary-candidate-validation.json",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-task17-completion.json",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-choice1-json-status-formal-raw.json.gz",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-task17-final-memory-comparison.json",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-choice1-validation.json",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-task18-review.json",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-task18-verification-raw.json.gz",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "pre1_03_opt.md",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "pre1_03.md",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/statistics.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/statistics/usage.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/statistics/money.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/statistics/operations_projection/source.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/statistics/operations_projection/source/batch.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/statistics/operations_projection/statement.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/statistics/operations_projection/storage.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/statistics/operations_projection/writer.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/statistics/operations_projection/numeric.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/statistics/recovery.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../server/src/service/metrics/service.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/terminal_v19.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/query_v2.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/bootstrap/mod.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/startup/connection.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/statistics/operations_read/state.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/statistics/operations_read/history.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/statistics/operations_read/snapshot.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/statistics/self_home.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/operations/quality.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../server/src/service/metrics/query_cache.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/runtime/execution.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../server/src/service/lifecycle/supervision.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/Cargo.toml",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/tests/pre1_operations_statistics.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/tests/statistics_recovery.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../server/tests/pre1_operations_statistics_http.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../docs/backend-architecture.md",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../docs/openapi/manager-statistics.openapi.yaml",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../docs/operations-notifications.md",
+        "exists": true
+      }
+    ],
+    "task_rows_parsed": [
+      {
+        "task": 1,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 2
+      },
+      {
+        "task": 2,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 2
+      },
+      {
+        "task": 3,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 2
+      },
+      {
+        "task": 4,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 3
+      },
+      {
+        "task": 5,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 2
+      },
+      {
+        "task": 6,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 3
+      },
+      {
+        "task": 7,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 3
+      },
+      {
+        "task": 8,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 3
+      },
+      {
+        "task": 9,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 3
+      },
+      {
+        "task": 10,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 3
+      },
+      {
+        "task": 11,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 3
+      },
+      {
+        "task": 12,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 3
+      },
+      {
+        "task": 13,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 2
+      },
+      {
+        "task": 14,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 2
+      },
+      {
+        "task": 15,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 3
+      },
+      {
+        "task": 16,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 3
+      },
+      {
+        "task": 17,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 2
+      },
+      {
+        "task": 18,
+        "status": "进行中",
+        "progress": 80,
+        "weight": 2
+      }
+    ],
+    "documents_sha256": {
+      "AGENTS.md": "1ba36b262b1ca8c358585d90791a5a91383b79b16bbb48f9fa4c3aa023b9c9ff",
+      "README.md": "be3b72f5ec87871d9f50229c0564aafd92b8e861df7d790ece587363bc00e2cd",
+      "docs/backend-architecture.md": "e25f650b12346d0bb9e52a53882902617f910d27b054d0ac5e7f9153a560e03f",
+      "docs/operation-audit.md": "5775a629b50f386639b70026991b9b040ba0f08aeb2f980caa1d8efd12403374",
+      "docs/operations-statistics-optimization.md": "b4db9d01d878a475c34c41c0de644c0a5dfa2ae37e942deab3d26b0e60aaa824",
+      "task/pre1_03_opt_tasks.md": "db4c8d204acab355d2e18d0174805bf23d9c5f2a5257526029ce2da724965e3b"
+    },
+    "scope": "Check local Markdown references only; external URLs not reachability tested. Historical stage25 text retained explicitly as history.",
+    "weighted_progress": 99
+  },
+  "documentation_final_audit": {
+    "links_checked": 132,
+    "missing_links": [],
+    "links": [
+      {
+        "document": "AGENTS.md",
+        "target": "docs/user-foundation.md",
+        "exists": true
+      },
+      {
+        "document": "AGENTS.md",
+        "target": "docs/operation-audit.md",
+        "exists": true
+      },
+      {
+        "document": "AGENTS.md",
+        "target": "docs/operations-notifications.md",
+        "exists": true
+      },
+      {
+        "document": "AGENTS.md",
+        "target": "docs/backend-architecture.md",
+        "exists": true
+      },
+      {
+        "document": "AGENTS.md",
+        "target": "docs/prometheus-metrics.md",
+        "exists": true
+      },
+      {
+        "document": "AGENTS.md",
+        "target": "docs/ollama-openai-compatible.md",
+        "exists": true
+      },
+      {
+        "document": "AGENTS.md",
+        "target": "docs/protocol-compatibility.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/user-console.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/connection-examples.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/backend-architecture.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/provider-balance.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/openapi/manager-logical-model.openapi.yaml",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/openapi/manager-provider.openapi.yaml",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/observability.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/operation-audit.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/operations-notifications.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "deploy/observability/README.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/operations-statistics-optimization.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/r10.2-operator-cutover.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/cliproxyapi-siliconflow.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/openrouter-opencode-zen.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/xai-newapi.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/user-foundation.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/user-console.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/sensitive-content.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/openapi/manager-request-record.openapi.yaml",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/backend-architecture.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/request-payload-artifacts.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/request-payload-artifacts.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/deployment.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/user-foundation.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/home-usage-accounting.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/connection-examples.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/user-console.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/sensitive-content.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/ollama-openai-compatible.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/connection-examples.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/home-usage-accounting.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/capacity-acceptance.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/provider-balance.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/ollama-openai-compatible.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/protocol-compatibility.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/cliproxyapi-siliconflow.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/openrouter-opencode-zen.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/xai-newapi.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/prometheus-metrics.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/web-security-client-identity.md",
+        "exists": true
+      },
+      {
+        "document": "README.md",
+        "target": "docs/deployment.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "user-foundation.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "security-hardening.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "model-diagnostics.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "sensitive-content.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "user-console.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "user-foundation.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "observability.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "prometheus-metrics.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "xai-newapi.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "provider-balance.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "xai-newapi.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "deepseek-clinepass.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "protocol-compatibility.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "cliproxyapi-siliconflow.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "request-cost-usd.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "home-usage-accounting.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "operations-statistics-optimization.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "connection-examples.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "model-management.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "periodic-pricing.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "home-usage-accounting.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "operation-audit.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "operations-notifications.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "../deploy/observability/README.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "observability.md",
+        "exists": true
+      },
+      {
+        "document": "docs/backend-architecture.md",
+        "target": "prometheus-metrics.md",
+        "exists": true
+      },
+      {
+        "document": "docs/operation-audit.md",
+        "target": "openapi/manager-operation-audit.openapi.yaml",
+        "exists": true
+      },
+      {
+        "document": "docs/operation-audit.md",
+        "target": "observability.md",
+        "exists": true
+      },
+      {
+        "document": "docs/operation-audit.md",
+        "target": "operations-notifications.md",
+        "exists": true
+      },
+      {
+        "document": "docs/operation-audit.md",
+        "target": "user-foundation.md",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "../crates/database/src/statistics/ingest_budget.rs",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "../crates/database/src/runtime/measurement.rs",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "../crates/database/src/statistics/operations_projection/source/query.rs",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-source-cache-validation.json",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "../crates/database/src/statistics/ingest_context.rs",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-transaction-context-validation.json",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "../crates/database/src/statistics/operations_projection/storage.rs",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-key-update-validation.json",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "../crates/database/src/statistics/ingest_batch.rs",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-batch-ownership-validation.json",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "../crates/database/src/statistics/ingest_batch/accumulator.rs",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-contribution-validation.json",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-money-validation.json",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-collection-validation.json",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-worker-validation.json",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-summary-candidate-validation.json",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-task17-completion.json",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-choice1-json-status-formal-raw.json.gz",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-task17-final-memory-comparison.json",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-choice1-validation.json",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-task18-review.json",
+        "exists": true
+      },
+      {
+        "document": "docs/operations-statistics-optimization.md",
+        "target": "operations-statistics-task18-verification-raw.json.gz",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "pre1_03_opt.md",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "pre1_03.md",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/statistics.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/statistics/usage.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/statistics/money.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/statistics/operations_projection/source.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/statistics/operations_projection/source/batch.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/statistics/operations_projection/statement.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/statistics/operations_projection/storage.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/statistics/operations_projection/writer.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/statistics/operations_projection/numeric.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/statistics/recovery.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../server/src/service/metrics/service.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/terminal_v19.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/query_v2.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/bootstrap/mod.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/startup/connection.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/statistics/operations_read/state.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/statistics/operations_read/history.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/statistics/operations_read/snapshot.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/statistics/self_home.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/operations/quality.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../server/src/service/metrics/query_cache.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/src/runtime/execution.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../server/src/service/lifecycle/supervision.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/Cargo.toml",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/tests/pre1_operations_statistics.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../crates/database/tests/statistics_recovery.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../server/tests/pre1_operations_statistics_http.rs",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../docs/backend-architecture.md",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../docs/openapi/manager-statistics.openapi.yaml",
+        "exists": true
+      },
+      {
+        "document": "task/pre1_03_opt_tasks.md",
+        "target": "../docs/operations-notifications.md",
+        "exists": true
+      }
+    ],
+    "task_rows_parsed": [
+      {
+        "task": 1,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 2
+      },
+      {
+        "task": 2,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 2
+      },
+      {
+        "task": 3,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 2
+      },
+      {
+        "task": 4,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 3
+      },
+      {
+        "task": 5,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 2
+      },
+      {
+        "task": 6,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 3
+      },
+      {
+        "task": 7,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 3
+      },
+      {
+        "task": 8,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 3
+      },
+      {
+        "task": 9,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 3
+      },
+      {
+        "task": 10,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 3
+      },
+      {
+        "task": 11,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 3
+      },
+      {
+        "task": 12,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 3
+      },
+      {
+        "task": 13,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 2
+      },
+      {
+        "task": 14,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 2
+      },
+      {
+        "task": 15,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 3
+      },
+      {
+        "task": 16,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 3
+      },
+      {
+        "task": 17,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 2
+      },
+      {
+        "task": 18,
+        "status": "已完成",
+        "progress": 100,
+        "weight": 2
+      }
+    ],
+    "documents_sha256": {
+      "AGENTS.md": "1ba36b262b1ca8c358585d90791a5a91383b79b16bbb48f9fa4c3aa023b9c9ff",
+      "README.md": "be3b72f5ec87871d9f50229c0564aafd92b8e861df7d790ece587363bc00e2cd",
+      "docs/backend-architecture.md": "e25f650b12346d0bb9e52a53882902617f910d27b054d0ac5e7f9153a560e03f",
+      "docs/operation-audit.md": "5775a629b50f386639b70026991b9b040ba0f08aeb2f980caa1d8efd12403374",
+      "docs/operations-statistics-optimization.md": "98916d9e821a2bd70268c25b3da82272ea142d497669f8c09c5e18ef78c4f65f",
+      "task/pre1_03_opt_tasks.md": "822d919ca8de7e098b32015fed6d72effff1d450e74e94b81c0812e1d8e8b964"
+    },
+    "scope": "Check local Markdown references only; external URLs not reachability tested. Historical stage25 text retained explicitly as history.",
+    "weighted_progress": 100
+  },
+  "final_completion_audit": {
+    "tasks_complete": 18,
+    "checkpoints_complete": 5,
+    "criteria_reviewed": 65,
+    "weighted_progress": 100,
+    "local_links_valid": 132,
+    "code_sha256_unchanged": true,
+    "raw_records_preserved": 72,
+    "original_failed_commands_not_relabelled": true,
+    "performance_gate_not_relabelled": true,
+    "new_tests_after_confirmation": 0,
+    "new_optimization_tasks": 0,
+    "confirmation": "确定",
+    "result": "COMPLETE"
+  }
+}

@@ -2,7 +2,7 @@
 
 #[path = "../../../../crates/database/tests/fixtures/user_foundation_baseline/mod.rs"]
 #[allow(dead_code)]
-mod baseline;
+pub(super) mod baseline;
 #[path = "../../../../crates/database/tests/fixtures/user_foundation_transition/mod.rs"]
 #[allow(dead_code)]
 mod transition;
@@ -12,6 +12,24 @@ use cyder_database::{TestDatabase, startup::StartupDatabaseConnection};
 use cyder_domain::credit::AccountCurrency;
 
 use baseline::accounting::snapshot::{finance, rows};
+
+/// A bounded tick may defer work under parallel integration load. Exercise the
+/// real worker until drained before asserting the complete historical view.
+pub(crate) async fn drain_statistics_for_test(database: &TestDatabase, metrics: &MetricsService) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let tick = metrics.tick_statistics_worker().await;
+        assert_eq!(tick.failed, 0, "{tick:?}");
+        let status = StatisticsRepository::projection_status(database)
+            .await
+            .unwrap();
+        if status.pending_count == 0 && status.mode() != "BUILDING" {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "{status:?}");
+        tokio::task::yield_now().await;
+    }
+}
 
 pub(in crate::service) async fn current_test_database(name: &str) -> TestDatabase {
     let database = TestDatabase::new_sqlite_default(name).await;
@@ -57,7 +75,7 @@ async fn epoch3_existing_worker_rebuilds_personal_history_and_drains_late_usd() 
             .mode(),
         "BUILDING"
     );
-    assert_eq!(metrics.tick_statistics_worker().await.failed, 0);
+    drain_statistics_for_test(&database, &metrics).await;
     let lifetime = StatisticsRepository::lifetime(&database).await.unwrap();
     assert!(lifetime.request_count > 0);
     assert_eq!(
@@ -96,7 +114,7 @@ async fn epoch3_existing_worker_rebuilds_personal_history_and_drains_late_usd() 
         .await
         .unwrap();
     let with_usd = finance(&database);
-    assert_eq!(metrics.tick_statistics_worker().await.failed, 0);
+    drain_statistics_for_test(&database, &metrics).await;
     assert_eq!(
         StatisticsRepository::projection_status(&database)
             .await
@@ -116,7 +134,7 @@ async fn epoch3_existing_worker_rebuilds_personal_history_and_drains_late_usd() 
             .mode(),
         "BUILDING"
     );
-    assert_eq!(metrics.tick_statistics_worker().await.failed, 0);
+    drain_statistics_for_test(&database, &metrics).await;
     assert_eq!(
         StatisticsRepository::projection_status(&database)
             .await

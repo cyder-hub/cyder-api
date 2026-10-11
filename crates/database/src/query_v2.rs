@@ -2395,6 +2395,31 @@ impl QueryV2Repository {
         )
     }
 
+    /// Test-only access to the two existing independent append transactions.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn test_ensure_usd_projection_kind(
+        database: &DatabaseRuntime,
+        request_record_id: i64,
+        kind: &'static str,
+        created_at: i64,
+    ) -> Result<(), PersistenceError> {
+        match kind {
+            "VALUATION" => {
+                Self::ensure_valuation_usd_projection(database, request_record_id, created_at)
+                    .await?;
+            }
+            "WALLET_DEBIT" => {
+                Self::ensure_wallet_usd_projection(database, request_record_id, created_at).await?;
+            }
+            _ => {
+                return Err(PersistenceError::DatabaseFatal(Some(
+                    "invalid test USD kind".into(),
+                )));
+            }
+        }
+        Ok(())
+    }
+
     async fn ensure_valuation_usd_projection(
         database: &DatabaseRuntime,
         request_record_id: i64,
@@ -2776,10 +2801,12 @@ impl QueryV2Repository {
             )));
         }
         let statistics_epoch = statistics_epoch(database);
+        let summary_enabled = database.statistics_summary_enabled();
         database.run_db(DatabaseWorkload::Background, move |connection| Box::pin(async move {
             let postgres = matches!(&*connection, crate::runtime::RuntimeConnection::Postgres(_));
             async_db_execute!(connection as conn, no_models, write_transaction(PersistenceError), async move |conn| {
                     if statistics_epoch == crate::statistics::STATISTICS_SCHEMA_EPOCH {crate::statistics::lock_projection_source(conn,input.request_record_id,postgres).await?;}
+                    if summary_enabled {crate::statistics::summary::prelock_shards(conn,&[input.request_record_id],postgres).await?;}
                     let existing = diesel_async::RunQueryDsl::get_result::<FingerprintRow>(diesel::sql_query("SELECT input_fingerprint FROM cost_usd_fact WHERE request_record_id=$1 AND amount_kind=$2").bind::<BigInt,_>(input.request_record_id).bind::<Text,_>(amount_kind), &mut *conn).await.optional().map_err(PersistenceError::from)?;
                     if let Some(existing) = existing {
                         return if existing.input_fingerprint == input.input_fingerprint { Ok(MetricIngestOutcomeV2::Existing) } else { Err(PersistenceError::DatabaseDup(Some("USD projection fingerprint conflict".into()))) };

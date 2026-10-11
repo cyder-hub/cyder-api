@@ -1,0 +1,1036 @@
+{
+  "task": 4,
+  "source_ceiling_per_shape": 16,
+  "semantics_requests_per_case": 32,
+  "checks": [
+    {
+      "name": "V4",
+      "exit_code": 0,
+      "elapsed_seconds": 62.59,
+      "results": [
+        "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 37.70s"
+      ],
+      "context_metrics": [
+        {
+          "backend": "sqlite",
+          "facts": "preserved",
+          "families": 6,
+          "late_existing_refresh": {
+            "cache_preparations": 2,
+            "commit_elapsed_us": 34,
+            "prepared_expansion_elapsed_us": 70,
+            "prepared_expansions": 1,
+            "queries": 68,
+            "query_elapsed_us": 19392,
+            "query_errors": 0,
+            "read_elapsed_us": 821,
+            "reads": 15,
+            "source_assemblies": 1,
+            "source_assembly_elapsed_us": 251,
+            "transaction_begins": 1,
+            "transaction_commits": 1,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 2,
+            "write_elapsed_us": 18392,
+            "writes": 51
+          },
+          "oracle": "passed",
+          "replay": {
+            "cache_preparations": 0,
+            "commit_elapsed_us": 8,
+            "prepared_expansion_elapsed_us": 0,
+            "prepared_expansions": 0,
+            "queries": 43,
+            "query_elapsed_us": 2144,
+            "query_errors": 0,
+            "read_elapsed_us": 1362,
+            "reads": 29,
+            "source_assemblies": 1,
+            "source_assembly_elapsed_us": 247,
+            "transaction_begins": 1,
+            "transaction_commits": 1,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 2,
+            "write_elapsed_us": 695,
+            "writes": 12
+          },
+          "rollback": "passed",
+          "shape": "dense",
+          "shared": {
+            "cache_preparations": 2,
+            "commit_elapsed_us": 106,
+            "prepared_expansion_elapsed_us": 37,
+            "prepared_expansions": 1,
+            "queries": 140,
+            "query_elapsed_us": 34767,
+            "query_errors": 0,
+            "read_elapsed_us": 1562,
+            "reads": 27,
+            "source_assemblies": 1,
+            "source_assembly_elapsed_us": 125,
+            "transaction_begins": 1,
+            "transaction_commits": 1,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 2,
+            "write_elapsed_us": 33087,
+            "writes": 111
+          },
+          "source_requests": 16
+        },
+        {
+          "backend": "sqlite",
+          "facts": "preserved",
+          "families": 6,
+          "late_existing_refresh": {
+            "cache_preparations": 3,
+            "commit_elapsed_us": 98,
+            "prepared_expansion_elapsed_us": 228,
+            "prepared_expansions": 1,
+            "queries": 648,
+            "query_elapsed_us": 47026,
+            "query_errors": 0,
+            "read_elapsed_us": 713,
+            "reads": 15,
+            "source_assemblies": 1,
+            "source_assembly_elapsed_us": 312,
+            "transaction_begins": 1,
+            "transaction_commits": 1,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 2,
+            "write_elapsed_us": 46169,
+            "writes": 631
+          },
+          "oracle": "passed",
+          "replay": {
+            "cache_preparations": 0,
+            "commit_elapsed_us": 6,
+            "prepared_expansion_elapsed_us": 0,
+            "prepared_expansions": 0,
+            "queries": 43,
+            "query_elapsed_us": 1880,
+            "query_errors": 0,
+            "read_elapsed_us": 1233,
+            "reads": 29,
+            "source_assemblies": 1,
+            "source_assembly_elapsed_us": 294,
+            "transaction_begins": 1,
+            "transaction_commits": 1,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 2,
+            "write_elapsed_us": 573,
+            "writes": 12
+          },
+          "rollback": "passed",
+          "shape": "sparse",
+          "shared": {
+            "cache_preparations": 4,
+            "commit_elapsed_us": 713,
+            "prepared_expansion_elapsed_us": 243,
+            "prepared_expansions": 1,
+            "queries": 784,
+            "query_elapsed_us": 66448,
+            "query_errors": 0,
+            "read_elapsed_us": 1443,
+            "reads": 27,
+            "source_assemblies": 1,
+            "source_assembly_elapsed_us": 260,
+            "transaction_begins": 1,
+            "transaction_commits": 1,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 2,
+            "write_elapsed_us": 64279,
+            "writes": 755
+          },
+          "source_requests": 16
+        }
+      ]
+    },
+    {
+      "name": "V1",
+      "exit_code": 0,
+      "elapsed_seconds": 202.27,
+      "results": [
+        "test result: ok. 31 passed; 0 failed; 15 ignored; 0 measured; 0 filtered out; finished in 193.10s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "V2",
+      "exit_code": 0,
+      "elapsed_seconds": 72.95,
+      "results": [
+        "test result: ok. 4 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.93s",
+        "test result: ok. 15 passed; 0 failed; 15 ignored; 0 measured; 0 filtered out; finished in 64.17s",
+        "test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.60s",
+        "test result: ok. 2 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 1.21s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_bounded_driver_preserves_facts_and_oracle",
+      "exit_code": 0,
+      "elapsed_seconds": 29.06,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 28.80s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_cached_source_shapes_preserve_graphs",
+      "exit_code": 0,
+      "elapsed_seconds": 9.6,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 9.37s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_measurement_observes_real_queries_and_transaction_completion",
+      "exit_code": 0,
+      "elapsed_seconds": 4.44,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 4.22s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_transaction_context_shares_sources_and_preserves_families",
+      "exit_code": 0,
+      "elapsed_seconds": 24.8,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 24.58s"
+      ],
+      "context_metrics": [
+        {
+          "backend": "postgres17",
+          "facts": "preserved",
+          "families": 6,
+          "late_existing_refresh": {
+            "cache_preparations": 4,
+            "commit_elapsed_us": 2997,
+            "prepared_expansion_elapsed_us": 76,
+            "prepared_expansions": 1,
+            "queries": 70,
+            "query_elapsed_us": 21212,
+            "query_errors": 0,
+            "read_elapsed_us": 4103,
+            "reads": 17,
+            "source_assemblies": 1,
+            "source_assembly_elapsed_us": 254,
+            "transaction_begins": 1,
+            "transaction_commits": 1,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 2,
+            "write_elapsed_us": 13996,
+            "writes": 51
+          },
+          "oracle": "passed",
+          "replay": {
+            "cache_preparations": 0,
+            "commit_elapsed_us": 12084,
+            "prepared_expansion_elapsed_us": 0,
+            "prepared_expansions": 0,
+            "queries": 45,
+            "query_elapsed_us": 25712,
+            "query_errors": 0,
+            "read_elapsed_us": 10152,
+            "reads": 31,
+            "source_assemblies": 1,
+            "source_assembly_elapsed_us": 241,
+            "transaction_begins": 1,
+            "transaction_commits": 1,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 2,
+            "write_elapsed_us": 3323,
+            "writes": 12
+          },
+          "rollback": "passed",
+          "shape": "dense",
+          "shared": {
+            "cache_preparations": 0,
+            "commit_elapsed_us": 5837,
+            "prepared_expansion_elapsed_us": 84,
+            "prepared_expansions": 1,
+            "queries": 142,
+            "query_elapsed_us": 45379,
+            "query_errors": 0,
+            "read_elapsed_us": 9313,
+            "reads": 29,
+            "source_assemblies": 1,
+            "source_assembly_elapsed_us": 250,
+            "transaction_begins": 1,
+            "transaction_commits": 1,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 2,
+            "write_elapsed_us": 30120,
+            "writes": 111
+          },
+          "source_requests": 16
+        },
+        {
+          "backend": "postgres17",
+          "facts": "preserved",
+          "families": 6,
+          "late_existing_refresh": {
+            "cache_preparations": 5,
+            "commit_elapsed_us": 12692,
+            "prepared_expansion_elapsed_us": 429,
+            "prepared_expansions": 1,
+            "queries": 650,
+            "query_elapsed_us": 174345,
+            "query_errors": 0,
+            "read_elapsed_us": 6146,
+            "reads": 17,
+            "source_assemblies": 1,
+            "source_assembly_elapsed_us": 447,
+            "transaction_begins": 1,
+            "transaction_commits": 1,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 2,
+            "write_elapsed_us": 155342,
+            "writes": 631
+          },
+          "oracle": "passed",
+          "replay": {
+            "cache_preparations": 0,
+            "commit_elapsed_us": 12271,
+            "prepared_expansion_elapsed_us": 0,
+            "prepared_expansions": 0,
+            "queries": 45,
+            "query_elapsed_us": 22165,
+            "query_errors": 0,
+            "read_elapsed_us": 7278,
+            "reads": 31,
+            "source_assemblies": 1,
+            "source_assembly_elapsed_us": 295,
+            "transaction_begins": 1,
+            "transaction_commits": 1,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 2,
+            "write_elapsed_us": 2530,
+            "writes": 12
+          },
+          "rollback": "passed",
+          "shape": "sparse",
+          "shared": {
+            "cache_preparations": 0,
+            "commit_elapsed_us": 3357,
+            "prepared_expansion_elapsed_us": 281,
+            "prepared_expansions": 1,
+            "queries": 786,
+            "query_elapsed_us": 219698,
+            "query_errors": 0,
+            "read_elapsed_us": 12276,
+            "reads": 29,
+            "source_assemblies": 1,
+            "source_assembly_elapsed_us": 299,
+            "transaction_begins": 1,
+            "transaction_commits": 1,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 2,
+            "write_elapsed_us": 203926,
+            "writes": 755
+          },
+          "source_requests": 16
+        }
+      ]
+    },
+    {
+      "name": "postgres17_builder_contracts_and_source_preservation",
+      "exit_code": 0,
+      "elapsed_seconds": 115.99,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 115.75s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_bulk_edge_source_matches_single_source_without_mutations",
+      "exit_code": 0,
+      "elapsed_seconds": 4.61,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 4.37s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_closed_failure_sql_matches_every_domain_branch",
+      "exit_code": 0,
+      "elapsed_seconds": 4.68,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 4.44s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_complete_bucket_reads_match_all_source_families",
+      "exit_code": 0,
+      "elapsed_seconds": 13.28,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 13.04s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_complete_model_pages_use_database_ranking_and_frozen_names",
+      "exit_code": 0,
+      "elapsed_seconds": 11.42,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 11.19s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_exact_edges_and_complete_buckets_match_source_oracle",
+      "exit_code": 0,
+      "elapsed_seconds": 5.75,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 5.49s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_history_options_use_matching_frozen_identities_only",
+      "exit_code": 0,
+      "elapsed_seconds": 4.65,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 4.42s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_maximum_request_is_independently_ingestible",
+      "exit_code": 0,
+      "elapsed_seconds": 21.43,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 21.19s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_ninety_day_multi_user_global_trends_and_native_plans",
+      "exit_code": 0,
+      "elapsed_seconds": 64.22,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 63.96s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_operations_snapshots_survive_real_concurrent_writers",
+      "exit_code": 0,
+      "elapsed_seconds": 2.25,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 1.96s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_projection_coverage_tracks_real_building_lagging_and_ready",
+      "exit_code": 0,
+      "elapsed_seconds": 3.25,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 3.03s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_read_scopes_match_frozen_domain_conjunctions",
+      "exit_code": 0,
+      "elapsed_seconds": 8.1,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 7.87s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_record_drilldown_matches_source_projection",
+      "exit_code": 0,
+      "elapsed_seconds": 11.47,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 11.23s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_unicode_identity_names_ingest_and_read_all_families",
+      "exit_code": 0,
+      "elapsed_seconds": 15.66,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 15.42s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_unified_operations_snapshot_includes_ranked_edges_and_full_heads",
+      "exit_code": 0,
+      "elapsed_seconds": 6.22,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 5.97s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_rebuild_cursor_and_pending_markers_match_sqlite",
+      "exit_code": 0,
+      "elapsed_seconds": 0.92,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.67s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_empty_current_schema_builds_without_fabricating_history",
+      "exit_code": 0,
+      "elapsed_seconds": 0.64,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 0.42s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_epoch2_upgrade_and_history_rebuild_preserve_financial_facts",
+      "exit_code": 0,
+      "elapsed_seconds": 10.39,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 10.14s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_failed_epoch2_migration_rolls_back_ddl_projection_and_state",
+      "exit_code": 0,
+      "elapsed_seconds": 9.33,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 9.11s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_families_are_atomic_idempotent_and_resume_after_restart",
+      "exit_code": 0,
+      "elapsed_seconds": 17.89,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 17.66s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_fingerprint_conflicts_never_double_count_personal_or_operator_metrics",
+      "exit_code": 0,
+      "elapsed_seconds": 8.52,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 8.29s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_frozen_logical_labels_survive_rebinding_and_reverse_ingest",
+      "exit_code": 0,
+      "elapsed_seconds": 5.85,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 5.63s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_tools_and_zero_wallet_preserve_whole_request_coverage",
+      "exit_code": 0,
+      "elapsed_seconds": 9.96,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 9.73s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_untrusted_owner_is_rejected_without_personal_assignment",
+      "exit_code": 0,
+      "elapsed_seconds": 8.64,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 8.36s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_retained_free_v2_zero_stays_unknown",
+      "exit_code": 0,
+      "elapsed_seconds": 0.64,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.41s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_statistics_rollups_match_retained_facts_and_usd_arrival",
+      "exit_code": 0,
+      "elapsed_seconds": 0.66,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.44s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_multi_key_user_rank_and_recovery",
+      "exit_code": 0,
+      "elapsed_seconds": 1.73,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 1.51s"
+      ],
+      "context_metrics": []
+    },
+    {
+      "name": "postgres17_user_and_key_filters_intersect_on_retained_facts",
+      "exit_code": 0,
+      "elapsed_seconds": 1.23,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 1.01s"
+      ],
+      "context_metrics": []
+    }
+  ],
+  "exact_pg_cases": [
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "postgres17_bounded_driver_preserves_facts_and_oracle"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "postgres17_cached_source_shapes_preserve_graphs"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "postgres17_measurement_observes_real_queries_and_transaction_completion"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "postgres17_transaction_context_shares_sources_and_preserves_families"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_builder_contracts_and_source_preservation"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_bulk_edge_source_matches_single_source_without_mutations"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_closed_failure_sql_matches_every_domain_branch"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_complete_bucket_reads_match_all_source_families"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_complete_model_pages_use_database_ranking_and_frozen_names"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_exact_edges_and_complete_buckets_match_source_oracle"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_history_options_use_matching_frozen_identities_only"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_maximum_request_is_independently_ingestible"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_ninety_day_multi_user_global_trends_and_native_plans"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_operations_snapshots_survive_real_concurrent_writers"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_projection_coverage_tracks_real_building_lagging_and_ready"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_read_scopes_match_frozen_domain_conjunctions"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_record_drilldown_matches_source_projection"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_unicode_identity_names_ingest_and_read_all_families"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_unified_operations_snapshot_includes_ranked_edges_and_full_heads"
+    ],
+    [
+      "statistics_recovery",
+      "cyder_home_usage_accounting_test",
+      "postgres17_rebuild_cursor_and_pending_markers_match_sqlite"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "postgres17_empty_current_schema_builds_without_fabricating_history"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "postgres17_epoch2_upgrade_and_history_rebuild_preserve_financial_facts"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "postgres17_failed_epoch2_migration_rolls_back_ddl_projection_and_state"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "postgres17_families_are_atomic_idempotent_and_resume_after_restart"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "postgres17_fingerprint_conflicts_never_double_count_personal_or_operator_metrics"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "postgres17_frozen_logical_labels_survive_rebinding_and_reverse_ingest"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "postgres17_tools_and_zero_wallet_preserve_whole_request_coverage"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "postgres17_untrusted_owner_is_rejected_without_personal_assignment"
+    ],
+    [
+      "home_usage_accounting",
+      "cyder_home_usage_accounting_test",
+      "postgres17_retained_free_v2_zero_stays_unknown"
+    ],
+    [
+      "home_usage_accounting",
+      "cyder_home_usage_accounting_test",
+      "postgres17_statistics_rollups_match_retained_facts_and_usd_arrival"
+    ],
+    [
+      "user_foundation_statistics",
+      "cyder_user_foundation_test",
+      "postgres17_multi_key_user_rank_and_recovery"
+    ],
+    [
+      "user_foundation_statistics",
+      "cyder_user_foundation_test",
+      "postgres17_user_and_key_filters_intersect_on_retained_facts"
+    ]
+  ],
+  "context_metrics": [
+    {
+      "backend": "sqlite",
+      "facts": "preserved",
+      "families": 6,
+      "late_existing_refresh": {
+        "cache_preparations": 2,
+        "commit_elapsed_us": 34,
+        "prepared_expansion_elapsed_us": 70,
+        "prepared_expansions": 1,
+        "queries": 68,
+        "query_elapsed_us": 19392,
+        "query_errors": 0,
+        "read_elapsed_us": 821,
+        "reads": 15,
+        "source_assemblies": 1,
+        "source_assembly_elapsed_us": 251,
+        "transaction_begins": 1,
+        "transaction_commits": 1,
+        "transaction_rollbacks": 0,
+        "transaction_statements": 2,
+        "write_elapsed_us": 18392,
+        "writes": 51
+      },
+      "oracle": "passed",
+      "replay": {
+        "cache_preparations": 0,
+        "commit_elapsed_us": 8,
+        "prepared_expansion_elapsed_us": 0,
+        "prepared_expansions": 0,
+        "queries": 43,
+        "query_elapsed_us": 2144,
+        "query_errors": 0,
+        "read_elapsed_us": 1362,
+        "reads": 29,
+        "source_assemblies": 1,
+        "source_assembly_elapsed_us": 247,
+        "transaction_begins": 1,
+        "transaction_commits": 1,
+        "transaction_rollbacks": 0,
+        "transaction_statements": 2,
+        "write_elapsed_us": 695,
+        "writes": 12
+      },
+      "rollback": "passed",
+      "shape": "dense",
+      "shared": {
+        "cache_preparations": 2,
+        "commit_elapsed_us": 106,
+        "prepared_expansion_elapsed_us": 37,
+        "prepared_expansions": 1,
+        "queries": 140,
+        "query_elapsed_us": 34767,
+        "query_errors": 0,
+        "read_elapsed_us": 1562,
+        "reads": 27,
+        "source_assemblies": 1,
+        "source_assembly_elapsed_us": 125,
+        "transaction_begins": 1,
+        "transaction_commits": 1,
+        "transaction_rollbacks": 0,
+        "transaction_statements": 2,
+        "write_elapsed_us": 33087,
+        "writes": 111
+      },
+      "source_requests": 16
+    },
+    {
+      "backend": "sqlite",
+      "facts": "preserved",
+      "families": 6,
+      "late_existing_refresh": {
+        "cache_preparations": 3,
+        "commit_elapsed_us": 98,
+        "prepared_expansion_elapsed_us": 228,
+        "prepared_expansions": 1,
+        "queries": 648,
+        "query_elapsed_us": 47026,
+        "query_errors": 0,
+        "read_elapsed_us": 713,
+        "reads": 15,
+        "source_assemblies": 1,
+        "source_assembly_elapsed_us": 312,
+        "transaction_begins": 1,
+        "transaction_commits": 1,
+        "transaction_rollbacks": 0,
+        "transaction_statements": 2,
+        "write_elapsed_us": 46169,
+        "writes": 631
+      },
+      "oracle": "passed",
+      "replay": {
+        "cache_preparations": 0,
+        "commit_elapsed_us": 6,
+        "prepared_expansion_elapsed_us": 0,
+        "prepared_expansions": 0,
+        "queries": 43,
+        "query_elapsed_us": 1880,
+        "query_errors": 0,
+        "read_elapsed_us": 1233,
+        "reads": 29,
+        "source_assemblies": 1,
+        "source_assembly_elapsed_us": 294,
+        "transaction_begins": 1,
+        "transaction_commits": 1,
+        "transaction_rollbacks": 0,
+        "transaction_statements": 2,
+        "write_elapsed_us": 573,
+        "writes": 12
+      },
+      "rollback": "passed",
+      "shape": "sparse",
+      "shared": {
+        "cache_preparations": 4,
+        "commit_elapsed_us": 713,
+        "prepared_expansion_elapsed_us": 243,
+        "prepared_expansions": 1,
+        "queries": 784,
+        "query_elapsed_us": 66448,
+        "query_errors": 0,
+        "read_elapsed_us": 1443,
+        "reads": 27,
+        "source_assemblies": 1,
+        "source_assembly_elapsed_us": 260,
+        "transaction_begins": 1,
+        "transaction_commits": 1,
+        "transaction_rollbacks": 0,
+        "transaction_statements": 2,
+        "write_elapsed_us": 64279,
+        "writes": 755
+      },
+      "source_requests": 16
+    },
+    {
+      "backend": "postgres17",
+      "facts": "preserved",
+      "families": 6,
+      "late_existing_refresh": {
+        "cache_preparations": 4,
+        "commit_elapsed_us": 2997,
+        "prepared_expansion_elapsed_us": 76,
+        "prepared_expansions": 1,
+        "queries": 70,
+        "query_elapsed_us": 21212,
+        "query_errors": 0,
+        "read_elapsed_us": 4103,
+        "reads": 17,
+        "source_assemblies": 1,
+        "source_assembly_elapsed_us": 254,
+        "transaction_begins": 1,
+        "transaction_commits": 1,
+        "transaction_rollbacks": 0,
+        "transaction_statements": 2,
+        "write_elapsed_us": 13996,
+        "writes": 51
+      },
+      "oracle": "passed",
+      "replay": {
+        "cache_preparations": 0,
+        "commit_elapsed_us": 12084,
+        "prepared_expansion_elapsed_us": 0,
+        "prepared_expansions": 0,
+        "queries": 45,
+        "query_elapsed_us": 25712,
+        "query_errors": 0,
+        "read_elapsed_us": 10152,
+        "reads": 31,
+        "source_assemblies": 1,
+        "source_assembly_elapsed_us": 241,
+        "transaction_begins": 1,
+        "transaction_commits": 1,
+        "transaction_rollbacks": 0,
+        "transaction_statements": 2,
+        "write_elapsed_us": 3323,
+        "writes": 12
+      },
+      "rollback": "passed",
+      "shape": "dense",
+      "shared": {
+        "cache_preparations": 0,
+        "commit_elapsed_us": 5837,
+        "prepared_expansion_elapsed_us": 84,
+        "prepared_expansions": 1,
+        "queries": 142,
+        "query_elapsed_us": 45379,
+        "query_errors": 0,
+        "read_elapsed_us": 9313,
+        "reads": 29,
+        "source_assemblies": 1,
+        "source_assembly_elapsed_us": 250,
+        "transaction_begins": 1,
+        "transaction_commits": 1,
+        "transaction_rollbacks": 0,
+        "transaction_statements": 2,
+        "write_elapsed_us": 30120,
+        "writes": 111
+      },
+      "source_requests": 16
+    },
+    {
+      "backend": "postgres17",
+      "facts": "preserved",
+      "families": 6,
+      "late_existing_refresh": {
+        "cache_preparations": 5,
+        "commit_elapsed_us": 12692,
+        "prepared_expansion_elapsed_us": 429,
+        "prepared_expansions": 1,
+        "queries": 650,
+        "query_elapsed_us": 174345,
+        "query_errors": 0,
+        "read_elapsed_us": 6146,
+        "reads": 17,
+        "source_assemblies": 1,
+        "source_assembly_elapsed_us": 447,
+        "transaction_begins": 1,
+        "transaction_commits": 1,
+        "transaction_rollbacks": 0,
+        "transaction_statements": 2,
+        "write_elapsed_us": 155342,
+        "writes": 631
+      },
+      "oracle": "passed",
+      "replay": {
+        "cache_preparations": 0,
+        "commit_elapsed_us": 12271,
+        "prepared_expansion_elapsed_us": 0,
+        "prepared_expansions": 0,
+        "queries": 45,
+        "query_elapsed_us": 22165,
+        "query_errors": 0,
+        "read_elapsed_us": 7278,
+        "reads": 31,
+        "source_assemblies": 1,
+        "source_assembly_elapsed_us": 295,
+        "transaction_begins": 1,
+        "transaction_commits": 1,
+        "transaction_rollbacks": 0,
+        "transaction_statements": 2,
+        "write_elapsed_us": 2530,
+        "writes": 12
+      },
+      "rollback": "passed",
+      "shape": "sparse",
+      "shared": {
+        "cache_preparations": 0,
+        "commit_elapsed_us": 3357,
+        "prepared_expansion_elapsed_us": 281,
+        "prepared_expansions": 1,
+        "queries": 786,
+        "query_elapsed_us": 219698,
+        "query_errors": 0,
+        "read_elapsed_us": 12276,
+        "reads": 29,
+        "source_assemblies": 1,
+        "source_assembly_elapsed_us": 299,
+        "transaction_begins": 1,
+        "transaction_commits": 1,
+        "transaction_rollbacks": 0,
+        "transaction_statements": 2,
+        "write_elapsed_us": 203926,
+        "writes": 755
+      },
+      "source_requests": 16
+    }
+  ],
+  "product_check": "exit0, 0 errors/245 warnings",
+  "fmt_check": "exit0",
+  "diff_check": "exit0",
+  "family_sql_literal_audit": "all write/read SQL preserved except three identical legacy headers consolidated to one",
+  "source_sha256": {
+    "crates/database/src/statistics.rs": "df82dccfff25a1a038dd95e9d0400bbe87aba7539c6f843199184aae9b2a4dc7",
+    "crates/database/src/statistics/ingest_context.rs": "8b906a9b902af00487626a18562ffb428065d9b2f69dec131b8344bd44ae98d0",
+    "crates/database/src/statistics/money.rs": "3e3880fb35d001c31183664ee778e042a06cec7f4ade490a71d8e26106964e0f",
+    "crates/database/src/statistics/usage.rs": "09035b4009c9efc3376c25145fdf3c3f157b2986b0e106c16d58916896ff6a3c",
+    "crates/database/src/statistics/operations_projection.rs": "2ca32e820d0b8d9cf050847c26a36f21fa11217cb880b3c3ac9a8c2e86b3affd",
+    "crates/database/src/statistics/operations_projection/source.rs": "f836fbd5b9105ed96b51f8f85799569e5d5bba7049ae374c9ba132f988d814e0",
+    "crates/database/src/statistics/operations_projection/money.rs": "e59f9ce9fc09a8550e1ae80173ff8e78e5390ad980c108f5274a4b34173cd54a",
+    "crates/database/src/statistics/operations_projection/storage.rs": "e3fb6190135c4dca394a3074e535c3ba332f0ce8afd9e5f4158952d183bd9297",
+    "crates/database/src/statistics/operations_projection/writer.rs": "e0d2078e02ca546760b8cfafd1dd9d0793148c2de8956b082215fc7b4fcc0850"
+  },
+  "million": "SKIPPED_NOT_REQUIRED",
+  "capacity_claim": false
+}

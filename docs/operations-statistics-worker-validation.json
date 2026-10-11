@@ -1,0 +1,2307 @@
+{
+  "task": 10,
+  "checks": [
+    {
+      "name": "accumulator-unit",
+      "exit_code": 0,
+      "elapsed_seconds": 0.14,
+      "results": [
+        "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 163 filtered out; finished in 0.00s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "V4",
+      "exit_code": 0,
+      "elapsed_seconds": 255.5,
+      "results": [
+        "test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 27 filtered out; finished in 245.59s"
+      ],
+      "accumulator_metrics": [
+        {
+          "backend": "sqlite",
+          "cancelled_caller_owner_guard": "retained through drain",
+          "source_requests": 16
+        },
+        {
+          "backend": "sqlite",
+          "facts": "preserved",
+          "initial_null": false,
+          "keys": 58,
+          "label_candidates": "equal to sequential SQL",
+          "persisted_watermark": [
+            15,
+            99
+          ],
+          "steps": 6
+        },
+        {
+          "backend": "sqlite",
+          "case": "rows",
+          "facts": "preserved",
+          "observed": {
+            "cache_preparations": 2,
+            "collection_max_binds": 512,
+            "collection_max_payload": 17694,
+            "collection_max_rows": 256,
+            "collection_oversize_singles": 0,
+            "collection_rows": 257,
+            "collection_statements": 2,
+            "commit_elapsed_us": 49,
+            "dictionary_statements": 0,
+            "prepared_expansion_elapsed_us": 0,
+            "prepared_expansions": 0,
+            "queries": 5,
+            "query_elapsed_us": 178354,
+            "query_errors": 0,
+            "read_elapsed_us": 0,
+            "reads": 0,
+            "source_assemblies": 0,
+            "source_assembly_elapsed_us": 0,
+            "transaction_begins": 1,
+            "transaction_commits": 1,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 2,
+            "write_elapsed_us": 32347,
+            "writes": 2
+          },
+          "source_requests": 16,
+          "storage": "isolated test-owned shape"
+        },
+        {
+          "accepted_owner_completed": true,
+          "after_resume_attempts": 1,
+          "backend": "sqlite",
+          "bad_prefix_not_repeated": true,
+          "before_cancel_attempts": 4,
+          "facts": "preserved",
+          "source_requests": 16
+        },
+        {
+          "backend": "sqlite",
+          "deduplicated_candidates": 16,
+          "facts": "preserved",
+          "source_requests": 16,
+          "split_cursor": "disjoint complete",
+          "watermark": "durable source"
+        },
+        {
+          "accepted_owner": "drained after dispatch deadline",
+          "backend": "sqlite",
+          "facts": "preserved",
+          "source_requests": 16,
+          "subsequent_dispatch": "closed"
+        },
+        {
+          "attempts": 7,
+          "backend": "sqlite",
+          "budget_before_expansion": {
+            "cache_preparations": 57,
+            "collection_max_binds": 704,
+            "collection_max_payload": 42523,
+            "collection_max_rows": 16,
+            "collection_oversize_singles": 0,
+            "collection_rows": 316,
+            "collection_statements": 100,
+            "commit_elapsed_us": 583,
+            "dictionary_statements": 4,
+            "prepared_expansion_elapsed_us": 282,
+            "prepared_expansions": 4,
+            "queries": 275,
+            "query_elapsed_us": 479214,
+            "query_errors": 0,
+            "read_elapsed_us": 172594,
+            "reads": 138,
+            "source_assemblies": 12,
+            "source_assembly_elapsed_us": 1444,
+            "transaction_begins": 7,
+            "transaction_commits": 4,
+            "transaction_rollbacks": 3,
+            "transaction_statements": 14,
+            "write_elapsed_us": 304115,
+            "writes": 123
+          },
+          "facts": "preserved",
+          "legal_single_fallback": "passed",
+          "oracle": "passed",
+          "source_requests": 16
+        },
+        {
+          "backend": "sqlite",
+          "facts": "preserved",
+          "fault": "absent_operations_row",
+          "rollback": "passed",
+          "source_requests": 16,
+          "withdrawal_before_offsetting_addition": "passed"
+        },
+        {
+          "backend": "sqlite",
+          "facts": "preserved",
+          "fault": "legacy_pending_borrow",
+          "rollback": "passed",
+          "source_requests": 16,
+          "withdrawal_before_offsetting_addition": "passed"
+        },
+        {
+          "backend": "sqlite",
+          "facts": "preserved",
+          "fault": "absent_legacy_row",
+          "rollback": "passed",
+          "source_requests": 16,
+          "withdrawal_before_offsetting_addition": "passed"
+        },
+        {
+          "backend": "sqlite",
+          "facts": "preserved",
+          "fault": "wide_borrow",
+          "rollback": "passed",
+          "source_requests": 16,
+          "withdrawal_before_offsetting_addition": "passed"
+        },
+        {
+          "all_projection_columns": "equal",
+          "backend": "sqlite",
+          "facts": "preserved",
+          "lifetime_source_oracle": "passed",
+          "merged": {
+            "cache_preparations": 28,
+            "collection_max_binds": 832,
+            "collection_max_payload": 47827,
+            "collection_max_rows": 32,
+            "collection_oversize_singles": 0,
+            "collection_rows": 908,
+            "collection_statements": 76,
+            "commit_elapsed_us": 337,
+            "dictionary_statements": 6,
+            "prepared_expansion_elapsed_us": 1240,
+            "prepared_expansions": 15,
+            "queries": 474,
+            "query_elapsed_us": 1004469,
+            "query_errors": 0,
+            "read_elapsed_us": 83052,
+            "reads": 298,
+            "source_assemblies": 16,
+            "source_assembly_elapsed_us": 1947,
+            "transaction_begins": 1,
+            "transaction_commits": 1,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 2,
+            "write_elapsed_us": 920723,
+            "writes": 174
+          },
+          "oracle": "passed",
+          "sequential": {
+            "cache_preparations": 18,
+            "collection_max_binds": 59,
+            "collection_max_payload": 38585,
+            "collection_max_rows": 1,
+            "collection_oversize_singles": 0,
+            "collection_rows": 2115,
+            "collection_statements": 2115,
+            "commit_elapsed_us": 704,
+            "dictionary_statements": 0,
+            "prepared_expansion_elapsed_us": 1623,
+            "prepared_expansions": 15,
+            "queries": 3007,
+            "query_elapsed_us": 1183224,
+            "query_errors": 0,
+            "read_elapsed_us": 92018,
+            "reads": 298,
+            "source_assemblies": 16,
+            "source_assembly_elapsed_us": 1797,
+            "transaction_begins": 1,
+            "transaction_commits": 1,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 2,
+            "write_elapsed_us": 1090123,
+            "writes": 2707
+          },
+          "shape": "dense",
+          "source_requests": 16
+        },
+        {
+          "backend": "sqlite",
+          "case": "binds",
+          "facts": "preserved",
+          "observed": {
+            "cache_preparations": 2,
+            "collection_max_binds": 900,
+            "collection_max_payload": 55738,
+            "collection_max_rows": 2,
+            "collection_oversize_singles": 0,
+            "collection_rows": 3,
+            "collection_statements": 2,
+            "commit_elapsed_us": 65,
+            "dictionary_statements": 0,
+            "prepared_expansion_elapsed_us": 0,
+            "prepared_expansions": 0,
+            "queries": 5,
+            "query_elapsed_us": 369729,
+            "query_errors": 0,
+            "read_elapsed_us": 0,
+            "reads": 0,
+            "source_assemblies": 0,
+            "source_assembly_elapsed_us": 0,
+            "transaction_begins": 1,
+            "transaction_commits": 1,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 2,
+            "write_elapsed_us": 179452,
+            "writes": 2
+          },
+          "source_requests": 16,
+          "storage": "isolated test-owned shape"
+        },
+        {
+          "backend": "sqlite",
+          "facts": "preserved",
+          "initial_null": false,
+          "keys": 58,
+          "label_candidates": "equal to sequential SQL",
+          "persisted_watermark": [
+            25,
+            25
+          ],
+          "steps": 6
+        },
+        {
+          "backend": "sqlite",
+          "concurrent_usd_append": "blocked by source lock",
+          "facts": "preserved",
+          "frozen_mask": 0,
+          "replay_mask": 3,
+          "source_requests": 16
+        },
+        {
+          "all_columns": "equal",
+          "backend": "sqlite",
+          "collected": {
+            "cache_preparations": 28,
+            "collection_max_binds": 832,
+            "collection_max_payload": 47827,
+            "collection_max_rows": 32,
+            "collection_oversize_singles": 0,
+            "collection_rows": 908,
+            "collection_statements": 76,
+            "commit_elapsed_us": 546,
+            "dictionary_statements": 6,
+            "prepared_expansion_elapsed_us": 1186,
+            "prepared_expansions": 15,
+            "queries": 474,
+            "query_elapsed_us": 892070,
+            "query_errors": 0,
+            "read_elapsed_us": 76026,
+            "reads": 298,
+            "source_assemblies": 16,
+            "source_assembly_elapsed_us": 1893,
+            "transaction_begins": 1,
+            "transaction_commits": 1,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 2,
+            "write_elapsed_us": 815002,
+            "writes": 174
+          },
+          "facts": "preserved",
+          "key_internal_noops": 0,
+          "key_internal_updates": 4,
+          "lifetime_source_oracle": "passed",
+          "oracle": "passed",
+          "per_marker": {
+            "cache_preparations": 34,
+            "collection_max_binds": 832,
+            "collection_max_payload": 47827,
+            "collection_max_rows": 32,
+            "collection_oversize_singles": 0,
+            "collection_rows": 2609,
+            "collection_statements": 665,
+            "commit_elapsed_us": 41256,
+            "dictionary_statements": 68,
+            "prepared_expansion_elapsed_us": 2827,
+            "prepared_expansions": 44,
+            "queries": 2146,
+            "query_elapsed_us": 783697,
+            "query_errors": 0,
+            "read_elapsed_us": 92384,
+            "reads": 1217,
+            "source_assemblies": 83,
+            "source_assembly_elapsed_us": 9949,
+            "transaction_begins": 83,
+            "transaction_commits": 83,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 166,
+            "write_elapsed_us": 639491,
+            "writes": 763
+          },
+          "shape": "dense",
+          "single": {
+            "cache_preparations": 18,
+            "collection_max_binds": 59,
+            "collection_max_payload": 38585,
+            "collection_max_rows": 1,
+            "collection_oversize_singles": 0,
+            "collection_rows": 908,
+            "collection_statements": 908,
+            "commit_elapsed_us": 871,
+            "dictionary_statements": 76,
+            "prepared_expansion_elapsed_us": 1251,
+            "prepared_expansions": 15,
+            "queries": 1306,
+            "query_elapsed_us": 767722,
+            "query_errors": 0,
+            "read_elapsed_us": 266380,
+            "reads": 298,
+            "source_assemblies": 16,
+            "source_assembly_elapsed_us": 2014,
+            "transaction_begins": 1,
+            "transaction_commits": 1,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 2,
+            "write_elapsed_us": 500139,
+            "writes": 1006
+          },
+          "source_requests": 16
+        },
+        {
+          "backend": "sqlite",
+          "case": "payload",
+          "facts": "preserved",
+          "observed": {
+            "cache_preparations": 1,
+            "collection_max_binds": 5,
+            "collection_max_payload": 350327,
+            "collection_max_rows": 1,
+            "collection_oversize_singles": 1,
+            "collection_rows": 3,
+            "collection_statements": 3,
+            "commit_elapsed_us": 523,
+            "dictionary_statements": 0,
+            "prepared_expansion_elapsed_us": 0,
+            "prepared_expansions": 0,
+            "queries": 6,
+            "query_elapsed_us": 75692,
+            "query_errors": 0,
+            "read_elapsed_us": 0,
+            "reads": 0,
+            "source_assemblies": 0,
+            "source_assembly_elapsed_us": 0,
+            "transaction_begins": 1,
+            "transaction_commits": 1,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 2,
+            "write_elapsed_us": 1159,
+            "writes": 3
+          },
+          "source_requests": 16,
+          "storage": "isolated test-owned shape"
+        },
+        {
+          "backend": "sqlite",
+          "existing_source_mixed_with_new_request": "passed",
+          "facts": "preserved",
+          "independent_usd": "passed",
+          "oracle": "passed",
+          "order": [
+            "VALUATION",
+            "WALLET_DEBIT"
+          ],
+          "replay": "passed",
+          "source_requests": 16
+        },
+        {
+          "backend": "sqlite",
+          "case": "duplicate",
+          "facts": "preserved",
+          "observed": {
+            "cache_preparations": 0,
+            "collection_max_binds": 0,
+            "collection_max_payload": 0,
+            "collection_max_rows": 0,
+            "collection_oversize_singles": 0,
+            "collection_rows": 0,
+            "collection_statements": 0,
+            "commit_elapsed_us": 0,
+            "dictionary_statements": 0,
+            "prepared_expansion_elapsed_us": 0,
+            "prepared_expansions": 0,
+            "queries": 3,
+            "query_elapsed_us": 76796,
+            "query_errors": 0,
+            "read_elapsed_us": 0,
+            "reads": 0,
+            "source_assemblies": 0,
+            "source_assembly_elapsed_us": 0,
+            "transaction_begins": 1,
+            "transaction_commits": 0,
+            "transaction_rollbacks": 1,
+            "transaction_statements": 2,
+            "write_elapsed_us": 0,
+            "writes": 0
+          },
+          "source_requests": 16,
+          "storage": "isolated test-owned shape"
+        },
+        {
+          "backend": "sqlite",
+          "facts": "preserved",
+          "initial_null": true,
+          "keys": 58,
+          "label_candidates": "equal to sequential SQL",
+          "persisted_watermark": [
+            15,
+            99
+          ],
+          "steps": 6
+        },
+        {
+          "backend": "sqlite",
+          "case": "too_many_binds",
+          "facts": "preserved",
+          "observed": {
+            "cache_preparations": 0,
+            "collection_max_binds": 0,
+            "collection_max_payload": 0,
+            "collection_max_rows": 0,
+            "collection_oversize_singles": 0,
+            "collection_rows": 0,
+            "collection_statements": 0,
+            "commit_elapsed_us": 0,
+            "dictionary_statements": 0,
+            "prepared_expansion_elapsed_us": 0,
+            "prepared_expansions": 0,
+            "queries": 3,
+            "query_elapsed_us": 43397,
+            "query_errors": 0,
+            "read_elapsed_us": 0,
+            "reads": 0,
+            "source_assemblies": 0,
+            "source_assembly_elapsed_us": 0,
+            "transaction_begins": 1,
+            "transaction_commits": 0,
+            "transaction_rollbacks": 1,
+            "transaction_statements": 2,
+            "write_elapsed_us": 0,
+            "writes": 0
+          },
+          "source_requests": 16,
+          "storage": "isolated test-owned shape"
+        },
+        {
+          "all_projection_columns": "equal",
+          "backend": "sqlite",
+          "facts": "preserved",
+          "lifetime_source_oracle": "passed",
+          "merged": {
+            "cache_preparations": 88,
+            "collection_max_binds": 832,
+            "collection_max_payload": 47827,
+            "collection_max_rows": 32,
+            "collection_oversize_singles": 0,
+            "collection_rows": 5512,
+            "collection_statements": 403,
+            "commit_elapsed_us": 40957,
+            "dictionary_statements": 38,
+            "prepared_expansion_elapsed_us": 4119,
+            "prepared_expansions": 15,
+            "queries": 931,
+            "query_elapsed_us": 912152,
+            "query_errors": 0,
+            "read_elapsed_us": 127960,
+            "reads": 416,
+            "source_assemblies": 48,
+            "source_assembly_elapsed_us": 10588,
+            "transaction_begins": 7,
+            "transaction_commits": 4,
+            "transaction_rollbacks": 3,
+            "transaction_statements": 14,
+            "write_elapsed_us": 742135,
+            "writes": 501
+          },
+          "oracle": "passed",
+          "sequential": {
+            "cache_preparations": 18,
+            "collection_max_binds": 59,
+            "collection_max_payload": 38585,
+            "collection_max_rows": 1,
+            "collection_oversize_singles": 0,
+            "collection_rows": 5441,
+            "collection_statements": 5441,
+            "commit_elapsed_us": 26489,
+            "dictionary_statements": 0,
+            "prepared_expansion_elapsed_us": 4011,
+            "prepared_expansions": 15,
+            "queries": 7413,
+            "query_elapsed_us": 1074071,
+            "query_errors": 0,
+            "read_elapsed_us": 35591,
+            "reads": 298,
+            "source_assemblies": 16,
+            "source_assembly_elapsed_us": 1790,
+            "transaction_begins": 1,
+            "transaction_commits": 1,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 2,
+            "write_elapsed_us": 1011674,
+            "writes": 7113
+          },
+          "shape": "sparse",
+          "source_requests": 16
+        },
+        {
+          "backend": "sqlite",
+          "facts": "preserved",
+          "initial_null": true,
+          "keys": 58,
+          "label_candidates": "equal to sequential SQL",
+          "persisted_watermark": [
+            25,
+            25
+          ],
+          "steps": 6
+        },
+        {
+          "all_columns": "equal",
+          "backend": "sqlite",
+          "collected": {
+            "cache_preparations": 52,
+            "collection_max_binds": 832,
+            "collection_max_payload": 47827,
+            "collection_max_rows": 32,
+            "collection_oversize_singles": 0,
+            "collection_rows": 5512,
+            "collection_statements": 403,
+            "commit_elapsed_us": 35430,
+            "dictionary_statements": 38,
+            "prepared_expansion_elapsed_us": 3821,
+            "prepared_expansions": 15,
+            "queries": 931,
+            "query_elapsed_us": 717402,
+            "query_errors": 0,
+            "read_elapsed_us": 80340,
+            "reads": 416,
+            "source_assemblies": 48,
+            "source_assembly_elapsed_us": 7937,
+            "transaction_begins": 7,
+            "transaction_commits": 4,
+            "transaction_rollbacks": 3,
+            "transaction_statements": 14,
+            "write_elapsed_us": 600673,
+            "writes": 501
+          },
+          "facts": "preserved",
+          "key_internal_noops": 0,
+          "key_internal_updates": 118,
+          "lifetime_source_oracle": "passed",
+          "oracle": "passed",
+          "per_marker": {
+            "cache_preparations": 10,
+            "collection_max_binds": 832,
+            "collection_max_payload": 47827,
+            "collection_max_rows": 32,
+            "collection_oversize_singles": 0,
+            "collection_rows": 7015,
+            "collection_statements": 896,
+            "commit_elapsed_us": 106473,
+            "dictionary_statements": 148,
+            "prepared_expansion_elapsed_us": 10326,
+            "prepared_expansions": 44,
+            "queries": 2377,
+            "query_elapsed_us": 529884,
+            "query_errors": 0,
+            "read_elapsed_us": 71647,
+            "reads": 1217,
+            "source_assemblies": 83,
+            "source_assembly_elapsed_us": 20028,
+            "transaction_begins": 83,
+            "transaction_commits": 83,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 166,
+            "write_elapsed_us": 344132,
+            "writes": 994
+          },
+          "shape": "sparse",
+          "single": {
+            "cache_preparations": 61,
+            "collection_max_binds": 59,
+            "collection_max_payload": 38585,
+            "collection_max_rows": 1,
+            "collection_oversize_singles": 0,
+            "collection_rows": 5512,
+            "collection_statements": 5512,
+            "commit_elapsed_us": 37711,
+            "dictionary_statements": 540,
+            "prepared_expansion_elapsed_us": 3699,
+            "prepared_expansions": 15,
+            "queries": 6040,
+            "query_elapsed_us": 1305865,
+            "query_errors": 0,
+            "read_elapsed_us": 205629,
+            "reads": 416,
+            "source_assemblies": 48,
+            "source_assembly_elapsed_us": 7757,
+            "transaction_begins": 7,
+            "transaction_commits": 4,
+            "transaction_rollbacks": 3,
+            "transaction_statements": 14,
+            "write_elapsed_us": 1061427,
+            "writes": 5610
+          },
+          "source_requests": 16
+        },
+        {
+          "backend": "sqlite",
+          "existing_source_mixed_with_new_request": "passed",
+          "facts": "preserved",
+          "independent_usd": "passed",
+          "oracle": "passed",
+          "order": [
+            "WALLET_DEBIT",
+            "VALUATION"
+          ],
+          "replay": "passed",
+          "source_requests": 16
+        }
+      ]
+    },
+    {
+      "name": "V1",
+      "exit_code": 0,
+      "elapsed_seconds": 219.25,
+      "results": [
+        "test result: ok. 31 passed; 0 failed; 15 ignored; 0 measured; 0 filtered out; finished in 209.26s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "V2",
+      "exit_code": 0,
+      "elapsed_seconds": 78.5,
+      "results": [
+        "test result: ok. 4 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.89s",
+        "test result: ok. 15 passed; 0 failed; 15 ignored; 0 measured; 0 filtered out; finished in 64.74s",
+        "test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.60s",
+        "test result: ok. 2 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 1.17s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "accumulator::postgres17_accumulator_budget_checks_before_expansion",
+      "exit_code": 0,
+      "elapsed_seconds": 7.69,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 53 filtered out; finished in 7.46s"
+      ],
+      "accumulator_metrics": [
+        {
+          "attempts": 7,
+          "backend": "postgres17",
+          "budget_before_expansion": {
+            "cache_preparations": 57,
+            "collection_max_binds": 704,
+            "collection_max_payload": 42523,
+            "collection_max_rows": 16,
+            "collection_oversize_singles": 0,
+            "collection_rows": 316,
+            "collection_statements": 100,
+            "commit_elapsed_us": 12065,
+            "dictionary_statements": 4,
+            "prepared_expansion_elapsed_us": 270,
+            "prepared_expansions": 4,
+            "queries": 285,
+            "query_elapsed_us": 149074,
+            "query_errors": 0,
+            "read_elapsed_us": 76395,
+            "reads": 145,
+            "source_assemblies": 12,
+            "source_assembly_elapsed_us": 1271,
+            "transaction_begins": 7,
+            "transaction_commits": 4,
+            "transaction_rollbacks": 3,
+            "transaction_statements": 14,
+            "write_elapsed_us": 58907,
+            "writes": 123
+          },
+          "facts": "preserved",
+          "legal_single_fallback": "passed",
+          "oracle": "passed",
+          "source_requests": 16
+        }
+      ]
+    },
+    {
+      "name": "accumulator::postgres17_accumulator_label_candidates_match_sequential_sql",
+      "exit_code": 0,
+      "elapsed_seconds": 20.84,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 53 filtered out; finished in 20.62s"
+      ],
+      "accumulator_metrics": [
+        {
+          "backend": "postgres17",
+          "facts": "preserved",
+          "initial_null": false,
+          "keys": 58,
+          "label_candidates": "equal to sequential SQL",
+          "persisted_watermark": [
+            15,
+            99
+          ],
+          "steps": 6
+        },
+        {
+          "backend": "postgres17",
+          "facts": "preserved",
+          "initial_null": false,
+          "keys": 58,
+          "label_candidates": "equal to sequential SQL",
+          "persisted_watermark": [
+            25,
+            25
+          ],
+          "steps": 6
+        },
+        {
+          "backend": "postgres17",
+          "facts": "preserved",
+          "initial_null": true,
+          "keys": 58,
+          "label_candidates": "equal to sequential SQL",
+          "persisted_watermark": [
+            15,
+            99
+          ],
+          "steps": 6
+        },
+        {
+          "backend": "postgres17",
+          "facts": "preserved",
+          "initial_null": true,
+          "keys": 58,
+          "label_candidates": "equal to sequential SQL",
+          "persisted_watermark": [
+            25,
+            25
+          ],
+          "steps": 6
+        }
+      ]
+    },
+    {
+      "name": "accumulator::postgres17_accumulator_matches_sequential",
+      "exit_code": 0,
+      "elapsed_seconds": 23.14,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 53 filtered out; finished in 22.91s"
+      ],
+      "accumulator_metrics": [
+        {
+          "all_projection_columns": "equal",
+          "backend": "postgres17",
+          "facts": "preserved",
+          "lifetime_source_oracle": "passed",
+          "merged": {
+            "cache_preparations": 28,
+            "collection_max_binds": 832,
+            "collection_max_payload": 47827,
+            "collection_max_rows": 32,
+            "collection_oversize_singles": 0,
+            "collection_rows": 908,
+            "collection_statements": 76,
+            "commit_elapsed_us": 3346,
+            "dictionary_statements": 6,
+            "prepared_expansion_elapsed_us": 1540,
+            "prepared_expansions": 15,
+            "queries": 476,
+            "query_elapsed_us": 298459,
+            "query_errors": 0,
+            "read_elapsed_us": 148034,
+            "reads": 299,
+            "source_assemblies": 16,
+            "source_assembly_elapsed_us": 2748,
+            "transaction_begins": 1,
+            "transaction_commits": 1,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 2,
+            "write_elapsed_us": 146649,
+            "writes": 174
+          },
+          "oracle": "passed",
+          "sequential": {
+            "cache_preparations": 16,
+            "collection_max_binds": 59,
+            "collection_max_payload": 38585,
+            "collection_max_rows": 1,
+            "collection_oversize_singles": 0,
+            "collection_rows": 2115,
+            "collection_statements": 2115,
+            "commit_elapsed_us": 3632,
+            "dictionary_statements": 0,
+            "prepared_expansion_elapsed_us": 1095,
+            "prepared_expansions": 15,
+            "queries": 3009,
+            "query_elapsed_us": 859585,
+            "query_errors": 0,
+            "read_elapsed_us": 107688,
+            "reads": 299,
+            "source_assemblies": 16,
+            "source_assembly_elapsed_us": 1430,
+            "transaction_begins": 1,
+            "transaction_commits": 1,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 2,
+            "write_elapsed_us": 747848,
+            "writes": 2707
+          },
+          "shape": "dense",
+          "source_requests": 16
+        },
+        {
+          "all_projection_columns": "equal",
+          "backend": "postgres17",
+          "facts": "preserved",
+          "lifetime_source_oracle": "passed",
+          "merged": {
+            "cache_preparations": 79,
+            "collection_max_binds": 832,
+            "collection_max_payload": 47827,
+            "collection_max_rows": 32,
+            "collection_oversize_singles": 0,
+            "collection_rows": 5512,
+            "collection_statements": 403,
+            "commit_elapsed_us": 15090,
+            "dictionary_statements": 38,
+            "prepared_expansion_elapsed_us": 2892,
+            "prepared_expansions": 15,
+            "queries": 945,
+            "query_elapsed_us": 633780,
+            "query_errors": 0,
+            "read_elapsed_us": 202921,
+            "reads": 423,
+            "source_assemblies": 48,
+            "source_assembly_elapsed_us": 6485,
+            "transaction_begins": 7,
+            "transaction_commits": 4,
+            "transaction_rollbacks": 3,
+            "transaction_statements": 14,
+            "write_elapsed_us": 412864,
+            "writes": 501
+          },
+          "oracle": "passed",
+          "sequential": {
+            "cache_preparations": 18,
+            "collection_max_binds": 59,
+            "collection_max_payload": 38585,
+            "collection_max_rows": 1,
+            "collection_oversize_singles": 0,
+            "collection_rows": 5441,
+            "collection_statements": 5441,
+            "commit_elapsed_us": 6426,
+            "dictionary_statements": 0,
+            "prepared_expansion_elapsed_us": 2833,
+            "prepared_expansions": 15,
+            "queries": 7415,
+            "query_elapsed_us": 2202608,
+            "query_errors": 0,
+            "read_elapsed_us": 118539,
+            "reads": 299,
+            "source_assemblies": 16,
+            "source_assembly_elapsed_us": 1774,
+            "transaction_begins": 1,
+            "transaction_commits": 1,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 2,
+            "write_elapsed_us": 2077343,
+            "writes": 7113
+          },
+          "shape": "sparse",
+          "source_requests": 16
+        }
+      ]
+    },
+    {
+      "name": "batch::postgres17_batch_budget_rollback_and_single_fallback",
+      "exit_code": 0,
+      "elapsed_seconds": 8.81,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 53 filtered out; finished in 8.59s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "batch::postgres17_batch_cancellation_preserves_owner",
+      "exit_code": 0,
+      "elapsed_seconds": 3.36,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 53 filtered out; finished in 3.14s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "batch::postgres17_batch_locks_conflicts_and_request_bound",
+      "exit_code": 0,
+      "elapsed_seconds": 9.56,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 53 filtered out; finished in 9.33s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "batch::postgres17_batch_mixed_replay_and_isolation",
+      "exit_code": 0,
+      "elapsed_seconds": 20.23,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 53 filtered out; finished in 20.00s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "batch::postgres17_batch_uncertain_commit_replays_from_durable_markers",
+      "exit_code": 0,
+      "elapsed_seconds": 8.72,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 53 filtered out; finished in 8.50s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "collection::postgres17_collection_matches_single_sql_and_internal_work",
+      "exit_code": 0,
+      "elapsed_seconds": 28.96,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 53 filtered out; finished in 28.73s"
+      ],
+      "accumulator_metrics": [
+        {
+          "all_columns": "equal",
+          "backend": "postgres17",
+          "collected": {
+            "cache_preparations": 26,
+            "collection_max_binds": 832,
+            "collection_max_payload": 47827,
+            "collection_max_rows": 32,
+            "collection_oversize_singles": 0,
+            "collection_rows": 908,
+            "collection_statements": 76,
+            "commit_elapsed_us": 12404,
+            "dictionary_statements": 6,
+            "prepared_expansion_elapsed_us": 1382,
+            "prepared_expansions": 15,
+            "queries": 476,
+            "query_elapsed_us": 282300,
+            "query_errors": 0,
+            "read_elapsed_us": 134631,
+            "reads": 299,
+            "source_assemblies": 16,
+            "source_assembly_elapsed_us": 2727,
+            "transaction_begins": 1,
+            "transaction_commits": 1,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 2,
+            "write_elapsed_us": 134857,
+            "writes": 174
+          },
+          "facts": "preserved",
+          "key_internal_noops": 0,
+          "key_internal_updates": 4,
+          "lifetime_source_oracle": "passed",
+          "oracle": "passed",
+          "per_marker": {
+            "cache_preparations": 71,
+            "collection_max_binds": 832,
+            "collection_max_payload": 47827,
+            "collection_max_rows": 32,
+            "collection_oversize_singles": 0,
+            "collection_rows": 2609,
+            "collection_statements": 665,
+            "commit_elapsed_us": 283301,
+            "dictionary_statements": 68,
+            "prepared_expansion_elapsed_us": 2659,
+            "prepared_expansions": 44,
+            "queries": 2229,
+            "query_elapsed_us": 1304080,
+            "query_errors": 0,
+            "read_elapsed_us": 489707,
+            "reads": 1300,
+            "source_assemblies": 83,
+            "source_assembly_elapsed_us": 9547,
+            "transaction_begins": 83,
+            "transaction_commits": 83,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 166,
+            "write_elapsed_us": 519895,
+            "writes": 763
+          },
+          "shape": "dense",
+          "single": {
+            "cache_preparations": 18,
+            "collection_max_binds": 59,
+            "collection_max_payload": 38585,
+            "collection_max_rows": 1,
+            "collection_oversize_singles": 0,
+            "collection_rows": 908,
+            "collection_statements": 908,
+            "commit_elapsed_us": 2949,
+            "dictionary_statements": 76,
+            "prepared_expansion_elapsed_us": 1004,
+            "prepared_expansions": 15,
+            "queries": 1308,
+            "query_elapsed_us": 414118,
+            "query_errors": 0,
+            "read_elapsed_us": 98414,
+            "reads": 299,
+            "source_assemblies": 16,
+            "source_assembly_elapsed_us": 1442,
+            "transaction_begins": 1,
+            "transaction_commits": 1,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 2,
+            "write_elapsed_us": 312422,
+            "writes": 1006
+          },
+          "source_requests": 16
+        },
+        {
+          "all_columns": "equal",
+          "backend": "postgres17",
+          "collected": {
+            "cache_preparations": 52,
+            "collection_max_binds": 832,
+            "collection_max_payload": 47827,
+            "collection_max_rows": 32,
+            "collection_oversize_singles": 0,
+            "collection_rows": 5512,
+            "collection_statements": 403,
+            "commit_elapsed_us": 15947,
+            "dictionary_statements": 38,
+            "prepared_expansion_elapsed_us": 2976,
+            "prepared_expansions": 15,
+            "queries": 945,
+            "query_elapsed_us": 645652,
+            "query_errors": 0,
+            "read_elapsed_us": 204647,
+            "reads": 423,
+            "source_assemblies": 48,
+            "source_assembly_elapsed_us": 9198,
+            "transaction_begins": 7,
+            "transaction_commits": 4,
+            "transaction_rollbacks": 3,
+            "transaction_statements": 14,
+            "write_elapsed_us": 421822,
+            "writes": 501
+          },
+          "facts": "preserved",
+          "key_internal_noops": 0,
+          "key_internal_updates": 118,
+          "lifetime_source_oracle": "passed",
+          "oracle": "passed",
+          "per_marker": {
+            "cache_preparations": 59,
+            "collection_max_binds": 832,
+            "collection_max_payload": 47827,
+            "collection_max_rows": 32,
+            "collection_oversize_singles": 0,
+            "collection_rows": 7015,
+            "collection_statements": 896,
+            "commit_elapsed_us": 312845,
+            "dictionary_statements": 148,
+            "prepared_expansion_elapsed_us": 6944,
+            "prepared_expansions": 44,
+            "queries": 2460,
+            "query_elapsed_us": 1682844,
+            "query_errors": 0,
+            "read_elapsed_us": 504733,
+            "reads": 1300,
+            "source_assemblies": 83,
+            "source_assembly_elapsed_us": 14638,
+            "transaction_begins": 83,
+            "transaction_commits": 83,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 166,
+            "write_elapsed_us": 850997,
+            "writes": 994
+          },
+          "shape": "sparse",
+          "single": {
+            "cache_preparations": 61,
+            "collection_max_binds": 59,
+            "collection_max_payload": 38585,
+            "collection_max_rows": 1,
+            "collection_oversize_singles": 0,
+            "collection_rows": 5512,
+            "collection_statements": 5512,
+            "commit_elapsed_us": 28258,
+            "dictionary_statements": 540,
+            "prepared_expansion_elapsed_us": 2876,
+            "prepared_expansions": 15,
+            "queries": 6054,
+            "query_elapsed_us": 1853289,
+            "query_errors": 0,
+            "read_elapsed_us": 189772,
+            "reads": 423,
+            "source_assemblies": 48,
+            "source_assembly_elapsed_us": 5995,
+            "transaction_begins": 7,
+            "transaction_commits": 4,
+            "transaction_rollbacks": 3,
+            "transaction_statements": 14,
+            "write_elapsed_us": 1632695,
+            "writes": 5610
+          },
+          "source_requests": 16
+        }
+      ]
+    },
+    {
+      "name": "collection::postgres17_collection_storage_boundaries",
+      "exit_code": 0,
+      "elapsed_seconds": 14.82,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 53 filtered out; finished in 14.58s"
+      ],
+      "accumulator_metrics": [
+        {
+          "backend": "postgres17",
+          "case": "rows",
+          "facts": "preserved",
+          "observed": {
+            "cache_preparations": 2,
+            "collection_max_binds": 512,
+            "collection_max_payload": 17694,
+            "collection_max_rows": 256,
+            "collection_oversize_singles": 0,
+            "collection_rows": 257,
+            "collection_statements": 2,
+            "commit_elapsed_us": 11992,
+            "dictionary_statements": 0,
+            "prepared_expansion_elapsed_us": 0,
+            "prepared_expansions": 0,
+            "queries": 5,
+            "query_elapsed_us": 17495,
+            "query_errors": 0,
+            "read_elapsed_us": 0,
+            "reads": 0,
+            "source_assemblies": 0,
+            "source_assembly_elapsed_us": 0,
+            "transaction_begins": 1,
+            "transaction_commits": 1,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 2,
+            "write_elapsed_us": 4208,
+            "writes": 2
+          },
+          "source_requests": 16,
+          "storage": "isolated test-owned shape"
+        },
+        {
+          "backend": "postgres17",
+          "case": "binds",
+          "facts": "preserved",
+          "observed": {
+            "cache_preparations": 2,
+            "collection_max_binds": 900,
+            "collection_max_payload": 55738,
+            "collection_max_rows": 2,
+            "collection_oversize_singles": 0,
+            "collection_rows": 3,
+            "collection_statements": 2,
+            "commit_elapsed_us": 11077,
+            "dictionary_statements": 0,
+            "prepared_expansion_elapsed_us": 0,
+            "prepared_expansions": 0,
+            "queries": 5,
+            "query_elapsed_us": 33226,
+            "query_errors": 0,
+            "read_elapsed_us": 0,
+            "reads": 0,
+            "source_assemblies": 0,
+            "source_assembly_elapsed_us": 0,
+            "transaction_begins": 1,
+            "transaction_commits": 1,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 2,
+            "write_elapsed_us": 8841,
+            "writes": 2
+          },
+          "source_requests": 16,
+          "storage": "isolated test-owned shape"
+        },
+        {
+          "backend": "postgres17",
+          "case": "payload",
+          "facts": "preserved",
+          "observed": {
+            "cache_preparations": 1,
+            "collection_max_binds": 5,
+            "collection_max_payload": 350327,
+            "collection_max_rows": 1,
+            "collection_oversize_singles": 1,
+            "collection_rows": 3,
+            "collection_statements": 3,
+            "commit_elapsed_us": 12070,
+            "dictionary_statements": 0,
+            "prepared_expansion_elapsed_us": 0,
+            "prepared_expansions": 0,
+            "queries": 6,
+            "query_elapsed_us": 18997,
+            "query_errors": 0,
+            "read_elapsed_us": 0,
+            "reads": 0,
+            "source_assemblies": 0,
+            "source_assembly_elapsed_us": 0,
+            "transaction_begins": 1,
+            "transaction_commits": 1,
+            "transaction_rollbacks": 0,
+            "transaction_statements": 2,
+            "write_elapsed_us": 5418,
+            "writes": 3
+          },
+          "source_requests": 16,
+          "storage": "isolated test-owned shape"
+        },
+        {
+          "backend": "postgres17",
+          "case": "duplicate",
+          "facts": "preserved",
+          "observed": {
+            "cache_preparations": 0,
+            "collection_max_binds": 0,
+            "collection_max_payload": 0,
+            "collection_max_rows": 0,
+            "collection_oversize_singles": 0,
+            "collection_rows": 0,
+            "collection_statements": 0,
+            "commit_elapsed_us": 0,
+            "dictionary_statements": 0,
+            "prepared_expansion_elapsed_us": 0,
+            "prepared_expansions": 0,
+            "queries": 3,
+            "query_elapsed_us": 1025,
+            "query_errors": 0,
+            "read_elapsed_us": 0,
+            "reads": 0,
+            "source_assemblies": 0,
+            "source_assembly_elapsed_us": 0,
+            "transaction_begins": 1,
+            "transaction_commits": 0,
+            "transaction_rollbacks": 1,
+            "transaction_statements": 2,
+            "write_elapsed_us": 0,
+            "writes": 0
+          },
+          "source_requests": 16,
+          "storage": "isolated test-owned shape"
+        },
+        {
+          "backend": "postgres17",
+          "case": "too_many_binds",
+          "facts": "preserved",
+          "observed": {
+            "cache_preparations": 0,
+            "collection_max_binds": 0,
+            "collection_max_payload": 0,
+            "collection_max_rows": 0,
+            "collection_oversize_singles": 0,
+            "collection_rows": 0,
+            "collection_statements": 0,
+            "commit_elapsed_us": 0,
+            "dictionary_statements": 0,
+            "prepared_expansion_elapsed_us": 0,
+            "prepared_expansions": 0,
+            "queries": 3,
+            "query_elapsed_us": 27154,
+            "query_errors": 0,
+            "read_elapsed_us": 0,
+            "reads": 0,
+            "source_assemblies": 0,
+            "source_assembly_elapsed_us": 0,
+            "transaction_begins": 1,
+            "transaction_commits": 0,
+            "transaction_rollbacks": 1,
+            "transaction_statements": 2,
+            "write_elapsed_us": 0,
+            "writes": 0
+          },
+          "source_requests": 16,
+          "storage": "isolated test-owned shape"
+        }
+      ]
+    },
+    {
+      "name": "dispatch::postgres17_dispatch_deadline_accepted_owner_drains",
+      "exit_code": 0,
+      "elapsed_seconds": 8.53,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 53 filtered out; finished in 8.24s"
+      ],
+      "accumulator_metrics": [
+        {
+          "accepted_owner": "drained after dispatch deadline",
+          "backend": "postgres17",
+          "facts": "preserved",
+          "source_requests": 16,
+          "subsequent_dispatch": "closed"
+        }
+      ]
+    },
+    {
+      "name": "dispatch::postgres17_dispatch_deduplicated_durable_candidates",
+      "exit_code": 0,
+      "elapsed_seconds": 7.41,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 53 filtered out; finished in 7.16s"
+      ],
+      "accumulator_metrics": [
+        {
+          "backend": "postgres17",
+          "deduplicated_candidates": 16,
+          "facts": "preserved",
+          "source_requests": 16,
+          "split_cursor": "disjoint complete",
+          "watermark": "durable source"
+        }
+      ]
+    },
+    {
+      "name": "dispatch::postgres17_dispatch_owner_guard_survives_caller_abort",
+      "exit_code": 0,
+      "elapsed_seconds": 3.29,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 53 filtered out; finished in 3.06s"
+      ],
+      "accumulator_metrics": [
+        {
+          "backend": "postgres17",
+          "cancelled_caller_owner_guard": "retained through drain",
+          "source_requests": 16
+        }
+      ]
+    },
+    {
+      "name": "dispatch::postgres17_dispatch_resumes_disjoint_split_stack",
+      "exit_code": 0,
+      "elapsed_seconds": 7.52,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 53 filtered out; finished in 7.25s"
+      ],
+      "accumulator_metrics": [
+        {
+          "accepted_owner_completed": true,
+          "after_resume_attempts": 1,
+          "backend": "postgres17",
+          "bad_prefix_not_repeated": true,
+          "before_cancel_attempts": 4,
+          "facts": "preserved",
+          "source_requests": 16
+        }
+      ]
+    },
+    {
+      "name": "money::postgres17_money_concurrent_usd_append_obeys_source_lock",
+      "exit_code": 0,
+      "elapsed_seconds": 11.04,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 53 filtered out; finished in 10.77s"
+      ],
+      "accumulator_metrics": [
+        {
+          "backend": "postgres17",
+          "concurrent_usd_append": "blocked by source lock",
+          "facts": "preserved",
+          "frozen_mask": 0,
+          "replay_mask": 3,
+          "source_requests": 16
+        }
+      ]
+    },
+    {
+      "name": "money::postgres17_money_independent_late_usd_and_replay",
+      "exit_code": 0,
+      "elapsed_seconds": 30.39,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 53 filtered out; finished in 30.15s"
+      ],
+      "accumulator_metrics": [
+        {
+          "backend": "postgres17",
+          "existing_source_mixed_with_new_request": "passed",
+          "facts": "preserved",
+          "independent_usd": "passed",
+          "oracle": "passed",
+          "order": [
+            "VALUATION",
+            "WALLET_DEBIT"
+          ],
+          "replay": "passed",
+          "source_requests": 16
+        },
+        {
+          "backend": "postgres17",
+          "existing_source_mixed_with_new_request": "passed",
+          "facts": "preserved",
+          "independent_usd": "passed",
+          "oracle": "passed",
+          "order": [
+            "WALLET_DEBIT",
+            "VALUATION"
+          ],
+          "replay": "passed",
+          "source_requests": 16
+        }
+      ]
+    },
+    {
+      "name": "money::postgres17_money_withdrawal_missing_legacy_rolls_back_before_additions",
+      "exit_code": 0,
+      "elapsed_seconds": 8.32,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 53 filtered out; finished in 7.97s"
+      ],
+      "accumulator_metrics": [
+        {
+          "backend": "postgres17",
+          "facts": "preserved",
+          "fault": "absent_legacy_row",
+          "rollback": "passed",
+          "source_requests": 16,
+          "withdrawal_before_offsetting_addition": "passed"
+        }
+      ]
+    },
+    {
+      "name": "money::postgres17_money_withdrawal_missing_operations_rolls_back_before_additions",
+      "exit_code": 0,
+      "elapsed_seconds": 8.2,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 53 filtered out; finished in 7.96s"
+      ],
+      "accumulator_metrics": [
+        {
+          "backend": "postgres17",
+          "facts": "preserved",
+          "fault": "absent_operations_row",
+          "rollback": "passed",
+          "source_requests": 16,
+          "withdrawal_before_offsetting_addition": "passed"
+        }
+      ]
+    },
+    {
+      "name": "money::postgres17_money_withdrawal_pending_borrow_rolls_back_before_additions",
+      "exit_code": 0,
+      "elapsed_seconds": 7.96,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 53 filtered out; finished in 7.73s"
+      ],
+      "accumulator_metrics": [
+        {
+          "backend": "postgres17",
+          "facts": "preserved",
+          "fault": "legacy_pending_borrow",
+          "rollback": "passed",
+          "source_requests": 16,
+          "withdrawal_before_offsetting_addition": "passed"
+        }
+      ]
+    },
+    {
+      "name": "money::postgres17_money_withdrawal_wide_borrow_rolls_back_before_additions",
+      "exit_code": 0,
+      "elapsed_seconds": 7.99,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 53 filtered out; finished in 7.77s"
+      ],
+      "accumulator_metrics": [
+        {
+          "backend": "postgres17",
+          "facts": "preserved",
+          "fault": "wide_borrow",
+          "rollback": "passed",
+          "source_requests": 16,
+          "withdrawal_before_offsetting_addition": "passed"
+        }
+      ]
+    },
+    {
+      "name": "postgres17_bounded_driver_preserves_facts_and_oracle",
+      "exit_code": 0,
+      "elapsed_seconds": 28.0,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 53 filtered out; finished in 27.79s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_cached_source_shapes_preserve_graphs",
+      "exit_code": 0,
+      "elapsed_seconds": 9.87,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 53 filtered out; finished in 9.65s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_key_updates_require_persistent_changes",
+      "exit_code": 0,
+      "elapsed_seconds": 12.17,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 53 filtered out; finished in 11.89s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_measurement_observes_real_queries_and_transaction_completion",
+      "exit_code": 0,
+      "elapsed_seconds": 4.65,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 53 filtered out; finished in 4.41s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_transaction_context_shares_sources_and_preserves_families",
+      "exit_code": 0,
+      "elapsed_seconds": 24.03,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 53 filtered out; finished in 23.78s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_builder_contracts_and_source_preservation",
+      "exit_code": 0,
+      "elapsed_seconds": 117.86,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 117.60s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_bulk_edge_source_matches_single_source_without_mutations",
+      "exit_code": 0,
+      "elapsed_seconds": 4.81,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 4.54s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_closed_failure_sql_matches_every_domain_branch",
+      "exit_code": 0,
+      "elapsed_seconds": 4.88,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 4.64s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_complete_bucket_reads_match_all_source_families",
+      "exit_code": 0,
+      "elapsed_seconds": 13.35,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 13.12s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_complete_model_pages_use_database_ranking_and_frozen_names",
+      "exit_code": 0,
+      "elapsed_seconds": 11.7,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 11.47s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_exact_edges_and_complete_buckets_match_source_oracle",
+      "exit_code": 0,
+      "elapsed_seconds": 5.62,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 5.40s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_history_options_use_matching_frozen_identities_only",
+      "exit_code": 0,
+      "elapsed_seconds": 4.77,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 4.54s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_maximum_request_is_independently_ingestible",
+      "exit_code": 0,
+      "elapsed_seconds": 21.97,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 21.75s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_ninety_day_multi_user_global_trends_and_native_plans",
+      "exit_code": 0,
+      "elapsed_seconds": 28.78,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 28.54s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_operations_snapshots_survive_real_concurrent_writers",
+      "exit_code": 0,
+      "elapsed_seconds": 1.9,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 1.60s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_projection_coverage_tracks_real_building_lagging_and_ready",
+      "exit_code": 0,
+      "elapsed_seconds": 2.72,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 2.44s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_read_scopes_match_frozen_domain_conjunctions",
+      "exit_code": 0,
+      "elapsed_seconds": 8.89,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 8.66s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_record_drilldown_matches_source_projection",
+      "exit_code": 0,
+      "elapsed_seconds": 12.03,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 11.80s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_unicode_identity_names_ingest_and_read_all_families",
+      "exit_code": 0,
+      "elapsed_seconds": 16.03,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 15.79s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_unified_operations_snapshot_includes_ranked_edges_and_full_heads",
+      "exit_code": 0,
+      "elapsed_seconds": 5.78,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 5.55s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_rebuild_cursor_and_pending_markers_match_sqlite",
+      "exit_code": 0,
+      "elapsed_seconds": 0.83,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.61s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_empty_current_schema_builds_without_fabricating_history",
+      "exit_code": 0,
+      "elapsed_seconds": 0.74,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 0.51s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_epoch2_upgrade_and_history_rebuild_preserve_financial_facts",
+      "exit_code": 0,
+      "elapsed_seconds": 10.02,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 9.78s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_failed_epoch2_migration_rolls_back_ddl_projection_and_state",
+      "exit_code": 0,
+      "elapsed_seconds": 9.15,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 8.92s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_families_are_atomic_idempotent_and_resume_after_restart",
+      "exit_code": 0,
+      "elapsed_seconds": 17.63,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 17.38s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_fingerprint_conflicts_never_double_count_personal_or_operator_metrics",
+      "exit_code": 0,
+      "elapsed_seconds": 8.18,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 7.94s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_frozen_logical_labels_survive_rebinding_and_reverse_ingest",
+      "exit_code": 0,
+      "elapsed_seconds": 5.61,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 5.39s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_tools_and_zero_wallet_preserve_whole_request_coverage",
+      "exit_code": 0,
+      "elapsed_seconds": 9.55,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 9.32s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_untrusted_owner_is_rejected_without_personal_assignment",
+      "exit_code": 0,
+      "elapsed_seconds": 8.84,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 8.61s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_retained_free_v2_zero_stays_unknown",
+      "exit_code": 0,
+      "elapsed_seconds": 0.62,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.39s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_statistics_rollups_match_retained_facts_and_usd_arrival",
+      "exit_code": 0,
+      "elapsed_seconds": 0.69,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.45s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_multi_key_user_rank_and_recovery",
+      "exit_code": 0,
+      "elapsed_seconds": 1.55,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 1.31s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "postgres17_user_and_key_filters_intersect_on_retained_facts",
+      "exit_code": 0,
+      "elapsed_seconds": 1.24,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 1.01s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "service::metrics::dispatch::tests::postgres17_dispatch_service_budget_fairness",
+      "exit_code": 0,
+      "elapsed_seconds": 243.97,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1598 filtered out; finished in 3.25s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "service::metrics::dispatch::tests::postgres17_dispatch_service_cancel_restart",
+      "exit_code": 0,
+      "elapsed_seconds": 1.74,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1598 filtered out; finished in 1.38s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "V6-metrics",
+      "exit_code": 0,
+      "elapsed_seconds": 7.36,
+      "results": [
+        "test result: ok. 46 passed; 0 failed; 2 ignored; 0 measured; 1551 filtered out; finished in 7.18s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "V6-self-account",
+      "exit_code": 0,
+      "elapsed_seconds": 1.84,
+      "results": [
+        "test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 1566 filtered out; finished in 1.66s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "V6-lifecycle",
+      "exit_code": 0,
+      "elapsed_seconds": 1.98,
+      "results": [
+        "test result: ok. 49 passed; 0 failed; 0 ignored; 0 measured; 1550 filtered out; finished in 1.80s"
+      ],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "legacy-rebuild-compile-only",
+      "exit_code": 0,
+      "elapsed_seconds": 49.98,
+      "results": [],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "V0-product-check",
+      "exit_code": 0,
+      "elapsed_seconds": 61.51,
+      "results": [],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "V0-fmt",
+      "exit_code": 0,
+      "elapsed_seconds": 5.39,
+      "results": [],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "V0-diff",
+      "exit_code": 0,
+      "elapsed_seconds": 0.04,
+      "results": [],
+      "accumulator_metrics": []
+    },
+    {
+      "name": "deadline-owner-final",
+      "exit_code": 0,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 53 filtered out; finished in 3.52s"
+      ]
+    }
+  ],
+  "exact_pg_cases": [
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "accumulator::postgres17_accumulator_budget_checks_before_expansion"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "accumulator::postgres17_accumulator_label_candidates_match_sequential_sql"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "accumulator::postgres17_accumulator_matches_sequential"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "batch::postgres17_batch_budget_rollback_and_single_fallback"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "batch::postgres17_batch_cancellation_preserves_owner"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "batch::postgres17_batch_locks_conflicts_and_request_bound"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "batch::postgres17_batch_mixed_replay_and_isolation"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "batch::postgres17_batch_uncertain_commit_replays_from_durable_markers"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "collection::postgres17_collection_matches_single_sql_and_internal_work"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "collection::postgres17_collection_storage_boundaries"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "dispatch::postgres17_dispatch_deadline_accepted_owner_drains"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "dispatch::postgres17_dispatch_deduplicated_durable_candidates"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "dispatch::postgres17_dispatch_owner_guard_survives_caller_abort"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "dispatch::postgres17_dispatch_resumes_disjoint_split_stack"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "money::postgres17_money_concurrent_usd_append_obeys_source_lock"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "money::postgres17_money_independent_late_usd_and_replay"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "money::postgres17_money_withdrawal_missing_legacy_rolls_back_before_additions"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "money::postgres17_money_withdrawal_missing_operations_rolls_back_before_additions"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "money::postgres17_money_withdrawal_pending_borrow_rolls_back_before_additions"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "money::postgres17_money_withdrawal_wide_borrow_rolls_back_before_additions"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "postgres17_bounded_driver_preserves_facts_and_oracle"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "postgres17_cached_source_shapes_preserve_graphs"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "postgres17_key_updates_require_persistent_changes"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "postgres17_measurement_observes_real_queries_and_transaction_completion"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "postgres17_transaction_context_shares_sources_and_preserves_families"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_builder_contracts_and_source_preservation"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_bulk_edge_source_matches_single_source_without_mutations"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_closed_failure_sql_matches_every_domain_branch"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_complete_bucket_reads_match_all_source_families"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_complete_model_pages_use_database_ranking_and_frozen_names"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_exact_edges_and_complete_buckets_match_source_oracle"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_history_options_use_matching_frozen_identities_only"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_maximum_request_is_independently_ingestible"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_ninety_day_multi_user_global_trends_and_native_plans"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_operations_snapshots_survive_real_concurrent_writers"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_projection_coverage_tracks_real_building_lagging_and_ready"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_read_scopes_match_frozen_domain_conjunctions"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_record_drilldown_matches_source_projection"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_unicode_identity_names_ingest_and_read_all_families"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_unified_operations_snapshot_includes_ranked_edges_and_full_heads"
+    ],
+    [
+      "statistics_recovery",
+      "cyder_home_usage_accounting_test",
+      "postgres17_rebuild_cursor_and_pending_markers_match_sqlite"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "postgres17_empty_current_schema_builds_without_fabricating_history"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "postgres17_epoch2_upgrade_and_history_rebuild_preserve_financial_facts"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "postgres17_failed_epoch2_migration_rolls_back_ddl_projection_and_state"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "postgres17_families_are_atomic_idempotent_and_resume_after_restart"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "postgres17_fingerprint_conflicts_never_double_count_personal_or_operator_metrics"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "postgres17_frozen_logical_labels_survive_rebinding_and_reverse_ingest"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "postgres17_tools_and_zero_wallet_preserve_whole_request_coverage"
+    ],
+    [
+      "pre1_self_statistics",
+      "cyder_pre1_self_statistics_test",
+      "postgres17_untrusted_owner_is_rejected_without_personal_assignment"
+    ],
+    [
+      "home_usage_accounting",
+      "cyder_home_usage_accounting_test",
+      "postgres17_retained_free_v2_zero_stays_unknown"
+    ],
+    [
+      "home_usage_accounting",
+      "cyder_home_usage_accounting_test",
+      "postgres17_statistics_rollups_match_retained_facts_and_usd_arrival"
+    ],
+    [
+      "user_foundation_statistics",
+      "cyder_user_foundation_test",
+      "postgres17_multi_key_user_rank_and_recovery"
+    ],
+    [
+      "user_foundation_statistics",
+      "cyder_user_foundation_test",
+      "postgres17_user_and_key_filters_intersect_on_retained_facts"
+    ]
+  ],
+  "metrics": [
+    {
+      "backend": "sqlite",
+      "cancelled_caller_owner_guard": "retained through drain",
+      "source_requests": 16
+    },
+    {
+      "accepted_owner_completed": true,
+      "after_resume_attempts": 1,
+      "backend": "sqlite",
+      "bad_prefix_not_repeated": true,
+      "before_cancel_attempts": 4,
+      "facts": "preserved",
+      "source_requests": 16
+    },
+    {
+      "backend": "sqlite",
+      "deduplicated_candidates": 16,
+      "facts": "preserved",
+      "source_requests": 16,
+      "split_cursor": "disjoint complete",
+      "watermark": "durable source"
+    },
+    {
+      "accepted_owner": "drained after dispatch deadline",
+      "backend": "sqlite",
+      "facts": "preserved",
+      "source_requests": 16,
+      "subsequent_dispatch": "closed"
+    },
+    {
+      "accepted_owner": "drained after dispatch deadline",
+      "backend": "postgres17",
+      "facts": "preserved",
+      "source_requests": 16,
+      "subsequent_dispatch": "closed"
+    },
+    {
+      "backend": "postgres17",
+      "deduplicated_candidates": 16,
+      "facts": "preserved",
+      "source_requests": 16,
+      "split_cursor": "disjoint complete",
+      "watermark": "durable source"
+    },
+    {
+      "backend": "postgres17",
+      "cancelled_caller_owner_guard": "retained through drain",
+      "source_requests": 16
+    },
+    {
+      "accepted_owner_completed": true,
+      "after_resume_attempts": 1,
+      "backend": "postgres17",
+      "bad_prefix_not_repeated": true,
+      "before_cancel_attempts": 4,
+      "facts": "preserved",
+      "source_requests": 16
+    },
+    {
+      "backend": "postgres17",
+      "backlog_drained": true,
+      "deadline_deferral": true,
+      "new_arrival_rounds": 3,
+      "source_requests_max": 48
+    },
+    {
+      "backend": "postgres17",
+      "caller_cancel_gate_retained": true,
+      "durable_restart_recovery": true,
+      "source_requests_max": 48
+    },
+    {
+      "backend": "sqlite",
+      "caller_cancel_gate_retained": true,
+      "durable_restart_recovery": true,
+      "source_requests_max": 48
+    },
+    {
+      "backend": "sqlite",
+      "backlog_drained": true,
+      "deadline_deferral": true,
+      "new_arrival_rounds": 3,
+      "source_requests_max": 48
+    },
+    {
+      "accepted_owner": "drained after dispatch deadline",
+      "backend": "sqlite",
+      "facts": "preserved",
+      "source_requests": 16,
+      "subsequent_dispatch": "closed"
+    }
+  ],
+  "product_check": "passed",
+  "source_sha256": {
+    "crates/database/tests/pre1_operations_statistics_optimization.rs": "59a7ce8f2e41c6d3811fb825e100ec3d6494198f408c552543dc5918b9df7d1a",
+    "crates/database/src/statistics.rs": "dc79c1875496b812c5405b927ef625e23505ec6ea8ef0b647ad2651a6febe8b8",
+    "crates/database/src/statistics/recovery.rs": "7b7eda52289c03683afd92f6a2bb5c7357c333fd59803b8a4f3fb255c66e70ca",
+    "crates/database/src/statistics/ingest_batch.rs": "2de90045d44faab33e0be335a0d8179a6f0a4a6c259a623ac7ccbb8fc832ab3b",
+    "server/src/service/metrics/mod.rs": "363bd4960ab5c5a85861d3fa6001b1cc203677f73aef10c14882084f0715e739",
+    "server/src/service/metrics/service.rs": "4d79dde806941863329329e7a3a8ee0a7cc3091c3c99db3fc8cf9230aaf88b47",
+    "server/src/service/metrics/dispatch.rs": "990f9e46b7a4e5c94796d5231244a1654e0fe27490860c4db3f906aec7e7bb8f",
+    "server/src/service/metrics/dispatch_tests.rs": "4b631bf29b0ac8cf88c009ad2af0745a8ff8d2da90a2d41a6b595c1782b77361",
+    "server/src/service/metrics/current_statistics_tests.rs": "9eada2bff34fbbda84c3e7f4b91ca35c1586a16ef8496b1b33ddf14cdbd3ee4f",
+    "crates/database/tests/fixtures/operations_statistics_optimization/driver.rs": "d8b1b2c522acda7bce9e77450aa2dd04918eaf197caf5dd742be0e9c46cd4165",
+    "crates/database/tests/fixtures/operations_statistics_optimization/dispatch.rs": "3117862cf0793697a17fbbff4f0f280a8e25d50b73519bfd0c31c84ec888daef",
+    "crates/database/tests/fixtures/operations_statistics_optimization/collection.rs": "37bd4ab7621f46129be07b7350feac50fb6b2d0bfce252ecf539d80e408f3879",
+    "crates/database/tests/fixtures/operations_statistics_performance/rebuild.rs": "4512556a943b9032511320e7f785ea593d3d8e08d375f967bb09c1acf117df4a"
+  },
+  "warnings_by_crate": {
+    "cyder-domain": "2",
+    "cyder-transform": "1",
+    "cyder-database": "120",
+    "cyder-api": "124"
+  },
+  "contracts": {
+    "candidate_bound": "833 requests / at most4998 markers, deduplicated before LIMIT; keyset received_at,id cursor",
+    "batch_bound": 32,
+    "concurrency": {
+      "sqlite": 1,
+      "postgres17": 2
+    },
+    "dispatch_budget_seconds": 5,
+    "continuation": "bounded disjoint split stack; no repeated previously isolated prefix; uninformative dispatch interruption does not spend a split decision",
+    "fairness": "one bounded fresh arrival opportunity before retained oldest backlog; three controlled native arrival rounds; service barrier test uses 1-second round and one request per batch through the same scheduler; production constants remain 5 seconds and32 requests",
+    "cancellation": "caller drop closes dispatch; one finite envelope retains operation gate and consumes accepted owners before release; core DB callback also retains the guard",
+    "single_owner": "original transaction deadline; accepted single-request owner drains after round deadline",
+    "restart": "database PENDING is recovery authority; process queue is an optimization only",
+    "driver": "production controlled batch entry; explicit per-marker semantic reference remains solely for comparisons",
+    "observability": "deferred candidate count and budget end logged; budget is not marked all-success nor source corruption"
+  },
+  "schema_epoch": 3,
+  "migration_steps": 25,
+  "owner_count": 13,
+  "million": "SKIPPED_NOT_REQUIRED",
+  "legacy100k": "callsite changed, compile only; no execution",
+  "capacity_claim": false,
+  "performance_claim": "no timing benefit claim; paired performance remains task17 with cargo+1.97.1",
+  "raw_logs": "/tmp/cyder-pre1-03-opt/task10-*"
+}

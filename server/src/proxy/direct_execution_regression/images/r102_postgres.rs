@@ -2,6 +2,23 @@ use super::*;
 
 use cyder_database::credit_account::CreditAccountRepository;
 
+fn registered_versions(database: &TestDatabase) -> Vec<String> {
+    use diesel::{Connection, PgConnection, QueryableByName, RunQueryDsl, sql_types::Text};
+    #[derive(QueryableByName)]
+    struct Version {
+        #[diesel(sql_type = Text)]
+        version: String,
+    }
+    diesel::sql_query(
+        "SELECT version::text AS version FROM __diesel_schema_migrations ORDER BY version",
+    )
+    .load::<Version>(&mut PgConnection::establish(database.database_url()).unwrap())
+    .unwrap()
+    .into_iter()
+    .map(|row| row.version)
+    .collect()
+}
+
 #[tokio::test]
 #[ignore = "requires the dedicated loopback PostgreSQL 17 CYDER_TEST_POSTGRES_URL database; run sequentially"]
 async fn postgres_metered_image_dispatch_persists_one_v17_graph_and_one_debit() {
@@ -94,6 +111,46 @@ async fn postgres_metered_image_dispatch_persists_one_v17_graph_and_one_debit() 
         before.projection.consumed_amount_picos + 7
     );
     assert_eq!(after.projection.unknown_exposure_count, 0);
+
+    let versions = registered_versions(&fixture.database);
+    let tokens = fixture
+        .app_state
+        .admin()
+        .auth
+        .bootstrap("PostgreSQL statistics adjunct password")
+        .await
+        .unwrap();
+    let end_ms = chrono::Utc::now().timestamp_millis();
+    for metric in ["VALUATION", "COST", "WALLET_DEBIT"] {
+        let page = super::accounting::manager_usage(
+            &fixture,
+            &tokens.access_token,
+            end_ms - 60_000,
+            end_ms + 1,
+            metric,
+            json!({}),
+        )
+        .await;
+        assert_eq!(page["current"]["totals"]["requests"]["total"], 1);
+        assert_eq!(
+            super::accounting::statistics_money(&page)["known_usd_picos"],
+            "7"
+        );
+    }
+    assert_eq!(registered_versions(&fixture.database), versions);
+    let after_statistics =
+        super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(
+        after_statistics.projection.available_amount_picos,
+        after.projection.available_amount_picos
+    );
+    assert_eq!(
+        after_statistics.projection.consumed_amount_picos,
+        after.projection.consumed_amount_picos
+    );
 
     upstream.stop().await;
     fixture.close().await;

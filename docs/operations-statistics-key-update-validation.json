@@ -1,0 +1,430 @@
+{
+  "task": 5,
+  "checks": [
+    {
+      "name": "V4",
+      "exit_code": 0,
+      "elapsed_seconds": 53.98,
+      "results": [
+        "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 50.36s"
+      ],
+      "key_metrics": [
+        {
+          "actual_updates": 232,
+          "backend": "sqlite",
+          "facts": "preserved",
+          "initial_null": false,
+          "keys": 58,
+          "reducer": "equal to SQL in input order",
+          "steps": 10,
+          "unchanged_updates": 0
+        },
+        {
+          "actual_updates": 232,
+          "backend": "sqlite",
+          "facts": "preserved",
+          "initial_null": true,
+          "keys": 58,
+          "reducer": "equal to SQL in input order",
+          "steps": 10,
+          "unchanged_updates": 0
+        }
+      ]
+    },
+    {
+      "name": "V1",
+      "exit_code": 0,
+      "elapsed_seconds": 209.17,
+      "results": [
+        "test result: ok. 31 passed; 0 failed; 15 ignored; 0 measured; 0 filtered out; finished in 200.28s"
+      ],
+      "key_metrics": []
+    },
+    {
+      "name": "postgres17_bounded_driver_preserves_facts_and_oracle",
+      "exit_code": 0,
+      "elapsed_seconds": 28.45,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 28.23s"
+      ],
+      "key_metrics": []
+    },
+    {
+      "name": "postgres17_cached_source_shapes_preserve_graphs",
+      "exit_code": 0,
+      "elapsed_seconds": 9.8,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 9.58s"
+      ],
+      "key_metrics": []
+    },
+    {
+      "name": "postgres17_key_updates_require_persistent_changes",
+      "exit_code": 0,
+      "elapsed_seconds": 11.87,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 11.65s"
+      ],
+      "key_metrics": [
+        {
+          "actual_updates": 232,
+          "backend": "postgres17",
+          "facts": "preserved",
+          "initial_null": false,
+          "keys": 58,
+          "reducer": "equal to SQL in input order",
+          "steps": 10,
+          "unchanged_updates": 0
+        },
+        {
+          "actual_updates": 232,
+          "backend": "postgres17",
+          "facts": "preserved",
+          "initial_null": true,
+          "keys": 58,
+          "reducer": "equal to SQL in input order",
+          "steps": 10,
+          "unchanged_updates": 0
+        }
+      ]
+    },
+    {
+      "name": "postgres17_measurement_observes_real_queries_and_transaction_completion",
+      "exit_code": 0,
+      "elapsed_seconds": 4.59,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 4.37s"
+      ],
+      "key_metrics": []
+    },
+    {
+      "name": "postgres17_transaction_context_shares_sources_and_preserves_families",
+      "exit_code": 0,
+      "elapsed_seconds": 24.87,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 24.64s"
+      ],
+      "key_metrics": []
+    },
+    {
+      "name": "postgres17_builder_contracts_and_source_preservation",
+      "exit_code": 0,
+      "elapsed_seconds": 117.28,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 117.06s"
+      ],
+      "key_metrics": []
+    },
+    {
+      "name": "postgres17_bulk_edge_source_matches_single_source_without_mutations",
+      "exit_code": 0,
+      "elapsed_seconds": 4.7,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 4.42s"
+      ],
+      "key_metrics": []
+    },
+    {
+      "name": "postgres17_closed_failure_sql_matches_every_domain_branch",
+      "exit_code": 0,
+      "elapsed_seconds": 4.78,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 4.53s"
+      ],
+      "key_metrics": []
+    },
+    {
+      "name": "postgres17_complete_bucket_reads_match_all_source_families",
+      "exit_code": 0,
+      "elapsed_seconds": 13.22,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 13.00s"
+      ],
+      "key_metrics": []
+    },
+    {
+      "name": "postgres17_complete_model_pages_use_database_ranking_and_frozen_names",
+      "exit_code": 0,
+      "elapsed_seconds": 12.0,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 11.78s"
+      ],
+      "key_metrics": []
+    },
+    {
+      "name": "postgres17_exact_edges_and_complete_buckets_match_source_oracle",
+      "exit_code": 0,
+      "elapsed_seconds": 6.1,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 5.88s"
+      ],
+      "key_metrics": []
+    },
+    {
+      "name": "postgres17_history_options_use_matching_frozen_identities_only",
+      "exit_code": 0,
+      "elapsed_seconds": 4.59,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 4.37s"
+      ],
+      "key_metrics": []
+    },
+    {
+      "name": "postgres17_maximum_request_is_independently_ingestible",
+      "exit_code": 0,
+      "elapsed_seconds": 21.9,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 21.67s"
+      ],
+      "key_metrics": []
+    },
+    {
+      "name": "postgres17_ninety_day_multi_user_global_trends_and_native_plans",
+      "exit_code": 0,
+      "elapsed_seconds": 61.72,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 61.50s"
+      ],
+      "key_metrics": []
+    },
+    {
+      "name": "postgres17_operations_snapshots_survive_real_concurrent_writers",
+      "exit_code": 0,
+      "elapsed_seconds": 2.19,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 1.97s"
+      ],
+      "key_metrics": []
+    },
+    {
+      "name": "postgres17_projection_coverage_tracks_real_building_lagging_and_ready",
+      "exit_code": 0,
+      "elapsed_seconds": 3.18,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 2.96s"
+      ],
+      "key_metrics": []
+    },
+    {
+      "name": "postgres17_read_scopes_match_frozen_domain_conjunctions",
+      "exit_code": 0,
+      "elapsed_seconds": 8.13,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 7.89s"
+      ],
+      "key_metrics": []
+    },
+    {
+      "name": "postgres17_record_drilldown_matches_source_projection",
+      "exit_code": 0,
+      "elapsed_seconds": 11.42,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 11.17s"
+      ],
+      "key_metrics": []
+    },
+    {
+      "name": "postgres17_unicode_identity_names_ingest_and_read_all_families",
+      "exit_code": 0,
+      "elapsed_seconds": 15.11,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 14.88s"
+      ],
+      "key_metrics": []
+    },
+    {
+      "name": "postgres17_unified_operations_snapshot_includes_ranked_edges_and_full_heads",
+      "exit_code": 0,
+      "elapsed_seconds": 6.13,
+      "results": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 5.87s"
+      ],
+      "key_metrics": []
+    }
+  ],
+  "exact_pg_cases": [
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "postgres17_bounded_driver_preserves_facts_and_oracle"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "postgres17_cached_source_shapes_preserve_graphs"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "postgres17_key_updates_require_persistent_changes"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "postgres17_measurement_observes_real_queries_and_transaction_completion"
+    ],
+    [
+      "pre1_operations_statistics_optimization",
+      "cyder_pre1_operations_statistics_optimization_test",
+      "postgres17_transaction_context_shares_sources_and_preserves_families"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_builder_contracts_and_source_preservation"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_bulk_edge_source_matches_single_source_without_mutations"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_closed_failure_sql_matches_every_domain_branch"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_complete_bucket_reads_match_all_source_families"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_complete_model_pages_use_database_ranking_and_frozen_names"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_exact_edges_and_complete_buckets_match_source_oracle"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_history_options_use_matching_frozen_identities_only"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_maximum_request_is_independently_ingestible"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_ninety_day_multi_user_global_trends_and_native_plans"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_operations_snapshots_survive_real_concurrent_writers"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_projection_coverage_tracks_real_building_lagging_and_ready"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_read_scopes_match_frozen_domain_conjunctions"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_record_drilldown_matches_source_projection"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_unicode_identity_names_ingest_and_read_all_families"
+    ],
+    [
+      "pre1_operations_statistics",
+      "cyder_pre1_operations_statistics_test",
+      "postgres17_unified_operations_snapshot_includes_ranked_edges_and_full_heads"
+    ]
+  ],
+  "key_rules": [
+    {
+      "actual_updates": 232,
+      "backend": "sqlite",
+      "facts": "preserved",
+      "initial_null": false,
+      "keys": 58,
+      "reducer": "equal to SQL in input order",
+      "steps": 10,
+      "unchanged_updates": 0
+    },
+    {
+      "actual_updates": 232,
+      "backend": "sqlite",
+      "facts": "preserved",
+      "initial_null": true,
+      "keys": 58,
+      "reducer": "equal to SQL in input order",
+      "steps": 10,
+      "unchanged_updates": 0
+    },
+    {
+      "actual_updates": 232,
+      "backend": "postgres17",
+      "facts": "preserved",
+      "initial_null": false,
+      "keys": 58,
+      "reducer": "equal to SQL in input order",
+      "steps": 10,
+      "unchanged_updates": 0
+    },
+    {
+      "actual_updates": 232,
+      "backend": "postgres17",
+      "facts": "preserved",
+      "initial_null": true,
+      "keys": 58,
+      "reducer": "equal to SQL in input order",
+      "steps": 10,
+      "unchanged_updates": 0
+    }
+  ],
+  "normal_driver_no_op_assertion": "zero before deliberate test-owned no-op UPDATE",
+  "ordered_reducer_contract": "seed with persisted labels/stamp; input-order fold; no commutative or blind pre-fold assumption",
+  "product_check": "exit0, incrementality disabled after compiler ICE, 246 warnings",
+  "warnings_by_crate": [
+    [
+      "cyder-domain",
+      "lib",
+      "2"
+    ],
+    [
+      "cyder-transform",
+      "lib",
+      "1"
+    ],
+    [
+      "cyder-database",
+      "lib",
+      "119"
+    ],
+    [
+      "cyder-api",
+      "lib",
+      "124"
+    ]
+  ],
+  "toolchain": {
+    "current_semantic_gate_rustc": "1.99.0 (b940084d7 2026-09-28)",
+    "baseline_rustc": "1.97.1 (8bab26f4f 2026-07-14)",
+    "baseline_toolchain_available": "1.97.1-x86_64-unknown-linux-gnu",
+    "paired_performance_requirement": "Task17 must explicitly use cargo +1.97.1 for both baseline/post runs; do not compare mixed compiler builds",
+    "product_check_workaround": "CARGO_INCREMENTAL=0; no product configuration changes",
+    "ice_log": "task5-product-check.log"
+  },
+  "source_sha256": {
+    "crates/database/src/statistics/operations_projection/numeric.rs": "55ff4f6505fa424a711f22adcc8c8097675f1c4a4c609034afe2ad7da3aa17ba",
+    "crates/database/src/statistics/operations_projection/storage.rs": "f9767e73b7d53b74ca7ca918cd48ba72db6ad6717e361a94b3d692cde5afe296",
+    "crates/database/src/statistics/operations_projection/key_label_probe.rs": "31f3666428881c278ecc7ed64947de7e0464382b0dd1b53486f40864276f84cb",
+    "crates/database/tests/pre1_operations_statistics_optimization.rs": "ba0a48beaee741bbe94c9439859bade84da7ff287348b2cbb1df4158460c8868"
+  },
+  "million": "SKIPPED_NOT_REQUIRED",
+  "capacity_claim": false
+}

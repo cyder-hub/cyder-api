@@ -123,12 +123,13 @@ impl StatisticsRepository {
                                 .await
                                 .map_err(PersistenceError::from)?;
                             }
-                            let state = diesel_async::RunQueryDsl::get_result::<state::State>(
-                                diesel::sql_query(state::SQL),
+                            let state = diesel_async::RunQueryDsl::load::<state::StateRow>(
+                                state::Query::<true>,
                                 &mut *conn,
                             )
                             .await
                             .map_err(PersistenceError::from)?;
+                            let state = state::State::decode(state)?;
                             validate_statistics_epoch(STATISTICS_SCHEMA_EPOCH, state.schema_epoch)?;
                             hook.after_first_read().await;
                             let rows = diesel_async::RunQueryDsl::load::<OptionRow>(

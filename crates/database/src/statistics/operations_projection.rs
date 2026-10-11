@@ -1,10 +1,14 @@
 //! Frozen operations graph and transaction-local family writers.
 
+#[cfg(any(test, feature = "test-support"))]
+mod key_label_probe;
+#[cfg(any(test, feature = "test-support"))]
+pub use key_label_probe::OperationsKeyLabelInput;
 mod money;
 mod numeric;
 mod source;
-mod statement;
-mod storage;
+pub(in crate::statistics) mod statement;
+pub(in crate::statistics) mod storage;
 mod usage;
 mod wallet_usd;
 mod writer;
@@ -115,9 +119,68 @@ pub struct OperationsProjectionSource {
     pub wallet_usd: OperationsMoneyTotals,
     pub usd_mask: u8,
     pub wallet_applicable: bool,
+    money_inputs: std::sync::Arc<source::MoneySnapshotInputs>,
+}
+
+/// Prepared once by a transaction-local request owner. Prior monetary views
+/// reuse the same storage identities, selector membership and labels.
+pub(super) struct PreparedOperationsSource {
+    source: OperationsProjectionSource,
+    rows: Option<Vec<storage::Row>>,
+}
+impl PreparedOperationsSource {
+    pub(super) fn source(&self) -> &OperationsProjectionSource {
+        &self.source
+    }
+    pub(super) fn new(source: OperationsProjectionSource) -> Self {
+        Self { source, rows: None }
+    }
+    fn rows(&mut self) -> Result<&[storage::Row], PersistenceError> {
+        if self.rows.is_none() {
+            super::ingest_batch::accumulator::reserve(&self.source)?;
+            self.rows = Some(storage::rows(&self.source)?);
+        }
+        Ok(self.rows.as_deref().expect("prepared above"))
+    }
+    fn at_usd_mask(&mut self, mask: u8) -> Result<Self, PersistenceError> {
+        let source = self.source.at_usd_mask(mask)?;
+        let mut rows = self.rows()?.to_vec();
+        let mut selections = Vec::<(OperationsSelection, OperationsProjectionContribution)>::new();
+        for row in &mut rows {
+            let selected = if let Some(index) = selections
+                .iter()
+                .position(|(selection, _)| *selection == row.selection)
+            {
+                &selections[index].1
+            } else {
+                selections.push((row.selection, source.contribution(row.selection)?));
+                &selections.last().expect("just inserted").1
+            };
+            row.cell.money = match row.group {
+                Some(group) => selected
+                    .groups
+                    .get(&group)
+                    .ok_or_else(|| integrity("frozen money membership changed"))?
+                    .money
+                    .clone(),
+                None => selected.total.money.clone(),
+            };
+        }
+        Ok(Self {
+            source,
+            rows: Some(rows),
+        })
+    }
 }
 
 impl OperationsProjectionSource {
+    /// Test-only observation of the exact compact writer shape, not a second
+    /// projection algorithm or a count of executed database statements.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn storage_row_count(&self) -> Result<usize, PersistenceError> {
+        storage::rows(self).map(|rows| rows.len())
+    }
+
     /// Materialize only the closed physical/Provider/API conjunctions supported
     /// by actual components. Each component participates in at most eight
     /// selectors; domain grouping deduplicates parent participation per cell.
@@ -136,6 +199,8 @@ impl OperationsProjectionSource {
         &self,
         compact: bool,
     ) -> Result<Vec<OperationsPreparedRow>, PersistenceError> {
+        #[cfg(any(test, feature = "test-support"))]
+        let _measurement = crate::runtime::measurement::measure_prepared_expansion();
         let single = self.request.components().len() == 1;
         let mut selectors = std::collections::BTreeSet::from([(None, None, None::<String>)]);
         for component in self
@@ -253,7 +318,7 @@ impl OperationsProjectionSource {
                 }
             }
         }
-        if rows.len() > 2 * (3 + 24 * cyder_domain::usage::v2::MAX_USAGE_COMPONENTS) {
+        if rows.len() > super::ingest_budget::MAX_OPERATIONS_PREPARED_ROWS {
             return Err(integrity(
                 "prepared projection exceeds bounded row contract",
             ));

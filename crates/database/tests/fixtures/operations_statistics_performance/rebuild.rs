@@ -163,32 +163,35 @@ pub async fn run(
                 state.cursor_request_record_id
             );
             let live = super::realtime::realtime_receipt(&runtime, fixture).await;
-            for item in StatisticsRepository::pending_items_for_request(&runtime, live)
-                .await
-                .unwrap()
-            {
-                assert_eq!(
-                    StatisticsRepository::ingest_pending_item(
-                        &runtime,
-                        &item,
-                        fixture.as_of_ms + 1001
-                    )
-                    .await
-                    .unwrap(),
-                    StatisticsIngestOutcome::Inserted
-                );
-                assert_eq!(
-                    StatisticsRepository::ingest_pending_item(
-                        &runtime,
-                        &item,
-                        fixture.as_of_ms + 1002
-                    )
-                    .await
-                    .unwrap(),
-                    StatisticsIngestOutcome::Existing
-                );
-                live_ingested += 1;
-            }
+            let report = StatisticsRepository::ingest_request_batch(
+                &runtime,
+                vec![live],
+                fixture.as_of_ms + 1001,
+            )
+            .await
+            .unwrap();
+            assert!(report.failed.is_empty() && report.deferred.is_empty());
+            live_ingested = report
+                .committed
+                .into_iter()
+                .flat_map(|r| r.outcomes)
+                .filter(|(_, o)| *o == StatisticsIngestOutcome::Inserted)
+                .count();
+            let replay = StatisticsRepository::ingest_request_batch(
+                &runtime,
+                vec![live],
+                fixture.as_of_ms + 1002,
+            )
+            .await
+            .unwrap();
+            assert!(replay.failed.is_empty() && replay.deferred.is_empty());
+            assert!(
+                replay
+                    .committed
+                    .into_iter()
+                    .flat_map(|r| r.outcomes)
+                    .all(|(_, o)| o == StatisticsIngestOutcome::Existing)
+            );
             assert_eq!(live_ingested, 3);
             assert_eq!(
                 source_digest(database, fixture),
@@ -202,23 +205,45 @@ pub async fn run(
             );
         }
         loop {
-            let pending = StatisticsRepository::pending_items(&runtime, 1500)
+            let pending = StatisticsRepository::pending_requests_page(&runtime, None, None, 250)
                 .await
                 .unwrap();
             if pending.is_empty() {
                 break;
             }
-            assert!(pending.len() <= 1500);
-            for item in pending {
-                assert_eq!(
-                    StatisticsRepository::ingest_pending_item(&runtime, &item, fixture.as_of_ms)
+            for chunk in pending.chunks(32) {
+                let ids: Vec<_> = chunk.iter().map(|r| r.cursor.request_record_id).collect();
+                let mut report =
+                    StatisticsRepository::ingest_request_batch(&runtime, ids, fixture.as_of_ms)
                         .await
-                        .unwrap(),
-                    StatisticsIngestOutcome::Inserted
-                );
-                ingested += 1;
+                        .unwrap();
+                loop {
+                    assert!(report.failed.is_empty() && report.stopped_with.is_none());
+                    for request in report.committed {
+                        for (_, outcome) in request.outcomes {
+                            assert_ne!(outcome, StatisticsIngestOutcome::Pending);
+                            ingested += usize::from(outcome == StatisticsIngestOutcome::Inserted);
+                        }
+                    }
+                    let Some(continuation) = report.continuation else {
+                        assert!(report.deferred.is_empty());
+                        break;
+                    };
+                    let control = cyder_database::statistics::StatisticsBatchControl::new(
+                        Instant::now() + std::time::Duration::from_secs(5),
+                    );
+                    report = StatisticsRepository::resume_request_batch(
+                        &runtime,
+                        continuation,
+                        fixture.as_of_ms,
+                        control,
+                    )
+                    .await
+                    .unwrap();
+                }
             }
         }
+
         if scanned % 1000 == 0 || progress.reached_upper_bound {
             println!(
                 "{}",

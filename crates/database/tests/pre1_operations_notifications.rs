@@ -1685,7 +1685,7 @@ async fn queue_bound(db: &TestDatabase) {
 
 async fn upgrade(db: &TestDatabase) {
     previous::install_21(db).await;
-    start(db);
+    db.upgrade_to_notifications_boundary_for_test().unwrap();
     assert!(!finance(db)["requests"].as_array().unwrap().is_empty());
     assert!(!finance(db)["ledger"].as_array().unwrap().is_empty());
     // Reconstruct the exact prior prefix in this disposable fixture only.
@@ -1731,7 +1731,7 @@ async fn upgrade(db: &TestDatabase) {
         db,
         "SELECT stage_payload AS value FROM operation_audit_stage ORDER BY operation_id,sequence",
     );
-    start(db);
+    db.upgrade_to_notifications_boundary_for_test().unwrap();
     assert_eq!(previous::baseline::markers(db).len(), 25);
     assert_eq!(finance(db), before);
     assert_eq!(
@@ -1765,7 +1765,7 @@ async fn upgrade(db: &TestDatabase) {
     )
     .await
     .unwrap();
-    start(db);
+    db.upgrade_to_notifications_boundary_for_test().unwrap();
     assert_eq!(
         OperationsRepository::settings(&db.runtime()).await.unwrap(),
         settings

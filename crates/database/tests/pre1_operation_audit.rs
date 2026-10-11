@@ -174,7 +174,7 @@ async fn existing_22(db: &TestDatabase) {
 async fn current(db: &TestDatabase) {
     existing_22(db).await;
     start(db).unwrap();
-    assert_eq!(previous::markers(db).len(), 25);
+    assert_eq!(previous::markers(db).len(), 26);
 }
 
 fn scalar(db: &TestDatabase, sql: &str) -> i64 {
@@ -311,6 +311,8 @@ fn assert_sources_unchanged(
                 "statistics_operations_histogram",
                 "statistics_operations_money",
                 "statistics_operations_money_state",
+                "statistics_projection_summary_control",
+                "statistics_projection_summary_shard",
                 "operations_notification_settings",
                 "operations_notification_gate",
                 "operations_event",
@@ -354,8 +356,8 @@ async fn migration_contract(db: &TestDatabase) {
         .await
         .unwrap();
     start(db).unwrap();
-    assert_eq!(previous::markers(db).len(), 25);
-    assert_eq!(previous::markers(db).last().unwrap(), "20261004090000");
+    assert_eq!(previous::markers(db).len(), 26);
+    assert_eq!(previous::markers(db).last().unwrap(), "20261008100000");
     assert_sources_unchanged(db, &source, true);
     assert_eq!(
         scalar(
@@ -366,7 +368,7 @@ async fn migration_contract(db: &TestDatabase) {
         "no fabricated historical actors"
     );
     start(db).unwrap();
-    assert_eq!(previous::markers(db).len(), 25);
+    assert_eq!(previous::markers(db).len(), 26);
     assert_sources_unchanged(db, &source, true);
     assert_eq!(cyder_database::statistics::STATISTICS_SCHEMA_EPOCH, 3);
 }
@@ -813,7 +815,7 @@ async fn sqlite_empty_startup_and_normal_projection_rejection() {
         .unwrap(),
     );
     let db = TestDatabase::from_existing_sqlite(dir, url, 5, DatabaseIoConfig::default()).await;
-    assert_eq!(previous::markers(&db).len(), 25);
+    assert_eq!(previous::markers(&db).len(), 26);
     // Empty tables conceal dangling schema references from foreign_key_check.
     // Verify the fresh production chain points at every actual final table.
     assert_eq!(
@@ -896,7 +898,7 @@ async fn postgres17_empty_startup_has_no_fabricated_audit() {
         .unwrap(),
     );
     let db = TestDatabase::from_existing_postgres(&url).await;
-    assert_eq!(previous::markers(&db).len(), 25);
+    assert_eq!(previous::markers(&db).len(), 26);
     assert_eq!(
         scalar(
             &db,

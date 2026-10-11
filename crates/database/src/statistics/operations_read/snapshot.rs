@@ -14,6 +14,30 @@ use diesel_async::AsyncConnection;
 use std::collections::BTreeMap;
 
 impl StatisticsRepository {
+    /// Test-only cost observation of the exact first state read used by pages.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn operations_state_probe(
+        database: &DatabaseRuntime,
+    ) -> Result<(crate::statistics::StatisticsProjectionStatus, String), PersistenceError> {
+        database
+            .run_db(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, no_models, {
+                        let state = diesel_async::RunQueryDsl::load::<state::StateRow>(
+                            state::Query::<true>,
+                            &mut **conn,
+                        )
+                        .await
+                        .map_err(PersistenceError::from)?;
+                        let state = state::State::decode(state)?;
+                        validate_statistics_epoch(STATISTICS_SCHEMA_EPOCH, state.schema_epoch)?;
+                        Ok((state.projection(), state.revision()))
+                    })
+                })
+            })
+            .await
+    }
+
     pub async fn operations_snapshot(
         database: &DatabaseRuntime,
         query: StatisticsOperationsQuery,
@@ -55,12 +79,13 @@ impl StatisticsRepository {
                             }
                             // This read establishes the snapshot before the barrier and
                             // every aggregate, source edge, page, name and coverage read.
-                            let state = diesel_async::RunQueryDsl::get_result::<state::State>(
-                                diesel::sql_query(state::SQL),
+                            let state = diesel_async::RunQueryDsl::load::<state::StateRow>(
+                                state::Query::<true>,
                                 &mut *conn,
                             )
                             .await
                             .map_err(PersistenceError::from)?;
+                            let state = state::State::decode(state)?;
                             validate_statistics_epoch(STATISTICS_SCHEMA_EPOCH, state.schema_epoch)?;
                             hook.after_first_read().await;
                             let combined_quality=postgres && query.plan.selection.view==OperationsView::Request;

@@ -34,6 +34,7 @@ where
         + HasSqlType<BigInt>
         + HasSqlType<Text>
         + HasSqlType<Binary>,
+    i64: ToSql<BigInt, C::Backend>,
     HeaderRow: FromSqlRow<Untyped, C::Backend>,
     BatchComponent: FromSqlRow<Untyped, C::Backend>,
     BatchQuantity: FromSqlRow<Untyped, C::Backend>,
@@ -54,10 +55,10 @@ where
             "invalid operations edge batch".into(),
         )));
     }
-    // IDs originate from a bounded source query; validated numeric literals
-    // avoid multiplying bind slots across nine independent child statements.
-    let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
-    let headers=diesel::sql_query(format!("SELECT r.record_id,r.received_at,r.evidence_schema_version,r.evidence_content_sha256,u.id AS trusted_user_id,r.username_snapshot,r.api_key_id,k.name AS key_name,r.logical_model_id,COALESCE(lv.public_name,rd.base_requested_model_name,r.requested_model_name) AS logical_name,r.downstream_protocol,r.operation,r.status,rd.actual_response_mode,rd.upstream_outcome,rd.upstream_http_status,r.error_code,cs.api_id,dc.source AS diagnostic_source,r.total_duration_ms,r.upstream_request_sent_after_ms,r.first_response_body_after_ms,r.first_token_after_ms FROM request_record r LEFT JOIN api_key a ON a.id=r.api_key_id LEFT JOIN users u ON u.id=r.user_id AND a.user_id=r.user_id LEFT JOIN api_key_version k ON k.id=r.api_key_version_id AND k.api_key_id=r.api_key_id LEFT JOIN logical_model_version lv ON lv.id=r.logical_model_version_id AND lv.logical_model_id=r.logical_model_id LEFT JOIN request_record_detail rd ON rd.request_record_id=r.record_id LEFT JOIN request_channel_api_snapshot cs ON cs.request_record_id=r.record_id LEFT JOIN request_diagnostic_context dc ON dc.request_record_id=r.record_id WHERE r.record_id IN ({list}) ORDER BY r.received_at,r.record_id LIMIT {}",ids.len()+1)).load::<HeaderRow>(conn).await.map_err(PersistenceError::from)?;
+    // The hot range uses six bound widths; larger validated edge pages keep
+    // their existing uncached path and exact 500-request contract.
+    let list = query::list(ids);
+    let headers=query::load::<C, HeaderRow>(conn,format!("SELECT r.record_id,r.received_at,r.evidence_schema_version,r.evidence_content_sha256,u.id AS trusted_user_id,r.username_snapshot,r.api_key_id,k.name AS key_name,r.logical_model_id,COALESCE(lv.public_name,rd.base_requested_model_name,r.requested_model_name) AS logical_name,r.downstream_protocol,r.operation,r.status,rd.actual_response_mode,rd.upstream_outcome,rd.upstream_http_status,r.error_code,cs.api_id,dc.source AS diagnostic_source,r.total_duration_ms,r.upstream_request_sent_after_ms,r.first_response_body_after_ms,r.first_token_after_ms FROM request_record r LEFT JOIN api_key a ON a.id=r.api_key_id LEFT JOIN users u ON u.id=r.user_id AND a.user_id=r.user_id LEFT JOIN api_key_version k ON k.id=r.api_key_version_id AND k.api_key_id=r.api_key_id LEFT JOIN logical_model_version lv ON lv.id=r.logical_model_version_id AND lv.logical_model_id=r.logical_model_id LEFT JOIN request_record_detail rd ON rd.request_record_id=r.record_id LEFT JOIN request_channel_api_snapshot cs ON cs.request_record_id=r.record_id LEFT JOIN request_diagnostic_context dc ON dc.request_record_id=r.record_id WHERE r.record_id IN ({list}) ORDER BY r.received_at,r.record_id"),ids,ids.len()+1).await?;
     if headers.len() != ids.len()
         || headers.iter().map(|h| h.record_id).collect::<BTreeSet<_>>()
             != ids.iter().copied().collect()
@@ -84,11 +85,7 @@ where
     macro_rules! load {
         ($row:ty,$field:ident,$sql:expr,$bound:expr) => {{
             let limit = ids.len() * $bound;
-            let sql = format!("{} LIMIT {}", $sql, limit + 1);
-            let rows = diesel::sql_query(sql)
-                .load::<$row>(conn)
-                .await
-                .map_err(PersistenceError::from)?;
+            let rows = query::load::<C, $row>(conn, $sql, ids, limit + 1).await?;
             if rows.len() > limit {
                 return Err(integrity("edge child batch exceeds bounded contract"));
             }

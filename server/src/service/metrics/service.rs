@@ -5,7 +5,6 @@ use crate::service::operation_audit::{
 use cyder_domain::operation_audit::{
     OperationKind, OperationLinks, OperationResult, OperationTarget,
 };
-use futures::{StreamExt, stream};
 use std::future::Future;
 use std::sync::{
     Arc,
@@ -23,8 +22,8 @@ use cyder_database::{
         MetricIngestOutcomeV2, ProviderRuntimeV2, QueryV2Repository, RequestStatV2,
         SystemOverviewV2, UsageMetricV2,
     },
-    runtime::{DatabaseBackendKind, DatabaseRuntime},
-    statistics::{StatisticsIngestOutcome, StatisticsPendingItem, StatisticsRepository},
+    runtime::DatabaseRuntime,
+    statistics::StatisticsRepository,
 };
 
 use super::{
@@ -36,7 +35,8 @@ use super::{
 pub struct MetricsService {
     database: Arc<DatabaseRuntime>,
     config: MetricsConfig,
-    operation_gate: tokio::sync::Mutex<()>,
+    pub(super) operation_gate: Arc<tokio::sync::Mutex<()>>,
+    pub(super) statistics_dispatch: Arc<std::sync::Mutex<super::dispatch::DispatchState>>,
     repair_in_progress: AtomicBool,
     statistics_query_cache: StatisticsQueryCache<serde_json::Value>,
     operation_audit: Arc<OperationAuditService>,
@@ -57,23 +57,6 @@ impl std::fmt::Debug for MetricsService {
     }
 }
 
-async fn ingest_statistics_item(
-    database: &DatabaseRuntime,
-    item: &StatisticsPendingItem,
-    now: i64,
-) -> Result<StatisticsIngestOutcome, (&'static str, String)> {
-    if item.family == "REQUEST" {
-        QueryV2Repository::ingest_metrics(database, item.request_record_id, now)
-            .await
-            .map_err(|error| ("legacy_metrics", error.to_string()))?;
-    }
-    match StatisticsRepository::ingest_pending_item(database, item, now).await {
-        Ok(StatisticsIngestOutcome::Pending) => Err(("source_pending", String::new())),
-        Ok(outcome) => Ok(outcome),
-        Err(error) => Err(("statistics", error.to_string())),
-    }
-}
-
 impl MetricsService {
     pub async fn start_statistics_rebuild(&self) -> Result<(), MetricsError> {
         let _guard = self.operation_gate.lock().await;
@@ -87,68 +70,25 @@ impl MetricsService {
         .await
         .map_err(MetricsError::from);
         self.statistics_query_cache.clear();
+        if result.is_ok() {
+            *self
+                .statistics_dispatch
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Default::default();
+        }
         result
     }
 
     pub async fn tick_statistics_worker(&self) -> MetricsWorkerTickResult {
-        let Ok(_guard) = self.operation_gate.try_lock() else {
+        let Ok(guard) = Arc::clone(&self.operation_gate).try_lock_owned() else {
             return MetricsWorkerTickResult::default();
         };
-        let now = chrono::Utc::now().timestamp_millis().max(0);
-        let mut result = MetricsWorkerTickResult::default();
-        #[cfg(test)]
-        let mut diagnostics = 0;
-        if StatisticsRepository::scan_rebuild_batch(&self.database, 500, now)
-            .await
-            .is_err()
-        {
-            result.failed += 1;
-        }
-        let items = match StatisticsRepository::pending_items(&self.database, 5_000).await {
-            Ok(items) => items,
-            Err(_) => {
-                result.failed += 1;
-                return result;
-            }
-        };
-        let concurrency = if self.database.backend() == DatabaseBackendKind::Postgres {
-            2
-        } else {
-            1
-        };
-        let mut pending = stream::iter(items.into_iter())
-            .map(|item| async move {
-                let outcome = ingest_statistics_item(&self.database, &item, now).await;
-                (item, outcome)
-            })
-            .buffer_unordered(concurrency);
-        while let Some((item, outcome)) = pending.next().await {
-            match outcome {
-                Ok(StatisticsIngestOutcome::Inserted) => result.processed += 1,
-                Ok(StatisticsIngestOutcome::Existing) => result.skipped += 1,
-                Ok(StatisticsIngestOutcome::Pending) => result.failed += 1,
-                Err((stage, error)) => {
-                    #[cfg(test)]
-                    if diagnostics < 3 {
-                        eprintln!(
-                            "statistics_worker_failure id={} family={} kind={} stage={} error={}",
-                            item.request_record_id, item.family, item.amount_kind, stage, error
-                        );
-                        diagnostics += 1;
-                    }
-                    #[cfg(not(test))]
-                    let _ = (item, stage, error);
-                    result.failed += 1;
-                }
-            }
-        }
-        if StatisticsRepository::complete_rebuild_if_drained(&self.database, now)
-            .await
-            .is_err()
-        {
-            result.failed += 1;
-        }
-        result
+        super::dispatch::tick(
+            Arc::clone(&self.database),
+            Arc::clone(&self.statistics_dispatch),
+            guard,
+        )
+        .await
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -165,7 +105,8 @@ impl MetricsService {
         Self {
             database,
             config,
-            operation_gate: tokio::sync::Mutex::new(()),
+            operation_gate: Arc::new(tokio::sync::Mutex::new(())),
+            statistics_dispatch: Default::default(),
             repair_in_progress: AtomicBool::new(false),
             statistics_query_cache: StatisticsQueryCache::new(),
             operation_audit,
@@ -551,24 +492,27 @@ mod execution_audit_tests;
 #[cfg(test)]
 mod statistics_recovery_tests {
     use super::*;
-    use cyder_database::TestDatabase;
     use cyder_domain::enums::ResponseVisibility;
-
-    const FIXTURE_SQL: &str =
-        include_str!("../../../../crates/database/tests/fixtures/r102_query_v2.sql");
 
     #[tokio::test]
     async fn existing_metrics_owner_rebuilds_history_and_drains_late_usd() {
-        let database = TestDatabase::new_sqlite_default("metrics-statistics-owner.sqlite").await;
-        database.execute_batch(FIXTURE_SQL).await.unwrap();
+        let database =
+            current_statistics_tests::current_test_database("metrics-statistics-owner.sqlite")
+                .await;
+        let count = current_statistics_tests::baseline::accounting::snapshot::rows(
+            &database,
+            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM request_record",
+        )[0]
+        .parse::<i64>()
+        .unwrap();
         let metrics = MetricsService::new(database.runtime(), MetricsConfig::default());
-        assert_eq!(metrics.tick_statistics_worker().await.failed, 0);
+        current_statistics_tests::drain_statistics_for_test(&database, &metrics).await;
         assert_eq!(
             StatisticsRepository::lifetime(&database)
                 .await
                 .unwrap()
                 .request_count,
-            3
+            count
         );
         assert_eq!(
             StatisticsRepository::projection_status(&database)
@@ -577,12 +521,12 @@ mod statistics_recovery_tests {
                 .mode(),
             "LAGGING"
         );
-        for request_id in [1001, 1002] {
+        for request_id in [2001] {
             QueryV2Repository::ensure_usd_projection(&database, request_id, 200000)
                 .await
                 .unwrap();
         }
-        assert_eq!(metrics.tick_statistics_worker().await.failed, 0);
+        current_statistics_tests::drain_statistics_for_test(&database, &metrics).await;
         assert_eq!(
             StatisticsRepository::projection_status(&database)
                 .await
@@ -598,21 +542,21 @@ mod statistics_recovery_tests {
                 .mode(),
             "BUILDING"
         );
-        assert_eq!(metrics.tick_statistics_worker().await.failed, 0);
+        current_statistics_tests::drain_statistics_for_test(&database, &metrics).await;
         assert_eq!(
             StatisticsRepository::lifetime(&database)
                 .await
                 .unwrap()
                 .request_count,
-            3
+            count
         );
         database.runtime().close_and_drain().await;
     }
 
     #[tokio::test]
     async fn persisted_sink_defers_immediately_while_repair_gate_is_busy() {
-        let database = TestDatabase::new_sqlite_default("metrics-statistics-gate.sqlite").await;
-        database.execute_batch(FIXTURE_SQL).await.unwrap();
+        let database =
+            current_statistics_tests::current_test_database("metrics-statistics-gate.sqlite").await;
         database.execute_batch(format!("INSERT INTO statistics_ingest_state(request_record_id,family,amount_kind,schema_epoch,source_fingerprint,status,ingested_at) SELECT record_id,'REQUEST','NONE',{},evidence_content_sha256,'PENDING',persisted_at FROM request_record WHERE record_id=1001", database.statistics_schema_epoch())).await.unwrap();
         let metrics = MetricsService::new(database.runtime(), MetricsConfig::default());
         let gate = metrics.operation_gate.lock().await;
@@ -641,7 +585,7 @@ mod statistics_recovery_tests {
             1
         );
         drop(gate);
-        assert_eq!(metrics.tick_statistics_worker().await.failed, 0);
+        current_statistics_tests::drain_statistics_for_test(&database, &metrics).await;
         assert!(
             StatisticsRepository::pending_items_for_request(&database, 1001)
                 .await

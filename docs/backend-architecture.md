@@ -149,7 +149,7 @@ disclosure, errors, and verification scope.
 | `crates/domain/src` | `cyder-domain`: User ownership/governance, User Group access and Key-count policy, subordinate API Key, auth, provider/model, single-target Logical Model and its pure public-name Registry/impact contracts, request patch, Usage, cost/rating, FX, credit, Request Evidence, and shared ID contracts |
 | `crates/database/src` | `cyder-database`: SQLite/PostgreSQL repositories, connection-scoped public-name state loading/final-state validation, private Diesel enum adapters/schema, atomic evidence persistence, immutable USD CostFact/backfill storage, runtime admission, and startup DB access |
 | `crates/database/src/query_v2.rs` | Current request, component Usage/Cost, settlement, USD projection and bounded backfill read/write projections over the current graph |
-| `crates/database/migrations` | One ordered 25-step SQLite/PostgreSQL chain: User foundation is step 17, User login is step 18, User console/Groups/Key policy is step 19, encrypted sensitive-content policy/request summary is step 20, fixed roles/User TOTP is step 21, and epoch-2 personal statistics is step 22, durable operation audit is step 23, epoch-3 operations statistics is step 24, and operations notifications is step 25. Startup supports empty and contiguous supported 16- through 25-step sources; it applies pending versions transactionally and rejects other starts or non-contiguous registrations |
+| `crates/database/migrations` | One ordered 26-step SQLite/PostgreSQL chain: User foundation is step 17, User login is step 18, User console/Groups/Key policy is step 19, encrypted sensitive-content policy/request summary is step 20, fixed roles/User TOTP is step 21, epoch-2 personal statistics is step 22, durable operation audit is step 23, epoch-3 operations statistics is step 24, operations notifications is step 25, and the fixed statistics summary is step 26. Startup supports empty and contiguous supported 16- through 26-step sources; it applies pending versions transactionally and rejects other starts or non-contiguous registrations |
 | `crates/domain/src/sensitive_content`, `crates/database/src/sensitive_content`, `crates/transform/src/sensitive_content` | Pure protection policy/core/summary; encrypted CAS and immutable adjunct transactions; protocol field access and bounded response restoration, respectively |
 | `crates/database/tests` | Terminal schema, repository, capacity and dedicated PostgreSQL integration contracts; PostgreSQL cases require the explicit test database |
 | `crates/transform/src` | `cyder-transform`: four-protocol request/response/stream transforms, unified IR, diagnostics, and transform quality contracts |
@@ -183,10 +183,10 @@ disclosure, errors, and verification scope.
 | `server/src/controller` | Fixed `/app`, `/api/auth`, `/api/me`, `/api/admin`, `/api/health`, `/api/ready` Web/Manager routes, authorization and response mapping, fixed `/metrics`, independent `/ai/account/balance`, and the real-wire Provider Channel Check adapter |
 | `server/src/controller/portable_config` | Temporary authenticated `503 PORTABLE_CONFIG_UNAVAILABLE` boundary on the five original paths; no input extraction, package DTO, KDF, database orchestration, or restart latch |
 
-The current relational schema is reached by the 25-step chain on SQLite and
+The current relational schema is reached by the 26-step chain on SQLite and
 PostgreSQL. Root/Version/Credential ownership, typed immutable Evidence, and
 narrow rebuildable projections replace retired wide tables. Startup accepts
-empty registration or the supported contiguous 16- through 25-step sources. Unknown,
+empty registration or the supported contiguous 16- through 26-step sources. Unknown,
 unsupported intermediate, and non-contiguous registrations are rejected.
 See [User console](user-console.md) and [User foundation](user-foundation.md)
 for the maintenance and restore boundary.
@@ -588,13 +588,16 @@ rebuild its derived USD columns, but it cannot rewrite RequestRecord, Evidence,
 CostFact, credit, or USD facts.
 
 `cyder-domain::statistics` owns time, filters and additive aggregate
-invariants; `cyder-database::statistics` owns nineteen rebuildable statistics
+invariants; `cyder-database::statistics` owns the rebuildable statistics
 tables, immutable-source reconciliation, bounded keyset rebuild and snapshot
 queries. Existing `MetricsService` and its fixed supervisor worker consume
 transactional pending markers after terminal and USD commits. The marker is
 durable, so a missed post-commit notification or restart does not lose work.
-The worker polls each second; PostgreSQL processes at most two markers in
-parallel, SQLite serially. One current-process query cache is shared by
+The worker polls each second and dispatches the shared bounded batch core:
+at most 32 requests per batch, two accepted PostgreSQL batches in parallel,
+and one SQLite batch. Each dispatch round stops accepting new work after five
+seconds; accepted database callbacks retain their original owner until completion
+or rollback. One current-process query cache is shared by
 administrator statistics, personal Home, personal usage and historical
 context, with 128 ready/in-flight keys, one-second TTL, two accepted backend
 reads and a three-second response timeout. An accepted read retains its slot
@@ -605,6 +608,30 @@ ledger state. SQLite may use a separate WAL `NORMAL` pool only for rebuildable
 projections; immutable Evidence and USD facts retain the primary durable pool.
 The statistics API returns `BUILDING`, `LAGGING` or `READY` with pending count,
 rebuild cursor and data-update time; see [Home and usage accounting](home-usage-accounting.md).
+
+Step 26 preserves epoch 3 and all existing statistics projections. Within the
+startup migration transaction it initializes only a new control row and 16 summary
+shards, reading each marker/money source through primary-key pages of at most 500
+narrow rows. Initialization failure rolls back the whole pending upgrade. A normal
+restart validates the initialized structure without rescanning history; explicit
+startup repair reuses the same initializer and advances generation without
+rewriting source or financial facts. Database triggers maintain counts and
+revision changes in the source transaction. PostgreSQL writers lock rebuild,
+requests, and affected shards in a consistent order; SQLite retains IMMEDIATE
+write transactions.
+
+Daily operations state reads fold the fixed 16 shards in one SQL snapshot and
+use indexed extrema for timestamps and coverage. They do not aggregate historical
+marker or money tables. The shared request batch loads frozen sources once per
+transaction, combines contributions by storage key, and writes bounded collections
+with at most 900 binds, 256 rows, and 256 KiB per normal statement. A normal batch
+retains at most 4 MiB of conservative staged payload; oversized legal single
+requests keep their independent path. Cooperative one-second multi-request
+budgets and bounded binary splits preserve rollback, idempotency, and accepted
+owner drain; an executing SQLite statement is not forcibly interrupted by that
+cooperative budget. The fixed 13 supervised tasks, read budgets, durability, and
+financial ownership remain unchanged. See [statistics optimization](operations-statistics-optimization.md)
+for measured benefits, repeated latency/RSS increases, and validation limits.
 
 The personal whole-request usage repository binds a User subject in every
 query and returns state, exact edges, totals, trend and both paged model

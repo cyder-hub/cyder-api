@@ -68,8 +68,11 @@ async fn manager_usage_view(
             .start_statistics_rebuild()
             .await
             .unwrap();
-        let tick = fixture.app_state.metrics().tick_statistics_worker().await;
-        assert_eq!(tick.failed, 0, "{tick:?}");
+        crate::service::metrics::drain_statistics_for_test(
+            &fixture.database,
+            fixture.app_state.metrics(),
+        )
+        .await;
     }
     let body = json!({
         "range": { "start_ms": start_ms, "end_ms": end_ms },

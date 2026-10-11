@@ -20,7 +20,7 @@ mod scope;
 mod segments;
 mod snapshot;
 mod source_scope;
-mod state;
+pub(in crate::statistics) mod state;
 mod types;
 
 #[cfg(any(test, feature = "test-support"))]

@@ -2022,3 +2022,24 @@ diesel::table! {
         result_payload -> Nullable<Text>,
     }
 }
+
+diesel::table! {
+    statistics_projection_summary_control (id) {
+        id -> BigInt,
+        schema_epoch -> BigInt,
+        initialized -> Bool,
+        generation -> BigInt,
+        rebuild_revision -> BigInt,
+    }
+}
+
+diesel::table! {
+    statistics_projection_summary_shard (shard_id) {
+        shard_id -> BigInt,
+        pending_count -> BigInt,
+        awaiting_usd_count -> BigInt,
+        ingested_count -> BigInt,
+        usd_mask_sum -> BigInt,
+        mutation_revision -> BigInt,
+    }
+}

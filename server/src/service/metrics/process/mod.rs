@@ -1,7 +1,6 @@
 mod entity;
 mod labels;
 mod operations;
-mod reconciliation;
 mod runtime;
 
 use std::{
@@ -18,8 +17,8 @@ use entity::{EntityMetrics, ProviderApiKey};
 use labels::{
     CompletionLabels, CostAmountLabels, CostFactLabels, DurationLabels, EntityBudgetLabels,
     ErrorLabels, GovernanceDimensionLabels, GovernanceFailureLabels, ProtocolLabels,
-    ProviderUsageObservationLabels, ReconciliationRecordLabels, ReconciliationTickLabels,
-    RecordingFailureLabels, ScrapeLabels, TransformLabels, UsageFactLabels, UsageQuantityLabels,
+    ProviderUsageObservationLabels, RecordingFailureLabels, ScrapeLabels, TransformLabels,
+    UsageFactLabels, UsageQuantityLabels,
 };
 pub(crate) use labels::{
     EntityMetricFamily, RecordingComponent, RecordingFailureReason, ScrapeResult,
@@ -36,7 +35,6 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use cyder_database::runtime::DatabaseRuntime;
 
-use super::types::MetricsWorkerTickResult;
 use crate::config::PrometheusConfig;
 use crate::logging::{RequestCompletionError, RequestCompletionFacts};
 use cyder_domain::{
@@ -50,7 +48,6 @@ use cyder_domain::{
         UsageMeasure, UsageQuantityKey, UsageQuantitySource, UsageQuantityValue,
     },
 };
-use reconciliation::ReconciliationLastTick;
 use runtime::RuntimeSnapshotCollector;
 
 use crate::service::lifecycle::AppLifecycle;
@@ -90,9 +87,6 @@ struct ProcessMetricsInner {
     governance_rejections: CounterFamily<GovernanceDimensionLabels>,
     governance_failures: CounterFamily<GovernanceFailureLabels>,
     transform_segment_outcomes: CounterFamily<TransformLabels>,
-    metrics_reconciliation_ticks: CounterFamily<ReconciliationTickLabels>,
-    metrics_reconciliation_records: CounterFamily<ReconciliationRecordLabels>,
-    metrics_reconciliation_last_tick_timestamp: Arc<ReconciliationLastTick>,
 }
 
 impl ProcessMetricsInner {
@@ -126,9 +120,6 @@ impl ProcessMetricsInner {
             governance_rejections: Family::default(),
             governance_failures: Family::default(),
             transform_segment_outcomes: Family::default(),
-            metrics_reconciliation_ticks: Family::default(),
-            metrics_reconciliation_records: Family::default(),
-            metrics_reconciliation_last_tick_timestamp: Arc::new(ReconciliationLastTick::default()),
         };
         inner
             .process_start_time_seconds
@@ -240,19 +231,6 @@ impl ProcessMetricsInner {
             "Highest typed outcome for each observed transform segment",
             self.transform_segment_outcomes.clone(),
         );
-        registry.register(
-            "metrics_reconciliation_ticks",
-            "Completed historical metrics reconciliation worker ticks by result",
-            self.metrics_reconciliation_ticks.clone(),
-        );
-        registry.register(
-            "metrics_reconciliation_records",
-            "Historical metrics reconciliation records observed by outcome",
-            self.metrics_reconciliation_records.clone(),
-        );
-        registry.register_collector(Box::new(Arc::clone(
-            &self.metrics_reconciliation_last_tick_timestamp,
-        )));
     }
 
     fn record_failure_unchecked(
@@ -449,56 +427,6 @@ impl ProcessMetrics {
                         }),
                     1,
                     RecordingComponent::Transform,
-                );
-            }
-        });
-    }
-
-    pub(crate) fn record_metrics_reconciliation_tick(
-        &self,
-        result: &MetricsWorkerTickResult,
-        observed_at_ms: i64,
-    ) {
-        self.record_best_effort(RecordingComponent::MetricsReconciliation, |inner| {
-            let tick_result = if result.failed == 0 {
-                "success"
-            } else {
-                "degraded"
-            };
-            increment_counter(
-                inner,
-                &inner.metrics_reconciliation_ticks.get_or_create_owned(
-                    &ReconciliationTickLabels {
-                        result: tick_result,
-                    },
-                ),
-                1,
-                RecordingComponent::MetricsReconciliation,
-            );
-            for (outcome, value) in [
-                ("processed", result.processed),
-                ("skipped", result.skipped),
-                ("failed", result.failed),
-            ] {
-                if value == 0 {
-                    continue;
-                }
-                increment_counter(
-                    inner,
-                    &inner
-                        .metrics_reconciliation_records
-                        .get_or_create_owned(&ReconciliationRecordLabels { outcome }),
-                    value,
-                    RecordingComponent::MetricsReconciliation,
-                );
-            }
-            if !inner
-                .metrics_reconciliation_last_tick_timestamp
-                .set_milliseconds(observed_at_ms)
-            {
-                inner.record_failure_unchecked(
-                    RecordingComponent::MetricsReconciliation,
-                    RecordingFailureReason::InternalError,
                 );
             }
         });
@@ -1252,14 +1180,6 @@ mod tests {
                 outcome: "lossless",
             })
             .inc();
-        metrics.record_metrics_reconciliation_tick(
-            &MetricsWorkerTickResult {
-                processed: 1,
-                skipped: 0,
-                failed: 0,
-            },
-            1_250,
-        );
     }
 
     #[test]
@@ -1269,14 +1189,6 @@ mod tests {
         metrics.record_failure(
             RecordingComponent::Proxy,
             RecordingFailureReason::InternalError,
-        );
-        metrics.record_metrics_reconciliation_tick(
-            &MetricsWorkerTickResult {
-                processed: 1,
-                skipped: 1,
-                failed: 1,
-            },
-            1_000,
         );
 
         assert!(!metrics.enabled());
@@ -1352,12 +1264,6 @@ mod tests {
             ("governance_rejections", "counter"),
             ("governance_failures", "counter"),
             ("transform_segment_outcomes", "counter"),
-            ("metrics_reconciliation_ticks", "counter"),
-            ("metrics_reconciliation_records", "counter"),
-            (
-                "metrics_reconciliation_last_tick_timestamp_seconds",
-                "gauge",
-            ),
         ];
         for (name, metric_type) in expected_types {
             assert!(
@@ -1369,7 +1275,7 @@ mod tests {
                 "missing TYPE for {name}:\n{body}"
             );
         }
-        let expected_labels: [(&str, &[&str]); 20] = [
+        let expected_labels: [(&str, &[&str]); 17] = [
             ("cyder_api_prometheus_scrapes_total", &["result"]),
             ("cyder_api_prometheus_entity_budget_exceeded", &["family"]),
             (
@@ -1431,15 +1337,6 @@ mod tests {
                     "upstream_protocol",
                 ],
             ),
-            ("cyder_api_metrics_reconciliation_ticks_total", &["result"]),
-            (
-                "cyder_api_metrics_reconciliation_records_total",
-                &["outcome"],
-            ),
-            (
-                "cyder_api_metrics_reconciliation_last_tick_timestamp_seconds",
-                &[],
-            ),
         ];
         for (metric_name, label_keys) in expected_labels {
             assert_eq!(
@@ -1453,9 +1350,6 @@ mod tests {
         }
         assert!(body.contains("# UNIT cyder_api_proxy_request_duration_seconds seconds\n"));
         assert!(body.contains("# UNIT cyder_api_cost_amount_picos picos\n"));
-        assert!(body.contains(
-            "# UNIT cyder_api_metrics_reconciliation_last_tick_timestamp_seconds seconds\n"
-        ));
         for line in body.lines().filter(|line| line.starts_with("# HELP ")) {
             let mut fields = line.splitn(4, ' ');
             assert_eq!(fields.next(), Some("#"));
@@ -1471,55 +1365,10 @@ mod tests {
             body.lines()
                 .filter(|line| line.starts_with("# HELP "))
                 .count(),
-            30
+            27
         );
         assert!(!body.contains("_created"));
         assert_eq!(body.matches("# EOF\n").count(), 1);
-    }
-
-    #[test]
-    fn reconciliation_ticks_preserve_outcome_zero_and_latest_timestamp_semantics() {
-        let metrics = ProcessMetrics::new(true);
-        let initial_body = metrics.encode_for_test();
-        for absent in [
-            "cyder_api_metrics_reconciliation_ticks_total{",
-            "cyder_api_metrics_reconciliation_records_total{",
-            "cyder_api_metrics_reconciliation_last_tick_timestamp_seconds ",
-        ] {
-            assert!(!initial_body.contains(absent));
-        }
-
-        metrics.record_metrics_reconciliation_tick(&MetricsWorkerTickResult::default(), 1_250);
-        let zero_work_body = metrics.encode_for_test();
-        assert!(
-            zero_work_body
-                .contains("cyder_api_metrics_reconciliation_ticks_total{result=\"success\"} 1")
-        );
-        assert!(!zero_work_body.contains("cyder_api_metrics_reconciliation_records_total{"));
-        assert!(
-            zero_work_body
-                .contains("cyder_api_metrics_reconciliation_last_tick_timestamp_seconds 1.25")
-        );
-
-        metrics.record_metrics_reconciliation_tick(
-            &MetricsWorkerTickResult {
-                processed: 3,
-                skipped: 2,
-                failed: 1,
-            },
-            2_500,
-        );
-        let degraded_body = metrics.encode_for_test();
-        for expected in [
-            "cyder_api_metrics_reconciliation_ticks_total{result=\"success\"} 1",
-            "cyder_api_metrics_reconciliation_ticks_total{result=\"degraded\"} 1",
-            "cyder_api_metrics_reconciliation_records_total{outcome=\"processed\"} 3",
-            "cyder_api_metrics_reconciliation_records_total{outcome=\"skipped\"} 2",
-            "cyder_api_metrics_reconciliation_records_total{outcome=\"failed\"} 1",
-            "cyder_api_metrics_reconciliation_last_tick_timestamp_seconds 2.5",
-        ] {
-            assert!(degraded_body.contains(expected), "missing {expected}");
-        }
     }
 
     #[test]

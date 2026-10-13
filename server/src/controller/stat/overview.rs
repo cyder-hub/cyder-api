@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::extract::{RawQuery, State};
 use chrono::{TimeZone, Utc};
-use cyder_database::{query_v2::RequestStatV2, user::UserRepository};
+use cyder_database::query_v2::RequestStatV2;
 use serde::Serialize;
 
 use crate::{
@@ -30,13 +30,12 @@ pub(super) async fn system_overview_stats(
     RawQuery(raw_query): RawQuery,
 ) -> Result<HttpResult<SystemOverviewResponse>, ManagerApiError> {
     reject_query(raw_query.as_deref())?;
-    let stats = app_state.metrics().system_overview_stats().await?;
-    let users = UserRepository::resource_counts(app_state.metrics().database()).await?;
+    let stats = app_state.metrics().management_overview().await?;
     let runtime_state_backend = app_state.runtime_state_backend_operator_status().await;
     let task_supervision = project_task_supervision(app_state.task_supervision_snapshot())
         .map_err(|error| error.into_manager_error())?;
     Ok(HttpResult::new(SystemOverviewResponse {
-        stats: ManagerSystemOverview::from_source(stats, users.users, users.enabled_users),
+        stats: ManagerSystemOverview::from_facts(stats),
         runtime_state_backend,
         task_supervision,
     }))

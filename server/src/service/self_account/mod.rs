@@ -69,6 +69,10 @@ pub(crate) enum SelfAccountError {
     Invalid,
     #[error("self-account data is unavailable")]
     Unavailable,
+    #[error("personal query capacity exceeded")]
+    QueryBusy,
+    #[error("personal query timed out")]
+    QueryTimeout,
 }
 
 #[derive(Clone)]

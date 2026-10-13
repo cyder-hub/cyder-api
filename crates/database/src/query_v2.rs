@@ -1,4 +1,4 @@
-//! R10.2 request, usage, cost, USD, metric, and analysis projections.
+//! Retained request, execution, usage, cost and USD fact queries.
 //!
 //! Request rows are always the cardinality driver. Component rows are reduced
 //! before they are joined to a request so a request with hosted tools still
@@ -6,6 +6,7 @@
 
 mod self_records;
 mod self_wallet_pricing;
+pub(crate) mod usd;
 pub use self_records::{
     UserRequestFilterOptionV1, UserRequestFilterOptionsV1, UserRequestFiltersV1, UserRequestPageV1,
     UserRequestRawV1, UserRequestReadCursorV1,
@@ -27,9 +28,10 @@ use crate::{
     error::PersistenceError,
     fx_rate::{FxRateRepository, FxRateRepositoryError},
     runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute},
-    statistics::statistics_epoch,
 };
 use cyder_domain::api_key::{ApiKeyQuotaRollup, ApiKeyQuotaWindowKind, ApiKeyRollupBaseline};
+
+mod record_quantities;
 
 const MAX_PAGE_SIZE: i64 = 100;
 
@@ -84,11 +86,11 @@ pub struct RequestSummaryV2 {
     pub request_count: i64,
     pub usage_completeness: Option<String>,
     pub usage_finality: Option<String>,
-    pub known_input_tokens: Option<i64>,
-    pub known_cache_read_input_tokens: Option<i64>,
-    pub known_output_tokens: Option<i64>,
-    pub known_input_images: Option<i64>,
-    pub known_output_images: Option<i64>,
+    pub known_input_tokens: Option<String>,
+    pub known_cache_read_input_tokens: Option<String>,
+    pub known_output_tokens: Option<String>,
+    pub known_input_images: Option<String>,
+    pub known_output_images: Option<String>,
     pub known_token_lower_bound: Option<i64>,
     pub unknown_usage_count: i64,
     pub settlement_status: Option<String>,
@@ -233,7 +235,7 @@ pub struct RequestUsageQuantityV2 {
     pub observation_scope: String,
     pub accounting_role: String,
     pub availability: String,
-    pub quantity: Option<i64>,
+    pub quantity: Option<String>,
     pub source: Option<String>,
     pub unknown_reason: Option<String>,
 }
@@ -300,8 +302,8 @@ pub struct RequestCostLineV2 {
     pub cache_kind: Option<String>,
     pub purpose: Option<String>,
     pub observation_scope: Option<String>,
-    pub quantity: i64,
-    pub pricing_quantity: i64,
+    pub quantity: String,
+    pub pricing_quantity: String,
     pub unit_amount_picos: i64,
     pub unit_amount_picos_exact: String,
     pub amount_picos: i64,
@@ -326,18 +328,6 @@ pub struct RequestStatV2 {
     pub cancelled_count: i64,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
-pub struct SystemOverviewV2 {
-    pub provider_count: i64,
-    pub enabled_provider_count: i64,
-    pub model_count: i64,
-    pub enabled_model_count: i64,
-    pub provider_credential_count: i64,
-    pub enabled_provider_credential_count: i64,
-    pub api_key_count: i64,
-    pub enabled_api_key_count: i64,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ProviderRuntimeV2 {
     pub provider_id: i64,
@@ -349,96 +339,10 @@ pub struct ProviderRuntimeV2 {
     pub last_error_at: Option<i64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct UsageMetricV2 {
-    pub measure: String,
-    pub direction: String,
-    pub modality: String,
-    pub cache_kind: String,
-    pub purpose: String,
-    pub accounting_scope: String,
-    pub known_quantity_sum: i64,
-    pub known_count: i64,
-    pub unknown_count: i64,
-    pub partial_fact_count: i64,
-    pub non_final_fact_count: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DashboardPeriodRequestMinuteV2 {
-    pub bucket_start_ms: i64,
-    pub request_count: i64,
-    pub success_count: i64,
-    pub error_count: i64,
-    pub cancelled_count: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DashboardPeriodUsageMinuteV2 {
-    pub bucket_start_ms: i64,
-    pub measure: String,
-    pub direction: String,
-    pub modality: String,
-    pub cache_kind: String,
-    pub purpose: String,
-    pub accounting_role: String,
-    pub known_quantity_sum: i64,
-    pub known_count: i64,
-    pub unknown_count: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DashboardPeriodCostMinuteV2 {
-    pub bucket_start_ms: i64,
-    pub currency_code: String,
-    pub amount_picos: i64,
-    pub request_count: i64,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct DashboardPeriodUsageFactsV2 {
-    pub fact_count: i64,
-    pub complete_count: i64,
-    pub partial_count: i64,
-    pub non_final_count: i64,
-    pub request_count_sum: i64,
-    pub request_count_known: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DashboardPeriodTopCountV2 {
-    pub provider_id: i64,
-    pub provider_name: String,
-    pub model_id: i64,
-    pub model_name: String,
-    pub value: i64,
-    pub request_count: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DashboardPeriodTopCostV2 {
-    pub provider_id: i64,
-    pub provider_name: String,
-    pub model_id: i64,
-    pub model_name: String,
-    pub currency_code: String,
-    pub amount_picos: i64,
-    pub request_count: i64,
-    pub usd_amount_picos: Option<i64>,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MetricIngestOutcomeV2 {
+pub enum UsdWriteOutcome {
     Inserted,
     Existing,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct MetricRepairDeleteV2 {
-    pub request_count: i64,
-    pub deleted_ingest_markers: usize,
-    pub deleted_request_rollups: usize,
-    pub deleted_usage_rollups: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -463,34 +367,6 @@ pub struct UsdProjectionInputV2 {
     pub capture_source: String,
     pub created_at: i64,
     pub components: Vec<UsdComponentInputV2>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct UsdBackfillCursorV2 {
-    pub created_at: i64,
-    pub request_record_id: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UsdBackfillRunStateV2 {
-    pub run_id: String,
-    pub status: String,
-    pub upper: UsdBackfillCursorV2,
-    pub cursor: Option<UsdBackfillCursorV2>,
-    pub scanned_count: i64,
-    pub succeeded_count: i64,
-    pub skipped_count: i64,
-    pub failed_count: i64,
-    pub started_at: i64,
-    pub finished_at: Option<i64>,
-    pub error_code: Option<String>,
-    pub updated_at: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UsdBackfillCandidateV2 {
-    pub request_record_id: i64,
-    pub cost_created_at: i64,
 }
 
 #[derive(QueryableByName)]
@@ -537,16 +413,16 @@ struct RequestSummaryRow {
     usage_completeness: Option<String>,
     #[diesel(sql_type = Nullable<Text>)]
     usage_finality: Option<String>,
-    #[diesel(sql_type = Nullable<BigInt>)]
-    known_input_tokens: Option<i64>,
-    #[diesel(sql_type = Nullable<BigInt>)]
-    known_cache_read_input_tokens: Option<i64>,
-    #[diesel(sql_type = Nullable<BigInt>)]
-    known_output_tokens: Option<i64>,
-    #[diesel(sql_type = Nullable<BigInt>)]
-    known_input_images: Option<i64>,
-    #[diesel(sql_type = Nullable<BigInt>)]
-    known_output_images: Option<i64>,
+    #[diesel(sql_type = Nullable<Text>)]
+    known_input_tokens: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    known_cache_read_input_tokens: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    known_output_tokens: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    known_input_images: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    known_output_images: Option<String>,
     #[diesel(sql_type = Nullable<BigInt>)]
     known_token_lower_bound: Option<i64>,
     #[diesel(sql_type = BigInt)]
@@ -854,134 +730,6 @@ struct ProviderRuntimeRow {
 }
 
 #[derive(QueryableByName)]
-struct UsageMetricRow {
-    #[diesel(sql_type = Text)]
-    measure: String,
-    #[diesel(sql_type = Text)]
-    direction: String,
-    #[diesel(sql_type = Text)]
-    modality: String,
-    #[diesel(sql_type = Text)]
-    cache_kind: String,
-    #[diesel(sql_type = Text)]
-    purpose: String,
-    #[diesel(sql_type = Text)]
-    accounting_scope: String,
-    #[diesel(sql_type = BigInt)]
-    known_quantity_sum: i64,
-    #[diesel(sql_type = BigInt)]
-    known_count: i64,
-    #[diesel(sql_type = BigInt)]
-    unknown_count: i64,
-    #[diesel(sql_type = BigInt)]
-    partial_fact_count: i64,
-    #[diesel(sql_type = BigInt)]
-    non_final_fact_count: i64,
-}
-
-#[derive(QueryableByName)]
-struct DashboardPeriodRequestMinuteRow {
-    #[diesel(sql_type = BigInt)]
-    bucket_start_ms: i64,
-    #[diesel(sql_type = BigInt)]
-    request_count: i64,
-    #[diesel(sql_type = BigInt)]
-    success_count: i64,
-    #[diesel(sql_type = BigInt)]
-    error_count: i64,
-    #[diesel(sql_type = BigInt)]
-    cancelled_count: i64,
-}
-
-#[derive(QueryableByName)]
-struct DashboardPeriodUsageMinuteRow {
-    #[diesel(sql_type = BigInt)]
-    bucket_start_ms: i64,
-    #[diesel(sql_type = Text)]
-    measure: String,
-    #[diesel(sql_type = Text)]
-    direction: String,
-    #[diesel(sql_type = Text)]
-    modality: String,
-    #[diesel(sql_type = Text)]
-    cache_kind: String,
-    #[diesel(sql_type = Text)]
-    purpose: String,
-    #[diesel(sql_type = Text)]
-    accounting_role: String,
-    #[diesel(sql_type = BigInt)]
-    known_quantity_sum: i64,
-    #[diesel(sql_type = BigInt)]
-    known_count: i64,
-    #[diesel(sql_type = BigInt)]
-    unknown_count: i64,
-}
-
-#[derive(QueryableByName)]
-struct DashboardPeriodCostMinuteRow {
-    #[diesel(sql_type = BigInt)]
-    bucket_start_ms: i64,
-    #[diesel(sql_type = Text)]
-    currency_code: String,
-    #[diesel(sql_type = BigInt)]
-    amount_picos: i64,
-    #[diesel(sql_type = BigInt)]
-    request_count: i64,
-}
-
-#[derive(QueryableByName)]
-struct DashboardPeriodUsageFactsRow {
-    #[diesel(sql_type = BigInt)]
-    fact_count: i64,
-    #[diesel(sql_type = BigInt)]
-    complete_count: i64,
-    #[diesel(sql_type = BigInt)]
-    partial_count: i64,
-    #[diesel(sql_type = BigInt)]
-    non_final_count: i64,
-    #[diesel(sql_type = BigInt)]
-    request_count_sum: i64,
-    #[diesel(sql_type = BigInt)]
-    request_count_known: i64,
-}
-
-#[derive(QueryableByName)]
-struct DashboardPeriodTopCountRow {
-    #[diesel(sql_type = BigInt)]
-    provider_id: i64,
-    #[diesel(sql_type = Text)]
-    provider_name: String,
-    #[diesel(sql_type = BigInt)]
-    model_id: i64,
-    #[diesel(sql_type = Text)]
-    model_name: String,
-    #[diesel(sql_type = BigInt)]
-    value: i64,
-    #[diesel(sql_type = BigInt)]
-    request_count: i64,
-}
-
-#[derive(QueryableByName)]
-struct DashboardPeriodTopCostRow {
-    #[diesel(sql_type = BigInt)]
-    provider_id: i64,
-    #[diesel(sql_type = Text)]
-    provider_name: String,
-    #[diesel(sql_type = BigInt)]
-    model_id: i64,
-    #[diesel(sql_type = Text)]
-    model_name: String,
-    #[diesel(sql_type = Text)]
-    currency_code: String,
-    #[diesel(sql_type = BigInt)]
-    amount_picos: i64,
-    #[diesel(sql_type = BigInt)]
-    request_count: i64,
-    #[diesel(sql_type = Nullable<BigInt>)]
-    usd_amount_picos: Option<i64>,
-}
-
-#[derive(QueryableByName)]
 struct ApiKeyTimeRow {
     #[diesel(sql_type = BigInt)]
     api_key_id: i64,
@@ -1148,83 +896,6 @@ struct CursorRow {
     record_id: Option<i64>,
 }
 
-#[derive(QueryableByName)]
-struct UsdBackfillRunRow {
-    #[diesel(sql_type = Text)]
-    run_id: String,
-    #[diesel(sql_type = Text)]
-    status: String,
-    #[diesel(sql_type = Nullable<BigInt>)]
-    scan_upper_created_at: Option<i64>,
-    #[diesel(sql_type = Nullable<BigInt>)]
-    scan_upper_request_record_id: Option<i64>,
-    #[diesel(sql_type = Nullable<BigInt>)]
-    cursor_created_at: Option<i64>,
-    #[diesel(sql_type = Nullable<BigInt>)]
-    cursor_request_record_id: Option<i64>,
-    #[diesel(sql_type = BigInt)]
-    scanned_count: i64,
-    #[diesel(sql_type = BigInt)]
-    succeeded_count: i64,
-    #[diesel(sql_type = BigInt)]
-    skipped_count: i64,
-    #[diesel(sql_type = BigInt)]
-    failed_count: i64,
-    #[diesel(sql_type = BigInt)]
-    started_at: i64,
-    #[diesel(sql_type = Nullable<BigInt>)]
-    finished_at: Option<i64>,
-    #[diesel(sql_type = Nullable<Text>)]
-    error_code: Option<String>,
-    #[diesel(sql_type = BigInt)]
-    updated_at: i64,
-}
-
-impl TryFrom<UsdBackfillRunRow> for UsdBackfillRunStateV2 {
-    type Error = PersistenceError;
-
-    fn try_from(row: UsdBackfillRunRow) -> Result<Self, Self::Error> {
-        let upper = row
-            .scan_upper_created_at
-            .zip(row.scan_upper_request_record_id)
-            .map(|(created_at, request_record_id)| UsdBackfillCursorV2 {
-                created_at,
-                request_record_id,
-            })
-            .ok_or_else(|| {
-                PersistenceError::InternalServerError(Some(
-                    "USD backfill run is missing its scan boundary".into(),
-                ))
-            })?;
-        let cursor = match (row.cursor_created_at, row.cursor_request_record_id) {
-            (None, None) => None,
-            (Some(created_at), Some(request_record_id)) => Some(UsdBackfillCursorV2 {
-                created_at,
-                request_record_id,
-            }),
-            _ => {
-                return Err(PersistenceError::InternalServerError(Some(
-                    "USD backfill cursor is partial".into(),
-                )));
-            }
-        };
-        Ok(Self {
-            run_id: row.run_id,
-            status: row.status,
-            upper,
-            cursor,
-            scanned_count: row.scanned_count,
-            succeeded_count: row.succeeded_count,
-            skipped_count: row.skipped_count,
-            failed_count: row.failed_count,
-            started_at: row.started_at,
-            finished_at: row.finished_at,
-            error_code: row.error_code,
-            updated_at: row.updated_at,
-        })
-    }
-}
-
 pub struct QueryV2Repository;
 
 impl QueryV2Repository {
@@ -1243,26 +914,31 @@ impl QueryV2Repository {
         database: &DatabaseRuntime,
         request_id: String,
     ) -> Result<RequestSummaryV2, PersistenceError> {
+        let budget = database.clone();
         database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+            let postgres=matches!(&*connection,crate::runtime::RuntimeConnection::Postgres(_));
             async_db_execute!(connection as conn, no_models, {
+                use diesel_async::AsyncConnection;
+                conn.transaction::<_,PersistenceError,_>(async move|conn| {
+                if postgres {diesel_async::RunQueryDsl::execute(diesel::sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"),&mut *conn).await.map_err(PersistenceError::from)?;}
                 let row = diesel_async::RunQueryDsl::get_result::<RequestSummaryRow>(diesel::sql_query(r#"
-                    WITH component_cost AS (
+                    WITH selected AS (SELECT record_id FROM request_record WHERE request_id=$1), component_cost AS (
                         SELECT request_record_id, COUNT(*) AS component_count,
                                SUM(CASE WHEN adjusted_subtotal_picos IS NULL THEN 1 ELSE 0 END) AS unknown_component_count,
                                SUM(CASE WHEN billing_mode <> 'FREE' THEN 1 ELSE 0 END) AS valuation_applicable_count,
                                COUNT(DISTINCT currency_code) AS currency_count,
                                MIN(currency_code) AS single_currency,
                                CAST(SUM(adjusted_subtotal_picos) AS BIGINT) AS known_amount
-                          FROM cost_component GROUP BY request_record_id
+                          FROM cost_component WHERE request_record_id IN (SELECT record_id FROM selected) GROUP BY request_record_id
                     ), usage_summary AS (
                         SELECT request_record_id,
-                               CAST(SUM(CASE WHEN measure='TOKEN' AND direction='INPUT' AND availability='KNOWN' AND accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') THEN quantity END) AS BIGINT) AS known_input_tokens,
-                               CAST(SUM(CASE WHEN measure='TOKEN' AND direction='INPUT' AND cache_kind='READ' AND availability='KNOWN' AND accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') THEN quantity END) AS BIGINT) AS known_cache_read_input_tokens,
-                               CAST(SUM(CASE WHEN measure='TOKEN' AND direction='OUTPUT' AND availability='KNOWN' AND accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') THEN quantity END) AS BIGINT) AS known_output_tokens,
-                               CAST(SUM(CASE WHEN measure='IMAGE' AND direction='INPUT' AND availability='KNOWN' AND accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') THEN quantity END) AS BIGINT) AS known_input_images,
-                               CAST(SUM(CASE WHEN measure='IMAGE' AND direction='OUTPUT' AND availability='KNOWN' AND accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') THEN quantity END) AS BIGINT) AS known_output_images,
+                               CAST(NULL AS TEXT) AS known_input_tokens,
+                               CAST(NULL AS TEXT) AS known_cache_read_input_tokens,
+                               CAST(NULL AS TEXT) AS known_output_tokens,
+                               CAST(NULL AS TEXT) AS known_input_images,
+                               CAST(NULL AS TEXT) AS known_output_images,
                                SUM(CASE WHEN availability='UNKNOWN' THEN 1 ELSE 0 END) AS unknown_usage_count
-                          FROM request_usage_quantity GROUP BY request_record_id
+                          FROM request_usage_quantity WHERE request_record_id IN (SELECT record_id FROM selected) GROUP BY request_record_id
                     )
                     SELECT CAST(1 AS BIGINT) AS total_count,r.record_id,r.request_id,r.api_key_id,kv.name AS api_key_name,r.operation,r.status,r.terminal_stage,r.visibility,r.error_code,r.requested_model_name,r.received_at,
                            lm.current_public_name AS logical_model_name,ec.public_name AS physical_model_name,ec.upstream_model_name AS upstream_model_name,
@@ -1291,371 +967,10 @@ impl QueryV2Repository {
                  LEFT JOIN cost_usd_fact usd ON usd.request_record_id=r.record_id AND usd.amount_kind='VALUATION'
                  LEFT JOIN request_diagnostic_context dc ON dc.request_record_id=r.record_id
                      WHERE r.request_id=$1
-                "#).bind::<Text,_>(&request_id), &mut **conn).await.map_err(PersistenceError::from)?;
-                Ok(map_request_summary(row))
-            })
-        })).await
-    }
-    pub async fn system_overview(
-        database: &DatabaseRuntime,
-    ) -> Result<SystemOverviewV2, PersistenceError> {
-        database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
-            async_db_execute!(connection as conn, no_models, {
-                let row = diesel_async::RunQueryDsl::get_result::<OverviewRow>(diesel::sql_query("SELECT (SELECT COUNT(*) FROM provider WHERE deleted_at IS NULL) AS provider_count,(SELECT COUNT(*) FROM provider p JOIN provider_version v ON v.id=p.current_version_id WHERE p.deleted_at IS NULL AND v.is_enabled=TRUE) AS enabled_provider_count,(SELECT COUNT(*) FROM model WHERE deleted_at IS NULL) AS model_count,(SELECT COUNT(*) FROM model m JOIN model_version v ON v.id=m.current_version_id WHERE m.deleted_at IS NULL AND v.is_enabled=TRUE) AS enabled_model_count,(SELECT COUNT(*) FROM provider_credential WHERE deleted_at IS NULL) AS provider_credential_count,(SELECT COUNT(*) FROM provider_credential WHERE deleted_at IS NULL AND is_enabled=TRUE) AS enabled_provider_credential_count,(SELECT COUNT(*) FROM api_key WHERE deleted_at IS NULL) AS api_key_count,(SELECT COUNT(*) FROM api_key k JOIN api_key_version v ON v.id=k.current_version_id WHERE k.deleted_at IS NULL AND v.is_enabled=TRUE) AS enabled_api_key_count"), &mut **conn).await.map_err(PersistenceError::from)?;
-                Ok(SystemOverviewV2 { provider_count: row.provider_count, enabled_provider_count: row.enabled_provider_count, model_count: row.model_count, enabled_model_count: row.enabled_model_count, provider_credential_count: row.provider_credential_count, enabled_provider_credential_count: row.enabled_provider_credential_count, api_key_count: row.api_key_count, enabled_api_key_count: row.enabled_api_key_count })
-            })
-        })).await
-    }
-
-    pub async fn provider_runtime(
-        database: &DatabaseRuntime,
-        from_ms: i64,
-        to_ms: i64,
-    ) -> Result<Vec<ProviderRuntimeV2>, PersistenceError> {
-        database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
-            async_db_execute!(connection as conn, no_models, {
-                let rows = diesel_async::RunQueryDsl::load::<ProviderRuntimeRow>(diesel::sql_query("SELECT c.provider_id,COUNT(DISTINCT r.record_id) AS request_count,COUNT(DISTINCT CASE WHEN r.status='SUCCESS' THEN r.record_id END) AS success_count,COUNT(DISTINCT CASE WHEN r.status='ERROR' THEN r.record_id END) AS error_count,COUNT(DISTINCT CASE WHEN r.status='CANCELLED' THEN r.record_id END) AS cancelled_count,MAX(r.received_at) AS last_request_at,MAX(CASE WHEN r.status='ERROR' THEN r.received_at END) AS last_error_at FROM request_record r JOIN request_execution_component c ON c.request_record_id=r.record_id AND c.component_role='PRIMARY' WHERE r.received_at >= $1 AND r.received_at < $2 GROUP BY c.provider_id ORDER BY c.provider_id").bind::<BigInt,_>(from_ms).bind::<BigInt,_>(to_ms), &mut **conn).await.map_err(PersistenceError::from)?;
-                Ok(rows.into_iter().map(|row| ProviderRuntimeV2 { provider_id: row.provider_id, request_count: row.request_count, success_count: row.success_count, error_count: row.error_count, cancelled_count: row.cancelled_count, last_request_at: row.last_request_at, last_error_at: row.last_error_at }).collect())
-            })
-        })).await
-    }
-
-    pub async fn usage_metrics(
-        database: &DatabaseRuntime,
-        from_ms: i64,
-        to_ms: i64,
-    ) -> Result<Vec<UsageMetricV2>, PersistenceError> {
-        if from_ms < 0 || from_ms >= to_ms {
-            return Err(PersistenceError::ParamInvalid(Some(
-                "invalid usage metric range".into(),
-            )));
-        }
-        database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
-            async_db_execute!(connection as conn, no_models, {
-                let rows = diesel_async::RunQueryDsl::load::<UsageMetricRow>(diesel::sql_query("SELECT q.measure,q.direction,q.modality,q.cache_kind,q.purpose,q.observation_scope AS accounting_scope,CAST(COALESCE(SUM(CASE WHEN q.availability='KNOWN' THEN q.quantity ELSE 0 END),0) AS BIGINT) AS known_quantity_sum,COALESCE(SUM(CASE WHEN q.availability='KNOWN' THEN 1 ELSE 0 END),0) AS known_count,COALESCE(SUM(CASE WHEN q.availability='UNKNOWN' THEN 1 ELSE 0 END),0) AS unknown_count,COUNT(DISTINCT CASE WHEN u.completeness='PARTIAL' THEN r.record_id END) AS partial_fact_count,COUNT(DISTINCT CASE WHEN u.finality='NON_FINAL' THEN r.record_id END) AS non_final_fact_count FROM request_record r JOIN request_usage_fact u ON u.request_record_id=r.record_id JOIN request_usage_quantity q ON q.request_record_id=r.record_id WHERE r.received_at >= $1 AND r.received_at < $2 GROUP BY q.measure,q.direction,q.modality,q.cache_kind,q.purpose,q.observation_scope ORDER BY q.measure,q.direction,q.modality,q.cache_kind,q.purpose,q.observation_scope").bind::<BigInt,_>(from_ms).bind::<BigInt,_>(to_ms), &mut **conn).await.map_err(PersistenceError::from)?;
-                Ok(rows.into_iter().map(|row| UsageMetricV2 { measure: row.measure, direction: row.direction, modality: row.modality, cache_kind: row.cache_kind, purpose: row.purpose, accounting_scope: row.accounting_scope, known_quantity_sum: row.known_quantity_sum, known_count: row.known_count, unknown_count: row.unknown_count, partial_fact_count: row.partial_fact_count, non_final_fact_count: row.non_final_fact_count }).collect())
-            })
-        })).await
-    }
-
-    pub async fn dashboard_period_request_minutes(
-        database: &DatabaseRuntime,
-        from_ms: i64,
-        to_ms: i64,
-        provider_id: Option<i64>,
-        api_key_id: Option<i64>,
-    ) -> Result<Vec<DashboardPeriodRequestMinuteV2>, PersistenceError> {
-        database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
-            async_db_execute!(connection as conn, no_models, {
-                let rows = diesel_async::RunQueryDsl::load::<DashboardPeriodRequestMinuteRow>(
-                    diesel::sql_query(r#"
-                        SELECT CAST((r.received_at / 60000) AS BIGINT) * 60000 AS bucket_start_ms,
-                               COUNT(*) AS request_count,
-                               SUM(CASE WHEN r.status='SUCCESS' THEN 1 ELSE 0 END) AS success_count,
-                               SUM(CASE WHEN r.status='ERROR' THEN 1 ELSE 0 END) AS error_count,
-                               SUM(CASE WHEN r.status='CANCELLED' THEN 1 ELSE 0 END) AS cancelled_count
-                          FROM request_record r
-                         WHERE r.received_at >= $1 AND r.received_at < $2
-                           AND ($3 IS NULL OR EXISTS (
-                               SELECT 1 FROM request_execution_component e
-                                WHERE e.request_record_id=r.record_id AND e.provider_id=$3
-                           ))
-                           AND ($4 IS NULL OR r.api_key_id=$4)
-                      GROUP BY CAST((r.received_at / 60000) AS BIGINT) * 60000
-                      ORDER BY bucket_start_ms
-                    "#)
-                    .bind::<BigInt, _>(from_ms)
-                    .bind::<BigInt, _>(to_ms)
-                    .bind::<Nullable<BigInt>, _>(provider_id)
-                    .bind::<Nullable<BigInt>, _>(api_key_id),
-                    &mut **conn,
-                ).await.map_err(PersistenceError::from)?;
-                Ok(rows.into_iter().map(|row| DashboardPeriodRequestMinuteV2 {
-                    bucket_start_ms: row.bucket_start_ms,
-                    request_count: row.request_count,
-                    success_count: row.success_count,
-                    error_count: row.error_count,
-                    cancelled_count: row.cancelled_count,
-                }).collect())
-            })
-        })).await
-    }
-
-    pub async fn dashboard_period_usage_minutes(
-        database: &DatabaseRuntime,
-        from_ms: i64,
-        to_ms: i64,
-        provider_id: Option<i64>,
-        api_key_id: Option<i64>,
-    ) -> Result<Vec<DashboardPeriodUsageMinuteV2>, PersistenceError> {
-        database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
-            async_db_execute!(connection as conn, no_models, {
-                let rows = diesel_async::RunQueryDsl::load::<DashboardPeriodUsageMinuteRow>(
-                    diesel::sql_query(r#"
-                        SELECT CAST((r.received_at / 60000) AS BIGINT) * 60000 AS bucket_start_ms,
-                               q.measure,q.direction,q.modality,q.cache_kind,q.purpose,q.accounting_role,
-                               CAST(COALESCE(SUM(CASE WHEN q.availability='KNOWN' THEN q.quantity ELSE 0 END),0) AS BIGINT) AS known_quantity_sum,
-                               SUM(CASE WHEN q.availability='KNOWN' THEN 1 ELSE 0 END) AS known_count,
-                               SUM(CASE WHEN q.availability='UNKNOWN' THEN 1 ELSE 0 END) AS unknown_count
-                          FROM request_record r
-                          JOIN request_usage_quantity q ON q.request_record_id=r.record_id
-                          JOIN request_execution_component e ON e.request_record_id=q.request_record_id AND e.component_ordinal=q.component_ordinal
-                         WHERE r.received_at >= $1 AND r.received_at < $2
-                           AND ($3 IS NULL OR e.provider_id=$3)
-                           AND ($4 IS NULL OR r.api_key_id=$4)
-                      GROUP BY CAST((r.received_at / 60000) AS BIGINT) * 60000,
-                               q.measure,q.direction,q.modality,q.cache_kind,q.purpose,q.accounting_role
-                      ORDER BY bucket_start_ms,q.measure,q.direction,q.modality,q.cache_kind,q.purpose,q.accounting_role
-                    "#)
-                    .bind::<BigInt, _>(from_ms)
-                    .bind::<BigInt, _>(to_ms)
-                    .bind::<Nullable<BigInt>, _>(provider_id)
-                    .bind::<Nullable<BigInt>, _>(api_key_id),
-                    &mut **conn,
-                ).await.map_err(PersistenceError::from)?;
-                Ok(rows.into_iter().map(|row| DashboardPeriodUsageMinuteV2 {
-                    bucket_start_ms: row.bucket_start_ms,
-                    measure: row.measure,
-                    direction: row.direction,
-                    modality: row.modality,
-                    cache_kind: row.cache_kind,
-                    purpose: row.purpose,
-                    accounting_role: row.accounting_role,
-                    known_quantity_sum: row.known_quantity_sum,
-                    known_count: row.known_count,
-                    unknown_count: row.unknown_count,
-                }).collect())
-            })
-        })).await
-    }
-
-    pub async fn dashboard_period_cost_minutes(
-        database: &DatabaseRuntime,
-        from_ms: i64,
-        to_ms: i64,
-        provider_id: Option<i64>,
-        api_key_id: Option<i64>,
-    ) -> Result<Vec<DashboardPeriodCostMinuteV2>, PersistenceError> {
-        database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
-            async_db_execute!(connection as conn, no_models, {
-                let rows = diesel_async::RunQueryDsl::load::<DashboardPeriodCostMinuteRow>(
-                    diesel::sql_query(r#"
-                        SELECT CAST((r.received_at / 60000) AS BIGINT) * 60000 AS bucket_start_ms,
-                               c.currency_code,
-                               CAST(SUM(c.adjusted_subtotal_picos) AS BIGINT) AS amount_picos,
-                               COUNT(DISTINCT r.record_id) AS request_count
-                          FROM request_record r
-                          JOIN cost_component c ON c.request_record_id=r.record_id
-                          JOIN request_execution_component e ON e.request_record_id=c.request_record_id AND e.component_ordinal=c.component_ordinal
-                         WHERE r.received_at >= $1 AND r.received_at < $2
-                           AND c.adjusted_subtotal_picos IS NOT NULL AND c.currency_code IS NOT NULL
-                           AND ($3 IS NULL OR e.provider_id=$3)
-                           AND ($4 IS NULL OR r.api_key_id=$4)
-                      GROUP BY CAST((r.received_at / 60000) AS BIGINT) * 60000,c.currency_code
-                      ORDER BY bucket_start_ms,c.currency_code
-                    "#)
-                    .bind::<BigInt, _>(from_ms)
-                    .bind::<BigInt, _>(to_ms)
-                    .bind::<Nullable<BigInt>, _>(provider_id)
-                    .bind::<Nullable<BigInt>, _>(api_key_id),
-                    &mut **conn,
-                ).await.map_err(PersistenceError::from)?;
-                Ok(rows.into_iter().map(|row| DashboardPeriodCostMinuteV2 {
-                    bucket_start_ms: row.bucket_start_ms,
-                    currency_code: row.currency_code,
-                    amount_picos: row.amount_picos,
-                    request_count: row.request_count,
-                }).collect())
-            })
-        })).await
-    }
-
-    pub async fn dashboard_period_usage_facts(
-        database: &DatabaseRuntime,
-        from_ms: i64,
-        to_ms: i64,
-        provider_id: Option<i64>,
-        api_key_id: Option<i64>,
-    ) -> Result<DashboardPeriodUsageFactsV2, PersistenceError> {
-        database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
-            async_db_execute!(connection as conn, no_models, {
-                let row = diesel_async::RunQueryDsl::get_result::<DashboardPeriodUsageFactsRow>(
-                    diesel::sql_query(r#"
-                        SELECT COUNT(*) AS fact_count,
-                               COALESCE(SUM(CASE WHEN u.completeness='COMPLETE' THEN 1 ELSE 0 END),0) AS complete_count,
-                               COALESCE(SUM(CASE WHEN u.completeness='PARTIAL' THEN 1 ELSE 0 END),0) AS partial_count,
-                               COALESCE(SUM(CASE WHEN u.finality='NON_FINAL' THEN 1 ELSE 0 END),0) AS non_final_count,
-                               CAST(COALESCE(SUM(u.request_count),0) AS BIGINT) AS request_count_sum,
-                               COALESCE(SUM(CASE WHEN u.request_count IS NOT NULL THEN 1 ELSE 0 END),0) AS request_count_known
-                          FROM request_record r
-                          JOIN request_usage_fact u ON u.request_record_id=r.record_id
-                         WHERE r.received_at >= $1 AND r.received_at < $2
-                           AND ($3 IS NULL OR EXISTS (
-                               SELECT 1 FROM request_execution_component e
-                                WHERE e.request_record_id=r.record_id AND e.provider_id=$3
-                           ))
-                           AND ($4 IS NULL OR r.api_key_id=$4)
-                    "#)
-                    .bind::<BigInt, _>(from_ms)
-                    .bind::<BigInt, _>(to_ms)
-                    .bind::<Nullable<BigInt>, _>(provider_id)
-                    .bind::<Nullable<BigInt>, _>(api_key_id),
-                    &mut **conn,
-                ).await.map_err(PersistenceError::from)?;
-                Ok(DashboardPeriodUsageFactsV2 {
-                    fact_count: row.fact_count,
-                    complete_count: row.complete_count,
-                    partial_count: row.partial_count,
-                    non_final_count: row.non_final_count,
-                    request_count_sum: row.request_count_sum,
-                    request_count_known: row.request_count_known,
-                })
-            })
-        })).await
-    }
-
-    pub async fn dashboard_period_top_requests(
-        database: &DatabaseRuntime,
-        from_ms: i64,
-        to_ms: i64,
-        provider_id: Option<i64>,
-        api_key_id: Option<i64>,
-    ) -> Result<Vec<DashboardPeriodTopCountV2>, PersistenceError> {
-        load_dashboard_period_top_counts(
-            database,
-            r#"
-                SELECT e.provider_id,p.current_name AS provider_name,e.model_id,m.current_public_name AS model_name,
-                       COUNT(DISTINCT r.record_id) AS value,COUNT(DISTINCT r.record_id) AS request_count
-                  FROM request_record r
-                  JOIN request_execution_component e ON e.request_record_id=r.record_id
-                  JOIN provider p ON p.id=e.provider_id
-                  JOIN model m ON m.id=e.model_id
-                 WHERE r.received_at >= $1 AND r.received_at < $2
-                   AND ($3 IS NULL OR e.provider_id=$3)
-                   AND ($4 IS NULL OR r.api_key_id=$4)
-              GROUP BY e.provider_id,p.current_name,e.model_id,m.current_public_name
-            "#,
-            from_ms,
-            to_ms,
-            provider_id,
-            api_key_id,
-        ).await
-    }
-
-    pub async fn dashboard_period_top_tokens(
-        database: &DatabaseRuntime,
-        from_ms: i64,
-        to_ms: i64,
-        provider_id: Option<i64>,
-        api_key_id: Option<i64>,
-    ) -> Result<Vec<DashboardPeriodTopCountV2>, PersistenceError> {
-        load_dashboard_period_top_counts(
-            database,
-            r#"
-                SELECT e.provider_id,p.current_name AS provider_name,e.model_id,m.current_public_name AS model_name,
-                       CAST(COALESCE(SUM(q.quantity),0) AS BIGINT) AS value,COUNT(DISTINCT r.record_id) AS request_count
-                  FROM request_record r
-                  JOIN request_usage_quantity q ON q.request_record_id=r.record_id
-                  JOIN request_execution_component e ON e.request_record_id=q.request_record_id AND e.component_ordinal=q.component_ordinal
-                  JOIN provider p ON p.id=e.provider_id
-                  JOIN model m ON m.id=e.model_id
-                 WHERE r.received_at >= $1 AND r.received_at < $2
-                   AND q.measure='TOKEN' AND q.availability='KNOWN'
-                   AND q.accounting_role IN ('CHARGEABLE','BILLABLE_LEAF')
-                   AND ($3 IS NULL OR e.provider_id=$3)
-                   AND ($4 IS NULL OR r.api_key_id=$4)
-              GROUP BY e.provider_id,p.current_name,e.model_id,m.current_public_name
-            "#,
-            from_ms,
-            to_ms,
-            provider_id,
-            api_key_id,
-        ).await
-    }
-
-    pub async fn dashboard_period_top_costs(
-        database: &DatabaseRuntime,
-        from_ms: i64,
-        to_ms: i64,
-        provider_id: Option<i64>,
-        api_key_id: Option<i64>,
-    ) -> Result<Vec<DashboardPeriodTopCostV2>, PersistenceError> {
-        database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
-            async_db_execute!(connection as conn, no_models, {
-                let rows = diesel_async::RunQueryDsl::load::<DashboardPeriodTopCostRow>(
-                    diesel::sql_query(r#"
-                        SELECT e.provider_id,p.current_name AS provider_name,e.model_id,m.current_public_name AS model_name,
-                               c.currency_code,CAST(SUM(c.adjusted_subtotal_picos) AS BIGINT) AS amount_picos,
-                               COUNT(DISTINCT r.record_id) AS request_count,
-                               CAST(SUM(usd.usd_amount_picos) AS BIGINT) AS usd_amount_picos
-                          FROM request_record r
-                          JOIN cost_component c ON c.request_record_id=r.record_id
-                          JOIN request_execution_component e ON e.request_record_id=c.request_record_id AND e.component_ordinal=c.component_ordinal
-                          JOIN provider p ON p.id=e.provider_id
-                          JOIN model m ON m.id=e.model_id
-                     LEFT JOIN cost_usd_component usd ON usd.request_record_id=c.request_record_id AND usd.component_ordinal=c.component_ordinal AND usd.amount_kind='VALUATION'
-                         WHERE r.received_at >= $1 AND r.received_at < $2
-                           AND c.adjusted_subtotal_picos IS NOT NULL AND c.currency_code IS NOT NULL
-                           AND ($3 IS NULL OR e.provider_id=$3)
-                           AND ($4 IS NULL OR r.api_key_id=$4)
-                      GROUP BY e.provider_id,p.current_name,e.model_id,m.current_public_name,c.currency_code
-                    "#)
-                    .bind::<BigInt, _>(from_ms)
-                    .bind::<BigInt, _>(to_ms)
-                    .bind::<Nullable<BigInt>, _>(provider_id)
-                    .bind::<Nullable<BigInt>, _>(api_key_id),
-                    &mut **conn,
-                ).await.map_err(PersistenceError::from)?;
-                Ok(rows.into_iter().map(|row| DashboardPeriodTopCostV2 {
-                    provider_id: row.provider_id,
-                    provider_name: row.provider_name,
-                    model_id: row.model_id,
-                    model_name: row.model_name,
-                    currency_code: row.currency_code,
-                    amount_picos: row.amount_picos,
-                    request_count: row.request_count,
-                    usd_amount_picos: row.usd_amount_picos,
-                }).collect())
-            })
-        })).await
-    }
-
-    pub async fn count_metric_ingested(
-        database: &DatabaseRuntime,
-    ) -> Result<i64, PersistenceError> {
-        database
-            .run_db(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    async_db_execute!(connection as conn, no_models, {
-                        diesel_async::RunQueryDsl::get_result::<CountRow>(
-                            diesel::sql_query(
-                                "SELECT COUNT(*) AS count FROM metric_ingested_request_record",
-                            ),
-                            &mut **conn,
-                        )
-                        .await
-                        .map(|row| row.count)
-                        .map_err(PersistenceError::from)
-                    })
-                })
-            })
-            .await
-    }
-
-    pub async fn pending_metric_request_ids(
-        database: &DatabaseRuntime,
-        from_ms: i64,
-        to_ms: i64,
-        limit: i64,
-    ) -> Result<Vec<i64>, PersistenceError> {
-        if !(1..=5_000).contains(&limit) {
-            return Err(PersistenceError::ParamInvalid(Some(
-                "invalid metric scan limit".into(),
-            )));
-        }
-        database.run_db(DatabaseWorkload::Background, move |connection| Box::pin(async move {
-            async_db_execute!(connection as conn, no_models, {
-                diesel_async::RunQueryDsl::load::<IdRow>(diesel::sql_query("SELECT r.record_id AS id FROM request_record r LEFT JOIN metric_ingested_request_record m ON m.request_record_id=r.record_id WHERE m.request_record_id IS NULL AND r.received_at >= $1 AND r.received_at < $2 ORDER BY r.received_at,r.record_id LIMIT $3").bind::<BigInt,_>(from_ms).bind::<BigInt,_>(to_ms).bind::<BigInt,_>(limit), &mut **conn).await.map(|rows| rows.into_iter().map(|row| row.id).collect()).map_err(PersistenceError::from)
+                "#).bind::<Text,_>(&request_id), &mut *conn).await.map_err(PersistenceError::from)?;
+                let mut rows=[row];record_quantities::fill(conn,&budget,&mut rows).await?;
+                Ok(map_request_summary(rows.into_iter().next().unwrap()))
+                }).await
             })
         })).await
     }
@@ -1704,32 +1019,42 @@ impl QueryV2Repository {
                 "request page size must be between 1 and 100".to_string(),
             )));
         }
+        let budget = database.clone();
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
+                    let postgres=matches!(&*connection,crate::runtime::RuntimeConnection::Postgres(_));
                     async_db_execute!(connection as conn, no_models, {
+                        use diesel_async::AsyncConnection;
+                        conn.transaction::<_,PersistenceError,_>(async move|conn| {
+                        if postgres {diesel_async::RunQueryDsl::execute(diesel::sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"),&mut *conn).await.map_err(PersistenceError::from)?;}
                         let after_received = boundary.after.map(|value| value.received_at);
                         let after_id = boundary.after.map(|value| value.record_id);
-                        let rows = diesel_async::RunQueryDsl::load::<RequestSummaryRow>(
+                        let mut rows = diesel_async::RunQueryDsl::load::<RequestSummaryRow>(
                             diesel::sql_query(r#"
-                                WITH component_cost AS (
+                                WITH selected AS (
+ SELECT record_id FROM request_record r
+ WHERE (r.received_at<$1 OR (r.received_at=$1 AND r.record_id<=$2))
+ AND ($3 IS NULL OR r.received_at<$3 OR (r.received_at=$3 AND r.record_id<$4))
+ ORDER BY r.received_at DESC,r.record_id DESC LIMIT $5
+), component_cost AS (
                                     SELECT request_record_id, COUNT(*) AS component_count,
                                            SUM(CASE WHEN adjusted_subtotal_picos IS NULL THEN 1 ELSE 0 END) AS unknown_component_count,
                                            SUM(CASE WHEN billing_mode <> 'FREE' THEN 1 ELSE 0 END) AS valuation_applicable_count,
                                            COUNT(DISTINCT currency_code) AS currency_count,
                                            MIN(currency_code) AS single_currency,
                                            CAST(SUM(adjusted_subtotal_picos) AS BIGINT) AS known_amount
-                                      FROM cost_component
+                                      FROM cost_component WHERE request_record_id IN (SELECT record_id FROM selected)
                                   GROUP BY request_record_id
                                 ), usage_summary AS (
                                     SELECT request_record_id,
-                                           CAST(SUM(CASE WHEN measure='TOKEN' AND direction='INPUT' AND availability='KNOWN' AND accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') THEN quantity END) AS BIGINT) AS known_input_tokens,
-                                           CAST(SUM(CASE WHEN measure='TOKEN' AND direction='INPUT' AND cache_kind='READ' AND availability='KNOWN' AND accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') THEN quantity END) AS BIGINT) AS known_cache_read_input_tokens,
-                                           CAST(SUM(CASE WHEN measure='TOKEN' AND direction='OUTPUT' AND availability='KNOWN' AND accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') THEN quantity END) AS BIGINT) AS known_output_tokens,
-                                           CAST(SUM(CASE WHEN measure='IMAGE' AND direction='INPUT' AND availability='KNOWN' AND accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') THEN quantity END) AS BIGINT) AS known_input_images,
-                                           CAST(SUM(CASE WHEN measure='IMAGE' AND direction='OUTPUT' AND availability='KNOWN' AND accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') THEN quantity END) AS BIGINT) AS known_output_images,
+                                           CAST(NULL AS TEXT) AS known_input_tokens,
+                                           CAST(NULL AS TEXT) AS known_cache_read_input_tokens,
+                                           CAST(NULL AS TEXT) AS known_output_tokens,
+                                           CAST(NULL AS TEXT) AS known_input_images,
+                                           CAST(NULL AS TEXT) AS known_output_images,
                                            SUM(CASE WHEN availability='UNKNOWN' THEN 1 ELSE 0 END) AS unknown_usage_count
-                                      FROM request_usage_quantity
+                                      FROM request_usage_quantity WHERE request_record_id IN (SELECT record_id FROM selected)
                                   GROUP BY request_record_id
                                 )
                                 SELECT CAST(0 AS BIGINT) AS total_count, r.record_id, r.request_id, r.api_key_id, kv.name AS api_key_name, r.operation, r.status,
@@ -1773,16 +1098,18 @@ impl QueryV2Repository {
                             .bind::<Nullable<BigInt>, _>(after_received)
                             .bind::<Nullable<BigInt>, _>(after_id)
                             .bind::<BigInt, _>(limit),
-                            &mut **conn,
+                            &mut *conn,
                         )
                         .await
                         .map_err(PersistenceError::from)?;
+                        record_quantities::fill(conn,&budget,&mut rows).await?;
                         let items = rows.into_iter().map(map_request_summary).collect::<Vec<_>>();
                         let next = (items.len() == usize::try_from(limit).unwrap_or_default())
                             .then(|| items.last())
                             .flatten()
                             .map(|item| RequestCursorV2 { received_at: item.received_at, record_id: item.record_id });
                         Ok(RequestPageV2 { items, next })
+                        }).await
                     })
                 })
             })
@@ -1884,11 +1211,15 @@ impl QueryV2Repository {
             .map(crate::statistics::OperationsRecordScope::new)
             .transpose()?;
 
+        let budget = database.clone();
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     let postgres = matches!(&*connection, crate::runtime::RuntimeConnection::Postgres(_));
                     async_db_execute!(connection as conn, no_models, {
+                        use diesel_async::AsyncConnection;
+                        conn.transaction::<_,PersistenceError,_>(async move|conn| {
+                        if postgres {diesel_async::RunQueryDsl::execute(diesel::sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"),&mut *conn).await.map_err(PersistenceError::from)?;}
                         let user_filter = filters.user_id.map(|id| format!(" AND r.user_id={id}")).unwrap_or_default();
                         let joins = operations.as_ref().map_or("", |scope| scope.joins);
                         let operations_filter = operations.as_ref().map_or_else(String::new, |scope| format!(" AND ({})", scope.predicate));
@@ -1984,11 +1315,11 @@ impl QueryV2Repository {
                                   GROUP BY c.request_record_id
                                 ), usage_summary AS (
                                     SELECT q.request_record_id,
-                                           CAST(SUM(CASE WHEN q.measure='TOKEN' AND q.direction='INPUT' AND q.availability='KNOWN' AND q.accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') THEN q.quantity END) AS BIGINT) AS known_input_tokens,
-                                           CAST(SUM(CASE WHEN q.measure='TOKEN' AND q.direction='INPUT' AND q.cache_kind='READ' AND q.availability='KNOWN' AND q.accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') THEN q.quantity END) AS BIGINT) AS known_cache_read_input_tokens,
-                                           CAST(SUM(CASE WHEN q.measure='TOKEN' AND q.direction='OUTPUT' AND q.availability='KNOWN' AND q.accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') THEN q.quantity END) AS BIGINT) AS known_output_tokens,
-                                           CAST(SUM(CASE WHEN q.measure='IMAGE' AND q.direction='INPUT' AND q.availability='KNOWN' AND q.accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') THEN q.quantity END) AS BIGINT) AS known_input_images,
-                                           CAST(SUM(CASE WHEN q.measure='IMAGE' AND q.direction='OUTPUT' AND q.availability='KNOWN' AND q.accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') THEN q.quantity END) AS BIGINT) AS known_output_images,
+                                           CAST(NULL AS TEXT) AS known_input_tokens,
+                                           CAST(NULL AS TEXT) AS known_cache_read_input_tokens,
+                                           CAST(NULL AS TEXT) AS known_output_tokens,
+                                           CAST(NULL AS TEXT) AS known_input_images,
+                                           CAST(NULL AS TEXT) AS known_output_images,
                                            SUM(CASE WHEN q.availability='UNKNOWN' THEN 1 ELSE 0 END) AS unknown_usage_count
                                       FROM request_usage_quantity q JOIN filtered x ON x.record_id=q.request_record_id
                                   GROUP BY q.request_record_id
@@ -2069,11 +1400,12 @@ impl QueryV2Repository {
                                 };
                             }
                         }
-                        let rows = diesel_async::RunQueryDsl::load::<RequestSummaryRow>(query,
-                            &mut **conn,
+                        let mut rows = diesel_async::RunQueryDsl::load::<RequestSummaryRow>(query,
+                            &mut *conn,
                         )
                         .await
                         .map_err(PersistenceError::from)?;
+                        record_quantities::fill(conn,&budget,&mut rows).await?;
                         let total = rows.first().map_or(0, |row| row.total_count);
                         Ok(RequestNumberedPageV2 {
                             items: rows.into_iter().map(map_request_summary).collect(),
@@ -2082,6 +1414,7 @@ impl QueryV2Repository {
                             total,
                             snapshot_at,
                         })
+                        }).await
                     })
                 })
             })
@@ -2149,7 +1482,7 @@ impl QueryV2Repository {
         database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, {
                 let rows = diesel_async::RunQueryDsl::load::<CostLineRow>(diesel::sql_query("SELECT component_ordinal,line_ordinal,selector_kind,measure,direction,modality,cache_kind,purpose,observation_scope,quantity,pricing_quantity,unit_amount_picos,amount_picos,unit_price_source,image_result_id FROM cost_line WHERE request_record_id=$1 ORDER BY component_ordinal,line_ordinal").bind::<BigInt,_>(request_record_id), &mut **conn).await.map_err(PersistenceError::from)?;
-                Ok(rows.into_iter().map(|row| RequestCostLineV2 { component_ordinal: row.component_ordinal, line_ordinal: row.line_ordinal, selector_kind: row.selector_kind, measure: row.measure, direction: row.direction, modality: row.modality, cache_kind: row.cache_kind, purpose: row.purpose, observation_scope: row.observation_scope, quantity: row.quantity, pricing_quantity: row.pricing_quantity, unit_amount_picos: row.unit_amount_picos, unit_amount_picos_exact: row.unit_amount_picos.to_string(), amount_picos: row.amount_picos, amount_picos_exact: row.amount_picos.to_string(), unit_price_source: row.unit_price_source, image_result_id: row.image_result_id }).collect())
+                Ok(rows.into_iter().map(|row| RequestCostLineV2 { component_ordinal: row.component_ordinal, line_ordinal: row.line_ordinal, selector_kind: row.selector_kind, measure: row.measure, direction: row.direction, modality: row.modality, cache_kind: row.cache_kind, purpose: row.purpose, observation_scope: row.observation_scope, quantity: row.quantity.to_string(), pricing_quantity: row.pricing_quantity.to_string(), unit_amount_picos: row.unit_amount_picos, unit_amount_picos_exact: row.unit_amount_picos.to_string(), amount_picos: row.amount_picos, amount_picos_exact: row.amount_picos.to_string(), unit_price_source: row.unit_price_source, image_result_id: row.image_result_id }).collect())
             })
         })).await
     }
@@ -2176,7 +1509,7 @@ impl QueryV2Repository {
         database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, {
                 let rows = diesel_async::RunQueryDsl::load::<UsageQuantityRow>(diesel::sql_query("SELECT component_ordinal,quantity_ordinal,measure,direction,modality,cache_kind,purpose,observation_scope,accounting_role,availability,quantity,source,unknown_reason FROM request_usage_quantity WHERE request_record_id=$1 ORDER BY component_ordinal,quantity_ordinal").bind::<BigInt,_>(request_record_id), &mut **conn).await.map_err(PersistenceError::from)?;
-                Ok(rows.into_iter().map(|row| RequestUsageQuantityV2 { component_ordinal: row.component_ordinal, quantity_ordinal: row.quantity_ordinal, measure: row.measure, direction: row.direction, modality: row.modality, cache_kind: row.cache_kind, purpose: row.purpose, observation_scope: row.observation_scope, accounting_role: row.accounting_role, availability: row.availability, quantity: row.quantity, source: row.source, unknown_reason: row.unknown_reason }).collect())
+                Ok(rows.into_iter().map(|row| RequestUsageQuantityV2 { component_ordinal: row.component_ordinal, quantity_ordinal: row.quantity_ordinal, measure: row.measure, direction: row.direction, modality: row.modality, cache_kind: row.cache_kind, purpose: row.purpose, observation_scope: row.observation_scope, accounting_role: row.accounting_role, availability: row.availability, quantity: row.quantity.map(|v|v.to_string()), source: row.source, unknown_reason: row.unknown_reason }).collect())
             })
         })).await
     }
@@ -2304,799 +1637,68 @@ impl QueryV2Repository {
         })).await
     }
 
-    pub async fn rebuild_analysis_request(
-        database: &DatabaseRuntime,
-        request_record_id: i64,
-        projection_epoch: i64,
-        projected_at: i64,
-    ) -> Result<(), PersistenceError> {
-        database.run_projection_db(move |connection| Box::pin(async move {
-            async_db_execute!(connection as conn, no_models, write_transaction(PersistenceError), async move |conn| {
-                    let source = diesel_async::RunQueryDsl::get_result::<CountRow>(diesel::sql_query("SELECT COUNT(*) AS count FROM request_record WHERE record_id=$1").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
-                    if source.count != 1 { return Err(PersistenceError::NotFound(Some("request projection source".into()))); }
-                    diesel_async::RunQueryDsl::execute(diesel::sql_query("DELETE FROM cost_analysis_component_projection WHERE request_record_id=$1").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
-                    diesel_async::RunQueryDsl::execute(diesel::sql_query("DELETE FROM cost_analysis_request_projection WHERE request_record_id=$1").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
-                    diesel_async::RunQueryDsl::execute(diesel::sql_query("WITH wanted AS (SELECT $1 AS record_id) INSERT INTO cost_analysis_request_projection(request_record_id,projection_epoch,source_presence_mask,source_fingerprint,source_changed_at,projected_at,cost_event_at,api_key_id,logical_model_id,requested_model_namespace,requested_model_variant,downstream_protocol,request_operation,request_status,upstream_dispatched,usage_applicability,usage_completeness,usage_finality,rating_status,settlement_status,known_account_amount_picos,account_currency_code,component_count,unknown_component_count) SELECT r.record_id,$2,(CASE WHEN u.request_record_id IS NULL THEN 0 ELSE 1 END)+(CASE WHEN f.request_record_id IS NULL THEN 0 ELSE 2 END)+(CASE WHEN s.request_record_id IS NULL THEN 0 ELSE 4 END)+(CASE WHEN d.request_record_id IS NULL THEN 0 ELSE 8 END),r.evidence_content_sha256,r.persisted_at,$3,COALESCE(f.created_at,r.persisted_at),r.api_key_id,r.logical_model_id,r.requested_model_namespace,r.requested_model_variant,r.downstream_protocol,r.operation,r.status,CASE WHEN d.upstream_request_sent_at IS NULL THEN FALSE ELSE TRUE END,u.applicability,u.completeness,u.finality,f.status,s.status,s.converted_amount_picos,s.account_currency_code,(SELECT COUNT(*) FROM cost_component c WHERE c.request_record_id=r.record_id),(SELECT COUNT(*) FROM cost_component c WHERE c.request_record_id=r.record_id AND c.adjusted_subtotal_picos IS NULL) FROM request_record r JOIN wanted w ON w.record_id=r.record_id LEFT JOIN request_record_detail d ON d.request_record_id=r.record_id LEFT JOIN request_usage_fact u ON u.request_record_id=r.record_id LEFT JOIN cost_fact f ON f.request_record_id=r.record_id LEFT JOIN credit_settlement s ON s.request_record_id=r.record_id").bind::<BigInt,_>(request_record_id).bind::<BigInt,_>(projection_epoch).bind::<BigInt,_>(projected_at), &mut *conn).await.map_err(PersistenceError::from)?;
-                    diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO cost_analysis_component_projection(request_record_id,component_ordinal,component_role,provider_id,model_id,billing_scene,rating_status,source_currency_code,source_amount_picos,account_amount_picos) SELECT c.request_record_id,c.component_ordinal,e.component_role,e.provider_id,e.model_id,c.billing_scene,c.status,c.currency_code,c.adjusted_subtotal_picos,s.converted_amount_picos FROM cost_component c JOIN request_execution_component e ON e.request_record_id=c.request_record_id AND e.component_ordinal=c.component_ordinal LEFT JOIN credit_settlement_component s ON s.request_record_id=c.request_record_id AND s.component_ordinal=c.component_ordinal WHERE c.request_record_id=$1").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
-                    Ok(())
-            })
-        })).await
-    }
-
-    pub async fn pending_analysis_request_ids(
-        database: &DatabaseRuntime,
-        from_ms: i64,
-        to_ms: i64,
-        limit: i64,
-    ) -> Result<Vec<i64>, PersistenceError> {
-        if from_ms < 0 || from_ms >= to_ms || !(1..=5_000).contains(&limit) {
-            return Err(PersistenceError::ParamInvalid(Some(
-                "invalid analysis scan".into(),
-            )));
-        }
-        database.run_db(DatabaseWorkload::Background, move |connection| Box::pin(async move {
-            async_db_execute!(connection as conn, no_models, {
-                diesel_async::RunQueryDsl::load::<IdRow>(diesel::sql_query("SELECT r.record_id AS id FROM request_record r LEFT JOIN cost_analysis_request_projection p ON p.request_record_id=r.record_id WHERE p.request_record_id IS NULL AND r.received_at >= $1 AND r.received_at < $2 ORDER BY r.received_at,r.record_id LIMIT $3").bind::<BigInt,_>(from_ms).bind::<BigInt,_>(to_ms).bind::<BigInt,_>(limit), &mut **conn).await.map(|rows| rows.into_iter().map(|row| row.id).collect()).map_err(PersistenceError::from)
-            })
-        })).await
-    }
-
-    pub async fn ensure_usd_projection(
-        database: &DatabaseRuntime,
-        request_record_id: i64,
-        created_at: i64,
-    ) -> Result<MetricIngestOutcomeV2, PersistenceError> {
-        let valuation =
-            Self::ensure_valuation_usd_projection(database, request_record_id, created_at).await?;
-        let wallet =
-            Self::ensure_wallet_usd_projection(database, request_record_id, created_at).await?;
-        Ok(
-            if matches!(valuation, MetricIngestOutcomeV2::Inserted)
-                || matches!(wallet, Some(MetricIngestOutcomeV2::Inserted))
-            {
-                MetricIngestOutcomeV2::Inserted
-            } else {
-                MetricIngestOutcomeV2::Existing
-            },
-        )
-    }
-
-    /// Backfill may append a wallet kind beside frozen V2/V3 valuation evidence.
-    /// It must not resolve FX again for an already frozen valuation row.
-    pub async fn ensure_missing_usd_projections(
-        database: &DatabaseRuntime,
-        request_record_id: i64,
-        created_at: i64,
-    ) -> Result<MetricIngestOutcomeV2, PersistenceError> {
-        let valuation_missing = Self::load_usd_projection(database, request_record_id, "VALUATION")
-            .await?
-            .is_none();
-        let wallet_missing = Self::load_usd_projection(database, request_record_id, "WALLET_DEBIT")
-            .await?
-            .is_none();
-        let valuation = if valuation_missing {
-            Self::ensure_valuation_usd_projection(database, request_record_id, created_at).await?
-        } else {
-            MetricIngestOutcomeV2::Existing
-        };
-        let wallet = if wallet_missing {
-            Self::ensure_wallet_usd_projection(database, request_record_id, created_at).await?
-        } else {
-            None
-        };
-        Ok(
-            if matches!(valuation, MetricIngestOutcomeV2::Inserted)
-                || matches!(wallet, Some(MetricIngestOutcomeV2::Inserted))
-            {
-                MetricIngestOutcomeV2::Inserted
-            } else {
-                MetricIngestOutcomeV2::Existing
-            },
-        )
-    }
-
-    /// Test-only access to the two existing independent append transactions.
+    /// Fixture construction for frozen pre-User evidence, never runtime recovery.
     #[cfg(any(test, feature = "test-support"))]
-    pub async fn test_ensure_usd_projection_kind(
+    pub async fn install_historical_usd_facts_for_test(
         database: &DatabaseRuntime,
-        request_record_id: i64,
-        kind: &'static str,
-        created_at: i64,
-    ) -> Result<(), PersistenceError> {
-        match kind {
-            "VALUATION" => {
-                Self::ensure_valuation_usd_projection(database, request_record_id, created_at)
-                    .await?;
-            }
-            "WALLET_DEBIT" => {
-                Self::ensure_wallet_usd_projection(database, request_record_id, created_at).await?;
-            }
-            _ => {
-                return Err(PersistenceError::DatabaseFatal(Some(
-                    "invalid test USD kind".into(),
-                )));
-            }
-        }
-        Ok(())
+        id: i64,
+        at: i64,
+    ) -> Result<UsdWriteOutcome, PersistenceError> {
+        database
+            .run_db(DatabaseWorkload::Background, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(
+                        connection as conn,
+                        no_models,
+                        write_transaction(PersistenceError),
+                        async move |conn| {
+                            let valuation = usd::valuation(conn, id, at).await?;
+                            let wallet = usd::wallet(conn, id, at).await?;
+                            Ok(
+                                if valuation == UsdWriteOutcome::Inserted
+                                    || wallet == Some(UsdWriteOutcome::Inserted)
+                                {
+                                    UsdWriteOutcome::Inserted
+                                } else {
+                                    UsdWriteOutcome::Existing
+                                },
+                            )
+                        }
+                    )
+                })
+            })
+            .await
     }
 
-    async fn ensure_valuation_usd_projection(
-        database: &DatabaseRuntime,
-        request_record_id: i64,
-        created_at: i64,
-    ) -> Result<MetricIngestOutcomeV2, PersistenceError> {
-        let legacy = database.run_db(DatabaseWorkload::Background, move |connection| Box::pin(async move {
-            async_db_execute!(connection as conn, no_models, {
-                diesel_async::RunQueryDsl::get_result::<UsdVersionRow>(diesel::sql_query("SELECT schema_version FROM cost_usd_fact WHERE request_record_id=$1 AND amount_kind='VALUATION'").bind::<BigInt,_>(request_record_id), &mut **conn).await.optional().map_err(PersistenceError::from)
-            })
-        })).await?;
-        if matches!(legacy, Some(UsdVersionRow { schema_version: 2 })) {
-            return Ok(MetricIngestOutcomeV2::Existing);
-        }
-        let rows = database.run_db(DatabaseWorkload::Background, move |connection| Box::pin(async move {
-            async_db_execute!(connection as conn, no_models, {
-                diesel_async::RunQueryDsl::load::<UsdSourceRow>(diesel::sql_query("SELECT f.pricing_at,f.input_fingerprint AS cost_input_fingerprint,f.canonical_sha256 AS cost_canonical_sha256,c.billing_mode,c.component_ordinal,c.currency_code AS source_currency_code,c.adjusted_subtotal_picos AS source_amount_picos FROM cost_component c JOIN cost_fact f ON f.request_record_id=c.request_record_id WHERE c.request_record_id=$1 ORDER BY c.component_ordinal").bind::<BigInt,_>(request_record_id), &mut **conn).await.map_err(PersistenceError::from)
-            })
-        })).await?;
-        if rows.is_empty() {
-            return Err(PersistenceError::NotFound(Some(
-                "cost components for USD projection".into(),
-            )));
-        }
-        let mut components = Vec::with_capacity(rows.len());
-        let mut known_total = 0_i64;
-        let mut known_count = 0_usize;
-        let mut fingerprint = Sha256::new();
-        fingerprint.update(b"CYDER_USD_V3\0VALUATION\0");
-        fingerprint.update(request_record_id.to_be_bytes());
-        for mut row in rows {
-            fingerprint.update(row.billing_mode.as_bytes());
-            if row.billing_mode == "FREE" {
-                row.source_amount_picos = None;
-            }
-            fingerprint.update(&row.cost_input_fingerprint);
-            fingerprint.update(&row.cost_canonical_sha256);
-            fingerprint.update(row.component_ordinal.to_be_bytes());
-            if let Some(value) = row.source_currency_code.as_deref() {
-                fingerprint.update(value.as_bytes());
-            }
-            if let Some(value) = row.source_amount_picos {
-                fingerprint.update(value.to_be_bytes());
-            }
-            let direct_usd = row.source_currency_code.as_deref() == Some("USD");
-            let mut fx_rate_fact_id = None;
-            let mut fx_numerator = None;
-            let mut fx_denominator = None;
-            let usd_amount_picos = if direct_usd {
-                fx_numerator = Some(1);
-                fx_denominator = Some(1);
-                row.source_amount_picos
-            } else if row.source_amount_picos == Some(0) && row.source_currency_code.is_some() {
-                Some(0)
-            } else if let (Some(currency), Some(amount)) =
-                (row.source_currency_code.as_deref(), row.source_amount_picos)
-            {
-                let source =
-                    cyder_domain::cost::rate_card::CurrencyCode::parse(currency).map_err(|_| {
-                        PersistenceError::DatabaseFatal(Some("invalid CostFact currency".into()))
-                    })?;
-                match FxRateRepository::resolve(
-                    database,
-                    source,
-                    cyder_domain::cost::rate_card::CurrencyCode::parse("USD").map_err(|_| {
-                        PersistenceError::DatabaseFatal(Some("invalid USD currency".into()))
-                    })?,
-                    row.pricing_at,
-                )
-                .await
-                {
-                    Ok(snapshot) => {
-                        fx_rate_fact_id = Some(snapshot.fact_id);
-                        fx_numerator = Some(snapshot.ratio.numerator());
-                        fx_denominator = Some(snapshot.ratio.denominator());
-                        Some(snapshot.convert_picos(amount).map_err(|_| {
-                            PersistenceError::InternalServerError(Some(
-                                "USD projection conversion overflow".into(),
-                            ))
-                        })?)
-                    }
-                    Err(
-                        FxRateRepositoryError::PairMissing { .. }
-                        | FxRateRepositoryError::GlobalRateMissing { .. },
-                    ) => None,
-                    Err(error) => {
-                        return Err(PersistenceError::InternalServerError(Some(format!(
-                            "USD FX resolution failed: {error}"
-                        ))));
-                    }
-                }
-            } else {
-                None
-            };
-            fingerprint.update(row.pricing_at.to_be_bytes());
-            if let Some(value) = fx_rate_fact_id {
-                fingerprint.update(value.to_be_bytes());
-            }
-            if let Some(value) = fx_numerator {
-                fingerprint.update(value.to_be_bytes());
-            }
-            if let Some(value) = fx_denominator {
-                fingerprint.update(value.to_be_bytes());
-            }
-            if let Some(value) = usd_amount_picos {
-                known_total = known_total.checked_add(value).ok_or_else(|| {
-                    PersistenceError::InternalServerError(Some("USD projection overflow".into()))
-                })?;
-                known_count += 1;
-            }
-            let missing_reason = if row.source_amount_picos.is_none() {
-                Some("SOURCE_AMOUNT_UNKNOWN".to_string())
-            } else if row.source_currency_code.is_none() {
-                Some("SOURCE_CURRENCY_UNKNOWN".to_string())
-            } else {
-                usd_amount_picos
-                    .is_none()
-                    .then(|| "USD_FX_UNAVAILABLE".to_string())
-            };
-            components.push(UsdComponentInputV2 {
-                component_ordinal: row.component_ordinal,
-                source_currency_code: row.source_currency_code,
-                source_amount_picos: row.source_amount_picos,
-                fx_rate_fact_id,
-                fx_numerator,
-                fx_denominator,
-                usd_amount_picos,
-                missing_reason,
-            });
-        }
-        let source_coverage = if known_count == components.len() {
-            "COMPLETE"
-        } else if known_count == 0 {
-            "UNAVAILABLE"
-        } else {
-            "PARTIAL"
-        }
-        .to_string();
-        let input_fingerprint = fingerprint.finalize().to_vec();
-        let canonical_sha256 = Sha256::digest(&input_fingerprint).to_vec();
-        Self::persist_usd_projection_kind(
-            database,
-            UsdProjectionInputV2 {
-                request_record_id,
-                source_coverage,
-                usd_amount_picos: (known_count == components.len()).then_some(known_total),
-                input_fingerprint,
-                canonical_sha256,
-                capture_source: "HOME_USAGE_SERVICE".into(),
-                created_at,
-                components,
-            },
-            "VALUATION",
-            3,
-        )
-        .await
-    }
-
-    async fn ensure_wallet_usd_projection(
-        database: &DatabaseRuntime,
-        request_record_id: i64,
-        created_at: i64,
-    ) -> Result<Option<MetricIngestOutcomeV2>, PersistenceError> {
-        let (header, rows) = database.run_db(DatabaseWorkload::Background, move |connection| Box::pin(async move {
-            async_db_execute!(connection as conn, no_models, {
-                let header = diesel_async::RunQueryDsl::get_result::<WalletUsdHeaderRow>(
-                    diesel::sql_query("SELECT f.pricing_at,f.input_fingerprint AS cost_input_fingerprint,f.canonical_sha256 AS cost_canonical_sha256,s.schema_version AS settlement_schema_version,s.api_key_id AS settlement_api_key_id,s.credit_account_id AS settlement_credit_account_id,s.status AS settlement_status,s.account_currency_code,s.converted_amount_picos AS settled_amount_picos,s.unknown_exposure_added,s.failure_reason,s.created_at AS settlement_created_at,t.id AS debit_id,t.amount_picos AS debit_amount_picos,t.credit_account_id AS debit_credit_account_id,t.created_at AS debit_created_at,a.currency_code AS ledger_currency_code FROM credit_settlement s JOIN cost_fact f ON f.request_record_id=s.request_record_id LEFT JOIN credit_transaction t ON t.request_record_id=s.request_record_id AND t.kind='COST_DEBIT' LEFT JOIN credit_account a ON a.id=t.credit_account_id WHERE s.request_record_id=$1")
-                        .bind::<BigInt,_>(request_record_id), &mut **conn).await.optional().map_err(PersistenceError::from)?;
-                let rows = if header.is_some() {
-                    diesel_async::RunQueryDsl::load::<WalletUsdComponentRow>(diesel::sql_query("SELECT component_ordinal,source_currency_code,source_amount_picos,fx_kind,fx_rate_fact_id,fx_numerator,fx_denominator,account_currency_code,converted_amount_picos,issue_code FROM credit_settlement_component WHERE request_record_id=$1 ORDER BY component_ordinal").bind::<BigInt,_>(request_record_id), &mut **conn).await.map_err(PersistenceError::from)?
-                } else { Vec::new() };
-                Ok((header,rows))
-            })
-        })).await?;
-        let Some(header) = header else {
-            return Ok(None);
-        };
-        let actual_debit = match header.debit_amount_picos {
-            Some(amount) if amount < 0 => amount.checked_neg().ok_or_else(|| {
-                PersistenceError::DatabaseFatal(Some("wallet debit overflow".into()))
-            })?,
-            Some(_) => {
-                return Err(PersistenceError::DatabaseFatal(Some(
-                    "invalid wallet debit ledger delta".into(),
-                )));
-            }
-            None if header.settlement_status == "SETTLED"
-                && header.settled_amount_picos == Some(0) =>
-            {
-                0
-            }
-            None => return Ok(None),
-        };
-        if header.settled_amount_picos != Some(actual_debit) {
-            return Err(PersistenceError::DatabaseFatal(Some(
-                "wallet debit differs from settlement".into(),
-            )));
-        }
-        if header.debit_id.is_some()
-            && header.debit_credit_account_id != header.settlement_credit_account_id
-        {
-            return Err(PersistenceError::DatabaseFatal(Some(
-                "wallet debit account differs from settlement".into(),
-            )));
-        }
-        let account_currency = header.account_currency_code.as_deref().ok_or_else(|| {
-            PersistenceError::DatabaseFatal(Some("wallet debit lacks account currency".into()))
-        })?;
-        if let Some(ledger_currency) = header.ledger_currency_code.as_deref() {
-            if ledger_currency != account_currency {
-                return Err(PersistenceError::DatabaseFatal(Some(
-                    "wallet debit account currency mismatch".into(),
-                )));
-            }
-        }
-        let mut allocated = 0_i64;
-        let mut components = Vec::new();
-        let mut known_usd = 0_i64;
-        let mut usd_known_count = 0_usize;
-        let mut fingerprint = Sha256::new();
-        fingerprint.update(b"CYDER_USD_V3\0WALLET_DEBIT\0");
-        fingerprint.update(request_record_id.to_be_bytes());
-        fingerprint.update(header.pricing_at.to_be_bytes());
-        fingerprint.update(&header.cost_input_fingerprint);
-        fingerprint.update(&header.cost_canonical_sha256);
-        fingerprint.update(header.settlement_schema_version.to_be_bytes());
-        fingerprint.update(header.settlement_api_key_id.to_be_bytes());
-        hash_usd_optional_i64(&mut fingerprint, header.settlement_credit_account_id);
-        hash_usd_optional_text(&mut fingerprint, Some(&header.settlement_status));
-        fingerprint.update(header.settlement_created_at.to_be_bytes());
-        hash_usd_optional_text(&mut fingerprint, Some(account_currency));
-        hash_usd_optional_i64(&mut fingerprint, header.settled_amount_picos);
-        fingerprint.update([u8::from(header.unknown_exposure_added)]);
-        hash_usd_optional_text(&mut fingerprint, header.failure_reason.as_deref());
-        fingerprint.update(actual_debit.to_be_bytes());
-        hash_usd_optional_i64(&mut fingerprint, header.debit_id);
-        hash_usd_optional_i64(&mut fingerprint, header.debit_amount_picos);
-        hash_usd_optional_i64(&mut fingerprint, header.debit_credit_account_id);
-        hash_usd_optional_i64(&mut fingerprint, header.debit_created_at);
-        for row in rows {
-            fingerprint.update(row.component_ordinal.to_be_bytes());
-            hash_usd_optional_text(&mut fingerprint, row.source_currency_code.as_deref());
-            hash_usd_optional_i64(&mut fingerprint, row.source_amount_picos);
-            hash_usd_optional_text(&mut fingerprint, row.fx_kind.as_deref());
-            hash_usd_optional_i64(&mut fingerprint, row.fx_rate_fact_id);
-            hash_usd_optional_i64(&mut fingerprint, row.fx_numerator);
-            hash_usd_optional_i64(&mut fingerprint, row.fx_denominator);
-            hash_usd_optional_text(&mut fingerprint, row.account_currency_code.as_deref());
-            hash_usd_optional_i64(&mut fingerprint, row.converted_amount_picos);
-            hash_usd_optional_text(&mut fingerprint, row.issue_code.as_deref());
-            let Some(amount) = row.converted_amount_picos else {
-                continue;
-            };
-            if amount < 0 || row.account_currency_code.as_deref() != Some(account_currency) {
-                return Err(PersistenceError::DatabaseFatal(Some(
-                    "invalid wallet settlement component".into(),
-                )));
-            }
-            allocated = allocated.checked_add(amount).ok_or_else(|| {
-                PersistenceError::DatabaseFatal(Some(
-                    "wallet settlement allocation overflow".into(),
-                ))
-            })?;
-            let mut fx_rate_fact_id = None;
-            let mut fx_numerator = None;
-            let mut fx_denominator = None;
-            let usd_amount_picos = if account_currency == "USD" {
-                fx_numerator = Some(1);
-                fx_denominator = Some(1);
-                Some(amount)
-            } else if amount == 0 {
-                Some(0)
-            } else {
-                let source = cyder_domain::cost::rate_card::CurrencyCode::parse(account_currency)
-                    .map_err(|_| {
-                    PersistenceError::DatabaseFatal(Some("invalid wallet account currency".into()))
-                })?;
-                let usd =
-                    cyder_domain::cost::rate_card::CurrencyCode::parse("USD").map_err(|_| {
-                        PersistenceError::DatabaseFatal(Some("invalid USD currency".into()))
-                    })?;
-                match FxRateRepository::resolve(database, source, usd, header.pricing_at).await {
-                    Ok(snapshot) => {
-                        fx_rate_fact_id = Some(snapshot.fact_id);
-                        fx_numerator = Some(snapshot.ratio.numerator());
-                        fx_denominator = Some(snapshot.ratio.denominator());
-                        Some(snapshot.convert_picos(amount).map_err(|_| {
-                            PersistenceError::InternalServerError(Some(
-                                "wallet USD conversion overflow".into(),
-                            ))
-                        })?)
-                    }
-                    Err(
-                        FxRateRepositoryError::PairMissing { .. }
-                        | FxRateRepositoryError::GlobalRateMissing { .. },
-                    ) => None,
-                    Err(error) => {
-                        return Err(PersistenceError::InternalServerError(Some(format!(
-                            "wallet USD FX resolution failed: {error}"
-                        ))));
-                    }
-                }
-            };
-            fingerprint.update(fx_rate_fact_id.unwrap_or_default().to_be_bytes());
-            fingerprint.update(fx_numerator.unwrap_or_default().to_be_bytes());
-            fingerprint.update(fx_denominator.unwrap_or_default().to_be_bytes());
-            if let Some(usd) = usd_amount_picos {
-                known_usd = known_usd.checked_add(usd).ok_or_else(|| {
-                    PersistenceError::InternalServerError(Some("wallet USD sum overflow".into()))
-                })?;
-                usd_known_count += 1;
-            }
-            components.push(UsdComponentInputV2 {
-                component_ordinal: row.component_ordinal,
-                source_currency_code: Some(account_currency.to_owned()),
-                source_amount_picos: Some(amount),
-                fx_rate_fact_id,
-                fx_numerator,
-                fx_denominator,
-                usd_amount_picos,
-                missing_reason: usd_amount_picos
-                    .is_none()
-                    .then(|| "USD_FX_UNAVAILABLE".into()),
-            });
-        }
-        if allocated != actual_debit {
-            return Err(PersistenceError::DatabaseFatal(Some(
-                "wallet debit component sum mismatch".into(),
-            )));
-        }
-        let source_coverage = if usd_known_count == components.len() {
-            "COMPLETE"
-        } else if usd_known_count == 0 {
-            "UNAVAILABLE"
-        } else {
-            "PARTIAL"
-        };
-        let input_fingerprint = fingerprint.finalize().to_vec();
-        let canonical_sha256 = Sha256::digest(&input_fingerprint).to_vec();
-        let outcome = Self::persist_usd_projection_kind(
-            database,
-            UsdProjectionInputV2 {
-                request_record_id,
-                source_coverage: source_coverage.into(),
-                usd_amount_picos: (usd_known_count == components.len()).then_some(known_usd),
-                input_fingerprint,
-                canonical_sha256,
-                capture_source: "HOME_USAGE_SERVICE".into(),
-                created_at,
-                components,
-            },
-            "WALLET_DEBIT",
-            3,
-        )
-        .await?;
-        Ok(Some(outcome))
-    }
-
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn persist_usd_projection(
         database: &DatabaseRuntime,
         input: UsdProjectionInputV2,
-    ) -> Result<MetricIngestOutcomeV2, PersistenceError> {
+    ) -> Result<UsdWriteOutcome, PersistenceError> {
         Self::persist_usd_projection_kind(database, input, "VALUATION", 2).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     async fn persist_usd_projection_kind(
         database: &DatabaseRuntime,
         input: UsdProjectionInputV2,
         amount_kind: &'static str,
         schema_version: i64,
-    ) -> Result<MetricIngestOutcomeV2, PersistenceError> {
-        if input.request_record_id <= 0
-            || input
-                .components
-                .iter()
-                .any(|item| item.component_ordinal < 0)
-        {
-            return Err(PersistenceError::ParamInvalid(Some(
-                "invalid USD projection".into(),
-            )));
-        }
-        let statistics_epoch = statistics_epoch(database);
-        let summary_enabled = database.statistics_summary_enabled();
-        database.run_db(DatabaseWorkload::Background, move |connection| Box::pin(async move {
-            let postgres = matches!(&*connection, crate::runtime::RuntimeConnection::Postgres(_));
-            async_db_execute!(connection as conn, no_models, write_transaction(PersistenceError), async move |conn| {
-                    if statistics_epoch == crate::statistics::STATISTICS_SCHEMA_EPOCH {crate::statistics::lock_projection_source(conn,input.request_record_id,postgres).await?;}
-                    if summary_enabled {crate::statistics::summary::prelock_shards(conn,&[input.request_record_id],postgres).await?;}
-                    let existing = diesel_async::RunQueryDsl::get_result::<FingerprintRow>(diesel::sql_query("SELECT input_fingerprint FROM cost_usd_fact WHERE request_record_id=$1 AND amount_kind=$2").bind::<BigInt,_>(input.request_record_id).bind::<Text,_>(amount_kind), &mut *conn).await.optional().map_err(PersistenceError::from)?;
-                    if let Some(existing) = existing {
-                        return if existing.input_fingerprint == input.input_fingerprint { Ok(MetricIngestOutcomeV2::Existing) } else { Err(PersistenceError::DatabaseDup(Some("USD projection fingerprint conflict".into()))) };
-                    }
-                    let inserted = diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO cost_usd_fact(request_record_id,schema_version,source_coverage,usd_amount_picos,input_fingerprint,canonical_sha256,capture_source,created_at,amount_kind) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(request_record_id,amount_kind) DO NOTHING").bind::<BigInt,_>(input.request_record_id).bind::<BigInt,_>(schema_version).bind::<Text,_>(&input.source_coverage).bind::<Nullable<BigInt>,_>(input.usd_amount_picos).bind::<Binary,_>(input.input_fingerprint.clone()).bind::<Binary,_>(input.canonical_sha256).bind::<Text,_>(&input.capture_source).bind::<BigInt,_>(input.created_at).bind::<Text,_>(amount_kind), &mut *conn).await.map_err(PersistenceError::from)?;
-                    if inserted == 0 {
-                        let existing = diesel_async::RunQueryDsl::get_result::<FingerprintRow>(diesel::sql_query("SELECT input_fingerprint FROM cost_usd_fact WHERE request_record_id=$1 AND amount_kind=$2").bind::<BigInt,_>(input.request_record_id).bind::<Text,_>(amount_kind), &mut *conn).await.map_err(PersistenceError::from)?;
-                        return if existing.input_fingerprint == input.input_fingerprint { Ok(MetricIngestOutcomeV2::Existing) } else { Err(PersistenceError::DatabaseDup(Some("USD projection fingerprint conflict".into()))) };
-                    }
-                    for item in input.components {
-                        diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO cost_usd_component(request_record_id,component_ordinal,source_currency_code,source_amount_picos,fx_rate_fact_id,fx_numerator,fx_denominator,usd_amount_picos,missing_reason,amount_kind) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)").bind::<BigInt,_>(input.request_record_id).bind::<BigInt,_>(item.component_ordinal).bind::<Nullable<Text>,_>(item.source_currency_code).bind::<Nullable<BigInt>,_>(item.source_amount_picos).bind::<Nullable<BigInt>,_>(item.fx_rate_fact_id).bind::<Nullable<BigInt>,_>(item.fx_numerator).bind::<Nullable<BigInt>,_>(item.fx_denominator).bind::<Nullable<BigInt>,_>(item.usd_amount_picos).bind::<Nullable<Text>,_>(item.missing_reason).bind::<Text,_>(amount_kind), &mut *conn).await.map_err(PersistenceError::from)?;
-                    }
-                    let marker_kind = match amount_kind {
-                        "VALUATION" => "VALUATION_USD",
-                        "WALLET_DEBIT" => "WALLET_USD",
-                        _ => return Err(PersistenceError::DatabaseFatal(Some("invalid USD statistics kind".into()))),
-                    };
-                    diesel_async::RunQueryDsl::execute(diesel::sql_query(format!("INSERT INTO statistics_ingest_state(request_record_id,family,amount_kind,schema_epoch,source_fingerprint,status,ingested_at) VALUES($1,'MONEY',$2,{statistics_epoch},$3,'PENDING',$4) ON CONFLICT(request_record_id,family,amount_kind,schema_epoch) DO NOTHING"))
-                        .bind::<BigInt,_>(input.request_record_id).bind::<Text,_>(marker_kind).bind::<Binary,_>(&input.input_fingerprint).bind::<BigInt,_>(input.created_at), &mut *conn).await.map_err(PersistenceError::from)?;
-                    Ok(MetricIngestOutcomeV2::Inserted)
-            })
-        })).await
-    }
-
-    pub async fn usd_backfill_upper_bound(
-        database: &DatabaseRuntime,
-    ) -> Result<Option<UsdBackfillCursorV2>, PersistenceError> {
+    ) -> Result<UsdWriteOutcome, PersistenceError> {
         database
             .run_db(DatabaseWorkload::Background, move |connection| {
                 Box::pin(async move {
-                    async_db_execute!(connection as conn, no_models, {
-                        let row = diesel_async::RunQueryDsl::get_result::<CursorRow>(
-                            diesel::sql_query("SELECT f.created_at AS received_at,f.request_record_id AS record_id FROM cost_fact f LEFT JOIN cost_usd_fact v ON v.request_record_id=f.request_record_id AND v.amount_kind='VALUATION' LEFT JOIN cost_usd_fact w ON w.request_record_id=f.request_record_id AND w.amount_kind='WALLET_DEBIT' LEFT JOIN credit_settlement s ON s.request_record_id=f.request_record_id LEFT JOIN credit_transaction t ON t.request_record_id=f.request_record_id AND t.kind='COST_DEBIT' WHERE v.request_record_id IS NULL OR (w.request_record_id IS NULL AND (t.id IS NOT NULL OR (s.status='SETTLED' AND s.converted_amount_picos=0))) ORDER BY f.created_at DESC,f.request_record_id DESC LIMIT 1"),
-                            &mut **conn,
-                        )
-                        .await
-                        .optional()
-                        .map_err(PersistenceError::from)?;
-                        Ok(row.and_then(|row| row.received_at.zip(row.record_id)).map(
-                            |(created_at, request_record_id)| UsdBackfillCursorV2 {
-                                created_at,
-                                request_record_id,
-                            },
-                        ))
-                    })
-                })
-            })
-            .await
-    }
-
-    pub async fn create_usd_backfill_run(
-        database: &DatabaseRuntime,
-        run_id: String,
-        upper: UsdBackfillCursorV2,
-        started_at: i64,
-    ) -> Result<UsdBackfillRunStateV2, PersistenceError> {
-        if run_id.is_empty()
-            || run_id.len() > 64
-            || upper.created_at < 0
-            || upper.request_record_id <= 0
-            || started_at < 0
-        {
-            return Err(PersistenceError::ParamInvalid(Some(
-                "invalid USD backfill run".into(),
-            )));
-        }
-        database
-            .run_db(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    async_db_execute!(connection as conn, no_models, {
-                        diesel_async::RunQueryDsl::execute(
-                            diesel::sql_query("INSERT INTO cost_usd_backfill_run(run_id,status,scan_upper_created_at,scan_upper_request_record_id,cursor_created_at,cursor_request_record_id,scanned_count,succeeded_count,skipped_count,failed_count,started_at,finished_at,error_code,updated_at) VALUES($1,'RUNNING',$2,$3,NULL,NULL,0,0,0,0,$4,NULL,NULL,$4)")
-                                .bind::<Text, _>(&run_id)
-                                .bind::<BigInt, _>(upper.created_at)
-                                .bind::<BigInt, _>(upper.request_record_id)
-                                .bind::<BigInt, _>(started_at),
-                            &mut **conn,
-                        )
-                        .await
-                        .map_err(PersistenceError::from)?;
-                        Ok(UsdBackfillRunStateV2 {
-                            run_id,
-                            status: "RUNNING".into(),
-                            upper,
-                            cursor: None,
-                            scanned_count: 0,
-                            succeeded_count: 0,
-                            skipped_count: 0,
-                            failed_count: 0,
-                            started_at,
-                            finished_at: None,
-                            error_code: None,
-                            updated_at: started_at,
-                        })
-                    })
-                })
-            })
-            .await
-    }
-
-    pub async fn update_usd_backfill_run(
-        database: &DatabaseRuntime,
-        run: UsdBackfillRunStateV2,
-    ) -> Result<(), PersistenceError> {
-        if run.run_id.is_empty()
-            || run.scanned_count < 0
-            || run.succeeded_count < 0
-            || run.skipped_count < 0
-            || run.failed_count < 0
-            || run.updated_at < run.started_at
-            || !matches!(
-                run.status.as_str(),
-                "RUNNING" | "COMPLETED" | "COMPLETED_WITH_ERRORS" | "INTERRUPTED"
-            )
-        {
-            return Err(PersistenceError::ParamInvalid(Some(
-                "invalid USD backfill progress".into(),
-            )));
-        }
-        database
-            .run_db(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    async_db_execute!(connection as conn, no_models, {
-                        let affected = diesel_async::RunQueryDsl::execute(
-                            // SQLite numbers named $N parameters by first
-                            // occurrence. Keep appearance and bind order equal
-                            // for the same statement on both engines.
-                            diesel::sql_query("UPDATE cost_usd_backfill_run SET status=$1,cursor_created_at=$2,cursor_request_record_id=$3,scanned_count=$4,succeeded_count=$5,skipped_count=$6,failed_count=$7,finished_at=$8,error_code=$9,updated_at=$10 WHERE run_id=$11")
-                                .bind::<Text, _>(&run.status)
-                                .bind::<Nullable<BigInt>, _>(run.cursor.map(|value| value.created_at))
-                                .bind::<Nullable<BigInt>, _>(run.cursor.map(|value| value.request_record_id))
-                                .bind::<BigInt, _>(run.scanned_count)
-                                .bind::<BigInt, _>(run.succeeded_count)
-                                .bind::<BigInt, _>(run.skipped_count)
-                                .bind::<BigInt, _>(run.failed_count)
-                                .bind::<Nullable<BigInt>, _>(run.finished_at)
-                                .bind::<Nullable<Text>, _>(run.error_code.as_deref())
-                                .bind::<BigInt, _>(run.updated_at)
-                                .bind::<Text, _>(&run.run_id),
-                            &mut **conn,
-                        )
-                        .await
-                        .map_err(PersistenceError::from)?;
-                        if affected == 1 {
-                            Ok(())
-                        } else {
-                            Err(PersistenceError::NotFound(Some(
-                                "USD backfill run".into(),
-                            )))
+                    async_db_execute!(
+                        connection as conn,
+                        no_models,
+                        write_transaction(PersistenceError),
+                        async move |conn| {
+                            usd::persist_kind(conn, input, amount_kind, schema_version).await
                         }
-                    })
+                    )
                 })
             })
             .await
-    }
-
-    pub async fn latest_usd_backfill_run(
-        database: &DatabaseRuntime,
-        running_only: bool,
-    ) -> Result<Option<UsdBackfillRunStateV2>, PersistenceError> {
-        database
-            .run_db(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    async_db_execute!(connection as conn, no_models, {
-                        let query = if running_only {
-                            "SELECT run_id,status,scan_upper_created_at,scan_upper_request_record_id,cursor_created_at,cursor_request_record_id,scanned_count,succeeded_count,skipped_count,failed_count,started_at,finished_at,error_code,updated_at FROM cost_usd_backfill_run WHERE status='RUNNING' ORDER BY started_at DESC,run_id DESC LIMIT 1"
-                        } else {
-                            "SELECT run_id,status,scan_upper_created_at,scan_upper_request_record_id,cursor_created_at,cursor_request_record_id,scanned_count,succeeded_count,skipped_count,failed_count,started_at,finished_at,error_code,updated_at FROM cost_usd_backfill_run ORDER BY started_at DESC,run_id DESC LIMIT 1"
-                        };
-                        diesel_async::RunQueryDsl::get_result::<UsdBackfillRunRow>(
-                            diesel::sql_query(query),
-                            &mut **conn,
-                        )
-                        .await
-                        .optional()
-                        .map_err(PersistenceError::from)?
-                        .map(TryInto::try_into)
-                        .transpose()
-                    })
-                })
-            })
-            .await
-    }
-
-    pub async fn scan_usd_backfill(
-        database: &DatabaseRuntime,
-        upper: UsdBackfillCursorV2,
-        after: Option<UsdBackfillCursorV2>,
-        limit: i64,
-    ) -> Result<Vec<UsdBackfillCandidateV2>, PersistenceError> {
-        if !(1..=MAX_PAGE_SIZE).contains(&limit) {
-            return Err(PersistenceError::ParamInvalid(Some(
-                "invalid USD scan limit".into(),
-            )));
-        }
-        database.run_db(DatabaseWorkload::Background, move |connection| Box::pin(async move {
-            async_db_execute!(connection as conn, no_models, {
-                let rows = diesel_async::RunQueryDsl::load::<BackfillRow>(diesel::sql_query("SELECT f.request_record_id,f.created_at AS cost_created_at FROM cost_fact f LEFT JOIN cost_usd_fact v ON v.request_record_id=f.request_record_id AND v.amount_kind='VALUATION' LEFT JOIN cost_usd_fact w ON w.request_record_id=f.request_record_id AND w.amount_kind='WALLET_DEBIT' LEFT JOIN credit_settlement s ON s.request_record_id=f.request_record_id LEFT JOIN credit_transaction t ON t.request_record_id=f.request_record_id AND t.kind='COST_DEBIT' WHERE (v.request_record_id IS NULL OR (w.request_record_id IS NULL AND (t.id IS NOT NULL OR (s.status='SETTLED' AND s.converted_amount_picos=0)))) AND (f.created_at<$1 OR (f.created_at=$1 AND f.request_record_id<=$2)) AND ($3 IS NULL OR f.created_at>$3 OR (f.created_at=$3 AND f.request_record_id>$4)) ORDER BY f.created_at,f.request_record_id LIMIT $5").bind::<BigInt,_>(upper.created_at).bind::<BigInt,_>(upper.request_record_id).bind::<Nullable<BigInt>,_>(after.map(|v|v.created_at)).bind::<Nullable<BigInt>,_>(after.map(|v|v.request_record_id)).bind::<BigInt,_>(limit), &mut **conn).await.map_err(PersistenceError::from)?;
-                Ok(rows.into_iter().map(|row| UsdBackfillCandidateV2 { request_record_id: row.request_record_id, cost_created_at: row.cost_created_at }).collect())
-            })
-        })).await
-    }
-
-    pub async fn ingest_metrics(
-        database: &DatabaseRuntime,
-        request_record_id: i64,
-        ingested_at: i64,
-    ) -> Result<MetricIngestOutcomeV2, PersistenceError> {
-        database.run_projection_db(move |connection| Box::pin(async move {
-            async_db_execute!(connection as conn, no_models, write_transaction(PersistenceError), async move |conn| {
-                    let inserted = diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO metric_ingested_request_record(request_record_id,ingested_at) VALUES($1,$2) ON CONFLICT(request_record_id) DO NOTHING").bind::<BigInt,_>(request_record_id).bind::<BigInt,_>(ingested_at), &mut *conn).await.map_err(PersistenceError::from)?;
-                    if inserted == 0 { return Ok(MetricIngestOutcomeV2::Existing); }
-                    let source = diesel_async::RunQueryDsl::get_result::<ApiKeyTimeRow>(diesel::sql_query("SELECT api_key_id,received_at FROM request_record WHERE record_id=$1").bind::<BigInt,_>(request_record_id), &mut *conn).await.map_err(PersistenceError::from)?;
-                    let bucket = source.received_at - source.received_at.rem_euclid(60_000);
-                    for (scope_type, scope_id, scope_label) in [("GLOBAL".to_string(), "all".to_string(), "All requests".to_string()), ("API_KEY".to_string(), source.api_key_id.to_string(), source.api_key_id.to_string())] {
-                        diesel_async::RunQueryDsl::execute(diesel::sql_query("WITH wanted AS (SELECT $1 AS record_id) INSERT INTO metric_request_rollup_minute(bucket_start_ms,scope_type,scope_id,scope_label,label_received_at,label_request_record_id,request_count,success_count,error_count,cancelled_count,time_to_first_response_body_sum_ms,time_to_first_response_body_count,ttft_sum_ms,ttft_count,total_latency_sum_ms,total_latency_count,created_at,updated_at) SELECT $2,$3,$4,$5,r.received_at,r.record_id,1,CASE WHEN r.status='SUCCESS' THEN 1 ELSE 0 END,CASE WHEN r.status='ERROR' THEN 1 ELSE 0 END,CASE WHEN r.status='CANCELLED' THEN 1 ELSE 0 END,COALESCE(r.first_response_body_after_ms,0),CASE WHEN r.first_response_body_after_ms IS NULL THEN 0 ELSE 1 END,COALESCE(r.first_token_after_ms,0),CASE WHEN r.first_token_after_ms IS NULL THEN 0 ELSE 1 END,r.total_duration_ms,1,$6,$6 FROM request_record r JOIN wanted w ON w.record_id=r.record_id WHERE TRUE ON CONFLICT(bucket_start_ms,scope_type,scope_id) DO UPDATE SET request_count=metric_request_rollup_minute.request_count+excluded.request_count,success_count=metric_request_rollup_minute.success_count+excluded.success_count,error_count=metric_request_rollup_minute.error_count+excluded.error_count,cancelled_count=metric_request_rollup_minute.cancelled_count+excluded.cancelled_count,time_to_first_response_body_sum_ms=metric_request_rollup_minute.time_to_first_response_body_sum_ms+excluded.time_to_first_response_body_sum_ms,time_to_first_response_body_count=metric_request_rollup_minute.time_to_first_response_body_count+excluded.time_to_first_response_body_count,ttft_sum_ms=metric_request_rollup_minute.ttft_sum_ms+excluded.ttft_sum_ms,ttft_count=metric_request_rollup_minute.ttft_count+excluded.ttft_count,total_latency_sum_ms=metric_request_rollup_minute.total_latency_sum_ms+excluded.total_latency_sum_ms,total_latency_count=metric_request_rollup_minute.total_latency_count+excluded.total_latency_count,updated_at=excluded.updated_at").bind::<BigInt,_>(request_record_id).bind::<BigInt,_>(bucket).bind::<Text,_>(scope_type).bind::<Text,_>(scope_id).bind::<Text,_>(scope_label).bind::<BigInt,_>(ingested_at), &mut *conn).await.map_err(PersistenceError::from)?;
-                    }
-                    diesel_async::RunQueryDsl::execute(diesel::sql_query("WITH wanted AS (SELECT $1 AS record_id) INSERT INTO metric_usage_rollup_minute(bucket_start_ms,scope_type,scope_id,measure,direction,modality,cache_kind,purpose,accounting_scope,known_quantity_sum,known_count,unknown_count,partial_fact_count,non_final_fact_count) SELECT $2,'GLOBAL','all',q.measure,q.direction,q.modality,q.cache_kind,q.purpose,q.observation_scope,CAST(SUM(CASE WHEN q.availability='KNOWN' THEN q.quantity ELSE 0 END) AS BIGINT),SUM(CASE WHEN q.availability='KNOWN' THEN 1 ELSE 0 END),SUM(CASE WHEN q.availability='UNKNOWN' THEN 1 ELSE 0 END),CASE WHEN u.completeness='PARTIAL' THEN 1 ELSE 0 END,CASE WHEN u.finality='NON_FINAL' THEN 1 ELSE 0 END FROM request_usage_quantity q JOIN wanted w ON w.record_id=q.request_record_id JOIN request_usage_fact u ON u.request_record_id=q.request_record_id GROUP BY q.measure,q.direction,q.modality,q.cache_kind,q.purpose,q.observation_scope,u.completeness,u.finality ON CONFLICT(bucket_start_ms,scope_type,scope_id,measure,direction,modality,cache_kind,purpose,accounting_scope) DO UPDATE SET known_quantity_sum=metric_usage_rollup_minute.known_quantity_sum+excluded.known_quantity_sum,known_count=metric_usage_rollup_minute.known_count+excluded.known_count,unknown_count=metric_usage_rollup_minute.unknown_count+excluded.unknown_count,partial_fact_count=metric_usage_rollup_minute.partial_fact_count+excluded.partial_fact_count,non_final_fact_count=metric_usage_rollup_minute.non_final_fact_count+excluded.non_final_fact_count").bind::<BigInt,_>(request_record_id).bind::<BigInt,_>(bucket), &mut *conn).await.map_err(PersistenceError::from)?;
-                    Ok(MetricIngestOutcomeV2::Inserted)
-            })
-        })).await
-    }
-
-    pub async fn clear_metrics_range_for_repair(
-        database: &DatabaseRuntime,
-        from_ms: i64,
-        to_ms: i64,
-        request_limit: i64,
-    ) -> Result<MetricRepairDeleteV2, PersistenceError> {
-        if from_ms < 0 || from_ms >= to_ms || !(1..=5_000).contains(&request_limit) {
-            return Err(PersistenceError::ParamInvalid(Some(
-                "invalid metric repair range".into(),
-            )));
-        }
-        let bucket_start = from_ms - from_ms.rem_euclid(60_000);
-        let bucket_end = to_ms.checked_add(59_999).ok_or_else(|| {
-            PersistenceError::ParamInvalid(Some("metric repair range overflow".into()))
-        })? / 60_000
-            * 60_000;
-        database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
-            async_db_execute!(connection as conn, no_models, {
-                use diesel_async::AsyncConnection;
-                conn.transaction::<_, PersistenceError, _>(async move |conn| {
-                    let count = diesel_async::RunQueryDsl::get_result::<CountRow>(
-                        diesel::sql_query("SELECT COUNT(*) AS count FROM request_record WHERE received_at >= $1 AND received_at < $2")
-                            .bind::<BigInt, _>(bucket_start)
-                            .bind::<BigInt, _>(bucket_end),
-                        &mut *conn,
-                    )
-                    .await
-                    .map_err(PersistenceError::from)?
-                    .count;
-                    if count > request_limit {
-                        return Err(PersistenceError::ParamInvalid(Some(
-                            "metric repair range exceeds the requested limit".into(),
-                        )));
-                    }
-                    let deleted_ingest_markers = diesel_async::RunQueryDsl::execute(
-                        diesel::sql_query("DELETE FROM metric_ingested_request_record WHERE request_record_id IN (SELECT record_id FROM request_record WHERE received_at >= $1 AND received_at < $2)")
-                            .bind::<BigInt, _>(bucket_start)
-                            .bind::<BigInt, _>(bucket_end),
-                        &mut *conn,
-                    )
-                    .await
-                    .map_err(PersistenceError::from)?;
-                    let deleted_request_rollups = diesel_async::RunQueryDsl::execute(
-                        diesel::sql_query("DELETE FROM metric_request_rollup_minute WHERE bucket_start_ms >= $1 AND bucket_start_ms < $2")
-                            .bind::<BigInt, _>(bucket_start)
-                            .bind::<BigInt, _>(bucket_end),
-                        &mut *conn,
-                    )
-                    .await
-                    .map_err(PersistenceError::from)?;
-                    let deleted_usage_rollups = diesel_async::RunQueryDsl::execute(
-                        diesel::sql_query("DELETE FROM metric_usage_rollup_minute WHERE bucket_start_ms >= $1 AND bucket_start_ms < $2")
-                            .bind::<BigInt, _>(bucket_start)
-                            .bind::<BigInt, _>(bucket_end),
-                        &mut *conn,
-                    )
-                    .await
-                    .map_err(PersistenceError::from)?;
-                    Ok(MetricRepairDeleteV2 {
-                        request_count: count,
-                        deleted_ingest_markers,
-                        deleted_request_rollups,
-                        deleted_usage_rollups,
-                    })
-                }).await
-            })
-        })).await
     }
 
     pub async fn stat_from_facts(
@@ -3105,14 +1707,6 @@ impl QueryV2Repository {
         to_ms: i64,
     ) -> Result<RequestStatV2, PersistenceError> {
         load_stat(database, "SELECT COUNT(*) AS request_count,COALESCE(SUM(CASE WHEN status='SUCCESS' THEN 1 ELSE 0 END),0) AS success_count,COALESCE(SUM(CASE WHEN status='ERROR' THEN 1 ELSE 0 END),0) AS error_count,COALESCE(SUM(CASE WHEN status='CANCELLED' THEN 1 ELSE 0 END),0) AS cancelled_count FROM request_record WHERE received_at >= $1 AND received_at < $2", from_ms, to_ms).await
-    }
-
-    pub async fn stat_from_metrics(
-        database: &DatabaseRuntime,
-        from_bucket_ms: i64,
-        to_bucket_ms: i64,
-    ) -> Result<RequestStatV2, PersistenceError> {
-        load_stat(database, "SELECT CAST(COALESCE(SUM(request_count),0) AS BIGINT) AS request_count,CAST(COALESCE(SUM(success_count),0) AS BIGINT) AS success_count,CAST(COALESCE(SUM(error_count),0) AS BIGINT) AS error_count,CAST(COALESCE(SUM(cancelled_count),0) AS BIGINT) AS cancelled_count FROM metric_request_rollup_minute WHERE scope_type='GLOBAL' AND scope_id='all' AND bucket_start_ms >= $1 AND bucket_start_ms < $2", from_bucket_ms, to_bucket_ms).await
     }
 }
 
@@ -3265,45 +1859,6 @@ async fn load_stat(
                         error_count: row.error_count,
                         cancelled_count: row.cancelled_count,
                     })
-                })
-            })
-        })
-        .await
-}
-
-async fn load_dashboard_period_top_counts(
-    database: &DatabaseRuntime,
-    sql: &'static str,
-    from_ms: i64,
-    to_ms: i64,
-    provider_id: Option<i64>,
-    api_key_id: Option<i64>,
-) -> Result<Vec<DashboardPeriodTopCountV2>, PersistenceError> {
-    database
-        .run_db(DatabaseWorkload::Foreground, move |connection| {
-            Box::pin(async move {
-                async_db_execute!(connection as conn, no_models, {
-                    let rows = diesel_async::RunQueryDsl::load::<DashboardPeriodTopCountRow>(
-                        diesel::sql_query(sql)
-                            .bind::<BigInt, _>(from_ms)
-                            .bind::<BigInt, _>(to_ms)
-                            .bind::<Nullable<BigInt>, _>(provider_id)
-                            .bind::<Nullable<BigInt>, _>(api_key_id),
-                        &mut **conn,
-                    )
-                    .await
-                    .map_err(PersistenceError::from)?;
-                    Ok(rows
-                        .into_iter()
-                        .map(|row| DashboardPeriodTopCountV2 {
-                            provider_id: row.provider_id,
-                            provider_name: row.provider_name,
-                            model_id: row.model_id,
-                            model_name: row.model_name,
-                            value: row.value,
-                            request_count: row.request_count,
-                        })
-                        .collect())
                 })
             })
         })

@@ -73,7 +73,6 @@ pub(crate) use admission::{EvidenceAdmissionResult, EvidenceSubmission};
 pub(crate) use sink::TestRequestRecordPersistedSinkHub;
 pub(crate) use sink::{
     RequestRecordPersistedContext, RequestRecordPersistedSink, RequestRecordPersistedSinkError,
-    RequestRecordPersistedSinkFanout,
 };
 
 /// Bounded, process-local ingress for immutable terminal Evidence Envelopes.
@@ -114,6 +113,7 @@ impl EvidenceWriter {
     ) -> Self {
         let persister: Arc<dyn EvidencePersister> = Arc::new(RepositoryEvidencePersister {
             database: Arc::clone(&database),
+            performance: None,
         });
         let sleeper: Arc<dyn RetrySleeper> = Arc::new(TokioRetrySleeper);
         Self::with_dependencies(database, config, persister, sleeper, None, None)
@@ -127,6 +127,7 @@ impl EvidenceWriter {
     ) -> Self {
         let persister: Arc<dyn EvidencePersister> = Arc::new(RepositoryEvidencePersister {
             database: Arc::clone(&database),
+            performance: None,
         });
         let sleeper: Arc<dyn RetrySleeper> = Arc::new(TokioRetrySleeper);
         Self::with_dependencies(database, config, persister, sleeper, Some(sink), None)
@@ -137,9 +138,11 @@ impl EvidenceWriter {
         config: EvidenceWriterConfig,
         sink: Arc<dyn RequestRecordPersistedSink>,
         task_reporters: EvidenceTaskReporters,
+        performance: Arc<crate::service::performance_log::PerformanceLog>,
     ) -> Self {
         let persister: Arc<dyn EvidencePersister> = Arc::new(RepositoryEvidencePersister {
             database: Arc::clone(&database),
+            performance: Some(performance),
         });
         let sleeper: Arc<dyn RetrySleeper> = Arc::new(TokioRetrySleeper);
         Self::with_dependencies(

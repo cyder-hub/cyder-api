@@ -56,3 +56,9 @@ export function setOperationsParameter(parameters: OperationsRuleParameters, key
   next[key] = value === "" ? key === "p95_threshold_ms" ? null : Number.NaN : Number(value);
   return next as unknown as OperationsRuleParameters;
 }
+
+export function retiredOperationsRule(rule: Pick<OperationsRule,"kind"|"scope">): boolean {
+  const scope=rule.scope;
+  return scope.type==="OWNER" && ["METRICS_RECONCILIATION","COST_ANALYSIS_RECONCILIATION"].includes(scope.owner)
+    || rule.kind==="COST_COMPLETENESS" && scope.type==="COST_GAP" && scope.category==="PENDING_PROJECTION";
+}

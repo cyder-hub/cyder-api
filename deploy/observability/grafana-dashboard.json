@@ -82,8 +82,8 @@
     {
       "id": 2,
       "type": "table",
-      "title": "Supervised task states (fixed13)",
-      "description": "Fixed thirteen task catalog, including both operations owners. Disabled differs from degraded.",
+      "title": "Supervised task states (fixed12)",
+      "description": "Fixed twelve task catalog, including both operations owners. Disabled differs from degraded.",
       "gridPos": {
         "x": 12,
         "y": 0,

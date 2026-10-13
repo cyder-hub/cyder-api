@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { createInitialRead } from "@/services/initialRead";
+import { Loader2,RefreshCw } from "lucide-vue-next";
 import SelfErrorNotice from "@/components/account/SelfErrorNotice.vue";
 import { selfQueryReason } from "@/services/selfErrors";
 import type { SelfQueryReason } from "@/services/types/selfErrors";
@@ -155,6 +157,7 @@ function clearSensitive(): void {
   message.value = null;
 }
 async function load(): Promise<void> {
+  if(accountVerificationState().pending||loading.value)return;
   clearSensitive();
   const ticket = session.epoch(),
     controller = new AbortController();
@@ -265,12 +268,13 @@ watch(previewOpen, (open) => {
   if (!open) closePreview();
 });
 const stopScope = onAccountScopeChange(clearSensitive);
+const initialRead=createInitialRead(load,()=>accountVerificationState().pending);
 const stopVerification = onAccountVerificationChange((state) => {
   if (state.pending) clearSensitive();
-  else void load();
+  else initialRead();
 });
 onMounted(() => {
-  if (!accountVerificationState().pending) void load();
+  initialRead();
 });
 onBeforeRouteLeave(clearSensitive);
 onBeforeUnmount(() => {
@@ -289,7 +293,7 @@ onBeforeUnmount(() => {
     :error="error ? t('sensitiveContent.loadFailed') : null"
   >
     <template #actions
-      ><Button
+      ><Button variant="outline" :disabled="loading||saving" @click="load"><Loader2 v-if="loading" class="animate-spin" /><RefreshCw v-else />{{t('common.refresh')}}</Button><Button
         variant="outline"
         data-open-preview
         :disabled="!draft || saving || readRequired || Boolean(draftError)"

@@ -13,23 +13,25 @@ async fn assert_baseline(database: &TestDatabase) {
     );
     assert!(fixture::name_issues(database).is_empty());
     assert!(fixture::ownership_issues(database).is_empty());
-    let snapshot = fixture::snapshot(database);
-    if std::env::var_os("CYDER_WRITE_USER_BASELINE").is_some() {
-        std::fs::write(
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/tests/fixtures/user_foundation_baseline/snapshot.json"
-            ),
-            serde_json::to_string_pretty(&snapshot).unwrap() + "\n",
-        )
-        .unwrap();
-        database.runtime().close_and_drain().await;
-        return;
-    }
+    let facts_only = |mut value: Value| {
+        value.as_object_mut().unwrap().retain(|name, _| {
+            ![
+                "statistics_ingest",
+                "statistics_lifetime",
+                "statistics_money_minute",
+                "statistics_request_minute",
+                "statistics_usage_minute",
+            ]
+            .contains(&name.as_str())
+        });
+        value
+    };
+    let snapshot = facts_only(fixture::snapshot(database));
     let expected: Value = serde_json::from_str(include_str!(
         "fixtures/user_foundation_baseline/snapshot.json"
     ))
     .unwrap();
+    let expected = facts_only(expected);
     for (name, value) in snapshot.as_object().unwrap() {
         assert_eq!(
             value, &expected[name],
@@ -39,7 +41,7 @@ async fn assert_baseline(database: &TestDatabase) {
     let generated = fixture::generated_evidence(database);
     drop(database.startup_connection());
     assert_eq!(
-        fixture::snapshot(database),
+        facts_only(fixture::snapshot(database)),
         expected,
         "source restart changed data"
     );

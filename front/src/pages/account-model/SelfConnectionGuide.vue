@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import SelfErrorNotice from "@/components/account/SelfErrorNotice.vue";
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, ref } from "vue";
+import { Loader2,RefreshCw } from "lucide-vue-next";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
@@ -26,34 +27,19 @@ const state = computed(() => { revision.value; return { ...controller.state }; }
 const cell = computed(() => { state.value; return controller.cell(); });
 const example = computed(() => { state.value; return controller.example(); });
 const shape = computed(() => cell.value?.shapes.find((value) => value.kind === state.value.shape));
-let timer: number | null = null;
-function stopTimer(): void { if (timer !== null) { window.clearInterval(timer); timer = null; } }
-function close(): void { stopTimer(); controller.close(); }
+function close(): void {controller.close();}
 async function open(names: ConnectionNameOption[], name: string): Promise<void> {
-  stopTimer(); await controller.open(names, name);
-  if (controller.state.open && document.visibilityState === "visible" && timer === null) timer = window.setInterval(() => { void poll(); }, 60_000);
+  await controller.open(names, name);
 }
-function conditionsChanged(): boolean { return controller.state.error === "changed" || controller.state.error === "unavailable"; }
-async function poll(): Promise<void> {
-  if (!controller.state.open || conditionsChanged()) return;
-  await controller.poll();
-  if (conditionsChanged()) emit("stale");
-}
-async function retry(): Promise<void> { await controller.load(); if (controller.state.error === "unavailable") emit("stale"); }
+async function retry(): Promise<void> { await controller.load(); if (controller.state.error === "unavailable"||controller.state.error === "changed") emit("stale"); }
 async function copy(field: "code" | "install" | "run"): Promise<void> {
   const result = await controller.copy(field);
   if (result === "copied") toastController.success(t("selfConnection.copied"));
   else if (result === "failed") toastController.error(t("selfConnection.copyFailed"));
 }
-function visibilityChanged(): void {
-  stopTimer();
-  if (document.visibilityState !== "visible") { controller.pause(); return; }
-  if (controller.state.open) { void poll(); timer = window.setInterval(() => { void poll(); }, 60_000); }
-}
 const stopScope = onAccountScopeChange(close);
 const stopVerification = onAccountVerificationChange((value) => { verification.value = value; if (value.pending || value.failed) close(); });
-onMounted(() => document.addEventListener("visibilitychange", visibilityChanged));
-onBeforeUnmount(() => { document.removeEventListener("visibilitychange", visibilityChanged); stopScope(); stopVerification(); close(); });
+onBeforeUnmount(() => {stopScope(); stopVerification(); close(); });
 defineExpose({ open, close, isOpen: () => controller.state.open });
 </script>
 
@@ -62,6 +48,7 @@ defineExpose({ open, close, isOpen: () => controller.state.open });
     <DialogContent class="min-w-0 shadow-none sm:max-w-4xl" data-self-connection-guide>
       <DialogHeader><DialogTitle>{{ t("selfConnection.title") }}</DialogTitle><DialogDescription>{{ t("selfConnection.description") }}</DialogDescription></DialogHeader>
       <div class="flex min-w-0 flex-col gap-4">
+        <div class="flex justify-end"><Button variant="outline" size="sm" :disabled="state.loading" data-connection-refresh @click="retry"><Loader2 v-if="state.loading" class="animate-spin" /><RefreshCw v-else />{{t('common.refresh')}}</Button></div>
         <div class="flex min-w-0 flex-col gap-2"><Label for="connection-name">{{ t("selfConnection.name") }}</Label><Select :model-value="state.name" @update:model-value="controller.selectName(String($event))"><SelectTrigger id="connection-name"><SelectValue /></SelectTrigger><SelectContent><SelectGroup><SelectItem v-for="option in state.names" :key="option.name" :value="option.name"><span class="font-mono">{{ option.name }}</span><span class="text-xs text-muted-foreground"> · {{ option.kind === 'logical' ? t('selfConnection.logical') : t('selfConnection.physical') }}</span></SelectItem></SelectGroup></SelectContent></Select><p class="break-all font-mono text-xs text-muted-foreground" data-connection-name>{{ state.name }}</p></div>
         <p v-if="state.loading" role="status" class="py-6 text-sm text-muted-foreground">{{ t("common.loading") }}</p>
         <SelfErrorNotice v-else-if="state.error === 'failed'" context="query" :reason="state.queryReason" :title="t('selfConnection.errors.failed')" retry-read @retry="retry" />

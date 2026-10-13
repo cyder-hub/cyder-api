@@ -37,34 +37,6 @@ struct CountValue {
 }
 
 impl StartupDatabaseConnection {
-    /// Explicitly recounts only the derived summary in one startup transaction.
-    /// Call before starting runtime writers/services; it is never part of
-    /// ordinary establish, a migration, or a projection rebuild. The complete
-    /// current control/layout must be valid, and generation advances once.
-    pub fn repair_statistics_summary_before_services(
-        &mut self,
-    ) -> Result<crate::statistics::StatisticsSummaryInitialization, DatabaseInitError> {
-        let options = crate::bootstrap::statistics_summary::InitializeOptions::default();
-        match &mut self.backend {
-            StartupDatabaseBackend::Postgres(connection) => connection
-                .transaction::<_, Box<dyn std::error::Error + Send + Sync>, _>(|tx| {
-                    crate::bootstrap::statistics_summary::repair_postgres(tx, &options)
-                })
-                .map_err(|source| DatabaseInitError::Migration {
-                    backend: "postgres",
-                    source: source.to_string(),
-                }),
-            StartupDatabaseBackend::Sqlite(connection) => connection
-                .immediate_transaction::<_, Box<dyn std::error::Error + Send + Sync>, _>(|tx| {
-                    crate::bootstrap::statistics_summary::repair_sqlite(tx, &options)
-                })
-                .map_err(|source| DatabaseInitError::Migration {
-                    backend: "sqlite",
-                    source: source.to_string(),
-                }),
-        }
-    }
-
     pub fn establish(
         db_url: &str,
         sqlite_busy_timeout: Duration,

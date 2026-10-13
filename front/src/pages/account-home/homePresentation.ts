@@ -37,7 +37,6 @@ export function walletText(value: SelfHomeTotals): string | null {
 
 /** Numbers are only for chart geometry; exact values stay in the tooltip. */
 export function selfTrendSeries(page: SelfHomeStatistics, metric: SelfTrendMetric): (number | null)[] {
-  if (page.projection.mode === "BUILDING") return page.trend.map(() => null);
   return page.trend.map(({ totals }) => {
     const knownTokens = metric === "TOKENS" ? knownTokenTotal(totals) : null;
     const value = metric === "REQUESTS" ? totals.request_count

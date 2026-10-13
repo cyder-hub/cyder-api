@@ -7,14 +7,13 @@ export type SupervisedTaskId =
   | "request_artifact_writer"
   | "request_artifact_reconciler"
   | "catalog_memory_cache_cleanup"
-  | "metrics_reconciliation"
-  | "cost_analysis_reconciliation"
   | "fx_rate_refresh"
   | "credit_replenishment"
   | "credit_runtime_reconciliation"
   | "manager_session_cleanup"
   | "ops_event_evaluation"
-  | "ops_notification_delivery";
+  | "ops_notification_delivery"
+  | "performance_log_writer";
 export type SupervisedTaskPolicy = "CRITICAL" | "DEGRADABLE";
 export type SupervisedTaskState = "DISABLED" | "STARTING" | "RUNNING" | "DEGRADED" | "FAILED" | "STOPPING" | "STOPPED";
 export type SupervisedTaskFailureCategory = "TICK_FAILED" | "UNEXPECTED_RETURN" | "PANIC" | "JOIN_FAILED";
@@ -73,7 +72,7 @@ export interface UsageMetric {
   cache_kind: string;
   purpose: string;
   accounting_scope: string;
-  known_quantity_sum: number;
+  known_quantity_sum: string;
   known_count: number;
   unknown_count: number;
   partial_fact_count: number;

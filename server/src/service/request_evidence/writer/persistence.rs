@@ -157,11 +157,53 @@ pub(super) trait EvidencePersister: Send + Sync {
 
 pub(super) struct RepositoryEvidencePersister {
     pub(super) database: Arc<DatabaseRuntime>,
+    pub(super) performance: Option<Arc<crate::service::performance_log::PerformanceLog>>,
 }
 
 #[async_trait::async_trait]
 impl EvidencePersister for RepositoryEvidencePersister {
     async fn persist(
+        &self,
+        input: &TerminalRequestInput,
+    ) -> Result<TerminalPersistOutcome, TerminalPersistenceError> {
+        use crate::service::performance_log::{EventKind, Operation, Outcome, trace::TraceSpan};
+        let mut trace = self.performance.as_ref().map(|logger| {
+            TraceSpan::new(
+                logger,
+                &self.database,
+                Operation::TerminalPersistence,
+                EventKind::Background,
+                uuid::Uuid::parse_str(input.request_id().as_str()).ok(),
+            )
+        });
+        let future = self.persist_inner(input);
+        let result = if let Some(trace) = &trace {
+            trace.run(future).await
+        } else {
+            future.await
+        };
+        if let Some(trace) = &mut trace {
+            trace.finish(match &result {
+                Ok(TerminalPersistOutcome::Conflict) => Outcome::Rejected,
+                Ok(_) => Outcome::Success,
+                Err(error)
+                    if error.category == EvidenceErrorCategory::OperationDeadline
+                        || error.category == EvidenceErrorCategory::AcquireTimeout =>
+                {
+                    Outcome::Timeout
+                }
+                Err(error) if error.category == EvidenceErrorCategory::RuntimeQueueFull => {
+                    Outcome::Busy
+                }
+                Err(_) => Outcome::Failure,
+            });
+        }
+        result
+    }
+}
+
+impl RepositoryEvidencePersister {
+    async fn persist_inner(
         &self,
         input: &TerminalRequestInput,
     ) -> Result<TerminalPersistOutcome, TerminalPersistenceError> {

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Loader2,RefreshCw } from "lucide-vue-next";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
@@ -86,13 +87,7 @@ const cards = computed<MetricCard[]>(() => {
     ] },
   ];
 });
-const statusText = computed(() => {
-  const page = data.value;
-  if (!page) return "";
-  const updated = page.current.projection.data_updated_at == null ? t("homeStats.noDataTime")
-    : new Intl.DateTimeFormat(locale.value, { timeZone: page.timezone, dateStyle: "medium", timeStyle: "medium" }).format(new Date(page.current.projection.data_updated_at));
-  return `${t(`homeStats.states.${page.current.projection.mode}`)} · ${t("homeStats.dataUpdated", { value: updated })}`;
-});
+const statusText = computed(() => data.value?.current.query_complete ? t("homeStats.factQueryComplete") : "");
 function rangeLabel(page: StatisticsPage): string {
   const format = new Intl.DateTimeFormat(locale.value, { timeZone: page.timezone, dateStyle: "medium", timeStyle: "short" });
   return `${format.format(new Date(page.current.range.start_ms))} – ${format.format(new Date(page.current.range.end_ms))}`;
@@ -101,6 +96,7 @@ function rangeLabel(page: StatisticsPage): string {
 
 <template>
   <div class="min-w-0 space-y-6" data-usage-statistics>
+    <div class="flex justify-end"><Button variant="outline" size="sm" :disabled="query.state.value.refreshing" data-statistics-refresh @click="query.refresh()"><Loader2 v-if="query.state.value.refreshing" class="animate-spin" /><RefreshCw v-else />{{t('common.refresh')}}</Button></div>
     <div class="space-y-4 rounded-lg border border-border bg-white p-4" data-usage-filters>
       <StatisticsRangePicker
         :applied="query.state.value.applied.time" :draft="query.state.value.customDraft"
@@ -134,7 +130,7 @@ function rangeLabel(page: StatisticsPage): string {
     <div v-if="!data && query.state.value.phase === 'LOADING'" class="rounded-lg border border-border p-6 text-sm text-muted-foreground" role="status">{{ t('usageStatistics.loading') }}</div>
     <div v-if="query.state.value.error" class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800" role="alert">
       <span>{{ t('homeStats.loadFailed') }} · {{ query.state.value.error }}</span>
-      <Button variant="outline" size="sm" @click="query.refresh(true)">{{ t('homeStats.retry') }}</Button>
+      <Button variant="outline" size="sm" :disabled="query.state.value.refreshing" @click="query.refresh()">{{ t('homeStats.retry') }}</Button>
     </div>
     <template v-if="data">
       <div class="flex flex-wrap justify-between gap-2 text-xs text-muted-foreground">

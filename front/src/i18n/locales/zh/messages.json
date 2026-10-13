@@ -4999,7 +4999,8 @@
     "todayTrend": "今日 · 5 分钟趋势",
     "topFive": "渠道 / 模型组合 TOP5",
     "fastestTtft": "平均 TTFT 最快 TOP5",
-    "deleted": "（已删除）"
+    "deleted": "（已删除）",
+    "factQueryComplete": "事实查询已完成"
   },
   "usageStatistics": {
     "modelsOrdered": "模型页 · 按{order}排序",
@@ -6273,7 +6274,8 @@
     "security": {
       "SMTPS": "从连接开始使用 TLS",
       "REQUIRED_STARTTLS": "强制 STARTTLS"
-    }
+    },
+    "retired": "已退休"
   },
   "operationsEvents": {
     "title": "运维事件",
@@ -6400,6 +6402,47 @@
       "TLS_REQUIRED": "要求 TLS",
       "TLS_FAILED": "TLS 失败",
       "AUTHENTICATION_UNAVAILABLE": "认证不可用"
+    }
+  },
+  "performanceLogs": {
+    "title": "性能日志",
+    "help": "关于性能日志",
+    "helpText": "采集配置在启动时生效。文件时间为 UTC 创建时间；导出会报告实际事件覆盖及已知、未知缺口。未刷新记录及崩溃损失可能无法确认。单次压缩下载上限为 128 MiB。",
+    "retained": "{files} 个文件 · {size}",
+    "noFiles": "尚无保留日志文件，导出将仅包含覆盖情况报告。",
+    "discarded": "采集器丢弃",
+    "unconfirmed": "持久化未确认",
+    "fileRange": "保留文件创建时间（UTC）：{from} – {to}",
+    "range": "导出范围",
+    "from": "开始（UTC）",
+    "to": "结束（UTC，不包含）",
+    "download": "下载日志",
+    "saved": "下载已准备完成。",
+    "presets": {
+      "DAY": "最近 24 小时",
+      "WEEK": "最近 7 天",
+      "MONTH": "最近 30 天",
+      "CUSTOM": "自定义 UTC 范围"
+    },
+    "phases": {
+      "PREPARING": "正在准备…",
+      "DOWNLOADING": "正在下载…"
+    },
+    "collector": {
+      "DISABLED": "采集已关闭",
+      "STARTING": "正在启动",
+      "RUNNING": "正在采集",
+      "DEGRADED": "采集降级",
+      "STOPPING": "正在停止",
+      "STOPPED": "已停止"
+    },
+    "errors": {
+      "INVALID_RANGE": "请输入有效 UTC 时间，结束必须晚于开始。",
+      "TOO_LARGE": "导出达到资源上限，请缩小范围或检查保留文件。",
+      "BUSY": "已有导出正在进行，请刷新状态后重试。",
+      "ACCESS": "管理员会话已失去权限。",
+      "UNAVAILABLE": "日志暂时不可用，请稍后重试。",
+      "INVALID_FILE": "下载不完整或文件无效，请重试。"
     }
   }
 }

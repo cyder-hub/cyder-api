@@ -79,12 +79,26 @@ impl fmt::Display for ConfigLoadError {
                 }
             }
             ConfigLoadError::InvalidConfig(diagnostics) => {
-                let messages = diagnostics
+                for (index, diagnostic) in diagnostics
                     .iter()
                     .filter(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
-                    .map(|diagnostic| format!("{}; {}", diagnostic.message, diagnostic.remediation))
-                    .collect::<Vec<_>>();
-                write!(f, "{}", messages.join("; "))
+                    .enumerate()
+                {
+                    writeln!(f)?;
+                    if index > 0 {
+                        writeln!(f)?;
+                    }
+                    write!(f, "  {}. {:?}", index + 1, diagnostic.code)?;
+                    if let Some(field) = &diagnostic.field {
+                        write!(f, " [{field}]")?;
+                    }
+                    writeln!(f, ": {}", diagnostic.message)?;
+                    if let Some(source) = &diagnostic.source {
+                        writeln!(f, "     Source: {source}")?;
+                    }
+                    write!(f, "     Remediation: {}", diagnostic.remediation)?;
+                }
+                Ok(())
             }
         }
     }

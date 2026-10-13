@@ -1064,3 +1064,75 @@ fn delivery_result_preserves_channel_status_and_closed_safe_details() {
     assert!(serde_json::from_value::<DeliveryResult>(serde_json::json!({"outcome":"UNKNOWN","code":"REMOTE_PRIVATE_ERROR","http_status":null,"smtp_status":null,"retry_after_ms":null})).is_err());
     assert!(serde_json::from_value::<DeliveryResult>(serde_json::json!({"outcome":"UNKNOWN","code":"DEADLINE","http_status":null,"smtp_status":null,"retry_after_ms":null,"remote_body":"unsafe"})).is_err());
 }
+
+#[test]
+fn retired_rule_keys_remain_decodable_but_cannot_be_added_or_reenabled() {
+    let mut retired = vec![];
+    for owner in [
+        OperationsOwner::MetricsReconciliation,
+        OperationsOwner::CostAnalysisReconciliation,
+    ] {
+        for kind in [RuleKind::OwnerFailure, RuleKind::PersistentBacklog] {
+            retired.push(RuleConfig::default_for(kind, EventScope::Owner { owner }).unwrap());
+        }
+    }
+    retired.push(
+        RuleConfig::default_for(
+            RuleKind::CostCompleteness,
+            EventScope::CostGap {
+                category: CostGapKind::PendingProjection,
+            },
+        )
+        .unwrap(),
+    );
+    assert_eq!(retired.len(), 5);
+    let mut settings = NotificationSettings::default();
+    settings.rules = retired.clone();
+    settings.validate().unwrap();
+    let decoded: NotificationSettings =
+        serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+    assert_eq!(decoded, settings);
+    assert!(preserves_retired_rules(&retired, &decoded.rules));
+    assert!(preserves_retired_rules(&retired, &[]));
+    for rule in retired {
+        assert!(rule.key().is_retired());
+        assert!(!rule.key().permits_notification());
+        assert!(!preserves_retired_rules(&[], &[rule.clone()]));
+        let mut disabled = rule.clone();
+        disabled.enabled = false;
+        assert!(!preserves_retired_rules(&[], &[disabled.clone()]));
+        assert!(preserves_retired_rules(
+            &[rule.clone()],
+            &[disabled.clone()]
+        ));
+        assert!(!preserves_retired_rules(
+            &[disabled.clone()],
+            &[rule.clone()]
+        ));
+        assert!(preserves_retired_rules(&[disabled.clone()], &[disabled]));
+    }
+    for owner in [
+        OperationsOwner::RequestEvidencePostCommit,
+        OperationsOwner::FxRateRefresh,
+        OperationsOwner::DatabaseRuntime,
+    ] {
+        for kind in [RuleKind::OwnerFailure, RuleKind::PersistentBacklog] {
+            let rule = RuleConfig::default_for(kind, EventScope::Owner { owner }).unwrap();
+            assert!(!rule.key().is_retired());
+            assert!(rule.key().permits_notification());
+            assert!(preserves_retired_rules(&[], &[rule]));
+        }
+    }
+    for category in [
+        CostGapKind::MissingPrice,
+        CostGapKind::UnknownUsage,
+        CostGapKind::MissingFx,
+        CostGapKind::PendingSettlement,
+    ] {
+        let rule =
+            RuleConfig::default_for(RuleKind::CostCompleteness, EventScope::CostGap { category })
+                .unwrap();
+        assert!(!rule.key().is_retired());
+        assert!(rule.key().permits_notification());
+    }
+}

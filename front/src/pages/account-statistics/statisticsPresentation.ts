@@ -32,7 +32,7 @@ export function statisticsCacheRatio(totals: SelfStatisticsTotals): string | nul
 /** Number conversion is exclusively for chart coordinates; labels stay exact. */
 export function statisticsTrendSeries(page: SelfStatisticsUsage, metric: SelfStatisticsMetric): Array<number | null> {
   return page.trend.map(({ totals }) => {
-    if (!page.projection.coverage_complete) return null;
+    if (!page.query_complete) return null;
     if (metric === "WALLET") return picosToChartNumber(totals.wallet.complete_debit_picos);
     if (metric === "TOKENS") {
       const value = statisticsTokenTotal(totals);

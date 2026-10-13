@@ -10,12 +10,17 @@ fn current_stat_routes_build() {
 
 #[test]
 fn manager_overview_exposes_user_resources_without_key_counts() {
-    let source = cyder_database::query_v2::SystemOverviewV2 {
-        api_key_count: 9,
-        enabled_api_key_count: 8,
-        ..Default::default()
+    let source = cyder_database::statistics::facts::FactManagementOverview {
+        provider_count: 1,
+        enabled_provider_count: 1,
+        model_count: 2,
+        enabled_model_count: 2,
+        provider_credential_count: 4,
+        enabled_provider_credential_count: 4,
+        user_count: 3,
+        enabled_user_count: 2,
     };
-    let overview = dashboard::ManagerSystemOverview::from_source(source, 3, 2);
+    let overview = dashboard::ManagerSystemOverview::from_facts(source);
     let value = serde_json::to_value(overview).unwrap();
     assert_eq!(value["user_count"], 3);
     assert_eq!(value["enabled_user_count"], 2);

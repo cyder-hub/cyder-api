@@ -13,7 +13,7 @@ function totals() {
     wallet: { currency: "CNY", known_debit_picos: "1", complete_debit_picos: "1", known_requests: 1, unknown_requests: 0, pending_requests: 0, partial_requests: 0, state: "KNOWN" } };
 }
 function page(id = "one") {
-  return { snapshot_revision: id, totals: totals(), filters: {}, range: { start_ms: 1001, end_ms: 2003 }, projection: { mode: "READY", coverage_complete: true }, trend: [{ start_ms: 1001, end_ms: 2003, totals: totals() }], physical: { total: 90, limit: 50, offset: 0, items: [{ kind: "PHYSICAL", id: "4", name: "old", totals: totals() }] }, logical: { total: 1, limit: 50, offset: 0, items: [{ kind: "PHYSICAL_DIRECT", name: null, totals: totals() }] } };
+  return { totals: totals(), filters: {}, range: { start_ms: 1001, end_ms: 2003 }, query_complete: true, trend: [{ start_ms: 1001, end_ms: 2003, totals: totals() }], physical: { total: 90, limit: 50, offset: 0, items: [{ kind: "PHYSICAL", id: "4", name: id, totals: totals() }] }, logical: { total: 1, limit: 50, offset: 0, items: [{ kind: "PHYSICAL_DIRECT", name: null, totals: totals() }] } };
 }
 function pending() { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 function harness() {
@@ -24,6 +24,16 @@ function harness() {
     context: (input, signal) => { const work = pending(); contexts.push({ input, signal, work }); return work.promise; } });
   return { controller, calls, contexts, generation: () => ++generation, block: (value) => { blocked = value; } };
 }
+
+test("manual statistics refresh rejects duplicate reads while changed filters cancel old work",async()=>{
+  const h=harness(),first=h.controller.load();await h.controller.load();
+  assert.equal(h.calls.length,1);assert.equal(h.controller.state.loading,true);
+  const changed=h.controller.filters({api_key_id:"7"});assert.equal(h.calls.length,2);assert.equal(h.calls[0].signal.aborted,true);
+  h.calls[1].work.resolve(page("fresh"));await changed;h.calls[0].work.resolve(page("old"));await first;
+  assert.equal(h.controller.state.filters.api_key_id,"7");
+  const refresh=h.controller.load();await h.controller.load();assert.equal(h.calls.length,3);assert.equal(h.controller.state.loading,true);
+  h.calls[2].work.resolve(page());await refresh;assert.equal(h.controller.state.loading,false);
+});
 
 test("statistics offers exactly the six fixed presets, Today and physical defaults", () => {
   assert.deepEqual(SELF_STATISTICS_PRESETS, ["TODAY", "YESTERDAY", "LAST_SEVEN_DAYS", "LAST_THIRTY_DAYS", "THIS_MONTH", "LAST_MONTH"]);
@@ -75,7 +85,7 @@ test("superseded reads cannot replace a newer filter result even if abort is ign
   const h = harness(), old = h.controller.load(), next = h.controller.filters({ operation: "EMBEDDING" });
   assert.equal(h.calls[0].signal.aborted, true); h.calls[1].work.resolve(page("new")); await next;
   h.calls[0].work.resolve(page("old")); await old;
-  assert.equal(h.controller.state.value.snapshot_revision, "new");
+  assert.equal(h.controller.state.value.physical.items[0].name, "new");
 });
 
 test("actor changes clear totals, options and filters and discard old results", async () => {
@@ -95,13 +105,13 @@ test("verification and hidden-tab pauses abort work and prevent new reads", asyn
   const h = harness(), request = h.controller.load(); h.block(true); h.controller.pause();
   await h.controller.load(); await h.controller.options(); assert.equal(h.calls.length, 1); assert.equal(h.contexts.length, 0);
   h.calls[0].work.resolve(page()); await request; assert.equal(h.controller.state.value, null);
-  h.block(false); const resume = h.controller.load(); h.calls[1].work.resolve(page("verified")); await resume; assert.equal(h.controller.state.value.snapshot_revision, "verified");
+  h.block(false); const resume = h.controller.load(); h.calls[1].work.resolve(page("verified")); await resume; assert.equal(h.controller.state.value.physical.items[0].name, "verified");
 });
 
 test("same-account refresh preserves valid data during a transient read failure", async () => {
   const h = harness(), initial = h.controller.load(); h.calls[0].work.resolve(page()); await initial;
   const refresh = h.controller.load(); h.calls[1].work.reject(new Error("timeout")); await refresh;
-  assert.equal(h.controller.state.failed, true); assert.equal(h.controller.state.value.snapshot_revision, "one");
+  assert.equal(h.controller.state.failed, true); assert.equal(h.controller.state.value.physical.items[0].name, "one");
 });
 
 test("historical option kind/search races discard stale responses", async () => {
@@ -149,12 +159,12 @@ test("wallet unknown and pending amounts are not zero; partial data uses exact l
   assert.equal(statisticsWalletText(value, false, "unknown"), "≥CNY 0.00");
 });
 
-test("unknown chart buckets and rebuilding snapshots stay gaps across all metrics", () => {
+test("unknown quantities stay gaps and failed fact queries never render data", () => {
   const value = page(); value.trend[0].totals.wallet.complete_debit_picos = null;
   assert.deepEqual(statisticsTrendSeries(value, "WALLET"), [null]);
   value.trend[0].totals.tokens.output.unknown_samples = 1; assert.deepEqual(statisticsTrendSeries(value, "TOKENS"), [null]);
   assert.deepEqual(statisticsTrendSeries(value, "FAILED"), [1]);
-  value.projection.coverage_complete = false;
+  value.query_complete = false;
   for (const metric of ["REQUESTS", "SUCCESS", "FAILED", "TOKENS", "WALLET"]) assert.deepEqual(statisticsTrendSeries(value, metric), [null]);
 });
 

@@ -379,6 +379,18 @@ impl Fixture {
             1000000000000 - 3000000000 * (expected as i64)
         );
         assert_eq!(self.upstream_hits.load(Ordering::SeqCst), expected);
+        assert_eq!(
+            scalar(
+                &self.db,
+                &format!(
+                    "SELECT CAST(COUNT(*) AS TEXT) AS value FROM request_record WHERE user_id={}",
+                    self.user_id
+                )
+            ),
+            expected as i64
+        );
+    }
+    async fn assert_personal_records(&self, expected: usize) {
         let own = ok(
             &self.router,
             Method::GET,
@@ -460,7 +472,7 @@ async fn run(pg: bool) {
         text.lines()
             .filter(|line| line.starts_with("cyder_api_supervised_task_state{"))
             .count(),
-        13
+        12
     );
     let (status, test) = f.test(2, "3001").await;
     assert_eq!(status, StatusCode::OK, "{test}");
@@ -494,6 +506,9 @@ async fn run(pg: bool) {
     let (status, body) = f.test(2, "3002").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     f.proxy(6).await;
+    // Personal HTTP reads share the two query slots. Verify them before the
+    // controlled saturation; proxy throughput covers only durable business work.
+    f.assert_personal_records(6).await;
     let drop = match f.db.backend() {
         DatabaseBackendKind::Sqlite => "DROP TRIGGER runtime_notification_fault;",
         DatabaseBackendKind::Postgres => {
@@ -513,8 +528,7 @@ async fn run(pg: bool) {
             .all(|a| a["reason"] == "BACKPRESSURE")
     );
     let metrics = f.state.statistics_metrics_for_test();
-    metrics.clear_statistics_query_cache();
-    let gate = cyder_api::service::metrics::StatisticsQueryTestGate::new();
+    let gate = cyder_api::service::metrics::QueryReadTestGate::new();
     metrics.set_statistics_query_test_gate(Some(Arc::clone(&gate)));
     let mut statistics = Vec::new();
     for index in 0..20 {
@@ -538,7 +552,7 @@ async fn run(pg: bool) {
             send(&router, Method::POST, path, Some(&access), Some(body)).await
         }));
     }
-    wait_for(async || metrics.statistics_query_test_snapshot() == (0, 20, 2)).await;
+    wait_for(async || metrics.statistics_query_test_snapshot() == (20, 2)).await;
     assert_eq!(gate.entered(), 2);
     assert_eq!(
         OperationsRepository::queue(&f.db.runtime())
@@ -551,7 +565,7 @@ async fn run(pg: bool) {
     // statistics slots and eighteen queued readers, while TLS delivery waits.
     let (loaded, _) = tokio::join!(f.proxy_batch(10), f.configure(2, &web, None));
     assert_eq!(web.completed.load(Ordering::SeqCst), 0);
-    metrics.clear_statistics_query_cache();
+    metrics.close_statistics_reads_for_test();
     for reader in statistics {
         gate.release();
         let (status, body) = tokio::time::timeout(Duration::from_secs(5), reader)
@@ -569,15 +583,15 @@ async fn run(pg: bool) {
         );
     }
     metrics.set_statistics_query_test_gate(None);
-    wait_for(async || metrics.statistics_query_test_snapshot() == (0, 0, 0)).await;
+    wait_for(async || metrics.statistics_query_test_snapshot() == (0, 0)).await;
     assert_eq!(
         gate.entered(),
         2,
-        "clear must stop every queued backend initializer"
+        "closed read admission stops every queued initializer"
     );
     println!(
         "{}",
-        json!({"resource_regression":true,"backend":if pg {"postgres17"} else {"sqlite"},"baseline_without_operations_load":baseline,"notification_and_statistics_load":loaded,"notification_pending_at_start":10000,"statistics_callers":20,"statistics_slots_observed":2,"clear_queued_completed":true,"late_cache_entries":0,"million_scale_validation":"SKIPPED_NOT_REQUIRED"})
+        json!({"resource_regression":true,"backend":if pg {"postgres17"} else {"sqlite"},"baseline_without_operations_load":baseline,"notification_and_statistics_load":loaded,"notification_pending_at_start":10000,"statistics_callers":20,"statistics_slots_observed":2,"closed_queued_completed":true,"query_results_reused":false,"million_scale_validation":"SKIPPED_NOT_REQUIRED"})
     );
     // A settings CAS supersedes the 9999 future jobs without retargeting the
     // already claimed TLS request. Its historical acceptance remains revision 2.

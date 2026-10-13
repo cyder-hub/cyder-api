@@ -3,11 +3,12 @@ use std::{fmt, str::FromStr, sync::LazyLock};
 
 mod artifact;
 mod cache;
-mod cost;
 mod evidence;
 mod http;
 mod metrics;
+mod performance_log;
 mod prometheus;
+mod query_read;
 mod runtime;
 mod security;
 mod shutdown;
@@ -25,11 +26,12 @@ pub mod report;
 
 pub use artifact::*;
 pub use cache::*;
-pub use cost::*;
 pub use evidence::*;
 pub use http::*;
 pub use metrics::*;
+pub use performance_log::*;
 pub use prometheus::*;
+pub use query_read::*;
 pub use report::*;
 pub use runtime::*;
 pub use security::*;
@@ -53,7 +55,9 @@ pub struct FinalConfig {
     #[serde(default)]
     pub prometheus: PrometheusConfig,
     #[serde(default)]
-    pub cost_analysis: CostAnalysisConfig,
+    pub performance_log: PerformanceLogConfig,
+    #[serde(default)]
+    pub query_read: QueryReadConfig,
     #[serde(default)]
     pub evidence_writer: EvidenceWriterConfig,
     #[serde(default)]
@@ -146,8 +150,7 @@ impl FinalConfig {
         )
     }
 
-    pub fn validate_cost_analysis(&self) -> Result<(), String> {
-        self.cost_analysis.validate()?;
+    pub fn validate_timezone(&self) -> Result<(), String> {
         if let Some(timezone) = self.timezone.as_deref()
             && (timezone.is_empty()
                 || timezone.trim() != timezone
@@ -225,43 +228,4 @@ pub(crate) fn finalize_loaded_config(
     final_config.request_artifact.resolve_local_root(data_dir)?;
     final_config.validate_request_artifact()?;
     Ok(final_config)
-}
-
-#[cfg(test)]
-mod metrics_config_tests {
-    use super::{METRICS_ROLLUP_BUCKET_SECONDS, MetricsConfig};
-
-    #[test]
-    fn metrics_rollup_bucket_is_fixed_to_one_minute() {
-        let config = MetricsConfig::default();
-        assert_eq!(config.rollup_bucket_seconds, METRICS_ROLLUP_BUCKET_SECONDS);
-        assert!(config.validate().is_ok());
-
-        let invalid = MetricsConfig {
-            rollup_bucket_seconds: 300,
-            ..MetricsConfig::default()
-        };
-        assert_eq!(
-            invalid.validate(),
-            Err("metrics.rollup_bucket_seconds must be 60".to_string())
-        );
-    }
-
-    #[test]
-    fn request_record_query_fallback_field_has_no_legacy_alias() {
-        let current: MetricsConfig =
-            serde_yaml::from_str("request_record_query_fallback_enabled: false\n")
-                .expect("current metrics fallback field should deserialize");
-        assert!(!current.request_record_query_fallback_enabled);
-
-        let legacy: MetricsConfig =
-            serde_yaml::from_str("request_log_query_fallback_enabled: false\n")
-                .expect("unknown development fields should be ignored");
-        assert!(legacy.request_record_query_fallback_enabled);
-
-        let generated = serde_yaml::to_string(&MetricsConfig::default())
-            .expect("default metrics config should serialize");
-        assert!(generated.contains("request_record_query_fallback_enabled:"));
-        assert!(!generated.contains("request_log_query_fallback_enabled:"));
-    }
 }

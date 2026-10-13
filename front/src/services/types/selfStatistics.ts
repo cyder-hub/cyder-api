@@ -23,7 +23,7 @@ export interface SelfStatisticsTotals {
   wallet: {
     currency: "USD" | "CNY";
     known_debit_picos: string; known_debit: string; complete_debit_picos: string | null;
-    state: "INCOMPLETE" | "NO_REQUESTS" | "UNKNOWN" | "PARTIAL" | "KNOWN";
+    state: "NO_REQUESTS" | "UNKNOWN" | "PARTIAL" | "KNOWN";
     known_requests: number; unknown_requests: number; pending_requests: number; partial_requests: number;
   };
 }
@@ -34,8 +34,7 @@ export interface SelfStatisticsUsage {
   range: { start_ms: number; end_ms: number };
   granularity: "FIVE_MINUTE" | "HOUR" | "DAY";
   filters: SelfStatisticsFilters;
-  projection: { mode: "READY" | "BUILDING" | "LAGGING"; coverage_complete: boolean; pending_count: number; awaiting_usd_count: number; data_updated_at: number | null };
-  snapshot_revision: string; totals: SelfStatisticsTotals;
+  query_complete: boolean; totals: SelfStatisticsTotals;
   trend: Array<{ start_ms: number; end_ms: number; local_start: string; utc_offset_seconds: number; partial_start: boolean; partial_end: boolean; totals: SelfStatisticsTotals }>;
   physical: SelfStatisticsGroupPage; logical: SelfStatisticsGroupPage;
 }

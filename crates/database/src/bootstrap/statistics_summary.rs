@@ -1,7 +1,7 @@
 //! Candidate DDL and bounded initialization run inside the caller's startup
 //! transaction. Registration is the final write, after the 16-shard audit.
 use super::MigrationBootstrapResult;
-use crate::statistics::summary::{StatisticsSummaryInitialization, SummaryAccumulator};
+use super::statistics_summary_state::{StatisticsSummaryInitialization, SummaryAccumulator};
 use diesel::{
     PgConnection, QueryableByName, RunQueryDsl, SqliteConnection,
     connection::SimpleConnection,

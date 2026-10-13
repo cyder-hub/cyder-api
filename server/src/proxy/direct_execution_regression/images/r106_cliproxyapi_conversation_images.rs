@@ -230,7 +230,11 @@ async fn cli_responses_hosted_tool_freezes_and_rewrites_the_same_provider_model(
             quantity.component_ordinal == 1
                 && quantity.measure == "TOKEN"
                 && quantity.direction == "INPUT"
-                && quantity.quantity == Some(13)
+                && quantity
+                    .quantity
+                    .as_deref()
+                    .map(|v| v.parse::<i64>().unwrap())
+                    == Some(13)
         }),
         "{quantities:?}"
     );
@@ -239,7 +243,11 @@ async fn cli_responses_hosted_tool_freezes_and_rewrites_the_same_provider_model(
             quantity.component_ordinal == 2
                 && quantity.measure == "TOKEN"
                 && quantity.modality == "IMAGE"
-                && quantity.quantity == Some(240)
+                && quantity
+                    .quantity
+                    .as_deref()
+                    .map(|v| v.parse::<i64>().unwrap())
+                    == Some(240)
         }),
         "{quantities:?}"
     );

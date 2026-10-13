@@ -554,7 +554,7 @@ async fn root_metrics_is_independent_of_fixed_api_roots_and_disabled_mode_is_404
         assert!(metrics.ends_with("# EOF\n"));
         assert_eq!(
             sample_count(&metrics, "cyder_api_supervised_task_state"),
-            13
+            crate::service::lifecycle::TASK_COUNT
         );
         assert!(!metrics.contains("state=\"STARTING\""));
 

@@ -339,16 +339,14 @@ semantics, and troubleshooting workflow are documented in the
 
 Management mutations have durable, append-only [operation records](docs/operation-audit.md). Business changes and COMMITTED records share one transaction; sensitive reads persist their start before releasing a Secret or saved body. Ordinary logs remain best effort. Current business permissions constrain audit queries and historical associations.
 
-[Operations notifications](docs/operations-notifications.md) use saved admin-owned HTTPS Webhook and TLS SMTP destinations. Admin and manager inspect events and deliveries and issue bounded silence/resend commands; ordinary Users receive no management access. Thirteen supervised tasks include the always-resident evaluation and delivery owners. SMTP acceptance is relay acceptance, and UNKNOWN may cause duplicate delivery after retry. External [Grafana/Prometheus examples](deploy/observability/README.md) complement these records without deploying monitoring or adding probes.
+[Operations notifications](docs/operations-notifications.md) use saved admin-owned HTTPS Webhook and TLS SMTP destinations. Admin and manager inspect events and deliveries and issue bounded silence/resend commands; ordinary Users receive no management access. Twelve supervised tasks include the always-resident evaluation and delivery owners. SMTP acceptance is relay acceptance, and UNKNOWN may cause duplicate delivery after retry. External [Grafana/Prometheus examples](deploy/observability/README.md) complement these records without deploying monitoring or adding probes.
 
-All million-scale data tests and verification are **SKIPPED_NOT_REQUIRED**. Required capacity coverage uses fixed 100,000-source fixtures; still-valid large results are reused after source checks. CI explicitly selects the finite functional families and offers the 100,000 capacity tier separately.
+Million-scale tests, the prior capacity matrix and ignored-test sweeps are **SKIPPED_NOT_REQUIRED**. Focused correctness, integration and bounded-resource checks remain; older capacity results are retained as historical evidence.
 
 ### RequestRecord evidence and operations
 
-The current terminal schema uses an ordered 26-step SQLite/PostgreSQL chain.
-Step 20 adds encrypted User sensitive-content policy and immutable request summaries;
-step 21 adds fixed roles and User-owned TOTP; step 22 rebuilds statistics at epoch 2
-without rewriting source requests, pricing, settlements or wallet ledger facts. Step 23 adds durable operation records; step 24 advances the shared statistics epoch to 3 and adds rebuildable operations projections; step 25 adds operations events, settings and notification delivery. Step 26 initializes a fixed 16-shard transactional statistics summary without clearing existing projections or changing epoch 3. See [statistics optimization](docs/operations-statistics-optimization.md) for the bounded batch, upgrade, and measured performance limits. A new database runs the
+The current terminal schema uses an ordered 27-step SQLite/PostgreSQL chain.
+Steps 20/21 preserve sensitive-content and fixed-role/TOTP contracts; step 23 adds audit and step 25 notifications. Historical steps 22/24/26 created/reset derived statistics. Step 27 drops only 29 approved derived tables and their summary objects and adds three nonunique wallet/FX indexes. The 85 retained business tables have at most 28 columns; source and financial facts remain intact. Historical statistics read facts directly with no result cache or rebuild/ USD-backfill worker. New terminal transactions atomically save applicable USD. See [performance logs](docs/performance-logs.md) and [deployment](docs/deployment.md) for default-enabled file collection, admin export, the 300-second query budget and normal Docker upgrade/rollback boundaries. A new database runs the
 full chain; an existing database at a supported contiguous prefix runs its pending
 increments in one outer transaction. The historical R10.2 increment retained Manager authentication,
 all downstream API Keys and their then-current governance state, Provider/Model/Logical/Patch
@@ -586,10 +584,8 @@ Step 21 preserves identities, wallets, Keys, Groups, credentials and TOTP while
 adding manager ↔ user conversion and all-identity TOTP. Conversion and admin
 TOTP clear use separate one-use reauthentication approvals and invalidate only
 the target's browser sessions/challenges/tickets. The unique admin cannot be
-converted, disabled or deleted. Step 22 resets rebuildable statistics at epoch 2;
-step 24 advances the shared epoch to 3. Queries explicitly show BUILDING/LAGGING while the existing Metrics worker
-catches up. See [identity and permissions](docs/user-foundation.md),
-[accounting and rebuilding](docs/home-usage-accounting.md), and
+converted, disabled or deleted. Current step 27 preserves those identities and financial facts while removing the old statistics projections. Queries expose missing-money and quality coverage directly from retained facts. See [identity and permissions](docs/user-foundation.md),
+[fact accounting](docs/home-usage-accounting.md), and
 [connection examples](docs/connection-examples.md).
 See the [User console and group-access guide](docs/user-console.md).
 Step 20 adds encrypted personal sensitive-content policies and immutable summary

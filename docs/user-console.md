@@ -78,8 +78,7 @@ excluded from the self list and free a slot.
 Home shows the current User's wallet currency/balance, shared RPM and
 concurrency, Key count/capacity, authorized Provider/Model counts, today and
 lifetime requests/tokens/actual wallet debit, and five-minute today buckets
-in the application timezone. If the statistics projection is building or
-lagging, or usage/debit evidence is incomplete, known totals are lower bounds
+in the application timezone. If retained usage/debit evidence is incomplete, known totals are lower bounds
 and unknown values remain labeled unknown. They are not inferred as free or
 zero. The personal statistics endpoint does not expose global ranks or global
 projection queue counts.
@@ -134,10 +133,7 @@ request are distinct states. Desktop rows and mobile summaries show the same
 facts. The pagination control exposes known pages and one next-page position,
 without claiming a total ledger count or inventing a running balance. Returning
 to its first page starts a fresh series; appended pages retain their cutoff and
-order. Only the wallet summary polls while viewing historical pages. Cached row
-objects are bounded to twenty pages. Hidden tabs and account verification pause
-reads; generation and scope changes reject late data and clear the wallet and
-all cursor pages. Request links open the matching record drawer and remain
+order. Wallet and history refresh explicitly with loading and duplicate-submit protection. Historical page results are not cached; only current rows, cutoff and needed cursors remain. Account verification suppresses initial reads; scope changes reject late data and clear wallet/cursors. Request links open the matching record drawer and remain
 subject to the record API's User ownership check.
 
 Home copies four base URLs: aggregate `/ai`, `/ai/openai`, `/ai/anthropic`,

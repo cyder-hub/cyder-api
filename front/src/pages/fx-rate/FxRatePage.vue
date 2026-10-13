@@ -17,7 +17,6 @@ import FxFactList from "./components/FxFactList.vue";
 import FxCurrentRatesPanel from "./components/FxCurrentRatesPanel.vue";
 import FxManualRateDialog from "./components/FxManualRateDialog.vue";
 import FxStatusBanner from "./components/FxStatusBanner.vue";
-import FxUsdBackfillPanel from "./components/FxUsdBackfillPanel.vue";
 
 const { t } = useI18n();
 const props = withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false });
@@ -201,7 +200,6 @@ watch(targetFactId, () => {
         </div>
       </section>
 
-      <FxUsdBackfillPanel />
 
       <FxFactList
         :facts="state.facts.value"

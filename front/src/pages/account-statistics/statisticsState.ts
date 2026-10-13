@@ -3,10 +3,11 @@ import type { SelfQueryReason } from "../../services/types/selfErrors";
 import type { SelfStatisticsContext, SelfStatisticsContextInput, SelfStatisticsFilters, SelfStatisticsGrouping, SelfStatisticsOption, SelfStatisticsOptionKind, SelfStatisticsPage, SelfStatisticsPreset, SelfStatisticsUsage, SelfStatisticsUsageInput } from "../../services/types/selfStatistics";
 
 export interface SelfStatisticsDependencies {
-  usage(input: SelfStatisticsUsageInput, signal: AbortSignal): Promise<SelfStatisticsUsage>;
+  usage(input: SelfStatisticsUsageInput, signal: AbortSignal, parent?:string): Promise<SelfStatisticsUsage>;
   context(input: SelfStatisticsContextInput, signal: AbortSignal): Promise<SelfStatisticsContext>;
   generation(): number;
   blocked(): boolean;
+  beginMeasurement?(): { parent_id: string; ready():void; finish(outcome:"SUCCESS"|"FAILURE"|"CANCELLED"):void } | null;
 }
 export interface SelfStatisticsState {
   preset: SelfStatisticsPreset; grouping: SelfStatisticsGrouping; filters: SelfStatisticsFilters;
@@ -21,22 +22,29 @@ export function createSelfStatisticsState(deps: SelfStatisticsDependencies, chan
     options: [], optionKind: "PHYSICAL", optionTotal: 0, optionSearch: "", optionsLoading: false, optionsFailed: false, optionsReason: "UNAVAILABLE" };
   let usageRequest: AbortController | null = null;
   let contextRequest: AbortController | null = null;
+  let usageSignature = "";
 
   async function load(): Promise<void> {
     if (deps.blocked()) return;
+    const input: SelfStatisticsUsageInput = { preset: state.preset, filters: structuredClone(state.filters), physical_page: { ...state.physicalPage }, logical_page: { ...state.logicalPage } };
+    const signature=JSON.stringify(input);
+    if(usageRequest && signature===usageSignature)return;
     usageRequest?.abort();
     const current = new AbortController(); usageRequest = current;
     const generation = deps.generation();
-    const input: SelfStatisticsUsageInput = { preset: state.preset, filters: structuredClone(state.filters), physical_page: { ...state.physicalPage }, logical_page: { ...state.logicalPage } };
+    usageSignature=signature;
     state.loading = true; state.failed = false; state.failureReason = "UNAVAILABLE"; changed();
+    const measurement = deps.beginMeasurement?.() ?? null;
+    let outcome: "SUCCESS"|"FAILURE"|"CANCELLED" = "CANCELLED";
     try {
-      const value = await deps.usage(input, current.signal);
+      const value = await deps.usage(input, current.signal,measurement?.parent_id);
       if (current.signal.aborted || usageRequest !== current || generation !== deps.generation() || deps.blocked()) return;
-      state.value = value;
+      measurement?.ready(); state.value = value; outcome = "SUCCESS";
     } catch (error) {
-      if (!current.signal.aborted && usageRequest === current && generation === deps.generation() && !deps.blocked()) { state.failed = true; state.failureReason = selfQueryReason(error); }
+      if (!current.signal.aborted && usageRequest === current && generation === deps.generation() && !deps.blocked()) { outcome = "FAILURE"; state.failed = true; state.failureReason = selfQueryReason(error); }
     } finally {
       if (usageRequest === current) { usageRequest = null; state.loading = false; changed(); }
+      measurement?.finish(outcome);
     }
   }
 

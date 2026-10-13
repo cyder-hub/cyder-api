@@ -9,10 +9,10 @@ import { Button } from "@/components/ui/button";
 import IdentityMenu from "@/components/account/IdentityMenu.vue";
 import SecurityPage from "@/pages/security/SecurityPage.vue";
 import PortableConfigSettingsSection from "./components/PortableConfigSettingsSection.vue";
-import SettingsCostAnalysisSection from "./components/SettingsCostAnalysisSection.vue";
 import SettingsFxSection from "./components/SettingsFxSection.vue";
 import SettingsModelDiagnosticsSection from "./components/SettingsModelDiagnosticsSection.vue";
 import SettingsUserKeyPolicySection from "./components/SettingsUserKeyPolicySection.vue";
+import SettingsPerformanceLogsSection from "./components/SettingsPerformanceLogsSection.vue";
 import { useAuthStore } from "@/store/authStore";
 import { mayPerformUserOperation } from "@/router/management-permissions";
 
@@ -23,7 +23,7 @@ const auth = useAuthStore();
 
 async function revealSection() {
   await nextTick();
-  if (!["#security", "#model-diagnostics", "#user-key-policy", "#cost-analysis", "#fx-rate", "#portable-config"].includes(route.hash)) return;
+  if (!["#security", "#model-diagnostics", "#user-key-policy", "#fx-rate", "#portable-config", "#performance-logs"].includes(route.hash)) return;
   document.querySelector(route.hash)?.scrollIntoView({ block: "start" });
 }
 
@@ -47,9 +47,9 @@ onMounted(revealSection);
         <section v-if="mayPerformUserOperation(auth.subject, 'SYSTEM_GOVERNANCE')" class="flex flex-col gap-3 border-b border-border pb-5" data-notification-settings-entry><h2 class="text-base font-semibold">{{ t("operationsSettings.title") }}</h2><div><Button variant="outline" @click="router.push({ name: RouteName.OperationsSettings })">{{ t("operationsSettings.open") }}</Button></div></section>
         <SettingsModelDiagnosticsSection v-if="mayPerformUserOperation(auth.subject, 'DIAGNOSTICS_SETTINGS_READ')" />
         <SettingsUserKeyPolicySection v-if="mayPerformUserOperation(auth.subject, 'KEY_POLICY_MANAGEMENT')" />
-        <SettingsCostAnalysisSection />
         <SettingsFxSection />
         <PortableConfigSettingsSection v-if="mayPerformUserOperation(auth.subject, 'SYSTEM_GOVERNANCE')" />
+        <SettingsPerformanceLogsSection v-if="mayPerformUserOperation(auth.subject, 'SYSTEM_GOVERNANCE')" />
       </div>
     </main>
   </div>

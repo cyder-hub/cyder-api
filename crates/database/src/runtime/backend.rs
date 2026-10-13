@@ -57,6 +57,41 @@ pub(super) enum RuntimePool {
 }
 
 impl RuntimePool {
+    pub(super) async fn get_owned_scoped(
+        &self,
+        scope: Option<&super::query_read::QueryReadScope>,
+        database: &DatabaseRuntime,
+    ) -> Result<RuntimeConnection, PersistenceError> {
+        let Some(scope) = scope else {
+            return self.get_owned().await;
+        };
+        loop {
+            scope.check(database)?;
+            let attempt = async {
+                use diesel_async::pooled_connection::bb8::RunError;
+                let result = match self {
+                    Self::Postgres(pool) => pool.get_owned().await.map(RuntimeConnection::Postgres),
+                    Self::Sqlite(pool) => pool.get_owned().await.map(RuntimeConnection::Sqlite),
+                };
+                match result {
+                    Ok(connection) => Ok(Some(connection)),
+                    Err(RunError::TimedOut) => Ok(None),
+                    Err(_) => Err(PersistenceError::PoolAcquire {
+                        backend: self.backend(),
+                    }),
+                }
+            };
+            let result = tokio::select! {
+                biased;
+                ()=scope.cancelled()=>return Err(PersistenceError::OperationDeadlineExceeded{backend:self.backend(),workload:super::DatabaseWorkload::Foreground}),
+                result=attempt=>result?,
+            };
+            if let Some(connection) = result {
+                return Ok(connection);
+            }
+        }
+    }
+
     pub(super) const fn backend(&self) -> DatabaseBackendKind {
         match self {
             Self::Postgres(_) => DatabaseBackendKind::Postgres,
@@ -131,7 +166,6 @@ pub(super) async fn build_sqlite_pool(
     pool_size: u32,
     connection_timeout: Duration,
     busy_timeout: Duration,
-    rebuildable_projection: bool,
 ) -> Result<SqlitePool, DatabaseRuntimeInitError> {
     let busy_timeout_ms = u64::try_from(busy_timeout.as_millis()).unwrap_or(u64::MAX);
     let mut manager_config = ManagerConfig::default();
@@ -146,12 +180,6 @@ pub(super) async fn build_sqlite_pool(
                 ))
                 .await
                 .map_err(|error| ConnectionError::BadConnection(error.to_string()))?;
-            if rebuildable_projection {
-                connection
-                    .batch_execute("PRAGMA synchronous = NORMAL;")
-                    .await
-                    .map_err(|error| ConnectionError::BadConnection(error.to_string()))?;
-            }
             Ok(connection)
         }
         .boxed()

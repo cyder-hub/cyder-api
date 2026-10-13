@@ -34,7 +34,6 @@ use crate::{
     model_diagnostics::PreparedRequestDiagnosticContextV1,
     request_artifact::NewRequestArtifactRow,
     runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute},
-    statistics::statistics_epoch,
 };
 
 pub use crate::terminal_v17::{BillingProfileSnapshotV17, ChannelSnapshotInputV17};
@@ -178,23 +177,14 @@ impl TerminalStoreV19 {
             .terminal_credit()
             .and_then(|credit| credit.transaction)
             .map(|_| database.id_generator().generate_id());
-        let statistics_epoch = statistics_epoch(database);
-        let summary_enabled = database.statistics_summary_enabled();
         database
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
-                    let postgres =
-                        matches!(&*connection, crate::runtime::RuntimeConnection::Postgres(_));
                     async_db_execute!(
                         connection as conn,
                         no_models,
                         write_transaction(TerminalStoreV19Error),
                         async move |conn| {
-                            if summary_enabled {
-                                crate::statistics::summary::lock_rebuild_shared(conn, postgres)
-                                    .await?;
-                            }
-
                             if let Some(existing) = load_existing_digest(conn, &request_id).await? {
                                 let diagnostic_digest = input
                                     .diagnostic_context
@@ -209,15 +199,8 @@ impl TerminalStoreV19 {
                                     Err(TerminalStoreV19Error::IdempotencyConflict)
                                 };
                             }
-                            insert_terminal_graph(
-                                conn,
-                                &input,
-                                &digest,
-                                transaction_id,
-                                None,
-                                statistics_epoch,
-                            )
-                            .await?;
+                            insert_terminal_graph(conn, &input, &digest, transaction_id, None)
+                                .await?;
                             Ok(TerminalPersistOutcomeV19::Inserted)
                         }
                     )
@@ -369,7 +352,6 @@ pub(crate) async fn insert_terminal_graph<C>(
     digest: &[u8],
     transaction_id: Option<i64>,
     user_identity: Option<&UserIdentity>,
-    statistics_epoch: i64,
 ) -> Result<(), TerminalStoreV19Error>
 where
     C: diesel_async::AsyncConnection + Send,
@@ -380,10 +362,11 @@ where
         + HasSqlType<Binary>
         + HasSqlType<Bool>
         + HasSqlType<Text>,
-    i64: ToSql<BigInt, C::Backend>,
-    bool: ToSql<Bool, C::Backend>,
+    i64: ToSql<BigInt, C::Backend> + FromSql<BigInt, C::Backend>,
+    bool: ToSql<Bool, C::Backend> + FromSql<Bool, C::Backend>,
     str: ToSql<Text, C::Backend>,
-    Vec<u8>: ToSql<Binary, C::Backend>,
+    String: FromSql<Text, C::Backend>,
+    Vec<u8>: ToSql<Binary, C::Backend> + FromSql<Binary, C::Backend>,
 {
     let record = input.envelope.request_record();
     let request_id = record.request_id.as_str();
@@ -423,36 +406,13 @@ where
     insert_execution_and_usage(conn, input).await?;
     insert_cost(conn, input, digest).await?;
     insert_settlement(conn, input, transaction_id).await?;
+    if input.envelope.cost_fact().is_some() {
+        crate::query_v2::usd::valuation(conn, input.record_id, input.persisted_at).await?;
+        crate::query_v2::usd::wallet(conn, input.record_id, input.persisted_at).await?;
+    }
     insert_diagnostics(conn, input).await?;
     insert_artifacts(conn, input).await?;
-    // Durable statistics notifications belong to the terminal transaction.
-    // The read-model work itself runs only after this graph commits.
-    // SQLite binds named $N parameters in first-occurrence order. Keep $1
-    // before $2 in the SELECT writers as well as in their Rust bind calls.
-    if statistics_epoch == crate::statistics::STATISTICS_SCHEMA_EPOCH {
-        // Current User-owned evidence always creates the wallet marker. A
-        // valuation marker still requires its CostFact and uses that fact's
-        // digest. Keep the original family order while submitting one bounded
-        // statement inside the existing durable graph transaction.
-        diesel_async::RunQueryDsl::execute(
-            crate::statistics::StatisticsStatement::new(format!(
-                "WITH wanted AS (SELECT $1 AS record_id,$2 AS fingerprint,$3 AS ingested_at) INSERT INTO statistics_ingest_state(request_record_id,family,amount_kind,schema_epoch,source_fingerprint,status,ingested_at) SELECT w.record_id,f.family,f.amount_kind,{statistics_epoch},CASE WHEN f.amount_kind='VALUATION_SOURCE' THEN c.canonical_sha256 ELSE w.fingerprint END,'PENDING',w.ingested_at FROM wanted w CROSS JOIN (SELECT 'REQUEST' AS family,'NONE' AS amount_kind,0 AS position UNION ALL SELECT 'USAGE','NONE',1 UNION ALL SELECT 'MONEY','VALUATION_SOURCE',2 UNION ALL SELECT 'MONEY','WALLET_SOURCE',3) f LEFT JOIN cost_fact c ON c.request_record_id=w.record_id WHERE f.amount_kind<>'VALUATION_SOURCE' OR c.request_record_id IS NOT NULL ORDER BY f.position"
-            ))
-            .bind::<BigInt, _>(input.record_id)
-            .bind::<Binary, _>(digest.to_vec())
-            .bind::<BigInt, _>(input.persisted_at),
-            &mut *conn,
-        )
-        .await
-        .map_err(PersistenceError::from)?;
-        return Ok(());
-    }
-    diesel_async::RunQueryDsl::execute(crate::statistics::StatisticsStatement::new(format!("INSERT INTO statistics_ingest_state(request_record_id,family,amount_kind,schema_epoch,source_fingerprint,status,ingested_at) VALUES($1,'REQUEST','NONE',{statistics_epoch},$2,'PENDING',$3),($1,'USAGE','NONE',{statistics_epoch},$2,'PENDING',$3)"))
-        .bind::<BigInt,_>(input.record_id).bind::<Binary,_>(digest.to_vec()).bind::<BigInt,_>(input.persisted_at), &mut *conn).await.map_err(PersistenceError::from)?;
-    diesel_async::RunQueryDsl::execute(crate::statistics::StatisticsStatement::new(format!("WITH wanted AS (SELECT $1 AS record_id,$2 AS ingested_at) INSERT INTO statistics_ingest_state(request_record_id,family,amount_kind,schema_epoch,source_fingerprint,status,ingested_at) SELECT f.request_record_id,'MONEY','VALUATION_SOURCE',{statistics_epoch},f.canonical_sha256,'PENDING',w.ingested_at FROM cost_fact f JOIN wanted w ON f.request_record_id=w.record_id"))
-        .bind::<BigInt,_>(input.record_id).bind::<BigInt,_>(input.persisted_at), &mut *conn).await.map_err(PersistenceError::from)?;
-    diesel_async::RunQueryDsl::execute(crate::statistics::StatisticsStatement::new(format!("WITH wanted AS (SELECT $1 AS record_id,$2 AS ingested_at) INSERT INTO statistics_ingest_state(request_record_id,family,amount_kind,schema_epoch,source_fingerprint,status,ingested_at) SELECT s.request_record_id,'MONEY','WALLET_SOURCE',{statistics_epoch},f.canonical_sha256,'PENDING',w.ingested_at FROM credit_settlement s JOIN wanted w ON s.request_record_id=w.record_id JOIN cost_fact f ON f.request_record_id=s.request_record_id LEFT JOIN credit_transaction t ON t.request_record_id=s.request_record_id AND t.kind='COST_DEBIT' WHERE (t.id IS NOT NULL OR (s.status='SETTLED' AND s.converted_amount_picos=0))"))
-        .bind::<BigInt,_>(input.record_id).bind::<BigInt,_>(input.persisted_at), &mut *conn).await.map_err(PersistenceError::from)?;
+
     Ok(())
 }
 

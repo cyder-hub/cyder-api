@@ -16,6 +16,9 @@ import { useAppI18n } from "@/i18n";
 import { RouteName } from "@/router/route-names";
 import { accountVerificationState, currentAccountGeneration, onAccountScopeChange, onAccountVerificationChange } from "@/services/accountScope";
 import { getSelfStatisticsContext, getSelfUsageStatistics } from "@/services/selfStatistics";
+import { beginPageMeasurement } from "@/services/performance";
+import { createInitialRead } from "@/services/initialRead";
+import { Loader2, RefreshCw } from "lucide-vue-next";
 import { SELF_STATISTICS_PRESETS, type SelfStatisticsGroup, type SelfStatisticsGrouping, type SelfStatisticsOption, type SelfStatisticsOptionKind, type SelfStatisticsTotals } from "@/services/types/selfStatistics";
 import { formatIntegerString } from "@/utils/exactAmounts";
 import { createSelfStatisticsState } from "./statisticsState";
@@ -26,6 +29,7 @@ const router = useRouter();
 const revision = ref(0);
 const verification = ref(accountVerificationState());
 const controller = createSelfStatisticsState({ usage: getSelfUsageStatistics, context: getSelfStatisticsContext,
+  beginMeasurement: () => beginPageMeasurement("SELF_STATISTICS"),
   generation: currentAccountGeneration, blocked: () => verification.value.pending || verification.value.failed || document.visibilityState !== "visible" }, () => { revision.value++; });
 const state = computed(() => { revision.value; return { ...controller.state }; });
 const visible = computed(() => !verification.value.pending && !verification.value.failed);
@@ -38,11 +42,10 @@ const pickerOpen = ref(false);
 const modelKind = ref<SelfStatisticsGrouping>("PHYSICAL");
 const searchDraft = ref("");
 const selectedNames = ref<Record<string, string>>({});
-let timer: number | null = null;
 
 function timestamp(value: number): string { return new Intl.DateTimeFormat(locale.value, { timeZone: data.value?.timezone, dateStyle: "short", timeStyle: "medium" }).format(new Date(value)); }
 const integer = (value: number | string) => formatIntegerString(String(value), locale.value) ?? t("selfStatistics.unknown");
-const coverage = computed(() => data.value?.projection.coverage_complete ?? false);
+const coverage = computed(() => data.value?.query_complete ?? false);
 function count(value: number): string { return `${coverage.value ? "" : "≥"}${integer(value)}`; }
 function token(value: SelfStatisticsTotals["tokens"]["input"], totals: SelfStatisticsTotals): string {
   return statisticsTokenText(value, totals.requests.total, coverage.value, t("selfStatistics.unknown"), locale.value);
@@ -99,16 +102,13 @@ function chooseOption(value: string): void {
 }
 function records(): void { if (data.value) void router.push({ name: RouteName.SelfRecords, query: { ...statisticsRecordQuery(data.value, state.value.filters), model_label: modelLabel.value, key_label: keyLabel.value } }); }
 function resetFilters(): void { selectedNames.value = {}; modelKind.value = "PHYSICAL"; void controller.filters({}); }
-function stop(): void { if (timer !== null) { window.clearInterval(timer); timer = null; } controller.pause(); }
-function start(): void {
-  if (timer !== null || !visible.value || document.visibilityState !== "visible") return;
-  void controller.load(); timer = window.setInterval(() => { void controller.load(); }, 60_000);
-}
-function visibilityChanged(): void { if (document.visibilityState === "visible") start(); else stop(); }
+function stop(): void {controller.pause();}
+const initialRead=createInitialRead(controller.load,()=>!visible.value||document.visibilityState!=="visible");
+function visibilityChanged(): void {if(document.visibilityState!=="visible")stop();else initialRead();}
 function clearScope(): void { stop(); controller.clear(); selectedNames.value = {}; modelKind.value = "PHYSICAL"; metric.value = "REQUESTS"; pickerOpen.value = false; searchDraft.value = ""; }
 const stopScope = onAccountScopeChange(clearScope);
-const stopVerification = onAccountVerificationChange((value) => { verification.value = value; if (value.pending || value.failed) { stop(); pickerOpen.value = false; } else start(); });
-onMounted(() => { document.addEventListener("visibilitychange", visibilityChanged); start(); });
+const stopVerification = onAccountVerificationChange((value) => { verification.value = value; if (value.pending || value.failed) { stop(); pickerOpen.value = false; } else initialRead(); });
+onMounted(() => { document.addEventListener("visibilitychange", visibilityChanged);initialRead(); });
 onBeforeUnmount(() => { document.removeEventListener("visibilitychange", visibilityChanged); stopScope(); stopVerification(); clearScope(); });
 
 const chart = computed<EChartsOption>(() => {
@@ -134,6 +134,7 @@ const chart = computed<EChartsOption>(() => {
     <div v-if="!visible" role="status" class="py-10 text-center text-sm text-gray-500">{{ t("common.loading") }}</div>
     <template v-else>
       <div class="flex flex-wrap items-end gap-3">
+        <Button variant="outline" size="sm" :disabled="state.loading" data-self-refresh @click="controller.load"><Loader2 v-if="state.loading" class="animate-spin" /><RefreshCw v-else />{{t('common.refresh')}}</Button>
         <div class="w-full sm:w-44"><p class="mb-1 text-xs text-gray-500">{{ t("selfStatistics.period") }}</p><Select :model-value="state.preset" @update:model-value="controller.preset(String($event) as typeof state.preset)"><SelectTrigger class="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem v-for="preset in SELF_STATISTICS_PRESETS" :key="preset" :value="preset">{{ t(`selfStatistics.presets.${preset}`) }}</SelectItem></SelectContent></Select></div>
         <div class="w-full sm:w-44"><p class="mb-1 text-xs text-gray-500">{{ t("selfStatistics.grouping") }}</p><Select :model-value="state.grouping" @update:model-value="controller.grouping(String($event) as SelfStatisticsGrouping)"><SelectTrigger class="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem v-for="kind in groupingKinds" :key="kind" :value="kind">{{ t(`selfStatistics.group.${kind}`) }}</SelectItem></SelectContent></Select></div>
         <Button variant="outline" class="max-w-full" @click="openPicker(modelKind)"><span class="truncate">{{ t("selfStatistics.model") }}: {{ modelLabel }}</span></Button>
@@ -144,7 +145,7 @@ const chart = computed<EChartsOption>(() => {
       <SelfErrorNotice v-if="state.failed" context="query" :reason="state.failureReason" :title="t('selfStatistics.loadFailed')" retry-read @retry="controller.load" />
       <p v-if="state.loading && !data" role="status" class="py-10 text-center text-sm text-gray-500">{{ t("common.loading") }}</p>
       <template v-if="data">
-        <div class="flex flex-wrap items-center justify-between gap-3 text-xs text-gray-500"><div class="space-y-1"><p>{{ data.timezone }} · {{ t(`selfStatistics.projection.${data.projection.mode}`) }}</p><p>{{ t("selfStatistics.asOf", { time: timestamp(data.as_of_ms) }) }}<span v-if="data.projection.data_updated_at !== null"> · {{ t("selfStatistics.updatedAt", { time: timestamp(data.projection.data_updated_at) }) }}</span></p></div><div class="flex items-center gap-2"><Popover><PopoverTrigger as-child><Button variant="ghost" size="sm">{{ t("selfStatistics.help") }}</Button></PopoverTrigger><PopoverContent class="w-80 text-sm text-gray-600">{{ t("selfStatistics.evidenceHelp") }}<p v-if="data.projection.mode === 'BUILDING'" class="mt-2">{{ t("selfStatistics.building") }}</p><p v-else-if="data.projection.mode === 'LAGGING'" class="mt-2">{{ t("selfStatistics.lagging") }}</p></PopoverContent></Popover><Button variant="outline" size="sm" :disabled="state.loading" @click="records">{{ t("selfStatistics.records") }}</Button></div></div>
+        <div class="flex flex-wrap items-center justify-between gap-3 text-xs text-gray-500"><div class="space-y-1"><p>{{ data.timezone }} · {{ data.query_complete ? t("homeStats.factQueryComplete") : "" }}</p><p>{{ t("selfStatistics.asOf", { time: timestamp(data.as_of_ms) }) }}</p></div><div class="flex items-center gap-2"><Popover><PopoverTrigger as-child><Button variant="ghost" size="sm">{{ t("selfStatistics.help") }}</Button></PopoverTrigger><PopoverContent class="w-80 text-sm text-gray-600">{{ t("selfStatistics.evidenceHelp") }}</PopoverContent></Popover><Button variant="outline" size="sm" :disabled="state.loading" @click="records">{{ t("selfStatistics.records") }}</Button></div></div>
         <p v-if="!coverage" role="status" class="text-sm text-gray-600">{{ t("selfStatistics.building") }}</p>
         <StatsStrip :items="summary" :loading-text="t('common.loading')" grid-class="grid-cols-2 sm:grid-cols-3 xl:grid-cols-6" data-self-statistics-totals />
         <section class="min-w-0 border-b border-gray-100 pb-5"><div class="flex flex-wrap items-center justify-between gap-3"><h2 class="text-base font-semibold">{{ t("selfStatistics.trend") }}</h2><Select v-model="metric"><SelectTrigger class="w-44"><SelectValue /></SelectTrigger><SelectContent><SelectItem v-for="item in metrics" :key="item" :value="item">{{ t(`selfStatistics.metrics.${item}`) }}</SelectItem></SelectContent></Select></div><div class="mt-3 h-56 w-full min-w-0"><ECharts class="h-full w-full" :option="chart" /></div><Table class="sr-only"><caption>{{ t("selfStatistics.trend") }}</caption><TableHeader><TableRow><TableHead>{{ t("selfStatistics.bucket") }}</TableHead><TableHead>{{ t(`selfStatistics.metrics.${metric}`) }}</TableHead></TableRow></TableHeader><TableBody><TableRow v-for="point in data.trend" :key="point.start_ms"><TableCell>{{ point.local_start }} · UTC{{ point.utc_offset_seconds >= 0 ? '+' : '' }}{{ point.utc_offset_seconds / 3600 }}</TableCell><TableCell>{{ trendValue(point.totals) }}</TableCell></TableRow></TableBody></Table></section>

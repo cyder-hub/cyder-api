@@ -1098,7 +1098,7 @@ fn sqlite_startup_connection_applies_migrations_and_fixed_pragmas() {
 }
 
 #[test]
-fn sqlite_startup_runs_the_registered_chain_without_catalog_fingerprinting() {
+fn sqlite_startup_validates_facts_schema_and_preserves_unrelated_objects() {
     let temp_dir = tempfile::tempdir().expect("unregistered schema temp dir should create");
     let path = temp_dir.path().join("unregistered.sqlite");
     let db_url = path.to_str().expect("sqlite path should be UTF-8");
@@ -1123,7 +1123,7 @@ fn sqlite_startup_runs_the_registered_chain_without_catalog_fingerprinting() {
             .get_result::<IntegerValue>(&mut fixture)
             .unwrap()
             .value,
-        26
+        27
     );
     assert_eq!(
         diesel::sql_query(
@@ -1134,7 +1134,7 @@ fn sqlite_startup_runs_the_registered_chain_without_catalog_fingerprinting() {
         .into_iter()
         .map(|row| row.value)
         .collect::<Vec<_>>(),
-        ["20261008100000", "20261004090000"]
+        ["20261012090000", "20261008100000"]
     );
     assert_eq!(
         diesel::sql_query("SELECT value FROM unrelated_data WHERE id=1")

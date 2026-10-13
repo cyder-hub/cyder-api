@@ -176,14 +176,17 @@ impl TryFrom<RequestRecordQueryParams> for RequestRecordListInput {
 pub(super) async fn list_request_records(
     State(app_state): State<std::sync::Arc<AppState>>,
     query: Result<Query<RequestRecordQueryParams>, QueryRejection>,
-) -> Result<HttpResult<RequestRecordListView>, ManagerApiError> {
+) -> Result<HttpResult<serde_json::Value>, ManagerApiError> {
     let Query(params) = query.map_err(|error| {
         ManagerApiError::ParamInvalid(Some(format!("invalid query parameters: {error}")))
     })?;
+    let input = params.try_into()?;
+    let source = app_state.clone();
     let view = app_state
-        .admin()
-        .request_record
-        .list(params.try_into()?)
+        .metrics()
+        .read_record(move || {
+            Box::pin(async move { source.admin().request_record.list(input).await })
+        })
         .await?;
     Ok(HttpResult::new(view))
 }
@@ -191,13 +194,15 @@ pub(super) async fn list_request_records(
 pub(super) async fn get_request_record(
     State(app_state): State<std::sync::Arc<AppState>>,
     Path(request_id): Path<String>,
-) -> Result<HttpResult<RequestRecordDetailView>, ManagerApiError> {
+) -> Result<HttpResult<serde_json::Value>, ManagerApiError> {
     let request_id = RequestRecordId::parse(&request_id)
         .map_err(|error| ManagerApiError::ParamInvalid(Some(error.to_string())))?;
+    let source = app_state.clone();
     let view = app_state
-        .admin()
-        .request_record
-        .get(request_id.as_str())
+        .metrics()
+        .read_record(move || {
+            Box::pin(async move { source.admin().request_record.get(request_id.as_str()).await })
+        })
         .await?;
     Ok(HttpResult::new(view))
 }

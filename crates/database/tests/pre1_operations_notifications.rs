@@ -94,7 +94,6 @@ async fn postgres17_startup_secret_cas_accepts_noncanonical_json_and_rejects_sta
 }
 
 async fn source_cursor_and_unresolved_history(db: &TestDatabase) {
-    use cyder_database::statistics::StatisticsRepository;
     previous::install_21(db).await;
     start(db);
     let before = finance(db);
@@ -122,7 +121,7 @@ async fn source_cursor_and_unresolved_history(db: &TestDatabase) {
     )
     .await
     .unwrap();
-    assert_eq!(first.observation, ObservationState::Building);
+    assert_eq!(first.observation, ObservationState::Fresh);
     assert!(first.next.is_some());
     assert!(
         OperationsEvidenceRepository::terminals(
@@ -164,18 +163,6 @@ async fn source_cursor_and_unresolved_history(db: &TestDatabase) {
         actual, expected,
         "every durable terminal appears once under a stable cursor"
     );
-    for id in &expected {
-        StatisticsRepository::ingest_request_participation(
-            &db.runtime(),
-            id.parse().unwrap(),
-            end_ms,
-        )
-        .await
-        .unwrap();
-    }
-    db.execute_batch("UPDATE statistics_rebuild_state SET status='COMPLETED' WHERE id=1")
-        .await
-        .unwrap();
     assert_eq!(
         OperationsEvidenceRepository::terminals(
             &db.runtime(),
@@ -252,7 +239,6 @@ async fn source_cursor_and_unresolved_history(db: &TestDatabase) {
         CostGapKind::UnknownUsage,
         CostGapKind::MissingFx,
         CostGapKind::PendingSettlement,
-        CostGapKind::PendingProjection,
     ] {
         let page = OperationsEvidenceRepository::unresolved_cost(
             &db.runtime(),
@@ -299,287 +285,6 @@ async fn sqlite_evaluation_source_cursor_and_old_unresolved_cost() {
 #[ignore = "explicit dedicated loopback PostgreSQL 17 cyder_pre1_operations_notifications_test"]
 async fn postgres17_evaluation_source_cursor_and_old_unresolved_cost() {
     source_cursor_and_unresolved_history(&database(true).await).await;
-}
-
-async fn quality_projection_and_receive_cursor(db: &TestDatabase) {
-    use cyder_database::{statistics::StatisticsRepository, terminal_v20::TerminalStoreV20};
-    use cyder_domain::{enums::RequestRecordStatus, statistics::quality::quality_histogram_bucket};
-    use std::collections::BTreeMap;
-
-    let (_, sources) = previous::install_21(db).await;
-    start(db);
-    db.execute_batch("INSERT INTO model_billing_profile_version(id,profile_id,model_id,version_no,billing_mode,rate_card_id,created_at) VALUES(8002,30,10,2,'WALLET_AND_COST',100,2),(8003,40,20,2,'WALLET_AND_COST',600,2);").await.unwrap();
-    let mixed = sources
-        .iter()
-        .find(|source| source.record_id == 1003)
-        .unwrap();
-    let scheduled = sources
-        .iter()
-        .find(|source| source.record_id == 1004)
-        .unwrap();
-    for id in 4200..4220 {
-        let mut graph = previous::transition::v19::mixed_input(db, mixed, scheduled, id).await;
-        graph.actual_response_mode = ActualResponseMode::NonStreaming.as_str().into();
-        graph.total_duration_ms = 61_000 + (id - 4200) * 100;
-        TerminalStoreV20::persist(&db.runtime(), previous::native(graph, db))
-            .await
-            .unwrap();
-    }
-    let before = finance(db);
-    let received = rows(
-        db,
-        "SELECT CAST(received_at AS TEXT) AS value FROM request_record WHERE record_id=4200",
-    )[0]
-    .parse::<i64>()
-    .unwrap();
-    let start_ms = received.div_euclid(60_000) * 60_000;
-    let end_ms = start_ms + 60_000;
-    let query = OperationsTerminalQuery {
-        start_ms,
-        end_ms,
-        after: None,
-        limit: 500,
-    };
-    let terminals = OperationsEvidenceRepository::received_terminals_with_budget(
-        &db.runtime(),
-        query,
-        OperationsReadBudget::default(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(terminals.observation, ObservationState::Building);
-    let sample = terminals
-        .facts
-        .iter()
-        .find(|fact| fact.cursor.record_id == 4200)
-        .unwrap();
-    assert_eq!(sample.cursor.at_ms, sample.received_at_ms);
-    assert!(
-        sample.completed_at_ms >= end_ms,
-        "projection membership follows receipt, even when completion is outside the minute"
-    );
-    let scope = EventScope::Service {
-        provider_id: sample.provider_id.unwrap(),
-        channel_api: sample.channel_api.unwrap(),
-        operation: sample.operation,
-        response_mode: sample.response_mode.unwrap(),
-    };
-    let mut expected_histogram = BTreeMap::<i64, u64>::new();
-    for fact in &terminals.facts {
-        StatisticsRepository::ingest_request_participation(
-            &db.runtime(),
-            fact.cursor.record_id,
-            end_ms + 90_000,
-        )
-        .await
-        .unwrap();
-        let same_scope = fact.provider_id == sample.provider_id
-            && fact.channel_api == sample.channel_api
-            && fact.operation == sample.operation
-            && fact.response_mode == sample.response_mode;
-        if same_scope && fact.dispatched && fact.status == RequestRecordStatus::Success {
-            *expected_histogram
-                .entry(i64::from(quality_histogram_bucket(fact.total_duration_ms)))
-                .or_default() += 1;
-        }
-    }
-    assert!(expected_histogram.values().sum::<u64>() >= 20);
-    db.execute_batch("UPDATE statistics_rebuild_state SET status='COMPLETED' WHERE id=1")
-        .await
-        .unwrap();
-    let expected_ids = rows(
-        db,
-        &format!(
-            "SELECT CAST(record_id AS TEXT) AS value FROM request_record WHERE received_at>={start_ms} AND received_at<{end_ms} ORDER BY received_at,record_id"
-        ),
-    );
-    let mut actual_ids = vec![];
-    let mut after = None;
-    loop {
-        let page = OperationsEvidenceRepository::received_terminals_with_budget(
-            &db.runtime(),
-            OperationsTerminalQuery {
-                after,
-                limit: 1,
-                ..query
-            },
-            OperationsReadBudget::default(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(page.observation, ObservationState::Fresh);
-        actual_ids.extend(
-            page.facts
-                .iter()
-                .map(|fact| fact.cursor.record_id.to_string()),
-        );
-        after = page.next;
-        if after.is_none() {
-            break;
-        }
-    }
-    assert_eq!(
-        actual_ids, expected_ids,
-        "receipt-time ties retain every real durable identity once"
-    );
-
-    let mut histogram = BTreeMap::<i64, u64>::new();
-    let mut counts = BTreeMap::<String, (u64, u64)>::new();
-    let mut cursor = None;
-    let mut coverage = None;
-    loop {
-        let page = OperationsEvidenceRepository::quality_with_budget(
-            &db.runtime(),
-            OperationsQualityQuery {
-                scope,
-                start_ms,
-                end_ms,
-                after: cursor,
-                limit: 1,
-            },
-            OperationsReadBudget::default(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(page.observation, ObservationState::Fresh);
-        assert!(page.rows.len() <= 1);
-        assert_eq!(page.coverage.source_count, expected_ids.len() as i64);
-        assert_eq!(
-            page.coverage.scope_success_count,
-            expected_histogram.values().sum::<u64>() as i64
-        );
-        if let Some(previous) = coverage {
-            assert_eq!(
-                page.coverage, previous,
-                "all real projection pages cover the same source generation"
-            );
-        }
-        coverage = Some(page.coverage);
-        for row in page.rows {
-            assert_eq!(row.definition_version, Some(1));
-            assert_eq!(row.histogram_version, Some(1));
-            let expected = row.expected_samples.unwrap() as u64;
-            let actual = row.bucket_samples.unwrap() as u64;
-            let key_counts = counts.entry(row.row_key).or_insert((expected, 0));
-            assert_eq!(key_counts.0, expected);
-            key_counts.1 += actual;
-            *histogram.entry(row.bucket_id.unwrap()).or_default() += actual;
-        }
-        cursor = page.next;
-        if cursor.is_none() {
-            break;
-        }
-    }
-    assert_eq!(
-        histogram, expected_histogram,
-        "the real REQUEST projection agrees with receipt-window source facts, without physical fanout"
-    );
-    assert!(counts.values().all(|(expected, actual)| expected == actual));
-    let query = OperationsQualityQuery {
-        scope,
-        start_ms,
-        end_ms,
-        after: None,
-        limit: 500,
-    };
-    assert!(
-        OperationsEvidenceRepository::quality_with_budget(
-            &db.runtime(),
-            OperationsQualityQuery {
-                start_ms: start_ms + 1,
-                ..query.clone()
-            },
-            OperationsReadBudget::default(),
-        )
-        .await
-        .is_err(),
-        "partial minutes must use actual terminal edges"
-    );
-    db.execute_batch("UPDATE statistics_rebuild_state SET status='RUNNING' WHERE id=1")
-        .await
-        .unwrap();
-    assert_eq!(
-        OperationsEvidenceRepository::quality_with_budget(
-            &db.runtime(),
-            query.clone(),
-            OperationsReadBudget::default(),
-        )
-        .await
-        .unwrap()
-        .observation,
-        ObservationState::Building
-    );
-    db.execute_batch("UPDATE statistics_rebuild_state SET status='COMPLETED' WHERE id=1; UPDATE statistics_ingest_state SET status='PENDING' WHERE request_record_id=4200 AND family='REQUEST' AND amount_kind='NONE';").await.unwrap();
-    assert_eq!(
-        OperationsEvidenceRepository::quality_with_budget(
-            &db.runtime(),
-            query.clone(),
-            OperationsReadBudget::default(),
-        )
-        .await
-        .unwrap()
-        .observation,
-        ObservationState::Unavailable
-    );
-    db.execute_batch("UPDATE statistics_ingest_state SET status='INGESTED' WHERE request_record_id=4200 AND family='REQUEST' AND amount_kind='NONE';").await.unwrap();
-    let damaged_key = counts.keys().next().unwrap();
-    db.execute_batch(format!("DELETE FROM statistics_operations_quality WHERE row_key='{damaged_key}' AND metric='TOTAL_DURATION'")).await.unwrap();
-    let damaged = OperationsEvidenceRepository::quality_with_budget(
-        &db.runtime(),
-        query.clone(),
-        OperationsReadBudget::default(),
-    )
-    .await
-    .unwrap();
-    assert!(
-        damaged.rows.iter().any(|row| &row.row_key == damaged_key
-            && row.definition_version.is_none()
-            && row.bucket_id.is_none()),
-        "a missing quality row stays visible to the completeness validator"
-    );
-    db.execute_batch(format!(
-        "DELETE FROM statistics_operations_key WHERE row_key='{damaged_key}'"
-    ))
-    .await
-    .unwrap();
-    let absent_key = OperationsEvidenceRepository::quality_with_budget(
-        &db.runtime(),
-        query,
-        OperationsReadBudget::default(),
-    )
-    .await
-    .unwrap();
-    assert!(absent_key.next.is_none());
-    assert!(
-        !absent_key
-            .rows
-            .iter()
-            .any(|row| &row.row_key == damaged_key)
-    );
-    let remaining_samples = absent_key
-        .rows
-        .iter()
-        .filter_map(|row| row.bucket_samples)
-        .sum::<i64>();
-    assert!(
-        absent_key.coverage.scope_success_count > remaining_samples,
-        "a completely absent projection key remains a count mismatch against real source successes"
-    );
-    assert_eq!(
-        finance(db),
-        before,
-        "all evaluation and damaged-projection checks preserve source and financial facts"
-    );
-    db.runtime().close_and_drain().await;
-}
-#[tokio::test]
-async fn sqlite_evaluation_quality_projection_and_receive_time_ties() {
-    quality_projection_and_receive_cursor(&database(false).await).await;
-}
-#[tokio::test]
-#[ignore = "explicit dedicated loopback PostgreSQL 17 cyder_pre1_operations_notifications_test"]
-async fn postgres17_evaluation_quality_projection_and_receive_time_ties() {
-    quality_projection_and_receive_cursor(&database(true).await).await;
 }
 
 async fn source_budget_and_backend_completion(db: &TestDatabase) {
@@ -3008,3 +2713,6 @@ paired!(
     postgres17_queue_observation_owned_read,
     queue_observation_owned_read
 );
+
+#[path = "pre1_operations_notifications/facts_retirement.rs"]
+mod facts_retirement;

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { createInitialRead } from "@/services/initialRead";
+import { Loader2,RefreshCw } from "lucide-vue-next";
 import SelfErrorNotice from "@/components/account/SelfErrorNotice.vue";
 import { selfQueryReason } from "@/services/selfErrors";
 import type { SelfQueryReason } from "@/services/types/selfErrors";
@@ -37,6 +39,7 @@ const secret = createEphemeralKeySecret();
 const issued = secret.issued;
 const capacity = computed(() => keys.value ? keyCapacity(keys.value) : "AVAILABLE");
 let controller: AbortController | null = null;
+let readPage = 0;
 
 function resetDraft(): void {
   name.value = "";
@@ -52,9 +55,12 @@ function clearSensitive(): void {
 }
 
 async function load(): Promise<void> {
+  if(accountVerificationState().pending)return;
+  if(controller && readPage===page.value)return;
   controller?.abort();
   const current = new AbortController();
   controller = current;
+  readPage=page.value;
   loading.value = true;
   error.value = null; failureReason.value = "UNAVAILABLE";
   try {
@@ -67,7 +73,7 @@ async function load(): Promise<void> {
     }
     keys.value = result;
   } catch (failure) { if (!current.signal.aborted) { error.value = t("selfKeys.loadFailed"); failureReason.value = selfQueryReason(failure); } }
-  finally { if (!current.signal.aborted) loading.value = false; }
+  finally { if (controller===current) {controller=null;loading.value=false;} }
 }
 
 async function create(): Promise<void> {
@@ -141,11 +147,12 @@ async function copySecret(): Promise<void> {
 }
 function changePage(next: number): void { page.value = next; void load(); }
 const stopScope = onAccountScopeChange(clearSensitive);
+const initialRead=createInitialRead(load,()=>accountVerificationState().pending);
 const stopVerification = onAccountVerificationChange((state) => {
-  if (state.pending) clearSensitive();
-  else void load();
+  if (state.pending) {controller?.abort();controller=null;loading.value=false;secret.clear();createOpen.value=false;resetDraft();}
+  else initialRead();
 });
-onMounted(() => { if (!accountVerificationState().pending) void load(); });
+onMounted(initialRead);
 onBeforeRouteLeave(() => { clearSensitive(); controller?.abort(); });
 onBeforeUnmount(() => { stopScope(); stopVerification(); clearSensitive(); controller?.abort(); });
 watch(createOpen, (open) => { if (!open) resetDraft(); });
@@ -153,7 +160,7 @@ watch(createOpen, (open) => { if (!open) resetDraft(); });
 
 <template>
   <CrudPageLayout data-self-keys :title="t('selfKeys.title')" :loading="loading" :error="error">
-    <template #actions><Button variant="outline" :disabled="!keys || !canCreateKey(keys) || busy" @click="createOpen = true">{{ t("selfKeys.create") }}</Button></template>
+    <template #actions><Button variant="outline" :disabled="loading" @click="load"><Loader2 v-if="loading" class="animate-spin" /><RefreshCw v-else />{{t('common.refresh')}}</Button><Button variant="outline" :disabled="!keys || !canCreateKey(keys) || busy" @click="createOpen = true">{{ t("selfKeys.create") }}</Button></template>
     <template #error><SelfErrorNotice context="query" :reason="failureReason" :title="t('selfKeys.loadFailed')" retry-read @retry="load" /></template>
     <div v-if="keys" class="space-y-5">
       <div class="border-b border-gray-100 pb-4"><p class="text-sm font-medium text-gray-900">{{ t("selfKeys.capacity", { count: keys.total, max: keys.max_keys_per_user }) }}</p><p v-if="capacity === 'AT_LIMIT'" class="mt-1 text-xs text-gray-500">{{ t("selfKeys.atLimit") }}</p><p v-else-if="capacity === 'OVER_LIMIT'" class="mt-1 text-xs text-amber-700">{{ t("selfKeys.overLimit") }}</p></div>

@@ -1,0 +1,46 @@
+{
+  "resolved_review_comments": [
+    {
+      "priority": "P1",
+      "issue": "mandatory PostgreSQL CI used deleted user_foundation_statistics and pre1_operations_statistics targets",
+      "fix": "remove both invocations and the unused legacy statistics database preparation; retain named facts suites"
+    },
+    {
+      "priority": "P2",
+      "issue": "record refresh mixed cached pages from different cursor series",
+      "fix": "refresh resets page, cursors, loaded pages and visible result through changeFilters, preserving filters and blocking duplicate refresh"
+    },
+    {
+      "priority": "P2",
+      "issue": "hidden-tab FX mount left refresh permanently disabled",
+      "fix": "loading starts false and becomes true only for an actual request; later visibility permits explicit refresh without polling"
+    }
+  ],
+  "verification": {
+    "new_regression_cases": 4,
+    "old_code_regressions_reproduced": true,
+    "focused_final_passed": 4,
+    "frontend_complete_passed": 703,
+    "frontend_complete_failed": 0,
+    "frontend_build": "vue-tsc and Vite passed (4.01s)",
+    "i18n": {
+      "en": 5320,
+      "zh": 5320,
+      "warnings": 0
+    },
+    "security_check": "passed",
+    "actionlint_full": "passed",
+    "cargo_metadata_ci_unique_targets": 24,
+    "all_referenced_target_sources_exist": true,
+    "docker_build": "exit0",
+    "current_image": "sha256:f164c44c623e69ff4a120531115f023c8c72fedf4036d70a155e296ba1ccc3f7"
+  },
+  "verification_limits": {
+    "remote_ci_job_executed": false,
+    "backend_runtime_changed": false,
+    "reused_prior_backend_gates": true,
+    "prior_26_to_27_upgrade_artifacts": "preserved, not overwritten",
+    "million_old_capacity": "SKIPPED_NOT_REQUIRED",
+    "production_deployed": false
+  }
+}

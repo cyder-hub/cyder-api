@@ -3,6 +3,7 @@
 //! not part of historical visibility.
 
 use super::*;
+mod quantities;
 
 #[derive(Clone, Debug, Default)]
 pub struct UserRequestFiltersV1 {
@@ -42,11 +43,11 @@ pub struct UserRequestRawV1 {
     pub total_duration_ms: i64,
     pub first_token_after_ms: Option<i64>,
     pub usage_completeness: Option<String>,
-    pub known_input_tokens: Option<i64>,
-    pub known_cache_read_input_tokens: Option<i64>,
-    pub known_output_tokens: Option<i64>,
-    pub known_input_images: Option<i64>,
-    pub known_output_images: Option<i64>,
+    pub known_input_tokens: Option<String>,
+    pub known_cache_read_input_tokens: Option<String>,
+    pub known_output_tokens: Option<String>,
+    pub known_input_images: Option<String>,
+    pub known_output_images: Option<String>,
     pub unknown_usage_count: Option<i64>,
     pub settlement_status: Option<String>,
     pub settled_amount_picos: Option<i64>,
@@ -138,16 +139,16 @@ struct UserRequestRow {
     first_token_after_ms: Option<i64>,
     #[diesel(sql_type = Nullable<Text>)]
     usage_completeness: Option<String>,
-    #[diesel(sql_type = Nullable<BigInt>)]
-    known_input_tokens: Option<i64>,
-    #[diesel(sql_type = Nullable<BigInt>)]
-    known_cache_read_input_tokens: Option<i64>,
-    #[diesel(sql_type = Nullable<BigInt>)]
-    known_output_tokens: Option<i64>,
-    #[diesel(sql_type = Nullable<BigInt>)]
-    known_input_images: Option<i64>,
-    #[diesel(sql_type = Nullable<BigInt>)]
-    known_output_images: Option<i64>,
+    #[diesel(sql_type = Nullable<Text>)]
+    known_input_tokens: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    known_cache_read_input_tokens: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    known_output_tokens: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    known_input_images: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    known_output_images: Option<String>,
     #[diesel(sql_type = Nullable<BigInt>)]
     unknown_usage_count: Option<i64>,
     #[diesel(sql_type = Nullable<Text>)]
@@ -247,8 +248,13 @@ impl QueryV2Repository {
                 "invalid User record option query".into(),
             )));
         }
+        let budget = database.clone();
         database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+            let postgres=matches!(&*connection,crate::runtime::RuntimeConnection::Postgres(_));
             async_db_execute!(connection as conn, no_models, {
+                use diesel_async::AsyncConnection;
+                conn.transaction::<_,PersistenceError,_>(async move|conn| {
+                    if postgres {diesel_async::RunQueryDsl::execute(diesel::sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"),&mut *conn).await.map_err(PersistenceError::from)?;}
                 const OPTIONS: &str = r#"
                     WITH options AS (
                         SELECT 'PHYSICAL' AS kind,e.model_id AS id,e.public_name AS name,pv.name AS provider_name
@@ -268,18 +274,21 @@ impl QueryV2Repository {
                 let count_query = format!("{OPTIONS} SELECT CAST(COUNT(*) AS BIGINT) AS total FROM options");
                 let total = diesel_async::RunQueryDsl::get_result::<CountRow>(
                     diesel::sql_query(count_query).bind::<BigInt,_>(user_id).bind::<Text,_>(&search),
-                    &mut **conn,
+                    &mut *conn,
                 ).await.map_err(PersistenceError::from)?.total;
+                crate::runtime::query_read::QueryReadScope::check_current(&budget)?;
+                crate::runtime::query_read::before_statement(conn).await?;
                 let page_query = format!("{OPTIONS} SELECT kind,id,name,provider_name FROM options ORDER BY LOWER(name),kind,id LIMIT $3 OFFSET $4");
                 let items = diesel_async::RunQueryDsl::load::<OptionRow>(
                     diesel::sql_query(page_query).bind::<BigInt,_>(user_id).bind::<Text,_>(search)
                         .bind::<BigInt,_>(limit).bind::<BigInt,_>(offset),
-                    &mut **conn,
+                    &mut *conn,
                 ).await.map_err(PersistenceError::from)?.into_iter().map(|row| UserRequestFilterOptionV1 {
                     kind: row.kind, id: row.id, name: row.name,
                     provider_name: row.provider_name,
                 }).collect();
                 Ok(UserRequestFilterOptionsV1 { items, total, limit, offset })
+                }).await
             })
         })).await
     }
@@ -320,12 +329,17 @@ impl QueryV2Repository {
                 "invalid User request filter".into(),
             )));
         }
+        let budget = database.clone();
         database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+            let postgres=matches!(&*connection,crate::runtime::RuntimeConnection::Postgres(_));
             async_db_execute!(connection as conn, no_models, {
+                use diesel_async::AsyncConnection;
+                conn.transaction::<_,PersistenceError,_>(async move|conn| {
+                    if postgres {diesel_async::RunQueryDsl::execute(diesel::sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"),&mut *conn).await.map_err(PersistenceError::from)?;}
                 let count_query = format!("SELECT CAST(COUNT(*) AS BIGINT) AS total FROM request_record r LEFT JOIN request_diagnostic_context dc ON dc.request_record_id=r.record_id WHERE {FILTER}");
                 let total = diesel_async::RunQueryDsl::get_result::<CountRow>(
                     bind_user_filters!(diesel::sql_query(count_query), user_id, snapshot_at, filters.clone()),
-                    &mut **conn,
+                    &mut *conn,
                 ).await.map_err(PersistenceError::from)?.total;
                 let query = format!(r#"
                     WITH page AS (
@@ -335,13 +349,7 @@ impl QueryV2Repository {
                           AND ($13 IS NULL OR r.received_at<$13 OR (r.received_at=$13 AND r.record_id<$14))
                         ORDER BY r.received_at DESC,r.record_id DESC LIMIT $15
                     ), usage AS (
-                        SELECT q.request_record_id,
-                               CAST(SUM(CASE WHEN q.measure='TOKEN' AND q.direction='INPUT' AND q.availability='KNOWN' AND q.accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') THEN q.quantity END) AS BIGINT) AS known_input_tokens,
-                               CAST(SUM(CASE WHEN q.measure='TOKEN' AND q.direction='INPUT' AND q.cache_kind='READ' AND q.availability='KNOWN' AND q.accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') THEN q.quantity END) AS BIGINT) AS known_cache_read_input_tokens,
-                               CAST(SUM(CASE WHEN q.measure='TOKEN' AND q.direction='OUTPUT' AND q.availability='KNOWN' AND q.accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') THEN q.quantity END) AS BIGINT) AS known_output_tokens,
-                               CAST(SUM(CASE WHEN q.measure='IMAGE' AND q.direction='INPUT' AND q.availability='KNOWN' AND q.accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') THEN q.quantity END) AS BIGINT) AS known_input_images,
-                               CAST(SUM(CASE WHEN q.measure='IMAGE' AND q.direction='OUTPUT' AND q.availability='KNOWN' AND q.accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') THEN q.quantity END) AS BIGINT) AS known_output_images,
-                               CAST(SUM(CASE WHEN q.availability='UNKNOWN' THEN 1 ELSE 0 END) AS BIGINT) AS unknown_usage_count
+                        SELECT q.request_record_id,COUNT(CASE WHEN q.availability='UNKNOWN' THEN 1 END) AS unknown_usage_count
                         FROM request_usage_quantity q JOIN page p ON p.record_id=q.request_record_id GROUP BY q.request_record_id
                     ), wallet AS (
                         SELECT t.request_record_id,t.amount_picos,a.currency_code
@@ -357,8 +365,8 @@ impl QueryV2Repository {
                            r.logical_model_id,e.model_id,r.operation,r.downstream_protocol,
                            COALESCE(dc.source,'STANDARD') AS request_source,r.status,r.error_code,
                            r.total_duration_ms,r.first_token_after_ms,u.completeness AS usage_completeness,
-                           us.known_input_tokens,us.known_cache_read_input_tokens,us.known_output_tokens,
-                           us.known_input_images,us.known_output_images,
+                           CAST(NULL AS TEXT) AS known_input_tokens,CAST(NULL AS TEXT) AS known_cache_read_input_tokens,CAST(NULL AS TEXT) AS known_output_tokens,
+                           CAST(NULL AS TEXT) AS known_input_images,CAST(NULL AS TEXT) AS known_output_images,
                            CASE WHEN u.request_record_id IS NULL THEN NULL ELSE COALESCE(us.unknown_usage_count,0) END AS unknown_usage_count,
                            s.status AS settlement_status,s.converted_amount_picos AS settled_amount_picos,
                            s.account_currency_code AS settlement_currency,
@@ -375,13 +383,15 @@ impl QueryV2Repository {
                     LEFT JOIN cost c ON c.request_record_id=r.record_id
                     ORDER BY r.received_at DESC,r.record_id DESC
                 "#);
-                let rows = diesel_async::RunQueryDsl::load::<UserRequestRow>(
+                crate::runtime::query_read::before_statement(conn).await?;
+                let mut rows = diesel_async::RunQueryDsl::load::<UserRequestRow>(
                     bind_user_filters!(diesel::sql_query(query), user_id, snapshot_at, filters)
                         .bind::<Nullable<BigInt>, _>(after.map(|value| value.received_at))
                         .bind::<Nullable<BigInt>, _>(after.map(|value| value.record_id))
                         .bind::<BigInt, _>(limit + 1),
-                    &mut **conn,
+                    &mut *conn,
                 ).await.map_err(PersistenceError::from)?;
+                quantities::fill(conn,&budget,user_id,&mut rows).await?;
                 let mut items = rows.into_iter().map(UserRequestRawV1::from).collect::<Vec<_>>();
                 let has_next = items.len() > limit as usize;
                 items.truncate(limit as usize);
@@ -389,6 +399,7 @@ impl QueryV2Repository {
                     received_at: item.received_at, record_id: item.record_id,
                 });
                 Ok(UserRequestPageV1 { items, total, next, snapshot_at })
+                }).await
             })
         })).await
     }

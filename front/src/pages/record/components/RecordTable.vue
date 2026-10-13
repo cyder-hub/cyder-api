@@ -184,7 +184,7 @@ const enumLabel = (value: string | null) => {
   const key = `recordPage.diagnostics.enum.${value}`;
   return te(key) ? t(key) : value;
 };
-const integer = (value: number) => new Intl.NumberFormat().format(value);
+const integer = (value: number | string) => new Intl.NumberFormat().format(typeof value === "string" ? BigInt(value) : value);
 const modelIdentity = (record: RequestRecordListItem) =>
   buildRecordModelIdentity(record);
 const identityText = (
@@ -194,7 +194,7 @@ const identityText = (
 const usageSummary = (record: RequestRecordListItem) =>
   [
     ...buildRecordUsageMetrics(record)
-      .filter((item) => item.value > 0)
+      .filter((item) => BigInt(item.value) > 0n)
       .map((item) => t(`recordV2.usageMetric.${item.key}`, { value: integer(item.value) })),
     (() => {
       const rate = calculateRecordCacheRate(

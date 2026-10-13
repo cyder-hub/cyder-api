@@ -393,6 +393,7 @@ components:
         - PERSISTENT_BACKLOG
         - COST_COMPLETENESS
     OperationsOwner:
+      description: METRICS_RECONCILIATION and COST_ANALYSIS_RECONCILIATION remain historical values; new overrides and re-enabling are rejected.
       type: string
       enum:
         - REQUEST_EVIDENCE_PERSISTENCE
@@ -411,6 +412,7 @@ components:
         - DATABASE_RUNTIME
         - ARTIFACT_STORAGE
     CostGapKind:
+      description: PENDING_PROJECTION is historical only; new overrides and re-enabling are rejected.
       type: string
       enum:
         - MISSING_PRICE

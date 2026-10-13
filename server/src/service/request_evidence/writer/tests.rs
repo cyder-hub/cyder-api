@@ -1159,6 +1159,43 @@ async fn repository_writer_persists_a_v17_graph_visible_to_manager_queries() {
 }
 
 #[tokio::test]
+async fn repository_performance_trace_preserves_write_retry_and_parent_link() {
+    use crate::service::{bootstrap::TestAppStateBuilder, performance_log::tests::events};
+    let database = TestDatabase::new_sqlite_default("writer-performance.sqlite").await;
+    seed_terminal_input_identities(&database).await;
+    let app = TestAppStateBuilder::new(database.clone())
+        .performance_log_config(Default::default())
+        .build()
+        .await;
+    let parent = "12000000-0000-4000-8000-000000000024";
+    let input = terminal_input_v18(parent, 1024);
+    assert!(
+        app.evidence_writer()
+            .admit_input(input.clone())
+            .await
+            .accepted()
+    );
+    assert_eq!(app.evidence_writer().flush().await.unwrap().inserted, 1);
+    assert!(app.evidence_writer().admit_input(input).await.accepted());
+    let retry = app.evidence_writer().flush().await.unwrap();
+    assert_eq!(retry.inserted, 1);
+    assert_eq!(retry.already_persisted, 1);
+    app.shutdown_persistence().await;
+    let events = events(app.performance_log().root()).await;
+    let writes = events
+        .iter()
+        .filter(|event| {
+            event["operation"] == "TERMINAL_PERSISTENCE" && event["kind"] == "BACKGROUND"
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(writes.len(), 2);
+    assert!(writes.iter().all(|event| event["parent_id"] == parent
+        && event["outcome"] == "SUCCESS"
+        && event["sql_count"].as_u64().unwrap() > 0));
+    assert_ne!(writes[0]["correlation_id"], writes[1]["correlation_id"]);
+}
+
+#[tokio::test]
 async fn repository_writer_persists_v18_and_preserves_idempotency() {
     let database = TestDatabase::new_sqlite_default("v18-writer-repository.sqlite").await;
     seed_terminal_input_identities(&database).await;
@@ -1539,8 +1576,10 @@ async fn model_diagnostics_context_bytes_are_reserved_by_writer_admission() {
     assert!(writer.close_and_drain().await.completed);
 }
 
-#[derive(Default)]
-struct UserAccountSink(std::sync::Mutex<Vec<RequestRecordPersistedContext>>);
+struct UserAccountSink(
+    std::sync::Mutex<Vec<RequestRecordPersistedContext>>,
+    Arc<cyder_database::runtime::DatabaseRuntime>,
+);
 
 #[async_trait::async_trait]
 impl RequestRecordPersistedSink for UserAccountSink {
@@ -1548,6 +1587,19 @@ impl RequestRecordPersistedSink for UserAccountSink {
         &self,
         context: RequestRecordPersistedContext,
     ) -> Result<(), RequestRecordPersistedSinkError> {
+        for kind in ["VALUATION", "WALLET_DEBIT"] {
+            assert!(
+                cyder_database::query_v2::QueryV2Repository::load_usd_projection(
+                    &self.1,
+                    context.request_record_id,
+                    kind,
+                )
+                .await
+                .unwrap()
+                .is_some(),
+                "USD must be committed before any notification"
+            );
+        }
         self.0.lock().unwrap().push(context);
         Ok(())
     }
@@ -1634,7 +1686,10 @@ async fn sensitive_content_v20_writer_reserves_summary_rolls_back_faults_and_not
     );
     let exact_bytes = input.canonical_size_bytes();
     assert!(exact_bytes > base_bytes);
-    let sink = Arc::new(UserAccountSink::default());
+    let sink = Arc::new(UserAccountSink(
+        std::sync::Mutex::new(Vec::new()),
+        database.runtime(),
+    ));
     let budget_writer = EvidenceWriter::with_config_and_sink(
         database.runtime(),
         EvidenceWriterConfig {

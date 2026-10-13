@@ -36,7 +36,6 @@ export const managementPageOperations: Readonly<Partial<Record<RouteName, UserOp
   [RouteName.OperationsEvents]: "OPERATIONS_READ",
   [RouteName.OperationsEventDetail]: "OPERATIONS_READ",
   [RouteName.ProviderRuntime]: "OPERATIONS_READ",
-  [RouteName.Cost]: "OPERATIONS_READ",
   [RouteName.Provider]: "PROVIDER_MANAGEMENT",
   [RouteName.ProviderNew]: "PROVIDER_MANAGEMENT",
   [RouteName.ProviderEdit]: "PROVIDER_MANAGEMENT",

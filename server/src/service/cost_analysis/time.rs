@@ -116,7 +116,7 @@ pub(crate) fn plan_cost_analysis_buckets(
     let first = timezone
         .timestamp_millis_opt(range.start_time)
         .single()
-        .ok_or(CostAnalysisError::ProjectionIntegrity)?;
+        .ok_or(CostAnalysisError::InvalidInterval)?;
     let mut boundaries = match granularity {
         CostAnalysisBucketGranularity::Minute | CostAnalysisBucketGranularity::Hour => {
             let local = first.naive_local();
@@ -130,7 +130,7 @@ pub(crate) fn plan_cost_analysis_buckets(
                     .and_then(|value| value.with_second(0))
                     .and_then(|value| value.with_nanosecond(0))
             }
-            .ok_or(CostAnalysisError::ProjectionIntegrity)?;
+            .ok_or(CostAnalysisError::InvalidInterval)?;
             let anchor = resolve_boundary_at_or_before(timezone, floor, range.start_time)?;
             let step_ms = if granularity == CostAnalysisBucketGranularity::Minute {
                 60_000
@@ -144,7 +144,7 @@ pub(crate) fn plan_cost_analysis_buckets(
         }
         CostAnalysisBucketGranularity::Month => {
             let month = NaiveDate::from_ymd_opt(first.year(), first.month(), 1)
-                .ok_or(CostAnalysisError::ProjectionIntegrity)?;
+                .ok_or(CostAnalysisError::InvalidInterval)?;
             calendar_boundaries(timezone, month, range.end_time, true)?
         }
     };
@@ -152,13 +152,13 @@ pub(crate) fn plan_cost_analysis_buckets(
         .first()
         .is_some_and(|boundary| *boundary > range.start_time)
     {
-        return Err(CostAnalysisError::ProjectionIntegrity);
+        return Err(CostAnalysisError::InvalidInterval);
     }
     if boundaries
         .last()
         .is_none_or(|boundary| *boundary < range.end_time)
     {
-        return Err(CostAnalysisError::ProjectionIntegrity);
+        return Err(CostAnalysisError::InvalidInterval);
     }
     let mut buckets = Vec::new();
     for pair in boundaries.windows(2) {
@@ -173,11 +173,11 @@ pub(crate) fn plan_cost_analysis_buckets(
         let local_start = timezone
             .timestamp_millis_opt(bucket_start_ms)
             .single()
-            .ok_or(CostAnalysisError::ProjectionIntegrity)?;
+            .ok_or(CostAnalysisError::InvalidInterval)?;
         let local_end = timezone
             .timestamp_millis_opt(bucket_end_ms)
             .single()
-            .ok_or(CostAnalysisError::ProjectionIntegrity)?;
+            .ok_or(CostAnalysisError::InvalidInterval)?;
         buckets.push(CostAnalysisBucket {
             bucket_start_ms,
             bucket_end_ms,
@@ -208,9 +208,9 @@ fn resolve_boundary_at_or_before(
                 .filter(|candidate| *candidate <= timestamp_ms)
                 .max()
                 .or_else(|| Some(first.timestamp_millis().min(second.timestamp_millis())))
-                .ok_or(CostAnalysisError::ProjectionIntegrity)
+                .ok_or(CostAnalysisError::InvalidInterval)
         }
-        LocalResult::None => Err(CostAnalysisError::ProjectionIntegrity),
+        LocalResult::None => Err(CostAnalysisError::InvalidInterval),
     }
 }
 
@@ -225,7 +225,7 @@ fn fixed_boundaries(
             .last()
             .copied()
             .and_then(|value| value.checked_add(step_ms))
-            .ok_or(CostAnalysisError::ProjectionIntegrity)?;
+            .ok_or(CostAnalysisError::InvalidInterval)?;
         boundaries.push(next);
         if boundaries.len() > MAX_BUCKETS + 1 {
             return Err(CostAnalysisError::QueryScopeTooLarge);
@@ -244,7 +244,7 @@ fn calendar_boundaries(
     loop {
         let local = date
             .and_hms_opt(0, 0, 0)
-            .ok_or(CostAnalysisError::ProjectionIntegrity)?;
+            .ok_or(CostAnalysisError::InvalidInterval)?;
         let boundary = match timezone.from_local_datetime(&local) {
             LocalResult::Single(value) => value.timestamp_millis(),
             LocalResult::Ambiguous(first, second) => {
@@ -255,7 +255,7 @@ fn calendar_boundaries(
                 loop {
                     candidate = candidate
                         .checked_add_signed(Duration::minutes(1))
-                        .ok_or(CostAnalysisError::ProjectionIntegrity)?;
+                        .ok_or(CostAnalysisError::InvalidInterval)?;
                     match timezone.from_local_datetime(&candidate) {
                         LocalResult::Single(value) => break value.timestamp_millis(),
                         LocalResult::Ambiguous(first, second) => {
@@ -282,7 +282,7 @@ fn calendar_boundaries(
         } else {
             date.succ_opt()
         }
-        .ok_or(CostAnalysisError::ProjectionIntegrity)?;
+        .ok_or(CostAnalysisError::InvalidInterval)?;
     }
     Ok(boundaries)
 }

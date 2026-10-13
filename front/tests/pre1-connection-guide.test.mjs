@@ -80,23 +80,30 @@ test("verification blocks opening, code, copy and selection changes", async () =
 test("permission, model, Provider and logical version changes clear old capabilities until an explicit retry", async () => {
   for (const key of ["group_access", "physical_model", "provider", "logical_model"]) {
     const h = harness(); await ready(h); h.controller.selectLanguage("python"); h.controller.selectStream(true);
-    const work = h.controller.poll(), changed = data(); changed.versions[key] = "99";
+    const work = h.controller.load(), changed = data(); changed.versions[key] = "99";
     h.requests.at(-1).work.resolve(changed); await work;
     assert.equal(h.controller.state.error, "changed"); assert.equal(h.controller.state.connection, null); assert.equal(h.controller.state.language, "curl"); assert.equal(h.controller.state.stream, false); assert.equal(h.controller.example(), null);
-    await h.controller.poll(); assert.equal(h.requests.length, 2);
     const retry = h.controller.load(); h.requests.at(-1).work.resolve(changed); await retry; assert.ok(h.controller.example());
   }
 });
 
 test("a removed operation or changed shape capability clears executable text", async () => {
-  const h = harness(); await ready(h); const work = h.controller.poll(); const changed = data(); changed.cells = changed.cells.filter((c) => c.protocol !== "RESPONSES");
+  const h = harness(); await ready(h); const work = h.controller.load(); const changed = data(); changed.cells = changed.cells.filter((c) => c.protocol !== "RESPONSES");
   h.requests.at(-1).work.resolve(changed); await work; assert.equal(h.controller.state.error, "changed"); assert.equal(h.controller.example(), null);
 });
 
-test("unchanged polling updates admission time and retains language, cell and mode", async () => {
+test("explicit refresh updates admission time and retains language, cell and mode", async () => {
   const h = harness(); await ready(h); h.controller.selectCell("RESPONSES:CONVERSATION"); h.controller.selectLanguage("python"); h.controller.selectStream(true);
-  const work = h.controller.poll(), current = data(); current.as_of_ms = 200; assert.equal(h.controller.example(), null); h.requests.at(-1).work.resolve(current); await work;
+  const work = h.controller.load(), current = data(); current.as_of_ms = 200; assert.equal(h.controller.example(), null); h.requests.at(-1).work.resolve(current); await work;
   assert.equal(h.controller.state.connection.as_of_ms, 200); assert.equal(h.controller.state.language, "python"); assert.equal(h.controller.state.stream, true); assert.equal(h.controller.state.cellKey, "RESPONSES:CONVERSATION");
+});
+
+test("opening and manually refreshing a connection reject duplicate in-flight reads",async()=>{
+  const h=harness(),opened=h.controller.open(names,names[0].name);
+  await h.controller.open(names,names[0].name);await h.controller.load();assert.equal(h.requests.length,1);
+  h.requests[0].work.resolve(data());await opened;
+  const refresh=h.controller.load();await h.controller.load();assert.equal(h.requests.length,2);assert.equal(h.controller.state.loading,true);
+  h.requests[1].work.resolve(data());await refresh;assert.equal(h.controller.state.loading,false);
 });
 
 test("missing, empty, wrong-name and newer-format results expose no example or private error", async () => {
@@ -129,7 +136,7 @@ test("copy completion after language, name or account change cannot publish old 
 test("hidden pause cancels in-flight reads and resumes with a current lookup", async () => {
   const h = harness(); await ready(h); const work = h.controller.load(); h.controller.pause(); assert.equal(h.requests.at(-1).signal.aborted, true); assert.equal(h.controller.example(), null);
   h.requests.at(-1).work.resolve(data()); await work; assert.equal(h.controller.state.connection, null);
-  const resume = h.controller.poll(); h.requests.at(-1).work.resolve(data()); await resume; assert.ok(h.controller.example());
+  const resume = h.controller.load(); h.requests.at(-1).work.resolve(data()); await resume; assert.ok(h.controller.example());
 });
 
 test("unsupported route contracts and empty shapes have a safe unavailable state", async () => {
@@ -146,5 +153,6 @@ test("all four card/table name lists use shared controls and a text-only scoped 
   assert.match(guide, /<DialogTitle>/); assert.match(guide, /<SelectGroup>/); assert.match(guide, /<TabsList>/); assert.match(guide, /<TabsContent/);
   assert.match(guide, /overflow-auto/); assert.match(guide, /data-connection-copy/); assert.match(guide, /onAccountScopeChange\(close\)/);
   assert.doesNotMatch(guide, /v-html|eval\(|new Function|fetch\(/); assert.match(guide, /origin: \(\) => window.location.origin/);
-  assert.match(guide, /timer === null/);
+  assert.doesNotMatch(guide, /setInterval|setTimeout|visibilitychange/);
+  assert.match(guide, /data-connection-refresh/);
 });

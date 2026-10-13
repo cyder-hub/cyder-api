@@ -38,6 +38,10 @@ pub enum RequestRecordReadError {
     Persistence(#[from] PersistenceError),
     #[error("RequestRecord read input is invalid")]
     InvalidInput(Option<String>),
+    #[error("RequestRecord query capacity exceeded")]
+    QueryBusy,
+    #[error("RequestRecord query timed out")]
+    QueryTimeout,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -334,6 +338,47 @@ impl RequestRecordReadService {
         &self,
         input: RequestRecordListInput,
     ) -> Result<RequestRecordListView, RequestRecordReadError> {
+        let filters = &input.filters;
+        let kinds = [
+            filters.user_id.is_some(),
+            filters.api_key_id.is_some(),
+            filters.provider_id.is_some(),
+            filters.model_id.is_some(),
+            filters.logical_model_id.is_some(),
+            filters.status.is_some(),
+            filters.operation.is_some(),
+            filters.received_at_from.is_some(),
+            filters.received_at_to.is_some(),
+            filters.group.is_some(),
+            filters.source.is_some(),
+            filters.failure_category.is_some(),
+            input.cursor.is_some(),
+        ]
+        .into_iter()
+        .enumerate()
+        .fold(0_u32, |mask, (index, present)| {
+            mask | (u32::from(present) << index)
+        });
+        crate::service::performance_log::trace::describe_query(
+            filters
+                .received_at_to
+                .zip(filters.received_at_from)
+                .and_then(|(end, start)| end.checked_sub(start))
+                .and_then(|span| u64::try_from(span).ok()),
+            kinds,
+            u32::try_from(input.page_size.or(input.limit).unwrap_or(50)).ok(),
+        );
+        let result = Box::pin(self.list_inner(input)).await;
+        if let Ok(view) = &result {
+            crate::service::performance_log::trace::describe_rows(view.items.len() as u64);
+        }
+        result
+    }
+
+    async fn list_inner(
+        &self,
+        input: RequestRecordListInput,
+    ) -> Result<RequestRecordListView, RequestRecordReadError> {
         if input.filters.has_unsupported_filter() {
             return Err(RequestRecordReadError::InvalidInput(Some(
                 "the requested legacy record filter is not part of the R10.2 query contract".into(),
@@ -424,51 +469,59 @@ impl RequestRecordReadService {
         &self,
         request_id: &str,
     ) -> Result<RequestRecordDetailView, RequestRecordReadError> {
-        let request = QueryV2Repository::get_request(&self.database, request_id.to_owned()).await?;
-        let (
-            usage_quantities,
-            image_results,
-            cost_components,
-            cost_lines,
-            credit_settlement,
-            wallet_debit,
-            valuation_usd,
-            wallet_usd,
-            diagnostics,
-            sensitive_content,
-        ) = tokio::try_join!(
-            QueryV2Repository::load_usage_quantities(&self.database, request.record_id),
-            QueryV2Repository::load_image_results(&self.database, request.record_id),
-            QueryV2Repository::load_cost_components(&self.database, request.record_id),
-            QueryV2Repository::load_cost_lines(&self.database, request.record_id),
-            QueryV2Repository::load_credit_settlement(&self.database, request.record_id),
-            QueryV2Repository::load_wallet_debit(&self.database, request.record_id),
-            QueryV2Repository::load_usd_projection(&self.database, request.record_id, "VALUATION"),
-            QueryV2Repository::load_usd_projection(
-                &self.database,
-                request.record_id,
-                "WALLET_DEBIT"
-            ),
-            QueryV2Repository::load_diagnostics(&self.database, request.record_id),
-            crate::service::request_evidence::sensitive_content::load_summary(
-                &self.database,
-                request_id.to_owned()
-            ),
-        )?;
-        let mut projected = self.with_user_attribution(vec![request]).await?;
-        Ok(RequestRecordDetailView {
-            request: projected.remove(0),
-            usage_quantities,
-            image_results,
-            cost_components,
-            cost_lines,
-            credit_settlement,
-            wallet_debit,
-            valuation_usd,
-            wallet_usd,
-            diagnostics,
-            sensitive_content,
+        Box::pin(async move {
+            let request =
+                QueryV2Repository::get_request(&self.database, request_id.to_owned()).await?;
+            let (
+                usage_quantities,
+                image_results,
+                cost_components,
+                cost_lines,
+                credit_settlement,
+                wallet_debit,
+                valuation_usd,
+                wallet_usd,
+                diagnostics,
+                sensitive_content,
+            ) = tokio::try_join!(
+                QueryV2Repository::load_usage_quantities(&self.database, request.record_id),
+                QueryV2Repository::load_image_results(&self.database, request.record_id),
+                QueryV2Repository::load_cost_components(&self.database, request.record_id),
+                QueryV2Repository::load_cost_lines(&self.database, request.record_id),
+                QueryV2Repository::load_credit_settlement(&self.database, request.record_id),
+                QueryV2Repository::load_wallet_debit(&self.database, request.record_id),
+                QueryV2Repository::load_usd_projection(
+                    &self.database,
+                    request.record_id,
+                    "VALUATION"
+                ),
+                QueryV2Repository::load_usd_projection(
+                    &self.database,
+                    request.record_id,
+                    "WALLET_DEBIT"
+                ),
+                QueryV2Repository::load_diagnostics(&self.database, request.record_id),
+                crate::service::request_evidence::sensitive_content::load_summary(
+                    &self.database,
+                    request_id.to_owned()
+                ),
+            )?;
+            let mut projected = self.with_user_attribution(vec![request]).await?;
+            Ok(RequestRecordDetailView {
+                request: projected.remove(0),
+                usage_quantities,
+                image_results,
+                cost_components,
+                cost_lines,
+                credit_settlement,
+                wallet_debit,
+                valuation_usd,
+                wallet_usd,
+                diagnostics,
+                sensitive_content,
+            })
         })
+        .await
     }
 
     pub(crate) async fn diagnostics(

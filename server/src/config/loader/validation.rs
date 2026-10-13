@@ -36,17 +36,27 @@ pub(super) fn validate_final_config(
     check(
         &mut diagnostics,
         Some("timezone"),
-        final_config.validate_cost_analysis(),
+        final_config.validate_timezone(),
     );
     check(
         &mut diagnostics,
-        Some("metrics.rollup_bucket_seconds"),
+        Some("metrics.provider_runtime_default_window_seconds"),
         final_config.metrics.validate(),
     );
     check(
         &mut diagnostics,
         Some("prometheus"),
         final_config.prometheus.validate(),
+    );
+    check(
+        &mut diagnostics,
+        Some("performance_log"),
+        final_config.performance_log.validate(),
+    );
+    check(
+        &mut diagnostics,
+        Some("query_read"),
+        final_config.query_read.validate(),
     );
     check(
         &mut diagnostics,

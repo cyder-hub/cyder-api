@@ -18,10 +18,8 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
-use cost_analysis::create_cost_analysis_router;
 use fx_rate::create_fx_rate_router;
 use logical_model::create_logical_model_router;
-use metrics::create_metrics_router;
 use model::create_model_controller_router;
 use model_diagnostics::create_model_diagnostics_router;
 use portable_config::create_portable_config_router;
@@ -52,17 +50,17 @@ use web_auth as auth;
 mod error;
 pub mod management_permissions;
 mod me;
-mod metrics;
 pub(crate) mod web_auth;
 
 mod account_balance;
-mod cost_analysis;
 mod fx_rate;
 mod logical_model;
 mod model;
 mod model_diagnostics;
 mod operation_audit;
 mod operations;
+mod performance;
+mod performance_logs;
 mod portable_config;
 mod price_simulation;
 mod pricing_adjustment;
@@ -132,13 +130,13 @@ pub(crate) fn create_web_router_with_public_dir(
         .merge(create_request_record_router())
         .merge(operation_audit::create_operation_audit_router())
         .merge(operations::create_operations_router())
-        .merge(create_cost_analysis_router())
         .merge(create_user_router())
         .merge(create_user_group_router())
         .merge(create_user_key_policy_router())
         .merge(create_fx_rate_router())
         .merge(create_provider_router())
         .merge(create_provider_runtime_router())
+        .merge(performance_logs::router())
         .merge(create_portable_config_router())
         .merge(create_rate_card_router())
         .merge(price_simulation::create_price_simulation_router())
@@ -148,7 +146,6 @@ pub(crate) fn create_web_router_with_public_dir(
         .merge(create_model_controller_router())
         .merge(create_model_diagnostics_router())
         .merge(create_request_patch_router())
-        .merge(create_metrics_router())
         .merge(create_stat_router())
         .merge(create_statistics_router())
         .layer(middleware::from_fn_with_state(
@@ -165,7 +162,11 @@ pub(crate) fn create_web_router_with_public_dir(
         ));
     let api_router = create_state_router()
         .merge(create_system_router())
-        .merge(authenticated_api);
+        .merge(authenticated_api)
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&app_state),
+            performance::middleware,
+        ));
     create_state_router()
         .nest("/api", api_router)
         .merge(app_router)
@@ -220,7 +221,6 @@ pub(crate) fn create_manager_router_with_public_dir(
         "/api",
         create_state_router()
             .merge(create_request_record_router())
-            .merge(create_cost_analysis_router())
             .merge(create_user_router())
             .merge(create_user_group_router())
             .merge(create_user_key_policy_router())
@@ -236,28 +236,32 @@ pub(crate) fn create_manager_router_with_public_dir(
             .merge(create_model_controller_router())
             .merge(create_model_diagnostics_router())
             .merge(create_request_patch_router())
-            .merge(create_metrics_router())
             .merge(create_stat_router())
             .merge(create_statistics_router())
             .layer(middleware::from_fn_with_state(
-                app_state,
+                Arc::clone(&app_state),
                 authorization_access_middleware,
             ))
             .merge(auth_router),
     );
 
-    create_state_router().nest(
-        "/manager",
-        create_state_router()
-            .merge(api_router)
-            .merge(ui_router)
-            .fallback(handle_404)
-            .layer(middleware::from_fn_with_state(
-                client_identity_resolver,
-                manager_client_identity_middleware,
-            ))
-            .layer(middleware::from_fn(manager_web_security_middleware)),
-    )
+    create_state_router()
+        .nest(
+            "/manager",
+            create_state_router()
+                .merge(api_router)
+                .merge(ui_router)
+                .fallback(handle_404)
+                .layer(middleware::from_fn_with_state(
+                    client_identity_resolver,
+                    manager_client_identity_middleware,
+                ))
+                .layer(middleware::from_fn(manager_web_security_middleware)),
+        )
+        .layer(middleware::from_fn_with_state(
+            app_state,
+            performance::middleware,
+        ))
 }
 
 pub async fn handle_404() -> impl IntoResponse {

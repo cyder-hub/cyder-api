@@ -32,11 +32,7 @@ export interface SelfHomeStatistics {
   today_start_ms: number;
   today_end_ms: number;
   granularity: "FIVE_MINUTE";
-  projection: {
-    mode: "READY" | "BUILDING" | "LAGGING";
-    last_success_at: number | null;
-    data_updated_at: number | null;
-  };
+  query_complete: boolean;
   lifetime: SelfHomeTotals;
   today: SelfHomeTotals;
   trend: Array<{

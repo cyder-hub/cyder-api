@@ -356,7 +356,11 @@ async fn r105_r109_xai_image_tool_multiple_calls_and_no_call_have_distinct_facts
                 .any(|quantity| quantity.component_ordinal == 2
                     && quantity.measure == "IMAGE"
                     && quantity.direction == "OUTPUT"
-                    && quantity.quantity == Some(expected as i64)),
+                    && quantity
+                        .quantity
+                        .as_deref()
+                        .map(|v| v.parse::<i64>().unwrap())
+                        == Some(expected as i64)),
             "{quantities:?}"
         );
         assert_eq!(upstream.requests().await.len(), 1);
@@ -532,13 +536,6 @@ async fn r105_r109_xai_image_tool_client_cancel_keeps_frozen_dispatch_identity()
     assert_eq!(components.len(), 2);
     assert_eq!(components[1].model_id, tool_id);
     assert_eq!(upstream.requests().await.len(), 1);
-    let pending = StatisticsRepository::pending_items(fixture.database(), 5_000)
-        .await
-        .unwrap();
-    if !pending.is_empty() {
-        let result = fixture.app_state.metrics().tick_statistics_worker().await;
-        assert_eq!(result.failed, 0);
-    }
     let end_ms = chrono::Utc::now().timestamp_millis();
     let tokens = fixture
         .app_state

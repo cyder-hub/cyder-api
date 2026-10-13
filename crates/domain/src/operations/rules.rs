@@ -77,6 +77,24 @@ pub struct EventKey {
     pub scope: EventScope,
 }
 impl EventKey {
+    /// Kept decodable for saved settings/history; never evaluated or sent.
+    pub const fn is_retired(self) -> bool {
+        matches!(
+            (self.rule, self.scope),
+            (
+                RuleKind::OwnerFailure | RuleKind::PersistentBacklog,
+                EventScope::Owner {
+                    owner: OperationsOwner::MetricsReconciliation
+                        | OperationsOwner::CostAnalysisReconciliation
+                }
+            ) | (
+                RuleKind::CostCompleteness,
+                EventScope::CostGap {
+                    category: CostGapKind::PendingProjection
+                }
+            )
+        )
+    }
     pub fn validate(self) -> Result<(), OperationsError> {
         let valid = matches!(
             (self.rule, self.scope),
@@ -100,12 +118,13 @@ impl EventKey {
     }
     /// Delivery failures remain read projections; never notify recursively.
     pub const fn permits_notification(self) -> bool {
-        !matches!(
-            self.scope,
-            EventScope::Owner {
-                owner: OperationsOwner::OpsNotificationDelivery
-            }
-        )
+        !self.is_retired()
+            && !matches!(
+                self.scope,
+                EventScope::Owner {
+                    owner: OperationsOwner::OpsNotificationDelivery
+                }
+            )
     }
 }
 
@@ -308,6 +327,18 @@ impl RuleConfig {
         }
         Ok(())
     }
+}
+
+/// Existing retired payloads remain editable alongside live rules. A retired
+/// key cannot be newly configured or move from disabled to enabled.
+pub fn preserves_retired_rules(current: &[RuleConfig], candidate: &[RuleConfig]) -> bool {
+    candidate.iter().all(|rule| {
+        !rule.key().is_retired()
+            || current
+                .iter()
+                .find(|old| old.key() == rule.key())
+                .is_some_and(|old| old.enabled || !rule.enabled)
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

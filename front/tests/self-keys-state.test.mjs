@@ -64,7 +64,7 @@ test("the self Key page keeps plaintext in a live dialog and clears it on naviga
   ]);
   assert.match(router, /name: RouteName.SelfKeys[\s\S]*account-key\/SelfKeyPage\.vue/);
   assert.match(page, /onAccountScopeChange\(clearSensitive\)/);
-  assert.match(page, /if \(state\.pending\) clearSensitive\(\)/);
+  assert.match(page, /if \(state\.pending\)[\s\S]*secret\.clear\(\)/);
   assert.match(page, /onBeforeRouteLeave\(\(\) => \{ clearSensitive\(\)/);
   assert.match(page, /const secret = createEphemeralKeySecret\(\)/);
   assert.match(page, /<Dialog :open="issued !== null"/);

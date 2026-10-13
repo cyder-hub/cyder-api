@@ -35,7 +35,6 @@ const disableOpen = ref(false);
 const passwordOpen = ref(false);
 const logoutAllOpen = ref(false);
 const setupDrawer = ref<InstanceType<typeof TotpSetupDrawer> | null>(null);
-let statusReloadPending = false;
 let disposed = false;
 const generation = currentAccountGeneration();
 const current = () => !disposed && generation === currentAccountGeneration() && !accountVerificationState().pending;
@@ -63,10 +62,7 @@ const enabledAt = computed(() => {
 
 const loadStatus = async () => {
   if (!current()) return;
-  if (isLoading.value) {
-    statusReloadPending = true;
-    return;
-  }
+  if (isLoading.value) return;
   isLoading.value = true;
   loadError.value = false;
   try {
@@ -80,10 +76,6 @@ const loadStatus = async () => {
     if (current()) { loadError.value = true; authStore.setTotpState("unavailable"); }
   } finally {
     isLoading.value = false;
-    if (statusReloadPending && current()) {
-      statusReloadPending = false;
-      void loadStatus();
-    }
   }
 };
 
@@ -110,19 +102,6 @@ watch(
     status.value = reconcileUserTotpStatus(state, status.value);
   },
 );
-watch(
-  () => authStore.accessToken,
-  (accessToken, previousAccessToken) => {
-    if (
-      accessToken &&
-      previousAccessToken &&
-      accessToken !== previousAccessToken
-    ) {
-      void loadStatus();
-    }
-  },
-);
-
 onMounted(loadStatus);
 const closeSecurity = () => {
   setupDrawer.value?.reset();

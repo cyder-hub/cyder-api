@@ -34,11 +34,11 @@ test("home presentation keeps unknown distinct from zero and formats only one wa
   assert.equal(walletText(known), "CNY 0.000000000001");
 });
 
-test("five-minute trend follows the returned today window and hides rebuild zeroes", () => {
+test("five-minute trend follows the returned today window and preserves real zeroes", () => {
   const a = totals(0, null, null, null);
   const b = totals(1, "2", "3", "0.5");
   const page = {
-    projection: { mode: "READY" },
+    query_complete: true,
     today_start_ms: 86_400_000,
     today_end_ms: 87_000_000,
     trend: [
@@ -49,7 +49,7 @@ test("five-minute trend follows the returned today window and hides rebuild zero
   assert.deepEqual(selfTrendSeries(page, "REQUESTS"), [0, 1]);
   assert.deepEqual(selfTrendSeries(page, "TOKENS"), [null, 5]);
   assert.deepEqual(selfTrendSeries(page, "WALLET"), [null, 0.5]);
-  assert.deepEqual(selfTrendSeries({ ...page, projection: { mode: "BUILDING" } }, "REQUESTS"), [null, null]);
+  assert.deepEqual(selfTrendSeries(page, "REQUESTS"), [0, 1]);
 });
 
 test("personal home service and dev proxy stay under current routes", async () => {
@@ -69,7 +69,7 @@ test("account switching clears home data and discards an old request", async () 
     readFile(new URL("../src/pages/account-home/SelfHomePage.vue", import.meta.url), "utf8"),
     readFile(new URL("../src/App.vue", import.meta.url), "utf8"),
   ]);
-  assert.match(page, /onAccountScopeChange\(\(\) => \{\s*stopPoll\(\);\s*overview\.value = null;\s*statistics\.value = null;/);
+  assert.match(page, /onAccountScopeChange\(\(\) => \{\s*pause\(\);\s*overview\.value = null;\s*statistics\.value = null;/);
   assert.match(page, /current\.signal\.aborted \|\| controller !== current/);
   assert.match(page, /document\.visibilityState !== "visible"/);
   assert.match(app, /:key="accountGeneration"/);

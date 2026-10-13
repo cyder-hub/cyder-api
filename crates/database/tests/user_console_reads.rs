@@ -10,7 +10,7 @@ use cyder_database::{
     catalog_v2::CatalogV2Repository,
     query_v2::{QueryV2Repository, UserRequestFiltersV1},
     startup::StartupDatabaseConnection,
-    statistics::{StatisticsBucketRange, StatisticsMoneyKind, StatisticsRepository},
+    statistics::{StatisticsBucketRange, StatisticsRepository},
     user::{CreateUserKeyInput, UserKeyRepository},
     user_auth::{CreateAuthenticatedUserInput, UserAuthRepository},
     user_group::{GroupDraft, UserGroupRepository},
@@ -216,7 +216,7 @@ async fn assert_user_request_reads(database: &TestDatabase) {
         "00000000-0000-0000-0000-000000001001"
     );
     assert_eq!(a_page.items[0].api_key_name, "a-key");
-    assert_eq!(a_page.items[0].known_input_tokens, Some(15));
+    assert_eq!(a_page.items[0].known_input_tokens, Some("15".into()));
     assert_eq!(a_page.items[0].wallet_debit_delta_picos, Some(-100));
     assert_eq!(
         a_page.items[0].wallet_debit_currency.as_deref(),
@@ -523,28 +523,7 @@ async fn assert_user_request_reads(database: &TestDatabase) {
     }
     database.execute_batch(later_sql).await.unwrap();
 
-    // The Key and model are already revoked/deleted here. Retained facts must
-    // still project to their original User, including the actual wallet debit.
-    for record_id in [1001, 1002, 1003, 1004] {
-        StatisticsRepository::ingest_request_participation(
-            &runtime,
-            record_id,
-            130_000 + record_id,
-        )
-        .await
-        .unwrap();
-        StatisticsRepository::ingest_usage(&runtime, record_id, 140_000 + record_id)
-            .await
-            .unwrap();
-    }
-    StatisticsRepository::ingest_money_source(
-        &runtime,
-        1001,
-        StatisticsMoneyKind::WalletDebit,
-        150_001,
-    )
-    .await
-    .unwrap();
+    // Revoked/deleted current resources never reassign frozen facts.
     let buckets = vec![
         StatisticsBucketRange {
             start_ms: 0,
@@ -560,27 +539,27 @@ async fn assert_user_request_reads(database: &TestDatabase) {
         },
     ];
     let a_home =
-        StatisticsRepository::self_home(&runtime, a.user_id, "USD", 0, 180_000, buckets.clone())
+        StatisticsRepository::personal_facts_home(&runtime, a.user_id, 0, 180_000, buckets.clone())
             .await
             .unwrap();
-    let b_home = StatisticsRepository::self_home(&runtime, b.user_id, "CNY", 0, 180_000, buckets)
-        .await
-        .unwrap();
+    let b_home =
+        StatisticsRepository::personal_facts_home(&runtime, b.user_id, 0, 180_000, buckets)
+            .await
+            .unwrap();
     assert_eq!(a_home.lifetime.requests.total_count().unwrap(), 2);
     assert_eq!(b_home.lifetime.requests.total_count().unwrap(), 1);
     assert_eq!(a_home.today.requests.total_count().unwrap(), 2);
-    assert_eq!(a_home.today.usage.uncached_input.known_sum, 15);
-    assert_eq!(a_home.today.wallet.source_known_picos, 100);
-    assert_eq!(b_home.today.wallet.source_known_picos, 0);
-    assert_eq!(b_home.today.wallet_currency, "CNY");
+    assert_eq!(a_home.today.tokens.uncached_input.known_sum, 15);
+    assert_eq!(a_home.today.wallet.known_debit_picos, 100);
+    assert_eq!(b_home.today.wallet.known_debit_picos, 0);
+    assert_eq!(b_home.today.wallet.currency, Some(AccountCurrency::Cny));
     assert_eq!(a_home.trend[1].requests.total_count().unwrap(), 1);
     assert_eq!(a_home.trend[2].requests.total_count().unwrap(), 1);
-    assert_eq!(a_home.trend[2].wallet.source_known_picos, 100);
+    assert_eq!(a_home.trend[2].wallet.known_debit_picos, 100);
     assert_eq!(b_home.trend[1].requests.total_count().unwrap(), 1);
-    let next_day = StatisticsRepository::self_home(
+    let next_day = StatisticsRepository::personal_facts_home(
         &runtime,
         a.user_id,
-        "USD",
         86_400_000,
         86_580_000,
         vec![StatisticsBucketRange {
@@ -592,12 +571,11 @@ async fn assert_user_request_reads(database: &TestDatabase) {
     .unwrap();
     assert_eq!(next_day.lifetime.requests.total_count().unwrap(), 3);
     assert_eq!(next_day.today.requests.total_count().unwrap(), 1);
-    assert_eq!(next_day.today.wallet.source_known_picos, 0);
+    assert_eq!(next_day.today.wallet.known_debit_picos, 0);
     assert!(
-        StatisticsRepository::self_home(
+        StatisticsRepository::personal_facts_home(
             &runtime,
             0,
-            "USD",
             0,
             180_000,
             vec![StatisticsBucketRange {
@@ -608,37 +586,9 @@ async fn assert_user_request_reads(database: &TestDatabase) {
         .await
         .is_err()
     );
-    StatisticsRepository::start_full_rebuild(&runtime, 200_000)
-        .await
-        .unwrap();
-    assert_eq!(
-        StatisticsRepository::projection_status(&runtime)
-            .await
-            .unwrap()
-            .mode(),
-        "BUILDING"
-    );
-    let progress = StatisticsRepository::scan_rebuild_batch(&runtime, 500, 200_001)
-        .await
-        .unwrap();
-    assert_eq!(progress.scanned, 4);
-    for item in StatisticsRepository::pending_items(&runtime, 500)
-        .await
-        .unwrap()
-    {
-        StatisticsRepository::ingest_pending_item(&runtime, &item, 200_002)
-            .await
-            .unwrap();
-    }
-    assert!(
-        StatisticsRepository::complete_rebuild_if_drained(&runtime, 200_003)
-            .await
-            .unwrap()
-    );
-    let rebuilt = StatisticsRepository::self_home(
+    let rebuilt = StatisticsRepository::personal_facts_home(
         &runtime,
         a.user_id,
-        "USD",
         0,
         180_000,
         vec![StatisticsBucketRange {
@@ -649,7 +599,7 @@ async fn assert_user_request_reads(database: &TestDatabase) {
     .await
     .unwrap();
     assert_eq!(rebuilt.lifetime.requests.total_count().unwrap(), 2);
-    assert_eq!(rebuilt.today.wallet.source_known_picos, 100);
+    assert_eq!(rebuilt.today.wallet.known_debit_picos, 100);
 }
 
 #[tokio::test]

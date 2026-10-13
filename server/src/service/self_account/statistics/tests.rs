@@ -18,70 +18,75 @@ fn subject(user_id: i64, epoch: &str) -> SelfSubject {
 }
 
 #[test]
-fn cache_identity_contains_namespace_subject_epoch_exact_range_filters_and_both_pages() {
+fn independent_plans_bind_the_live_subject_and_preserve_exact_dimensions() {
     let owner = subject(10, "epoch-a");
     let timezone = StatisticsTimezone::parse("UTC").unwrap();
     let now = chrono::DateTime::parse_from_rfc3339("2026-10-02T09:00:00Z")
         .unwrap()
         .timestamp_millis();
     let input = || serde_json::from_value::<SelfStatisticsUsageInput>(json!({})).unwrap();
-    let key = |owner: &SelfSubject, input, timezone, now| {
-        SelfStatisticsPlan::resolve(owner, input, timezone, now)
+    let base = SelfStatisticsPlan::resolve(&owner, input(), timezone, now).unwrap();
+    assert_eq!(base.query.user_id, 10);
+    assert_eq!(
+        SelfStatisticsPlan::resolve(&subject(20, "epoch-a"), input(), timezone, now)
             .unwrap()
-            .1
-    };
-    let base = key(&owner, input(), timezone, now);
-    assert_ne!(base, key(&subject(20, "epoch-a"), input(), timezone, now));
-    assert_ne!(base, key(&subject(10, "epoch-b"), input(), timezone, now));
-    assert_ne!(base, key(&owner, input(), timezone, now + 1000));
+            .query
+            .user_id,
+        20
+    );
+    assert_eq!(
+        SelfStatisticsPlan::resolve(&subject(10, "epoch-b"), input(), timezone, now)
+            .unwrap()
+            .query
+            .user_id,
+        10
+    );
     assert_ne!(
-        base,
-        key(
+        SelfStatisticsPlan::resolve(&owner, input(), timezone, now + 1000)
+            .unwrap()
+            .range
+            .end_ms,
+        base.range.end_ms
+    );
+    assert_ne!(
+        SelfStatisticsPlan::resolve(
             &owner,
             input(),
             StatisticsTimezone::parse("Asia/Shanghai").unwrap(),
             now
         )
-    );
-    for change in [
-        json!({"preset":"YESTERDAY"}),
-        json!({"physical_page":{"offset":1}}),
-        json!({"logical_page":{"limit":1}}),
-        json!({"filters":{"api_key_id":"50"}}),
-        json!({"filters":{"operation":"EMBEDDING"}}),
-        json!({"filters":{"model":{"kind":"PHYSICAL","id":"20"}}}),
-        json!({"filters":{"model":{"kind":"LOGICAL","id":"20"}}}),
-    ] {
-        assert_ne!(
-            base,
-            key(
-                &owner,
-                serde_json::from_value(change).unwrap(),
-                timezone,
-                now
-            )
-        );
-    }
-    let context: SelfStatisticsContextInput = serde_json::from_value(json!({})).unwrap();
-    assert_eq!(context.limit, 20);
-    let context_key = SelfStatisticsContextPlan::resolve(&owner, context, timezone, now)
         .unwrap()
-        .1;
-    assert_ne!(base, context_key);
-    for change in [
-        json!({"search":"old%_"}),
-        json!({"kind":"LOGICAL"}),
-        json!({"offset":1}),
-        json!({"limit":1}),
-    ] {
-        let plan = serde_json::from_value(change).unwrap();
-        assert_ne!(
-            context_key,
-            SelfStatisticsContextPlan::resolve(&owner, plan, timezone, now)
-                .unwrap()
-                .1
-        );
-    }
+        .range
+        .start_ms,
+        base.range.start_ms
+    );
+    let plan=SelfStatisticsPlan::resolve(&owner,serde_json::from_value(json!({"physical_page":{"offset":1},"logical_page":{"limit":1},"filters":{"api_key_id":"50","operation":"EMBEDDING","model":{"kind":"PHYSICAL","id":"20"}}})).unwrap(),timezone,now).unwrap();
+    assert_eq!(plan.query.user_id, 10);
+    assert_eq!(plan.query.physical_page.offset, 1);
+    assert_eq!(plan.query.logical_page.limit, 1);
+    assert_eq!(plan.query.filters.api_key_id, Some(50));
+    assert_eq!(
+        plan.query.filters.operation,
+        Some(RequestOperation::Embedding)
+    );
+    assert!(matches!(
+        plan.query.filters.model,
+        Some(SelfStatisticsModelFilter::Physical { id: 20 })
+    ));
+    let default: SelfStatisticsContextInput = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(default.limit, 20);
+    let context = SelfStatisticsContextPlan::resolve(
+        &owner,
+        serde_json::from_value(json!({"kind":"LOGICAL","search":"old%_","offset":1,"limit":1}))
+            .unwrap(),
+        timezone,
+        now,
+    )
+    .unwrap();
+    assert_eq!(context.query.user_id, 10);
+    assert_eq!(context.query.search, "old%_");
+    assert_eq!(context.query.page.offset, 1);
+    assert_eq!(context.query.page.limit, 1);
     assert!(
         serde_json::to_value(owner.view())
             .unwrap()

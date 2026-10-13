@@ -4,11 +4,11 @@ import type { BillingScene } from "./models";
 /** Self-only retained request evidence. These are not Manager record DTOs. */
 export interface SelfRecordUsage {
   completeness: string | null;
-  known_input_tokens: number | null;
-  known_cache_read_input_tokens: number | null;
-  known_output_tokens: number | null;
-  known_input_images: number | null;
-  known_output_images: number | null;
+  known_input_tokens: string | null;
+  known_cache_read_input_tokens: string | null;
+  known_output_tokens: string | null;
+  known_input_images: string | null;
+  known_output_images: string | null;
   unknown_quantity_count: number | null;
 }
 
@@ -71,7 +71,7 @@ export interface SelfRecordDetail {
     cache_kind: string;
     purpose: string;
     availability: string;
-    quantity: number | null;
+    quantity: string | null;
   }>;
   wallet_pricing_components: SelfWalletPricingComponent[];
 }

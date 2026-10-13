@@ -7,6 +7,17 @@ jwt_secret: REPLACE_WITH_RANDOM_JWT_SECRET
 db_url: postgres://cyder-api:4bd8ca6ed86c5b9e5e15d506f1a36c739cfc976e8d4be325@postgres:5432/cyder-api
 wallet:
   default_currency: USD # Change to CNY only for new wallets.
+query_read:
+  timeout_seconds: 300
+performance_log:
+  enabled: true
+  slow_request_ms: 1000
+  slow_database_ms: 200
+  rotate_size_mib: 64
+  retention_days: 30
+  max_total_size_mib: 1024
+  queue_capacity: 4096
+  flush_interval_ms: 1000
 redis:
   url: redis://default:f96d87fc99705ba647e3427dd5f3071e28a4f104a5603f87@redis:6379/0
   pool_size: 10

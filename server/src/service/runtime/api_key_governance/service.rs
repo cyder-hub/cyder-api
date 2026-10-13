@@ -256,7 +256,7 @@ impl RequestRecordPersistedSink for ApiKeyGovernanceService {
                     request_record_id = context.request_record_id,
                     api_key_id = context.api_key_id,
                 );
-                RequestRecordPersistedSinkError::IngestFailed
+                RequestRecordPersistedSinkError::StateSyncFailed
             })
     }
 }

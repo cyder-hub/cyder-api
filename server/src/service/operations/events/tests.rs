@@ -665,7 +665,6 @@ async fn real_app_state_composes_events_and_evaluation_without_new_worker() {
         CostGapKind::UnknownUsage,
         CostGapKind::MissingFx,
         CostGapKind::PendingSettlement,
-        CostGapKind::PendingProjection,
     ] {
         let snapshot = OperationsEvidenceRepository::cost_snapshot_with_budget(
             app.database(),
@@ -718,7 +717,10 @@ async fn real_app_state_composes_events_and_evaluation_without_new_worker() {
             .iter()
             .all(|h| h.stored.event.evidence().affected_count > 0)
     );
-    assert_eq!(app.task_supervision_snapshot().tasks.len(), 13);
+    assert_eq!(
+        app.task_supervision_snapshot().tasks.len(),
+        crate::service::lifecycle::TASK_COUNT
+    );
     assert!(receipt.evaluated > 0);
     let next = app.operations_events().tick(&app).await.unwrap();
     assert!(next.evaluated > 0);

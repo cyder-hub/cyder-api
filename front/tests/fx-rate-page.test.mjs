@@ -149,17 +149,16 @@ test("FX history is available from Settings while services and stale guards rema
   assert.match(page, /ensureFactVisible\(factId\)/);
   assert.match(page, /scrollIntoView/);
   assert.match(page, /<FxCurrentRatesPanel/);
-  assert.match(page, /<FxUsdBackfillPanel/);
+  assert.doesNotMatch(page, /FxUsdBackfillPanel/);
 });
 
 test("FX source display follows the latest immutable observation after automatic enable", async () => {
-  const [types, service, banner, facts, current, backfill] = await Promise.all([
+  const [types, service, banner, facts, current] = await Promise.all([
     readSource("src/services/types/fxRates.ts"),
     readSource("src/services/fxRates.ts"),
     readSource("src/pages/fx-rate/components/FxStatusBanner.vue"),
     readSource("src/pages/fx-rate/components/FxFactList.vue"),
     readSource("src/pages/fx-rate/components/FxCurrentRatesPanel.vue"),
-    readSource("src/pages/fx-rate/components/FxUsdBackfillPanel.vue"),
   ]);
   assert.match(types, /latest_source:\s*"ecb" \| "manual" \| null/);
   assert.doesNotMatch(types, /active_provider|pending_provider|manual_override/);
@@ -174,9 +173,6 @@ test("FX source display follows the latest immutable observation after automatic
   assert.match(current, /formatFxDecimal/);
   assert.match(current, /history/);
   assert.match(current, /data-fx-fact-link/);
-  assert.match(backfill, /getCostAnalysisUsdBackfillStatus/);
-  assert.match(backfill, /startCostAnalysisUsdBackfill/);
-  assert.match(backfill, /setTimeout/);
 });
 
 test("FX facts and command surfaces remain read-only, responsive, and free of arbitrary integration inputs", async () => {

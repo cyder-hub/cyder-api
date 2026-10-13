@@ -30,13 +30,15 @@ export function resolveStatisticsRange(
 export function getHomeStatistics(
   input: import("./types/operationsStatistics").OperationsHomeRequest,
   signal?: AbortSignal,
+  parent?: string,
 ): Promise<StatisticsPage> {
-  return request.post(`${BASE}/home`, input, { signal });
+  return request.post(`${BASE}/home`, input, { signal, _cyderPerformanceParent: parent });
 }
 
 export function getUsageStatistics(
   payload: StatisticsUsageRequest,
   signal?: AbortSignal,
+  parent?: string,
 ): Promise<StatisticsPage> {
-  return request.post(`${BASE}/usage`, payload, { signal });
+  return request.post(`${BASE}/usage`, payload, { signal, _cyderPerformanceParent: parent });
 }

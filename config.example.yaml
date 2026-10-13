@@ -26,36 +26,33 @@ wallet:
 # Field: max_body_size — Maximum downstream request body bytes
 max_body_size: 104857600
 metrics:
-  # Field: metrics.enabled — Enable persistent metrics processing
-  enabled: true
-  # Field: metrics.rollup_bucket_seconds — Metrics rollup bucket width; fixed at 60 seconds
-  rollup_bucket_seconds: 60
-  # Field: metrics.ingest_batch_size — Metrics ingest batch size
-  ingest_batch_size: 500
-  # Field: metrics.reconciliation_batch_size — Metrics reconciliation batch size
-  reconciliation_batch_size: 500
   # Field: metrics.provider_runtime_default_window_seconds — Default provider runtime window
   provider_runtime_default_window_seconds: 3600
-  # Field: metrics.request_record_query_fallback_enabled — Allow request-record query fallback
-  request_record_query_fallback_enabled: true
-  # Field: metrics.reconciliation_worker_interval_seconds — Metrics reconciliation interval
-  reconciliation_worker_interval_seconds: 60
-  # Field: metrics.reconciliation_worker_recent_window_seconds — Metrics recent reconciliation window
-  reconciliation_worker_recent_window_seconds: 3600
-  # Field: metrics.reconciliation_worker_safety_lag_seconds — Metrics reconciliation safety lag
-  reconciliation_worker_safety_lag_seconds: 5
 prometheus:
   # Field: prometheus.enabled — Enable current-process OpenMetrics
   enabled: false
   # Field: prometheus.secret — Optional dedicated metrics bearer secret
   secret: null
-cost_analysis:
-  # Field: cost_analysis.reconciliation_batch_size — Cost reconciliation batch size
-  reconciliation_batch_size: 500
-  # Field: cost_analysis.reconciliation_worker_interval_seconds — Cost reconciliation interval
-  reconciliation_worker_interval_seconds: 60
-  # Field: cost_analysis.reconciliation_safety_lag_seconds — Cost reconciliation safety lag
-  reconciliation_safety_lag_seconds: 5
+query_read:
+  # Field: query_read.timeout_seconds — Absolute interactive read budget in seconds, including admission, SQL, aggregation and response assembly; no result cache
+  timeout_seconds: 300
+performance_log:
+  # Field: performance_log.enabled — Enable bounded persistent performance JSONL collection
+  enabled: true
+  # Field: performance_log.slow_request_ms — Slow request threshold in monotonic milliseconds; independent of query timeout
+  slow_request_ms: 1000
+  # Field: performance_log.slow_database_ms — Slow database operation threshold in monotonic milliseconds
+  slow_database_ms: 200
+  # Field: performance_log.rotate_size_mib — File size rotation limit in MiB; also rotates at UTC day boundary
+  rotate_size_mib: 64
+  # Field: performance_log.retention_days — Delete oldest closed performance files after this many days
+  retention_days: 30
+  # Field: performance_log.max_total_size_mib — Total performance file limit in MiB; age and space limits apply independently
+  max_total_size_mib: 1024
+  # Field: performance_log.queue_capacity — Non-blocking queue capacity in 1..=65536 events; additionally bounded by bytes
+  queue_capacity: 4096
+  # Field: performance_log.flush_interval_ms — Writer flush interval in 1..=60000 milliseconds
+  flush_interval_ms: 1000
 evidence_writer:
   # Field: evidence_writer.queue_capacity — Evidence writer queue capacity
   queue_capacity: 256

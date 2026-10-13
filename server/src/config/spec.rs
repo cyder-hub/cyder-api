@@ -4,11 +4,11 @@ use serde::Serialize;
 use serde_yaml::{Mapping, Value};
 
 use super::{
-    CacheCatalogConfig, ClientIdentityConfig, CostAnalysisConfig, DatabaseIoConfig,
-    DeploymentConfig, DownstreamSecretMode, EvidenceWriterConfig, IdConfig, MetricsConfig,
-    OutboundHttpConfig, PrometheusConfig, ProxyRequestConfig, RedisConfig, RequestArtifactConfig,
-    RequestArtifactLocalBackendConfig, RequestArtifactS3BackendConfig, RuntimeStateConfig,
-    ShutdownConfig, WalletConfig, paths::ConfigPaths,
+    CacheCatalogConfig, ClientIdentityConfig, DatabaseIoConfig, DeploymentConfig,
+    DownstreamSecretMode, EvidenceWriterConfig, IdConfig, MetricsConfig, OutboundHttpConfig,
+    PerformanceLogConfig, PrometheusConfig, ProxyRequestConfig, QueryReadConfig, RedisConfig,
+    RequestArtifactConfig, RequestArtifactLocalBackendConfig, RequestArtifactS3BackendConfig,
+    RuntimeStateConfig, ShutdownConfig, WalletConfig, paths::ConfigPaths,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -282,38 +282,9 @@ provider!(
     WalletConfig::default().default_currency
 );
 provider!(default_max_body_size, 100_usize * 1024 * 1024);
-provider!(default_metrics_enabled, MetricsConfig::default().enabled);
-provider!(
-    default_metrics_rollup_bucket_seconds,
-    MetricsConfig::default().rollup_bucket_seconds
-);
-provider!(
-    default_metrics_ingest_batch_size,
-    MetricsConfig::default().ingest_batch_size
-);
-provider!(
-    default_metrics_reconciliation_batch_size,
-    MetricsConfig::default().reconciliation_batch_size
-);
 provider!(
     default_metrics_provider_runtime_default_window_seconds,
     MetricsConfig::default().provider_runtime_default_window_seconds
-);
-provider!(
-    default_metrics_request_record_query_fallback_enabled,
-    MetricsConfig::default().request_record_query_fallback_enabled
-);
-provider!(
-    default_metrics_reconciliation_worker_interval_seconds,
-    MetricsConfig::default().reconciliation_worker_interval_seconds
-);
-provider!(
-    default_metrics_reconciliation_worker_recent_window_seconds,
-    MetricsConfig::default().reconciliation_worker_recent_window_seconds
-);
-provider!(
-    default_metrics_reconciliation_worker_safety_lag_seconds,
-    MetricsConfig::default().reconciliation_worker_safety_lag_seconds
 );
 provider!(
     default_prometheus_enabled,
@@ -321,16 +292,40 @@ provider!(
 );
 provider!(default_prometheus_secret, Option::<String>::None);
 provider!(
-    default_cost_analysis_reconciliation_batch_size,
-    CostAnalysisConfig::default().reconciliation_batch_size
+    default_query_read_timeout_seconds,
+    QueryReadConfig::default().timeout_seconds
 );
 provider!(
-    default_cost_analysis_reconciliation_worker_interval_seconds,
-    CostAnalysisConfig::default().reconciliation_worker_interval_seconds
+    default_performance_log_enabled,
+    PerformanceLogConfig::default().enabled
 );
 provider!(
-    default_cost_analysis_reconciliation_safety_lag_seconds,
-    CostAnalysisConfig::default().reconciliation_safety_lag_seconds
+    default_performance_log_slow_request_ms,
+    PerformanceLogConfig::default().slow_request_ms
+);
+provider!(
+    default_performance_log_slow_database_ms,
+    PerformanceLogConfig::default().slow_database_ms
+);
+provider!(
+    default_performance_log_rotate_size_mib,
+    PerformanceLogConfig::default().rotate_size_mib
+);
+provider!(
+    default_performance_log_retention_days,
+    PerformanceLogConfig::default().retention_days
+);
+provider!(
+    default_performance_log_max_total_size_mib,
+    PerformanceLogConfig::default().max_total_size_mib
+);
+provider!(
+    default_performance_log_queue_capacity,
+    PerformanceLogConfig::default().queue_capacity
+);
+provider!(
+    default_performance_log_flush_interval_ms,
+    PerformanceLogConfig::default().flush_interval_ms
 );
 provider!(
     default_evidence_writer_queue_capacity,
@@ -749,46 +744,6 @@ static FIELDS: &[FieldSpec] = &[
         "Maximum downstream request body bytes"
     ),
     field!(
-        "metrics.enabled",
-        Some(default_metrics_enabled),
-        Code,
-        Public,
-        Optional,
-        Always,
-        None,
-        "Enable persistent metrics processing"
-    ),
-    field!(
-        "metrics.rollup_bucket_seconds",
-        Some(default_metrics_rollup_bucket_seconds),
-        Code,
-        Public,
-        Optional,
-        Always,
-        None,
-        "Metrics rollup bucket width; fixed at 60 seconds"
-    ),
-    field!(
-        "metrics.ingest_batch_size",
-        Some(default_metrics_ingest_batch_size),
-        Code,
-        Public,
-        Optional,
-        Always,
-        None,
-        "Metrics ingest batch size"
-    ),
-    field!(
-        "metrics.reconciliation_batch_size",
-        Some(default_metrics_reconciliation_batch_size),
-        Code,
-        Public,
-        Optional,
-        Always,
-        None,
-        "Metrics reconciliation batch size"
-    ),
-    field!(
         "metrics.provider_runtime_default_window_seconds",
         Some(default_metrics_provider_runtime_default_window_seconds),
         Code,
@@ -797,46 +752,6 @@ static FIELDS: &[FieldSpec] = &[
         Always,
         None,
         "Default provider runtime window"
-    ),
-    field!(
-        "metrics.request_record_query_fallback_enabled",
-        Some(default_metrics_request_record_query_fallback_enabled),
-        Code,
-        Public,
-        Optional,
-        Always,
-        None,
-        "Allow request-record query fallback"
-    ),
-    field!(
-        "metrics.reconciliation_worker_interval_seconds",
-        Some(default_metrics_reconciliation_worker_interval_seconds),
-        Code,
-        Public,
-        Optional,
-        Always,
-        None,
-        "Metrics reconciliation interval"
-    ),
-    field!(
-        "metrics.reconciliation_worker_recent_window_seconds",
-        Some(default_metrics_reconciliation_worker_recent_window_seconds),
-        Code,
-        Public,
-        Optional,
-        Always,
-        None,
-        "Metrics recent reconciliation window"
-    ),
-    field!(
-        "metrics.reconciliation_worker_safety_lag_seconds",
-        Some(default_metrics_reconciliation_worker_safety_lag_seconds),
-        Code,
-        Public,
-        Optional,
-        Always,
-        None,
-        "Metrics reconciliation safety lag"
     ),
     field!(
         "prometheus.enabled",
@@ -859,34 +774,94 @@ static FIELDS: &[FieldSpec] = &[
         "Optional dedicated metrics bearer secret"
     ),
     field!(
-        "cost_analysis.reconciliation_batch_size",
-        Some(default_cost_analysis_reconciliation_batch_size),
+        "query_read.timeout_seconds",
+        Some(default_query_read_timeout_seconds),
         Code,
         Public,
         Optional,
         Always,
         None,
-        "Cost reconciliation batch size"
+        "Absolute interactive read budget in seconds, including admission, SQL, aggregation and response assembly; no result cache"
     ),
     field!(
-        "cost_analysis.reconciliation_worker_interval_seconds",
-        Some(default_cost_analysis_reconciliation_worker_interval_seconds),
+        "performance_log.enabled",
+        Some(default_performance_log_enabled),
         Code,
         Public,
         Optional,
         Always,
         None,
-        "Cost reconciliation interval"
+        "Enable bounded persistent performance JSONL collection"
     ),
     field!(
-        "cost_analysis.reconciliation_safety_lag_seconds",
-        Some(default_cost_analysis_reconciliation_safety_lag_seconds),
+        "performance_log.slow_request_ms",
+        Some(default_performance_log_slow_request_ms),
         Code,
         Public,
         Optional,
         Always,
         None,
-        "Cost reconciliation safety lag"
+        "Slow request threshold in monotonic milliseconds; independent of query timeout"
+    ),
+    field!(
+        "performance_log.slow_database_ms",
+        Some(default_performance_log_slow_database_ms),
+        Code,
+        Public,
+        Optional,
+        Always,
+        None,
+        "Slow database operation threshold in monotonic milliseconds"
+    ),
+    field!(
+        "performance_log.rotate_size_mib",
+        Some(default_performance_log_rotate_size_mib),
+        Code,
+        Public,
+        Optional,
+        Always,
+        None,
+        "File size rotation limit in MiB; also rotates at UTC day boundary"
+    ),
+    field!(
+        "performance_log.retention_days",
+        Some(default_performance_log_retention_days),
+        Code,
+        Public,
+        Optional,
+        Always,
+        None,
+        "Delete oldest closed performance files after this many days"
+    ),
+    field!(
+        "performance_log.max_total_size_mib",
+        Some(default_performance_log_max_total_size_mib),
+        Code,
+        Public,
+        Optional,
+        Always,
+        None,
+        "Total performance file limit in MiB; age and space limits apply independently"
+    ),
+    field!(
+        "performance_log.queue_capacity",
+        Some(default_performance_log_queue_capacity),
+        Code,
+        Public,
+        Optional,
+        Always,
+        None,
+        "Non-blocking queue capacity in 1..=65536 events; additionally bounded by bytes"
+    ),
+    field!(
+        "performance_log.flush_interval_ms",
+        Some(default_performance_log_flush_interval_ms),
+        Code,
+        Public,
+        Optional,
+        Always,
+        None,
+        "Writer flush interval in 1..=60000 milliseconds"
     ),
     field!(
         "evidence_writer.queue_capacity",
@@ -1560,7 +1535,7 @@ mod tests {
             .map(|field| field.path)
             .collect::<BTreeSet<_>>();
         assert_eq!(canonical.len(), ConfigSpec::canonical_fields().count());
-        assert_eq!(canonical.len(), 100);
+        assert_eq!(canonical.len(), 98);
 
         for required in [
             "jwt_secret",
@@ -1578,6 +1553,14 @@ mod tests {
             "proxy_request.image_generation.sse_framing.line_limit_bytes",
             "proxy_request.image_generation.sse_framing.event_limit_bytes",
             "proxy_request.image_generation.sse_framing.buffer_limit_bytes",
+            "performance_log.enabled",
+            "performance_log.slow_request_ms",
+            "performance_log.slow_database_ms",
+            "performance_log.rotate_size_mib",
+            "performance_log.retention_days",
+            "performance_log.max_total_size_mib",
+            "performance_log.queue_capacity",
+            "performance_log.flush_interval_ms",
         ] {
             assert!(canonical.contains(required), "missing spec for {required}");
         }

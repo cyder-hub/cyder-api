@@ -228,11 +228,11 @@ components:
         request_count: { type: integer, format: int64, const: 1 }
         usage_completeness: { type: [string, "null"] }
         usage_finality: { type: [string, "null"] }
-        known_input_tokens: { type: [integer, "null"], format: int64, minimum: 0 }
-        known_cache_read_input_tokens: { type: [integer, "null"], format: int64, minimum: 0 }
-        known_output_tokens: { type: [integer, "null"], format: int64, minimum: 0 }
-        known_input_images: { type: [integer, "null"], format: int64, minimum: 0 }
-        known_output_images: { type: [integer, "null"], format: int64, minimum: 0 }
+        known_input_tokens: { type: [string, "null"], pattern: "^(0|[1-9][0-9]{0,38})$", description: "Exact known quantity lower bound as decimal text" }
+        known_cache_read_input_tokens: { type: [string, "null"], pattern: "^(0|[1-9][0-9]{0,38})$", description: "Exact known quantity lower bound as decimal text" }
+        known_output_tokens: { type: [string, "null"], pattern: "^(0|[1-9][0-9]{0,38})$", description: "Exact known quantity lower bound as decimal text" }
+        known_input_images: { type: [string, "null"], pattern: "^(0|[1-9][0-9]{0,38})$", description: "Exact known quantity lower bound as decimal text" }
+        known_output_images: { type: [string, "null"], pattern: "^(0|[1-9][0-9]{0,38})$", description: "Exact known quantity lower bound as decimal text" }
         known_token_lower_bound: { type: [integer, "null"], format: int64, minimum: 0 }
         unknown_usage_count: { type: integer, format: int64, minimum: 0 }
         settlement_status: { type: [string, "null"] }
@@ -340,7 +340,7 @@ components:
         cache_kind: { type: [string, "null"] }
         purpose: { type: [string, "null"] }
         observation_scope: { type: [string, "null"] }
-        quantity: { type: integer, format: int64, minimum: 0 }
+        quantity: { type: string, pattern: "^(0|[1-9][0-9]{0,38})$" }
         pricing_quantity: { type: integer, format: int64, minimum: 1 }
         unit_amount_picos: { type: integer, format: int64, minimum: 0 }
         amount_picos: { type: integer, format: int64, minimum: 0 }

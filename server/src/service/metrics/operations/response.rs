@@ -2,8 +2,12 @@
 //! Parent timing is never relabelled as independent tool-component timing.
 use super::{OperationsDefinition, OperationsOptionInput, ResolvedOperations, wire_filters};
 use cyder_database::statistics::{
-    StatisticsOperationsOptionsSnapshot, StatisticsOperationsPeriod, StatisticsOperationsSnapshot,
-    StatisticsOperationsTotals, StatisticsProjectionStatus,
+    StatisticsOperationsTotals,
+    facts::{
+        FactOperationsOptionsSnapshot as StatisticsOperationsOptionsSnapshot,
+        FactOperationsPeriod as StatisticsOperationsPeriod,
+        FactOperationsSnapshot as StatisticsOperationsSnapshot,
+    },
 };
 use cyder_domain::statistics::{
     KnownQuantity, TokenTotals, buckets::StatisticsBucket, comparison::*, operations::*, quality::*,
@@ -25,7 +29,7 @@ fn tokens(v: TokenTotals) -> Result<Value, String> {
 fn gaps(v: OperationsGapCounts) -> Value {
     json!({"unpriced":v.unpriced,"unknown_usage":v.unknown_usage,"missing_fx":v.missing_fx,
         "pending_settlement":v.pending_settlement,"uncertain_settlement":v.uncertain_settlement,
-        "pending_projection":v.pending_projection,"unclassified_policy":v.unclassified_policy})
+        "unclassified_policy":v.unclassified_policy})
 }
 fn money(v: &OperationsMoneyTotals) -> Value {
     json!({
@@ -83,30 +87,12 @@ fn totals(v: &StatisticsOperationsTotals) -> Result<Value, String> {
             "upstream_availability_failure_count":v.upstream_availability_failure_count},
     }))
 }
-fn projection(v: &StatisticsProjectionStatus) -> Value {
-    json!({"mode":v.mode(),"rebuild_status":v.rebuild_status,"schema_epoch":v.schema_epoch,
-        "pending_count":v.pending_count,"awaiting_usd_count":v.awaiting_usd_count,
-        "cursor_received_at":v.cursor_received_at,"cursor_request_record_id":v.cursor_request_record_id.map(|id|id.to_string()),
-        "upper_received_at":v.upper_received_at,"upper_request_record_id":v.upper_request_record_id.map(|id|id.to_string()),
-        "last_success_at":v.last_success_at,"data_updated_at":v.data_updated_at})
-}
-fn coverage(v: ComparisonCoverageInput) -> Value {
-    let state = match v.state {
-        ComparisonProjectionState::Building => "BUILDING",
-        ComparisonProjectionState::Lagging => "LAGGING",
-        ComparisonProjectionState::Ready => "READY",
-    };
-    json!({"retained_from_ms":v.retained_from_ms,"projected_from_ms":v.projected_from_ms,"projected_through_ms":v.projected_through_ms,
-        "state":state,"definition":v.definition.map(|d|OperationsDefinition{statistics_epoch:d.statistics_epoch,quality_version:d.quality_version,histogram_version:d.histogram_version})})
-}
 fn period(v: &StatisticsOperationsPeriod, buckets: &[StatisticsBucket]) -> Result<Value, String> {
     if v.trend.len() != buckets.len() {
         return Err("operations trend length mismatch".into());
     }
-    Ok(
-        json!({"range":v.range,"coverage_complete":v.coverage_complete,"coverage":coverage(v.coverage),"projection":projection(&v.projection),
-        "totals":totals(&v.totals)?,"trend":v.trend.iter().zip(buckets).map(|(v,b)|Ok(json!({"bucket":b,"totals":totals(v)?}))).collect::<Result<Vec<_>,String>>()?}),
-    )
+    Ok(json!({"range":v.range,"query_complete":v.query_complete,
+        "totals":totals(&v.totals)?,"trend":v.trend.iter().zip(buckets).map(|(v,b)|Ok(json!({"bucket":b,"totals":totals(v)?}))).collect::<Result<Vec<_>,String>>()?}))
 }
 fn group(v: OperationsGroup) -> Value {
     match v {
@@ -116,17 +102,19 @@ fn group(v: OperationsGroup) -> Value {
         OperationsGroup::Unknown => json!({"kind":"UNKNOWN","id":null}),
     }
 }
-fn coverage_reason(v: ComparisonCoverageReason) -> &'static str {
-    match v {
-        ComparisonCoverageReason::PreviousUnavailable => "PREVIOUS_UNAVAILABLE",
-        ComparisonCoverageReason::RetainedHistoryMissing => "RETAINED_HISTORY_MISSING",
-        ComparisonCoverageReason::ProjectionMissing => "PROJECTION_MISSING",
-        ComparisonCoverageReason::Building => "BUILDING",
-        ComparisonCoverageReason::Lagging => "LAGGING",
-        ComparisonCoverageReason::DefinitionUnknown => "DEFINITION_UNKNOWN",
-        ComparisonCoverageReason::DefinitionMismatch => "DEFINITION_MISMATCH",
-    }
+fn comparison_reasons(v: &ComparisonCoverageAssessment) -> Result<Vec<&'static str>, String> {
+    v.reasons
+        .iter()
+        .map(|reason| {
+            if *reason == ComparisonCoverageReason::PreviousUnavailable {
+                Ok("PREVIOUS_UNAVAILABLE")
+            } else {
+                Err("invalid fact comparison reason".into())
+            }
+        })
+        .collect()
 }
+
 fn change(v: ComparisonChange) -> Value {
     let signed = |v: SignedComparisonValue| json!({"negative":v.negative,"magnitude":v.magnitude.to_string()});
     let unavailable = v.unavailable.map(|v| match v {
@@ -174,14 +162,14 @@ pub(super) fn page(
         ComparisonPreviousUnavailable::EmptyCalendarPeriod => "EMPTY_CALENDAR_PERIOD",
     });
     Ok(json!({
-        "schema_version":1,"definition":OperationsDefinition::CURRENT,"timezone":plan.timezone.name(),"snapshot_ms":plan.snapshot_ms,"snapshot_revision":v.snapshot_revision,
+        "schema_version":1,"definition":OperationsDefinition::CURRENT,"timezone":plan.timezone.name(),"snapshot_ms":plan.snapshot_ms,
         "resources":{"providers":v.resources.providers,"models":v.resources.models,"users":v.resources.users,"enabled_users":v.resources.enabled_users},
         "lifetime":{"request_count":v.lifetime.request_count,"success_count":v.lifetime.success_count,"error_count":v.lifetime.error_count,"cancelled_count":v.lifetime.cancelled_count,
             "uncached_input_sum":v.lifetime.uncached_input_sum.to_string(),"cache_write_input_sum":v.lifetime.cache_write_input_sum.to_string(),"cache_read_input_sum":v.lifetime.cache_read_input_sum.to_string(),"output_sum":v.lifetime.output_sum.to_string(),
             "cache_ratio_read_sum":v.lifetime.cache_ratio_read_sum.to_string(),"cache_ratio_input_sum":v.lifetime.cache_ratio_input_sum.to_string(),"cache_ratio_valid_count":v.lifetime.cache_ratio_valid_count},
         "view":selection.view,"grouping":selection.grouping,"metric":selection.money_metric,"filters":wire_filters(selection.filters),"granularity":v.plan.granularity,
         "current":period(&v.current,&v.plan.current_buckets)?,"previous":previous,
-        "comparison":{"comparable":v.comparison.comparable,"reasons":v.comparison.reasons.iter().copied().map(coverage_reason).collect::<Vec<_>>(),
+        "comparison":{"comparable":v.comparison.comparable,"reasons":comparison_reasons(&v.comparison)?,
             "previous_unavailable":previous_unavailable,"length_differs":v.comparison.length_differs,
             "adjustments":{"ambiguous_offset_resolved":adjustments.ambiguous_offset_resolved,"nonexistent_time_shifted":adjustments.nonexistent_time_shifted,"end_clamped_to_period":adjustments.end_clamped_to_period,"length_differs":adjustments.length_differs},
             "requests":change(comparison_change(Some(count(current)?),previous_totals.map(count).transpose()?,&v.comparison)),
@@ -196,8 +184,8 @@ pub(super) fn options(
     kind: OperationsOptionInput,
     v: &StatisticsOperationsOptionsSnapshot,
 ) -> Value {
-    json!({"schema_version":1,"definition":OperationsDefinition::CURRENT,"timezone":timezone.name(),"snapshot_revision":v.snapshot_revision,
-        "projection":projection(&v.projection),"range":v.range,"kind":kind,"total":v.total,"limit":v.page.limit,"offset":v.page.offset,
+    json!({"schema_version":1,"definition":OperationsDefinition::CURRENT,"timezone":timezone.name(),
+        "range":v.range,"kind":kind,"total":v.total,"limit":v.page.limit,"offset":v.page.offset,
         "items":v.items.iter().map(|r|json!({"id":r.id.to_string(),"name":r.name})).collect::<Vec<_>>()})
 }
 

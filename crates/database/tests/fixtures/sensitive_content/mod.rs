@@ -83,7 +83,7 @@ pub fn user_id(database: &TestDatabase) -> i64 {
 pub async fn current(database: &TestDatabase) {
     install(database, 19).await;
     drop(start(database).unwrap());
-    assert_eq!(markers(database).len(), 26);
+    assert_eq!(markers(database).len(), 27);
 }
 
 pub async fn assert_upgrade(database: &TestDatabase) {
@@ -91,11 +91,11 @@ pub async fn assert_upgrade(database: &TestDatabase) {
     let before = previous::source_graph(database);
     drop(start(database).unwrap());
     let markers = markers(database);
-    assert_eq!(markers.len(), 26);
-    assert_eq!(markers.last().unwrap(), "20261008100000");
+    assert_eq!(markers.len(), 27);
+    assert_eq!(markers.last().unwrap(), "20261012090000");
     let after = previous::source_graph(database);
     for (table, snapshot) in &before {
-        if table.starts_with("statistics_") {
+        if cyder_database::TestDatabase::is_retired_derived_table_for_test(table) {
             continue;
         }
         assert_eq!(after.get(table), Some(snapshot), "retained {table} changed");
@@ -134,5 +134,5 @@ pub async fn assert_rollback(database: &TestDatabase) {
         .await
         .unwrap();
     drop(start(database).unwrap());
-    assert_eq!(markers(database).len(), 26);
+    assert_eq!(markers(database).len(), 27);
 }

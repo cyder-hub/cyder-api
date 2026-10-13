@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { createInitialRead } from "@/services/initialRead";
+import { Loader2,RefreshCw } from "lucide-vue-next";
 import SelfErrorNotice from "@/components/account/SelfErrorNotice.vue";
 import { selfQueryReason } from "@/services/selfErrors";
 import type { SelfQueryReason } from "@/services/types/selfErrors";
@@ -15,6 +17,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { useAppI18n } from "@/i18n";
 import { accountVerificationState, onAccountScopeChange, onAccountVerificationChange } from "@/services/accountScope";
 import { getSelfRecordDetail, listSelfRecordOptions, listSelfRecords } from "@/services/selfRecords";
+import { beginPageMeasurement } from "@/services/performance";
 import type { SelfRecordDetail, SelfRecordOption, SelfRecordPage, SelfRecordSummary } from "@/services/types/selfRecords";
 import { formatTimestamp } from "@/utils/datetime";
 import { RECORD_OPERATIONS, RECORD_PROTOCOLS, RECORD_STATUSES, recordConsumptionText, recordOptionLabel, recordTimeBounds, recordFiltersFromQuery, recordRequestIdFromQuery, recordDetailUnavailable, recordRouteFiltersChanged, type SelfRecordFilters } from "./recordState";
@@ -55,6 +58,7 @@ const detailError = ref(false);
 const detailReason = ref<SelfQueryReason>("UNAVAILABLE");
 const detailUnavailable = ref(false);
 let listRequest: AbortController | null = null;
+let readSignature = "";
 let optionRequest: AbortController | null = null;
 let detailRequest: AbortController | null = null;
 
@@ -70,21 +74,28 @@ const hasMoreOptions = computed(() => options.value.length < optionTotal.value);
 
 async function load(): Promise<void> {
   if (accountVerificationState().pending) return;
+  const signature=JSON.stringify([filters.value,cursors.value[page.value-1],page.value]);
+  if(listRequest && readSignature===signature)return;
   listRequest?.abort();
   const current = new AbortController();
   listRequest = current;
+  readSignature=signature;
   loading.value = true;
   error.value = false; listReason.value = "UNAVAILABLE";
+  const measurement = beginPageMeasurement("RECORDS");
+  let outcome: "SUCCESS"|"FAILURE"|"CANCELLED" = "CANCELLED";
   try {
-    const data = await listSelfRecords(filters.value, cursors.value[page.value - 1] ?? null, current.signal);
+    const data = await listSelfRecords(filters.value, cursors.value[page.value - 1] ?? null, current.signal,measurement?.parent_id);
     if (current.signal.aborted || listRequest !== current) return;
-    result.value = data;
+    measurement?.ready(); result.value = data;
     loadedPages.value[page.value - 1] = data;
     cursors.value[page.value] = data.next_cursor;
+    outcome="SUCCESS";
   } catch (failure) {
-    if (!current.signal.aborted && listRequest === current) { error.value = true; listReason.value = selfQueryReason(failure); }
+    if (!current.signal.aborted && listRequest === current) { outcome="FAILURE";error.value = true; listReason.value = selfQueryReason(failure); }
   } finally {
     if (listRequest === current) { loading.value = false; listRequest = null; }
+    measurement?.finish(outcome);
   }
 }
 
@@ -114,6 +125,10 @@ function changeFilters(next: SelfRecordFilters): void {
   loadedPages.value = [];
   result.value = null;
   void load();
+}
+function refresh(): void {
+  if (loading.value || accountVerificationState().pending) return;
+  changeFilters({ ...filters.value });
 }
 function chooseModel(value: string): void {
   selectedPhysical.value = physicalOptions.value.find((item) => String(item.id) === value) ?? null;
@@ -197,12 +212,13 @@ function clearScope(): void {
   advancedOpen.value = false;
 }
 const stopScope = onAccountScopeChange(clearScope);
+const initialRead=createInitialRead(()=>{void load();void loadOptions(true);if(selectedId.value)void loadDetail();},()=>accountVerificationState().pending);
 const stopVerification = onAccountVerificationChange((state) => {
-  if (state.pending) clearScope();
-  else { filters.value = recordFiltersFromQuery(route.query); selectedId.value = recordRequestIdFromQuery(route.query); void load(); void loadOptions(true); if (selectedId.value) void loadDetail(); }
+  if (state.pending) {listRequest?.abort();listRequest=null;optionRequest?.abort();optionRequest=null;loading.value=false;optionsLoading.value=false;closeDetail();advancedOpen.value=false;}
+  else initialRead();
 });
 watch(() => route.query, (query, previous) => { closeDetail(); if (recordRouteFiltersChanged(query, previous)) changeFilters(recordFiltersFromQuery(query)); selectedId.value = recordRequestIdFromQuery(query); if (selectedId.value) void loadDetail(); });
-onMounted(() => { if (!accountVerificationState().pending) { void load(); void loadOptions(true); if (selectedId.value) void loadDetail(); } });
+onMounted(initialRead);
 onBeforeUnmount(() => { stopScope(); stopVerification(); clearScope(); });
 
 function usage(record: SelfRecordSummary): string {
@@ -219,6 +235,7 @@ function debit(record: SelfRecordSummary): string {
 
 <template>
   <div class="app-page"><div class="app-page-shell space-y-4" data-self-records>
+    <div class="flex justify-end"><Button variant="outline" size="sm" :disabled="loading" @click="refresh"><Loader2 v-if="loading" class="animate-spin" /><RefreshCw v-else />{{t('common.refresh')}}</Button></div>
     <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
       <div class="min-w-0"><p class="mb-1 text-xs text-gray-500">{{ t("selfRecords.model") }}</p><Select :model-value="String(filters.model_id ?? 'ALL')" @update:model-value="chooseModel(String($event))"><SelectTrigger class="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="ALL">{{ t("selfRecords.all") }}</SelectItem><SelectItem v-if="filters.model_id && !physicalOptions.some((item) => String(item.id) === String(filters.model_id))" :value="String(filters.model_id)">{{ linkedModelLabel }}</SelectItem><SelectItem v-for="item in physicalOptions" :key="`${item.id}:${item.name}:${item.provider_name}`" :value="String(item.id)">{{ recordOptionLabel(item) }}</SelectItem></SelectContent></Select></div>
       <div class="min-w-0"><p class="mb-1 text-xs text-gray-500">{{ t("selfRecords.status") }}</p><Select :model-value="filters.status ?? 'ALL'" @update:model-value="chooseStatus(String($event))"><SelectTrigger class="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="ALL">{{ t("selfRecords.all") }}</SelectItem><SelectItem v-for="value in RECORD_STATUSES" :key="value" :value="value">{{ t(`selfRecords.statusValue.${value}`) }}</SelectItem></SelectContent></Select></div>

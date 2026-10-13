@@ -1152,7 +1152,6 @@ mod tests {
                     !matches!(
                         task_id,
                         TaskId::RequestEvidencePostCommit
-                            | TaskId::FxRateRefresh
                             | TaskId::CreditRuntimeReconciliation
                             | TaskId::ManagerSessionCleanup
                     ),
@@ -1177,15 +1176,15 @@ mod tests {
         cache.entered_run_body();
         cache.request_stop();
 
-        let cost_analysis = &reporters[TaskId::CostAnalysisReconciliation.index()];
-        cost_analysis.entered_run_body();
-        cost_analysis.request_stop();
-        cost_analysis.terminal_guard().report_stopped();
+        let credit = &reporters[TaskId::CreditReplenishment.index()];
+        credit.entered_run_body();
+        credit.request_stop();
+        credit.terminal_guard().report_stopped();
 
-        let metrics = &reporters[TaskId::MetricsReconciliation.index()];
-        metrics.entered_run_body();
-        metrics.tick_failed();
-        metrics.tick_succeeded();
+        let fx = &reporters[TaskId::FxRateRefresh.index()];
+        fx.entered_run_body();
+        fx.tick_failed();
+        fx.tick_succeeded();
 
         let snapshot = supervisor.snapshot();
         assert_eq!(
@@ -1338,11 +1337,11 @@ mod tests {
             "cyder_api_supervised_task_state{task_id=\"request_artifact_writer\",policy=\"DEGRADABLE\",state=\"RUNNING\"} 1",
             "cyder_api_supervised_task_state{task_id=\"request_artifact_reconciler\",policy=\"DEGRADABLE\",state=\"DEGRADED\"} 1",
             "cyder_api_supervised_task_state{task_id=\"catalog_memory_cache_cleanup\",policy=\"DEGRADABLE\",state=\"STOPPING\"} 1",
-            "cyder_api_supervised_task_state{task_id=\"cost_analysis_reconciliation\",policy=\"DEGRADABLE\",state=\"STOPPED\"} 1",
-            "cyder_api_supervised_task_state{task_id=\"credit_replenishment\",policy=\"DEGRADABLE\",state=\"STARTING\"} 1",
+            "cyder_api_supervised_task_state{task_id=\"credit_replenishment\",policy=\"DEGRADABLE\",state=\"STOPPED\"} 1",
+            "cyder_api_supervised_task_state{task_id=\"ops_notification_delivery\",policy=\"DEGRADABLE\",state=\"STARTING\"} 1",
             "cyder_api_supervised_task_failures_total{task_id=\"request_evidence_persistence\",category=\"PANIC\"} 1",
             "cyder_api_supervised_task_failures_total{task_id=\"request_artifact_reconciler\",category=\"TICK_FAILED\"} 1",
-            "cyder_api_supervised_task_failures_total{task_id=\"metrics_reconciliation\",category=\"TICK_FAILED\"} 1",
+            "cyder_api_supervised_task_failures_total{task_id=\"fx_rate_refresh\",category=\"TICK_FAILED\"} 1",
         ] {
             assert!(
                 body.lines().any(|line| line == expected),
@@ -1351,12 +1350,12 @@ mod tests {
         }
         assert!(body.lines().any(|line| {
             line.starts_with(
-                "cyder_api_supervised_task_last_success_timestamp_seconds{task_id=\"metrics_reconciliation\"}",
+                "cyder_api_supervised_task_last_success_timestamp_seconds{task_id=\"fx_rate_refresh\"}",
             )
         }));
         assert!(body.lines().any(|line| {
             line.starts_with(
-                "cyder_api_supervised_task_last_failure_timestamp_seconds{task_id=\"metrics_reconciliation\",category=\"TICK_FAILED\"}",
+                "cyder_api_supervised_task_last_failure_timestamp_seconds{task_id=\"fx_rate_refresh\",category=\"TICK_FAILED\"}",
             )
         }));
         assert_eq!(
@@ -1373,7 +1372,7 @@ mod tests {
             body.lines()
                 .filter(|line| line.starts_with("cyder_api_supervised_task_state{"))
                 .count(),
-            13
+            crate::service::lifecycle::TASK_COUNT
         );
         assert!(!body.contains(
             "cyder_api_supervised_task_last_success_timestamp_seconds{task_id=\"request_evidence_post_commit\"}"
@@ -1410,13 +1409,13 @@ mod tests {
             .lines()
             .filter(|line| line.starts_with("cyder_api_supervised_task_") && !line.starts_with('#'))
             .collect::<Vec<_>>();
-        assert_eq!(task_series.len(), 91);
+        assert_eq!(task_series.len(), crate::service::lifecycle::TASK_COUNT * 7);
         assert_eq!(
             task_series
                 .iter()
                 .filter(|line| line.starts_with("cyder_api_supervised_task_state{"))
                 .count(),
-            13
+            crate::service::lifecycle::TASK_COUNT
         );
         assert!(body.contains(
             "cyder_api_supervised_task_last_success_timestamp_seconds{task_id=\"request_evidence_persistence\"} 2.0\n"

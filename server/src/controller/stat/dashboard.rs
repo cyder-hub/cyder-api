@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use axum::extract::{RawQuery, State};
 use chrono::{TimeZone, Utc};
-use cyder_database::query_v2::{ProviderRuntimeV2, RequestStatV2, SystemOverviewV2};
-use cyder_database::user::UserRepository;
+use cyder_database::query_v2::{ProviderRuntimeV2, RequestStatV2};
+
 use serde::Serialize;
 
 use crate::{
@@ -44,7 +44,9 @@ pub(super) struct ManagerSystemOverview {
 }
 
 impl ManagerSystemOverview {
-    pub(super) fn from_source(value: SystemOverviewV2, users: i64, enabled_users: i64) -> Self {
+    pub(super) fn from_facts(
+        value: cyder_database::statistics::facts::FactManagementOverview,
+    ) -> Self {
         Self {
             provider_count: value.provider_count,
             enabled_provider_count: value.enabled_provider_count,
@@ -52,8 +54,8 @@ impl ManagerSystemOverview {
             enabled_model_count: value.enabled_model_count,
             provider_credential_count: value.provider_credential_count,
             enabled_provider_credential_count: value.enabled_provider_credential_count,
-            user_count: users,
-            enabled_user_count: enabled_users,
+            user_count: value.user_count,
+            enabled_user_count: value.enabled_user_count,
         }
     }
 }
@@ -77,15 +79,9 @@ pub(super) async fn system_dashboard(
         .ok_or(ManagerApiError::DatabaseFatal(None))?
         .timestamp_millis();
 
-    let overview = app_state.metrics().system_overview_stats().await?;
-    let users = UserRepository::resource_counts(app_state.metrics().database()).await?;
-    let today = app_state
+    let facts = app_state
         .metrics()
-        .request_stats(today_start, generated_at)
-        .await?;
-    let provider_runtime = app_state
-        .metrics()
-        .provider_runtime(today_start, generated_at)
+        .management_dashboard(today_start, generated_at)
         .await?;
     let runtime_state_backend = app_state.runtime_state_backend_operator_status().await;
     let transform_diagnostics = app_state
@@ -97,9 +93,9 @@ pub(super) async fn system_dashboard(
         .map_err(|error| error.into_manager_error())?;
 
     Ok(HttpResult::new(DashboardResponse {
-        overview: ManagerSystemOverview::from_source(overview, users.users, users.enabled_users),
-        today,
-        provider_runtime,
+        overview: ManagerSystemOverview::from_facts(facts.overview),
+        today: facts.today,
+        provider_runtime: facts.provider_runtime,
         runtime_state_backend,
         transform_diagnostics,
         task_supervision,

@@ -455,6 +455,12 @@ impl OperationsSettingsService {
         settings
             .validate()
             .map_err(|_| OperationsSettingsError::InvalidInput)?;
+        if !cyder_domain::operations::preserves_retired_rules(
+            &current.settings.rules,
+            &settings.rules,
+        ) {
+            return Err(OperationsSettingsError::InvalidInput);
+        }
         let candidate = StoredNotificationSettings {
             settings,
             secrets,

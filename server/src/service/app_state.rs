@@ -16,9 +16,7 @@ use crate::service::artifact::{
 use crate::service::auth::AuthService;
 use crate::service::cache::CacheError;
 use crate::service::catalog::CatalogService;
-use crate::service::cost_analysis::{
-    CostAnalysisService, CostAnalysisTimezone, UsdBackfillStartError,
-};
+use crate::service::cost_analysis::CostAnalysisTimezone;
 use crate::service::credit_replenishment::UserCreditReplenishmentService;
 use crate::service::fx_rate::FxRateService;
 use crate::service::image_admission::ImageGenerationAdmission;
@@ -78,7 +76,7 @@ pub(super) struct ServiceContext {
     pub(super) admin: Arc<AdminServices>,
     pub(super) auth: Arc<AuthService>,
     pub(super) metrics: Arc<MetricsService>,
-    pub(super) cost_analysis: Arc<CostAnalysisService>,
+    pub(super) performance_log: Arc<crate::service::performance_log::PerformanceLog>,
     pub(super) secret_encryption: Arc<SecretEncryptionService>,
     pub(super) operations_settings: Arc<crate::service::operations::OperationsSettingsService>,
     pub(super) operations_evaluation: Arc<crate::service::operations::OperationsEvaluationService>,
@@ -234,6 +232,10 @@ impl AppState {
 
     pub(crate) fn database(&self) -> &Arc<DatabaseRuntime> {
         &self.persistence.database
+    }
+
+    pub(crate) fn performance_log(&self) -> &Arc<crate::service::performance_log::PerformanceLog> {
+        &self.services.performance_log
     }
 
     pub(crate) fn operation_audit(
@@ -413,6 +415,10 @@ impl AppState {
     pub fn statistics_metrics_for_test(&self) -> &Arc<MetricsService> {
         &self.services.metrics
     }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn disable_unstarted_workers_for_test(&self) {
+        self.lifecycle.disable_unstarted_workers_for_test();
+    }
 
     pub(crate) fn metrics(&self) -> &Arc<MetricsService> {
         &self.services.metrics
@@ -432,20 +438,6 @@ impl AppState {
         exporter: Arc<PrometheusExporter>,
     ) {
         self.prometheus_exporter = Some(exporter);
-    }
-
-    pub(crate) fn cost_analysis(&self) -> &Arc<CostAnalysisService> {
-        &self.services.cost_analysis
-    }
-
-    pub(crate) async fn start_usd_backfill(
-        &self,
-        actor: &crate::service::operation_audit::VerifiedOperationActor,
-    ) -> Result<crate::service::cost_analysis::UsdBackfillRunV2, UsdBackfillStartError> {
-        if self.lifecycle_snapshot().phase != ShutdownPhase::Running {
-            return Err(UsdBackfillStartError::ShuttingDown);
-        }
-        self.cost_analysis().start_usd_backfill_audited(actor).await
     }
 
     pub(crate) fn secret_encryption(&self) -> &Arc<SecretEncryptionService> {
@@ -571,10 +563,10 @@ impl AppState {
         mut self,
         config: crate::config::MetricsConfig,
     ) -> Self {
-        self.services.metrics = Arc::new(MetricsService::new_with_operation_audit(
+        self.services.metrics = Arc::new(MetricsService::new_with_query_read(
             Arc::clone(&self.persistence.database),
             config,
-            Arc::clone(self.operation_audit()),
+            crate::config::QueryReadConfig::default(),
         ));
         self
     }

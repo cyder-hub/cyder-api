@@ -17,7 +17,7 @@ use crate::{
     },
     service::{
         app_state::AppState,
-        metrics::query_cache::StatisticsQueryCacheError,
+        query_read::QueryReadError,
         self_account::{
             SelfAccountError,
             statistics::{
@@ -38,13 +38,11 @@ fn parameters(state: &AppState) -> Result<(StatisticsTimezone, i64), Response> {
     Ok((timezone, as_of_ms))
 }
 
-fn query_error(error: StatisticsQueryCacheError) -> Response {
+fn query_error(error: QueryReadError) -> Response {
     let (code, message) = match error {
-        StatisticsQueryCacheError::Busy => (1426, "statistics are busy; try again shortly"),
-        StatisticsQueryCacheError::Timeout => {
-            (1427, "statistics query timed out; try again shortly")
-        }
-        StatisticsQueryCacheError::Backend(_) => {
+        QueryReadError::Busy => (1426, "statistics are busy; try again shortly"),
+        QueryReadError::Timeout => (1427, "statistics query timed out; try again shortly"),
+        QueryReadError::Backend(_) => {
             return self_account_error(SelfAccountError::Unavailable);
         }
     };
@@ -72,14 +70,14 @@ pub(super) async fn usage(
         Ok(values) => values,
         Err(error) => return error,
     };
-    let (plan, key) = match SelfStatisticsPlan::resolve(&subject, request, timezone, as_of_ms) {
+    let plan = match SelfStatisticsPlan::resolve(&subject, request, timezone, as_of_ms) {
         Ok(values) => values,
         Err(error) => return self_account_error(error),
     };
     let service = state.self_account();
     match state
         .metrics()
-        .cached_statistics(key, || async move {
+        .read_statistics(|| async move {
             let response = service
                 .usage_statistics(plan)
                 .await
@@ -110,15 +108,14 @@ pub(super) async fn context(
         Ok(values) => values,
         Err(error) => return error,
     };
-    let (plan, key) =
-        match SelfStatisticsContextPlan::resolve(&subject, request, timezone, as_of_ms) {
-            Ok(values) => values,
-            Err(error) => return self_account_error(error),
-        };
+    let plan = match SelfStatisticsContextPlan::resolve(&subject, request, timezone, as_of_ms) {
+        Ok(values) => values,
+        Err(error) => return self_account_error(error),
+    };
     let service = state.self_account();
     match state
         .metrics()
-        .cached_statistics(key, || async move {
+        .read_statistics(|| async move {
             let response = service
                 .statistics_context(plan)
                 .await

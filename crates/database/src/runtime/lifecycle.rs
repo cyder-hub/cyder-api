@@ -31,45 +31,20 @@ impl DatabaseRuntime {
         }
         let queue_wait_timeout = Duration::from_secs(config.queue_wait_timeout_seconds);
         let operation_deadline = Duration::from_secs(config.operation_deadline_seconds);
-        let (pool, projection_pool) = match parse_db_type(db_url) {
-            DbType::Postgres => (
-                RuntimePool::Postgres(
-                    build_postgres_pool(db_url, pool_size, queue_wait_timeout, operation_deadline)
-                        .await?,
-                ),
-                None,
-            ),
-            DbType::Sqlite => {
-                let pool = RuntimePool::Sqlite(
-                    build_sqlite_pool(
-                        db_url,
-                        pool_size,
-                        queue_wait_timeout,
-                        config.sqlite_busy_timeout(),
-                        false,
-                    )
+        let pool = match parse_db_type(db_url) {
+            DbType::Postgres => RuntimePool::Postgres(
+                build_postgres_pool(db_url, pool_size, queue_wait_timeout, operation_deadline)
                     .await?,
-                );
-                let in_memory = db_url == ":memory:"
-                    || db_url.starts_with("file::memory:")
-                    || db_url.contains("mode=memory");
-                let projection_pool = if in_memory {
-                    // Separate in-memory connections do not share the same database.
-                    None
-                } else {
-                    Some(RuntimePool::Sqlite(
-                        build_sqlite_pool(
-                            db_url,
-                            pool_size.saturating_sub(1).max(1),
-                            queue_wait_timeout,
-                            config.sqlite_busy_timeout(),
-                            true,
-                        )
-                        .await?,
-                    ))
-                };
-                (pool, projection_pool)
-            }
+            ),
+            DbType::Sqlite => RuntimePool::Sqlite(
+                build_sqlite_pool(
+                    db_url,
+                    pool_size,
+                    queue_wait_timeout,
+                    config.sqlite_busy_timeout(),
+                )
+                .await?,
+            ),
         };
         let background_limit = if pool_size > 1 { pool_size - 1 } else { 1 };
         Ok(Self {
@@ -82,7 +57,6 @@ impl DatabaseRuntime {
                 historical_summary_available: std::sync::atomic::AtomicBool::new(true),
                 id_generator,
                 pool,
-                projection_pool,
                 capacity: Arc::new(Semaphore::new(pool_size as usize)),
                 waiters: Arc::new(Semaphore::new(config.max_waiters as usize)),
                 background_capacity: Arc::new(Semaphore::new(background_limit as usize)),

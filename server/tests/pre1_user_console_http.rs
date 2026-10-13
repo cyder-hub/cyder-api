@@ -48,8 +48,6 @@ mod price_simulation;
 mod security;
 #[path = "pre1_user_console_http/statistics.rs"]
 mod statistics;
-#[path = "pre1_user_console_http/statistics_capacity.rs"]
-mod statistics_capacity;
 
 const ADMIN_PASSWORD: &str = "a sufficiently long admin password 123";
 const USER_PASSWORD: &str = "a sufficiently long user password 456";
@@ -566,16 +564,6 @@ async fn production_management_operation_matrix_and_member_selector() {
             "/api/admin/model-diagnostics/settings".into(),
             json!({"expected_revision":0,"default_api_key_id":null}),
         ),
-        (
-            Method::POST,
-            "/api/admin/cost-analysis/usd-backfill".into(),
-            json!({}),
-        ),
-        (
-            Method::POST,
-            "/api/admin/metrics/reconciliation/repair".into(),
-            json!({}),
-        ),
     ] {
         assert_eq!(
             send(&router, request(method, &path, Some(manager), Some(body)))
@@ -701,7 +689,7 @@ fn assert_forbidden_audits(url: &str, last_audit: i64, manager_id: i64) {
         .unwrap();
     assert_eq!(
         rows.len(),
-        8,
+        6,
         "each forbidden command has exactly one denial stage"
     );
     let mut kinds = std::collections::BTreeSet::new();
@@ -723,8 +711,6 @@ fn assert_forbidden_audits(url: &str, last_audit: i64, manager_id: i64) {
             "USER_KEY_CREATE",
             "KEY_POLICY_UPDATE",
             "DIAGNOSTIC_SETTINGS_UPDATE",
-            "COST_USD_BACKFILL",
-            "STATISTICS_REPAIR"
         ]
         .into_iter()
         .map(str::to_owned)
@@ -962,6 +948,3 @@ async fn patch_commands(router: &Router, manager: &str) {
         assert_eq!(status, StatusCode::OK, "{applied}");
     }
 }
-
-#[path = "pre1_user_console_http/operations_statistics_capacity.rs"]
-mod operations_statistics_capacity;

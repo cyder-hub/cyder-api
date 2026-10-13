@@ -54,7 +54,7 @@ async fn assert_persisted_price(
     assert_eq!(lines.len(), 1);
     assert_eq!(
         (
-            lines[0].quantity,
+            lines[0].quantity.parse::<i64>().unwrap(),
             lines[0].unit_amount_picos,
             lines[0].amount_picos
         ),
@@ -438,13 +438,6 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
         );
     }
     assert_eq!(upstream.requests().await.len(), 8);
-    let pending = StatisticsRepository::pending_items(fixture.database(), 5_000)
-        .await
-        .unwrap();
-    if !pending.is_empty() {
-        let result = fixture.app_state.metrics().tick_statistics_worker().await;
-        assert_eq!(result.failed, 0);
-    }
     let end_ms = chrono::Utc::now().timestamp_millis();
     let tokens = fixture
         .app_state

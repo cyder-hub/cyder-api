@@ -252,11 +252,6 @@ const router = createRouter({
           redirect: { name: RouteName.Dashboard, hash: "#runtime" },
         },
         {
-          path: "cost",
-          name: RouteName.Cost,
-          redirect: (to) => ({ name: RouteName.UsageStatistics, query: to.query }),
-        },
-        {
           path: "fx-rate",
           name: RouteName.FxRate,
           redirect: (to) => ({

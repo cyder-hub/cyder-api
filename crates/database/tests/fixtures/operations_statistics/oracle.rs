@@ -1,5 +1,5 @@
 //! Shared frozen-domain oracle; never reads materialized projection rows.
-use cyder_database::statistics::OperationsProjectionSource;
+use cyder_database::statistics::facts::FactSnapshot as OperationsProjectionSource;
 use cyder_domain::{enums::RequestRecordStatus, statistics::operations::*};
 
 pub fn empty_read(view: OperationsView) -> cyder_database::statistics::StatisticsOperationsTotals {

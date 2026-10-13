@@ -71,9 +71,22 @@ test("commands are mutually exclusive and pending account results cannot restore
 test("same-subject Access refresh preserves reads; role change aborts and clears them", async () => {
   setup();const result=deferred();let signal;const state=createOperationsEventsState(deps({list:(_q,s)=>{signal=s;return result.promise;}}));const pending=state.loadList();acceptAccountSubject({...subject(),nickname:"updated"});assert.equal(signal.aborted,false);acceptAccountSubject(subject("user"));assert.equal(signal.aborted,true);result.resolve({items:[event()],next_cursor:null});await pending;assert.deepEqual(state.page.value.items,[]);state.dispose();
 });
-test("polling has one 15-second timer, waits for reads, pauses and cancels on leave", async () => {
+test("manual reads prevent reentry and virtual time never schedules business polling", async (t) => {
   setup();const scheduled=new Map();let seq=0,reads=0,writes=0;const read=deferred();const state=createOperationsEventsState(deps({list:()=>{reads++;return read.promise;},command:async()=>{writes++;return{};},schedule:(cb,ms)=>{assert.equal(ms,15000);scheduled.set(++seq,cb);return seq;},cancel:id=>scheduled.delete(id)}));
-  state.setPolling(true);state.setPolling(true);assert.equal(scheduled.size,1);const callback=[...scheduled.values()][0];scheduled.clear();callback();await Promise.resolve();assert.equal(reads,1);assert.equal(scheduled.size,0);read.resolve(empty());await new Promise(resolve=>setImmediate(resolve));assert.equal(scheduled.size,1);assert.equal(writes,0);state.setPolling(false);assert.equal(scheduled.size,0);state.dispose();assert.equal(scheduled.size,0);
+  t.mock.timers.enable({apis:["setTimeout","setInterval"]});
+  const pending=state.loadList();await state.loadList();assert.equal(reads,1);
+  t.mock.timers.tick(60000);assert.equal(reads,1);assert.equal(scheduled.size,0);
+  read.resolve(empty());await pending;t.mock.timers.tick(60000);assert.equal(reads,1);assert.equal(writes,0);
+  await state.loadList();assert.equal(reads,2);state.dispose();assert.equal(scheduled.size,0);t.mock.timers.reset();
+});
+
+test("detail refresh waits for both reads and duplicates cannot add a second round",async()=>{
+  setup();let detailPending=null,deliveryPending=null,detailReads=0,deliveryReads=0;
+  const state=createOperationsEventsState(deps({detail:async()=>{detailReads++;return detailPending?detailPending.promise:event();},deliveries:async()=>{deliveryReads++;return deliveryPending?deliveryPending.promise:empty();}}));
+  await state.openDetail(event().id);detailPending=deferred();deliveryPending=deferred();
+  const refreshing=state.refreshDetail();await state.refreshDetail();assert.equal(detailReads,2);assert.equal(deliveryReads,2);
+  detailPending.resolve(event());await Promise.resolve();assert.equal(state.deliveriesLoading.value,true);
+  deliveryPending.resolve(empty());await refreshing;assert.equal(state.detailLoading.value,false);assert.equal(state.deliveriesLoading.value,false);state.dispose();
 });
 test("incident timeline preserves unknown observation, recovery and configuration closure facts", () => {
   const current=event();assert.deepEqual(operationsEventMilestones(current).map(m=>m.kind),["occurred","lastSeen"]);assert.equal(current.lifecycle,"ACTIVE");assert.equal(current.observation,"UNAVAILABLE");

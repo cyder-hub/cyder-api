@@ -23,7 +23,7 @@ export interface RecordUsageCostRow {
   componentOrdinal: number;
   labelKey: RecordUsageLabelKey;
   /** Known quantity, or null when the evidence could not observe it. */
-  quantity: number | null;
+  quantity: number | string | null;
   /** Rate Card unit price for this selector, already formatted with currency. */
   unitPrice: string | null;
   /** Final amount charged for this line, already formatted with currency. */
@@ -104,7 +104,7 @@ export function recordUsageLabelKey(
 function perUnitText(
   t: Translate,
   line: RequestCostLine,
-  formatQuantity: (value: number) => string,
+  formatQuantity: (value: number | string) => string,
 ): string {
   if (line.selector_kind === "REQUEST_COUNT") {
     return t("recordV2.usageName.requestCount");
@@ -126,7 +126,7 @@ function perUnitText(
 export function buildRecordUsageCostView(
   record: RequestRecordDetail,
   t: Translate,
-  formatQuantity: (value: number) => string,
+  formatQuantity: (value: number | string) => string,
 ): RecordUsageCostView {
   const currencyByComponent = new Map(
     record.cost_components.map((component) => [
@@ -148,7 +148,7 @@ export function buildRecordUsageCostView(
   );
   for (const quantity of quantities) {
     if (quantity.availability === "NOT_APPLICABLE") continue;
-    if (quantity.availability === "KNOWN" && (quantity.quantity ?? 0) === 0) {
+    if (quantity.availability === "KNOWN" && BigInt(quantity.quantity ?? 0) === 0n) {
       continue;
     }
     const key = lineKey(quantity.component_ordinal, quantity);
@@ -177,7 +177,7 @@ export function buildRecordUsageCostView(
 
   for (const line of record.cost_lines) {
     const key = lineKey(line.component_ordinal, costLineTuple(line));
-    if (usedLineKeys.has(key) || line.quantity === 0) continue;
+    if (usedLineKeys.has(key) || BigInt(line.quantity) === 0n) continue;
     rows.push(
       buildRow(
         {
@@ -211,13 +211,13 @@ function buildRow(
     key: string;
     componentOrdinal: number;
     labelKey: RecordUsageLabelKey;
-    quantity: number | null;
+    quantity: number | string | null;
     unknownReason: string | null;
   },
   line: RequestCostLine | null,
   currencyByComponent: Map<number, string | null>,
   t: Translate,
-  formatQuantity: (value: number) => string,
+  formatQuantity: (value: number | string) => string,
 ): RecordUsageCostRow {
   if (!line) return { ...base, unitPrice: null, amount: null };
   const currency = currencyByComponent.get(line.component_ordinal) ?? null;

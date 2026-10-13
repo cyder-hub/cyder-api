@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::extract::{Query, State};
 use chrono::Utc;
-use cyder_database::query_v2::UsageMetricV2;
+use cyder_database::statistics::facts::FactUsageMetric;
 use serde::Deserialize;
 
 use crate::{controller::error::ManagerApiError, service::app_state::AppState, utils::HttpResult};
@@ -22,7 +22,7 @@ fn default_end_time() -> i64 {
 pub(super) async fn system_usage_stats(
     State(app_state): State<Arc<AppState>>,
     Query(params): Query<UsageStatsParams>,
-) -> Result<HttpResult<Vec<UsageMetricV2>>, ManagerApiError> {
+) -> Result<HttpResult<Vec<FactUsageMetric>>, ManagerApiError> {
     Ok(HttpResult::new(
         app_state
             .metrics()

@@ -147,9 +147,9 @@ disclosure, errors, and verification scope.
 | Path | Owner and responsibility |
 | --- | --- |
 | `crates/domain/src` | `cyder-domain`: User ownership/governance, User Group access and Key-count policy, subordinate API Key, auth, provider/model, single-target Logical Model and its pure public-name Registry/impact contracts, request patch, Usage, cost/rating, FX, credit, Request Evidence, and shared ID contracts |
-| `crates/database/src` | `cyder-database`: SQLite/PostgreSQL repositories, connection-scoped public-name state loading/final-state validation, private Diesel enum adapters/schema, atomic evidence persistence, immutable USD CostFact/backfill storage, runtime admission, and startup DB access |
-| `crates/database/src/query_v2.rs` | Current request, component Usage/Cost, settlement, USD projection and bounded backfill read/write projections over the current graph |
-| `crates/database/migrations` | One ordered 26-step SQLite/PostgreSQL chain: User foundation is step 17, User login is step 18, User console/Groups/Key policy is step 19, encrypted sensitive-content policy/request summary is step 20, fixed roles/User TOTP is step 21, epoch-2 personal statistics is step 22, durable operation audit is step 23, epoch-3 operations statistics is step 24, operations notifications is step 25, and the fixed statistics summary is step 26. Startup supports empty and contiguous supported 16- through 26-step sources; it applies pending versions transactionally and rejects other starts or non-contiguous registrations |
+| `crates/database/src` | `cyder-database`: SQLite/PostgreSQL repositories, connection-scoped public-name state loading/final-state validation, private Diesel enum adapters/schema, atomic evidence persistence, immutable USD CostFact storage and atomic terminal USD writes, runtime admission, and startup DB access |
+| `crates/database/src/query_v2.rs` | Current request, component Usage/Cost, settlement and saved USD read models; selected record quantities fold bounded leaves with exact integer arithmetic |
+| `crates/database/migrations` | One ordered 27-step SQLite/PostgreSQL chain: User foundation is step 17, User login is step 18, User console/Groups/Key policy is step 19, encrypted sensitive-content policy/request summary is step 20, fixed roles/User TOTP is step 21, epoch-2 personal statistics is step 22, durable operation audit is step 23, epoch-3 operations statistics is step 24, operations notifications is step 25, the historical fixed statistics summary is step 26, and step 27 drops the approved 29 derived tables and adds three nonunique indexes. Startup supports empty and contiguous supported 16- through 27-step sources; it applies pending versions transactionally and rejects other starts or non-contiguous registrations |
 | `crates/domain/src/sensitive_content`, `crates/database/src/sensitive_content`, `crates/transform/src/sensitive_content` | Pure protection policy/core/summary; encrypted CAS and immutable adjunct transactions; protocol field access and bounded response restoration, respectively |
 | `crates/database/tests` | Terminal schema, repository, capacity and dedicated PostgreSQL integration contracts; PostgreSQL cases require the explicit test database |
 | `crates/transform/src` | `cyder-transform`: four-protocol request/response/stream transforms, unified IR, diagnostics, and transform quality contracts |
@@ -164,15 +164,15 @@ disclosure, errors, and verification scope.
 | `server/src/service/auth` | Shared three-role User-ID login, all-identity password/TOTP, session, current-subject and scoped User reauthentication owner; business services do not infer role from username or a browser token alone |
 | `server/src/service/bootstrap` | `AppState` construction and dependency wiring |
 | `server/src/service/provider_balance`, `server/src/service/account_balance` | Shared bounded current-Provider balance orchestration and Key-authenticated owning-User wallet snapshot read; neither owns generation routing, historical evidence, balance-result persistence, or a background worker |
-| `server/src/service/lifecycle` | Fixed 13-task single-instance Supervisor, bind-time startup barrier, critical-fault signal, process shutdown phase/cause/deadline owner, Proxy request registry and dispatch fence, periodic-worker registry, and ordered owner-preserving shutdown |
+| `server/src/service/lifecycle` | Fixed 12-task single-instance Supervisor, bind-time startup barrier, critical-fault signal, process shutdown phase/cause/deadline owner, Proxy request registry and dispatch fence, periodic-worker registry, and ordered owner-preserving shutdown |
 | `server/src/service/http_server.rs` | Project-owned Hyper/Hyper-util accept and connection runtime; stops accept at draining, requests per-connection graceful close, and aborts/reaps remaining connections at force cancellation |
-| `server/src/service/metrics` | Two explicit metrics domains: `MetricsService` owns persistent historical rollups/read models, while `metrics/process` owns the per-AppState current-process Prometheus Registry, typed recorders, bounded entity collectors, runtime snapshot projection, and exporter |
+| `server/src/service/metrics` | Two explicit metrics domains: `MetricsService` owns fact-only historical read models and the shared two-slot/128-waiter QueryRead admission, while `metrics/process` owns the per-AppState current-process Prometheus Registry, typed recorders, bounded entity collectors, runtime snapshot projection, and exporter |
 | `server/src/service/runtime` | Provider-key selection, Key credential lifecycle, User RPM/concurrency governance and wallet admission/settlement runtime, and memory/Redis adapters |
 | `server/src/service/request_evidence` | Per-request evidence handle/finalizer and the sole bounded persistence writer |
 | `server/src/service/artifact` | Request Artifact codec, business-key-to-`ObjectKey` adapter, capture/read workers, evidence, reconciliation policy, error projection, and lifecycle |
 | `server/src/service/operation_audit` | Verified management actors, required durable admission and append-only known phases; business repositories own atomic COMMITTED, existing command owners retain execution and cancellation; current business scope governs read-only operation snapshots and associations |
 | `server/src/service/catalog` | One trusted Provider/Channel/Model/Logical public-name and pricing runtime catalog, Memory/Redis cache adapters, current `r10407:` schema publication with retired-prefix cleanup, and fail-closed whole-Catalog and pricing publication |
-| `server/src/service/fx_rate`, `rating_context`, `cost_analysis`, `cost_analysis/usd_backfill`, `credit_replenishment` | Active Rate Card, FX, deterministic rating, Cost Analysis/projection, bounded historical USD backfill, and credit application workflows; USD backfill remains owned by Cost Analysis and is not a new Supervisor task |
+| `server/src/service/fx_rate`, `rating_context`, `cost_analysis`, `credit_replenishment` | Active Rate Card, FX, deterministic rating, pure Cost Analysis input/error contracts, and credit application workflows; terminal transactions own applicable USD, with no historical backfill or projection worker |
 | `server/src/proxy/router` | Public protocol surface and route/method registration |
 | `server/src/proxy/pipeline` | Authenticated admission and request execution coordination |
 | `server/src/proxy/runtime/route_resolver` | Strict direct (`provider/model`) or exact Logical Registry (no `/`, base or derived suffix) resolution into one frozen public/base identity, physical target, selected Channel API, and Patch trace; no miss fallback or retry/fallback candidate graph |
@@ -183,10 +183,10 @@ disclosure, errors, and verification scope.
 | `server/src/controller` | Fixed `/app`, `/api/auth`, `/api/me`, `/api/admin`, `/api/health`, `/api/ready` Web/Manager routes, authorization and response mapping, fixed `/metrics`, independent `/ai/account/balance`, and the real-wire Provider Channel Check adapter |
 | `server/src/controller/portable_config` | Temporary authenticated `503 PORTABLE_CONFIG_UNAVAILABLE` boundary on the five original paths; no input extraction, package DTO, KDF, database orchestration, or restart latch |
 
-The current relational schema is reached by the 26-step chain on SQLite and
+The current relational schema is reached by the 27-step chain on SQLite and
 PostgreSQL. Root/Version/Credential ownership, typed immutable Evidence, and
-narrow rebuildable projections replace retired wide tables. Startup accepts
-empty registration or the supported contiguous 16- through 26-step sources. Unknown,
+85 retained business tables (maximum 28 columns) replace retired wide tables; the 29 statistics/cost derived tables are absent. Startup accepts
+empty registration or the supported contiguous 16- through 27-step sources. Unknown,
 unsupported intermediate, and non-contiguous registrations are rejected.
 See [User console](user-console.md) and [User foundation](user-foundation.md)
 for the maintenance and restore boundary.
@@ -272,14 +272,13 @@ model, or multi-instance coordination protocol.
 | 3 | `request_artifact_writer` | `DEGRADABLE` |
 | 4 | `request_artifact_reconciler` | `DEGRADABLE` |
 | 5 | `catalog_memory_cache_cleanup` | `DEGRADABLE` |
-| 6 | `metrics_reconciliation` | `DEGRADABLE` |
-| 7 | `cost_analysis_reconciliation` | `DEGRADABLE` |
-| 8 | `fx_rate_refresh` | `DEGRADABLE` |
-| 9 | `credit_replenishment` | `DEGRADABLE` |
-| 10 | `credit_runtime_reconciliation` | `DEGRADABLE` |
-| 11 | `manager_session_cleanup` | `DEGRADABLE` |
-| 12 | `ops_event_evaluation` | `DEGRADABLE` |
-| 13 | `ops_notification_delivery` | `DEGRADABLE` |
+| 6 | `fx_rate_refresh` | `DEGRADABLE` |
+| 7 | `credit_replenishment` | `DEGRADABLE` |
+| 8 | `credit_runtime_reconciliation` | `DEGRADABLE` |
+| 9 | `manager_session_cleanup` | `DEGRADABLE` |
+| 10 | `ops_event_evaluation` | `DEGRADABLE` |
+| 11 | `ops_notification_delivery` | `DEGRADABLE` |
+| 12 | `performance_log_writer` | `DEGRADABLE` |
 
 
 The operations evaluation and notification delivery owners are always registered
@@ -369,16 +368,7 @@ R8.2 adds a per-AppState `ProcessMetrics` Registry and optional
 `PrometheusExporter`. It observes only events and synchronous Runtime Snapshots
 formed by the current process. Process restart resets Counters, Histograms,
 in-flight state, and entity budgets; the exporter never reads or replays
-database rollups. The existing `MetricsService`, its reconciliation worker, and
-Manager historical metrics remain the sole owners of persistent historical
-aggregation.
-
-Persistent Metrics uses one idempotency marker plus Request, Usage, and HTTP
-rollup tables. Every bucket is exactly 60 seconds; `metrics.rollup_bucket_seconds`
-accepts only `60`. Repair deletes markers and all three rollup kinds for a
-complete minute, then reloads RequestRecord and UsageFact in bounded batches
-before reingesting that minute. It does not create a configurable bucket family
-or replay database history into Prometheus.
+database history. `MetricsService` separately reads retained immutable facts for historical statistics, without result caching or persistent rollup/reconciliation work.
 
 The outer protocol surface records request start and in-flight state. The
 existing `RequestObservationContext` completion CAS records one terminal
@@ -388,7 +378,7 @@ governance, and Transform facts before asynchronous writer admission. Custom
 collectors synchronously whitelist Evidence Writer, Artifact Writer, Database
 Runtime, and the fixed Task Supervisor snapshot fields; a scrape does not run
 a readiness probe, backend health check, or database history query. The four
-Supervisor families have a hard ceiling of 77 additional series.
+Supervisor families have a hard ceiling of 84 additional series.
 
 `GET /metrics` is disabled by default. When enabled it shares the main listener
 at the fixed root path and optionally requires a dedicated Bearer secret from
@@ -423,7 +413,7 @@ The readiness handler reads the existing authorities through the narrow
 `AppState::database()` and `AppState::evidence_writer()` accessors; it does not
 copy state or infer readiness from queue depth, historical gaps, cumulative
 errors, or a configurable threshold. Redis and its Memory/Database runtime
-fallbacks, Artifact Writer, Metrics reconciliation, Prometheus, Provider
+fallbacks, Artifact Writer, performance logging, Prometheus, Provider
 checks, and Manager queries are degradable and do not participate. Component
 detail stays in structured events and raw current-process Metrics rather than
 the anonymous JSON response.
@@ -481,8 +471,7 @@ failure fails the owning response safely rather than fabricating empty or
 healthy data.
 
 The SQLite/PostgreSQL implementation uses bounded RequestRecord scans and the
-two indexed Transform projections. Those children are written only as part of
-the immutable Evidence transaction; there is no independent Transform cache,
+two indexed Transform projections. Their readers and UI remain, but a current production insertion path has not been established; this change neither removes these tables nor claims complete persisted Transform coverage. There is no independent Transform cache,
 worker, rollup, endpoint, or page. Current Provider/Model configuration cannot
 reinterpret historical rows, and this read path is not used by Proxy execution,
 Evidence finalization, Prometheus, or readiness.
@@ -582,72 +571,11 @@ The USD ownership and operational rules are maintained in
 [`docs/request-cost-usd.md`](request-cost-usd.md). Invariant highlights are:
 the original-currency CostFact remains the source of truth, USD picos and FX
 ratios stay exact, account settlement has its own readiness rules, a missing
-USD valuation does not fail an otherwise admissible request, and historical
-backfill appends only a matching immutable `cost_usd_fact`. Cost Analysis may
-rebuild its derived USD columns, but it cannot rewrite RequestRecord, Evidence,
-CostFact, credit, or USD facts.
+USD valuation does not fail an otherwise admissible request, and new terminal transactions persist applicable immutable USD with CostFact, settlement and ledger. Historical USD is preserved; reads never synthesize missing USD.
 
-`cyder-domain::statistics` owns time, filters and additive aggregate
-invariants; `cyder-database::statistics` owns the rebuildable statistics
-tables, immutable-source reconciliation, bounded keyset rebuild and snapshot
-queries. Existing `MetricsService` and its fixed supervisor worker consume
-transactional pending markers after terminal and USD commits. The marker is
-durable, so a missed post-commit notification or restart does not lose work.
-The worker polls each second and dispatches the shared bounded batch core:
-at most 32 requests per batch, two accepted PostgreSQL batches in parallel,
-and one SQLite batch. Each dispatch round stops accepting new work after five
-seconds; accepted database callbacks retain their original owner until completion
-or rollback. One current-process query cache is shared by
-administrator statistics, personal Home, personal usage and historical
-context, with 128 ready/in-flight keys, one-second TTL, two accepted backend
-reads and a three-second response timeout. An accepted read retains its slot
-until backend completion after timeout/cancellation; queued cancelled reads
-never start and late results cannot repopulate cleared cells. The rollups are
-read models and never own valuation, wallet debit or
-ledger state. SQLite may use a separate WAL `NORMAL` pool only for rebuildable
-projections; immutable Evidence and USD facts retain the primary durable pool.
-The statistics API returns `BUILDING`, `LAGGING` or `READY` with pending count,
-rebuild cursor and data-update time; see [Home and usage accounting](home-usage-accounting.md).
+`cyder-domain::statistics` owns time, filters and aggregate invariants; `cyder-database::statistics::facts` owns snapshot queries and bounded exact folding of retained immutable sources. One shared QueryRead executor admits two backend reads and 128 waiters across management and personal statistics/records. Its total startup-configured budget defaults to 300 seconds. Backend ownership and permits survive caller cancellation until actual database completion/drain. There is no query cache, statistics worker, projection pool, pending marker, rebuild or USD backfill.
 
-Step 26 preserves epoch 3 and all existing statistics projections. Within the
-startup migration transaction it initializes only a new control row and 16 summary
-shards, reading each marker/money source through primary-key pages of at most 500
-narrow rows. Initialization failure rolls back the whole pending upgrade. A normal
-restart validates the initialized structure without rescanning history; explicit
-startup repair reuses the same initializer and advances generation without
-rewriting source or financial facts. Database triggers maintain counts and
-revision changes in the source transaction. PostgreSQL writers lock rebuild,
-requests, and affected shards in a consistent order; SQLite retains IMMEDIATE
-write transactions.
-
-Daily operations state reads fold the fixed 16 shards in one SQL snapshot and
-use indexed extrema for timestamps and coverage. They do not aggregate historical
-marker or money tables. The shared request batch loads frozen sources once per
-transaction, combines contributions by storage key, and writes bounded collections
-with at most 900 binds, 256 rows, and 256 KiB per normal statement. A normal batch
-retains at most 4 MiB of conservative staged payload; oversized legal single
-requests keep their independent path. Cooperative one-second multi-request
-budgets and bounded binary splits preserve rollback, idempotency, and accepted
-owner drain; an executing SQLite statement is not forcibly interrupted by that
-cooperative budget. The fixed 13 supervised tasks, read budgets, durability, and
-financial ownership remain unchanged. See [statistics optimization](operations-statistics-optimization.md)
-for measured benefits, repeated latency/RSS increases, and validation limits.
-
-The personal whole-request usage repository binds a User subject in every
-query and returns state, exact edges, totals, trend and both paged model
-groupings in the same repeatable database snapshot. Its PostgreSQL read
-transaction explicitly selects `REPEATABLE READ READ ONLY`; SQLite retains
-the first-read WAL snapshot. Historical options use the same transaction
-boundary for their count/page and immutable retained names, including revoked
-Keys. Current authorization directories and current Logical targets do not
-participate in historical aggregation or label selection. Personal usage and
-context HTTP consumers authorize the live session before this shared cache
-and include User/credential epoch and the exact resolved query in its key.
-Their safe DTO omits global rebuild cursors, source IDs, valuation and cost.
-Step 22 introduced personal epoch 2. Step 24 advances the one shared production statistics epoch to 3, adds eight operations projection tables and resets the rebuildable rollups and ingest/lifetime/rebuild state. Only these derived rows
-rebuild; retained source, pricing, settlements and ledger facts remain immutable.
-A whole request belongs to its frozen PRIMARY physical/Logical identity;
-tool usage and actual debit follow that row without adding a second request.
+Historical step 26 SQL remains immutable. Current startup applies the ordered chain and step 27 in one migration transaction without initializing summaries immediately discarded by step 27. It validates the 85 retained tables and three approved indexes; old summary triggers/functions and 29 derived tables are absent. The retained source and financial structures remain unchanged.
 
 `service/self_account` also projects User-owned credit/posted-ledger snapshots,
 exact-call-name connection capabilities from the immutable Catalog and trusted
@@ -657,8 +585,7 @@ and exposes no operator reason/notes. Connection reads no Key/Secret, invokes
 no Provider and grants no hosted-tool permission. The frontend pure generator
 produces escaped text only; see [connection examples](connection-examples.md).
 `safe_error` whitelists categories/actions rather than leaking internal or
-Provider free text. The existing Metrics cache, database foreground owner and
-fixed thirteen supervised tasks retain their boundaries.
+Provider free text. The shared QueryRead executor, database foreground ownership and fixed twelve supervised tasks retain their boundaries.
 
 Logical Model is a public-name and authorization aggregate, not a second
 execution, pricing, or metering layer. The current aggregate uses one target,
@@ -751,7 +678,7 @@ request never re-evaluates live Patch state after the plan is frozen. Responses
 retain the full public identity and Evidence V20 records both public and
 physical facts.
 
-The RequestRecord preserves requested Logical identity as immutable request-time evidence: Logical ID/name/revision, exact requested name, namespace, variant, and suffix remain alongside the physical Provider, Model, and Channel API. Terminal persistence splits request identity from timing, outcome, visibility, and error facts through the one-to-one `request_record_detail`. Cost Analysis builds narrow request-once projections from the current graph, reconciles bounded missing rows, and appends immutable USD V3 `VALUATION` and `WALLET_DEBIT` facts without rerating or rewriting source evidence. Retained USD V2 valuation facts remain readable.
+The RequestRecord preserves requested Logical identity as immutable request-time evidence: Logical ID/name/revision, exact requested name, namespace, variant, and suffix remain alongside the physical Provider, Model, and Channel API. Terminal persistence splits request identity from timing, outcome, visibility, and error facts through the one-to-one `request_record_detail`. Cost Analysis reads retained facts directly; new terminal transactions append applicable immutable USD V3 `VALUATION` and `WALLET_DEBIT` facts without rerating or rewriting source evidence. Retained USD V2 valuation facts remain readable.
 
 Retry/fallback and multi-target routing are outside this boundary.
 
@@ -793,9 +720,9 @@ or compatibility shims. New exceptions require explicit review.
 
 `cyder-domain::operation_audit` owns the closed operation/Actor/target/phase contracts. Business repositories append COMMITTED in the same durable transaction as a mutation. `service/operation_audit` verifies admission, sensitive release and externally owned execution phases; its read model applies current business scopes and the SELF subject restriction. Ordinary Manager logs remain best effort. See [operation audit](operation-audit.md).
 
-`cyder-domain::operations` owns fixed rules, observations, event transitions, bounded silence, delivery identity and finite retry. `cyder-database::operations` owns settings CAS, incidents, admission/outbox/attempt transactions, bounded evidence snapshots, keyset reads and physical-row retention. `service/operations` evaluates retained facts and existing runtime observations, handles commands and owns HTTPS Webhook/TLS SMTP senders. Two resident DEGRADABLE tasks occupy catalog positions 12 and 13; neither is a model probe or notification subscription service. Runtime observations remain read only. See [operations notifications](operations-notifications.md) and [reference monitoring assets](../deploy/observability/README.md).
+`cyder-domain::operations` owns fixed rules, observations, event transitions, bounded silence, delivery identity and finite retry. `cyder-database::operations` owns settings CAS, incidents, admission/outbox/attempt transactions, bounded evidence snapshots, keyset reads and physical-row retention. `service/operations` evaluates retained facts and existing runtime observations, handles commands and owns HTTPS Webhook/TLS SMTP senders. Two resident DEGRADABLE tasks occupy catalog positions 10 and 11; neither is a model probe or notification subscription service. Runtime observations remain read only. See [operations notifications](operations-notifications.md) and [reference monitoring assets](../deploy/observability/README.md).
 
-Historical operations REQUEST and COMPONENT projections reuse the existing Metrics writer and the shared two-read/three-second/128-key cache. Current-process Prometheus counters do not replay those projections or persistent attempts. Million-scale data tests/verification are SKIPPED_NOT_REQUIRED; the fixed 100,000 capacity tier is separate from finite correctness gates.
+Historical operations REQUEST and COMPONENT views read immutable facts through the shared two-slot/128-waiter executor and configured 300-second default budget. Current-process Prometheus counters do not replay history or persistent attempts. Million-scale data tests and the prior capacity matrix are SKIPPED_NOT_REQUIRED; focused bounded correctness gates remain.
 
 ## Retired capabilities
 
@@ -837,3 +764,11 @@ typed R8.2 recorders described in the
 [Prometheus Metrics Contract](prometheus-metrics.md). Cyder 1.0 intentionally
 has no production log subscription, W3C Trace/Span support, OTLP exporter, or
 reliable event-delivery interface.
+
+## Facts-only reads and performance files
+
+`crates/database/src/statistics/facts` owns read-only bounded aggregation over retained request, usage, cost, saved USD and posted wallet facts, including frozen historical labels and integer quality histograms. Each query uses one database snapshot, exact wide integer sums and explicit missing-money coverage. `MetricsService` shares two executing slots and 128 waiters across management/personal statistics and record reads; the startup-only `query_read.timeout_seconds` defaults to 300 and explicit YAML wins. Cancellation/deadlines retain backend ownership until actual completion; no query-result cache, summary writer, rebuild or USD scan remains.
+
+`credit_balance_projection` remains authoritative current wallet state. The two Transform diagnostic projections and their current readers/UI remain; a production insertion path has not been established, and this change does not claim to restore that coverage. New V19/V20 terminal transactions persist applicable VALUATION and WALLET_DEBIT USD facts atomically with their source financial graph.
+
+`service/performance_log` owns bounded JSONL collection, supervised `performance_log_writer`, file rotation/retention and one admin export. These files are observations and can lose data; they are separate from business evidence and audit. See [performance logs](performance-logs.md). Business pages load on entry/filter/page/save and explicit refresh; idle/visibility changes do not poll business data.

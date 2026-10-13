@@ -14,6 +14,7 @@ pub enum ManagerApiError {
     ApiKeySecretUnavailable,
     ProviderApiKeySecretUnavailable,
     ProviderRuntimeRefreshFailed,
+    FactQueryBusy,
     ProviderBalanceUnavailable,
     LogicalPublicNameConflict {
         public_name: String,
@@ -767,6 +768,10 @@ impl From<crate::service::admin::request_record::RequestRecordReadError> for Man
         match error {
             RequestRecordReadError::Persistence(error) => error.into(),
             RequestRecordReadError::InvalidInput(message) => Self::ParamInvalid(message),
+            RequestRecordReadError::QueryBusy => Self::FactQueryBusy,
+            RequestRecordReadError::QueryTimeout => {
+                Self::DatabaseFatal(Some("record query timed out".into()))
+            }
         }
     }
 }
@@ -800,10 +805,11 @@ impl From<crate::service::metrics::MetricsError> for ManagerApiError {
         use crate::service::metrics::MetricsError;
 
         match error {
-            MetricsError::AuditUnavailable(_) => Self::StoreError(None),
-            MetricsError::CommandTask => Self::InternalServerError(None),
             MetricsError::Persistence(error) => error.into(),
             MetricsError::InvalidInput(message) => Self::ParamInvalid(message),
+            MetricsError::ReadBusy => Self::FactQueryBusy,
+            MetricsError::ReadTimeout => Self::DatabaseFatal(Some("fact query timed out".into())),
+            MetricsError::ReadFailed(message) => Self::DatabaseFatal(Some(message)),
         }
     }
 }
@@ -1351,6 +1357,7 @@ fn simple_manager_error_response(error: ManagerApiError) -> Response {
                 1200, // New error code category for store errors
                 "application cache/store operation failed".to_string(),
             ),
+            ManagerApiError::FactQueryBusy => (StatusCode::SERVICE_UNAVAILABLE, 1002, "fact query capacity exceeded".to_string()),
             ManagerApiError::InternalServerError(msg) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 0,

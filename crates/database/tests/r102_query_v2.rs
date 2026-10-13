@@ -4,9 +4,8 @@ use cyder_database::{
     TestDatabase,
     catalog_v2::{CatalogV2PersistenceError, CatalogV2Repository},
     query_v2::{
-        MetricIngestOutcomeV2, QueryV2Repository, RequestCursorV2, RequestListFiltersV2,
-        RequestReadBoundaryV2, UsdBackfillCursorV2, UsdComponentInputV2, UsdProjectionInputV2,
-        source_currency_totals,
+        QueryV2Repository, RequestCursorV2, RequestListFiltersV2, RequestReadBoundaryV2,
+        UsdComponentInputV2, UsdProjectionInputV2, UsdWriteOutcome, source_currency_totals,
     },
     transform_diagnostics::TransformDiagnosticsRepository,
 };
@@ -29,11 +28,13 @@ use cyder_domain::{
 const FIXTURE_SQL: &str = include_str!("fixtures/r102_query_v2.sql");
 
 #[tokio::test]
-async fn empty_database_supports_every_dashboard_database_projection() {
+async fn empty_current_database_supports_facts_and_retained_transform_diagnostics() {
     let database = TestDatabase::new_sqlite_default("r102-empty-dashboard-stats.sqlite").await;
-    let overview = QueryV2Repository::system_overview(&database)
-        .await
-        .expect("empty configuration should still produce a system overview");
+    drop(cyder_database::startup::StartupDatabaseConnection::establish_with_id_generator_and_currency(database.database_url(),std::time::Duration::from_secs(5),database.runtime().id_generator(),cyder_domain::credit::AccountCurrency::Usd).unwrap());
+    let overview =
+        cyder_database::statistics::StatisticsRepository::management_facts_overview(&database)
+            .await
+            .expect("empty configuration should still produce a system overview");
     assert_eq!(overview.provider_count, 0);
     assert_eq!(overview.model_count, 0);
 
@@ -46,10 +47,12 @@ async fn empty_database_supports_every_dashboard_database_projection() {
     assert_eq!(stats.cancelled_count, 0);
 
     assert!(
-        QueryV2Repository::provider_runtime(&database, 0, 1)
-            .await
-            .expect("empty request facts should produce an empty Provider runtime")
-            .is_empty()
+        cyder_database::statistics::StatisticsRepository::management_facts_providers(
+            &database, 0, 1
+        )
+        .await
+        .expect("empty request facts should produce an empty Provider runtime")
+        .is_empty()
     );
     let diagnostics = TransformDiagnosticsRepository::global_summary(&database, 0, 1)
         .await
@@ -63,16 +66,6 @@ async fn empty_database_supports_every_dashboard_database_projection() {
     );
     assert!(diagnostics.top_issues.is_empty());
 
-    let usage_facts =
-        QueryV2Repository::dashboard_period_usage_facts(&database, 0, 60_000, None, None)
-            .await
-            .expect("empty request facts should produce zero dashboard-period usage evidence");
-    assert_eq!(usage_facts.fact_count, 0);
-    assert_eq!(usage_facts.complete_count, 0);
-    assert_eq!(usage_facts.partial_count, 0);
-    assert_eq!(usage_facts.non_final_count, 0);
-    assert_eq!(usage_facts.request_count_sum, 0);
-    assert_eq!(usage_facts.request_count_known, 0);
     database.runtime().close_and_drain().await;
 }
 
@@ -276,7 +269,7 @@ async fn free_billing_profile_retains_only_its_scene_rate_card_binding() {
 }
 
 #[tokio::test]
-async fn request_cost_metrics_projection_and_keyset_share_one_request_cardinality() {
+async fn request_cost_and_keyset_preserve_one_request_and_immutable_legacy_usd() {
     let database = TestDatabase::new_sqlite_default("r102-query-v2.sqlite").await;
     database.execute_batch(FIXTURE_SQL).await.unwrap();
     database
@@ -315,12 +308,15 @@ async fn request_cost_metrics_projection_and_keyset_share_one_request_cardinalit
     assert_eq!(first.items[0].total_duration_ms, 10);
     assert_eq!(first.items[0].first_response_body_after_ms, Some(4));
     assert_eq!(first.items[0].first_token_after_ms, Some(6));
-    assert_eq!(first.items[0].known_input_tokens, Some(15));
-    assert_eq!(first.items[0].known_cache_read_input_tokens, Some(5));
+    assert_eq!(first.items[0].known_input_tokens, Some("15".into()));
+    assert_eq!(
+        first.items[0].known_cache_read_input_tokens,
+        Some("5".into())
+    );
     assert_eq!(first.items[0].known_output_tokens, None);
     assert_eq!(first.items[0].known_token_lower_bound, Some(15));
     assert_eq!(first.items[0].unknown_usage_count, 1);
-    assert_eq!(first.items[1].known_output_images, Some(1));
+    assert_eq!(first.items[1].known_output_images, Some("1".into()));
     assert_eq!(first.items[0].cost.component_count, 2);
     assert_eq!(first.items[0].cost.unknown_component_count, 1);
     assert_eq!(first.items[0].cost.single_source_currency, None);
@@ -354,17 +350,6 @@ async fn request_cost_metrics_projection_and_keyset_share_one_request_cardinalit
         BTreeMap::from([("USD".to_string(), 100)])
     );
 
-    let upper = UsdBackfillCursorV2 {
-        created_at: 120010,
-        request_record_id: 1001,
-    };
-    assert_eq!(
-        QueryV2Repository::scan_usd_backfill(&database, upper, None, 10)
-            .await
-            .unwrap()
-            .len(),
-        2
-    );
     let usd = UsdProjectionInputV2 {
         request_record_id: 1001,
         source_coverage: "PARTIAL".into(),
@@ -400,50 +385,14 @@ async fn request_cost_metrics_projection_and_keyset_share_one_request_cardinalit
         QueryV2Repository::persist_usd_projection(&database, usd.clone())
             .await
             .unwrap(),
-        MetricIngestOutcomeV2::Inserted
+        UsdWriteOutcome::Inserted
     );
     assert_eq!(
         QueryV2Repository::persist_usd_projection(&database, usd)
             .await
             .unwrap(),
-        MetricIngestOutcomeV2::Existing
+        UsdWriteOutcome::Existing
     );
-    assert_eq!(
-        QueryV2Repository::scan_usd_backfill(&database, upper, None, 10)
-            .await
-            .unwrap()
-            .iter()
-            .map(|v| v.request_record_id)
-            .collect::<Vec<_>>(),
-        [1002]
-    );
-
-    QueryV2Repository::rebuild_analysis_request(&database, 1001, 7, 122000)
-        .await
-        .unwrap();
-    for id in [1001, 1002, 1003] {
-        assert_eq!(
-            QueryV2Repository::ingest_metrics(&database, id, 123000)
-                .await
-                .unwrap(),
-            MetricIngestOutcomeV2::Inserted
-        );
-    }
-    assert_eq!(
-        QueryV2Repository::ingest_metrics(&database, 1001, 123001)
-            .await
-            .unwrap(),
-        MetricIngestOutcomeV2::Existing
-    );
-    assert_eq!(
-        QueryV2Repository::stat_from_facts(&database, 0, 180000)
-            .await
-            .unwrap(),
-        QueryV2Repository::stat_from_metrics(&database, 0, 180000)
-            .await
-            .unwrap()
-    );
-
     let mutation = database
         .execute_batch("UPDATE cost_usd_fact SET usd_amount_picos=999 WHERE request_record_id=1001")
         .await;
@@ -451,92 +400,6 @@ async fn request_cost_metrics_projection_and_keyset_share_one_request_cardinalit
         mutation.is_err(),
         "USD facts are append-only and must not mutate credit or history"
     );
-    database.runtime().close_and_drain().await;
-}
-
-#[tokio::test]
-async fn dashboard_period_queries_preserve_filters_usage_cost_and_top_dimensions() {
-    let database = TestDatabase::new_sqlite_default("r102-dashboard-period.sqlite").await;
-    database.execute_batch(FIXTURE_SQL).await.unwrap();
-
-    let requests = QueryV2Repository::dashboard_period_request_minutes(
-        &database,
-        0,
-        200_000,
-        Some(1),
-        Some(50),
-    )
-    .await
-    .unwrap();
-    assert_eq!(requests.iter().map(|row| row.request_count).sum::<i64>(), 2);
-    assert_eq!(requests.iter().map(|row| row.success_count).sum::<i64>(), 1);
-    assert_eq!(requests.iter().map(|row| row.error_count).sum::<i64>(), 1);
-
-    let usage =
-        QueryV2Repository::dashboard_period_usage_minutes(&database, 0, 200_000, Some(1), Some(50))
-            .await
-            .unwrap();
-    assert!(usage.iter().any(|row| {
-        row.measure == "TOKEN" && row.direction == "INPUT" && row.known_quantity_sum == 10
-    }));
-    assert!(usage.iter().any(|row| {
-        row.measure == "IMAGE"
-            && row.direction == "OUTPUT"
-            && row.known_quantity_sum == 1
-            && row.unknown_count == 0
-    }));
-
-    let costs =
-        QueryV2Repository::dashboard_period_cost_minutes(&database, 0, 200_000, Some(1), Some(50))
-            .await
-            .unwrap();
-    assert!(
-        costs
-            .iter()
-            .any(|row| row.currency_code == "USD" && row.amount_picos == 100)
-    );
-    assert!(
-        costs
-            .iter()
-            .any(|row| row.currency_code == "EUR" && row.amount_picos == 200)
-    );
-
-    let facts =
-        QueryV2Repository::dashboard_period_usage_facts(&database, 0, 200_000, Some(1), Some(50))
-            .await
-            .unwrap();
-    assert_eq!(facts.fact_count, 2);
-    assert_eq!(facts.complete_count, 1);
-    assert_eq!(facts.partial_count, 1);
-
-    let top_requests =
-        QueryV2Repository::dashboard_period_top_requests(&database, 0, 200_000, Some(1), Some(50))
-            .await
-            .unwrap();
-    assert!(
-        top_requests
-            .iter()
-            .any(|row| row.model_id == 10 && row.value == 1)
-    );
-
-    let top_tokens =
-        QueryV2Repository::dashboard_period_top_tokens(&database, 0, 200_000, Some(1), Some(50))
-            .await
-            .unwrap();
-    assert!(
-        top_tokens
-            .iter()
-            .any(|row| row.model_id == 10 && row.value == 10)
-    );
-
-    let top_costs =
-        QueryV2Repository::dashboard_period_top_costs(&database, 0, 200_000, Some(1), Some(50))
-            .await
-            .unwrap();
-    assert!(top_costs.iter().any(|row| {
-        row.model_id == 10 && row.currency_code == "USD" && row.amount_picos == 100
-    }));
-
     database.runtime().close_and_drain().await;
 }
 
@@ -688,15 +551,15 @@ async fn request_cost_lines_expose_the_rate_card_unit_price_and_amount() {
     assert_eq!(lines.len(), 2);
     assert_eq!(lines[0].selector_kind, "REQUEST_COUNT");
     assert_eq!(lines[0].measure, None);
-    assert_eq!(lines[0].quantity, 1);
-    assert_eq!(lines[0].pricing_quantity, 1);
+    assert_eq!(lines[0].quantity, "1");
+    assert_eq!(lines[0].pricing_quantity, "1");
     assert_eq!(lines[0].unit_amount_picos, 2_000_000_000);
     assert_eq!(lines[0].amount_picos, 2_000_000_000);
     assert_eq!(lines[1].selector_kind, "USAGE");
     assert_eq!(lines[1].measure.as_deref(), Some("TOKEN"));
     assert_eq!(lines[1].cache_kind.as_deref(), Some("UNCACHED"));
     assert_eq!(lines[1].observation_scope.as_deref(), Some("COMPONENT"));
-    assert_eq!(lines[1].pricing_quantity, 1_000_000);
+    assert_eq!(lines[1].pricing_quantity, "1000000");
     assert_eq!(lines[1].unit_amount_picos, 3_000_000_000_000);
     assert_eq!(lines[1].amount_picos, 30_000_000);
     assert_eq!(lines[1].unit_price_source, "RATE_CARD");
@@ -843,7 +706,7 @@ async fn postgres17_query_v2_aggregates_decode_as_i64_across_operator_projection
     let request = QueryV2Repository::get_request(&database, request_id)
         .await
         .expect("request detail aggregate should decode PostgreSQL SUM(BIGINT)");
-    assert_eq!(request.known_input_tokens, Some(10));
+    assert_eq!(request.known_input_tokens, Some("10".into()));
 
     let cursor_page = QueryV2Repository::list_requests(
         &database,
@@ -870,56 +733,7 @@ async fn postgres17_query_v2_aggregates_decode_as_i64_across_operator_projection
     .await
     .expect("numbered request list should decode PostgreSQL SUM(BIGINT)");
     assert_eq!(numbered.total, 3);
-    assert_eq!(numbered.items[0].known_input_tokens, Some(10));
-
-    let usage = QueryV2Repository::usage_metrics(&database, 0, 200_000)
-        .await
-        .expect("usage metrics should decode PostgreSQL SUM(BIGINT)");
-    assert!(usage.iter().any(|row| row.known_quantity_sum == 10));
-    let period_requests =
-        QueryV2Repository::dashboard_period_request_minutes(&database, 0, 200_000, None, None)
-            .await
-            .expect("dashboard request series should load on PostgreSQL");
-    assert_eq!(
-        period_requests
-            .iter()
-            .map(|row| row.request_count)
-            .sum::<i64>(),
-        3
-    );
-    let period_usage =
-        QueryV2Repository::dashboard_period_usage_minutes(&database, 0, 200_000, None, None)
-            .await
-            .expect("dashboard usage should decode PostgreSQL SUM(BIGINT)");
-    assert!(period_usage.iter().any(|row| row.known_quantity_sum == 10));
-    assert!(
-        !QueryV2Repository::dashboard_period_cost_minutes(&database, 0, 200_000, None, None)
-            .await
-            .expect("dashboard cost series should load on PostgreSQL")
-            .is_empty()
-    );
-    let usage_facts =
-        QueryV2Repository::dashboard_period_usage_facts(&database, 0, 200_000, None, None)
-            .await
-            .expect("dashboard facts should decode PostgreSQL SUM(BIGINT)");
-    assert_eq!(usage_facts.request_count_sum, 2);
-    assert!(
-        !QueryV2Repository::dashboard_period_top_requests(&database, 0, 200_000, None, None)
-            .await
-            .expect("dashboard top requests should load on PostgreSQL")
-            .is_empty()
-    );
-    let top_tokens =
-        QueryV2Repository::dashboard_period_top_tokens(&database, 0, 200_000, None, None)
-            .await
-            .expect("dashboard top tokens should decode PostgreSQL SUM(BIGINT)");
-    assert!(top_tokens.iter().any(|row| row.value == 10));
-    assert!(
-        !QueryV2Repository::dashboard_period_top_costs(&database, 0, 200_000, None, None)
-            .await
-            .expect("dashboard top costs should load on PostgreSQL")
-            .is_empty()
-    );
+    assert_eq!(numbered.items[0].known_input_tokens, Some("10".into()));
 
     let quota = QueryV2Repository::list_current_api_key_quota_rollups(&database, 120_010)
         .await
@@ -930,16 +744,10 @@ async fn postgres17_query_v2_aggregates_decode_as_i64_across_operator_projection
             .any(|row| row.api_key_id == 50 && row.known_token_lower_bound == 10)
     );
 
-    assert_eq!(
-        QueryV2Repository::ingest_metrics(&database, 1001, 123_000)
-            .await
-            .expect("metric ingestion should assign PostgreSQL aggregates to BIGINT columns"),
-        MetricIngestOutcomeV2::Inserted
-    );
-    let metric_stats = QueryV2Repository::stat_from_metrics(&database, 0, 180_000)
+    let fact_stats = QueryV2Repository::stat_from_facts(&database, 0, 180_000)
         .await
-        .expect("metric statistics should decode PostgreSQL SUM(BIGINT)");
-    assert_eq!(metric_stats.request_count, 1);
+        .expect("fact statistics should decode PostgreSQL counts");
+    assert_eq!(fact_stats.request_count, 3);
 
     database.runtime().close_and_drain().await;
 }
@@ -970,10 +778,10 @@ async fn usd_projection_resolves_pricing_time_fx_and_freezes_missing_fx() {
         .unwrap();
 
     assert_eq!(
-        QueryV2Repository::ensure_usd_projection(&converted, 1002, 121000)
+        QueryV2Repository::install_historical_usd_facts_for_test(&converted, 1002, 121000)
             .await
             .unwrap(),
-        MetricIngestOutcomeV2::Inserted
+        UsdWriteOutcome::Inserted
     );
     let components = QueryV2Repository::load_cost_components(&converted, 1002)
         .await
@@ -985,10 +793,10 @@ async fn usd_projection_resolves_pricing_time_fx_and_freezes_missing_fx() {
     let missing = TestDatabase::new_sqlite_default("r102-query-v2-usd-missing.sqlite").await;
     missing.execute_batch(FIXTURE_SQL).await.unwrap();
     assert_eq!(
-        QueryV2Repository::ensure_usd_projection(&missing, 1002, 121000)
+        QueryV2Repository::install_historical_usd_facts_for_test(&missing, 1002, 121000)
             .await
             .unwrap(),
-        MetricIngestOutcomeV2::Inserted
+        UsdWriteOutcome::Inserted
     );
     assert_eq!(
         QueryV2Repository::load_cost_components(&missing, 1002)
@@ -1019,7 +827,7 @@ async fn usd_projection_resolves_pricing_time_fx_and_freezes_missing_fx() {
         .await
         .unwrap();
     assert!(
-        QueryV2Repository::ensure_usd_projection(&missing, 1002, 122000)
+        QueryV2Repository::install_historical_usd_facts_for_test(&missing, 1002, 122000)
             .await
             .is_err(),
         "a newly available FX fact must not rewrite immutable USD evidence"
@@ -1049,10 +857,10 @@ async fn wallet_usd_uses_actual_debit_and_keeps_request_cardinality() {
         VALUES(71,70,'COST_DEBIT',-50,1001,120010);
         COMMIT;").await.unwrap();
     assert_eq!(
-        QueryV2Repository::ensure_usd_projection(&database, 1001, 121000)
+        QueryV2Repository::install_historical_usd_facts_for_test(&database, 1001, 121000)
             .await
             .unwrap(),
-        MetricIngestOutcomeV2::Inserted
+        UsdWriteOutcome::Inserted
     );
     let valuation = QueryV2Repository::load_usd_projection(&database, 1001, "VALUATION")
         .await
@@ -1075,10 +883,10 @@ async fn wallet_usd_uses_actual_debit_and_keeps_request_cardinality() {
         Some("50")
     );
     assert_eq!(
-        QueryV2Repository::ensure_usd_projection(&database, 1001, 121001)
+        QueryV2Repository::install_historical_usd_facts_for_test(&database, 1001, 121001)
             .await
             .unwrap(),
-        MetricIngestOutcomeV2::Existing
+        UsdWriteOutcome::Existing
     );
     assert_eq!(
         QueryV2Repository::load_cost_components(&database, 1001)
@@ -1110,10 +918,10 @@ async fn wallet_usd_distinguishes_settled_zero_from_missing_debit() {
         INSERT INTO credit_settlement_component(request_record_id,component_ordinal,source_currency_code,source_amount_picos,account_currency_code,converted_amount_picos)
         VALUES(1001,0,'USD',100,'CNY',0),(1002,0,'EUR',200,'CNY',20);
         COMMIT;").await.unwrap();
-    QueryV2Repository::ensure_usd_projection(&database, 1001, 121000)
+    QueryV2Repository::install_historical_usd_facts_for_test(&database, 1001, 121000)
         .await
         .unwrap();
-    QueryV2Repository::ensure_usd_projection(&database, 1002, 121000)
+    QueryV2Repository::install_historical_usd_facts_for_test(&database, 1002, 121000)
         .await
         .unwrap();
     let zero = QueryV2Repository::load_usd_projection(&database, 1001, "WALLET_DEBIT")
@@ -1133,106 +941,6 @@ async fn wallet_usd_distinguishes_settled_zero_from_missing_debit() {
 }
 
 #[tokio::test]
-async fn wallet_usd_missing_fx_is_frozen_and_backfill_appends_beside_v2() {
-    let database = TestDatabase::new_sqlite_default("r102-wallet-usd-history.sqlite").await;
-    database.execute_batch(FIXTURE_SQL).await.unwrap();
-    let legacy = UsdProjectionInputV2 {
-        request_record_id: 1001,
-        source_coverage: "PARTIAL".into(),
-        usd_amount_picos: None,
-        input_fingerprint: vec![3; 32],
-        canonical_sha256: vec![4; 32],
-        capture_source: "BACKFILL".into(),
-        created_at: 120010,
-        components: vec![UsdComponentInputV2 {
-            component_ordinal: 0,
-            source_currency_code: Some("USD".into()),
-            source_amount_picos: Some(100),
-            fx_rate_fact_id: None,
-            fx_numerator: Some(1),
-            fx_denominator: Some(1),
-            usd_amount_picos: Some(100),
-            missing_reason: None,
-        }],
-    };
-    QueryV2Repository::persist_usd_projection(&database, legacy)
-        .await
-        .unwrap();
-    database.execute_batch("BEGIN;
-        INSERT INTO credit_account(id,api_key_id,currency_code,status,revision,created_at,updated_at)
-        VALUES(70,50,'CNY','OPEN',0,1,1);
-        INSERT INTO credit_settlement(request_record_id,schema_version,api_key_id,credit_account_id,status,account_currency_code,converted_amount_picos,unknown_exposure_added,created_at)
-        VALUES(1001,2,50,70,'SETTLED','CNY',50,FALSE,120010);
-        INSERT INTO credit_settlement_component(request_record_id,component_ordinal,source_currency_code,source_amount_picos,account_currency_code,converted_amount_picos)
-        VALUES(1001,0,'USD',100,'CNY',50);
-        INSERT INTO credit_transaction(id,credit_account_id,kind,amount_picos,request_record_id,created_at)
-        VALUES(71,70,'COST_DEBIT',-50,1001,120010);
-        COMMIT;").await.unwrap();
-    let upper = QueryV2Repository::usd_backfill_upper_bound(&database)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(
-        QueryV2Repository::scan_usd_backfill(&database, upper, None, 10)
-            .await
-            .unwrap()
-            .iter()
-            .any(|row| row.request_record_id == 1001)
-    );
-    assert_eq!(
-        QueryV2Repository::ensure_missing_usd_projections(&database, 1001, 121000)
-            .await
-            .unwrap(),
-        MetricIngestOutcomeV2::Inserted
-    );
-    let valuation = QueryV2Repository::load_usd_projection(&database, 1001, "VALUATION")
-        .await
-        .unwrap()
-        .unwrap();
-    let wallet = QueryV2Repository::load_usd_projection(&database, 1001, "WALLET_DEBIT")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(valuation.schema_version, 2);
-    assert_eq!(
-        valuation.components[0].usd_amount_picos.as_deref(),
-        Some("100")
-    );
-    assert_eq!(wallet.schema_version, 3);
-    assert_eq!(wallet.source_coverage, "UNAVAILABLE");
-    assert_eq!(
-        wallet.components[0].missing_reason.as_deref(),
-        Some("USD_FX_UNAVAILABLE")
-    );
-    database.execute_batch("BEGIN;
-        INSERT INTO fx_rate_observation(id,kind,provider,provider_date,published_at,observed_at,server_local_date,idempotency_sha256,raw_sha256,manual_reason)
-        VALUES(2001,'MANUAL',NULL,NULL,NULL,118000,'2026-09-20',X'1111111111111111111111111111111111111111111111111111111111111111',NULL,'wallet USD immutable FX');
-        INSERT INTO fx_rate_fact(id,observation_id,ordinal,base_currency,quote_currency,rate_numerator,rate_denominator,derivation,parent_fact_id_a,parent_fact_id_b,effective_at)
-        VALUES(2002,2001,0,'CNY','USD',2,1,'DIRECT',NULL,NULL,118000);
-        COMMIT;").await.unwrap();
-    assert!(
-        QueryV2Repository::ensure_usd_projection(&database, 1001, 122000)
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        QueryV2Repository::ensure_missing_usd_projections(&database, 1001, 122000)
-            .await
-            .unwrap(),
-        MetricIngestOutcomeV2::Existing
-    );
-    assert_eq!(
-        QueryV2Repository::load_usd_projection(&database, 1001, "WALLET_DEBIT")
-            .await
-            .unwrap()
-            .unwrap()
-            .usd_amount_picos,
-        None
-    );
-    database.runtime().close_and_drain().await;
-}
-
-#[tokio::test]
 async fn wallet_usd_rejects_settlement_that_does_not_reconcile_to_ledger() {
     let database = TestDatabase::new_sqlite_default("r102-wallet-usd-mismatch.sqlite").await;
     database.execute_batch(FIXTURE_SQL).await.unwrap();
@@ -1247,7 +955,7 @@ async fn wallet_usd_rejects_settlement_that_does_not_reconcile_to_ledger() {
         VALUES(71,70,'COST_DEBIT',-60,1001,120010);
         COMMIT;").await.unwrap();
     assert!(
-        QueryV2Repository::ensure_usd_projection(&database, 1001, 121000)
+        QueryV2Repository::install_historical_usd_facts_for_test(&database, 1001, 121000)
             .await
             .is_err()
     );
@@ -1282,10 +990,10 @@ async fn postgres17_wallet_usd_uses_ledger_and_preserves_component_count() {
         VALUES(71,70,'COST_DEBIT',-50,1001,120010);
         COMMIT;").await.unwrap();
     assert_eq!(
-        QueryV2Repository::ensure_usd_projection(&database, 1001, 121000)
+        QueryV2Repository::install_historical_usd_facts_for_test(&database, 1001, 121000)
             .await
             .unwrap(),
-        MetricIngestOutcomeV2::Inserted
+        UsdWriteOutcome::Inserted
     );
     let wallet = QueryV2Repository::load_usd_projection(&database, 1001, "WALLET_DEBIT")
         .await

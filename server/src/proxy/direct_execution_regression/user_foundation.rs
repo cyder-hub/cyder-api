@@ -6,7 +6,6 @@ use cyder_database::{
 use cyder_domain::{
     credit::{CreditAdjustmentOperation, CreditReplenishmentPlanPayload},
     enums::{CreditReplenishmentInterval, CreditReplenishmentMode},
-    statistics::{MoneyMetric, StatisticsFilters},
     usage::v2::IMAGE_OUTPUT_FINAL,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -326,19 +325,36 @@ async fn user_foundation_real_proxy_shares_rpm_and_wallet_across_keys_without_cr
     }
     let end_ms = chrono::Utc::now().timestamp_millis() + 1;
     for (user_id, expected) in [(original.id, 14), (other.id, 7)] {
-        let totals = StatisticsRepository::money_exact_totals(
-            fixture.database(),
-            start_ms,
-            end_ms,
-            StatisticsFilters {
+        use cyder_database::statistics::facts::{FactReadPlan, StatisticsFacts};
+        use cyder_domain::statistics::{StatisticsRange, operations::*};
+        let selected = OperationsSelection {
+            view: OperationsView::Request,
+            grouping: OperationsGrouping::Physical,
+            money_metric: OperationsMoneyMetric::WalletDebit,
+            filters: OperationsFilters {
                 user_id: Some(user_id),
                 ..Default::default()
             },
-            MoneyMetric::WalletDebit,
+        };
+        let amount = StatisticsFacts::fold(
+            fixture.database(),
+            FactReadPlan::ranges(selected, vec![StatisticsRange { start_ms, end_ms }])
+                .unwrap()
+                .for_user(user_id)
+                .unwrap(),
+            0_i128,
+            |sum, source| {
+                *sum +=
+                    cyder_domain::statistics::self_statistics::SelfStatisticsWalletTotals::observe(
+                        source.personal_wallet,
+                    )
+                    .known_debit_picos;
+                Ok(())
+            },
         )
         .await
         .unwrap();
-        assert_eq!(totals["USD"].source_known_picos, expected);
+        assert_eq!(amount, expected);
     }
     assert_eq!(upstream.requests().await.len(), 3);
     upstream.stop().await;

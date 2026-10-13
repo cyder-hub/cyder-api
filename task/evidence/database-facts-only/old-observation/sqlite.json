@@ -1,0 +1,1034 @@
+{
+  "backend": "Sqlite",
+  "baseline_commit": "aee3b4bc79526bf93b5c23541811afffcbd08807",
+  "capacity": "SKIPPED_NOT_REQUIRED; no production benefit claim",
+  "facts_preserved": true,
+  "fixture": "operations_statistics/install_21+native4200",
+  "format": 1,
+  "implementation": "old epoch-3 projections and real terminal Store; repository calls bypass product result cache; frontend polling unchanged",
+  "memory_boundary": "8-request fixture; bounded phase array; one numeric snapshot per operation; captures limited to these finite samples",
+  "phase_semantics": "SQL active intervals are driver elapsed, not CPU; concurrent operations and phase totals can overlap; no scan row inference",
+  "process_memory_kib": {
+    "after_reads": {
+      "VmHWM": 47016,
+      "VmRSS": 47016
+    },
+    "before_reads": {
+      "VmHWM": 46188,
+      "VmRSS": 46188
+    },
+    "scope": "whole test process including fixture/bootstrap; VmHWM is process lifetime peak, not query heap"
+  },
+  "ranges": [
+    {
+      "end_ms": 11,
+      "start_ms": 10
+    },
+    {
+      "end_ms": 1790135999991,
+      "start_ms": 1790128799990
+    }
+  ],
+  "requests": 8,
+  "samples": [
+    {
+      "backend_callbacks": 0,
+      "elapsed_us": "3358",
+      "measurement": null,
+      "observation": false,
+      "range": {
+        "end_ms": 11,
+        "start_ms": 10
+      },
+      "result": "StatisticsOperationsTotals { totals: OperationsTotals { requests: OperationsRequestCounts { success: 1, error: 0, cancelled: 0 }, component_count: 0, tokens: TokenTotals { uncached_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_write_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_read_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, output: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_ratio: CacheRatio { read_tokens: 0, total_input_tokens: 0, valid_components: 0 } }, usage: OperationsUsageTotals { quantities: {} }, valuation: OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 0, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }, cost: OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 0, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }, wallet: Some(OperationsWalletTotals { currencies: {}, unknown_requests: 1, pending_requests: 0, excluded_requests: 0 }) }, quality: OperationsQualityTotals { requests: OperationsRequestCounts { success: 1, error: 0, cancelled: 0 }, total_duration: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {1: 1}, count: 1, sum_ms: 1, min_ms: Some(1), max_ms: Some(1) }), missing_samples: 0, not_applicable_samples: 0 }, first_response: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 1, not_applicable_samples: 0 }, ttft: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 1, not_applicable_samples: 0 }, output_rate: QualityOutputRate { output_tokens: 0, interval_ms: 0, valid_samples: 0, missing_samples: 1, not_applicable_samples: 0 } }, wallet_usd: Some(OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 1, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 1, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }), invalid_timing_count: 0, upstream_429_count: 0, upstream_availability_failure_count: 0 }",
+      "returned_model_rows": 1,
+      "sample": 0,
+      "view": "Request",
+      "warmth": "first repository call after fixture/source preparation; not OS-cold"
+    },
+    {
+      "backend_callbacks": 1,
+      "elapsed_us": "2314",
+      "measurement": {
+        "connection_us": 51,
+        "counter_saturated": false,
+        "max_sql_us": 507,
+        "operation_us": 2287,
+        "operations": 1,
+        "overlapping_sql": false,
+        "pending_operations": 0,
+        "phases": [
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 2,
+            "duration_us": 41
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 1,
+            "duration_us": 26
+          }
+        ],
+        "queue_us": 1,
+        "sql_count": 16,
+        "sql_errors": 0,
+        "sql_us": 1624,
+        "transaction_begins": 1,
+        "transaction_commits": 1,
+        "transaction_rollbacks": 0
+      },
+      "observation": true,
+      "range": {
+        "end_ms": 11,
+        "start_ms": 10
+      },
+      "result": "StatisticsOperationsTotals { totals: OperationsTotals { requests: OperationsRequestCounts { success: 1, error: 0, cancelled: 0 }, component_count: 0, tokens: TokenTotals { uncached_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_write_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_read_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, output: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_ratio: CacheRatio { read_tokens: 0, total_input_tokens: 0, valid_components: 0 } }, usage: OperationsUsageTotals { quantities: {} }, valuation: OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 0, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }, cost: OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 0, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }, wallet: Some(OperationsWalletTotals { currencies: {}, unknown_requests: 1, pending_requests: 0, excluded_requests: 0 }) }, quality: OperationsQualityTotals { requests: OperationsRequestCounts { success: 1, error: 0, cancelled: 0 }, total_duration: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {1: 1}, count: 1, sum_ms: 1, min_ms: Some(1), max_ms: Some(1) }), missing_samples: 0, not_applicable_samples: 0 }, first_response: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 1, not_applicable_samples: 0 }, ttft: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 1, not_applicable_samples: 0 }, output_rate: QualityOutputRate { output_tokens: 0, interval_ms: 0, valid_samples: 0, missing_samples: 1, not_applicable_samples: 0 } }, wallet_usd: Some(OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 1, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 1, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }), invalid_timing_count: 0, upstream_429_count: 0, upstream_availability_failure_count: 0 }",
+      "returned_model_rows": 1,
+      "sample": 1,
+      "view": "Request",
+      "warmth": "repeat in same process/fixture"
+    },
+    {
+      "backend_callbacks": 0,
+      "elapsed_us": "1730",
+      "measurement": null,
+      "observation": false,
+      "range": {
+        "end_ms": 11,
+        "start_ms": 10
+      },
+      "result": "StatisticsOperationsTotals { totals: OperationsTotals { requests: OperationsRequestCounts { success: 1, error: 0, cancelled: 0 }, component_count: 0, tokens: TokenTotals { uncached_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_write_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_read_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, output: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_ratio: CacheRatio { read_tokens: 0, total_input_tokens: 0, valid_components: 0 } }, usage: OperationsUsageTotals { quantities: {} }, valuation: OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 0, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }, cost: OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 0, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }, wallet: Some(OperationsWalletTotals { currencies: {}, unknown_requests: 1, pending_requests: 0, excluded_requests: 0 }) }, quality: OperationsQualityTotals { requests: OperationsRequestCounts { success: 1, error: 0, cancelled: 0 }, total_duration: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {1: 1}, count: 1, sum_ms: 1, min_ms: Some(1), max_ms: Some(1) }), missing_samples: 0, not_applicable_samples: 0 }, first_response: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 1, not_applicable_samples: 0 }, ttft: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 1, not_applicable_samples: 0 }, output_rate: QualityOutputRate { output_tokens: 0, interval_ms: 0, valid_samples: 0, missing_samples: 1, not_applicable_samples: 0 } }, wallet_usd: Some(OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 1, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 1, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }), invalid_timing_count: 0, upstream_429_count: 0, upstream_availability_failure_count: 0 }",
+      "returned_model_rows": 1,
+      "sample": 2,
+      "view": "Request",
+      "warmth": "repeat in same process/fixture"
+    },
+    {
+      "backend_callbacks": 1,
+      "elapsed_us": "1662",
+      "measurement": {
+        "connection_us": 41,
+        "counter_saturated": false,
+        "max_sql_us": 462,
+        "operation_us": 1639,
+        "operations": 1,
+        "overlapping_sql": false,
+        "pending_operations": 0,
+        "phases": [
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 2,
+            "duration_us": 39
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 1,
+            "duration_us": 25
+          }
+        ],
+        "queue_us": 0,
+        "sql_count": 16,
+        "sql_errors": 0,
+        "sql_us": 1023,
+        "transaction_begins": 1,
+        "transaction_commits": 1,
+        "transaction_rollbacks": 0
+      },
+      "observation": true,
+      "range": {
+        "end_ms": 11,
+        "start_ms": 10
+      },
+      "result": "StatisticsOperationsTotals { totals: OperationsTotals { requests: OperationsRequestCounts { success: 1, error: 0, cancelled: 0 }, component_count: 0, tokens: TokenTotals { uncached_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_write_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_read_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, output: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_ratio: CacheRatio { read_tokens: 0, total_input_tokens: 0, valid_components: 0 } }, usage: OperationsUsageTotals { quantities: {} }, valuation: OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 0, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }, cost: OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 0, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }, wallet: Some(OperationsWalletTotals { currencies: {}, unknown_requests: 1, pending_requests: 0, excluded_requests: 0 }) }, quality: OperationsQualityTotals { requests: OperationsRequestCounts { success: 1, error: 0, cancelled: 0 }, total_duration: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {1: 1}, count: 1, sum_ms: 1, min_ms: Some(1), max_ms: Some(1) }), missing_samples: 0, not_applicable_samples: 0 }, first_response: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 1, not_applicable_samples: 0 }, ttft: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 1, not_applicable_samples: 0 }, output_rate: QualityOutputRate { output_tokens: 0, interval_ms: 0, valid_samples: 0, missing_samples: 1, not_applicable_samples: 0 } }, wallet_usd: Some(OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 1, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 1, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }), invalid_timing_count: 0, upstream_429_count: 0, upstream_availability_failure_count: 0 }",
+      "returned_model_rows": 1,
+      "sample": 3,
+      "view": "Request",
+      "warmth": "repeat in same process/fixture"
+    },
+    {
+      "backend_callbacks": 0,
+      "elapsed_us": "1641",
+      "measurement": null,
+      "observation": false,
+      "range": {
+        "end_ms": 11,
+        "start_ms": 10
+      },
+      "result": "StatisticsOperationsTotals { totals: OperationsTotals { requests: OperationsRequestCounts { success: 1, error: 0, cancelled: 0 }, component_count: 0, tokens: TokenTotals { uncached_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_write_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_read_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, output: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_ratio: CacheRatio { read_tokens: 0, total_input_tokens: 0, valid_components: 0 } }, usage: OperationsUsageTotals { quantities: {} }, valuation: OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 0, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }, cost: OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 0, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }, wallet: Some(OperationsWalletTotals { currencies: {}, unknown_requests: 1, pending_requests: 0, excluded_requests: 0 }) }, quality: OperationsQualityTotals { requests: OperationsRequestCounts { success: 1, error: 0, cancelled: 0 }, total_duration: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {1: 1}, count: 1, sum_ms: 1, min_ms: Some(1), max_ms: Some(1) }), missing_samples: 0, not_applicable_samples: 0 }, first_response: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 1, not_applicable_samples: 0 }, ttft: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 1, not_applicable_samples: 0 }, output_rate: QualityOutputRate { output_tokens: 0, interval_ms: 0, valid_samples: 0, missing_samples: 1, not_applicable_samples: 0 } }, wallet_usd: Some(OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 1, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 1, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }), invalid_timing_count: 0, upstream_429_count: 0, upstream_availability_failure_count: 0 }",
+      "returned_model_rows": 1,
+      "sample": 4,
+      "view": "Request",
+      "warmth": "repeat in same process/fixture"
+    },
+    {
+      "backend_callbacks": 1,
+      "elapsed_us": "1638",
+      "measurement": {
+        "connection_us": 40,
+        "counter_saturated": false,
+        "max_sql_us": 461,
+        "operation_us": 1616,
+        "operations": 1,
+        "overlapping_sql": false,
+        "pending_operations": 0,
+        "phases": [
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 2,
+            "duration_us": 39
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 1,
+            "duration_us": 25
+          }
+        ],
+        "queue_us": 0,
+        "sql_count": 16,
+        "sql_errors": 0,
+        "sql_us": 1009,
+        "transaction_begins": 1,
+        "transaction_commits": 1,
+        "transaction_rollbacks": 0
+      },
+      "observation": true,
+      "range": {
+        "end_ms": 11,
+        "start_ms": 10
+      },
+      "result": "StatisticsOperationsTotals { totals: OperationsTotals { requests: OperationsRequestCounts { success: 1, error: 0, cancelled: 0 }, component_count: 0, tokens: TokenTotals { uncached_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_write_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_read_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, output: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_ratio: CacheRatio { read_tokens: 0, total_input_tokens: 0, valid_components: 0 } }, usage: OperationsUsageTotals { quantities: {} }, valuation: OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 0, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }, cost: OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 0, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }, wallet: Some(OperationsWalletTotals { currencies: {}, unknown_requests: 1, pending_requests: 0, excluded_requests: 0 }) }, quality: OperationsQualityTotals { requests: OperationsRequestCounts { success: 1, error: 0, cancelled: 0 }, total_duration: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {1: 1}, count: 1, sum_ms: 1, min_ms: Some(1), max_ms: Some(1) }), missing_samples: 0, not_applicable_samples: 0 }, first_response: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 1, not_applicable_samples: 0 }, ttft: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 1, not_applicable_samples: 0 }, output_rate: QualityOutputRate { output_tokens: 0, interval_ms: 0, valid_samples: 0, missing_samples: 1, not_applicable_samples: 0 } }, wallet_usd: Some(OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 1, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 1, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }), invalid_timing_count: 0, upstream_429_count: 0, upstream_availability_failure_count: 0 }",
+      "returned_model_rows": 1,
+      "sample": 5,
+      "view": "Request",
+      "warmth": "repeat in same process/fixture"
+    },
+    {
+      "backend_callbacks": 0,
+      "elapsed_us": "393",
+      "measurement": null,
+      "observation": false,
+      "range": {
+        "end_ms": 11,
+        "start_ms": 10
+      },
+      "result": "StatisticsOperationsTotals { totals: OperationsTotals { requests: OperationsRequestCounts { success: 0, error: 0, cancelled: 0 }, component_count: 0, tokens: TokenTotals { uncached_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_write_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_read_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, output: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_ratio: CacheRatio { read_tokens: 0, total_input_tokens: 0, valid_components: 0 } }, usage: OperationsUsageTotals { quantities: {} }, valuation: OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 0, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }, cost: OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 0, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }, wallet: None }, quality: OperationsQualityTotals { requests: OperationsRequestCounts { success: 0, error: 0, cancelled: 0 }, total_duration: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, first_response: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, ttft: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, output_rate: QualityOutputRate { output_tokens: 0, interval_ms: 0, valid_samples: 0, missing_samples: 0, not_applicable_samples: 0 } }, wallet_usd: None, invalid_timing_count: 0, upstream_429_count: 0, upstream_availability_failure_count: 0 }",
+      "returned_model_rows": 0,
+      "sample": 0,
+      "view": "Component",
+      "warmth": "first repository call after fixture/source preparation; not OS-cold"
+    },
+    {
+      "backend_callbacks": 1,
+      "elapsed_us": "393",
+      "measurement": {
+        "connection_us": 38,
+        "counter_saturated": false,
+        "max_sql_us": 44,
+        "operation_us": 372,
+        "operations": 1,
+        "overlapping_sql": false,
+        "pending_operations": 0,
+        "phases": [
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 1,
+            "duration_us": 2
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          }
+        ],
+        "queue_us": 0,
+        "sql_count": 6,
+        "sql_errors": 0,
+        "sql_us": 141,
+        "transaction_begins": 1,
+        "transaction_commits": 1,
+        "transaction_rollbacks": 0
+      },
+      "observation": true,
+      "range": {
+        "end_ms": 11,
+        "start_ms": 10
+      },
+      "result": "StatisticsOperationsTotals { totals: OperationsTotals { requests: OperationsRequestCounts { success: 0, error: 0, cancelled: 0 }, component_count: 0, tokens: TokenTotals { uncached_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_write_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_read_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, output: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_ratio: CacheRatio { read_tokens: 0, total_input_tokens: 0, valid_components: 0 } }, usage: OperationsUsageTotals { quantities: {} }, valuation: OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 0, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }, cost: OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 0, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }, wallet: None }, quality: OperationsQualityTotals { requests: OperationsRequestCounts { success: 0, error: 0, cancelled: 0 }, total_duration: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, first_response: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, ttft: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, output_rate: QualityOutputRate { output_tokens: 0, interval_ms: 0, valid_samples: 0, missing_samples: 0, not_applicable_samples: 0 } }, wallet_usd: None, invalid_timing_count: 0, upstream_429_count: 0, upstream_availability_failure_count: 0 }",
+      "returned_model_rows": 0,
+      "sample": 1,
+      "view": "Component",
+      "warmth": "repeat in same process/fixture"
+    },
+    {
+      "backend_callbacks": 0,
+      "elapsed_us": "373",
+      "measurement": null,
+      "observation": false,
+      "range": {
+        "end_ms": 11,
+        "start_ms": 10
+      },
+      "result": "StatisticsOperationsTotals { totals: OperationsTotals { requests: OperationsRequestCounts { success: 0, error: 0, cancelled: 0 }, component_count: 0, tokens: TokenTotals { uncached_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_write_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_read_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, output: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_ratio: CacheRatio { read_tokens: 0, total_input_tokens: 0, valid_components: 0 } }, usage: OperationsUsageTotals { quantities: {} }, valuation: OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 0, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }, cost: OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 0, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }, wallet: None }, quality: OperationsQualityTotals { requests: OperationsRequestCounts { success: 0, error: 0, cancelled: 0 }, total_duration: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, first_response: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, ttft: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, output_rate: QualityOutputRate { output_tokens: 0, interval_ms: 0, valid_samples: 0, missing_samples: 0, not_applicable_samples: 0 } }, wallet_usd: None, invalid_timing_count: 0, upstream_429_count: 0, upstream_availability_failure_count: 0 }",
+      "returned_model_rows": 0,
+      "sample": 2,
+      "view": "Component",
+      "warmth": "repeat in same process/fixture"
+    },
+    {
+      "backend_callbacks": 1,
+      "elapsed_us": "412",
+      "measurement": {
+        "connection_us": 42,
+        "counter_saturated": false,
+        "max_sql_us": 40,
+        "operation_us": 387,
+        "operations": 1,
+        "overlapping_sql": false,
+        "pending_operations": 0,
+        "phases": [
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 1,
+            "duration_us": 2
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          }
+        ],
+        "queue_us": 1,
+        "sql_count": 6,
+        "sql_errors": 0,
+        "sql_us": 142,
+        "transaction_begins": 1,
+        "transaction_commits": 1,
+        "transaction_rollbacks": 0
+      },
+      "observation": true,
+      "range": {
+        "end_ms": 11,
+        "start_ms": 10
+      },
+      "result": "StatisticsOperationsTotals { totals: OperationsTotals { requests: OperationsRequestCounts { success: 0, error: 0, cancelled: 0 }, component_count: 0, tokens: TokenTotals { uncached_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_write_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_read_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, output: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_ratio: CacheRatio { read_tokens: 0, total_input_tokens: 0, valid_components: 0 } }, usage: OperationsUsageTotals { quantities: {} }, valuation: OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 0, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }, cost: OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 0, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }, wallet: None }, quality: OperationsQualityTotals { requests: OperationsRequestCounts { success: 0, error: 0, cancelled: 0 }, total_duration: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, first_response: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, ttft: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, output_rate: QualityOutputRate { output_tokens: 0, interval_ms: 0, valid_samples: 0, missing_samples: 0, not_applicable_samples: 0 } }, wallet_usd: None, invalid_timing_count: 0, upstream_429_count: 0, upstream_availability_failure_count: 0 }",
+      "returned_model_rows": 0,
+      "sample": 3,
+      "view": "Component",
+      "warmth": "repeat in same process/fixture"
+    },
+    {
+      "backend_callbacks": 0,
+      "elapsed_us": "373",
+      "measurement": null,
+      "observation": false,
+      "range": {
+        "end_ms": 11,
+        "start_ms": 10
+      },
+      "result": "StatisticsOperationsTotals { totals: OperationsTotals { requests: OperationsRequestCounts { success: 0, error: 0, cancelled: 0 }, component_count: 0, tokens: TokenTotals { uncached_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_write_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_read_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, output: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_ratio: CacheRatio { read_tokens: 0, total_input_tokens: 0, valid_components: 0 } }, usage: OperationsUsageTotals { quantities: {} }, valuation: OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 0, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }, cost: OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 0, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }, wallet: None }, quality: OperationsQualityTotals { requests: OperationsRequestCounts { success: 0, error: 0, cancelled: 0 }, total_duration: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, first_response: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, ttft: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, output_rate: QualityOutputRate { output_tokens: 0, interval_ms: 0, valid_samples: 0, missing_samples: 0, not_applicable_samples: 0 } }, wallet_usd: None, invalid_timing_count: 0, upstream_429_count: 0, upstream_availability_failure_count: 0 }",
+      "returned_model_rows": 0,
+      "sample": 4,
+      "view": "Component",
+      "warmth": "repeat in same process/fixture"
+    },
+    {
+      "backend_callbacks": 1,
+      "elapsed_us": "375",
+      "measurement": {
+        "connection_us": 38,
+        "counter_saturated": false,
+        "max_sql_us": 36,
+        "operation_us": 354,
+        "operations": 1,
+        "overlapping_sql": false,
+        "pending_operations": 0,
+        "phases": [
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 1,
+            "duration_us": 2
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          }
+        ],
+        "queue_us": 0,
+        "sql_count": 6,
+        "sql_errors": 0,
+        "sql_us": 126,
+        "transaction_begins": 1,
+        "transaction_commits": 1,
+        "transaction_rollbacks": 0
+      },
+      "observation": true,
+      "range": {
+        "end_ms": 11,
+        "start_ms": 10
+      },
+      "result": "StatisticsOperationsTotals { totals: OperationsTotals { requests: OperationsRequestCounts { success: 0, error: 0, cancelled: 0 }, component_count: 0, tokens: TokenTotals { uncached_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_write_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_read_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, output: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_ratio: CacheRatio { read_tokens: 0, total_input_tokens: 0, valid_components: 0 } }, usage: OperationsUsageTotals { quantities: {} }, valuation: OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 0, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }, cost: OperationsMoneyTotals { source_picos: {}, known_usd_picos: 0, known_source_components: 0, known_usd_components: 0, unknown_amount_components: 0, excluded_components: 0, affected_requests: 0, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }, wallet: None }, quality: OperationsQualityTotals { requests: OperationsRequestCounts { success: 0, error: 0, cancelled: 0 }, total_duration: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, first_response: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, ttft: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, output_rate: QualityOutputRate { output_tokens: 0, interval_ms: 0, valid_samples: 0, missing_samples: 0, not_applicable_samples: 0 } }, wallet_usd: None, invalid_timing_count: 0, upstream_429_count: 0, upstream_availability_failure_count: 0 }",
+      "returned_model_rows": 0,
+      "sample": 5,
+      "view": "Component",
+      "warmth": "repeat in same process/fixture"
+    },
+    {
+      "backend_callbacks": 0,
+      "elapsed_us": "11313",
+      "measurement": null,
+      "observation": false,
+      "range": {
+        "end_ms": 1790135999991,
+        "start_ms": 1790128799990
+      },
+      "result": "StatisticsOperationsTotals { totals: OperationsTotals { requests: OperationsRequestCounts { success: 7, error: 0, cancelled: 0 }, component_count: 9, tokens: TokenTotals { uncached_input: KnownQuantity { known_sum: 64, known_samples: 8, unknown_samples: 0 }, cache_write_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_read_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, output: KnownQuantity { known_sum: 120, known_samples: 6, unknown_samples: 0 }, cache_ratio: CacheRatio { read_tokens: 0, total_input_tokens: 0, valid_components: 0 } }, usage: OperationsUsageTotals { quantities: {UsageQuantityKey { measure: Token, direction: Input, modality: Text, cache: Uncached, purpose: Standard, scope: Component }: KnownQuantity { known_sum: 64, known_samples: 8, unknown_samples: 0 }, UsageQuantityKey { measure: Token, direction: Output, modality: Text, cache: NotApplicable, purpose: Standard, scope: Component }: KnownQuantity { known_sum: 120, known_samples: 6, unknown_samples: 0 }, UsageQuantityKey { measure: Image, direction: Output, modality: Image, cache: NotApplicable, purpose: FinalImage, scope: Component }: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 2 }} }, valuation: OperationsMoneyTotals { source_picos: {CurrencyCode(\"EUR\"): 80, CurrencyCode(\"USD\"): 440}, known_usd_picos: 520, known_source_components: 8, known_usd_components: 7, unknown_amount_components: 1, excluded_components: 0, affected_requests: 3, affected_components: 5, request_gaps: OperationsGapCounts { unpriced: 3, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 1, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 3, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 4, pending_projection: 1, unclassified_policy: 0 } }, cost: OperationsMoneyTotals { source_picos: {CurrencyCode(\"EUR\"): 40, CurrencyCode(\"USD\"): 160}, known_usd_picos: 160, known_source_components: 3, known_usd_components: 2, unknown_amount_components: 6, excluded_components: 0, affected_requests: 6, affected_components: 8, request_gaps: OperationsGapCounts { unpriced: 2, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 1, unclassified_policy: 5 }, component_gaps: OperationsGapCounts { unpriced: 2, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 4, pending_projection: 1, unclassified_policy: 6 } }, wallet: Some(OperationsWalletTotals { currencies: {CurrencyCode(\"USD\"): SelfStatisticsWalletTotals { currency: Some(Usd), known_debit_picos: 600, known_requests: 6, unknown_requests: 0, pending_requests: 0, partial_requests: 2 }}, unknown_requests: 0, pending_requests: 0, excluded_requests: 1 }) }, quality: OperationsQualityTotals { requests: OperationsRequestCounts { success: 7, error: 0, cancelled: 0 }, total_duration: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {10: 1, 20: 6}, count: 7, sum_ms: 130, min_ms: Some(10), max_ms: Some(20) }), missing_samples: 0, not_applicable_samples: 0 }, first_response: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {12: 6}, count: 6, sum_ms: 72, min_ms: Some(12), max_ms: Some(12) }), missing_samples: 1, not_applicable_samples: 0 }, ttft: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {3: 6}, count: 6, sum_ms: 18, min_ms: Some(3), max_ms: Some(3) }), missing_samples: 1, not_applicable_samples: 0 }, output_rate: QualityOutputRate { output_tokens: 0, interval_ms: 0, valid_samples: 0, missing_samples: 0, not_applicable_samples: 7 } }, wallet_usd: Some(OperationsMoneyTotals { source_picos: {CurrencyCode(\"USD\"): 600}, known_usd_picos: 600, known_source_components: 8, known_usd_components: 8, unknown_amount_components: 0, excluded_components: 0, affected_requests: 2, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }), invalid_timing_count: 0, upstream_429_count: 0, upstream_availability_failure_count: 0 }",
+      "returned_model_rows": 3,
+      "sample": 0,
+      "view": "Request",
+      "warmth": "first repository call after fixture/source preparation; not OS-cold"
+    },
+    {
+      "backend_callbacks": 1,
+      "elapsed_us": "11232",
+      "measurement": {
+        "connection_us": 42,
+        "counter_saturated": false,
+        "max_sql_us": 936,
+        "operation_us": 11201,
+        "operations": 1,
+        "overlapping_sql": false,
+        "pending_operations": 0,
+        "phases": [
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 26,
+            "duration_us": 0
+          },
+          {
+            "count": 2,
+            "duration_us": 303
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 6,
+            "duration_us": 525
+          }
+        ],
+        "queue_us": 1,
+        "sql_count": 47,
+        "sql_errors": 0,
+        "sql_us": 7061,
+        "transaction_begins": 11,
+        "transaction_commits": 11,
+        "transaction_rollbacks": 0
+      },
+      "observation": true,
+      "range": {
+        "end_ms": 1790135999991,
+        "start_ms": 1790128799990
+      },
+      "result": "StatisticsOperationsTotals { totals: OperationsTotals { requests: OperationsRequestCounts { success: 7, error: 0, cancelled: 0 }, component_count: 9, tokens: TokenTotals { uncached_input: KnownQuantity { known_sum: 64, known_samples: 8, unknown_samples: 0 }, cache_write_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_read_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, output: KnownQuantity { known_sum: 120, known_samples: 6, unknown_samples: 0 }, cache_ratio: CacheRatio { read_tokens: 0, total_input_tokens: 0, valid_components: 0 } }, usage: OperationsUsageTotals { quantities: {UsageQuantityKey { measure: Token, direction: Input, modality: Text, cache: Uncached, purpose: Standard, scope: Component }: KnownQuantity { known_sum: 64, known_samples: 8, unknown_samples: 0 }, UsageQuantityKey { measure: Token, direction: Output, modality: Text, cache: NotApplicable, purpose: Standard, scope: Component }: KnownQuantity { known_sum: 120, known_samples: 6, unknown_samples: 0 }, UsageQuantityKey { measure: Image, direction: Output, modality: Image, cache: NotApplicable, purpose: FinalImage, scope: Component }: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 2 }} }, valuation: OperationsMoneyTotals { source_picos: {CurrencyCode(\"EUR\"): 80, CurrencyCode(\"USD\"): 440}, known_usd_picos: 520, known_source_components: 8, known_usd_components: 7, unknown_amount_components: 1, excluded_components: 0, affected_requests: 3, affected_components: 5, request_gaps: OperationsGapCounts { unpriced: 3, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 1, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 3, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 4, pending_projection: 1, unclassified_policy: 0 } }, cost: OperationsMoneyTotals { source_picos: {CurrencyCode(\"EUR\"): 40, CurrencyCode(\"USD\"): 160}, known_usd_picos: 160, known_source_components: 3, known_usd_components: 2, unknown_amount_components: 6, excluded_components: 0, affected_requests: 6, affected_components: 8, request_gaps: OperationsGapCounts { unpriced: 2, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 1, unclassified_policy: 5 }, component_gaps: OperationsGapCounts { unpriced: 2, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 4, pending_projection: 1, unclassified_policy: 6 } }, wallet: Some(OperationsWalletTotals { currencies: {CurrencyCode(\"USD\"): SelfStatisticsWalletTotals { currency: Some(Usd), known_debit_picos: 600, known_requests: 6, unknown_requests: 0, pending_requests: 0, partial_requests: 2 }}, unknown_requests: 0, pending_requests: 0, excluded_requests: 1 }) }, quality: OperationsQualityTotals { requests: OperationsRequestCounts { success: 7, error: 0, cancelled: 0 }, total_duration: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {10: 1, 20: 6}, count: 7, sum_ms: 130, min_ms: Some(10), max_ms: Some(20) }), missing_samples: 0, not_applicable_samples: 0 }, first_response: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {12: 6}, count: 6, sum_ms: 72, min_ms: Some(12), max_ms: Some(12) }), missing_samples: 1, not_applicable_samples: 0 }, ttft: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {3: 6}, count: 6, sum_ms: 18, min_ms: Some(3), max_ms: Some(3) }), missing_samples: 1, not_applicable_samples: 0 }, output_rate: QualityOutputRate { output_tokens: 0, interval_ms: 0, valid_samples: 0, missing_samples: 0, not_applicable_samples: 7 } }, wallet_usd: Some(OperationsMoneyTotals { source_picos: {CurrencyCode(\"USD\"): 600}, known_usd_picos: 600, known_source_components: 8, known_usd_components: 8, unknown_amount_components: 0, excluded_components: 0, affected_requests: 2, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }), invalid_timing_count: 0, upstream_429_count: 0, upstream_availability_failure_count: 0 }",
+      "returned_model_rows": 3,
+      "sample": 1,
+      "view": "Request",
+      "warmth": "repeat in same process/fixture"
+    },
+    {
+      "backend_callbacks": 0,
+      "elapsed_us": "10680",
+      "measurement": null,
+      "observation": false,
+      "range": {
+        "end_ms": 1790135999991,
+        "start_ms": 1790128799990
+      },
+      "result": "StatisticsOperationsTotals { totals: OperationsTotals { requests: OperationsRequestCounts { success: 7, error: 0, cancelled: 0 }, component_count: 9, tokens: TokenTotals { uncached_input: KnownQuantity { known_sum: 64, known_samples: 8, unknown_samples: 0 }, cache_write_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_read_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, output: KnownQuantity { known_sum: 120, known_samples: 6, unknown_samples: 0 }, cache_ratio: CacheRatio { read_tokens: 0, total_input_tokens: 0, valid_components: 0 } }, usage: OperationsUsageTotals { quantities: {UsageQuantityKey { measure: Token, direction: Input, modality: Text, cache: Uncached, purpose: Standard, scope: Component }: KnownQuantity { known_sum: 64, known_samples: 8, unknown_samples: 0 }, UsageQuantityKey { measure: Token, direction: Output, modality: Text, cache: NotApplicable, purpose: Standard, scope: Component }: KnownQuantity { known_sum: 120, known_samples: 6, unknown_samples: 0 }, UsageQuantityKey { measure: Image, direction: Output, modality: Image, cache: NotApplicable, purpose: FinalImage, scope: Component }: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 2 }} }, valuation: OperationsMoneyTotals { source_picos: {CurrencyCode(\"EUR\"): 80, CurrencyCode(\"USD\"): 440}, known_usd_picos: 520, known_source_components: 8, known_usd_components: 7, unknown_amount_components: 1, excluded_components: 0, affected_requests: 3, affected_components: 5, request_gaps: OperationsGapCounts { unpriced: 3, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 1, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 3, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 4, pending_projection: 1, unclassified_policy: 0 } }, cost: OperationsMoneyTotals { source_picos: {CurrencyCode(\"EUR\"): 40, CurrencyCode(\"USD\"): 160}, known_usd_picos: 160, known_source_components: 3, known_usd_components: 2, unknown_amount_components: 6, excluded_components: 0, affected_requests: 6, affected_components: 8, request_gaps: OperationsGapCounts { unpriced: 2, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 1, unclassified_policy: 5 }, component_gaps: OperationsGapCounts { unpriced: 2, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 4, pending_projection: 1, unclassified_policy: 6 } }, wallet: Some(OperationsWalletTotals { currencies: {CurrencyCode(\"USD\"): SelfStatisticsWalletTotals { currency: Some(Usd), known_debit_picos: 600, known_requests: 6, unknown_requests: 0, pending_requests: 0, partial_requests: 2 }}, unknown_requests: 0, pending_requests: 0, excluded_requests: 1 }) }, quality: OperationsQualityTotals { requests: OperationsRequestCounts { success: 7, error: 0, cancelled: 0 }, total_duration: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {10: 1, 20: 6}, count: 7, sum_ms: 130, min_ms: Some(10), max_ms: Some(20) }), missing_samples: 0, not_applicable_samples: 0 }, first_response: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {12: 6}, count: 6, sum_ms: 72, min_ms: Some(12), max_ms: Some(12) }), missing_samples: 1, not_applicable_samples: 0 }, ttft: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {3: 6}, count: 6, sum_ms: 18, min_ms: Some(3), max_ms: Some(3) }), missing_samples: 1, not_applicable_samples: 0 }, output_rate: QualityOutputRate { output_tokens: 0, interval_ms: 0, valid_samples: 0, missing_samples: 0, not_applicable_samples: 7 } }, wallet_usd: Some(OperationsMoneyTotals { source_picos: {CurrencyCode(\"USD\"): 600}, known_usd_picos: 600, known_source_components: 8, known_usd_components: 8, unknown_amount_components: 0, excluded_components: 0, affected_requests: 2, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }), invalid_timing_count: 0, upstream_429_count: 0, upstream_availability_failure_count: 0 }",
+      "returned_model_rows": 3,
+      "sample": 2,
+      "view": "Request",
+      "warmth": "repeat in same process/fixture"
+    },
+    {
+      "backend_callbacks": 1,
+      "elapsed_us": "10624",
+      "measurement": {
+        "connection_us": 41,
+        "counter_saturated": false,
+        "max_sql_us": 877,
+        "operation_us": 10598,
+        "operations": 1,
+        "overlapping_sql": false,
+        "pending_operations": 0,
+        "phases": [
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 26,
+            "duration_us": 0
+          },
+          {
+            "count": 2,
+            "duration_us": 300
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 6,
+            "duration_us": 526
+          }
+        ],
+        "queue_us": 1,
+        "sql_count": 47,
+        "sql_errors": 0,
+        "sql_us": 6507,
+        "transaction_begins": 11,
+        "transaction_commits": 11,
+        "transaction_rollbacks": 0
+      },
+      "observation": true,
+      "range": {
+        "end_ms": 1790135999991,
+        "start_ms": 1790128799990
+      },
+      "result": "StatisticsOperationsTotals { totals: OperationsTotals { requests: OperationsRequestCounts { success: 7, error: 0, cancelled: 0 }, component_count: 9, tokens: TokenTotals { uncached_input: KnownQuantity { known_sum: 64, known_samples: 8, unknown_samples: 0 }, cache_write_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_read_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, output: KnownQuantity { known_sum: 120, known_samples: 6, unknown_samples: 0 }, cache_ratio: CacheRatio { read_tokens: 0, total_input_tokens: 0, valid_components: 0 } }, usage: OperationsUsageTotals { quantities: {UsageQuantityKey { measure: Token, direction: Input, modality: Text, cache: Uncached, purpose: Standard, scope: Component }: KnownQuantity { known_sum: 64, known_samples: 8, unknown_samples: 0 }, UsageQuantityKey { measure: Token, direction: Output, modality: Text, cache: NotApplicable, purpose: Standard, scope: Component }: KnownQuantity { known_sum: 120, known_samples: 6, unknown_samples: 0 }, UsageQuantityKey { measure: Image, direction: Output, modality: Image, cache: NotApplicable, purpose: FinalImage, scope: Component }: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 2 }} }, valuation: OperationsMoneyTotals { source_picos: {CurrencyCode(\"EUR\"): 80, CurrencyCode(\"USD\"): 440}, known_usd_picos: 520, known_source_components: 8, known_usd_components: 7, unknown_amount_components: 1, excluded_components: 0, affected_requests: 3, affected_components: 5, request_gaps: OperationsGapCounts { unpriced: 3, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 1, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 3, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 4, pending_projection: 1, unclassified_policy: 0 } }, cost: OperationsMoneyTotals { source_picos: {CurrencyCode(\"EUR\"): 40, CurrencyCode(\"USD\"): 160}, known_usd_picos: 160, known_source_components: 3, known_usd_components: 2, unknown_amount_components: 6, excluded_components: 0, affected_requests: 6, affected_components: 8, request_gaps: OperationsGapCounts { unpriced: 2, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 1, unclassified_policy: 5 }, component_gaps: OperationsGapCounts { unpriced: 2, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 4, pending_projection: 1, unclassified_policy: 6 } }, wallet: Some(OperationsWalletTotals { currencies: {CurrencyCode(\"USD\"): SelfStatisticsWalletTotals { currency: Some(Usd), known_debit_picos: 600, known_requests: 6, unknown_requests: 0, pending_requests: 0, partial_requests: 2 }}, unknown_requests: 0, pending_requests: 0, excluded_requests: 1 }) }, quality: OperationsQualityTotals { requests: OperationsRequestCounts { success: 7, error: 0, cancelled: 0 }, total_duration: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {10: 1, 20: 6}, count: 7, sum_ms: 130, min_ms: Some(10), max_ms: Some(20) }), missing_samples: 0, not_applicable_samples: 0 }, first_response: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {12: 6}, count: 6, sum_ms: 72, min_ms: Some(12), max_ms: Some(12) }), missing_samples: 1, not_applicable_samples: 0 }, ttft: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {3: 6}, count: 6, sum_ms: 18, min_ms: Some(3), max_ms: Some(3) }), missing_samples: 1, not_applicable_samples: 0 }, output_rate: QualityOutputRate { output_tokens: 0, interval_ms: 0, valid_samples: 0, missing_samples: 0, not_applicable_samples: 7 } }, wallet_usd: Some(OperationsMoneyTotals { source_picos: {CurrencyCode(\"USD\"): 600}, known_usd_picos: 600, known_source_components: 8, known_usd_components: 8, unknown_amount_components: 0, excluded_components: 0, affected_requests: 2, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }), invalid_timing_count: 0, upstream_429_count: 0, upstream_availability_failure_count: 0 }",
+      "returned_model_rows": 3,
+      "sample": 3,
+      "view": "Request",
+      "warmth": "repeat in same process/fixture"
+    },
+    {
+      "backend_callbacks": 0,
+      "elapsed_us": "10527",
+      "measurement": null,
+      "observation": false,
+      "range": {
+        "end_ms": 1790135999991,
+        "start_ms": 1790128799990
+      },
+      "result": "StatisticsOperationsTotals { totals: OperationsTotals { requests: OperationsRequestCounts { success: 7, error: 0, cancelled: 0 }, component_count: 9, tokens: TokenTotals { uncached_input: KnownQuantity { known_sum: 64, known_samples: 8, unknown_samples: 0 }, cache_write_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_read_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, output: KnownQuantity { known_sum: 120, known_samples: 6, unknown_samples: 0 }, cache_ratio: CacheRatio { read_tokens: 0, total_input_tokens: 0, valid_components: 0 } }, usage: OperationsUsageTotals { quantities: {UsageQuantityKey { measure: Token, direction: Input, modality: Text, cache: Uncached, purpose: Standard, scope: Component }: KnownQuantity { known_sum: 64, known_samples: 8, unknown_samples: 0 }, UsageQuantityKey { measure: Token, direction: Output, modality: Text, cache: NotApplicable, purpose: Standard, scope: Component }: KnownQuantity { known_sum: 120, known_samples: 6, unknown_samples: 0 }, UsageQuantityKey { measure: Image, direction: Output, modality: Image, cache: NotApplicable, purpose: FinalImage, scope: Component }: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 2 }} }, valuation: OperationsMoneyTotals { source_picos: {CurrencyCode(\"EUR\"): 80, CurrencyCode(\"USD\"): 440}, known_usd_picos: 520, known_source_components: 8, known_usd_components: 7, unknown_amount_components: 1, excluded_components: 0, affected_requests: 3, affected_components: 5, request_gaps: OperationsGapCounts { unpriced: 3, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 1, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 3, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 4, pending_projection: 1, unclassified_policy: 0 } }, cost: OperationsMoneyTotals { source_picos: {CurrencyCode(\"EUR\"): 40, CurrencyCode(\"USD\"): 160}, known_usd_picos: 160, known_source_components: 3, known_usd_components: 2, unknown_amount_components: 6, excluded_components: 0, affected_requests: 6, affected_components: 8, request_gaps: OperationsGapCounts { unpriced: 2, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 1, unclassified_policy: 5 }, component_gaps: OperationsGapCounts { unpriced: 2, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 4, pending_projection: 1, unclassified_policy: 6 } }, wallet: Some(OperationsWalletTotals { currencies: {CurrencyCode(\"USD\"): SelfStatisticsWalletTotals { currency: Some(Usd), known_debit_picos: 600, known_requests: 6, unknown_requests: 0, pending_requests: 0, partial_requests: 2 }}, unknown_requests: 0, pending_requests: 0, excluded_requests: 1 }) }, quality: OperationsQualityTotals { requests: OperationsRequestCounts { success: 7, error: 0, cancelled: 0 }, total_duration: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {10: 1, 20: 6}, count: 7, sum_ms: 130, min_ms: Some(10), max_ms: Some(20) }), missing_samples: 0, not_applicable_samples: 0 }, first_response: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {12: 6}, count: 6, sum_ms: 72, min_ms: Some(12), max_ms: Some(12) }), missing_samples: 1, not_applicable_samples: 0 }, ttft: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {3: 6}, count: 6, sum_ms: 18, min_ms: Some(3), max_ms: Some(3) }), missing_samples: 1, not_applicable_samples: 0 }, output_rate: QualityOutputRate { output_tokens: 0, interval_ms: 0, valid_samples: 0, missing_samples: 0, not_applicable_samples: 7 } }, wallet_usd: Some(OperationsMoneyTotals { source_picos: {CurrencyCode(\"USD\"): 600}, known_usd_picos: 600, known_source_components: 8, known_usd_components: 8, unknown_amount_components: 0, excluded_components: 0, affected_requests: 2, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }), invalid_timing_count: 0, upstream_429_count: 0, upstream_availability_failure_count: 0 }",
+      "returned_model_rows": 3,
+      "sample": 4,
+      "view": "Request",
+      "warmth": "repeat in same process/fixture"
+    },
+    {
+      "backend_callbacks": 1,
+      "elapsed_us": "10927",
+      "measurement": {
+        "connection_us": 44,
+        "counter_saturated": false,
+        "max_sql_us": 891,
+        "operation_us": 10899,
+        "operations": 1,
+        "overlapping_sql": false,
+        "pending_operations": 0,
+        "phases": [
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 26,
+            "duration_us": 0
+          },
+          {
+            "count": 2,
+            "duration_us": 300
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 6,
+            "duration_us": 526
+          }
+        ],
+        "queue_us": 1,
+        "sql_count": 47,
+        "sql_errors": 0,
+        "sql_us": 6731,
+        "transaction_begins": 11,
+        "transaction_commits": 11,
+        "transaction_rollbacks": 0
+      },
+      "observation": true,
+      "range": {
+        "end_ms": 1790135999991,
+        "start_ms": 1790128799990
+      },
+      "result": "StatisticsOperationsTotals { totals: OperationsTotals { requests: OperationsRequestCounts { success: 7, error: 0, cancelled: 0 }, component_count: 9, tokens: TokenTotals { uncached_input: KnownQuantity { known_sum: 64, known_samples: 8, unknown_samples: 0 }, cache_write_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_read_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, output: KnownQuantity { known_sum: 120, known_samples: 6, unknown_samples: 0 }, cache_ratio: CacheRatio { read_tokens: 0, total_input_tokens: 0, valid_components: 0 } }, usage: OperationsUsageTotals { quantities: {UsageQuantityKey { measure: Token, direction: Input, modality: Text, cache: Uncached, purpose: Standard, scope: Component }: KnownQuantity { known_sum: 64, known_samples: 8, unknown_samples: 0 }, UsageQuantityKey { measure: Token, direction: Output, modality: Text, cache: NotApplicable, purpose: Standard, scope: Component }: KnownQuantity { known_sum: 120, known_samples: 6, unknown_samples: 0 }, UsageQuantityKey { measure: Image, direction: Output, modality: Image, cache: NotApplicable, purpose: FinalImage, scope: Component }: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 2 }} }, valuation: OperationsMoneyTotals { source_picos: {CurrencyCode(\"EUR\"): 80, CurrencyCode(\"USD\"): 440}, known_usd_picos: 520, known_source_components: 8, known_usd_components: 7, unknown_amount_components: 1, excluded_components: 0, affected_requests: 3, affected_components: 5, request_gaps: OperationsGapCounts { unpriced: 3, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 1, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 3, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 4, pending_projection: 1, unclassified_policy: 0 } }, cost: OperationsMoneyTotals { source_picos: {CurrencyCode(\"EUR\"): 40, CurrencyCode(\"USD\"): 160}, known_usd_picos: 160, known_source_components: 3, known_usd_components: 2, unknown_amount_components: 6, excluded_components: 0, affected_requests: 6, affected_components: 8, request_gaps: OperationsGapCounts { unpriced: 2, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 1, unclassified_policy: 5 }, component_gaps: OperationsGapCounts { unpriced: 2, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 4, pending_projection: 1, unclassified_policy: 6 } }, wallet: Some(OperationsWalletTotals { currencies: {CurrencyCode(\"USD\"): SelfStatisticsWalletTotals { currency: Some(Usd), known_debit_picos: 600, known_requests: 6, unknown_requests: 0, pending_requests: 0, partial_requests: 2 }}, unknown_requests: 0, pending_requests: 0, excluded_requests: 1 }) }, quality: OperationsQualityTotals { requests: OperationsRequestCounts { success: 7, error: 0, cancelled: 0 }, total_duration: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {10: 1, 20: 6}, count: 7, sum_ms: 130, min_ms: Some(10), max_ms: Some(20) }), missing_samples: 0, not_applicable_samples: 0 }, first_response: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {12: 6}, count: 6, sum_ms: 72, min_ms: Some(12), max_ms: Some(12) }), missing_samples: 1, not_applicable_samples: 0 }, ttft: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {3: 6}, count: 6, sum_ms: 18, min_ms: Some(3), max_ms: Some(3) }), missing_samples: 1, not_applicable_samples: 0 }, output_rate: QualityOutputRate { output_tokens: 0, interval_ms: 0, valid_samples: 0, missing_samples: 0, not_applicable_samples: 7 } }, wallet_usd: Some(OperationsMoneyTotals { source_picos: {CurrencyCode(\"USD\"): 600}, known_usd_picos: 600, known_source_components: 8, known_usd_components: 8, unknown_amount_components: 0, excluded_components: 0, affected_requests: 2, affected_components: 0, request_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 0, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 0, unknown_usage: 0, missing_fx: 0, pending_settlement: 0, uncertain_settlement: 0, pending_projection: 0, unclassified_policy: 0 } }), invalid_timing_count: 0, upstream_429_count: 0, upstream_availability_failure_count: 0 }",
+      "returned_model_rows": 3,
+      "sample": 5,
+      "view": "Request",
+      "warmth": "repeat in same process/fixture"
+    },
+    {
+      "backend_callbacks": 0,
+      "elapsed_us": "9803",
+      "measurement": null,
+      "observation": false,
+      "range": {
+        "end_ms": 1790135999991,
+        "start_ms": 1790128799990
+      },
+      "result": "StatisticsOperationsTotals { totals: OperationsTotals { requests: OperationsRequestCounts { success: 7, error: 0, cancelled: 0 }, component_count: 9, tokens: TokenTotals { uncached_input: KnownQuantity { known_sum: 64, known_samples: 8, unknown_samples: 0 }, cache_write_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_read_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, output: KnownQuantity { known_sum: 120, known_samples: 6, unknown_samples: 0 }, cache_ratio: CacheRatio { read_tokens: 0, total_input_tokens: 0, valid_components: 0 } }, usage: OperationsUsageTotals { quantities: {UsageQuantityKey { measure: Token, direction: Input, modality: Text, cache: Uncached, purpose: Standard, scope: Component }: KnownQuantity { known_sum: 64, known_samples: 8, unknown_samples: 0 }, UsageQuantityKey { measure: Token, direction: Output, modality: Text, cache: NotApplicable, purpose: Standard, scope: Component }: KnownQuantity { known_sum: 120, known_samples: 6, unknown_samples: 0 }, UsageQuantityKey { measure: Image, direction: Output, modality: Image, cache: NotApplicable, purpose: FinalImage, scope: Component }: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 2 }} }, valuation: OperationsMoneyTotals { source_picos: {CurrencyCode(\"EUR\"): 80, CurrencyCode(\"USD\"): 440}, known_usd_picos: 520, known_source_components: 8, known_usd_components: 7, unknown_amount_components: 1, excluded_components: 0, affected_requests: 3, affected_components: 5, request_gaps: OperationsGapCounts { unpriced: 3, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 1, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 3, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 4, pending_projection: 1, unclassified_policy: 0 } }, cost: OperationsMoneyTotals { source_picos: {CurrencyCode(\"EUR\"): 40, CurrencyCode(\"USD\"): 160}, known_usd_picos: 160, known_source_components: 3, known_usd_components: 2, unknown_amount_components: 6, excluded_components: 0, affected_requests: 6, affected_components: 8, request_gaps: OperationsGapCounts { unpriced: 2, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 1, unclassified_policy: 5 }, component_gaps: OperationsGapCounts { unpriced: 2, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 4, pending_projection: 1, unclassified_policy: 6 } }, wallet: None }, quality: OperationsQualityTotals { requests: OperationsRequestCounts { success: 0, error: 0, cancelled: 0 }, total_duration: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, first_response: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, ttft: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, output_rate: QualityOutputRate { output_tokens: 0, interval_ms: 0, valid_samples: 0, missing_samples: 0, not_applicable_samples: 0 } }, wallet_usd: None, invalid_timing_count: 0, upstream_429_count: 0, upstream_availability_failure_count: 0 }",
+      "returned_model_rows": 4,
+      "sample": 0,
+      "view": "Component",
+      "warmth": "first repository call after fixture/source preparation; not OS-cold"
+    },
+    {
+      "backend_callbacks": 1,
+      "elapsed_us": "9756",
+      "measurement": {
+        "connection_us": 41,
+        "counter_saturated": false,
+        "max_sql_us": 977,
+        "operation_us": 9730,
+        "operations": 1,
+        "overlapping_sql": false,
+        "pending_operations": 0,
+        "phases": [
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 8,
+            "duration_us": 0
+          },
+          {
+            "count": 2,
+            "duration_us": 237
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 6,
+            "duration_us": 527
+          }
+        ],
+        "queue_us": 1,
+        "sql_count": 35,
+        "sql_errors": 0,
+        "sql_us": 6051,
+        "transaction_begins": 7,
+        "transaction_commits": 7,
+        "transaction_rollbacks": 0
+      },
+      "observation": true,
+      "range": {
+        "end_ms": 1790135999991,
+        "start_ms": 1790128799990
+      },
+      "result": "StatisticsOperationsTotals { totals: OperationsTotals { requests: OperationsRequestCounts { success: 7, error: 0, cancelled: 0 }, component_count: 9, tokens: TokenTotals { uncached_input: KnownQuantity { known_sum: 64, known_samples: 8, unknown_samples: 0 }, cache_write_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_read_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, output: KnownQuantity { known_sum: 120, known_samples: 6, unknown_samples: 0 }, cache_ratio: CacheRatio { read_tokens: 0, total_input_tokens: 0, valid_components: 0 } }, usage: OperationsUsageTotals { quantities: {UsageQuantityKey { measure: Token, direction: Input, modality: Text, cache: Uncached, purpose: Standard, scope: Component }: KnownQuantity { known_sum: 64, known_samples: 8, unknown_samples: 0 }, UsageQuantityKey { measure: Token, direction: Output, modality: Text, cache: NotApplicable, purpose: Standard, scope: Component }: KnownQuantity { known_sum: 120, known_samples: 6, unknown_samples: 0 }, UsageQuantityKey { measure: Image, direction: Output, modality: Image, cache: NotApplicable, purpose: FinalImage, scope: Component }: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 2 }} }, valuation: OperationsMoneyTotals { source_picos: {CurrencyCode(\"EUR\"): 80, CurrencyCode(\"USD\"): 440}, known_usd_picos: 520, known_source_components: 8, known_usd_components: 7, unknown_amount_components: 1, excluded_components: 0, affected_requests: 3, affected_components: 5, request_gaps: OperationsGapCounts { unpriced: 3, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 1, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 3, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 4, pending_projection: 1, unclassified_policy: 0 } }, cost: OperationsMoneyTotals { source_picos: {CurrencyCode(\"EUR\"): 40, CurrencyCode(\"USD\"): 160}, known_usd_picos: 160, known_source_components: 3, known_usd_components: 2, unknown_amount_components: 6, excluded_components: 0, affected_requests: 6, affected_components: 8, request_gaps: OperationsGapCounts { unpriced: 2, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 1, unclassified_policy: 5 }, component_gaps: OperationsGapCounts { unpriced: 2, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 4, pending_projection: 1, unclassified_policy: 6 } }, wallet: None }, quality: OperationsQualityTotals { requests: OperationsRequestCounts { success: 0, error: 0, cancelled: 0 }, total_duration: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, first_response: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, ttft: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, output_rate: QualityOutputRate { output_tokens: 0, interval_ms: 0, valid_samples: 0, missing_samples: 0, not_applicable_samples: 0 } }, wallet_usd: None, invalid_timing_count: 0, upstream_429_count: 0, upstream_availability_failure_count: 0 }",
+      "returned_model_rows": 4,
+      "sample": 1,
+      "view": "Component",
+      "warmth": "repeat in same process/fixture"
+    },
+    {
+      "backend_callbacks": 0,
+      "elapsed_us": "9442",
+      "measurement": null,
+      "observation": false,
+      "range": {
+        "end_ms": 1790135999991,
+        "start_ms": 1790128799990
+      },
+      "result": "StatisticsOperationsTotals { totals: OperationsTotals { requests: OperationsRequestCounts { success: 7, error: 0, cancelled: 0 }, component_count: 9, tokens: TokenTotals { uncached_input: KnownQuantity { known_sum: 64, known_samples: 8, unknown_samples: 0 }, cache_write_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_read_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, output: KnownQuantity { known_sum: 120, known_samples: 6, unknown_samples: 0 }, cache_ratio: CacheRatio { read_tokens: 0, total_input_tokens: 0, valid_components: 0 } }, usage: OperationsUsageTotals { quantities: {UsageQuantityKey { measure: Token, direction: Input, modality: Text, cache: Uncached, purpose: Standard, scope: Component }: KnownQuantity { known_sum: 64, known_samples: 8, unknown_samples: 0 }, UsageQuantityKey { measure: Token, direction: Output, modality: Text, cache: NotApplicable, purpose: Standard, scope: Component }: KnownQuantity { known_sum: 120, known_samples: 6, unknown_samples: 0 }, UsageQuantityKey { measure: Image, direction: Output, modality: Image, cache: NotApplicable, purpose: FinalImage, scope: Component }: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 2 }} }, valuation: OperationsMoneyTotals { source_picos: {CurrencyCode(\"EUR\"): 80, CurrencyCode(\"USD\"): 440}, known_usd_picos: 520, known_source_components: 8, known_usd_components: 7, unknown_amount_components: 1, excluded_components: 0, affected_requests: 3, affected_components: 5, request_gaps: OperationsGapCounts { unpriced: 3, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 1, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 3, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 4, pending_projection: 1, unclassified_policy: 0 } }, cost: OperationsMoneyTotals { source_picos: {CurrencyCode(\"EUR\"): 40, CurrencyCode(\"USD\"): 160}, known_usd_picos: 160, known_source_components: 3, known_usd_components: 2, unknown_amount_components: 6, excluded_components: 0, affected_requests: 6, affected_components: 8, request_gaps: OperationsGapCounts { unpriced: 2, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 1, unclassified_policy: 5 }, component_gaps: OperationsGapCounts { unpriced: 2, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 4, pending_projection: 1, unclassified_policy: 6 } }, wallet: None }, quality: OperationsQualityTotals { requests: OperationsRequestCounts { success: 0, error: 0, cancelled: 0 }, total_duration: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, first_response: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, ttft: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, output_rate: QualityOutputRate { output_tokens: 0, interval_ms: 0, valid_samples: 0, missing_samples: 0, not_applicable_samples: 0 } }, wallet_usd: None, invalid_timing_count: 0, upstream_429_count: 0, upstream_availability_failure_count: 0 }",
+      "returned_model_rows": 4,
+      "sample": 2,
+      "view": "Component",
+      "warmth": "repeat in same process/fixture"
+    },
+    {
+      "backend_callbacks": 1,
+      "elapsed_us": "9627",
+      "measurement": {
+        "connection_us": 63,
+        "counter_saturated": false,
+        "max_sql_us": 986,
+        "operation_us": 9599,
+        "operations": 1,
+        "overlapping_sql": false,
+        "pending_operations": 0,
+        "phases": [
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 8,
+            "duration_us": 0
+          },
+          {
+            "count": 2,
+            "duration_us": 238
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 6,
+            "duration_us": 531
+          }
+        ],
+        "queue_us": 1,
+        "sql_count": 35,
+        "sql_errors": 0,
+        "sql_us": 6091,
+        "transaction_begins": 7,
+        "transaction_commits": 7,
+        "transaction_rollbacks": 0
+      },
+      "observation": true,
+      "range": {
+        "end_ms": 1790135999991,
+        "start_ms": 1790128799990
+      },
+      "result": "StatisticsOperationsTotals { totals: OperationsTotals { requests: OperationsRequestCounts { success: 7, error: 0, cancelled: 0 }, component_count: 9, tokens: TokenTotals { uncached_input: KnownQuantity { known_sum: 64, known_samples: 8, unknown_samples: 0 }, cache_write_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_read_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, output: KnownQuantity { known_sum: 120, known_samples: 6, unknown_samples: 0 }, cache_ratio: CacheRatio { read_tokens: 0, total_input_tokens: 0, valid_components: 0 } }, usage: OperationsUsageTotals { quantities: {UsageQuantityKey { measure: Token, direction: Input, modality: Text, cache: Uncached, purpose: Standard, scope: Component }: KnownQuantity { known_sum: 64, known_samples: 8, unknown_samples: 0 }, UsageQuantityKey { measure: Token, direction: Output, modality: Text, cache: NotApplicable, purpose: Standard, scope: Component }: KnownQuantity { known_sum: 120, known_samples: 6, unknown_samples: 0 }, UsageQuantityKey { measure: Image, direction: Output, modality: Image, cache: NotApplicable, purpose: FinalImage, scope: Component }: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 2 }} }, valuation: OperationsMoneyTotals { source_picos: {CurrencyCode(\"EUR\"): 80, CurrencyCode(\"USD\"): 440}, known_usd_picos: 520, known_source_components: 8, known_usd_components: 7, unknown_amount_components: 1, excluded_components: 0, affected_requests: 3, affected_components: 5, request_gaps: OperationsGapCounts { unpriced: 3, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 1, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 3, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 4, pending_projection: 1, unclassified_policy: 0 } }, cost: OperationsMoneyTotals { source_picos: {CurrencyCode(\"EUR\"): 40, CurrencyCode(\"USD\"): 160}, known_usd_picos: 160, known_source_components: 3, known_usd_components: 2, unknown_amount_components: 6, excluded_components: 0, affected_requests: 6, affected_components: 8, request_gaps: OperationsGapCounts { unpriced: 2, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 1, unclassified_policy: 5 }, component_gaps: OperationsGapCounts { unpriced: 2, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 4, pending_projection: 1, unclassified_policy: 6 } }, wallet: None }, quality: OperationsQualityTotals { requests: OperationsRequestCounts { success: 0, error: 0, cancelled: 0 }, total_duration: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, first_response: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, ttft: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, output_rate: QualityOutputRate { output_tokens: 0, interval_ms: 0, valid_samples: 0, missing_samples: 0, not_applicable_samples: 0 } }, wallet_usd: None, invalid_timing_count: 0, upstream_429_count: 0, upstream_availability_failure_count: 0 }",
+      "returned_model_rows": 4,
+      "sample": 3,
+      "view": "Component",
+      "warmth": "repeat in same process/fixture"
+    },
+    {
+      "backend_callbacks": 0,
+      "elapsed_us": "11352",
+      "measurement": null,
+      "observation": false,
+      "range": {
+        "end_ms": 1790135999991,
+        "start_ms": 1790128799990
+      },
+      "result": "StatisticsOperationsTotals { totals: OperationsTotals { requests: OperationsRequestCounts { success: 7, error: 0, cancelled: 0 }, component_count: 9, tokens: TokenTotals { uncached_input: KnownQuantity { known_sum: 64, known_samples: 8, unknown_samples: 0 }, cache_write_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_read_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, output: KnownQuantity { known_sum: 120, known_samples: 6, unknown_samples: 0 }, cache_ratio: CacheRatio { read_tokens: 0, total_input_tokens: 0, valid_components: 0 } }, usage: OperationsUsageTotals { quantities: {UsageQuantityKey { measure: Token, direction: Input, modality: Text, cache: Uncached, purpose: Standard, scope: Component }: KnownQuantity { known_sum: 64, known_samples: 8, unknown_samples: 0 }, UsageQuantityKey { measure: Token, direction: Output, modality: Text, cache: NotApplicable, purpose: Standard, scope: Component }: KnownQuantity { known_sum: 120, known_samples: 6, unknown_samples: 0 }, UsageQuantityKey { measure: Image, direction: Output, modality: Image, cache: NotApplicable, purpose: FinalImage, scope: Component }: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 2 }} }, valuation: OperationsMoneyTotals { source_picos: {CurrencyCode(\"EUR\"): 80, CurrencyCode(\"USD\"): 440}, known_usd_picos: 520, known_source_components: 8, known_usd_components: 7, unknown_amount_components: 1, excluded_components: 0, affected_requests: 3, affected_components: 5, request_gaps: OperationsGapCounts { unpriced: 3, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 1, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 3, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 4, pending_projection: 1, unclassified_policy: 0 } }, cost: OperationsMoneyTotals { source_picos: {CurrencyCode(\"EUR\"): 40, CurrencyCode(\"USD\"): 160}, known_usd_picos: 160, known_source_components: 3, known_usd_components: 2, unknown_amount_components: 6, excluded_components: 0, affected_requests: 6, affected_components: 8, request_gaps: OperationsGapCounts { unpriced: 2, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 1, unclassified_policy: 5 }, component_gaps: OperationsGapCounts { unpriced: 2, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 4, pending_projection: 1, unclassified_policy: 6 } }, wallet: None }, quality: OperationsQualityTotals { requests: OperationsRequestCounts { success: 0, error: 0, cancelled: 0 }, total_duration: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, first_response: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, ttft: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, output_rate: QualityOutputRate { output_tokens: 0, interval_ms: 0, valid_samples: 0, missing_samples: 0, not_applicable_samples: 0 } }, wallet_usd: None, invalid_timing_count: 0, upstream_429_count: 0, upstream_availability_failure_count: 0 }",
+      "returned_model_rows": 4,
+      "sample": 4,
+      "view": "Component",
+      "warmth": "repeat in same process/fixture"
+    },
+    {
+      "backend_callbacks": 1,
+      "elapsed_us": "11877",
+      "measurement": {
+        "connection_us": 58,
+        "counter_saturated": false,
+        "max_sql_us": 953,
+        "operation_us": 11829,
+        "operations": 1,
+        "overlapping_sql": false,
+        "pending_operations": 0,
+        "phases": [
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 8,
+            "duration_us": 0
+          },
+          {
+            "count": 2,
+            "duration_us": 465
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 0,
+            "duration_us": 0
+          },
+          {
+            "count": 6,
+            "duration_us": 1010
+          }
+        ],
+        "queue_us": 1,
+        "sql_count": 35,
+        "sql_errors": 0,
+        "sql_us": 5919,
+        "transaction_begins": 7,
+        "transaction_commits": 7,
+        "transaction_rollbacks": 0
+      },
+      "observation": true,
+      "range": {
+        "end_ms": 1790135999991,
+        "start_ms": 1790128799990
+      },
+      "result": "StatisticsOperationsTotals { totals: OperationsTotals { requests: OperationsRequestCounts { success: 7, error: 0, cancelled: 0 }, component_count: 9, tokens: TokenTotals { uncached_input: KnownQuantity { known_sum: 64, known_samples: 8, unknown_samples: 0 }, cache_write_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, cache_read_input: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 0 }, output: KnownQuantity { known_sum: 120, known_samples: 6, unknown_samples: 0 }, cache_ratio: CacheRatio { read_tokens: 0, total_input_tokens: 0, valid_components: 0 } }, usage: OperationsUsageTotals { quantities: {UsageQuantityKey { measure: Token, direction: Input, modality: Text, cache: Uncached, purpose: Standard, scope: Component }: KnownQuantity { known_sum: 64, known_samples: 8, unknown_samples: 0 }, UsageQuantityKey { measure: Token, direction: Output, modality: Text, cache: NotApplicable, purpose: Standard, scope: Component }: KnownQuantity { known_sum: 120, known_samples: 6, unknown_samples: 0 }, UsageQuantityKey { measure: Image, direction: Output, modality: Image, cache: NotApplicable, purpose: FinalImage, scope: Component }: KnownQuantity { known_sum: 0, known_samples: 0, unknown_samples: 2 }} }, valuation: OperationsMoneyTotals { source_picos: {CurrencyCode(\"EUR\"): 80, CurrencyCode(\"USD\"): 440}, known_usd_picos: 520, known_source_components: 8, known_usd_components: 7, unknown_amount_components: 1, excluded_components: 0, affected_requests: 3, affected_components: 5, request_gaps: OperationsGapCounts { unpriced: 3, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 1, unclassified_policy: 0 }, component_gaps: OperationsGapCounts { unpriced: 3, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 4, pending_projection: 1, unclassified_policy: 0 } }, cost: OperationsMoneyTotals { source_picos: {CurrencyCode(\"EUR\"): 40, CurrencyCode(\"USD\"): 160}, known_usd_picos: 160, known_source_components: 3, known_usd_components: 2, unknown_amount_components: 6, excluded_components: 0, affected_requests: 6, affected_components: 8, request_gaps: OperationsGapCounts { unpriced: 2, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 2, pending_projection: 1, unclassified_policy: 5 }, component_gaps: OperationsGapCounts { unpriced: 2, unknown_usage: 2, missing_fx: 1, pending_settlement: 0, uncertain_settlement: 4, pending_projection: 1, unclassified_policy: 6 } }, wallet: None }, quality: OperationsQualityTotals { requests: OperationsRequestCounts { success: 0, error: 0, cancelled: 0 }, total_duration: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, first_response: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, ttft: QualityMetric { histogram: QualityHistogram(QualityHistogramSnapshot { version: 1, buckets: {}, count: 0, sum_ms: 0, min_ms: None, max_ms: None }), missing_samples: 0, not_applicable_samples: 0 }, output_rate: QualityOutputRate { output_tokens: 0, interval_ms: 0, valid_samples: 0, missing_samples: 0, not_applicable_samples: 0 } }, wallet_usd: None, invalid_timing_count: 0, upstream_429_count: 0, upstream_availability_failure_count: 0 }",
+      "returned_model_rows": 4,
+      "sample": 5,
+      "view": "Component",
+      "warmth": "repeat in same process/fixture"
+    }
+  ],
+  "sql_scope": "owned Runtime callbacks; checkout validation is part of connection elapsed, outside SQL counts",
+  "terminal": {
+    "backend_callbacks": 1,
+    "delta_semantics": "row-count deltas and changed retained row values; not driver affected-row or scan counters",
+    "elapsed_us": "22129",
+    "measurement": {
+      "connection_us": 161,
+      "counter_saturated": false,
+      "max_sql_us": 17870,
+      "operation_us": 22014,
+      "operations": 1,
+      "overlapping_sql": false,
+      "pending_operations": 0,
+      "phases": [
+        {
+          "count": 0,
+          "duration_us": 0
+        },
+        {
+          "count": 0,
+          "duration_us": 0
+        },
+        {
+          "count": 0,
+          "duration_us": 0
+        },
+        {
+          "count": 0,
+          "duration_us": 0
+        },
+        {
+          "count": 0,
+          "duration_us": 0
+        },
+        {
+          "count": 0,
+          "duration_us": 0
+        }
+      ],
+      "queue_us": 4,
+      "sql_count": 28,
+      "sql_errors": 0,
+      "sql_us": 20187,
+      "transaction_begins": 1,
+      "transaction_commits": 1,
+      "transaction_rollbacks": 0
+    },
+    "table_deltas": {
+      "cost_component": {
+        "after_rows": 9,
+        "before_rows": 7,
+        "net_rows_added": 2,
+        "retained_values_changed": true
+      },
+      "cost_fact": {
+        "after_rows": 7,
+        "before_rows": 6,
+        "net_rows_added": 1,
+        "retained_values_changed": true
+      },
+      "cost_issue": {
+        "after_rows": 6,
+        "before_rows": 3,
+        "net_rows_added": 3,
+        "retained_values_changed": true
+      },
+      "cost_line": {
+        "after_rows": 14,
+        "before_rows": 12,
+        "net_rows_added": 2,
+        "retained_values_changed": true
+      },
+      "credit_balance_projection": {
+        "after_rows": 4,
+        "before_rows": 4,
+        "net_rows_added": 0,
+        "retained_values_changed": true
+      },
+      "credit_settlement": {
+        "after_rows": 6,
+        "before_rows": 5,
+        "net_rows_added": 1,
+        "retained_values_changed": true
+      },
+      "credit_settlement_component": {
+        "after_rows": 8,
+        "before_rows": 6,
+        "net_rows_added": 2,
+        "retained_values_changed": true
+      },
+      "credit_transaction": {
+        "after_rows": 7,
+        "before_rows": 6,
+        "net_rows_added": 1,
+        "retained_values_changed": true
+      },
+      "request_channel_api_snapshot": {
+        "after_rows": 6,
+        "before_rows": 5,
+        "net_rows_added": 1,
+        "retained_values_changed": true
+      },
+      "request_execution_component": {
+        "after_rows": 9,
+        "before_rows": 7,
+        "net_rows_added": 2,
+        "retained_values_changed": true
+      },
+      "request_record": {
+        "after_rows": 8,
+        "before_rows": 7,
+        "net_rows_added": 1,
+        "retained_values_changed": true
+      },
+      "request_record_detail": {
+        "after_rows": 7,
+        "before_rows": 6,
+        "net_rows_added": 1,
+        "retained_values_changed": true
+      },
+      "request_usage_fact": {
+        "after_rows": 7,
+        "before_rows": 6,
+        "net_rows_added": 1,
+        "retained_values_changed": true
+      },
+      "request_usage_quantity": {
+        "after_rows": 16,
+        "before_rows": 12,
+        "net_rows_added": 4,
+        "retained_values_changed": true
+      },
+      "statistics_ingest_state": {
+        "after_rows": 4,
+        "before_rows": 0,
+        "net_rows_added": 4,
+        "retained_values_changed": true
+      },
+      "statistics_projection_summary_shard": {
+        "after_rows": 16,
+        "before_rows": 16,
+        "net_rows_added": 0,
+        "retained_values_changed": true
+      }
+    },
+    "wallet_debit_picos": "140"
+  }
+}

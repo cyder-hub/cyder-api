@@ -218,7 +218,7 @@ try {
   const userLogin = await request("POST", "/api/auth/login/password", { username: "browseruser", password: userPassword });
   assert.equal(userLogin.status, 200);
   const userAccess = userLogin.data.access_token;
-  for (const path of ["/api/admin/user", "/api/admin/provider/list", "/api/admin/model/list", "/api/admin/logical_model/list", "/api/admin/rate-card/list", "/api/admin/pricing-schedule/list", "/api/admin/request-records", "/api/admin/system/overview", "/api/admin/statistics/context", "/api/admin/cost-analysis/status", "/api/admin/fx-rates/status", "/api/admin/portable-config/status"]) {
+  for (const path of ["/api/admin/user", "/api/admin/provider/list", "/api/admin/model/list", "/api/admin/logical_model/list", "/api/admin/rate-card/list", "/api/admin/pricing-schedule/list", "/api/admin/request-records", "/api/admin/system/overview", "/api/admin/statistics/context", "/api/admin/fx-rates/status", "/api/admin/portable-config/status"]) {
     assert.equal((await request("GET", path, undefined, userAccess)).status, 403, `ordinary User must be forbidden: ${path}`);
   }
   assert.equal((await request("POST", "/api/admin/user", { username: "spoofed", role: "admin" }, userAccess)).status, 403);

@@ -30,7 +30,7 @@ export function buildHomeMetrics(page: StatisticsPage) {
     knownUsd: money.known_usd_components === 0 && !money.complete
       ? null : money.known_usd_picos,
     sourceAmounts:Object.entries(money.source_picos).sort(([a],[b])=>a.localeCompare(b)).map(([currency,picos])=>({currency,picos})),
-    moneyState: moneyDisplayState(money, page.current.projection),
+    moneyState: moneyDisplayState(money),
     tokenPartial: unknownTokenSamples > 0,
     requestSpark: requestTrendSeries(page.current.trend).total,
     tokenSpark: page.current.trend.map(({ totals:{tokens:token} }) => {

@@ -23,7 +23,6 @@ export const RouteName = {
   Model: "Model",
   LogicalModel: "LogicalModel",
   ProviderRuntime: "ProviderRuntime",
-  Cost: "Cost",
   FxRate: "FxRate",
   Record: "Record",
   OperationAudit: "OperationAudit",

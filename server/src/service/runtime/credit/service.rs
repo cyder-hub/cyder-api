@@ -734,7 +734,7 @@ impl RequestRecordPersistedSink for CreditRuntimeService {
         };
         result
             .map(|_| ())
-            .map_err(|_| RequestRecordPersistedSinkError::IngestFailed)
+            .map_err(|_| RequestRecordPersistedSinkError::StateSyncFailed)
     }
 }
 

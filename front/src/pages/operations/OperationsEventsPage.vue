@@ -2,6 +2,7 @@
 import { computed, onUnmounted, ref, watch } from "vue";
 import { RouterLink, useRoute, useRouter } from "vue-router";
 import { useMediaQuery } from "@vueuse/core";
+import { Loader2,RefreshCw } from "lucide-vue-next";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
@@ -43,14 +44,13 @@ watch(() => route.params.id, id => { tab.value = "timeline"; reason.value = "INV
 void state.loadList();
 const metadata = new AbortController();
 void getProviderSummaryList(metadata.signal).then(items => { if (!metadata.signal.aborted) providers.value = Object.fromEntries(items.filter(p => Number.isSafeInteger(p.id)).map(p => [String(p.id), p.name])); }).catch(() => {});
-function visibility() { state.setPolling(document.visibilityState === "visible"); }
-document.addEventListener("visibilitychange", visibility); visibility();
 const stopScope = onAccountScopeChange(() => { metadata.abort(); providers.value = {}; reason.value = "INVESTIGATION"; duration.value = "3600000"; });
-onUnmounted(() => { metadata.abort(); stopScope(); document.removeEventListener("visibilitychange", visibility); state.dispose(); });
+onUnmounted(() => { metadata.abort(); stopScope(); state.dispose(); });
 </script>
 
 <template>
   <div class="app-page" data-operations-events><div class="app-page-shell">
+    <div class="flex justify-end"><Button variant="outline" size="sm" :disabled="loading||writing" data-events-refresh @click="state.loadList"><Loader2 v-if="loading" class="animate-spin" /><RefreshCw v-else />{{t('common.refresh')}}</Button></div>
     <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:max-w-2xl">
       <OperationAuditFilter id="events-rule" :label="t('operationsEvents.rule')" :all-label="t('operationsEvents.all')" :value="filters.rule ?? ''" :options="ruleChoices" :disabled="writing" @change="selectFilter('rule', $event)" />
       <OperationAuditFilter id="events-lifecycle" :label="t('operationsEvents.lifecycle')" :all-label="t('operationsEvents.all')" :value="filters.lifecycle ?? ''" :options="lifecycleChoices" :disabled="writing" @change="selectFilter('lifecycle', $event)" />
@@ -77,6 +77,7 @@ onUnmounted(() => { metadata.abort(); stopScope(); document.removeEventListener(
     <SheetContent :side="desktop ? 'right' : 'bottom'" class="h-[90dvh] w-full gap-0 rounded-t-lg md:h-full md:rounded-none md:max-w-2xl" data-event-detail>
       <SheetHeader class="border-b p-4 pr-12"><SheetTitle>{{ t('operationsEvents.details') }}</SheetTitle><SheetDescription>{{ t('operationsEvents.manualMeaning') }}</SheetDescription></SheetHeader>
       <div class="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-4 sm:p-6">
+        <div class="flex justify-end"><Button variant="outline" size="sm" :disabled="detailLoading||deliveriesLoading||deliveryLoading||writing" data-event-refresh @click="state.refreshDetail"><Loader2 v-if="detailLoading||deliveriesLoading" class="animate-spin" /><RefreshCw v-else />{{t('common.refresh')}}</Button></div>
         <p v-if="detailLoading" role="status">{{ t('operationsEvents.loading') }}</p>
         <div v-if="detailError" role="alert"><p>{{ t('operationsEvents.loadFailed') }}</p><Button variant="outline" @click="state.loadDetail(true)">{{ t('operationsEvents.retry') }}</Button></div>
         <template v-if="detail">

@@ -12,10 +12,10 @@ use cyder_domain::{
 
 mod coordinator;
 mod owners;
-mod projection;
+mod quality;
 pub(crate) use coordinator::{EvaluationBatch, EvaluationError, OperationsEvaluationService};
 pub(crate) use owners::{OwnerInputs, capture_owner_inputs};
-pub(crate) use projection::ProjectionQualityJob;
+pub(crate) use quality::FactQualityJob;
 
 #[derive(Clone, Debug)]
 pub(crate) struct EvaluatedRule {
@@ -172,7 +172,7 @@ impl ServiceRuleScan {
             return Err(OperationsError::InvalidTime);
         }
         let observation = if !self.complete {
-            RuleObservation::Unknown(ObservationState::Building)
+            RuleObservation::Unknown(ObservationState::Unavailable)
         } else if now_ms - self.end_ms > EVALUATION_INTERVAL_MS {
             RuleObservation::Unknown(ObservationState::Unavailable)
         } else if self.observation != ObservationState::Fresh {
@@ -299,7 +299,7 @@ impl CostRuleScan {
             return Err(OperationsError::InvalidTime);
         }
         let observation = if !self.complete || (self.count == 0 && !confirmed_empty) {
-            RuleObservation::Unknown(ObservationState::Building)
+            RuleObservation::Unknown(ObservationState::Unavailable)
         } else if now_ms - self.started_at_ms > EVALUATION_INTERVAL_MS {
             RuleObservation::Unknown(ObservationState::Unavailable)
         } else {
@@ -476,7 +476,7 @@ mod tests {
             ServiceRuleScan::new(rule(RuleKind::UpstreamAvailability), 1_000_000).unwrap();
         assert_eq!(
             scan.finish(1_000_000, None).unwrap().evaluation.observation,
-            ObservationState::Building
+            ObservationState::Unavailable
         );
         scan.consume(&page(vec![], ObservationState::Fresh))
             .unwrap();
@@ -611,7 +611,7 @@ mod tests {
                 .unwrap()
                 .evaluation
                 .observation,
-            ObservationState::Building
+            ObservationState::Unavailable
         );
         scan.consume(&OperationsCostPage {
             facts: vec![cyder_database::operations::OperationsCostFact {
@@ -640,7 +640,7 @@ mod tests {
                 .unwrap()
                 .evaluation
                 .observation,
-            ObservationState::Building
+            ObservationState::Unavailable
         );
         assert_eq!(
             empty.finish(10_000_000, true).unwrap().evaluation.verdict,

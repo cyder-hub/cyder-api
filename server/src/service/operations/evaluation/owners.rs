@@ -72,14 +72,14 @@ fn from_snapshots(
             TaskId::RequestArtifactWriter => OperationsOwner::RequestArtifactWriter,
             TaskId::RequestArtifactReconciler => OperationsOwner::RequestArtifactReconciler,
             TaskId::CatalogMemoryCacheCleanup => OperationsOwner::CatalogMemoryCacheCleanup,
-            TaskId::MetricsReconciliation => OperationsOwner::MetricsReconciliation,
-            TaskId::CostAnalysisReconciliation => OperationsOwner::CostAnalysisReconciliation,
             TaskId::FxRateRefresh => OperationsOwner::FxRateRefresh,
             TaskId::CreditReplenishment => OperationsOwner::CreditReplenishment,
             TaskId::CreditRuntimeReconciliation => OperationsOwner::CreditRuntimeReconciliation,
             TaskId::ManagerSessionCleanup => OperationsOwner::ManagerSessionCleanup,
             TaskId::OpsEventEvaluation => OperationsOwner::OpsEventEvaluation,
             TaskId::OpsNotificationDelivery => OperationsOwner::OpsNotificationDelivery,
+            // File health is visible without adding a persistent notification rule.
+            TaskId::PerformanceLogWriter => continue,
         };
         let mut input = OwnerRuleInput {
             observation: if !fresh {
@@ -253,7 +253,7 @@ mod tests {
     fn stale_disabled_starting_and_shutdown_owners_do_not_imply_healthy() {
         let mut supervision = snapshot();
         supervision.task_mut(TaskId::FxRateRefresh).state = TaskState::Disabled;
-        supervision.task_mut(TaskId::MetricsReconciliation).state = TaskState::Starting;
+        supervision.task_mut(TaskId::CreditReplenishment).state = TaskState::Starting;
         let mut db = database();
         db.shutting_down = true;
         let inputs = from_snapshots(
@@ -267,11 +267,11 @@ mod tests {
             inputs.get(OperationsOwner::FxRateRefresh).observation,
             ObservationState::NoSamples
         );
-        assert_eq!(
+        assert!(
             inputs
-                .get(OperationsOwner::MetricsReconciliation)
-                .observation,
-            ObservationState::Unavailable
+                .values
+                .iter()
+                .all(|(owner, _)| *owner != OperationsOwner::MetricsReconciliation)
         );
         assert_eq!(
             inputs.get(OperationsOwner::DatabaseRuntime).observation,
@@ -363,8 +363,8 @@ mod tests {
         let after = app.database().snapshot();
         assert_eq!(
             inputs.values.len(),
-            15,
-            "13 real tasks plus database and Artifact storage"
+            13,
+            "11 active notification owners plus database and Artifact storage"
         );
         assert_eq!(
             inputs

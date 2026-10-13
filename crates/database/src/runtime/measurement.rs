@@ -51,7 +51,7 @@ impl DatabaseMeasurement {
     pub fn reset(&self) {
         *self.0.lock().unwrap() = DatabaseMeasurementSnapshot::default();
     }
-    fn instrumentation(&self) -> impl Instrumentation + use<> {
+    pub(super) fn instrumentation(&self) -> impl Instrumentation + use<> {
         let measurement = self.clone();
         let mut started = None;
         let mut kind = 0;

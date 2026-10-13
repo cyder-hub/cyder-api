@@ -1,0 +1,57 @@
+openapi: 3.1.0
+info:
+  title: Cyder Performance Log Export
+  version: 1.0.0
+  description: Admin-only ordinary operational reads of instance-owned performance files; no business statistics query or persistent export job.
+servers: [{ url: / }]
+x-cyder-roles: [admin]
+security: [{ userAccessToken: [] }]
+paths:
+  /api/admin/performance-logs/status:
+    get:
+      operationId: getPerformanceLogStatus
+      description: Returns collector state/losses, retained file count/bytes, file-creation UTC range with explicit basis, export admission and fixed limits. Source record coverage is reported by export. No query parameters.
+      responses:
+        '200': { description: Instance file status with Cache-Control no-store }
+        '401': { description: Invalid session }
+        '403': { description: Manager and user cannot read logs }
+        '503': { description: Source directory unavailable }
+  /api/admin/performance-logs/export:
+    post:
+      operationId: exportPerformanceLogs
+      description: >-
+        Fixed UTC half-open from_ms/to_ms. One instance-wide generation/download
+        owns a bounded snapshot of at most 256 open source handles and fixed byte
+        lengths. Source files may be pruned after open without invalidating handles.
+        Complete records are copied unchanged; incomplete tails and unknown gaps
+        are reported. Versioned begin/source/boot/complete records describe the
+        requested range, capture time, boot settings, losses and actual event coverage.
+        Compression completes in a private temporary file before success is published;
+        output including gzip trailer has a hard 128 MiB limit. Cancellation/error/EOF
+        release ownership and delete the temporary file. Disabled collection can
+        export retained files. No arbitrary source/destination paths or query parameters.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [from_ms, to_ms]
+              properties:
+                from_ms: { type: integer, format: int64, minimum: 0 }
+                to_ms: { type: integer, format: int64, minimum: 1, description: Strictly greater than from_ms. }
+      responses:
+        '200':
+          description: Complete .jsonl.gz attachment with Content-Length and no-store; no Content-Encoding header.
+          content:
+            application/gzip: { schema: { type: string, format: binary } }
+        '400': { description: Invalid range/body }
+        '401': { description: Invalid session }
+        '403': { description: Manager and user cannot export logs }
+        '409': { description: One export already owns the instance slot }
+        '413': { description: Compressed byte cap requires smaller range or source handle snapshot exceeds its finite limit; no partial gzip is published. }
+        '503': { description: Source/temporary storage failure or invalid complete record; no partial gzip is published. }
+components:
+  securitySchemes:
+    userAccessToken: { type: http, scheme: bearer }

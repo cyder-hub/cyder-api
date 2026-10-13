@@ -8,7 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::web_auth::{
@@ -26,6 +26,7 @@ mod credit;
 mod home;
 mod keys;
 mod models;
+mod performance_events;
 mod records;
 mod sensitive_content;
 mod statistics;
@@ -37,6 +38,13 @@ struct ChangePasswordRequest {
     new_password: String,
     #[serde(default)]
     approval_ticket: Option<String>,
+}
+
+#[derive(Serialize)]
+struct MeResponse {
+    #[serde(flatten)]
+    subject: crate::service::auth::UserMeView,
+    performance_log: crate::service::performance_log::client::ClientSettings,
 }
 
 async fn me(
@@ -51,7 +59,13 @@ async fn me(
         Ok(subject) => subject,
         Err(response) => return response,
     };
-    no_store(HttpResult::new(subject.view()).into_response())
+    no_store(
+        HttpResult::new(MeResponse {
+            subject: subject.view(),
+            performance_log: state.performance_log().client_settings(),
+        })
+        .into_response(),
+    )
 }
 
 async fn change_password(
@@ -121,6 +135,7 @@ pub(crate) fn create_me_router(state: Arc<AppState>) -> StateRouter {
         .route("/me/request-records/{request_id}", get(records::detail))
         .layer(DefaultBodyLimit::max(4096))
         .merge(sensitive_content::router())
+        .merge(performance_events::router())
         .layer(middleware::from_fn_with_state(state, browser_boundary))
 }
 
@@ -138,11 +153,23 @@ mod contract_tests {
         assert!(document["paths"]["/api/me/statistics/home"]["get"].is_mapping());
         assert!(document["paths"]["/api/me/statistics/usage"]["post"].is_mapping());
         assert!(document["paths"]["/api/me/statistics/context"]["get"].is_mapping());
+        assert!(document["paths"]["/api/me/performance-events"]["post"].is_mapping());
+        for name in [
+            "ClientPerformanceBatch",
+            "ClientPerformanceEvent",
+            "ClientPerformanceSettings",
+            "ClientPerformanceReceipt",
+        ] {
+            assert_eq!(
+                document["components"]["schemas"][name]["additionalProperties"].as_bool(),
+                Some(false)
+            );
+        }
+        assert!(document["components"]["schemas"]["SelfStatisticsProjection"].is_null());
         for name in [
             "SelfStatisticsUsageRequest",
             "SelfStatisticsFilters",
             "SelfStatisticsPageInput",
-            "SelfStatisticsProjection",
         ] {
             assert_eq!(
                 document["components"]["schemas"][name]["additionalProperties"].as_bool(),

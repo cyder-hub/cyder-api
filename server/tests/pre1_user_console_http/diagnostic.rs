@@ -227,29 +227,17 @@ pub(super) async fn verify(
         persisted.value, 1,
         "the selected consumer owns Evidence V20"
     );
-    let markers = diesel::sql_query("SELECT COUNT(*) AS value FROM statistics_ingest_state i JOIN request_record r ON r.record_id=i.request_record_id WHERE r.request_id=$1 AND i.schema_epoch=$2")
-        .bind::<diesel::sql_types::Text,_>(request_id)
-        .bind::<BigInt,_>(cyder_database::statistics::STATISTICS_SCHEMA_EPOCH)
-        .get_result::<Count>(&mut conn).unwrap();
-    assert!(
-        markers.value >= 2,
-        "production dispatch must publish request and usage markers"
+    let usage=diesel::sql_query("SELECT COUNT(*) AS value FROM request_usage_fact u JOIN request_record r ON r.record_id=u.request_record_id WHERE r.request_id=$1")
+        .bind::<diesel::sql_types::Text,_>(request_id).get_result::<Count>(&mut conn).unwrap();
+    assert_eq!(
+        usage.value, 1,
+        "production dispatch commits immutable UsageFact"
     );
-    let money = diesel::sql_query("SELECT COUNT(*) AS value FROM statistics_ingest_state i JOIN request_record r ON r.record_id=i.request_record_id WHERE r.request_id=$1 AND i.schema_epoch=$2 AND i.family='MONEY' AND i.amount_kind='VALUATION_SOURCE'")
-        .bind::<diesel::sql_types::Text,_>(request_id)
-        .bind::<BigInt,_>(cyder_database::statistics::STATISTICS_SCHEMA_EPOCH)
-        .get_result::<Count>(&mut conn).unwrap();
+    let money=diesel::sql_query("SELECT COUNT(*) AS value FROM cost_fact c JOIN request_record r ON r.record_id=c.request_record_id JOIN cost_usd_fact u ON u.request_record_id=c.request_record_id AND u.amount_kind='VALUATION' WHERE r.request_id=$1")
+        .bind::<diesel::sql_types::Text,_>(request_id).get_result::<Count>(&mut conn).unwrap();
     assert_eq!(
         money.value, 1,
-        "production financial evidence must publish its durable valuation marker"
-    );
-    let obsolete = diesel::sql_query("SELECT COUNT(*) AS value FROM statistics_ingest_state i JOIN request_record r ON r.record_id=i.request_record_id WHERE r.request_id=$1 AND i.schema_epoch<>$2")
-        .bind::<diesel::sql_types::Text,_>(request_id)
-        .bind::<BigInt,_>(cyder_database::statistics::STATISTICS_SCHEMA_EPOCH)
-        .get_result::<Count>(&mut conn).unwrap();
-    assert_eq!(
-        obsolete.value, 0,
-        "production dispatch cannot publish an obsolete epoch"
+        "financial and applicable USD facts share the terminal commit"
     );
     for tail in [
         "",

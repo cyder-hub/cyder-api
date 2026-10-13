@@ -47,7 +47,7 @@ async fn xai_native_image_response_preserves_output_token_partitions() {
                     && row.purpose == purpose
                     && row.accounting_role == role
             })
-            .and_then(|row| row.quantity)
+            .and_then(|row| row.quantity.as_deref().map(|v| v.parse::<i64>().unwrap()))
     };
     assert_eq!(quantity("IMAGE", "STANDARD", "CHARGEABLE"), Some(25));
     assert_eq!(quantity("TEXT", "STANDARD", "CHARGEABLE"), Some(15));

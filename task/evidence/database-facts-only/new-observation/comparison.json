@@ -1,0 +1,644 @@
+{
+  "format": 1,
+  "scope": "same eight-request input fixture; new Native commits create 4 USD facts by design, so output equivalence excludes only individually checked declared USD coverage changes",
+  "time_boundary": "driver wall time, not CPU; first repository call is not OS-cold; no production or capacity claim",
+  "million_capacity": "SKIPPED_NOT_REQUIRED",
+  "comparison": {
+    "sqlite": {
+      "same_request_ids": true,
+      "same_non_usd_domain_fields": true,
+      "declared_usd_changes": {
+        "Component/all": {
+          "known_usd_picos": {
+            "old": [
+              520,
+              160
+            ],
+            "new": [
+              600,
+              240
+            ]
+          },
+          "known_usd_components": {
+            "old": [
+              7,
+              2
+            ],
+            "new": [
+              8,
+              3
+            ]
+          },
+          "missing_fx": {
+            "old": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "new": [
+              0,
+              0,
+              0,
+              0
+            ]
+          },
+          "pending_projection": {
+            "old": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "new": [
+              0,
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "Component/empty": {},
+        "Component/exclude_last": {
+          "known_usd_picos": {
+            "old": [
+              320,
+              60
+            ],
+            "new": [
+              400,
+              140
+            ]
+          },
+          "known_usd_components": {
+            "old": [
+              5,
+              1
+            ],
+            "new": [
+              6,
+              2
+            ]
+          },
+          "missing_fx": {
+            "old": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "new": [
+              0,
+              0,
+              0,
+              0
+            ]
+          },
+          "pending_projection": {
+            "old": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "new": [
+              0,
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "Component/last_only": {},
+        "Request/all": {
+          "known_usd_picos": {
+            "old": [
+              520,
+              160,
+              600
+            ],
+            "new": [
+              600,
+              240,
+              600
+            ]
+          },
+          "known_usd_components": {
+            "old": [
+              7,
+              2,
+              8
+            ],
+            "new": [
+              8,
+              3,
+              8
+            ]
+          },
+          "missing_fx": {
+            "old": [
+              1,
+              1,
+              1,
+              1,
+              0,
+              0
+            ],
+            "new": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          },
+          "pending_projection": {
+            "old": [
+              1,
+              1,
+              1,
+              1,
+              0,
+              0
+            ],
+            "new": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "Request/empty": {},
+        "Request/exclude_last": {
+          "known_usd_picos": {
+            "old": [
+              320,
+              60,
+              400
+            ],
+            "new": [
+              400,
+              140,
+              400
+            ]
+          },
+          "known_usd_components": {
+            "old": [
+              5,
+              1,
+              6
+            ],
+            "new": [
+              6,
+              2,
+              6
+            ]
+          },
+          "missing_fx": {
+            "old": [
+              1,
+              1,
+              1,
+              1,
+              0,
+              0
+            ],
+            "new": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          },
+          "pending_projection": {
+            "old": [
+              1,
+              1,
+              1,
+              1,
+              0,
+              0
+            ],
+            "new": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "Request/last_only": {}
+      },
+      "usd_fact_rows": {
+        "old": 9,
+        "new": 13
+      },
+      "measurements": {
+        "old": {
+          "samples": 24,
+          "elapsed_us_median": 6400.0,
+          "read_sql_counts": [
+            6,
+            16,
+            35,
+            47
+          ],
+          "terminal_sql_count": 28,
+          "terminal_changed_tables": [
+            "cost_component",
+            "cost_fact",
+            "cost_issue",
+            "cost_line",
+            "credit_balance_projection",
+            "credit_settlement",
+            "credit_settlement_component",
+            "credit_transaction",
+            "request_channel_api_snapshot",
+            "request_execution_component",
+            "request_record",
+            "request_record_detail",
+            "request_usage_fact",
+            "request_usage_quantity",
+            "statistics_ingest_state",
+            "statistics_projection_summary_shard"
+          ],
+          "process_memory_kib": {
+            "after_reads": {
+              "VmHWM": 47016,
+              "VmRSS": 47016
+            },
+            "before_reads": {
+              "VmHWM": 46188,
+              "VmRSS": 46188
+            },
+            "scope": "whole test process including fixture/bootstrap; VmHWM is process lifetime peak, not query heap"
+          }
+        },
+        "new": {
+          "samples": 24,
+          "elapsed_us_median": 6323.5,
+          "read_sql_counts": [
+            15,
+            34
+          ],
+          "terminal_sql_count": 40,
+          "terminal_changed_tables": [
+            "cost_component",
+            "cost_fact",
+            "cost_issue",
+            "cost_line",
+            "cost_usd_component",
+            "cost_usd_fact",
+            "credit_balance_projection",
+            "credit_settlement",
+            "credit_settlement_component",
+            "credit_transaction",
+            "request_channel_api_snapshot",
+            "request_execution_component",
+            "request_record",
+            "request_record_detail",
+            "request_usage_fact",
+            "request_usage_quantity"
+          ],
+          "process_memory_kib": {
+            "after_reads": {
+              "VmHWM": 30812,
+              "VmRSS": 30812
+            },
+            "before_reads": {
+              "VmHWM": 30624,
+              "VmRSS": 30548
+            },
+            "scope": "whole test process including fixture/bootstrap; VmHWM is process lifetime peak, not query heap"
+          }
+        }
+      }
+    },
+    "postgres17": {
+      "same_request_ids": true,
+      "same_non_usd_domain_fields": true,
+      "declared_usd_changes": {
+        "Component/all": {
+          "known_usd_picos": {
+            "old": [
+              520,
+              160
+            ],
+            "new": [
+              600,
+              240
+            ]
+          },
+          "known_usd_components": {
+            "old": [
+              7,
+              2
+            ],
+            "new": [
+              8,
+              3
+            ]
+          },
+          "missing_fx": {
+            "old": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "new": [
+              0,
+              0,
+              0,
+              0
+            ]
+          },
+          "pending_projection": {
+            "old": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "new": [
+              0,
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "Component/empty": {},
+        "Component/exclude_last": {
+          "known_usd_picos": {
+            "old": [
+              320,
+              60
+            ],
+            "new": [
+              400,
+              140
+            ]
+          },
+          "known_usd_components": {
+            "old": [
+              5,
+              1
+            ],
+            "new": [
+              6,
+              2
+            ]
+          },
+          "missing_fx": {
+            "old": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "new": [
+              0,
+              0,
+              0,
+              0
+            ]
+          },
+          "pending_projection": {
+            "old": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "new": [
+              0,
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "Component/last_only": {},
+        "Request/all": {
+          "known_usd_picos": {
+            "old": [
+              520,
+              160,
+              600
+            ],
+            "new": [
+              600,
+              240,
+              600
+            ]
+          },
+          "known_usd_components": {
+            "old": [
+              7,
+              2,
+              8
+            ],
+            "new": [
+              8,
+              3,
+              8
+            ]
+          },
+          "missing_fx": {
+            "old": [
+              1,
+              1,
+              1,
+              1,
+              0,
+              0
+            ],
+            "new": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          },
+          "pending_projection": {
+            "old": [
+              1,
+              1,
+              1,
+              1,
+              0,
+              0
+            ],
+            "new": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "Request/empty": {},
+        "Request/exclude_last": {
+          "known_usd_picos": {
+            "old": [
+              320,
+              60,
+              400
+            ],
+            "new": [
+              400,
+              140,
+              400
+            ]
+          },
+          "known_usd_components": {
+            "old": [
+              5,
+              1,
+              6
+            ],
+            "new": [
+              6,
+              2,
+              6
+            ]
+          },
+          "missing_fx": {
+            "old": [
+              1,
+              1,
+              1,
+              1,
+              0,
+              0
+            ],
+            "new": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          },
+          "pending_projection": {
+            "old": [
+              1,
+              1,
+              1,
+              1,
+              0,
+              0
+            ],
+            "new": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "Request/last_only": {}
+      },
+      "usd_fact_rows": {
+        "old": 9,
+        "new": 13
+      },
+      "measurements": {
+        "old": {
+          "samples": 24,
+          "elapsed_us_median": 19932.0,
+          "read_sql_counts": [
+            7,
+            17,
+            36,
+            42
+          ],
+          "terminal_sql_count": 29,
+          "terminal_changed_tables": [
+            "cost_component",
+            "cost_fact",
+            "cost_issue",
+            "cost_line",
+            "credit_balance_projection",
+            "credit_settlement",
+            "credit_settlement_component",
+            "credit_transaction",
+            "request_channel_api_snapshot",
+            "request_execution_component",
+            "request_record",
+            "request_record_detail",
+            "request_usage_fact",
+            "request_usage_quantity",
+            "statistics_ingest_state",
+            "statistics_projection_summary_shard"
+          ],
+          "process_memory_kib": {
+            "after_reads": {
+              "VmHWM": 32844,
+              "VmRSS": 32844
+            },
+            "before_reads": {
+              "VmHWM": 32844,
+              "VmRSS": 32844
+            },
+            "scope": "whole test process including fixture/bootstrap; VmHWM is process lifetime peak, not query heap"
+          }
+        },
+        "new": {
+          "samples": 24,
+          "elapsed_us_median": 37466.5,
+          "read_sql_counts": [
+            16,
+            35
+          ],
+          "terminal_sql_count": 40,
+          "terminal_changed_tables": [
+            "cost_component",
+            "cost_fact",
+            "cost_issue",
+            "cost_line",
+            "cost_usd_component",
+            "cost_usd_fact",
+            "credit_balance_projection",
+            "credit_settlement",
+            "credit_settlement_component",
+            "credit_transaction",
+            "request_channel_api_snapshot",
+            "request_execution_component",
+            "request_record",
+            "request_record_detail",
+            "request_usage_fact",
+            "request_usage_quantity"
+          ],
+          "process_memory_kib": {
+            "after_reads": {
+              "VmHWM": 26960,
+              "VmRSS": 26960
+            },
+            "before_reads": {
+              "VmHWM": 26956,
+              "VmRSS": 26700
+            },
+            "scope": "whole test process including fixture/bootstrap; VmHWM is process lifetime peak, not query heap"
+          }
+        }
+      }
+    }
+  }
+}

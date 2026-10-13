@@ -17,7 +17,7 @@ async fn persisted_token_input(fixture: &ImageRouterFixture, request_id: &str) -
         .find(|row| {
             row.direction == "INPUT" && row.cache_kind == "UNCACHED" && row.purpose == "STANDARD"
         })
-        .and_then(|row| row.quantity)
+        .and_then(|row| row.quantity.as_deref().map(|v| v.parse::<i64>().unwrap()))
 }
 
 #[tokio::test]

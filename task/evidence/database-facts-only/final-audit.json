@@ -1,0 +1,52 @@
+{
+  "sqlite": {
+    "retained_tables": 85,
+    "maximum_columns": 28,
+    "retained_typed_columns_unchanged": true,
+    "historical_sql_hashes_unchanged": 26,
+    "dropped_tables": 29,
+    "dropped_triggers": 9,
+    "dropped_functions": 0,
+    "added_nonunique_indexes": 3,
+    "ddl_whitelist_exact": true
+  },
+  "postgres": {
+    "retained_tables": 85,
+    "maximum_columns": 28,
+    "retained_typed_columns_unchanged": true,
+    "historical_sql_hashes_unchanged": 26,
+    "dropped_tables": 29,
+    "dropped_triggers": 9,
+    "dropped_functions": 9,
+    "added_nonunique_indexes": 3,
+    "ddl_whitelist_exact": true
+  },
+  "source_schemas_unchanged": true,
+  "diesel_resolved_32_without_64": true,
+  "sqlite_live_27_85_matches_typed_schema": true,
+  "pg_live_catalog": "27 / 85 / max28 (dedicated preservation test DB)",
+  "ci": {
+    "actionlint_full": "passed",
+    "selected_pg_cases": 7,
+    "old_capacity_job_removed": true,
+    "old_projection_driver_removed": true,
+    "current_metadata_verified_targets": 24,
+    "retired_named_target_references_removed": true
+  },
+  "front_timers": {
+    "business_polling": false,
+    "remaining": "auth/TOTP/approval clocks, UI debounce/cleanup/focus, analysis scheduling and performance upload only; task7 real-browser six-page virtual65s proof remains valid"
+  },
+  "explicit_exceptions": [
+    "credit_balance_projection",
+    "request_transform_segment_projection",
+    "request_transform_issue_projection"
+  ],
+  "query_result_caches": false,
+  "legacy_runtime_references": "historical bootstrap / source schema / test-only assertions and readable enums only",
+  "production_deployed": false,
+  "million_and_old_capacity": "SKIPPED_NOT_REQUIRED",
+  "review_fixes": "review-fixes.json",
+  "frontend_current_passed": 703,
+  "current_docker_image": "sha256:f164c44c623e69ff4a120531115f023c8c72fedf4036d70a155e296ba1ccc3f7"
+}

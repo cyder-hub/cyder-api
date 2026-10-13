@@ -1,5 +1,7 @@
 # Capacity and fault acceptance
 
+> 历史投影实现的验收记录：以下数值与结论保留为历史证据。当前事实直查版本不执行百万测试或旧容量矩阵（SKIPPED_NOT_REQUIRED）；原压测驱动及测试入口已退役，文中命令只对应当时版本，不能用于当前分支。当前有限正确性、双库迁移和Docker证据见 task/evidence/database-facts-only。
+
 R10.2 keeps capacity and fault checks as explicit local release evidence. These
 checks verify bounded behavior, recovery, resource return, and shutdown for the
 tested finite workload. They are not a maximum-throughput benchmark or a

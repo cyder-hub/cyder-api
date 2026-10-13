@@ -17,6 +17,8 @@ mod health;
 mod lifecycle;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod measurement;
+pub mod observation;
+pub mod query_read;
 #[cfg(any(test, feature = "test-support"))]
 pub use measurement::{DatabaseMeasurement, DatabaseMeasurementSnapshot};
 
@@ -43,7 +45,6 @@ struct DatabaseRuntimeInner {
     historical_summary_available: std::sync::atomic::AtomicBool,
     id_generator: Arc<IdGenerator>,
     pool: RuntimePool,
-    projection_pool: Option<RuntimePool>,
     capacity: Arc<Semaphore>,
     waiters: Arc<Semaphore>,
     background_capacity: Arc<Semaphore>,

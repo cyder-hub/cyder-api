@@ -1,5 +1,4 @@
 use super::*;
-use cyder_database::statistics::{StatisticsIngestOutcome, StatisticsRepository};
 use diesel::{
     RunQueryDsl,
     sql_types::{BigInt, Text},
@@ -14,26 +13,6 @@ pub(super) async fn verify(
     user: &str,
     user_id: i64,
 ) {
-    for _ in 0..5 {
-        let now = chrono::Utc::now().timestamp_millis();
-        StatisticsRepository::scan_rebuild_batch(database, 500, now)
-            .await
-            .unwrap();
-        for item in StatisticsRepository::pending_items(database, 500)
-            .await
-            .unwrap()
-        {
-            assert_ne!(
-                StatisticsRepository::ingest_pending_item(database, &item, now)
-                    .await
-                    .unwrap(),
-                StatisticsIngestOutcome::Pending
-            );
-        }
-        StatisticsRepository::complete_rebuild_if_drained(database, now)
-            .await
-            .unwrap();
-    }
     // The API returns a second-aligned as_of. Ensure the real mock diagnostic
     // receipt is earlier than it, then compare against retained source rows.
     tokio::time::sleep(Duration::from_millis(1010)).await;

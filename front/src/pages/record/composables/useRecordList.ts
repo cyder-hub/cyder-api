@@ -2,11 +2,12 @@ import { computed, ref } from "vue";
 import type { RequestRecordListPage, RequestRecordListParams } from "../../../services/types/index.ts";
 import { useRequestRecordStore } from "../../../store/requestRecordStore.ts";
 import { normalizeError } from "../../../utils/error.ts";
+import { beginPageMeasurement } from "../../../services/performance.ts";
 import type { RecordFilters } from "../types.ts";
 import { buildRecordListParams, recordFilterSignature } from "./useRecordQuery.ts";
 
 export interface RecordListApi {
-  getRequestRecordList: (params: RequestRecordListParams) => Promise<RequestRecordListPage>;
+  getRequestRecordList: (params: RequestRecordListParams,parent?:string) => Promise<RequestRecordListPage>;
 }
 
 export const useRecordList = (
@@ -25,17 +26,22 @@ export const useRecordList = (
     loading.value = true;
     loadingMore.value = false;
     error.value = null;
+    const measurement = beginPageMeasurement("RECORDS");
+    let outcome: "SUCCESS"|"FAILURE"|"CANCELLED" = "CANCELLED";
     try {
       const response = await api.getRequestRecordList(
         buildRecordListParams(filters, cursor, limit, 1),
+        measurement?.parent_id,
       );
-      if (current === generation) store.acceptNumberedPage(response);
+      if (current === generation) { measurement?.ready();store.acceptNumberedPage(response);outcome="SUCCESS"; }
     } catch (cause) {
       if (current === generation) {
+        outcome="FAILURE";
         error.value = normalizeError(cause, translate("recordPage.fetchFailed")).message;
       }
     } finally {
       if (current === generation) loading.value = false;
+      measurement?.finish(outcome);
     }
   };
 
@@ -51,6 +57,8 @@ export const useRecordList = (
     const signature = store.querySignature;
     loadingMore.value = true;
     error.value = null;
+    const measurement = beginPageMeasurement("RECORDS");
+    let outcome: "SUCCESS"|"FAILURE"|"CANCELLED" = "CANCELLED";
     try {
       const response = await api.getRequestRecordList(
         buildRecordListParams(
@@ -60,16 +68,20 @@ export const useRecordList = (
           targetPage,
           store.snapshotAt,
         ),
+        measurement?.parent_id,
       );
       if (current === generation && signature === store.querySignature) {
+        measurement?.ready(); outcome="SUCCESS";
         store.acceptNumberedPage(response);
       }
     } catch (cause) {
       if (current === generation) {
+        outcome="FAILURE";
         error.value = normalizeError(cause, translate("recordPage.fetchFailed")).message;
       }
     } finally {
       if (current === generation) loadingMore.value = false;
+      measurement?.finish(outcome);
     }
   };
 

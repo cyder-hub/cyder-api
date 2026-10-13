@@ -46,7 +46,7 @@ export function createConnectionGuideState(deps: Dependencies, notify: () => voi
     resetSelections(); changed();
   }
   async function load(): Promise<void> {
-    if (!state.open || owner !== deps.generation() || !state.name || deps.blocked()) return;
+    if (!state.open || owner !== deps.generation() || !state.name || deps.blocked() || state.loading) return;
     request?.abort(); const current = new AbortController(); request = current;
     const generation = deps.generation(), ticket = ++epoch, name = state.name;
     const previousKey = state.cellKey, previousShape = state.shape, previousStream = state.stream;
@@ -78,13 +78,15 @@ export function createConnectionGuideState(deps: Dependencies, notify: () => voi
     }
   }
   function open(names: ConnectionNameOption[], name: string): Promise<void> {
+    if(state.open && state.name===name && state.loading)return Promise.resolve();
     close(); if (deps.blocked() || !names.some((n) => n.name === name)) return Promise.resolve();
     owner = deps.generation(); state.open = true; state.names = names.filter((n, i) => names.findIndex((other) => other.name === n.name) === i).map((n) => ({ ...n }));
     state.name = name; changed(); return load();
   }
   function selectName(name: string): Promise<void> {
     if (!state.open || owner !== deps.generation() || deps.blocked() || !state.names.some((n) => n.name === name)) return Promise.resolve();
-    request?.abort(); epoch++; lastFingerprint = null; state.name = name; state.connection = null; state.error = null; state.queryReason = "UNAVAILABLE"; resetSelections(); changed(); return load();
+    if(state.name===name && state.loading)return Promise.resolve();
+    request?.abort();request=null;state.loading=false;epoch++; lastFingerprint = null; state.name = name; state.connection = null; state.error = null; state.queryReason = "UNAVAILABLE"; resetSelections(); changed(); return load();
   }
   function selectCell(key: string): void {
     if (owner !== deps.generation() || state.loading || deps.blocked()) return;
@@ -118,6 +120,5 @@ export function createConnectionGuideState(deps: Dependencies, notify: () => voi
     return success ? "copied" : "failed";
   }
   function pause(): void { request?.abort(); request = null; epoch++; state.loading = false; state.connection = null; changed(); }
-  function poll(): Promise<void> { if (state.error === "changed" || state.error === "unavailable" || state.loading) return Promise.resolve(); return load(); }
-  return { state, open, close, load, poll, pause, cell, example, selectName, selectCell, selectShape, selectStream, selectLanguage, copy };
+  return { state, open, close, load, pause, cell, example, selectName, selectCell, selectShape, selectStream, selectLanguage, copy };
 }

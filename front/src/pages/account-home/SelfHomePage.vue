@@ -10,6 +10,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useAppI18n } from "@/i18n";
 import { accountVerificationState, onAccountScopeChange, onAccountVerificationChange } from "@/services/accountScope";
 import { getSelfHomeStatistics, getSelfOverview } from "@/services/selfHome";
+import { beginPageMeasurement } from "@/services/performance";
+import { createInitialRead } from "@/services/initialRead";
+import { Loader2, RefreshCw } from "lucide-vue-next";
 import type { SelfHomeStatistics, SelfHomeTotals, SelfOverview } from "@/services/types/self";
 import { toastController } from "@/services/uiFeedback";
 import { copyText } from "@/utils/clipboard";
@@ -26,55 +29,49 @@ const metric = ref<SelfTrendMetric>("REQUESTS");
 const bases = computed(() => selfBaseUrls(overview.value?.browser_origin ?? null,
   typeof window === "undefined" ? "" : window.location.origin));
 let controller: AbortController | null = null;
-let timer: number | null = null;
-
-function stopPoll(): void {
-  if (timer !== null) { window.clearInterval(timer); timer = null; }
-  controller?.abort();
-}
+function pause(): void {controller?.abort();controller=null;loading.value=false;}
 
 async function load(): Promise<void> {
-  if (document.visibilityState !== "visible" || accountVerificationState().pending) return;
-  controller?.abort();
+  if (controller || document.visibilityState !== "visible" || accountVerificationState().pending) return;
   const current = new AbortController();
   controller = current;
-  loading.value = overview.value === null || statistics.value === null;
+  loading.value = true;
   failed.value = false; failureReason.value = "UNAVAILABLE";
+  const measurement = beginPageMeasurement("SELF_HOME");
   const results = await Promise.allSettled([
-    getSelfOverview(current.signal), getSelfHomeStatistics(current.signal),
+    getSelfOverview(current.signal,measurement?.parent_id), getSelfHomeStatistics(current.signal,measurement?.parent_id),
   ]);
-  if (current.signal.aborted || controller !== current) return;
+  if (current.signal.aborted || controller !== current) { measurement?.finish("CANCELLED"); return; }
+  measurement?.ready();
   if (results[0].status === "fulfilled") overview.value = results[0].value;
   if (results[1].status === "fulfilled") statistics.value = results[1].value;
   failed.value = results.some((result) => result.status === "rejected");
   const rejection = results.find((result) => result.status === "rejected");
   failureReason.value = rejection?.status === "rejected" ? selfQueryReason(rejection.reason) : "UNAVAILABLE";
   loading.value = false;
+  controller = null;
+  measurement?.finish(failed.value ? "FAILURE" : "SUCCESS");
 }
 
-function startPoll(): void {
-  if (timer !== null || document.visibilityState !== "visible" || accountVerificationState().pending) return;
-  void load();
-  timer = window.setInterval(() => { void load(); }, 60_000);
-}
+const initialRead=createInitialRead(load,()=>document.visibilityState!=="visible"||accountVerificationState().pending);
 function visibilityChanged(): void {
-  if (document.visibilityState === "visible") startPoll();
-  else stopPoll();
+  if (document.visibilityState !== "visible") pause();
+  else initialRead();
 }
 const stopScope = onAccountScopeChange(() => {
-  stopPoll();
+  pause();
   overview.value = null;
   statistics.value = null;
   failed.value = false; failureReason.value = "UNAVAILABLE";
 });
 const stopVerification = onAccountVerificationChange((state) => {
-  if (state.pending) stopPoll();
-  else startPoll();
+  if (state.pending) pause();
+  else initialRead();
 });
-onMounted(() => { document.addEventListener("visibilitychange", visibilityChanged); startPoll(); });
+onMounted(() => { document.addEventListener("visibilitychange", visibilityChanged);initialRead(); });
 onBeforeUnmount(() => {
   document.removeEventListener("visibilitychange", visibilityChanged);
-  stopScope(); stopVerification(); stopPoll();
+  stopScope(); stopVerification(); pause();
 });
 
 const integer = (value: number | string) => formatIntegerString(String(value), locale.value) ?? t("selfHome.unknown");
@@ -139,6 +136,7 @@ async function copyBase(url: string): Promise<void> {
 
 <template>
   <div class="app-page" data-self-home><div class="app-page-shell space-y-6">
+    <div class="flex justify-end"><Button variant="outline" size="sm" :disabled="loading" data-self-refresh @click="load"><Loader2 v-if="loading" class="animate-spin" /><RefreshCw v-else />{{t('common.refresh')}}</Button></div>
     <div v-if="loading && !overview && !statistics" role="status" class="text-sm text-gray-500">{{ t("common.loading") }}</div>
     <SelfErrorNotice v-if="failed" context="query" :reason="failureReason" :title="t('selfHome.loadFailed')" retry-read @retry="load" />
 
@@ -154,9 +152,8 @@ async function copyBase(url: string): Promise<void> {
     </section>
 
     <section v-if="statistics" class="rounded-lg border border-gray-200 bg-white p-4 sm:p-5" data-self-statistics>
-      <div class="flex flex-wrap items-start justify-between gap-3"><div><h2 class="text-base font-semibold text-gray-900">{{ t("selfHome.statistics") }}</h2><p class="mt-1 text-xs text-gray-500">{{ statistics.timezone }} · {{ t("selfHome.freshness", { state: t(`selfHome.projection.${statistics.projection.mode}`) }) }}</p></div><p v-if="statistics.projection.mode !== 'READY'" class="text-xs text-amber-700">{{ t("selfHome.mayLag") }}</p></div>
-      <div v-if="statistics.projection.mode === 'BUILDING'" class="py-6 text-sm text-gray-500">{{ t("selfHome.rebuilding") }}</div>
-      <div v-else class="mt-4 grid gap-5 md:grid-cols-2">
+      <div class="flex flex-wrap items-start justify-between gap-3"><div><h2 class="text-base font-semibold text-gray-900">{{ t("selfHome.statistics") }}</h2><p class="mt-1 text-xs text-gray-500">{{ statistics.timezone }} · {{ statistics.query_complete ? t("homeStats.factQueryComplete") : "" }}</p></div></div>
+      <div class="mt-4 grid gap-5 md:grid-cols-2">
         <div><h3 class="text-sm font-semibold">{{ t("selfHome.today") }}</h3><dl class="mt-2 divide-y divide-gray-100"><div v-for="row in todayRows" :key="row.key" class="flex justify-between gap-3 py-2 text-sm"><dt class="text-gray-500">{{ row.label }}</dt><dd class="break-all text-right font-medium tabular-nums">{{ row.text }}</dd></div></dl></div>
         <div><h3 class="text-sm font-semibold">{{ t("selfHome.lifetime") }}</h3><dl class="mt-2 divide-y divide-gray-100"><div v-for="row in lifetimeRows" :key="row.key" class="flex justify-between gap-3 py-2 text-sm"><dt class="text-gray-500">{{ row.label }}</dt><dd class="break-all text-right font-medium tabular-nums">{{ row.text }}</dd></div></dl></div>
       </div>

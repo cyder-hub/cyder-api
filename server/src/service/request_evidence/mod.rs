@@ -21,5 +21,4 @@ pub(crate) use writer::TestRequestRecordPersistedSinkHub;
 pub(crate) use writer::{
     EvidenceAdmissionResult, EvidenceSubmission, EvidenceTaskReporters, EvidenceWriter,
     RequestRecordPersistedContext, RequestRecordPersistedSink, RequestRecordPersistedSinkError,
-    RequestRecordPersistedSinkFanout,
 };

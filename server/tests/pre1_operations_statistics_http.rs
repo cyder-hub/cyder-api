@@ -268,6 +268,42 @@ async fn production_historical_options_and_component_record_scope_are_role_bound
     let (manager_id, manager) = &accounts[0];
     let (user_id, user) = &accounts[1];
     let (_, other_manager) = &accounts[2];
+    // Deleted maintenance paths have no handler, authorization mapping or
+    // command audit. Query/auth identities must not resurrect a retired API.
+    for (method, path) in [
+        (Method::GET, "/api/admin/metrics/ingest/status"),
+        (Method::POST, "/api/admin/metrics/reconciliation/preview"),
+        (Method::POST, "/api/admin/metrics/reconciliation/run"),
+        (Method::POST, "/api/admin/metrics/reconciliation/repair"),
+        (Method::GET, "/api/admin/cost-analysis/status"),
+        (Method::POST, "/api/admin/cost-analysis/reconciliation/run"),
+        (Method::GET, "/api/admin/cost-analysis/usd-backfill"),
+        (Method::POST, "/api/admin/cost-analysis/usd-backfill"),
+    ] {
+        for access in [
+            None,
+            Some(admin_access.as_str()),
+            Some(manager.as_str()),
+            Some(user.as_str()),
+        ] {
+            let (status, body, _) = send(
+                &router,
+                request(
+                    method.clone(),
+                    path,
+                    access,
+                    Some(json!({"start_time":0,"end_time":1})),
+                ),
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::NOT_FOUND,
+                "retired {method} {path}: {body}"
+            );
+        }
+    }
+
     let (status, group, _) = send(
         &router,
         request(
@@ -317,14 +353,40 @@ async fn production_historical_options_and_component_record_scope_are_role_bound
         *user_id,
     )
     .await;
-    // This isolated router fixture owns no periodic supervisor. Materialize its
-    // actual diagnostic through the existing Metrics owner before source-oracle
-    // reads, so crossing a minute boundary cannot expose an unprojected bucket.
-    let tick = state
-        .statistics_metrics_for_test()
-        .tick_statistics_worker()
-        .await;
-    assert_eq!(tick.failed, 0, "{tick:?}");
+    // The router owns no periodic supervisor, and current startup physically
+    // removes every disposable table. Management reads use diagnostic facts.
+    state.disable_unstarted_workers_for_test();
+    wait_for_artifact_audit_completion(&db_url).await;
+    use diesel::RunQueryDsl;
+    #[derive(diesel::QueryableByName)]
+    struct TableName {
+        #[diesel(sql_type=diesel::sql_types::Text)]
+        value: String,
+    }
+    let mut connection = diesel::SqliteConnection::establish(&db_url).unwrap();
+    let names=diesel::sql_query("SELECT name AS value FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name!='__diesel_schema_migrations'")
+        .load::<TableName>(&mut connection).unwrap().into_iter().map(|r|r.value).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(names.len(), 85);
+    let original: serde_json::Value = serde_json::from_str(include_str!(
+        "../../task/evidence/database-facts-only/baseline/source-inventory.json"
+    ))
+    .unwrap();
+    for name in original["references"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .filter(|n| {
+            !matches!(
+                n.as_str(),
+                "credit_balance_projection"
+                    | "request_transform_segment_projection"
+                    | "request_transform_issue_projection"
+            )
+        })
+    {
+        assert!(!names.contains(name), "retired table remains: {name}");
+    }
+    drop(connection);
     // The diagnostic helper consumes an audited Artifact body. Its owned
     // READ_COMPLETED append must finish before the read-only baseline begins.
     wait_for_artifact_audit_completion(&db_url).await;
@@ -433,6 +495,42 @@ async fn verify_operations_reads(
     let range = json!({"start_ms":chrono::Utc::now().timestamp_millis()-86_400_000,"end_ms":chrono::Utc::now().timestamp_millis()});
     let definition = json!({"statistics_epoch":3,"quality_version":1,"histogram_version":1});
     let before = business_snapshot(db);
+    for actor in [admin, manager] {
+        for path in [
+            "/api/admin/system/dashboard",
+            "/api/admin/system/overview",
+            "/api/admin/system/today_record_stats",
+            "/api/admin/system/usage_stats",
+            "/api/admin/provider/runtime/snapshot",
+        ] {
+            let (status, response, _) =
+                send(router, request(Method::GET, path, Some(actor), None)).await;
+            assert_eq!(status, StatusCode::OK, "{path}: {response}");
+            assert!(response["data"].get("projection").is_none());
+            if path.ends_with("usage_stats") {
+                for item in response["data"].as_array().unwrap() {
+                    assert!(item["known_quantity_sum"].is_string());
+                }
+            }
+        }
+    }
+    for actor in [Some(user), None] {
+        for path in [
+            "/api/admin/system/dashboard",
+            "/api/admin/system/usage_stats",
+            "/api/admin/provider/runtime/snapshot",
+        ] {
+            let (status, _, _) = send(router, request(Method::GET, path, actor, None)).await;
+            assert_eq!(
+                status,
+                if actor.is_some() {
+                    StatusCode::FORBIDDEN
+                } else {
+                    StatusCode::UNAUTHORIZED
+                }
+            );
+        }
+    }
     for actor in [admin, manager] {
         let (status, context, no_store) = send(
             router,

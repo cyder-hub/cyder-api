@@ -248,8 +248,7 @@ Open `http://127.0.0.1:8000/app/login` (or the exact configured origin) and
 complete Web Bootstrap. It creates the sole administrator with username
 `admin` and an empty wallet in the configured default currency. The deployment
 and dependency accounts are separate from this identity. After bootstrap,
-administrators and ordinary Users sign in by username and password; only the
-administrator can enter `/app/admin` or call `/api/admin/*`.
+admin, fixed manager and ordinary Users sign in by username and password. Admin and manager enter `/app/admin` and use only their closed per-operation management permissions; ordinary Users use the personal console.
 
 Automation must use the current routes, not the removed single-stage login:
 
@@ -438,15 +437,7 @@ browser sessions/challenges/tickets; role conversion preserves its binding,
 while TOTP clear destroys its recovery codes. The unique admin stays enabled
 and cannot be converted/deleted. Password reset preserves TOTP.
 
-Step 22 atomically resets eight rebuildable statistics rollups plus ingest,
-lifetime and rebuild state to epoch 2. The existing Metrics worker rebuilds
-retained requests in bounded batches; source evidence, Cost/USD facts,
-settlements, ledger and wallet balances remain unchanged. Treat BUILDING and
-LAGGING as incomplete coverage, never as zero usage or free requests. Verify
-both physical/Logical whole-request grouping, PRIMARY+tool conservation and
-posted debits after rebuild. No manual rebuild API or new worker is introduced.
-See [accounting/rebuild](home-usage-accounting.md),
-[personal console](user-console.md) and [permissions](user-foundation.md).
+Historical step 22 reset rebuildable personal statistics; current step 27 removes the approved statistics/cost derived layers. Current reads use retained facts directly with explicit missing-money and quality coverage. There is no statistics rebuild, projection worker or USD backfill command. See [accounting](home-usage-accounting.md), [personal console](user-console.md) and [permissions](user-foundation.md).
 
 After migration, compare User/Key counts, ownership, wallets, Group/default
 rows, policy value/revision and immutable request, usage, cost and settlement
@@ -587,3 +578,17 @@ automatic object migration, or application-level restore utility.
 For the consolidated Manager, Secret, outbound, Artifact, scan, and real
 browser acceptance checklist, see
 [Security hardening and acceptance](security-hardening.md).
+
+## Facts-only upgrade (step 27)
+
+The current paired chain has 27 ordered steps. Empty databases and supported contiguous 16–27-step sources use ordinary startup migration. Step 27 drops only the approved 29 derived tables, each backend's nine summary triggers and nine PostgreSQL functions; it adds three nonunique wallet/FX indexes. The 85 retained business tables (maximum 28 columns), all source/financial/identity facts, current wallet state and the two Transform diagnostic projections remain intact. New terminal transactions save applicable USD atomically; no historical USD scan is available.
+
+Before replacing the container, remove retired fields from the selected YAML: `metrics.enabled`, `rollup_bucket_seconds`, `ingest_batch_size`, `reconciliation_batch_size`, `request_record_query_fallback_enabled`, `reconciliation_worker_interval_seconds`, `reconciliation_worker_recent_window_seconds`, `reconciliation_worker_safety_lag_seconds` (all under `metrics`), and the entire `cost_analysis` reconciliation block. These fields now fail validation, even if false/empty/null. `metrics.provider_runtime_default_window_seconds` remains supported. Set `query_read.timeout_seconds` only if overriding its 300-second program default; an explicit value remains authoritative.
+
+Stop admission and the old container, preserve a tested complete database/configuration/Secrets/Artifact recovery set with the matching old image, then use the normal Compose image replacement and startup. Run the supported read-only `check config` against the proposed configuration before serving; it does not test database/Provider reachability or migrate anything. No manual SQL, down migration or special upgrade CLI is required. Confirm readiness, session/roles, retained facts and wallet, statistics/records, the fixed 12-task catalog and admin performance export before reopening traffic.
+
+The old 26-step image cannot open the new 27-step database. Before new traffic rollback restores the complete pre-upgrade set; after new traffic preserve the new database and repair forward so new request/ledger evidence is not lost. Portable Config remains unavailable and cannot supply a backup or rollback.
+
+Performance files default to `/data/cyder/logs/performance`, already inside both layouts' whole-data-directory bind mount. Keep ownership/0700 directories/0600 files with the selected service account. Default collection, retention/rotation, loss semantics and the admin UTC-range download procedure are in [performance logs](performance-logs.md). Container replacement must keep this mount to preserve previous boot sources. Local build and upgrade/export/restart exercises are development evidence; no production deployment has been performed.
+
+Local HTTP browser origins require the actual TCP peer to be loopback. A Linux Docker bridge presents its bridge peer, so publishing only to 127.0.0.1 does not satisfy that authentication rule. Use operator-owned HTTPS termination with the exact configured HTTPS origin, or a local Linux host-network rehearsal bound to `CYDER_HOST=127.0.0.1` and the chosen `CYDER_PORT`. The local upgrade evidence used the latter; it did not relax origin or peer validation. Do not expose that rehearsal listener publicly.

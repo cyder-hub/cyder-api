@@ -111,7 +111,7 @@ impl EvaluationSource for FakeSource {
                     .map(|fact| fact.cursor.record_id)
                     .max()
                     .unwrap_or(0),
-                last_ingested_at_ms: 1,
+                last_persisted_at_ms: 1,
             },
         })
     }
@@ -150,11 +150,7 @@ impl EvaluationSource for FakeSource {
             },
         })
     }
-    async fn quality(
-        &self,
-        _: &mut ProjectionQualityJob,
-        _: OperationsReadBudget,
-    ) -> Result<bool, ()> {
+    async fn quality(&self, _: &mut FactQualityJob, _: OperationsReadBudget) -> Result<bool, ()> {
         Err(())
     }
 }
@@ -274,7 +270,7 @@ async fn simulated_five_second_tick_discards_late_page_and_resumes_same_cursor_a
             .rules
             .iter()
             .filter(|rule| matches!(rule.config.scope, EventScope::Service { .. }))
-            .all(|rule| rule.evaluation.observation == ObservationState::Building)
+            .all(|rule| rule.evaluation.observation == ObservationState::Unavailable)
     );
     assert_eq!(app.state.lock().await.service.as_ref().unwrap().after, None);
     clock.next_tick();
@@ -565,9 +561,7 @@ async fn actual_abandoned_transaction_blocks_a_new_tick_until_backend_cleanup() 
 async fn actual_app_composition_reads_current_sources_without_registering_a_new_owner() {
     use crate::service::app_state::create_test_app_state;
     let db = real_database("operations-coordinator-app.sqlite").await;
-    db.execute_batch("UPDATE statistics_rebuild_state SET status='RUNNING' WHERE id=1")
-        .await
-        .unwrap();
+    // Current schema has no rebuild state; the empty raw source yields NoSamples.
     let app = create_test_app_state(db).await;
     let before = app.task_supervision_snapshot().tasks.len();
     let batch = app
@@ -582,9 +576,9 @@ async fn actual_app_composition_reads_current_sources_without_registering_a_new_
         .iter()
         .find(|rule| rule.config.key() == key(RuleKind::UpstreamAvailability))
         .unwrap();
-    assert_eq!(rule.evaluation.observation, ObservationState::Building);
+    assert_eq!(rule.evaluation.observation, ObservationState::NoSamples);
     assert_eq!(app.task_supervision_snapshot().tasks.len(), before);
-    assert_eq!(before, 13);
+    assert_eq!(before, crate::service::lifecycle::TASK_COUNT);
     app.shutdown_persistence().await;
 }
 #[tokio::test]
@@ -880,7 +874,7 @@ fn service_discovery_is_bounded_fair_and_keeps_active_and_configured_scopes() {
     let coverage = OperationsTerminalCoverage {
         source_count: 751,
         max_record_id: 751,
-        last_ingested_at_ms: 1,
+        last_persisted_at_ms: 1,
     };
     let mut seen = HashSet::new();
     let mut after = None;
@@ -933,5 +927,59 @@ fn service_discovery_is_bounded_fair_and_keeps_active_and_configured_scopes() {
         coordinator.retained,
         HashSet::from([configured]),
         "no historical accumulation"
+    );
+}
+
+#[tokio::test]
+async fn unchanged_settings_close_retired_keys_across_new_retained_pages_and_restart() {
+    let now = 10_000_000_000;
+    let clock = Arc::new(ManualClock::new(now));
+    let source = Arc::new(FakeSource::new(Arc::clone(&clock), vec![]));
+    let mut keys = vec![];
+    for owner in [
+        OperationsOwner::MetricsReconciliation,
+        OperationsOwner::CostAnalysisReconciliation,
+    ] {
+        for rule in [RuleKind::OwnerFailure, RuleKind::PersistentBacklog] {
+            keys.push(EventKey {
+                rule,
+                scope: EventScope::Owner { owner },
+            });
+        }
+    }
+    keys.push(EventKey {
+        rule: RuleKind::CostCompleteness,
+        scope: EventScope::CostGap {
+            category: CostGapKind::PendingProjection,
+        },
+    });
+    source.settings.lock().unwrap().rules = keys
+        .iter()
+        .map(|k| RuleConfig::default_for(k.rule, k.scope).unwrap())
+        .collect();
+    let app = service(Arc::clone(&source), Arc::clone(&clock));
+    for page in keys.chunks(2) {
+        let batch = app.evaluate(&owners(clock.now_ms()), page).await.unwrap();
+        assert!(
+            page.iter()
+                .all(|key| batch.closed_by_configuration.contains(key))
+        );
+        assert!(batch.rules.iter().all(|r| !r.config.key().is_retired()));
+        clock.next_tick();
+    }
+    let restarted = service(Arc::clone(&source), Arc::clone(&clock));
+    let batch = restarted
+        .evaluate(&owners(clock.now_ms()), &keys[4..])
+        .await
+        .unwrap();
+    assert!(batch.closed_by_configuration.contains(&keys[4]));
+    assert!(
+        source
+            .settings
+            .lock()
+            .unwrap()
+            .rules
+            .iter()
+            .all(|r| r.enabled)
     );
 }

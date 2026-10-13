@@ -25,7 +25,12 @@ pub(super) async fn summary(
     if query.is_err() {
         return invalid_request();
     }
-    match state.self_account().credit_summary(&subject).await {
+    let service = state.self_account().clone();
+    match state
+        .metrics()
+        .read_personal(move || async move { service.credit_summary(&subject).await })
+        .await
+    {
         Ok(value) => no_store(HttpResult::new(value).into_response()),
         Err(error) => self_account_error(error),
     }
@@ -44,9 +49,14 @@ pub(super) async fn transactions(
         Ok(Query(value)) => value,
         Err(_) => return invalid_request(),
     };
+    let service = state.self_account().clone();
     match state
-        .self_account()
-        .credit_transactions(&subject, query.cursor.as_deref(), query.limit.unwrap_or(50))
+        .metrics()
+        .read_personal(move || async move {
+            service
+                .credit_transactions(&subject, query.cursor.as_deref(), query.limit.unwrap_or(50))
+                .await
+        })
         .await
     {
         Ok(value) => no_store(HttpResult::new(value).into_response()),

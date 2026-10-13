@@ -25,7 +25,7 @@ test("navigation starts with Dashboard and uses operator workflow groups", () =>
   const byName = new Map(navItems.map((item) => [item.name, item]));
 
   assert.equal(byName.has(RouteName.ProviderRuntime), false);
-  assert.equal(byName.has(RouteName.Cost), false);
+  assert.equal(byName.has("Cost"), false);
   assert.equal(byName.has(RouteName.FxRate), false);
   assert.equal(byName.get(RouteName.Record)?.section, "traffic");
   assert.equal(byName.get(RouteName.UsageStatistics)?.section, "traffic");
@@ -57,7 +57,7 @@ test("router defaults to Account while administration keeps workflow metadata", 
 
   assert.match(routerSource, /path:\s*""[\s\S]*redirect:\s*\{\s*name:\s*RouteName.Dashboard\s*\}/);
   assert.equal(routerSource.includes("@/pages/Index.vue"), false);
-  assert.match(routerSource, /path:\s*"cost"[\s\S]*name:\s*RouteName.Cost[\s\S]*redirect:\s*\(to\)\s*=>\s*\(\{ name:\s*RouteName.UsageStatistics, query:\s*to\.query \}\)/);
+  assert.doesNotMatch(routerSource, /RouteName\.Cost|path:\s*"cost"/);
   assert.match(routerSource, /path:\s*"usage-statistics"[\s\S]*name:\s*RouteName.UsageStatistics[\s\S]*navKey:\s*"usageStatistics"/);
   assert.match(routerSource, /path:\s*"provider\/runtime"[\s\S]*redirect:\s*\{ name:\s*RouteName.Dashboard, hash:\s*"#runtime" \}/);
   assert.match(routerSource, /path:\s*"fx-rate"[\s\S]*name:\s*RouteName.FxRate/);

@@ -1,6 +1,7 @@
 use super::*;
 use cyder_database::statistics::{
-    StatisticsSelfGroupsPage, StatisticsSelfHistoryOptionsPage, StatisticsSelfUsageSnapshot,
+    StatisticsSelfGroupsPage, StatisticsSelfHistoryOptionsPage,
+    facts::FactPersonalUsage as StatisticsSelfUsageSnapshot,
 };
 use cyder_domain::statistics::{
     KnownQuantity,
@@ -15,22 +16,11 @@ pub(crate) struct SelfStatisticsUsage {
     pub range: StatisticsRange,
     pub granularity: StatisticsGranularity,
     pub filters: SelfStatisticsFilterInput,
-    pub projection: Projection,
-    pub snapshot_revision: String,
+    pub query_complete: bool,
     pub totals: Totals,
     pub trend: Vec<Point>,
     pub physical: GroupsPage,
     pub logical: GroupsPage,
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct Projection {
-    pub mode: &'static str,
-    pub coverage_complete: bool,
-    /// These queues are constrained to the subject's selected range/filters.
-    pub pending_count: i64,
-    pub awaiting_usd_count: i64,
-    pub data_updated_at: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -97,10 +87,7 @@ pub(crate) struct Totals {
 }
 
 impl Totals {
-    fn from_domain(
-        value: SelfStatisticsTotals,
-        coverage_complete: bool,
-    ) -> Result<Self, SelfAccountError> {
+    fn from_domain(value: SelfStatisticsTotals) -> Result<Self, SelfAccountError> {
         let total = value
             .requests
             .total_count()
@@ -111,13 +98,14 @@ impl Totals {
             .checked_add(value.requests.cancelled_count)
             .ok_or(SelfAccountError::Unavailable)?;
         let currency = value.wallet.currency.ok_or(SelfAccountError::Unavailable)?;
-        let state = if !coverage_complete {
-            "INCOMPLETE"
-        } else if total == 0 {
+        let state = if total == 0 {
             "NO_REQUESTS"
         } else if value.wallet.known_requests == 0 {
             "UNKNOWN"
-        } else if value.wallet.unknown_requests > 0 || value.wallet.partial_requests > 0 {
+        } else if value.wallet.unknown_requests > 0
+            || value.wallet.pending_requests > 0
+            || value.wallet.partial_requests > 0
+        {
             "PARTIAL"
         } else {
             "KNOWN"
@@ -153,14 +141,10 @@ impl Totals {
                 currency: currency.as_str().into(),
                 known_debit_picos: value.wallet.known_debit_picos.to_string(),
                 known_debit: super::super::home::format_picos_i128(value.wallet.known_debit_picos),
-                complete_debit_picos: coverage_complete
-                    .then(|| {
-                        value
-                            .wallet
-                            .complete_debit_picos()
-                            .map(|picos| picos.to_string())
-                    })
-                    .flatten(),
+                complete_debit_picos: value
+                    .wallet
+                    .complete_debit_picos()
+                    .map(|picos| picos.to_string()),
                 state,
                 known_requests: value.wallet.known_requests,
                 unknown_requests: value.wallet.unknown_requests,
@@ -203,10 +187,7 @@ pub(crate) struct GroupsPage {
     pub offset: i64,
 }
 
-fn group_page(
-    page: StatisticsSelfGroupsPage,
-    coverage_complete: bool,
-) -> Result<GroupsPage, SelfAccountError> {
+fn group_page(page: StatisticsSelfGroupsPage) -> Result<GroupsPage, SelfAccountError> {
     let items = page
         .items
         .into_iter()
@@ -220,7 +201,7 @@ fn group_page(
             Ok(Group {
                 identity,
                 name: row.name,
-                totals: Totals::from_domain(row.totals, coverage_complete)?,
+                totals: Totals::from_domain(row.totals)?,
             })
         })
         .collect::<Result<_, SelfAccountError>>()?;
@@ -236,7 +217,6 @@ pub(super) fn usage(
     plan: SelfStatisticsPlan,
     snapshot: StatisticsSelfUsageSnapshot,
 ) -> Result<SelfStatisticsUsage, SelfAccountError> {
-    let complete = snapshot.coverage_complete;
     Ok(SelfStatisticsUsage {
         preset: plan.input.preset,
         timezone: plan.timezone.name().into(),
@@ -244,15 +224,8 @@ pub(super) fn usage(
         range: plan.range,
         granularity: plan.granularity,
         filters: plan.input.filters,
-        projection: Projection {
-            mode: snapshot.projection.mode(),
-            coverage_complete: complete,
-            pending_count: snapshot.projection.pending_count,
-            awaiting_usd_count: snapshot.projection.awaiting_usd_count,
-            data_updated_at: snapshot.projection.data_updated_at,
-        },
-        snapshot_revision: snapshot.snapshot_revision,
-        totals: Totals::from_domain(snapshot.totals, complete)?,
+        query_complete: snapshot.query_complete,
+        totals: Totals::from_domain(snapshot.totals)?,
         trend: plan
             .buckets
             .into_iter()
@@ -260,12 +233,12 @@ pub(super) fn usage(
             .map(|(bucket, totals)| {
                 Ok(Point {
                     bucket,
-                    totals: Totals::from_domain(totals, complete)?,
+                    totals: Totals::from_domain(totals)?,
                 })
             })
             .collect::<Result<_, SelfAccountError>>()?,
-        physical: group_page(snapshot.physical, complete)?,
-        logical: group_page(snapshot.logical, complete)?,
+        physical: group_page(snapshot.physical)?,
+        logical: group_page(snapshot.logical)?,
     })
 }
 
@@ -360,7 +333,7 @@ mod tests {
     };
 
     #[test]
-    fn wide_money_and_tokens_stay_strings_and_building_never_claims_complete_zero() {
+    fn wide_money_and_tokens_stay_strings_and_unknown_never_claims_complete_zero() {
         let mut total = SelfStatisticsTotals {
             wallet: SelfStatisticsWalletTotals {
                 currency: Some(AccountCurrency::Usd),
@@ -368,30 +341,27 @@ mod tests {
             },
             ..Default::default()
         };
-        let building = serde_json::to_value(Totals::from_domain(total, false).unwrap()).unwrap();
-        assert_eq!(building["wallet"]["state"], "INCOMPLETE");
-        assert!(building["wallet"]["complete_debit_picos"].is_null());
         total.requests.success_count = 1;
         total.wallet.known_requests = 1;
-        let zero = serde_json::to_value(Totals::from_domain(total, true).unwrap()).unwrap();
+        let zero = serde_json::to_value(Totals::from_domain(total).unwrap()).unwrap();
         assert_eq!(zero["wallet"]["state"], "KNOWN");
         assert_eq!(zero["wallet"]["complete_debit_picos"], "0");
         total.wallet.known_debit_picos = 12_000_000_000_000_000_006;
         total.tokens.uncached_input.known_sum = 12_000_000_000_000_000_002;
         total.tokens.uncached_input.known_samples = 1;
-        let wide = serde_json::to_value(Totals::from_domain(total, true).unwrap()).unwrap();
+        let wide = serde_json::to_value(Totals::from_domain(total).unwrap()).unwrap();
         assert_eq!(wide["tokens"]["input"]["known_sum"], "12000000000000000002");
         assert_eq!(wide["wallet"]["known_debit_picos"], "12000000000000000006");
         assert_eq!(wide["wallet"]["known_debit"], "12000000.000000000006");
         total.wallet.partial_requests = 1;
-        let partial = serde_json::to_value(Totals::from_domain(total, true).unwrap()).unwrap();
+        let partial = serde_json::to_value(Totals::from_domain(total).unwrap()).unwrap();
         assert_eq!(partial["wallet"]["state"], "PARTIAL");
         assert!(partial["wallet"]["complete_debit_picos"].is_null());
         total.wallet.known_requests = 0;
         total.wallet.partial_requests = 0;
         total.wallet.unknown_requests = 1;
         total.wallet.known_debit_picos = 0;
-        let unknown = serde_json::to_value(Totals::from_domain(total, true).unwrap()).unwrap();
+        let unknown = serde_json::to_value(Totals::from_domain(total).unwrap()).unwrap();
         assert_eq!(unknown["wallet"]["state"], "UNKNOWN");
         assert!(unknown["wallet"]["complete_debit_picos"].is_null());
     }

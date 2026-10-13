@@ -81,24 +81,10 @@ test("request list stays request-cardinal with current filters, stable numbered 
   assert.doesNotMatch(table, /component_ordinal.*v-for/s);
 });
 
-test("cost operations retain status, reconciliation, and USD backfill endpoints", async () => {
-  const [service, page, types] = await Promise.all([
-    read("src/services/costAnalysis.ts"),
-    read("src/components/CostAnalysisMaintenance.vue"),
-    read("src/services/types/costAnalysis.ts"),
-  ]);
-  for (const endpoint of ["/status", "/reconciliation/run", "/usd-backfill"]) {
-    assert.match(service, new RegExp(endpoint.replace("/", "\\/")));
-  }
-  assert.doesNotMatch(service, /dashboard-period/);
-  for (const retired of ["/query", "/facets", "/period-summary", "/requests", "/export", "/rebuild", "/preview"]) {
-    assert.doesNotMatch(service, new RegExp(retired.replace("/", "\\/")));
-  }
-  assert.match(page, /runCostAnalysisReconciliation/);
-  assert.match(page, /startCostAnalysisUsdBackfill/);
-  assert.match(types, /projection_mode/);
-  assert.match(types, /accepting_background_work/);
-  assert.doesNotMatch(types, /ModelKind|model_kind|local_cost|calculated_amount_picos/);
+test("retired cost maintenance surfaces do not leak into Settings or FX", async () => {
+  const [settings, fx] = await Promise.all([read("src/pages/settings/SettingsPage.vue"), read("src/pages/fx-rate/FxRatePage.vue")]);
+  assert.doesNotMatch(settings, /SettingsCostAnalysisSection|CostAnalysisMaintenance/);
+  assert.doesNotMatch(fx, /FxUsdBackfillPanel/);
 });
 
 test("Dashboard uses the unified statistics home while provider runtime remains available", async () => {

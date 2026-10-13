@@ -43,16 +43,17 @@ The codebase already has:
 - User governance with shared RPM/concurrency, a shared wallet and replenishment plan; Key expiry and credential state remain Key-scoped
 - admin/manager-managed User Groups with DENY-precedence Provider/physical/Logical Model rules and one optional default group for newly created Users; admin governs the database-backed global Key-count policy (default 5)
 - seven personal console pages: Home, Records, Statistics, Credit, Models, Keys and Sensitive content under `/app/account`, plus Profile; all three identities share their own User-bound views
-- whole-request personal statistics on epoch 3, exact posted wallet transactions, call-name-specific cURL/Python/TypeScript connection examples, and closed safe failure categories/actions
-- a 26-step paired SQLite/PostgreSQL migration chain; step 23 adds durable operation audit, step 24 resets only rebuildable statistics to epoch 3 and adds operations projections, step 25 adds operations notifications, and step 26 initializes a fixed 16-shard transactional statistics summary while preserving existing projections, source and financial facts
+- whole-request personal statistics directly from retained facts, exact posted wallet transactions, call-name-specific cURL/Python/TypeScript connection examples, and closed safe failure categories/actions
+- a 27-step paired SQLite/PostgreSQL migration chain; step 23 adds durable operation audit, step 24 resets only rebuildable statistics to epoch 3 and adds operations projections, step 25 adds operations notifications, and step 26 initializes a fixed 16-shard transactional statistics summary while preserving existing projections, source and financial facts; step 27 removes 29 approved derived tables and adds three nonunique indexes, retaining 85 business tables with at most 28 columns
 - immutable UsageFact evidence for billable gateway operations, with current Evidence V20 User attribution
 - versioned Rate Cards, FX and Pricing Adjustment inputs, immutable CostFacts, cost analysis, and User-wallet monetary governance
 - provider runtime aggregation and dashboard operational signals
 - optional current-process Prometheus/OpenMetrics export at fixed root `/metrics`, with dedicated optional Bearer auth, bounded scrape concurrency, hard Provider/Source series budgets, and no database history replay
-- fixed 13-task single-instance supervision with a bind-time startup barrier, critical Evidence shutdown/exit behavior, owner-preserving Writer drain/Join, and read-only Manager, Prometheus, and Dashboard projections
+- fixed 12-task single-instance supervision with a bind-time startup barrier, critical Evidence shutdown/exit behavior, owner-preserving Writer drain/Join, and read-only Manager, Prometheus, and Dashboard projections
 - bounded two-stage process shutdown with stop-accept, a linearized dispatch fence, request/stream grace and force cancellation, ordered persistence/worker/database drain, and an absolute global deadline
 - append-only durable management operation records, atomic business commits and sensitive-read release barriers; see [operation audit](docs/operation-audit.md)
-- dual-view historical operations statistics with fixed previous-period comparisons and versioned integer quality histograms
+- fact-only dual-view historical operations statistics with fixed previous-period comparisons, versioned integer quality histograms, shared two-slot reads and a startup-only 300-second query budget
+- default-enabled bounded persistent performance JSONL, admin-only settings/export and explicit business-data refresh without automatic polling
 - bounded operations evaluation and durable HTTPS Webhook/TLS SMTP delivery under two DEGRADABLE owners; see [operations notifications](docs/operations-notifications.md)
 - reference Grafana/Prometheus assets under `deploy/observability`, without external deployment
 - request patch rules with explain/conflict/runtime trace

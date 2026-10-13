@@ -4999,7 +4999,8 @@
     "todayTrend": "Today · 5-minute trend",
     "topFive": "Top 5 provider / model pairs",
     "fastestTtft": "Fastest average TTFT · Top 5",
-    "deleted": "(deleted)"
+    "deleted": "(deleted)",
+    "factQueryComplete": "Fact query completed"
   },
   "usageStatistics": {
     "modelsOrdered": "Model page · ordered by {order}",
@@ -6273,7 +6274,8 @@
     "security": {
       "SMTPS": "TLS from connection start",
       "REQUIRED_STARTTLS": "Required STARTTLS"
-    }
+    },
+    "retired": "Retired"
   },
   "operationsEvents": {
     "title": "Operations events",
@@ -6400,6 +6402,47 @@
       "TLS_REQUIRED": "TLS is required",
       "TLS_FAILED": "TLS failed",
       "AUTHENTICATION_UNAVAILABLE": "Authentication unavailable"
+    }
+  },
+  "performanceLogs": {
+    "title": "Performance logs",
+    "help": "About performance logs",
+    "helpText": "Collection is configured at startup. File times are UTC creation times; the export reports event coverage and known or unknown gaps. Unflushed records and crash losses may be unavailable. Each compressed download is limited to 128 MiB.",
+    "retained": "{files} files · {size}",
+    "noFiles": "No retained log files. An export will contain its coverage report only.",
+    "discarded": "Discarded by the collector",
+    "unconfirmed": "Persistence unconfirmed",
+    "fileRange": "Retained file creation times (UTC): {from} – {to}",
+    "range": "Export range",
+    "from": "From (UTC)",
+    "to": "Until (UTC, exclusive)",
+    "download": "Download logs",
+    "saved": "Download prepared.",
+    "presets": {
+      "DAY": "Last 24 hours",
+      "WEEK": "Last 7 days",
+      "MONTH": "Last 30 days",
+      "CUSTOM": "Custom UTC range"
+    },
+    "phases": {
+      "PREPARING": "Preparing…",
+      "DOWNLOADING": "Downloading…"
+    },
+    "collector": {
+      "DISABLED": "Collection disabled",
+      "STARTING": "Starting",
+      "RUNNING": "Collecting",
+      "DEGRADED": "Degraded",
+      "STOPPING": "Stopping",
+      "STOPPED": "Stopped"
+    },
+    "errors": {
+      "INVALID_RANGE": "Enter a valid UTC range with an end after its start.",
+      "TOO_LARGE": "The export reached a resource limit. Select a smaller range or review retained files.",
+      "BUSY": "Another export is active. Refresh the status before trying again.",
+      "ACCESS": "The administrator session is no longer authorized.",
+      "UNAVAILABLE": "Logs are temporarily unavailable. Try again.",
+      "INVALID_FILE": "The download was incomplete or invalid. Try again."
     }
   }
 }

@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { getProviderRuntimeSnapshot } from "@/services/providerRuntime";
+import { beginPageMeasurement } from "@/services/performance";
 import type { ProviderRuntimeSnapshot, ProviderRuntimeWindow } from "@/services/types";
 import { formatTimestamp } from "@/utils/datetime";
 import { providerRuntimeStatisticsQuery, recordDrilldownQuery } from "@/utils/operationsStatisticsPresentation";
@@ -28,12 +29,14 @@ const load = async () => {
   const request = requests.begin();
   loading.value = true;
   error.value = "";
+  const measurement = beginPageMeasurement("PROVIDER_RUNTIME");
+  let outcome: "SUCCESS"|"FAILURE"|"CANCELLED" = "CANCELLED";
   try {
-    const value = await getProviderRuntimeSnapshot({ window: windowValue.value }, request.signal);
-    if (request.current()) snapshot.value = value;
+    const value = await getProviderRuntimeSnapshot({ window: windowValue.value }, request.signal,measurement?.parent_id);
+    if (request.current()) { measurement?.ready(); snapshot.value = value; outcome = "SUCCESS"; }
   }
-  catch (cause) { if (request.current()) error.value = normalizeError(cause, t("common.unknownError")).message; }
-  finally { if (request.current()) loading.value = false; }
+  catch (cause) { if (request.current()) { outcome = "FAILURE"; error.value = normalizeError(cause, t("common.unknownError")).message; } }
+  finally { if (request.current()) loading.value = false; measurement?.finish(outcome); }
 };
 const summary = computed(() => {
   const items = snapshot.value?.items ?? [];

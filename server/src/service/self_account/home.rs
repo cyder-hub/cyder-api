@@ -36,17 +36,10 @@ pub(crate) struct SelfHomeStatistics {
     pub today_start_ms: i64,
     pub today_end_ms: i64,
     pub granularity: StatisticsGranularity,
-    pub projection: SelfProjectionFreshness,
+    pub query_complete: bool,
     pub lifetime: SelfHomeTotals,
     pub today: SelfHomeTotals,
     pub trend: Vec<SelfHomePoint>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub(crate) struct SelfProjectionFreshness {
-    pub mode: &'static str,
-    pub last_success_at: Option<i64>,
-    pub data_updated_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -129,13 +122,9 @@ impl SelfAccountService {
                 end_ms: bucket.end_ms,
             })
             .collect();
-        let account = UserRepository::get(&self.database, subject.user_id())
-            .await
-            .map_err(|_| SelfAccountError::Unavailable)?;
-        let snapshot = StatisticsRepository::self_home(
+        let snapshot = StatisticsRepository::personal_facts_home(
             &self.database,
             subject.user_id(),
-            account.currency.as_str(),
             range.start_ms,
             range.end_ms,
             buckets,
@@ -148,11 +137,7 @@ impl SelfAccountService {
             today_start_ms: range.start_ms,
             today_end_ms: range.end_ms,
             granularity: StatisticsGranularity::FiveMinute,
-            projection: SelfProjectionFreshness {
-                mode: snapshot.projection.mode(),
-                last_success_at: snapshot.projection.last_success_at,
-                data_updated_at: snapshot.projection.data_updated_at,
-            },
+            query_complete: snapshot.query_complete,
             lifetime: SelfHomeTotals::from_db(snapshot.lifetime)?,
             today: SelfHomeTotals::from_db(snapshot.today)?,
             trend: display
@@ -174,26 +159,26 @@ impl SelfAccountService {
 
 impl SelfHomeTotals {
     fn from_db(
-        value: cyder_database::statistics::StatisticsSelfTotals,
+        value: cyder_domain::statistics::self_statistics::SelfStatisticsTotals,
     ) -> Result<Self, SelfAccountError> {
         let input_unknown = value
-            .usage
+            .tokens
             .uncached_input
             .unknown_samples
-            .checked_add(value.usage.cache_write_input.unknown_samples)
-            .and_then(|count| count.checked_add(value.usage.cache_read_input.unknown_samples))
+            .checked_add(value.tokens.cache_write_input.unknown_samples)
+            .and_then(|count| count.checked_add(value.tokens.cache_read_input.unknown_samples))
             .ok_or(SelfAccountError::Unavailable)?;
         let request_count = value
             .requests
             .total_count()
             .map_err(|_| SelfAccountError::Unavailable)?;
-        let has_input_evidence = value.usage.uncached_input.known_samples > 0
-            || value.usage.cache_write_input.known_samples > 0
-            || value.usage.cache_read_input.known_samples > 0
+        let has_input_evidence = value.tokens.uncached_input.known_samples > 0
+            || value.tokens.cache_write_input.known_samples > 0
+            || value.tokens.cache_read_input.known_samples > 0
             || input_unknown > 0;
         let has_output_evidence =
-            value.usage.output.known_samples > 0 || value.usage.output.unknown_samples > 0;
-        let has_wallet_known = value.wallet.source_known_count > 0;
+            value.tokens.output.known_samples > 0 || value.tokens.output.unknown_samples > 0;
+        let has_wallet_known = value.wallet.known_requests > 0;
         Ok(Self {
             request_count,
             success_count: value.requests.success_count,
@@ -202,7 +187,7 @@ impl SelfHomeTotals {
             input_tokens_known: (request_count == 0 || has_input_evidence)
                 .then(|| {
                     value
-                        .usage
+                        .tokens
                         .input_known_lower_bound()
                         .map(|amount| amount.to_string())
                 })
@@ -210,11 +195,16 @@ impl SelfHomeTotals {
                 .map_err(|_| SelfAccountError::Unavailable)?,
             input_tokens_unknown_samples: input_unknown,
             output_tokens_known: (request_count == 0 || has_output_evidence)
-                .then(|| value.usage.output.known_sum.to_string()),
-            output_tokens_unknown_samples: value.usage.output.unknown_samples,
-            wallet_currency: value.wallet_currency,
+                .then(|| value.tokens.output.known_sum.to_string()),
+            output_tokens_unknown_samples: value.tokens.output.unknown_samples,
+            wallet_currency: value
+                .wallet
+                .currency
+                .ok_or(SelfAccountError::Unavailable)?
+                .as_str()
+                .into(),
             wallet_debit_known: (request_count == 0 || has_wallet_known)
-                .then(|| format_picos_i128(value.wallet.source_known_picos)),
+                .then(|| format_picos_i128(value.wallet.known_debit_picos)),
             wallet_debit_state: if request_count == 0 {
                 "NO_REQUESTS"
             } else if has_wallet_known {
@@ -222,7 +212,11 @@ impl SelfHomeTotals {
             } else {
                 "UNKNOWN"
             },
-            wallet_debit_unknown_count: value.wallet.unknown_amount_count,
+            wallet_debit_unknown_count: value
+                .wallet
+                .unknown_requests
+                .checked_add(value.wallet.pending_requests)
+                .ok_or(SelfAccountError::Unavailable)?,
         })
     }
 }

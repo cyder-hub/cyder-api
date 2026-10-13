@@ -203,22 +203,14 @@ coverage and fixed resource limits.
 
 ## Current roles and personal statistics upgrade (steps 21–22)
 
-The paired SQLite/PostgreSQL chain has 22 ordered migrations. Step 21 changes
+The paired SQLite/PostgreSQL current chain has 27 ordered migrations; the following step-21/22 description is historical. Step 21 changes
 only role/TOTP constraints and adds fixed manager/User security contracts.
 It preserves identifiers, password verifiers, encrypted bindings/recovery,
 sessions, wallet, Keys, Groups and historical facts; migration itself does not
 revoke sessions. Only subsequent security commands invalidate their target.
 An old 20-step binary rejects the newer registration.
 
-Step 22 creates personal minute/day whole-request projections, changes the
-single production statistics epoch to 2, and resets all eight rollups plus
-ingest/lifetime/rebuild state atomically. The existing Metrics worker rebuilds
-retained source in bounded batches; source requests, Usage/Cost/USD facts,
-settlements, ledger and balances are preserved. Historical User ownership,
-PRIMARY physical/Logical identities and labels remain frozen, including tool
-usage/debits and V17–V19 rows with no username snapshot. No rerating or debit is
-posted by rebuilding. BUILDING/LAGGING coverage remains explicit. See
-[usage accounting](home-usage-accounting.md) and [deployment](deployment.md).
+Historical step 22 created/reset personal statistics projections. Current step 27 removes approved statistics/cost derived tables and backfill progress while preserving identity, PRIMARY physical/Logical labels, source requests, Usage/Cost/USD, settlements, ledger and balances. Whole-request personal reads now aggregate retained facts with explicit missing/quality coverage; no rerating, rebuild or new debit occurs. See [usage accounting](home-usage-accounting.md) and [deployment](deployment.md).
 
 Rehearse on an isolated restored copy, stop all old writers/admission, and
 back up the full database, selected YAML/Secrets, Artifact/cache namespace and
@@ -297,14 +289,13 @@ Secret 或保存正文（Artifact 返回 HTTP 503/code 1312）；普通元数据
 `READ_STARTED`。HEAD 不消费正文，不能据此记录完整读取。读取不宣称并发变化的
 Key 元数据/凭据版本已经冻结。
 
-正式诊断、Provider 连接检查、主动 FX 刷新以及管理端统计/费用修复和 USD 回填，
+正式诊断、Provider 连接检查和主动 FX 刷新，
 均须在真实执行前提交 `STARTED`。授权角色、消费 Key 与其 User 所有权仍由
 现行合同决定；已保存配置检查复用正式诊断，临时检查只增加操作阶段，不生成
 请求或金融证据。计划、发现和 dry-run 不记录虚构的管理变更。已知结果追加
 `SUCCEEDED` 或封闭原因的 `FAILED`；取消或不确定结果追加 `UNKNOWN`。终态
 写回失败保留 `STARTED`，下次启动只追加 `UNKNOWN`，不重跑原管理命令。
-统计/费用修复保留全部源事实、钱包和账本，仅使用既有 owner 重建派生数据；
-USD 回填的既有派生数据恢复不由审计编排接管。
+统计/费用修复和 USD 回填的当前路由与命令生产者已删除；历史操作枚举和记录保留可读。
 
 诊断消费身份设置与实际 selector/revision、`COMMITTED` 同事务，每次接受的
 重复选择仍递增 revision。该设置由执行时读取的权威单例生效。保存后的元数据

@@ -49,25 +49,10 @@ export interface OperationsOptionsRequest {
   search?: string;
   expected_definition?: OperationsDefinition;
 }
-export interface OperationsProjection {
-  mode: "BUILDING" | "LAGGING" | "READY";
-  rebuild_status: string;
-  schema_epoch: number;
-  pending_count: number;
-  awaiting_usd_count: number;
-  cursor_received_at: number | null;
-  cursor_request_record_id: string | null;
-  upper_received_at: number | null;
-  upper_request_record_id: string | null;
-  last_success_at: number | null;
-  data_updated_at: number | null;
-}
 export interface OperationsOptions {
   schema_version: 1;
   definition: OperationsDefinition;
   timezone: string;
-  snapshot_revision: string;
-  projection: OperationsProjection;
   range: import("./statistics").StatisticsRange;
   kind: NonNullable<OperationsOptionsRequest["kind"]>;
   total: number;
@@ -88,7 +73,7 @@ export interface OperationsQualityMetric {
 }
 export interface OperationsGapCounts {
   unpriced:number; unknown_usage:number; missing_fx:number; pending_settlement:number;
-  uncertain_settlement:number; pending_projection:number; unclassified_policy:number;
+  uncertain_settlement:number; unclassified_policy:number;
 }
 export interface OperationsMoneyTotals {
   source_picos:Record<string,string>; known_usd_picos:string; usd_value_picos:string | null;
@@ -116,9 +101,8 @@ export interface OperationsTotals {
 }
 export interface OperationsPeriod {
   range:import("./statistics").StatisticsRange;
-  coverage_complete:boolean;
-  coverage:{retained_from_ms:number | null;projected_from_ms:number | null;projected_through_ms:number | null;state:"BUILDING"|"LAGGING"|"READY";definition:OperationsDefinition | null};
-  projection:OperationsProjection; totals:OperationsTotals;
+  query_complete:boolean;
+  totals:OperationsTotals;
   trend:{bucket:import("./statistics").StatisticsBucket;totals:OperationsTotals}[];
 }
 export interface OperationsChange {
@@ -127,13 +111,13 @@ export interface OperationsChange {
   unavailable:"INCOMPLETE_COVERAGE" | "MISSING_METRIC" | "ZERO_BASELINE" | null;
 }
 export interface OperationsStatisticsPage {
-  schema_version:1; definition:OperationsDefinition; timezone:string; snapshot_ms:number; snapshot_revision:string;
+  schema_version:1; definition:OperationsDefinition; timezone:string; snapshot_ms:number;
   view:OperationsView; grouping:OperationsGrouping; metric:import("./statistics").StatisticsMoneyMetric; filters:OperationsFilters;
   granularity:import("./statistics").StatisticsGranularity;
   resources:{providers:number;models:number;users:number;enabled_users:number};
   lifetime:{request_count:number;success_count:number;error_count:number;cancelled_count:number;uncached_input_sum:string;cache_write_input_sum:string;cache_read_input_sum:string;output_sum:string;cache_ratio_read_sum:string;cache_ratio_input_sum:string;cache_ratio_valid_count:number};
   current:OperationsPeriod; previous:OperationsPeriod | null;
-  comparison:{comparable:boolean;reasons:("PREVIOUS_UNAVAILABLE"|"RETAINED_HISTORY_MISSING"|"PROJECTION_MISSING"|"BUILDING"|"LAGGING"|"DEFINITION_UNKNOWN"|"DEFINITION_MISMATCH")[];previous_unavailable:"BEFORE_EPOCH"|"EMPTY_CALENDAR_PERIOD"|null;length_differs:boolean;adjustments:{ambiguous_offset_resolved:boolean;nonexistent_time_shifted:boolean;end_clamped_to_period:boolean;length_differs:boolean};requests:OperationsChange;output_tokens:OperationsChange;known_usd_picos:OperationsChange};
+  comparison:{comparable:boolean;reasons:"PREVIOUS_UNAVAILABLE"[];previous_unavailable:"BEFORE_EPOCH"|"EMPTY_CALENDAR_PERIOD"|null;length_differs:boolean;adjustments:{ambiguous_offset_resolved:boolean;nonexistent_time_shifted:boolean;end_clamped_to_period:boolean;length_differs:boolean};requests:OperationsChange;output_tokens:OperationsChange;known_usd_picos:OperationsChange};
   models:{total:number;limit:number;offset:number;order:OperationsOrder;items:OperationsModelRow[]};
 }
 export interface OperationsModelRow {group:{kind:OperationsGroupKind;id:string|null};name:string|null;current:OperationsTotals;previous:OperationsTotals|null}

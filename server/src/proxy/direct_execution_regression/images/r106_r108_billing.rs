@@ -85,7 +85,11 @@ async fn assert_rated_settlement(
             quantity.component_ordinal == 1
                 && quantity.measure == measure
                 && quantity.accounting_role == "CHARGEABLE"
-                && quantity.quantity == Some(expected_quantity)
+                && quantity
+                    .quantity
+                    .as_deref()
+                    .map(|v| v.parse::<i64>().unwrap())
+                    == Some(expected_quantity)
         }),
         "missing {measure}={expected_quantity}: {quantities:?}"
     );

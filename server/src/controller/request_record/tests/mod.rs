@@ -247,10 +247,6 @@ fn current_manager_openapi_local_references_are_closed() {
             include_str!("../../../../../docs/openapi/manager-rate-card.openapi.yaml"),
         ),
         (
-            "manager-cost-analysis.openapi.yaml",
-            include_str!("../../../../../docs/openapi/manager-cost-analysis.openapi.yaml"),
-        ),
-        (
             "manager-user.openapi.yaml",
             include_str!("../../../../../docs/openapi/manager-user.openapi.yaml"),
         ),
@@ -280,24 +276,4 @@ fn current_manager_openapi_local_references_are_closed() {
         walk(document, name, &documents, &mut count);
         assert!(count > 0, "{name} should contain checked references");
     }
-}
-
-#[test]
-fn cost_analysis_openapi_retains_operational_contract_without_period_view() {
-    let document: serde_yaml::Value = serde_yaml::from_str(include_str!(
-        "../../../../../docs/openapi/manager-cost-analysis.openapi.yaml"
-    ))
-    .expect("manager Cost Analysis OpenAPI should parse");
-    assert_eq!(
-        document["info"]["version"].as_str(),
-        Some("1.0.0-home-usage")
-    );
-    assert!(document["paths"]["/api/admin/cost-analysis/dashboard-period"].is_null());
-    assert!(document["paths"]["/api/admin/cost-analysis/status"]["get"].is_mapping());
-    assert!(document["paths"]["/api/admin/cost-analysis/reconciliation/run"]["post"].is_mapping());
-    assert!(document["paths"]["/api/admin/cost-analysis/usd-backfill"]["post"].is_mapping());
-    let schemas = &document["components"]["schemas"];
-    assert!(schemas["DashboardPeriodOverview"].is_null());
-    assert!(schemas["ReconciliationResult"].is_mapping());
-    assert!(schemas["UsdBackfillRun"].is_mapping());
 }

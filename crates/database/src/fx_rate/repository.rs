@@ -185,6 +185,72 @@ enum FxAppendAudit {
 }
 
 impl FxRateRepository {
+    /// Resolve the same visible pair as `resolve`, on the terminal's connection.
+    /// Missing evidence is distinct from any database or integrity failure.
+    pub(crate) async fn resolve_usd_ratio_in_transaction<C>(
+        conn: &mut C,
+        source_currency: CurrencyCode,
+        pricing_at: i64,
+    ) -> Result<Option<(i64, FxRatio)>, FxRateRepositoryError>
+    where
+        C: diesel_async::AsyncConnection + Send,
+        C::Backend: 'static
+            + diesel::backend::DieselReserveSpecialization
+            + diesel::sql_types::HasSqlType<diesel::sql_types::BigInt>
+            + diesel::sql_types::HasSqlType<diesel::sql_types::Text>,
+        i64: diesel::serialize::ToSql<diesel::sql_types::BigInt, C::Backend>
+            + diesel::deserialize::FromSql<diesel::sql_types::BigInt, C::Backend>,
+        str: diesel::serialize::ToSql<diesel::sql_types::Text, C::Backend>,
+        String: diesel::deserialize::FromSql<diesel::sql_types::Text, C::Backend>,
+    {
+        use crate::terminal_v19::statement::Statement;
+        use diesel::sql_types::{BigInt, Nullable, Text};
+        #[derive(QueryableByName)]
+        struct Row {
+            #[diesel(sql_type = BigInt)]
+            id: i64,
+            #[diesel(sql_type = BigInt)]
+            rate_numerator: i64,
+            #[diesel(sql_type = BigInt)]
+            rate_denominator: i64,
+            #[diesel(sql_type = Nullable<Text>)]
+            provider_date: Option<String>,
+            #[diesel(sql_type = Nullable<Text>)]
+            provider: Option<String>,
+            #[diesel(sql_type = Text)]
+            derivation: String,
+        }
+        if pricing_at < 0 {
+            return Err(FxRateRepositoryError::InvalidObservation(
+                "FX lookup currency or pricing time is invalid",
+            ));
+        }
+        // Rate Cards accept the full currency registry; FX facts cover five
+        // currencies. A permitted cost-only call outside that subset has no
+        // applicable USD evidence, rather than an invalid terminal graph.
+        if !SUPPORTED_FX_CURRENCIES.contains(&source_currency.as_str()) {
+            return Ok(None);
+        }
+        let row = diesel_async::RunQueryDsl::get_result::<Row>(Statement::new(
+            "SELECT f.id,f.rate_numerator,f.rate_denominator,o.provider_date,o.provider,f.derivation FROM fx_rate_fact f JOIN fx_rate_observation o ON o.id=f.observation_id WHERE f.base_currency=$1 AND f.quote_currency='USD' AND f.effective_at<=$2 AND o.observed_at<=$2 ORDER BY f.effective_at DESC,f.id DESC LIMIT 1"
+        ).bind::<Text,_>(source_currency.as_str()).bind::<BigInt,_>(pricing_at), &mut *conn)
+            .await.optional().map_err(|source| db_error("resolve visible FX fact", source))?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        parse_optional_date(row.provider_date.as_deref())?;
+        serde_json::from_value::<FxRateDerivation>(serde_json::Value::String(row.derivation))
+            .map_err(|_| integrity("FX derivation is invalid"))?;
+        if let Some(provider) = row.provider {
+            serde_json::from_value::<FxRateProvider>(serde_json::Value::String(provider))
+                .map_err(|_| integrity("FX provider is invalid"))?;
+        }
+        Ok(Some((
+            row.id,
+            normalized_ratio_values(row.rate_numerator, row.rate_denominator)?,
+        )))
+    }
+
     pub async fn append_automatic(
         database: &DatabaseRuntime,
         input: FxAutomaticObservationInput,
@@ -1134,9 +1200,16 @@ pub(crate) fn decode_observation(
 }
 
 fn normalized_ratio(row: &FxRateFactRow) -> Result<FxRatio, FxRateRepositoryError> {
-    let ratio = FxRatio::try_new(row.rate_numerator, row.rate_denominator)
-        .map_err(|_| integrity("FX ratio is invalid"))?;
-    if ratio.numerator() != row.rate_numerator || ratio.denominator() != row.rate_denominator {
+    normalized_ratio_values(row.rate_numerator, row.rate_denominator)
+}
+
+fn normalized_ratio_values(
+    numerator: i64,
+    denominator: i64,
+) -> Result<FxRatio, FxRateRepositoryError> {
+    let ratio =
+        FxRatio::try_new(numerator, denominator).map_err(|_| integrity("FX ratio is invalid"))?;
+    if ratio.numerator() != numerator || ratio.denominator() != denominator {
         return Err(integrity("FX ratio is not gcd-normalized"));
     }
     Ok(ratio)

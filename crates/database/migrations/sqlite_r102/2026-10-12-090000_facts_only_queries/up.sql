@@ -1,0 +1,44 @@
+-- Approved facts-only transition. Preserve all retained facts and objects.
+-- No CASCADE, IF EXISTS, historical rewrite, or USD backfill.
+DROP TRIGGER trg_statistics_summary_marker_insert;
+DROP TRIGGER trg_statistics_summary_marker_update;
+DROP TRIGGER trg_statistics_summary_marker_delete;
+DROP TRIGGER trg_statistics_summary_money_insert;
+DROP TRIGGER trg_statistics_summary_money_update;
+DROP TRIGGER trg_statistics_summary_money_delete;
+DROP TRIGGER trg_statistics_summary_rebuild_insert;
+DROP TRIGGER trg_statistics_summary_rebuild_update;
+DROP TRIGGER trg_statistics_summary_rebuild_delete;
+DROP TABLE statistics_operations_histogram;
+DROP TABLE statistics_operations_quantity;
+DROP TABLE statistics_operations_quality;
+DROP TABLE statistics_operations_request;
+DROP TABLE statistics_operations_usage;
+DROP TABLE statistics_operations_money;
+DROP TABLE statistics_operations_money_state;
+DROP TABLE statistics_operations_key;
+DROP TABLE cost_analysis_component_projection;
+DROP TABLE cost_analysis_request_projection;
+DROP TABLE cost_analysis_projection_state;
+DROP TABLE metric_ingested_request_record;
+DROP TABLE metric_request_rollup_minute;
+DROP TABLE metric_usage_rollup_minute;
+DROP TABLE metric_http_status_rollup_minute;
+DROP TABLE statistics_request_minute;
+DROP TABLE statistics_request_day;
+DROP TABLE statistics_usage_minute;
+DROP TABLE statistics_usage_day;
+DROP TABLE statistics_money_minute;
+DROP TABLE statistics_money_day;
+DROP TABLE statistics_self_minute;
+DROP TABLE statistics_self_day;
+DROP TABLE statistics_lifetime;
+DROP TABLE statistics_ingest_state;
+DROP TABLE statistics_rebuild_state;
+DROP TABLE statistics_projection_summary_control;
+DROP TABLE statistics_projection_summary_shard;
+DROP TABLE cost_usd_backfill_run;
+
+CREATE INDEX idx_credit_transaction_account_time ON credit_transaction(credit_account_id, created_at, id);
+CREATE INDEX idx_fx_fact_pair_time ON fx_rate_fact(base_currency, quote_currency, effective_at DESC, id DESC);
+CREATE INDEX idx_fx_fact_effective_time ON fx_rate_fact(effective_at DESC, id DESC);

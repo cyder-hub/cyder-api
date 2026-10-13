@@ -33,15 +33,15 @@ async fn install_eighteen_steps(database: &TestDatabase) {
 async fn assert_upgrade(database: &TestDatabase) {
     install_eighteen_steps(database).await;
     let old_graph = fixture::source_graph(database);
-    drop(start(database).expect("18-to-22 migration should succeed"));
+    drop(start(database).expect("18-to-27 migration should succeed"));
     let markers = fixture::foundation::markers(database);
-    assert_eq!(markers.len(), 26);
-    assert_eq!(markers.last().unwrap(), "20261008100000");
+    assert_eq!(markers.len(), 27);
+    assert_eq!(markers.last().unwrap(), "20261012090000");
     database.refresh_statistics_schema_boundary();
-    assert_eq!(database.statistics_schema_epoch(), 3);
+    assert_eq!(database.statistics_schema_epoch(), 0);
     let graph = fixture::source_graph(database);
     for (table, snapshot) in &old_graph {
-        if table.starts_with("statistics_") {
+        if cyder_database::TestDatabase::is_retired_derived_table_for_test(table) {
             continue;
         }
         assert_eq!(graph.get(table), Some(snapshot), "retained {table} changed");
@@ -57,13 +57,9 @@ async fn assert_upgrade(database: &TestDatabase) {
         "statistics_self_minute",
         "statistics_self_day",
     ] {
-        assert_eq!(
-            rows(
-                database,
-                &format!("SELECT CAST(COUNT(*) AS TEXT) AS value FROM {table}")
-            ),
-            ["0"],
-            "migration 22 deliberately resets only derived {table}"
+        assert!(
+            !graph.contains_key(table),
+            "retired derived table remains: {table}"
         );
     }
     for table in ["user_group", "user_group_model_rule", "user_group_member"] {
@@ -90,7 +86,7 @@ async fn assert_upgrade(database: &TestDatabase) {
         ),
         ["1:5:0"]
     );
-    drop(start(database).expect("22-step restart should be idempotent"));
+    drop(start(database).expect("27-step restart should be idempotent"));
     assert_eq!(fixture::foundation::markers(database), markers);
     assert_eq!(fixture::source_graph(database), graph);
 
@@ -130,7 +126,7 @@ async fn assert_failed_tail_rolls_back(database: &TestDatabase) {
         .unwrap();
     assert_eq!(fixture::source_graph(database), old_graph);
     drop(start(database).expect("tail should recover after the conflicting object is removed"));
-    assert_eq!(fixture::foundation::markers(database).len(), 26);
+    assert_eq!(fixture::foundation::markers(database).len(), 27);
     database.runtime().close_and_drain().await;
 }
 

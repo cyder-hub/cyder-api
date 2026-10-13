@@ -85,7 +85,7 @@ test("request list model column drops the request id and keeps one non-zero usag
   assert.match(hint, /recordPage\.table\.physicalModel/);
   assert.match(hint, /recordPage\.table\.upstreamModel/);
   assert.doesNotMatch(table, /usageState\(record\)/);
-  assert.match(table, /\.filter\(\(item\) => item\.value > 0\)/);
+  assert.match(table, /\.filter\(\(item\) => BigInt\(item\.value\) > 0n\)/);
   assert.match(hint, /@click\.stop/);
   assert.match(hint, /@keydown\.stop/);
 
@@ -96,4 +96,14 @@ test("request list model column drops the request id and keeps one non-zero usag
   ]) {
     assert.match(types, new RegExp(`\\b${field}\\b`));
   }
+});
+
+import { buildRecordUsageMetrics, calculateRecordCacheRate } from "../src/pages/record/composables/recordListPresentation.ts";
+import { formatNumberValue } from "../src/utils/number.ts";
+
+test("native wide record quantities retain every digit in list and detailed formatting", () => {
+  const metrics = buildRecordUsageMetrics({known_input_tokens:null,known_output_tokens:"9223372036854775797",known_input_images:"9223372036854775808",known_output_images:null,known_token_lower_bound:null});
+  assert.deepEqual(metrics,[{key:"outputTokens",value:"9223372036854775797"},{key:"inputImages",value:"9223372036854775808"}]);
+  assert.equal(formatNumberValue(BigInt(metrics[1].value),undefined,"en"),"9,223,372,036,854,775,808");
+  assert.equal(calculateRecordCacheRate("4503599627370496","9007199254740992"),0.5);
 });

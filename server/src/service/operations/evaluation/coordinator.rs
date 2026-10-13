@@ -1,7 +1,7 @@
 //! Single-owner scan composition. Registration and supervised execution belong
 //! to the lifecycle task; this service never starts a detached worker.
 use super::{
-    CostRuleScan, EvaluatedRule, OwnerInputs, ProjectionQualityJob, ServiceRuleScan,
+    CostRuleScan, EvaluatedRule, FactQualityJob, OwnerInputs, ServiceRuleScan,
     capture_owner_inputs, owner_observation,
 };
 use crate::service::app_state::AppState;
@@ -93,7 +93,7 @@ trait EvaluationSource: Send + Sync {
     ) -> Result<OperationsCostSnapshot, PersistenceError>;
     async fn quality(
         &self,
-        job: &mut ProjectionQualityJob,
+        job: &mut FactQualityJob,
         budget: OperationsReadBudget,
     ) -> Result<bool, ()>;
 }
@@ -131,7 +131,7 @@ impl EvaluationSource for DatabaseSource {
     }
     async fn quality(
         &self,
-        job: &mut ProjectionQualityJob,
+        job: &mut FactQualityJob,
         budget: OperationsReadBudget,
     ) -> Result<bool, ()> {
         job.advance(&self.0, budget).await.map_err(|_| ())
@@ -404,7 +404,7 @@ struct CostJob {
 }
 struct QualityJob {
     config: RuleConfig,
-    job: ProjectionQualityJob,
+    job: FactQualityJob,
 }
 #[derive(Default)]
 struct Coordinator {
@@ -424,21 +424,24 @@ struct Coordinator {
     round_pending: bool,
 }
 fn effective(settings: &IndexedSettings, key: EventKey) -> Result<RuleConfig, OperationsError> {
-    settings
+    let mut config = settings
         .rules_by_key
         .get(&key)
         .cloned()
         .map(Ok)
-        .unwrap_or_else(|| RuleConfig::default_for(key.rule, key.scope))
+        .unwrap_or_else(|| RuleConfig::default_for(key.rule, key.scope))?;
+    if key.is_retired() {
+        config.enabled = false;
+    }
+    Ok(config)
 }
-const OWNERS: [OperationsOwner; 15] = [
+
+const OWNERS: [OperationsOwner; 13] = [
     OperationsOwner::RequestEvidencePersistence,
     OperationsOwner::RequestEvidencePostCommit,
     OperationsOwner::RequestArtifactWriter,
     OperationsOwner::RequestArtifactReconciler,
     OperationsOwner::CatalogMemoryCacheCleanup,
-    OperationsOwner::MetricsReconciliation,
-    OperationsOwner::CostAnalysisReconciliation,
     OperationsOwner::FxRateRefresh,
     OperationsOwner::CreditReplenishment,
     OperationsOwner::CreditRuntimeReconciliation,
@@ -448,12 +451,11 @@ const OWNERS: [OperationsOwner; 15] = [
     OperationsOwner::DatabaseRuntime,
     OperationsOwner::ArtifactStorage,
 ];
-const COSTS: [CostGapKind; 5] = [
+const COSTS: [CostGapKind; 4] = [
     CostGapKind::MissingPrice,
     CostGapKind::UnknownUsage,
     CostGapKind::MissingFx,
     CostGapKind::PendingSettlement,
-    CostGapKind::PendingProjection,
 ];
 impl Coordinator {
     fn configure(
@@ -497,6 +499,11 @@ impl Coordinator {
                 }
             }
         }
+        for key in retained {
+            if !effective(&settings, *key)?.enabled && !self.closed.contains(key) {
+                self.closed.push_back(*key);
+            }
+        }
         self.settings = Some(settings);
         Ok(changed)
     }
@@ -528,7 +535,7 @@ impl Coordinator {
             if config.enabled && config.kind == RuleKind::SlowResponse {
                 self.quality.push_back(QualityJob {
                     config: config.clone(),
-                    job: ProjectionQualityJob::new(config.clone(), now_ms)?,
+                    job: FactQualityJob::new(config.clone(), now_ms)?,
                 });
             }
         }
@@ -765,8 +772,8 @@ impl OperationsEvaluationService {
         app: &AppState,
         retained: &[EventKey],
     ) -> Result<EvaluationBatch, EvaluationError> {
-        let owners = capture_owner_inputs(app);
-        self.evaluate(&owners, retained).await
+        self.tick_with_budget(app, retained, OperationsReadBudget::default())
+            .await
     }
     pub(crate) async fn tick_with_budget(
         &self,
@@ -774,8 +781,24 @@ impl OperationsEvaluationService {
         retained: &[EventKey],
         budget: OperationsReadBudget,
     ) -> Result<EvaluationBatch, EvaluationError> {
-        self.evaluate_with_budget(&capture_owner_inputs(app), retained, budget)
-            .await
+        use crate::service::performance_log::{EventKind, Operation, Outcome, trace::TraceSpan};
+        let mut trace = TraceSpan::new(
+            app.performance_log(),
+            app.database(),
+            Operation::OperationsEvaluation,
+            EventKind::Background,
+            None,
+        );
+        let result = trace
+            .run(self.evaluate_with_budget(&capture_owner_inputs(app), retained, budget.clone()))
+            .await;
+        trace.finish(match &result {
+            Ok(batch) if batch.delayed && budget.expired() => Outcome::Timeout,
+            Ok(batch) if batch.delayed => Outcome::Busy,
+            Ok(_) => Outcome::Success,
+            Err(_) => Outcome::Failure,
+        });
+        result
     }
     async fn evaluate(
         &self,
@@ -889,7 +912,7 @@ impl OperationsEvaluationService {
                 break;
             }
             let mut value = job.scan.finish(batch.evaluated_at_ms, false)?;
-            value.evaluation = RuleEvaluation::unknown(ObservationState::Building);
+            value.evaluation = RuleEvaluation::unknown(ObservationState::Unavailable);
             batch.rules.push(value);
         }
         for job in &state.quality {

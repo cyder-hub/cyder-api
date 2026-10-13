@@ -172,11 +172,14 @@ pub(super) async fn verify(
                 } else {
                     assert_eq!(row["group"], json!({"kind":"PHYSICAL_DIRECT","id":null}));
                 }
-                assert!(!page["comparison"]["comparable"].as_bool().unwrap());
+                assert!(page["comparison"]["comparable"].as_bool().unwrap());
+                assert!(page["current"]["query_complete"].as_bool().unwrap());
+                assert!(page.get("snapshot_revision").is_none());
+                assert!(page["current"].get("projection").is_none());
                 assert!(page["comparison"]["requests"]["relative"].is_null());
                 assert_eq!(
                     page["comparison"]["requests"]["unavailable"],
-                    "INCOMPLETE_COVERAGE"
+                    "ZERO_BASELINE"
                 );
                 if let Some(old) = &reference {
                     assert_eq!(

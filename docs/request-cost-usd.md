@@ -95,35 +95,10 @@ Request Record detail exposes `valuation_usd`, `wallet_usd`,
 `wallet_debit_enabled`, `cost_attribution`, and a `wallet_debit` object read
 from the real ledger. See [Request Record OpenAPI](openapi/manager-request-record.openapi.yaml).
 
-## Derived analysis, backfill, and recovery
+## Atomic USD and recovery
 
-Cost Analysis may rebuild derived columns and append missing immutable USD
-facts through bounded reconciliation or the existing
-`GET|POST /api/admin/cost-analysis/usd-backfill` contract. Backfill uses
-a frozen upper boundary and durable keyset cursor; retrying cannot rewrite
-CostFact, FX evidence, settlement, ledger, RequestRecord, Usage, or Evidence.
-An existing matching fingerprint is idempotent; a conflict is an integrity
-error. See [Cost Analysis OpenAPI](openapi/manager-cost-analysis.openapi.yaml).
+New Native V19/V20 terminal commits create applicable VALUATION and WALLET_DEBIT USD facts in the same transaction as CostFact, settlement and posted ledger facts. Missing FX/source money retains a typed missing observation and does not reject an otherwise permitted request. Saved historical USD remains unchanged. Reads never create or recalculate USD; there is no backfill/reconciliation API or historical scan.
 
-The earlier R10.2 cutover rebuilt its owned cost/evidence/analysis graph and
-is a historical migration boundary; see [R10.2 operator cutover](r10.2-operator-cutover.md).
-The later shared Pricing Schedule migration retained its prior facts. The
-current dual-database registration has 20 ordered steps: step 14 adds the new
-accounting/evidence graph, step 15 adds USD amount kinds, and step 16 adds
-rebuildable statistics; step 17 adds User ownership, step 18 browser login,
-step 19 the User console, Groups and Key-count policy, and step 20 User sensitive
-content policy and immutable request summaries. These steps do not delete
-or reinterpret retained V17–V19 financial facts.
+The current paired chain has 27 steps. Step 27 removes 29 approved statistics/cost derived tables and USD backfill progress, adds three nonunique indexes, and preserves the 85 retained business tables and all source/financial facts. Historical migration SQL remains unchanged. Current startup supports empty databases and contiguous supported 16–27 sources.
 
-Before upgrading, preserve a complete, tested backup of the database and
-configuration. After step 17 and V20 facts are written, a source-only binary
-rejects the database migration marker at startup. Before new traffic, rollback
-may restore the entire pre-upgrade set. After new traffic, stop admission and
-use a separately validated repair that preserves all new request and ledger
-facts; do not overwrite them with the old backup. There is no automatic database
-downgrade or cleanup of historical facts. Restoring only statistics rollups
-must never be used to alter the credit ledger.
-
-See [Home and usage accounting](home-usage-accounting.md) for statistics
-coverage, projection recovery, time boundaries, and measured finite-load
-behavior.
+Preserve a tested complete database/configuration/Secret/Artifact recovery set before normal Docker replacement. New-container startup applies pending migrations automatically; no manual SQL or migration command is needed. An old 26-step image cannot open a 27-step database. Before new traffic, restore the complete pre-upgrade recovery set for rollback. After new traffic, preserve every new request and ledger fact and repair forward; an old snapshot must not overwrite them. See [deployment](deployment.md) and [performance logs](performance-logs.md).

@@ -245,28 +245,6 @@ pub(crate) fn wire_filters(filters: OperationsFilters) -> serde_json::Value {
     }
     value
 }
-impl ResolvedOperations {
-    pub fn cache_key(&self) -> Result<String, OperationsQueryError> {
-        let q = &self.query;
-        let selection = q.plan.selection;
-        serde_json::to_string(&(
-            "operations-page-v1",
-            OperationsDefinition::CURRENT,
-            self.timezone.name(),
-            q.plan.current,
-            q.plan.previous,
-            selection.view,
-            selection.grouping,
-            selection.money_metric,
-            selection.filters,
-            q.plan.granularity,
-            q.page.limit,
-            q.page.offset,
-            self.order,
-        ))
-        .map_err(invalid)
-    }
-}
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -334,26 +312,6 @@ impl OperationsOptionsInput {
             search: self.search.clone(),
         })
     }
-    pub fn cache_key(
-        &self,
-        timezone: StatisticsTimezone,
-        range: StatisticsRange,
-    ) -> Result<String, OperationsQueryError> {
-        serde_json::to_string(&(
-            "operations-options-v1",
-            OperationsDefinition::CURRENT,
-            timezone.name(),
-            range,
-            self.view,
-            self.grouping,
-            self.metric,
-            self.filters,
-            self.kind,
-            self.page,
-            self.search.as_str(),
-        ))
-        .map_err(invalid)
-    }
 }
 
 #[cfg(test)]
@@ -369,7 +327,7 @@ mod tests {
             )
     }
     #[test]
-    fn explicit_view_definition_and_common_period_limits_are_validated_before_cache() {
+    fn explicit_view_definition_and_common_period_limits_are_validated_before_read_admission() {
         assert!(resolve(json!({"view":"COMPONENT","metric":"WALLET_DEBIT"})).is_err());
         assert!(matches!(
             resolve(
@@ -419,23 +377,5 @@ mod tests {
                 "{raw}"
             );
         }
-    }
-    #[test]
-    fn cache_identity_includes_every_read_dimension_and_both_periods() {
-        let base = resolve(json!({"preset":"LAST_THIRTY_DAYS"})).unwrap();
-        let base_key = base.cache_key().unwrap();
-        for changed in [
-            json!({"preset":"LAST_THIRTY_DAYS","view":"COMPONENT"}),
-            json!({"preset":"LAST_THIRTY_DAYS","grouping":"LOGICAL"}),
-            json!({"preset":"LAST_THIRTY_DAYS","metric":"COST"}),
-            json!({"preset":"LAST_THIRTY_DAYS","filters":{"api_key_id":7}}),
-            json!({"preset":"LAST_THIRTY_DAYS","model_page":{"offset":50}}),
-            json!({"preset":"LAST_THIRTY_DAYS","order":"OUTPUT_TOKENS"}),
-        ] {
-            assert_ne!(resolve(changed).unwrap().cache_key().unwrap(), base_key);
-        }
-        let mut prior = base.clone();
-        prior.query.plan.previous.as_mut().unwrap().start_ms -= 1;
-        assert_ne!(prior.cache_key().unwrap(), base_key);
     }
 }

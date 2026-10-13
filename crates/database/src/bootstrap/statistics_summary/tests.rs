@@ -1,4 +1,5 @@
 use super::*;
+use cyder_domain::id::IdGenerator;
 use diesel::Connection;
 
 #[derive(QueryableByName)]
@@ -9,7 +10,8 @@ struct PlanRow {
 
 fn connection() -> SqliteConnection {
     let mut connection = SqliteConnection::establish(":memory:").unwrap();
-    crate::bootstrap::run_sqlite_migrations(&mut connection).unwrap();
+    crate::bootstrap::run_sqlite_summary_boundary_for_test(&mut connection, &IdGenerator::new(0))
+        .unwrap();
     connection
 }
 

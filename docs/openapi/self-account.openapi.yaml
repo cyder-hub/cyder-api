@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Cyder Self Account API
-  version: 2.6.0-self-errors
+  version: 2.7.0-client-performance
   description: >-
     Session-bound account surface shared by admin, manager, and ordinary Users.
     Every self resource is scoped to the live access session and current User row;
@@ -38,10 +38,33 @@ paths:
   /api/me:
     get:
       operationId: getOwnAccount
-      description: Returns only the currently authenticated subject. Query parameters, including a target User ID, are rejected. No wallet, Key, verifier, epoch, or TOTP envelope is exposed.
+      description: Returns the current authenticated subject and only performance_log.enabled/slow_request_ms. Query parameters, including a target User ID, are rejected. No wallet, Key, verifier, epoch, TOTP envelope or full runtime configuration is exposed.
       responses:
         '200': { description: Current subject, content: { application/json: { schema: { $ref: '#/components/schemas/MeEnvelope' } } } }
         '401': { $ref: '#/components/responses/Error' }
+  /api/me/performance-events:
+    post:
+      operationId: reportOwnBrowserPerformance
+      description: >-
+        Admin, manager and user may report only through their own live browser session.
+        Metadata is untrusted CLIENT evidence, never a SERVER measurement. Maximum 20
+        events and 32 KiB per body, 24 batches per session per minute; the instance
+        retains at most 1024 active rate windows. No owner, URL, filter text, body,
+        SQL, credential, free-form error or server-only operation is accepted.
+        Disabled collection accepts valid batches with enabled=false and writes no event.
+        This upload and its authentication recovery are excluded from collection.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ClientPerformanceBatch' }
+      responses:
+        '200': { description: Non-blocking queue receipt, content: { application/json: { schema: { type: object, properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/ClientPerformanceReceipt' } } } } } }
+        '400': { description: Invalid or unknown metadata }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '413': { description: Body exceeds 32 KiB }
+        '429': { description: Session frequency or bounded window capacity exceeded }
   /api/me/password:
     post:
       operationId: changeOwnPassword
@@ -67,7 +90,7 @@ paths:
   /api/me/statistics/home:
     get:
       operationId: getOwnHomeStatistics
-      description: Fixed application-timezone today and User-scoped lifetime, with five-minute today buckets. Money is actual wallet debit in the User wallet currency. Known and unknown quantities remain distinct; projection freshness is provided without global queue counts. Query parameters are rejected.
+      description: Fixed application-timezone today and User-scoped lifetime, with five-minute today buckets. Money is actual wallet debit in the User wallet currency. Known and unknown quantities remain distinct; the successful query describes retained facts without projection watermarks. Query parameters are rejected.
       responses:
         '200': { description: Own home statistics, content: { application/json: { schema: { $ref: '#/components/schemas/HomeStatisticsEnvelope' } } } }
         '400': { $ref: '#/components/responses/Error' }
@@ -76,13 +99,14 @@ paths:
   "/api/me/statistics/usage":
     post:
       operationId: "getOwnUsageStatistics"
-      description: "Fixed personal preset only. Authenticates the live session before a cache hit; cache identity contains User, credential epoch, exact resolved range/as_of, timezone, filters and both pages. One repeatable read snapshot returns summary, trend and both grouping pages. Actual wallet debit is independent of FX/USD completion; partial/unknown/building coverage never becomes a known zero. as_of_ms is second-aligned, and TODAY/THIS_MONTH end at that exact returned boundary. Query parameters and owner/provider/cost/custom-date inputs are rejected. IDs and wide quantities/amounts use exact strings."
+      description: "Fixed personal preset only. Authenticates the live session before shared read admission; every read binds the current User and the exact resolved range/as_of, timezone, filters and both pages. One repeatable read snapshot returns summary, trend and both grouping pages. Actual wallet debit is independent of FX/USD completion; partial/unknown/building coverage never becomes a known zero. as_of_ms is second-aligned, and TODAY/THIS_MONTH end at that exact returned boundary. Query parameters and owner/provider/cost/custom-date inputs are rejected. IDs and wide quantities/amounts use exact strings."
       "x-cyder-statistics-budget":
-        instance: "same MetricsService cache as administrator statistics and personal Home"
-        ttl_seconds: 1
-        timeout_seconds: 3
+        instance: "same MetricsService two-slot/128-waiter executor as administrator statistics, records and personal Home"
+        result_cache: false
+        default_timeout_seconds: 300
+        override: query_read.timeout_seconds
         max_active_backend_reads: 2
-        max_keys: 128
+        max_waiters: 128
         accepted_read_permit: "held through backend completion after HTTP timeout/cancellation"
       requestBody:
         required: true
@@ -92,7 +116,7 @@ paths:
               "$ref": "#/components/schemas/SelfStatisticsUsageRequest"
       responses:
         "200":
-          description: "Owned whole-request statistics with safe range-scoped projection metadata"
+          description: "Owned whole-request statistics in one read-only fact snapshot"
           content:
             "application/json":
               schema:
@@ -110,13 +134,14 @@ paths:
   "/api/me/statistics/context":
     get:
       operationId: "getOwnStatisticsContext"
-      description: "Historical Physical/Logical/Key/operation options from only this User’s retained requests in the same fixed preset range. Latest frozen base/version labels remain after current rename/rebind or Key revocation; current groups and model directories cannot add options. Context shares the same cache and query budget as usage and administrator statistics. Unknown query fields are rejected. Search and paging count/page share one repeatable snapshot. as_of_ms is second-aligned."
+      description: "Historical Physical/Logical/Key/operation options from only this User’s retained requests in the same fixed preset range. Latest frozen base/version labels remain after current rename/rebind or Key revocation; current groups and model directories cannot add options. Context shares the same read admission and query budget as usage and administrator statistics. Unknown query fields are rejected. Search and paging count/page share one repeatable snapshot. as_of_ms is second-aligned."
       "x-cyder-statistics-budget":
-        instance: "same MetricsService cache as administrator statistics and personal Home"
-        ttl_seconds: 1
-        timeout_seconds: 3
+        instance: "same MetricsService two-slot/128-waiter executor as administrator statistics, records and personal Home"
+        result_cache: false
+        default_timeout_seconds: 300
+        override: query_read.timeout_seconds
         max_active_backend_reads: 2
-        max_keys: 128
+        max_waiters: 128
         accepted_read_permit: "held through backend completion after HTTP timeout/cancellation"
       parameters: [{"name": "preset","in": "query","schema": {"$ref": "#/components/schemas/SelfStatisticsPreset"}},{"name": "kind","in": "query","schema": {"$ref": "#/components/schemas/SelfStatisticsOptionKind"}},{"name": "search","in": "query","schema": {"type": "string","maxLength": 100,"description": "At most 100 UTF-8 bytes. Wildcard characters are searched as literal text."}},{"name": "limit","in": "query","schema": {"type": "integer","minimum": 1,"maximum": 100,"default": 20}},{"name": "offset","in": "query","schema": {"type": "integer","format": "int64","minimum": 0,"default": 0}}]
       responses:
@@ -414,7 +439,56 @@ components:
         actions: { type: array, uniqueItems: true, minItems: 1, maxItems: 2, items: { $ref: '#/components/schemas/SelfErrorAction' } }
       description: Present for self-account service errors and statistics busy/timeout responses. Parser and shared auth envelopes may carry only code/msg; clients use their closed numeric codes with a generic unknown fallback. No associated inference Request ID is manufactured.
     Me: { type: object, required: [user_id, username, nickname, role, is_enabled], properties: { user_id: { type: integer, format: int64, minimum: 1 }, username: { type: string }, nickname: { type: string }, role: { type: string, enum: [admin, manager, user] }, is_enabled: { type: boolean } } }
-    MeEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/Me' } } }
+    MeEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { allOf: [{ $ref: '#/components/schemas/Me' }, { type: object, required: [performance_log], properties: { performance_log: { $ref: '#/components/schemas/ClientPerformanceSettings' } } }] } } }
+    ClientPerformanceSettings:
+      type: object
+      additionalProperties: false
+      required: [enabled, slow_request_ms]
+      properties:
+        enabled: { type: boolean }
+        slow_request_ms: { type: integer, minimum: 1 }
+    ClientPerformanceBatch:
+      type: object
+      additionalProperties: false
+      required: [events, dropped]
+      properties:
+        events: { type: array, maxItems: 20, items: { $ref: '#/components/schemas/ClientPerformanceEvent' } }
+        dropped: { type: integer, minimum: 0, maximum: 1000000, description: Client-reported discarded or unconfirmed samples; does not change SERVER loss counters. }
+        dropped_unconfirmed: { type: boolean, default: false, description: Upload failure could have lost only the receipt; delivery is not proven absent. }
+        dropped_saturated: { type: boolean, default: false, description: Client counter hit its numeric cap; the count is a lower bound. }
+    ClientPerformanceEvent:
+      type: object
+      additionalProperties: false
+      required: [kind, operation, correlation_id, outcome, duration_us, stages]
+      properties:
+        kind: { type: string, enum: [HTTP, PAGE] }
+        operation: { type: string, enum: [MANAGEMENT_STATISTICS, DASHBOARD, PROVIDER_RUNTIME, SELF_HOME, SELF_STATISTICS, SELF_CREDIT, RECORDS, COST_ANALYSIS] }
+        correlation_id: { type: string, format: uuid }
+        parent_id: { type: [string, 'null'], format: uuid }
+        server_correlation_id: { type: [string, 'null'], format: uuid, description: Client-supplied response linkage; cannot attest SERVER execution. }
+        outcome: { type: string, enum: [SUCCESS, FAILURE, TIMEOUT, CANCELLED, BUSY, REJECTED] }
+        duration_us: { type: integer, minimum: 0, maximum: 3600000000 }
+        stages:
+          type: array
+          maxItems: 3
+          description: Unique stage names; HTTP events accept only HTTP, PAGE only DATA_PROCESSING/DOM_UPDATE. Elapsed intervals are not browser CPU or paint.
+          items:
+            type: object
+            additionalProperties: false
+            required: [stage, duration_us, count]
+            properties:
+              stage: { type: string, enum: [HTTP, DATA_PROCESSING, DOM_UPDATE] }
+              duration_us: { type: integer, minimum: 0, maximum: 3600000000 }
+              count: { type: integer, const: 1 }
+    ClientPerformanceReceipt:
+      type: object
+      additionalProperties: false
+      required: [enabled, accepted, dropped, reported_loss_accepted]
+      properties:
+        enabled: { type: boolean }
+        accepted: { type: integer, minimum: 0, maximum: 20 }
+        dropped: { type: integer, minimum: 0, maximum: 20 }
+        reported_loss_accepted: { type: boolean }
     Overview:
       type: object
       additionalProperties: false
@@ -450,20 +524,20 @@ components:
     HomeStatistics:
       type: object
       additionalProperties: false
-      required: [timezone, snapshot_ms, today_start_ms, today_end_ms, granularity, projection, lifetime, today, trend]
+      required: [timezone, snapshot_ms, today_start_ms, today_end_ms, granularity, query_complete, lifetime, today, trend]
       properties:
         timezone: { type: string }
         snapshot_ms: { type: integer, format: int64 }
         today_start_ms: { type: integer, format: int64 }
         today_end_ms: { type: integer, format: int64 }
         granularity: { type: string, const: FIVE_MINUTE }
-        projection: { type: object, additionalProperties: false, required: [mode, last_success_at, data_updated_at], properties: { mode: { type: string, enum: [READY, BUILDING, LAGGING] }, last_success_at: { type: [integer, 'null'], format: int64 }, data_updated_at: { type: [integer, 'null'], format: int64 } } }
+        query_complete: { type: boolean, description: Successful query over retained facts; monetary completeness is reported separately. }
         lifetime: { $ref: '#/components/schemas/HomeTotals' }
         today: { $ref: '#/components/schemas/HomeTotals' }
         trend: { type: array, items: { type: object, additionalProperties: false, required: [start_ms, end_ms, local_start, utc_offset_seconds, totals], properties: { start_ms: { type: integer, format: int64 }, end_ms: { type: integer, format: int64 }, local_start: { type: string }, utc_offset_seconds: { type: integer, format: int32 }, totals: { $ref: '#/components/schemas/HomeTotals' } } } }
     HomeStatisticsEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/HomeStatistics' } } }
     ChangePasswordRequest: { type: object, additionalProperties: false, required: [current_password, new_password], properties: { current_password: { type: string, writeOnly: true }, new_password: { type: string, writeOnly: true }, approval_ticket: { type: string, format: uuid, writeOnly: true } } }
-    AuthenticatedEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { type: object, required: [access_token, subject], properties: { access_token: { type: string }, subject: { $ref: '#/components/schemas/Me' } } } } }
+    AuthenticatedEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { type: object, required: [access_token, subject, performance_log], properties: { access_token: { type: string }, subject: { $ref: '#/components/schemas/Me' }, performance_log: { $ref: '#/components/schemas/ClientPerformanceSettings' } } } } }
     Key:
       type: object
       additionalProperties: false
@@ -593,11 +667,11 @@ components:
       required: [completeness, known_input_tokens, known_cache_read_input_tokens, known_output_tokens, known_input_images, known_output_images, unknown_quantity_count]
       properties:
         completeness: { type: [string, 'null'] }
-        known_input_tokens: { type: [integer, 'null'], format: int64 }
-        known_cache_read_input_tokens: { type: [integer, 'null'], format: int64 }
-        known_output_tokens: { type: [integer, 'null'], format: int64 }
-        known_input_images: { type: [integer, 'null'], format: int64 }
-        known_output_images: { type: [integer, 'null'], format: int64 }
+        known_input_tokens: { type: [string, 'null'], pattern: '^(0|[1-9][0-9]*)$', maxLength: 39 }
+        known_cache_read_input_tokens: { type: [string, 'null'], pattern: '^(0|[1-9][0-9]*)$', maxLength: 39 }
+        known_output_tokens: { type: [string, 'null'], pattern: '^(0|[1-9][0-9]*)$', maxLength: 39 }
+        known_input_images: { type: [string, 'null'], pattern: '^(0|[1-9][0-9]*)$', maxLength: 39 }
+        known_output_images: { type: [string, 'null'], pattern: '^(0|[1-9][0-9]*)$', maxLength: 39 }
         unknown_quantity_count: { type: [integer, 'null'], format: int64 }
     RecordSummary:
       type: object
@@ -700,7 +774,7 @@ components:
         sensitive_content:
           description: Immutable safe request evaluation; null means retained history has no protection record.
           oneOf: [{ type: 'null' }, { $ref: '#/components/schemas/SensitiveContentSummaryV1' }]
-        usage_quantities: { type: array, items: { type: object, required: [component_ordinal, measure, direction, modality, cache_kind, purpose, availability, quantity], properties: { component_ordinal: { type: integer, format: int64 }, measure: { type: string }, direction: { type: string }, modality: { type: string }, cache_kind: { type: string }, purpose: { type: string }, availability: { type: string }, quantity: { type: [integer, 'null'], format: int64 } } } }
+        usage_quantities: { type: array, items: { type: object, required: [component_ordinal, measure, direction, modality, cache_kind, purpose, availability, quantity], properties: { component_ordinal: { type: integer, format: int64 }, measure: { type: string }, direction: { type: string }, modality: { type: string }, cache_kind: { type: string }, purpose: { type: string }, availability: { type: string }, quantity: { type: [string, 'null'], pattern: '^(0|[1-9][0-9]{0,38})$' } } } }
         wallet_pricing_components: { type: array, description: Frozen wallet-participating components only. Calculation lines and converted component amounts are not independent ledger debits; summary.consumption is the actual wallet debit., items: { $ref: '#/components/schemas/WalletPricingComponent' } }
     RecordPageEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/RecordPage' } } }
     RecordOptionsEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/RecordOptions' } } }
@@ -1001,27 +1075,6 @@ components:
           type: "integer"
           format: "int64"
           minimum: 0
-    SelfStatisticsProjection:
-      type: "object"
-      additionalProperties: false
-      required: ["mode","coverage_complete","pending_count","awaiting_usd_count","data_updated_at"]
-      properties:
-        mode:
-          type: "string"
-          enum: ["BUILDING","LAGGING","READY"]
-        coverage_complete:
-          type: "boolean"
-          description: "Frozen source scan and relevant personal families complete; USD waits alone do not withhold real wallet debit."
-        pending_count:
-          type: "integer"
-          format: "int64"
-          minimum: 0
-        awaiting_usd_count:
-          type: "integer"
-          format: "int64"
-          minimum: 0
-        data_updated_at:
-          anyOf: [{"type": "integer","format": "int64","minimum": 0},{"type": "null"}]
     SelfStatisticsTokenValue:
       type: "object"
       additionalProperties: false
@@ -1117,7 +1170,7 @@ components:
           anyOf: [{"type": "string","pattern": "^[0-9]+$","description": "Exact nonnegative integer; never a floating-point amount."},{"type": "null"}]
         state:
           type: "string"
-          enum: ["INCOMPLETE","NO_REQUESTS","UNKNOWN","PARTIAL","KNOWN"]
+          enum: ["NO_REQUESTS","UNKNOWN","PARTIAL","KNOWN"]
         known_requests:
           type: "integer"
           format: "int64"
@@ -1198,7 +1251,7 @@ components:
     SelfStatisticsUsage:
       type: "object"
       additionalProperties: false
-      required: ["preset","timezone","as_of_ms","range","granularity","filters","projection","snapshot_revision","totals","trend","physical","logical"]
+      required: ["preset","timezone","as_of_ms","range","granularity","filters","query_complete","totals","trend","physical","logical"]
       properties:
         preset:
           "$ref": "#/components/schemas/SelfStatisticsPreset"
@@ -1215,10 +1268,8 @@ components:
           enum: ["FIVE_MINUTE","HOUR","DAY","MONTH"]
         filters:
           "$ref": "#/components/schemas/SelfStatisticsFilters"
-        projection:
-          "$ref": "#/components/schemas/SelfStatisticsProjection"
-        snapshot_revision:
-          type: "string"
+        query_complete:
+          type: boolean
         totals:
           "$ref": "#/components/schemas/SelfStatisticsTotals"
         trend:

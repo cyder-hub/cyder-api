@@ -21,6 +21,7 @@ export interface ManagerReauthStatus {
 export interface UserAuthAccess {
   access_token: string;
   subject: AccountSubject;
+  performance_log?: import("../performanceState.ts").ClientPerformanceSettings;
 }
 
 export type UserPasswordLoginResult =
@@ -28,6 +29,7 @@ export type UserPasswordLoginResult =
       state: "authenticated";
       access_token: string;
       subject: AccountSubject;
+      performance_log?: import("../performanceState.ts").ClientPerformanceSettings;
     }
   | {
       state: "totp_required";

@@ -6,7 +6,7 @@ import type {
 } from "@/services/types/statistics";
 import { formatPicoAmountString, picosToChartNumber } from "./exactAmounts.ts";
 
-export type StatisticsDisplayState = "BUILDING" | "LAGGING" | "UNKNOWN" | "PARTIAL" | "COMPLETE";
+export type StatisticsDisplayState = "UNKNOWN" | "PARTIAL" | "COMPLETE";
 
 export function tokenValueState(
   knownLowerBound: string,
@@ -22,10 +22,7 @@ export function tokenValueState(
 
 export function moneyDisplayState(
   money: StatisticsMoneySummary,
-  projection: StatisticsPage["current"]["projection"],
 ): StatisticsDisplayState {
-  if (projection.mode === "BUILDING") return "BUILDING";
-  if (projection.mode === "LAGGING") return "LAGGING";
   if (money.complete) return "COMPLETE";
   return money.known_usd_components ? "PARTIAL" : "UNKNOWN";
 }

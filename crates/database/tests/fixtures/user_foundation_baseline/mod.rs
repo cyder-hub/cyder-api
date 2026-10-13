@@ -66,24 +66,14 @@ COMMIT;
         sql.to_owned()
     };
     database.execute_batch(sql).await.unwrap();
-    StatisticsRepository::start_full_rebuild(database, 1790300000000)
-        .await
-        .unwrap();
-    StatisticsRepository::scan_rebuild_batch(database, 500, 1790300000000)
-        .await
-        .unwrap();
     for record_id in 1001..=1005 {
-        QueryV2Repository::ensure_usd_projection(database, record_id, 1790300000001)
-            .await
-            .unwrap();
-    }
-    for item in StatisticsRepository::pending_items(database, 500)
+        QueryV2Repository::install_historical_usd_facts_for_test(
+            database,
+            record_id,
+            1790300000001,
+        )
         .await
-        .unwrap()
-    {
-        StatisticsRepository::ingest_pending_item(database, &item, 1790300000001)
-            .await
-            .unwrap();
+        .unwrap();
     }
     sources
 }

@@ -886,27 +886,6 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
     assert_eq!(status, StatusCode::OK, "{own_records}");
     assert!(no_store);
     assert_eq!(own_records["data"]["total"], 1);
-    cyder_database::statistics::StatisticsRepository::ingest_request_participation(
-        database.as_ref(),
-        8001,
-        now + 2,
-    )
-    .await
-    .unwrap();
-    cyder_database::statistics::StatisticsRepository::ingest_usage(
-        database.as_ref(),
-        8001,
-        now + 3,
-    )
-    .await
-    .unwrap();
-    cyder_database::statistics::StatisticsRepository::ingest_request_participation(
-        database.as_ref(),
-        8002,
-        now + 4,
-    )
-    .await
-    .unwrap();
     let (status, home, no_store) = send(
         &router,
         request(

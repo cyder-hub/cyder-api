@@ -1,14 +1,12 @@
 //! Durable operations state and notification outbox. All mutations use the
 //! existing FULL/durable runtime transaction; network I/O is owned elsewhere.
 mod budget;
-mod quality;
 mod repository;
 mod scanning;
 mod secrets;
 mod source;
 
 pub use budget::OperationsReadBudget;
-pub use quality::*;
 pub use repository::*;
 pub use scanning::*;
 pub use secrets::{NotificationSecretField, NotificationSecrets};

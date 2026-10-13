@@ -159,7 +159,10 @@ impl ConfigCheckReportV1 {
         if self.diagnostics.is_empty() {
             writeln!(output, "  none").expect("writing to String cannot fail");
         } else {
-            for diagnostic in &self.diagnostics {
+            for (index, diagnostic) in self.diagnostics.iter().enumerate() {
+                if index > 0 {
+                    output.push('\n');
+                }
                 write!(output, "  {:?} {:?}", diagnostic.severity, diagnostic.code)
                     .expect("writing to String cannot fail");
                 if let Some(field) = &diagnostic.field {
@@ -226,7 +229,8 @@ pub(crate) fn redacted_effective_config(config: &FinalConfig) -> Value {
             "enabled": config.prometheus.enabled,
             "secret": config.prometheus.secret.as_ref().map(|_| REDACTED_VALUE),
         },
-        "cost_analysis": config.cost_analysis,
+        "performance_log": config.performance_log,
+        "query_read":config.query_read,
         "evidence_writer": config.evidence_writer,
         "request_artifact": redacted_artifact(&config.request_artifact),
         "db_pool_size": config.db_pool_size,

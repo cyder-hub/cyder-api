@@ -3,9 +3,9 @@ use crate::{
     config::CONFIG,
     ingress::client_identity::ClientIdentityResolver,
     service::{
-        app_state::create_test_app_state,
         auth::{CreateLoginUser, PasswordLoginResult},
-        metrics::query_cache::StatisticsQueryTestGate,
+        bootstrap::TestAppStateBuilder,
+        metrics::QueryReadTestGate,
     },
 };
 use axum::{
@@ -55,7 +55,7 @@ pub(super) async fn send(router: &Router, request: Request<Body>) -> (StatusCode
     (status, serde_json::from_slice(&data).unwrap_or(Value::Null))
 }
 
-async fn wait_state(state: &AppState, expected: (usize, usize, usize)) {
+async fn wait_state(state: &AppState, expected: (usize, usize)) {
     tokio::time::timeout(Duration::from_secs(2), async {
         while state.metrics().statistics_query_test_snapshot() != expected {
             tokio::task::yield_now().await;
@@ -64,7 +64,7 @@ async fn wait_state(state: &AppState, expected: (usize, usize, usize)) {
     .await
     .unwrap_or_else(|_| {
         panic!(
-            "query cache state {:?}, expected {expected:?}",
+            "query read admission {:?}, expected {expected:?}",
             state.metrics().statistics_query_test_snapshot()
         )
     });
@@ -83,7 +83,12 @@ async fn actual_manager_usage_personal_usage_and_context_share_one_bounded_owner
         .unwrap(),
     );
     database.refresh_statistics_schema_boundary();
-    let state = create_test_app_state(database.clone()).await;
+    let state = Arc::new(
+        TestAppStateBuilder::new(database.clone())
+            .query_read_config(crate::config::QueryReadConfig { timeout_seconds: 3 })
+            .build()
+            .await,
+    );
     let admin = state
         .auth()
         .bootstrap_admin("statistics budget admin password 123")
@@ -116,7 +121,7 @@ async fn actual_manager_usage_personal_usage_and_context_share_one_bounded_owner
         Arc::new(ClientIdentityResolver::new(&CONFIG.client_identity)),
     )
     .with_state(Arc::clone(&state));
-    let gate = StatisticsQueryTestGate::new();
+    let gate = QueryReadTestGate::new();
     state
         .metrics()
         .set_statistics_query_test_gate(Some(Arc::clone(&gate)));
@@ -164,7 +169,7 @@ async fn actual_manager_usage_personal_usage_and_context_share_one_bounded_owner
             .await;
             if entered.is_err() {
                 eprintln!(
-                    "entered={},cache={:?}",
+                    "entered={},admission={:?}",
                     gate.entered(),
                     state.metrics().statistics_query_test_snapshot()
                 );
@@ -180,13 +185,13 @@ async fn actual_manager_usage_personal_usage_and_context_share_one_bounded_owner
             }
         }
         // Auth itself uses the bounded database admission queue. Stage small
-        // batches so this test reaches the cache limit without overflowing
+        // batches so this test reaches the read admission limit without overflowing
         // the independent authentication/database queue first.
         if index > 1 && (index + 1) % 8 == 0 {
-            wait_state(&state, (0, index + 1, 2)).await;
+            wait_state(&state, (index + 1, 2)).await;
         }
     }
-    wait_state(&state, (0, 128, 2)).await;
+    wait_state(&state, (128, 2)).await;
     let busy = send(
         &router,
         request(
@@ -205,8 +210,8 @@ async fn actual_manager_usage_personal_usage_and_context_share_one_bounded_owner
         serde_json::json!(["WAIT_AND_RETRY", "CONTACT_ADMIN"])
     );
     assert_eq!(gate.entered(), 2);
-    // Rejected authentication and owner inputs never reach a cache even when
-    // it is full. Cancelling queued calls frees their keys immediately.
+    // Rejected authentication and owner inputs never reach query admission even when
+    // it is full. Cancelling queued calls frees their admission immediately.
     let invalid = send(
         &router,
         request(
@@ -229,7 +234,7 @@ async fn actual_manager_usage_personal_usage_and_context_share_one_bounded_owner
         last.abort();
         assert!(last.await.is_err());
     }
-    wait_state(&state, (0, 126, 2)).await;
+    wait_state(&state, (126, 2)).await;
     let mut timed_out = 0;
     for task in pending {
         let (status, body) = task.await.unwrap();
@@ -250,15 +255,14 @@ async fn actual_manager_usage_personal_usage_and_context_share_one_bounded_owner
         }
     }
     assert!(timed_out > 0, "actual timeout responses must be observed");
-    wait_state(&state, (0, 0, 2)).await;
-    assert_eq!(
-        gate.entered(),
-        2,
-        "timed out and cancelled requests cannot start additional database reads"
+    wait_state(&state, (0, 0)).await;
+    assert!(
+        (2..=126).contains(&gate.entered()),
+        "each independent live caller may enter the pre-SQL test gate; expired callers never run its data fetch"
     );
     state.metrics().set_statistics_query_test_gate(None);
     gate.release();
-    wait_state(&state, (0, 0, 0)).await;
+    wait_state(&state, (0, 0)).await;
     let retry = send(
         &router,
         request(
@@ -271,9 +275,8 @@ async fn actual_manager_usage_personal_usage_and_context_share_one_bounded_owner
     .await;
     assert_eq!(retry.0, StatusCode::OK, "{retry:?}");
     assert_eq!(
-        retry.1["data"]["totals"]["wallet"]["complete_debit_picos"],
-        Value::Null,
-        "an unbuilt projection cannot claim known zero"
+        retry.1["data"]["totals"]["wallet"]["complete_debit_picos"], "0",
+        "a complete empty fact query has a known zero wallet debit"
     );
     state.shutdown_persistence().await;
     database.runtime().close_and_drain().await;

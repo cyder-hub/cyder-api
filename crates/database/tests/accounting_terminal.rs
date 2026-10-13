@@ -9,9 +9,6 @@ use cyder_database::{
     TestDatabase,
     catalog_v2::CatalogV2Repository,
     query_v2::QueryV2Repository,
-    statistics::{
-        StatisticsBucketRange, StatisticsIngestOutcome, StatisticsMoneyKind, StatisticsRepository,
-    },
     terminal_v18::TerminalRequestInputV18,
     terminal_v19::{
         BillingProfileSnapshotV17, TerminalPersistOutcomeV19, TerminalRequestInputV19,
@@ -38,7 +35,6 @@ use cyder_domain::{
         RequestRecordId,
         v19::{EvidenceEnvelopeV19, EvidenceEnvelopeV19Input},
     },
-    statistics::{CostFilter, MoneyMetric, StatisticsFilters, WalletFilter},
 };
 use fixture::snapshot::{finance, rows};
 
@@ -259,191 +255,24 @@ async fn matrix(db: &TestDatabase) {
         } else {
             assert!(debit.is_none());
         }
-        assert_eq!(
-            rows(
-                db,
-                &format!(
-                    "SELECT DISTINCT CAST(schema_epoch AS TEXT) AS value FROM statistics_ingest_state WHERE request_record_id={}",
-                    input.record_id,
-                )
-            ),
-            [db.statistics_schema_epoch().to_string()],
-            "the real V19 terminal writer must use the current statistics epoch",
-        );
-        let expected = if mode.requires_wallet() {
-            vec![
-                "MONEY:VALUATION_SOURCE",
-                "MONEY:WALLET_SOURCE",
-                "REQUEST:NONE",
-                "USAGE:NONE",
-            ]
-        } else {
-            vec!["MONEY:VALUATION_SOURCE", "REQUEST:NONE", "USAGE:NONE"]
-        };
-        assert_eq!(
-            rows(
-                db,
-                &format!(
-                    "SELECT family||':'||amount_kind AS value FROM statistics_ingest_state WHERE request_record_id={} ORDER BY family,amount_kind",
-                    input.record_id
-                )
-            ),
-            expected,
-            "a committed financial graph must actually publish its durable source notifications",
-        );
-        assert_eq!(
-            rows(
-                db,
-                &format!(
-                    "SELECT status || ':' || CASE WHEN source_fingerprint=(SELECT evidence_content_sha256 FROM request_record WHERE record_id={}) THEN 'same' ELSE 'different' END AS value FROM statistics_ingest_state WHERE request_record_id={} AND family='REQUEST'",
-                    input.record_id, input.record_id
-                )
-            ),
-            vec!["PENDING:same".to_owned()]
-        );
-        assert_eq!(
-            StatisticsRepository::ingest_request_participation(db, input.record_id, now)
+        assert!(
+            QueryV2Repository::load_usd_projection(db, input.record_id, "VALUATION")
                 .await
-                .unwrap(),
-            StatisticsIngestOutcome::Inserted
+                .unwrap()
+                .is_some(),
+            "USD already belongs to the terminal commit"
         );
-        assert_eq!(
-            StatisticsRepository::ingest_usage(db, input.record_id, now)
-                .await
-                .unwrap(),
-            StatisticsIngestOutcome::Inserted
-        );
-        assert_eq!(
-            StatisticsRepository::ingest_money_source(
-                db,
-                input.record_id,
-                StatisticsMoneyKind::Valuation,
-                now
-            )
+        let valuation = QueryV2Repository::load_usd_projection(db, input.record_id, "VALUATION")
             .await
-            .unwrap(),
-            StatisticsIngestOutcome::Inserted
-        );
-        assert_eq!(
-            rows(
-                db,
-                &format!(
-                    "SELECT status AS value FROM statistics_ingest_state WHERE request_record_id={} AND family='MONEY' AND amount_kind='VALUATION_SOURCE'",
-                    input.record_id
-                )
-            ),
-            vec!["AWAITING_USD".to_owned()]
-        );
-        if mode.requires_wallet() {
-            assert_eq!(
-                StatisticsRepository::ingest_money_source(
-                    db,
-                    input.record_id,
-                    StatisticsMoneyKind::WalletDebit,
-                    now
-                )
-                .await
-                .unwrap(),
-                StatisticsIngestOutcome::Inserted
-            );
-        } else {
-            assert_eq!(
-                StatisticsRepository::ingest_money_source(
-                    db,
-                    input.record_id,
-                    StatisticsMoneyKind::WalletDebit,
-                    now
-                )
-                .await
-                .unwrap(),
-                StatisticsIngestOutcome::Pending
-            );
-        }
-        QueryV2Repository::ensure_usd_projection(db, input.record_id, now)
+            .unwrap()
+            .unwrap();
+        assert_eq!(valuation.usd_amount_picos.as_deref(), Some("100"));
+        let wallet = QueryV2Repository::load_usd_projection(db, input.record_id, "WALLET_DEBIT")
             .await
             .unwrap();
-        let epoch = db.statistics_schema_epoch();
-        let expected_kinds = if mode.requires_wallet() {
-            vec![
-                format!("VALUATION_USD:{epoch}"),
-                format!("WALLET_USD:{epoch}"),
-            ]
-        } else {
-            vec![format!("VALUATION_USD:{epoch}")]
-        };
         assert_eq!(
-            rows(
-                db,
-                &format!(
-                    "SELECT amount_kind||':'||CAST(schema_epoch AS TEXT) AS value FROM statistics_ingest_state WHERE request_record_id={} AND family='MONEY' AND amount_kind IN ('VALUATION_USD','WALLET_USD') ORDER BY amount_kind",
-                    input.record_id,
-                )
-            ),
-            expected_kinds,
-            "the real USD projection writer must share the terminal epoch",
-        );
-        assert_eq!(
-            rows(
-                db,
-                &format!(
-                    "SELECT status AS value FROM statistics_ingest_state WHERE request_record_id={} AND family='MONEY' AND amount_kind='VALUATION_USD'",
-                    input.record_id
-                )
-            ),
-            vec!["PENDING".to_owned()]
-        );
-        assert_eq!(
-            StatisticsRepository::ingest_money_usd(
-                db,
-                input.record_id,
-                StatisticsMoneyKind::Valuation,
-                now
-            )
-            .await
-            .unwrap(),
-            StatisticsIngestOutcome::Inserted
-        );
-        if mode.requires_wallet() {
-            assert_eq!(
-                StatisticsRepository::ingest_money_usd(
-                    db,
-                    input.record_id,
-                    StatisticsMoneyKind::WalletDebit,
-                    now
-                )
-                .await
-                .unwrap(),
-                StatisticsIngestOutcome::Inserted
-            );
-        }
-        let money = StatisticsRepository::money_rollups(db, 0, i64::MAX, false)
-            .await
-            .unwrap();
-        let valuation = money
-            .iter()
-            .find(|row| {
-                row.scope_type == "GLOBAL"
-                    && row.policy == mode.as_str()
-                    && row.amount_kind == "VALUATION"
-            })
-            .unwrap();
-        assert_eq!(
-            (
-                valuation.source_known_picos,
-                valuation.usd_known_picos,
-                valuation.pending_projection_count
-            ),
-            (100, 100, 0)
-        );
-        assert_eq!(valuation.unclassified_count, 0);
-        let wallet = money.iter().find(|row| {
-            row.scope_type == "GLOBAL"
-                && row.policy == mode.as_str()
-                && row.amount_kind == "WALLET_DEBIT"
-        });
-        assert_eq!(
-            wallet.map(|row| (row.source_known_picos, row.usd_known_picos)),
-            mode.requires_wallet().then_some((100, 100))
+            wallet.map(|v| v.usd_amount_picos),
+            mode.requires_wallet().then_some(Some("100".to_owned()))
         );
         assert_eq!(
             rows(
@@ -493,164 +322,6 @@ async fn matrix(db: &TestDatabase) {
             )
         );
     }
-    let cost_included = StatisticsFilters {
-        cost: CostFilter::Included,
-        ..Default::default()
-    };
-    let included = StatisticsRepository::money_rollups_filtered(
-        db,
-        0,
-        i64::MAX,
-        false,
-        cost_included,
-        StatisticsMoneyKind::Valuation,
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        included
-            .iter()
-            .map(|row| row.source_known_picos)
-            .sum::<i64>(),
-        200
-    );
-    assert_eq!(
-        included.iter().map(|row| row.usd_known_picos).sum::<i64>(),
-        200
-    );
-    let wallet_and_cost = StatisticsFilters {
-        wallet: WalletFilter::Debit,
-        cost: CostFilter::Included,
-        ..Default::default()
-    };
-    let intersection = StatisticsRepository::money_rollups_filtered(
-        db,
-        0,
-        i64::MAX,
-        false,
-        wallet_and_cost,
-        StatisticsMoneyKind::Valuation,
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        intersection
-            .iter()
-            .map(|row| row.source_known_picos)
-            .sum::<i64>(),
-        100
-    );
-    assert_eq!(
-        StatisticsRepository::request_rollups_filtered(db, 0, i64::MAX, false, cost_included)
-            .await
-            .unwrap()
-            .iter()
-            .map(|row| row.request_count)
-            .sum::<i64>(),
-        2
-    );
-    let day_start = chrono::DateTime::parse_from_rfc3339("2026-09-23T00:00:00Z")
-        .unwrap()
-        .timestamp_millis();
-    for (filters, metric, expected_count, expected_usd) in [
-        (wallet_and_cost, MoneyMetric::WalletDebit, 1, 100),
-        (cost_included, MoneyMetric::Cost, 2, 200),
-        (
-            StatisticsFilters {
-                wallet: WalletFilter::Debit,
-                cost: CostFilter::Excluded,
-                ..Default::default()
-            },
-            MoneyMetric::WalletDebit,
-            1,
-            100,
-        ),
-    ] {
-        let snapshot = StatisticsRepository::request_snapshot(
-            db,
-            day_start,
-            day_start + 86_400_000,
-            filters,
-            metric,
-            vec![StatisticsBucketRange {
-                start_ms: day_start,
-                end_ms: day_start + 86_400_000,
-            }],
-            10,
-        )
-        .await
-        .unwrap();
-        assert_eq!(snapshot.requests.total_count().unwrap(), expected_count);
-        assert_eq!(
-            snapshot
-                .money
-                .values()
-                .map(|value| value.usd_known_picos)
-                .sum::<i128>(),
-            expected_usd
-        );
-        assert_eq!(snapshot.request_trend[0], snapshot.requests);
-        assert_eq!(snapshot.money_trend[0], snapshot.money);
-        assert_eq!(snapshot.money_ranks.api_key.len(), 1);
-        assert_eq!(
-            snapshot.money_ranks.api_key[0].coverage.known_usd_picos,
-            expected_usd
-        );
-    }
-    StatisticsRepository::start_full_rebuild(db, 9000)
-        .await
-        .unwrap();
-    assert_eq!(
-        StatisticsRepository::scan_rebuild_batch(db, 500, 9001)
-            .await
-            .unwrap()
-            .scanned,
-        9
-    );
-    for item in StatisticsRepository::pending_items(db, 2_000)
-        .await
-        .unwrap()
-    {
-        assert_ne!(
-            StatisticsRepository::ingest_pending_item(db, &item, 9002)
-                .await
-                .unwrap(),
-            StatisticsIngestOutcome::Pending
-        );
-    }
-    assert!(
-        StatisticsRepository::complete_rebuild_if_drained(db, 9003)
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        StatisticsRepository::lifetime(db)
-            .await
-            .unwrap()
-            .request_count,
-        9
-    );
-    let corrupt_statistics_marker = match db.backend() {
-        cyder_database::runtime::DatabaseBackendKind::Sqlite => {
-            "UPDATE statistics_ingest_state SET source_fingerprint=X'00' WHERE request_record_id=2001 AND family='REQUEST'"
-        }
-        cyder_database::runtime::DatabaseBackendKind::Postgres => {
-            "UPDATE statistics_ingest_state SET source_fingerprint=decode('00','hex') WHERE request_record_id=2001 AND family='REQUEST'"
-        }
-    };
-    db.execute_batch(corrupt_statistics_marker).await.unwrap();
-    let finance_before_statistics_failure = finance(db);
-    assert!(
-        StatisticsRepository::ingest_request_participation(db, 2001, 9004)
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        finance(db),
-        finance_before_statistics_failure,
-        "statistics failure must not change the persisted wallet or evidence"
-    );
-    db.execute_batch("UPDATE statistics_ingest_state SET source_fingerprint=(SELECT evidence_content_sha256 FROM request_record WHERE record_id=2001) WHERE request_record_id=2001 AND family='REQUEST'").await.unwrap();
     assert_eq!(
         rows(
             db,

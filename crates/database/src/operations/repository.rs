@@ -594,6 +594,9 @@ where
         if current.settings.revision != expected || candidate.settings.revision != expected {
             return Err(OperationsRepositoryError::Conflict);
         }
+        if !preserves_retired_rules(&current.settings.rules, &candidate.settings.rules) {
+            return Err(OperationsError::InvalidParameters.into());
+        }
         candidate.settings.revision = expected.next()?;
         if audit.operation().kind() != OperationKind::NotificationSettingsUpdate
             || audit.operation().target() != &(OperationTarget::NotificationSettings {})
@@ -883,6 +886,14 @@ where
                 NotificationSubject::Event { id, .. } => Some(self.event(id).await?.event),
                 NotificationSubject::Test {} => None,
             };
+            // This fence applies before startup's bounded close scan finishes.
+            // Only unsent work reaches this branch; DISPATCHING lease recovery
+            // above preserves its actual or unknown attempt outcome.
+            if event.as_ref().is_some_and(|event| event.key().is_retired()) {
+                job.cancel_unsent(DeliveryState::Cancelled, now)?;
+                self.save_job(previous, &job).await?;
+                continue;
+            }
             let enabled = match &job.key().destination {
                 NotificationDestination::Webhook {} => settings.settings.webhook.enabled,
                 NotificationDestination::Smtp { recipient } => settings

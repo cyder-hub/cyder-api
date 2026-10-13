@@ -98,15 +98,8 @@ mod r108_siliconflow_conversation;
 mod r108_siliconflow_images;
 mod r108_siliconflow_utility;
 mod r_periodic_boundary;
-mod statistics_load;
 #[path = "../user_foundation.rs"]
 mod user_foundation;
-mod statistics_performance_fixture {
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../crates/database/tests/statistics_performance.rs"
-    ));
-}
 
 const PROVIDER_SECRET: &str = "r102-image-provider-secret";
 
@@ -649,7 +642,6 @@ impl ImageRouterFixture {
             capabilities,
             None,
             None,
-            None,
         )
         .await
     }
@@ -667,7 +659,6 @@ impl ImageRouterFixture {
             base_url,
             ModelCapabilitySet::from_array([ModelCapability::Conversation]),
             Some(api_id),
-            None,
             None,
         )
         .await
@@ -700,7 +691,6 @@ impl ImageRouterFixture {
             ModelCapabilitySet::from_array([ModelCapability::Conversation]),
             Some(api_id),
             None,
-            None,
         )
         .await
     }
@@ -719,26 +709,6 @@ impl ImageRouterFixture {
             ModelCapabilitySet::from_array([ModelCapability::Conversation]),
             Some(api_id),
             Some(worker_concurrency),
-            None,
-        )
-        .await
-    }
-
-    async fn new_for_statistics_live_load(
-        database: TestDatabase,
-        base_url: &str,
-        worker_concurrency: usize,
-        backend: statistics_performance_fixture::Backend,
-        history_count: i64,
-    ) -> Self {
-        Self::new_with_database_and_default_api(
-            database,
-            ChannelType::NewApi,
-            base_url,
-            ModelCapabilitySet::from_array([ModelCapability::Conversation]),
-            Some(ChannelApiId::ChatCompletions),
-            Some(worker_concurrency),
-            Some((backend, history_count)),
         )
         .await
     }
@@ -758,7 +728,6 @@ impl ImageRouterFixture {
             capabilities,
             Some(api_id),
             None,
-            None,
         )
         .await
     }
@@ -770,7 +739,6 @@ impl ImageRouterFixture {
         capabilities: ModelCapabilitySet,
         default_api: Option<ChannelApiId>,
         artifact_workers: Option<usize>,
-        source_history: Option<(statistics_performance_fixture::Backend, i64)>,
     ) -> Self {
         let app_state = if let Some(worker_concurrency) = artifact_workers {
             create_test_app_state_with_artifact_workers(database.clone(), worker_concurrency).await
@@ -878,9 +846,6 @@ impl ImageRouterFixture {
         )
         .await
         .expect("downstream key create");
-        if let Some((backend, history_count)) = source_history {
-            statistics_load::seed_source_history(&database, backend, history_count).await;
-        }
         assert!(
             user_transition::apply(&database, false)
                 .expect("User migration should apply to the fixture")

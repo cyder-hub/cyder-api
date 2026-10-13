@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { acceptAccountSubject, clearAccountSubject, currentAccountSubject } from "../src/services/accountScope.ts";
 import { createOperationsSettingsState, operationsSettingsDraft, operationsSettingsPayload } from "../src/pages/operations/operationsSettingsState.ts";
-import { defaultOperationsParameters, operationsIdentity, operationsParameterFields, operationsRuleKey, setOperationsParameter, validOperationsRule, validOperationsRules } from "../src/pages/operations/operationsRules.ts";
+import { retiredOperationsRule, defaultOperationsParameters, operationsIdentity, operationsParameterFields, operationsRuleKey, setOperationsParameter, validOperationsRule, validOperationsRules } from "../src/pages/operations/operationsRules.ts";
 import { OPERATIONS_COST_GAPS, OPERATIONS_OWNERS, OPERATIONS_RULES, OPERATIONS_SUPPRESSIONS } from "../src/services/types/operations.ts";
 import { mayEnterManagementRoute } from "../src/router/management-permissions.ts";
 import { RouteName } from "../src/router/route-names.ts";
@@ -165,4 +165,19 @@ test("all editable rule, owner, gap, API and suppression codes have labels in bo
     for (const [category, values] of [["ruleKinds", OPERATIONS_RULES], ["owners", OPERATIONS_OWNERS], ["costGaps", OPERATIONS_COST_GAPS], ["suppressions", OPERATIONS_SUPPRESSIONS]]) for (const value of values) assert.equal(typeof messages[category][value], "string", `${locale}/${category}/${value}`);
     assert.ok(messages.errors.writeUnknown); assert.ok(messages.errors.testUnknown); assert.ok(messages.smtpRecipients);
   }
+});
+
+
+test("retired owner and projection keys remain readable and survive edits to live settings", () => {
+  const legacy = [];
+  for (const owner of ["METRICS_RECONCILIATION", "COST_ANALYSIS_RECONCILIATION"]) for (const kind of ["OWNER_FAILURE", "PERSISTENT_BACKLOG"]) legacy.push({ ...rule(kind), scope: { type: "OWNER", owner } });
+  legacy.push({ ...rule("COST_COMPLETENESS"), scope: { type: "COST_GAP", category: "PENDING_PROJECTION" } });
+  assert.equal(validOperationsRules(legacy), true);
+  assert.ok(legacy.every(retiredOperationsRule));
+  assert.equal(retiredOperationsRule(rule("OWNER_FAILURE")), false);
+  assert.equal(retiredOperationsRule(rule("COST_COMPLETENESS")), false);
+  const saved = { ...settings(), rules: legacy };
+  const draft = operationsSettingsDraft(saved);
+  draft.rules.push(rule("UPSTREAM_AVAILABILITY"));
+  assert.deepEqual(operationsSettingsPayload(saved, draft).rules.slice(0,5), legacy);
 });

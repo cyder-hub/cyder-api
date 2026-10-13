@@ -14,6 +14,29 @@ fn load_user_yaml(yaml: &str) -> Result<FinalConfig, ConfigLoadError> {
     load_user_yaml_with_encryption_key(yaml, true)
 }
 
+#[test]
+fn independent_query_read_budget_defaults_overrides_and_validation() {
+    assert_eq!(load_user_yaml("").unwrap().query_read.timeout_seconds, 300);
+    assert_eq!(
+        load_user_yaml("query_read:\n  timeout_seconds: 3600\n")
+            .unwrap()
+            .query_read
+            .timeout_seconds,
+        3600
+    );
+    for yaml in [
+        "query_read:\n  timeout_seconds: 0\n",
+        "query_read:\n  timeout_seconds: 18446744073709551615\n",
+        "query_read:\n  timeout_seconds: null\n",
+        "query_read: null\n",
+    ] {
+        assert!(load_user_yaml(yaml).is_err(), "{yaml}");
+    }
+    let example = crate::config::spec::ConfigSpec::reference_yaml();
+    assert!(example.contains("query_read:"));
+    assert!(example.contains("timeout_seconds: 300"));
+}
+
 fn load_user_yaml_with_encryption_key(
     yaml: &str,
     include_encryption_key: bool,
@@ -567,76 +590,6 @@ fn database_io_uses_generated_defaults_and_validates_all_boundaries() {
             "unexpected error for {yaml:?}: {error}"
         );
     }
-}
-
-#[test]
-fn cost_analysis_defaults_sample_and_boundaries_are_startup_validated() {
-    let defaults = crate::config::CostAnalysisConfig::default();
-    assert_eq!(defaults.reconciliation_batch_size, 500);
-    assert_eq!(defaults.reconciliation_worker_interval_seconds, 60);
-    assert_eq!(defaults.reconciliation_safety_lag_seconds, 5);
-
-    let omitted = load_user_yaml("").expect("omitted cost analysis config should load");
-    assert_eq!(omitted.cost_analysis, defaults);
-
-    let temp_dir = tempfile::tempdir().expect("config test directory should be created");
-    let paths = ConfigPaths::new(temp_dir.path().join("config.yaml"));
-    let generated = code_default_yaml(&paths);
-    for expected in [
-        "cost_analysis:",
-        "reconciliation_batch_size: 500",
-        "reconciliation_worker_interval_seconds: 60",
-        "reconciliation_safety_lag_seconds: 5",
-    ] {
-        assert!(generated.contains(expected), "missing {expected}");
-    }
-    assert!(!generated.contains("cost_analysis:\n  enabled:"));
-
-    let sample: serde_yaml::Value =
-        serde_yaml::from_str(include_str!("../../../../config.example.yaml"))
-            .expect("tracked config example should parse");
-    let sample = &sample["cost_analysis"];
-    assert_eq!(sample["reconciliation_batch_size"], 500);
-    assert_eq!(sample["reconciliation_worker_interval_seconds"], 60);
-    assert_eq!(sample["reconciliation_safety_lag_seconds"], 5);
-
-    let minimum = load_user_yaml(
-            "cost_analysis:\n  reconciliation_batch_size: 1\n  reconciliation_worker_interval_seconds: 1\n  reconciliation_safety_lag_seconds: 0\n",
-        )
-        .expect("inclusive minimum Cost Analysis values should load");
-    assert_eq!(minimum.cost_analysis.reconciliation_batch_size, 1);
-
-    let maximum = load_user_yaml(
-            "cost_analysis:\n  reconciliation_batch_size: 5000\n  reconciliation_worker_interval_seconds: 3600\n  reconciliation_safety_lag_seconds: 300\n",
-        )
-        .expect("inclusive maximum Cost Analysis values should load");
-    assert_eq!(maximum.cost_analysis.reconciliation_batch_size, 5_000);
-
-    for yaml in [
-        "cost_analysis: null\n",
-        "cost_analysis:\n  reconciliation_batch_size: null\n",
-        "cost_analysis:\n  reconciliation_batch_size: 0\n",
-        "cost_analysis:\n  reconciliation_batch_size: 5001\n",
-        "cost_analysis:\n  reconciliation_worker_interval_seconds: 0\n",
-        "cost_analysis:\n  reconciliation_worker_interval_seconds: 3601\n",
-        "cost_analysis:\n  reconciliation_safety_lag_seconds: 301\n",
-    ] {
-        let error = load_user_yaml(yaml)
-            .expect_err("invalid Cost Analysis configuration must fail startup");
-        assert!(
-            error.to_string().contains("cost_analysis"),
-            "unexpected error for {yaml:?}: {error}"
-        );
-    }
-
-    let no_enabled = load_user_yaml("cost_analysis:\n  enabled: false\n")
-        .expect("unknown development field should remain ignored");
-    assert_eq!(no_enabled.cost_analysis, defaults);
-    assert!(
-        !serde_yaml::to_string(&no_enabled.cost_analysis)
-            .unwrap()
-            .contains("enabled")
-    );
 }
 
 #[test]
@@ -1698,4 +1651,51 @@ fn missing_required_secrets_fail_before_runtime_directories_are_prepared() {
     assert!(encryption_error.to_string().contains("encryption_key"));
     assert!(!paths.persistence.db_dir.exists());
     assert!(!paths.persistence.tmp_dir.exists());
+}
+
+#[test]
+fn projection_config_keys_are_retired_and_live_provider_window_remains() {
+    assert_eq!(
+        load_user_yaml("")
+            .unwrap()
+            .metrics
+            .provider_runtime_default_window_seconds,
+        3600
+    );
+    assert_eq!(
+        load_user_yaml("metrics:\n  provider_runtime_default_window_seconds: 120\n")
+            .unwrap()
+            .metrics
+            .provider_runtime_default_window_seconds,
+        120
+    );
+    for key in [
+        "enabled",
+        "rollup_bucket_seconds",
+        "ingest_batch_size",
+        "reconciliation_batch_size",
+        "request_record_query_fallback_enabled",
+        "reconciliation_worker_interval_seconds",
+        "reconciliation_worker_recent_window_seconds",
+        "reconciliation_worker_safety_lag_seconds",
+    ] {
+        assert!(
+            load_user_yaml(&format!("metrics:\n  {key}: null\n"))
+                .unwrap_err()
+                .to_string()
+                .contains("retired")
+        );
+    }
+    for yaml in [
+        "cost_analysis: {}\n",
+        "cost_analysis: null\n",
+        "cost_analysis:\n  reconciliation_batch_size: 500\n",
+    ] {
+        assert!(
+            load_user_yaml(yaml)
+                .unwrap_err()
+                .to_string()
+                .contains("retired")
+        );
+    }
 }

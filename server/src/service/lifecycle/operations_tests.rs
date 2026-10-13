@@ -46,15 +46,15 @@ fn settings(revision: i64, smtp_port: Option<u16>) -> NotificationSettingsUpdate
         "smtp_password":if smtp.is_some(){serde_json::json!({"action":"REPLACE","value":"PRIVATE_SMTP_PASSWORD"})}else{serde_json::json!({"action":"KEEP"})}})).unwrap()
 }
 #[tokio::test]
-async fn empty_operations_configuration_has_thirteen_registered_tasks_and_two_idle_owners() {
+async fn empty_operations_configuration_has_registered_tasks_and_two_idle_owners() {
     let app = app("ops-life-empty.sqlite").await;
     app.start_background_workers().await.unwrap();
     let count = app.worker_count();
     app.start_background_workers().await.unwrap();
     assert_eq!(app.worker_count(), count);
     let snapshot = app.task_supervision_snapshot();
-    assert_eq!(snapshot.tasks.len(), 13);
-    assert_eq!(snapshot.summary.unwrap().total, 13);
+    assert_eq!(snapshot.tasks.len(), super::TASK_COUNT);
+    assert_eq!(snapshot.summary.unwrap().total, super::TASK_COUNT);
     for task in [TaskId::OpsEventEvaluation, TaskId::OpsNotificationDelivery] {
         let task = snapshot.tasks[task.index()];
         assert_eq!(task.policy, TaskPolicy::Degradable);
@@ -111,7 +111,10 @@ async fn existing_evaluation_owner_cleans_aged_events_and_preserves_active_incid
         }
     }
     app.start_background_workers().await.unwrap();
-    assert_eq!(app.task_supervision_snapshot().tasks.len(), 13);
+    assert_eq!(
+        app.task_supervision_snapshot().tasks.len(),
+        super::TASK_COUNT
+    );
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if matches!(

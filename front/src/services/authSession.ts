@@ -71,6 +71,7 @@ export interface AuthSessionDependencies {
   announceSessionRevoked: () => void;
   onSessionRevoked: () => void;
   onSubjectInstalled?: (subject: AccountSubject, changed: boolean) => void;
+  onPerformanceSettings?: (settings: import("./performanceState.ts").ClientPerformanceSettings) => void;
 }
 
 export interface LogoutOutcome {
@@ -102,6 +103,7 @@ export function createAuthSessionActions(deps: AuthSessionDependencies) {
     acceptAccountSubject(access.subject);
     deps.setAccessToken(access.access_token);
     deps.getAuthStore().setAuthenticated(access.access_token, access.subject);
+    if (access.performance_log) deps.onPerformanceSettings?.(access.performance_log);
     deps.onSubjectInstalled?.(access.subject, changed);
     return access.access_token;
   };

@@ -136,11 +136,11 @@ export interface RequestRecordListItem {
   request_count: number;
   usage_completeness: string | null;
   usage_finality: string | null;
-  known_input_tokens: number | null;
-  known_cache_read_input_tokens: number | null;
-  known_output_tokens: number | null;
-  known_input_images: number | null;
-  known_output_images: number | null;
+  known_input_tokens: string | null;
+  known_cache_read_input_tokens: string | null;
+  known_output_tokens: string | null;
+  known_input_images: string | null;
+  known_output_images: string | null;
   known_token_lower_bound: number | null;
   unknown_usage_count: number;
   settlement_status: string | null;
@@ -181,7 +181,7 @@ export interface RequestUsageQuantity {
   observation_scope: string;
   accounting_role: string;
   availability: string;
-  quantity: number | null;
+  quantity: string | null;
   source: string | null;
   unknown_reason: string | null;
 }
@@ -219,8 +219,8 @@ export interface RequestCostLine {
   cache_kind: string | null;
   purpose: string | null;
   observation_scope: string | null;
-  quantity: number;
-  pricing_quantity: number;
+  quantity: string;
+  pricing_quantity: string;
   unit_amount_picos: number;
   unit_amount_picos_exact: string;
   amount_picos: number;

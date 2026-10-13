@@ -1,5 +1,5 @@
 //! Fixed personal ranges and safe DTOs. The controller authorizes before the
-//! one shared Metrics cache; this adapter does not own another query budget.
+//! independent read executor; this adapter does not own another query budget.
 
 use cyder_database::statistics::{
     StatisticsBucketRange, StatisticsRepository, StatisticsSelfHistoryOptionsQuery,
@@ -174,30 +174,13 @@ pub(crate) struct SelfStatisticsPlan {
     query: StatisticsSelfUsageQuery,
 }
 
-fn cache_key<T: Serialize>(
-    kind: &str,
-    subject: &SelfSubject,
-    timezone: StatisticsTimezone,
-    as_of_ms: i64,
-    range: StatisticsRange,
-    input: &T,
-) -> Result<String, SelfAccountError> {
-    let serialized = serde_json::to_string(&(timezone.name(), as_of_ms, range, input))
-        .map_err(|_| SelfAccountError::Invalid)?;
-    Ok(format!(
-        "self-{kind}:v1:{}:{}:{serialized}",
-        subject.user_id(),
-        subject.credential_epoch()
-    ))
-}
-
 impl SelfStatisticsPlan {
     pub(crate) fn resolve(
         subject: &SelfSubject,
         input: SelfStatisticsUsageInput,
         timezone: StatisticsTimezone,
         as_of_ms: i64,
-    ) -> Result<(Self, String), SelfAccountError> {
+    ) -> Result<Self, SelfAccountError> {
         let range = input
             .preset
             .resolve(timezone, as_of_ms)
@@ -220,19 +203,15 @@ impl SelfStatisticsPlan {
             physical_page: input.physical_page.database()?,
             logical_page: input.logical_page.database()?,
         };
-        let key = cache_key("usage", subject, timezone, as_of_ms, range, &input)?;
-        Ok((
-            Self {
-                input,
-                timezone,
-                as_of_ms,
-                range,
-                granularity,
-                buckets,
-                query,
-            },
-            key,
-        ))
+        Ok(Self {
+            input,
+            timezone,
+            as_of_ms,
+            range,
+            granularity,
+            buckets,
+            query,
+        })
     }
 }
 
@@ -250,7 +229,7 @@ impl SelfStatisticsContextPlan {
         input: SelfStatisticsContextInput,
         timezone: StatisticsTimezone,
         as_of_ms: i64,
-    ) -> Result<(Self, String), SelfAccountError> {
+    ) -> Result<Self, SelfAccountError> {
         let range = input
             .preset
             .resolve(timezone, as_of_ms)
@@ -271,17 +250,13 @@ impl SelfStatisticsContextPlan {
             search: input.search.clone(),
             page,
         };
-        let key = cache_key("context", subject, timezone, as_of_ms, range, &input)?;
-        Ok((
-            Self {
-                input,
-                timezone,
-                as_of_ms,
-                range,
-                query,
-            },
-            key,
-        ))
+        Ok(Self {
+            input,
+            timezone,
+            as_of_ms,
+            range,
+            query,
+        })
     }
 }
 
@@ -290,8 +265,13 @@ impl SelfAccountService {
         &self,
         plan: SelfStatisticsPlan,
     ) -> Result<SelfStatisticsUsage, SelfAccountError> {
+        crate::service::performance_log::trace::describe_query(
+            u64::try_from(plan.query.to_ms - plan.query.from_ms).ok(),
+            1,
+            u32::try_from(plan.query.physical_page.limit).ok(),
+        );
         let snapshot =
-            StatisticsRepository::self_usage_snapshot(&self.database, plan.query.clone())
+            StatisticsRepository::personal_facts_usage(&self.database, plan.query.clone())
                 .await
                 .map_err(|error| {
                     crate::warn_event!(
@@ -301,6 +281,16 @@ impl SelfAccountService {
                     );
                     SelfAccountError::Unavailable
                 })?;
+        crate::service::performance_log::trace::describe_rows(
+            snapshot
+                .physical
+                .items
+                .len()
+                .saturating_add(snapshot.logical.items.len()) as u64,
+        );
+        let _serialization = cyder_database::runtime::observation::DatabaseObservationScope::phase(
+            cyder_database::runtime::observation::DatabaseObservationPhase::SourceAssembly,
+        );
         response::usage(plan, snapshot)
     }
 
@@ -308,17 +298,19 @@ impl SelfAccountService {
         &self,
         plan: SelfStatisticsContextPlan,
     ) -> Result<SelfStatisticsContext, SelfAccountError> {
-        let options =
-            StatisticsRepository::self_history_options(&self.database, plan.query.clone())
-                .await
-                .map_err(|error| {
-                    crate::warn_event!(
-                        "self_statistics.context_unavailable",
-                        user_id = plan.query.user_id,
-                        failure_reason = error.to_string()
-                    );
-                    SelfAccountError::Unavailable
-                })?;
+        let options = StatisticsRepository::personal_facts_history_options(
+            &self.database,
+            plan.query.clone(),
+        )
+        .await
+        .map_err(|error| {
+            crate::warn_event!(
+                "self_statistics.context_unavailable",
+                user_id = plan.query.user_id,
+                failure_reason = error.to_string()
+            );
+            SelfAccountError::Unavailable
+        })?;
         Ok(response::context(plan, options))
     }
 }

@@ -26,9 +26,13 @@ pub(super) async fn overview(
         Ok(subject) => subject,
         Err(response) => return response,
     };
+    let service = state.self_account().clone();
+    let browser_origin = state.manager_auth_browser_origin().map(str::to_owned);
     match state
-        .self_account()
-        .overview(&subject, state.manager_auth_browser_origin())
+        .metrics()
+        .read_personal(move || async move {
+            service.overview(&subject, browser_origin.as_deref()).await
+        })
         .await
     {
         Ok(value) => no_store(HttpResult::new(value).into_response()),
@@ -53,26 +57,17 @@ pub(super) async fn statistics(
         Err(_) => return self_account_error(SelfAccountError::Unavailable),
     };
     let snapshot_ms = Utc::now().timestamp_millis().max(1);
-    let key = format!(
-        "self-home:{}:{}:{}:{}",
-        subject.user_id(),
-        subject.credential_epoch(),
-        timezone.name(),
-        snapshot_ms / 1_000
-    );
     let service = state.self_account().clone();
     let result = state
         .metrics()
-        .cached_statistics(key, || async move {
-            let view = service
+        .read_personal(move || async move {
+            service
                 .home_statistics(&subject, timezone, snapshot_ms)
                 .await
-                .map_err(|error| error.to_string())?;
-            serde_json::to_value(view).map_err(|error| error.to_string())
         })
         .await;
     match result {
-        Ok(value) => no_store(HttpResult::new((*value).clone()).into_response()),
-        Err(_) => self_account_error(SelfAccountError::Unavailable),
+        Ok(value) => no_store(HttpResult::new(value).into_response()),
+        Err(error) => self_account_error(error),
     }
 }

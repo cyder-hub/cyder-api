@@ -18,7 +18,7 @@ rule_files:
   - /etc/prometheus/prometheus.rules.yaml
 ```
 
-Import `grafana-dashboard.json`, select an existing Prometheus datasource, and select the instance. Thirteen panels reference registered metrics only. No User, Key, Request ID, email, destination URL, header or free error is a series label. Rule categories and observations, two channels and closed admission/attempt results have bounded cardinality. The supervised directory remains thirteen tasks.
+Import `grafana-dashboard.json`, select an existing Prometheus datasource, and select the instance. Thirteen panels reference registered metrics only. No User, Key, Request ID, email, destination URL, header or free error is a series label. Rule categories and observations, two channels and closed admission/attempt results have bounded cardinality. The supervised directory contains twelve tasks, including the performance writer.
 
 The twelve external reference rules distinguish missing target, unavailable scrape, wrong task catalog, task degradation, unknown/stale queue observation, backlog/age, admission loss, transport failure, series budget exhaustion, no traffic and whole-request degradation. A scrape failure cannot distinguish a dead process from auth/network failure; use an external service manager or host probe for process liveness. Absent counters and no traffic do not certify healthy upstreams. Unknown/no-samples/building rule observations never imply recovery.
 
@@ -34,6 +34,6 @@ docker run --rm --entrypoint /bin/promtool -v "$PWD/deploy/observability:/work:r
 node --test front/tests/observability-assets.test.mjs
 ```
 
-The synthetic tests cover every reference alert in each scenario, including absent target, restart, no traffic, unknown/stale observations, minimum samples, fixed thirteen tasks, budget exhaustion, queue pressure/age and delivery ambiguity. Tool semantics follow the [official Prometheus rule-test documentation](https://prometheus.io/docs/prometheus/latest/configuration/unit_testing_rules/). They validate expressions and examples, not an external deployment, reachability or final notification delivery. Million-scale data tests/verification are explicitly skipped and no longer required.
+The synthetic tests cover every reference alert in each scenario, including absent target, restart, no traffic, unknown/stale observations, minimum samples, fixed twelve tasks, budget exhaustion, queue pressure/age and delivery ambiguity. Tool semantics follow the [official Prometheus rule-test documentation](https://prometheus.io/docs/prometheus/latest/configuration/unit_testing_rules/). They validate expressions and examples, not an external deployment, reachability or final notification delivery. Million-scale data tests/verification are explicitly skipped and no longer required.
 
 For an alert, check scrape status and the dedicated credentials first, then the fixed task catalog. Distinguish unknown/stale queue data from an empty queue. Follow current management event records for observation, silence, delivery and attempt details; match actual request records and posted wallet evidence when diagnosing business failures. Series-budget exhaustion leaves aggregate request metrics available while new Provider/Source series are rejected for this process.

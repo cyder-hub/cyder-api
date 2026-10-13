@@ -99,6 +99,10 @@ impl DatabaseRuntime {
         &self,
         workload: DatabaseWorkload,
     ) -> Result<AdmissionPermit, PersistenceError> {
+        let read_scope = super::query_read::QueryReadScope::current(self, workload);
+        if let Some(scope) = &read_scope {
+            scope.check(self)?;
+        }
         if self.inner.state.load(Ordering::Acquire) != RUNTIME_OPEN {
             return Err(PersistenceError::ShuttingDown);
         }
@@ -138,7 +142,15 @@ impl DatabaseRuntime {
                 notified.await;
             }
         };
-        let result = tokio::time::timeout(self.inner.queue_wait_timeout, wait).await;
+        let result = if let Some(scope) = read_scope {
+            tokio::select! {
+                biased;
+                ()=scope.cancelled()=>Ok(Err(PersistenceError::OperationDeadlineExceeded{backend:self.backend(),workload})),
+                result=tokio::time::timeout_at(scope.deadline(),wait)=>result,
+            }
+        } else {
+            tokio::time::timeout(self.inner.queue_wait_timeout, wait).await
+        };
         drop(waiter);
         match result {
             Ok(result) => result,

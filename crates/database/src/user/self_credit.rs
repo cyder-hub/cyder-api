@@ -166,11 +166,13 @@ impl UserSelfCreditRepository {
                     let wallet = diesel_async::RunQueryDsl::get_result::<WalletReadRow>(diesel::sql_query(WALLET).bind::<BigInt,_>(user_id), &mut *conn).await.optional()?.ok_or(PersistenceError::NotFound(None))?;
                     let currency = wallet.currency_code.parse().map_err(|_| integrity())?;
                     hook.after_first_read().await;
+                    crate::runtime::query_read::before_statement(conn).await?;
                     let header = diesel_async::RunQueryDsl::first::<CreditReplenishmentPlanRowDb>(
                         credit_replenishment_plan::table.filter(credit_replenishment_plan::dsl::credit_account_id.eq(wallet.id)).select(CreditReplenishmentPlanRowDb::as_select()), &mut *conn,
                     ).await.optional()?;
                     let plan = if let Some(header) = header {
                         let header = header.from_db();
+                        crate::runtime::query_read::before_statement(conn).await?;
                         let version = diesel_async::RunQueryDsl::first::<CreditReplenishmentPlanVersionRowDb>(
                             credit_replenishment_plan_version::table.filter(credit_replenishment_plan_version::dsl::plan_id.eq(header.id)).order(credit_replenishment_plan_version::dsl::version_no.desc()).select(CreditReplenishmentPlanVersionRowDb::as_select()), &mut *conn,
                         ).await?;
@@ -210,6 +212,7 @@ impl UserSelfCreditRepository {
                     }
                     let wallet = diesel_async::RunQueryDsl::get_result::<WalletReadRow>(diesel::sql_query(WALLET).bind::<BigInt,_>(user_id), &mut *conn).await.optional()?.ok_or(PersistenceError::NotFound(None))?;
                     let currency = wallet.currency_code.parse().map_err(|_| integrity())?;
+                    crate::runtime::query_read::before_statement(conn).await?;
                     let mut rows = diesel_async::RunQueryDsl::load::<TransactionReadRow>(diesel::sql_query(
                         "SELECT t.id,t.kind,t.amount_picos,t.created_at,t.manager_operation_id,t.request_record_id,t.replenishment_cycle_id,r.request_id,c.local_cycle_key,c.scheduled_at
                          FROM users u JOIN credit_account a ON a.user_id=u.id JOIN credit_transaction t ON t.credit_account_id=a.id

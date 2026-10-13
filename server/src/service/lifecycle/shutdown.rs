@@ -9,7 +9,6 @@ use super::{
 use crate::service::{
     app_state::AppState,
     artifact::{ArtifactDrainReport, reconciler::ArtifactReconcilerDrainReport},
-    cost_analysis::CostAnalysisDrainReport,
     infra::RequestCleanupDrainReport,
     request_evidence::finalizer::EvidenceFinalizerDrainReport,
 };
@@ -23,24 +22,26 @@ pub(super) enum PersistenceShutdownPhase {
     RequestArtifactDrain,
     RequestEvidenceFinalization,
     RequestRecordDrain,
-    CostAnalysisRebuild,
     OperationsOwners,
     PeriodicWorkers,
+    QueryReads,
     DatabaseRuntime,
+    PerformanceLog,
 }
 
 impl PersistenceShutdownPhase {
     #[cfg(test)]
-    pub(super) const ORDERED: [Self; 9] = [
+    pub(super) const ORDERED: [Self; 10] = [
         Self::RequestCleanup,
         Self::RequestArtifactReconciler,
         Self::RequestArtifactDrain,
         Self::RequestEvidenceFinalization,
         Self::RequestRecordDrain,
-        Self::CostAnalysisRebuild,
         Self::OperationsOwners,
         Self::PeriodicWorkers,
+        Self::QueryReads,
         Self::DatabaseRuntime,
+        Self::PerformanceLog,
     ];
 
     pub(super) const fn as_str(self) -> &'static str {
@@ -50,10 +51,11 @@ impl PersistenceShutdownPhase {
             Self::RequestArtifactDrain => "request_artifact_drain",
             Self::RequestEvidenceFinalization => "request_evidence_finalization",
             Self::RequestRecordDrain => "request_record_drain",
-            Self::CostAnalysisRebuild => "cost_analysis_rebuild",
             Self::OperationsOwners => "operations_owners",
             Self::PeriodicWorkers => "periodic_workers",
+            Self::QueryReads => "query_reads",
             Self::DatabaseRuntime => "database_runtime",
+            Self::PerformanceLog => "performance_log",
         }
     }
 }
@@ -235,23 +237,6 @@ pub(super) async fn run(
         ShutdownPhase::WorkerDependencyStop,
     );
 
-    phase_started(lifecycle, PersistenceShutdownPhase::CostAnalysisRebuild);
-    let cost_analysis = ComponentDrainReport::from(
-        app_state
-            .cost_analysis()
-            .cancel_background_tasks_until(component_deadline(
-                lifecycle,
-                app_state.database().operation_deadline(),
-            ))
-            .await,
-    );
-    phase_completed(
-        lifecycle,
-        PersistenceShutdownPhase::CostAnalysisRebuild,
-        cost_analysis,
-    );
-    report.record(cost_analysis);
-
     phase_started(lifecycle, PersistenceShutdownPhase::OperationsOwners);
     let deadline = lifecycle.clamp_shutdown_deadline(
         Instant::now()
@@ -299,6 +284,23 @@ pub(super) async fn run(
     );
     report.record(workers);
 
+    phase_started(lifecycle, PersistenceShutdownPhase::QueryReads);
+    let reads_complete = app_state
+        .metrics()
+        .drain_query_reads_until(component_deadline(
+            lifecycle,
+            app_state.database().operation_deadline(),
+        ))
+        .await;
+    let reads = ComponentDrainReport {
+        completed: reads_complete,
+        completed_count: usize::from(reads_complete),
+        timed_out: !reads_complete,
+        ..Default::default()
+    };
+    phase_completed(lifecycle, PersistenceShutdownPhase::QueryReads, reads);
+    report.record(reads);
+
     phase_started(lifecycle, PersistenceShutdownPhase::DatabaseRuntime);
     let database = ComponentDrainReport::from(
         app_state
@@ -315,6 +317,23 @@ pub(super) async fn run(
         database,
     );
     report.record(database);
+
+    phase_started(lifecycle, PersistenceShutdownPhase::PerformanceLog);
+    let performance = ComponentDrainReport::from(
+        app_state
+            .performance_log()
+            .close_and_drain_until(component_deadline(
+                lifecycle,
+                app_state.database().operation_deadline(),
+            ))
+            .await,
+    );
+    phase_completed(
+        lifecycle,
+        PersistenceShutdownPhase::PerformanceLog,
+        performance,
+    );
+    report.record(performance);
 
     advance_if_current(
         lifecycle,
@@ -461,9 +480,21 @@ macro_rules! impl_component_report {
 
 impl_component_report!(RequestCleanupDrainReport);
 impl_component_report!(ArtifactReconcilerDrainReport);
-impl_component_report!(CostAnalysisDrainReport);
 impl_component_report!(WorkerDrainReport);
 impl_component_report!(DatabaseDrainReport);
+
+impl From<crate::service::performance_log::PerformanceDrainReport> for ComponentDrainReport {
+    fn from(report: crate::service::performance_log::PerformanceDrainReport) -> Self {
+        Self {
+            completed: report.completed,
+            completed_count: report.completed_count,
+            timed_out: report.timed_out,
+            aborted: report.aborted,
+            unfinished: report.unfinished,
+            gaps: report.gaps,
+        }
+    }
+}
 
 impl From<ArtifactDrainReport> for ComponentDrainReport {
     fn from(report: ArtifactDrainReport) -> Self {

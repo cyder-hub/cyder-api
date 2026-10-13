@@ -6,6 +6,17 @@ jwt_secret: REPLACE_WITH_RANDOM_JWT_SECRET
 db_url: /data/cyder/db/cyder.sqlite
 wallet:
   default_currency: USD # Change to CNY only for new wallets.
+query_read:
+  timeout_seconds: 300
+performance_log:
+  enabled: true
+  slow_request_ms: 1000
+  slow_database_ms: 200
+  rotate_size_mib: 64
+  retention_days: 30
+  max_total_size_mib: 1024
+  queue_capacity: 4096
+  flush_interval_ms: 1000
 request_artifact:
   backend:
     type: LOCAL

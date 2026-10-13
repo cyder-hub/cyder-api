@@ -134,6 +134,10 @@ impl AppLifecycle {
         .clone()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn disable_unstarted_workers_for_test(&self) {
+        self.supervisor.disable_unstarted_workers_for_test();
+    }
     pub(crate) fn task_supervision_snapshot(&self) -> TaskSupervisionSnapshot {
         self.supervisor.snapshot()
     }
@@ -496,10 +500,11 @@ mod tests {
                 "request_artifact_drain",
                 "request_evidence_finalization",
                 "request_record_drain",
-                "cost_analysis_rebuild",
                 "operations_owners",
                 "periodic_workers",
+                "query_reads",
                 "database_runtime",
+                "performance_log",
             ]
         );
     }

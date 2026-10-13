@@ -17,7 +17,6 @@ use cyder_database::{
     query_v2::QueryV2Repository,
     runtime::DatabaseBackendKind,
     startup::StartupDatabaseConnection,
-    statistics::{STATISTICS_SCHEMA_EPOCH, StatisticsIngestOutcome, StatisticsRepository},
     terminal_v19::TerminalRequestInputV19,
     terminal_v20::{TerminalRequestInputV20, TerminalStoreV20},
 };

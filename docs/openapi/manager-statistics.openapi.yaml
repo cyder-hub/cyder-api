@@ -3,7 +3,7 @@ info:
   title: Cyder Manager Home and Usage Statistics API
   version: 1.0.0-operations
   description: >-
-    Rebuildable request, token and three-measure money projections. All dates
+    Read-only retained request, token and three-measure money facts. All dates
     use the server application's IANA timezone; range bounds are UTC milliseconds
     in a half-open [start_ms,end_ms) interval. This is a Manager read API, not
     an external provider invoice or ledger mutation API.
@@ -17,13 +17,9 @@ x-cyder-metrics-authorization:
   reads:
     roles: [admin, manager]
     routes:
-      - { path: /api/admin/metrics/ingest/status, methods: [GET] }
-      - { path: /api/admin/metrics/reconciliation/preview, methods: [POST] }
   commands:
     roles: [admin]
     routes:
-      - { path: /api/admin/metrics/reconciliation/run, methods: [POST] }
-      - { path: /api/admin/metrics/reconciliation/repair, methods: [POST] }
 x-cyder-admin-errors:
   '401': absent, invalid, expired, or revoked access credential
   '403': authenticated User lacks the required operation permission or action approval
@@ -38,8 +34,7 @@ paths:
         all other conditions match the same parent/component as statistics and
         record drilldowns. Items expose only exact decimal id and nullable name,
         with no current configuration, credential, status, expiry or wallet data.
-        Uses the existing shared two-read owner, three-second deadline, one-second
-        cache TTL and 128-key cache. Authorization precedes cache lookup.
+        Uses the shared two-slot/128-waiter read owner and startup-configured absolute budget (300 seconds by default), without query-result caching. Authorization precedes admission.
       requestBody:
         required: true
         content: { application/json: { schema: { $ref: '#/components/schemas/OperationsOptionsRequest' } } }
@@ -72,7 +67,7 @@ paths:
   /api/admin/statistics/home:
     post:
       operationId: getHomeStatistics
-      description: Fixed unfiltered TODAY, explicit view/grouping, default five model rows and VALUATION or COST. Both periods share one permit and repeatable read. Authorization precedes cache; caller cancellation retains the DB owner until it exits.
+      description: Fixed unfiltered TODAY, explicit view/grouping, default five model rows and VALUATION or COST. Both periods share one permit and repeatable read. Authorization precedes admission; caller cancellation retains the DB owner until it exits.
       requestBody:
         required: true
         content: { application/json: { schema: { $ref: '#/components/schemas/HomeRequest' } } }
@@ -84,7 +79,7 @@ paths:
   /api/admin/statistics/usage:
     post:
       operationId: getUsageStatistics
-      description: Absolute or calendar range with independent AND parent/component filters; default 50 model rows, maximum 100. Provider and physical model match the same actual component. Both periods share one permit and repeatable read. Authorization precedes cache; caller cancellation retains the DB owner until it exits.
+      description: Absolute or calendar range with independent AND parent/component filters; default 50 model rows, maximum 100. Provider and physical model match the same actual component. Both periods share one permit and repeatable read. Authorization precedes admission; caller cancellation retains the DB owner until it exits.
       requestBody:
         required: true
         content: { application/json: { schema: { $ref: '#/components/schemas/UsageRequest' } } }
@@ -242,13 +237,11 @@ components:
     OperationsOptions:
       type: object
       additionalProperties: false
-      required: [schema_version, definition, timezone, snapshot_revision, projection, range, kind, total, limit, offset, items]
+      required: [schema_version, definition, timezone, range, kind, total, limit, offset, items]
       properties:
         schema_version: { const: 1 }
         definition: { $ref: '#/components/schemas/OperationsDefinition' }
         timezone: { type: string }
-        snapshot_revision: { type: string }
-        projection: { $ref: '#/components/schemas/OperationsProjection' }
         range: { $ref: '#/components/schemas/Range' }
         kind: { type: string, enum: [PROVIDER, PHYSICAL, PRIMARY, LOGICAL, USER, API_KEY] }
         total: { type: integer, minimum: 0 }
@@ -263,22 +256,6 @@ components:
             properties:
               id: { type: string, pattern: '^[1-9][0-9]*$', maxLength: 19 }
               name: { type: [string, 'null'] }
-    OperationsProjection:
-      type: object
-      additionalProperties: false
-      required: [mode, rebuild_status, schema_epoch, pending_count, awaiting_usd_count, cursor_received_at, cursor_request_record_id, upper_received_at, upper_request_record_id, last_success_at, data_updated_at]
-      properties:
-        mode: { type: string, enum: [BUILDING, LAGGING, READY] }
-        rebuild_status: { type: string }
-        schema_epoch: { type: integer, const: 3 }
-        pending_count: { type: integer, minimum: 0 }
-        awaiting_usd_count: { type: integer, minimum: 0 }
-        cursor_received_at: { type: [integer, 'null'], format: int64 }
-        cursor_request_record_id: { type: [string, 'null'], pattern: '^[1-9][0-9]*$', maxLength: 19 }
-        upper_received_at: { type: [integer, 'null'], format: int64 }
-        upper_request_record_id: { type: [string, 'null'], pattern: '^[1-9][0-9]*$', maxLength: 19 }
-        last_success_at: { type: [integer, 'null'], format: int64 }
-        data_updated_at: { type: [integer, 'null'], format: int64 }
     OperationsOptionsEnvelope:
       type: object
       additionalProperties: false
@@ -460,7 +437,7 @@ components:
     OperationsGapCounts:
       type: object
       additionalProperties: false
-      required: [unpriced, unknown_usage, missing_fx, pending_settlement, uncertain_settlement, pending_projection, unclassified_policy]
+      required: [unpriced, unknown_usage, missing_fx, pending_settlement, uncertain_settlement, unclassified_policy]
       properties:
         unpriced:
           type: integer
@@ -475,9 +452,6 @@ components:
           type: integer
           minimum: 0
         uncertain_settlement:
-          type: integer
-          minimum: 0
-        pending_projection:
           type: integer
           minimum: 0
         unclassified_policy:
@@ -758,40 +732,16 @@ components:
         quality:
           "$ref": "#/components/schemas/OperationsQuality"
       description: "REQUEST counts each parent once and owns all effective leaves. COMPONENT owns matching components and distinct participating parents; grouped parent counts overlap. Wallet totals are null in COMPONENT."
-    OperationsCoverage:
-      type: object
-      additionalProperties: false
-      required: [retained_from_ms, projected_from_ms, projected_through_ms, state, definition]
-      properties:
-        retained_from_ms:
-          type: [integer, "null"]
-          minimum: 0
-        projected_from_ms:
-          type: [integer, "null"]
-          minimum: 0
-        projected_through_ms:
-          type: [integer, "null"]
-          minimum: 0
-        state:
-          type: string
-          enum: [BUILDING, LAGGING, READY]
-        definition:
-          oneOf:
-            - "$ref": "#/components/schemas/OperationsDefinition"
-            - type: "null"
     OperationsPeriod:
       type: object
       additionalProperties: false
-      required: [range, coverage_complete, coverage, projection, totals, trend]
+      required: [range, query_complete, totals, trend]
       properties:
         range:
           "$ref": "#/components/schemas/Range"
-        coverage_complete:
+        query_complete:
           type: boolean
-        coverage:
-          "$ref": "#/components/schemas/OperationsCoverage"
-        projection:
-          "$ref": "#/components/schemas/OperationsProjection"
+          description: Successful query over retained facts; does not claim historical retention or complete monetary evidence.
         totals:
           "$ref": "#/components/schemas/OperationsTotals"
         trend:
@@ -853,7 +803,7 @@ components:
           type: array
           items:
             type: string
-            enum: [PREVIOUS_UNAVAILABLE, RETAINED_HISTORY_MISSING, PROJECTION_MISSING, BUILDING, LAGGING, DEFINITION_UNKNOWN, DEFINITION_MISMATCH]
+            enum: [PREVIOUS_UNAVAILABLE]
         previous_unavailable:
           type: [string, "null"]
           enum: [BEFORE_EPOCH, EMPTY_CALENDAR_PERIOD, null]
@@ -950,7 +900,7 @@ components:
     Page:
       type: object
       additionalProperties: false
-      required: [schema_version, definition, timezone, snapshot_ms, snapshot_revision, view, grouping, metric, filters, granularity, resources, lifetime, current, previous, comparison, models]
+      required: [schema_version, definition, timezone, snapshot_ms, view, grouping, metric, filters, granularity, resources, lifetime, current, previous, comparison, models]
       properties:
         schema_version:
           const: 1
@@ -962,8 +912,6 @@ components:
           type: integer
           format: int64
           minimum: 0
-        snapshot_revision:
-          type: string
         view:
           type: string
           enum: [REQUEST, COMPONENT]
@@ -1025,7 +973,7 @@ components:
               maxItems: 100
               items:
                 "$ref": "#/components/schemas/OperationsModelRow"
-      description: "One same-connection read-only snapshot for both periods, global heads, trends, database model page, frozen names, quality and coverage. Heads are never added from model rows. Resource/lifetime counters are separate unfiltered Dashboard context in this transaction. No legacy entry-relative TTFT DTO."
+      description: "One same-connection read-only snapshot for both periods, global heads, trends, database model page, frozen names, quality and retained facts. Heads are never added from model rows. Resource/lifetime counters are separate unfiltered Dashboard context in this transaction. No legacy entry-relative TTFT DTO."
     Context:
       type: object
       additionalProperties: false

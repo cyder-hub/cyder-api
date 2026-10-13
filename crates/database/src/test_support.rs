@@ -38,6 +38,7 @@ fn historical_statistics_boundary(runtime: &DatabaseRuntime, url: &str) {
         .expect("test fixture migration boundary should be readable")
         .value;
     let historical = match version.as_deref() {
+        Some(v) if v >= crate::bootstrap::facts_only::VERSION => 0,
         Some(v) if v < crate::bootstrap::SELF_STATISTICS_VERSION => 1,
         Some(v) if v < crate::bootstrap::OPERATIONS_STATISTICS_VERSION => 2,
         _ => crate::statistics::STATISTICS_SCHEMA_EPOCH,
@@ -46,7 +47,7 @@ fn historical_statistics_boundary(runtime: &DatabaseRuntime, url: &str) {
     runtime.set_historical_summary_available(
         version
             .as_deref()
-            .is_some_and(|v| v >= crate::bootstrap::statistics_summary::VERSION),
+            .is_some_and(|v| v == crate::bootstrap::statistics_summary::VERSION),
     );
 }
 
@@ -88,6 +89,11 @@ struct PostgresIdentityRow {
 }
 
 impl TestDatabase {
+    /// Exact approved retirement whitelist for upgrade preservation assertions.
+    pub fn is_retired_derived_table_for_test(name: &str) -> bool {
+        crate::bootstrap::facts_only::is_retired_table(name)
+    }
+
     pub fn apply_candidate_user_login(
         &self,
         currency: cyder_domain::credit::AccountCurrency,
@@ -367,6 +373,32 @@ impl TestDatabase {
                 let mut connection =
                     PgConnection::establish(self.database_url()).map_err(|e| e.to_string())?;
                 crate::bootstrap::run_postgres_notifications_boundary_for_test(
+                    &mut connection,
+                    self.runtime().id_generator(),
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        self.refresh_statistics_schema_boundary();
+        Ok(())
+    }
+
+    /// Frozen historical26 boundary for upgrade preservation tests.
+    pub fn upgrade_to_summary_boundary_for_test(&self) -> Result<(), String> {
+        match self.backend() {
+            DatabaseBackendKind::Sqlite => {
+                let mut connection =
+                    SqliteConnection::establish(self.database_url()).map_err(|e| e.to_string())?;
+                crate::bootstrap::run_sqlite_summary_boundary_for_test(
+                    &mut connection,
+                    self.runtime().id_generator(),
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            DatabaseBackendKind::Postgres => {
+                let mut connection =
+                    PgConnection::establish(self.database_url()).map_err(|e| e.to_string())?;
+                crate::bootstrap::run_postgres_summary_boundary_for_test(
                     &mut connection,
                     self.runtime().id_generator(),
                 )

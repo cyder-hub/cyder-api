@@ -15,6 +15,7 @@ import type {
   UserTotpStatus,
 } from "./types";
 import { createAuthSessionActions } from "./authSession";
+import { configurePerformanceClient } from "./performance.ts";
 import { createAuthCoordination } from "./authCoordination";
 import { navigateForSubject, navigateToManagerLogin, registerAuthRecovery } from "./authRuntime";
 import {
@@ -218,6 +219,7 @@ const authSession = createAuthSessionActions({
   announceSessionChanged: () => coordination?.announceSessionChanged(),
   announceSessionRevoked: () => coordination?.announceSessionRevoked(),
   onSessionRevoked: navigateToManagerLogin,
+  onPerformanceSettings: configurePerformanceClient,
   onSubjectInstalled: (subject, changed) => {
     if (changed) navigateForSubject(subject);
   },

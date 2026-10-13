@@ -91,6 +91,7 @@ struct ReauthRequest {
 struct AuthenticatedResponse {
     access_token: String,
     subject: UserMeView,
+    performance_log: crate::service::performance_log::client::ClientSettings,
 }
 
 #[derive(Serialize)]
@@ -99,6 +100,7 @@ enum PasswordLoginResponse {
     Authenticated {
         access_token: String,
         subject: UserMeView,
+        performance_log: crate::service::performance_log::client::ClientSettings,
     },
     TotpRequired {
         login_challenge: String,
@@ -181,6 +183,16 @@ pub(crate) fn self_account_error(
             StatusCode::SERVICE_UNAVAILABLE,
             1425,
             "self account unavailable",
+        ),
+        SelfAccountError::QueryBusy => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            1425,
+            "personal query capacity exceeded",
+        ),
+        SelfAccountError::QueryTimeout => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            1425,
+            "personal query timed out",
         ),
     };
     self_query_error(status, code, message)
@@ -334,6 +346,7 @@ pub(crate) async fn authenticated_response(
         HttpResult::new(AuthenticatedResponse {
             access_token: tokens.access_token,
             subject,
+            performance_log: state.performance_log().client_settings(),
         })
         .into_response(),
     );
@@ -389,6 +402,7 @@ async fn login_password(
                 HttpResult::new(PasswordLoginResponse::Authenticated {
                     access_token: tokens.access_token,
                     subject,
+                    performance_log: state.performance_log().client_settings(),
                 })
                 .into_response(),
             );
@@ -661,6 +675,7 @@ async fn totp_setup_confirm(
             let mut response = no_store(HttpResult::new(json!({
                 "access_token": result.tokens.access_token,
                 "subject": subject,
+                "performance_log": state.performance_log().client_settings(),
                 "recovery_codes": result.recovery_codes.iter().map(|code| code.expose()).collect::<Vec<_>>()
             })).into_response());
             set_cookie(&state, &mut response, Some(&result.tokens.mediator_token));

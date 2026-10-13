@@ -15,7 +15,7 @@ chrono = { workspace = true }
 chrono-tz = { workspace = true }
 cyder-domain = { workspace = true }
 cyder-tools = { version = "0.1.2", features = ["auth"] }
-diesel = { version = "2.3.12", features = ["postgres", "returning_clauses_for_sqlite_3_35", "sqlite", "serde_json", "64-column-tables"] }
+diesel = { version = "2.3.12", features = ["postgres", "returning_clauses_for_sqlite_3_35", "sqlite", "serde_json"] }
 diesel-async = { version = "0.9.2", features = ["postgres", "sqlite", "bb8"] }
 diesel-derive-enum = { version = "3.0.0-beta.1", features = ["postgres", "sqlite"] }
 diesel_migrations = "2.3.1"
@@ -46,14 +46,6 @@ path = "tests/pre1_operation_audit.rs"
 [[test]]
 name = "pre1_self_credit"
 path = "tests/pre1_self_credit.rs"
-
-[[test]]
-name = "pre1_self_statistics"
-path = "tests/pre1_self_statistics.rs"
-
-[[test]]
-name = "pre1_self_statistics_performance"
-path = "tests/pre1_self_statistics_performance.rs"
 
 [[test]]
 name = "pre1_model_management"
@@ -116,26 +108,6 @@ name = "usd_amount_kind_migration"
 path = "tests/usd_amount_kind_migration.rs"
 
 [[test]]
-name = "home_usage_accounting"
-path = "tests/home_usage_accounting.rs"
-
-[[test]]
-name = "statistics_recovery"
-path = "tests/statistics_recovery.rs"
-
-[[test]]
-name = "statistics_context"
-path = "tests/statistics_context.rs"
-
-[[test]]
-name = "statistics_snapshot"
-path = "tests/statistics_snapshot.rs"
-
-[[test]]
-name = "statistics_performance"
-path = "tests/statistics_performance.rs"
-
-[[test]]
 name = "user_foundation_baseline"
 path = "tests/user_foundation_baseline.rs"
 
@@ -154,10 +126,6 @@ path = "tests/user_foundation_terminal.rs"
 [[test]]
 name = "user_foundation_replenishment"
 path = "tests/user_foundation_replenishment.rs"
-
-[[test]]
-name = "user_foundation_statistics"
-path = "tests/user_foundation_statistics.rs"
 
 [[test]]
 name = "user_foundation_startup"
@@ -220,17 +188,33 @@ name = "pre1_user_roles"
 path = "tests/pre1_user_roles.rs"
 
 [[test]]
-name = "pre1_operations_statistics"
-path = "tests/pre1_operations_statistics.rs"
-
-[[test]]
-name = "pre1_operations_statistics_optimization"
-path = "tests/pre1_operations_statistics_optimization.rs"
-
-[[test]]
-name = "pre1_operations_statistics_performance"
-path = "tests/pre1_operations_statistics_performance.rs"
-
-[[test]]
 name = "pre1_operations_notifications"
 path = "tests/pre1_operations_notifications.rs"
+
+[[test]]
+name = "facts_only_baseline"
+path = "tests/facts_only_baseline.rs"
+
+[[test]]
+name = "facts_atomic_usd"
+path = "tests/facts_atomic_usd.rs"
+
+[[test]]
+name = "facts_read_foundation"
+path = "tests/facts_read_foundation.rs"
+
+[[test]]
+name = "facts_management"
+path = "tests/facts_management.rs"
+
+[[test]]
+name = "facts_personal"
+path = "tests/facts_personal.rs"
+
+[[test]]
+name = "facts_only_migration"
+path = "tests/facts_only_migration.rs"
+
+[[test]]
+name = "facts_records"
+path = "tests/facts_records.rs"

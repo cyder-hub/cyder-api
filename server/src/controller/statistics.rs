@@ -186,18 +186,18 @@ fn configured_timezone(app_state: &AppState) -> Result<StatisticsTimezone, Manag
 }
 
 fn operations_error(error: OperationsQueryError) -> Response {
-    use crate::service::metrics::query_cache::StatisticsQueryCacheError;
+    use crate::service::query_read::QueryReadError;
     match error {
         OperationsQueryError::Invalid(message) => ManagerApiError::ParamInvalid(Some(message)).into_response(),
         OperationsQueryError::DefinitionConflict(definition) => (
             StatusCode::CONFLICT,
             Json(serde_json::json!({"code":1260,"symbol":"STATISTICS_DEFINITION_CONFLICT","msg":"statistics definition changed; refresh the query context","definition":definition})),
         ).into_response(),
-        OperationsQueryError::Cache(StatisticsQueryCacheError::Timeout) => ManagerApiError::DatabaseFatal(Some("statistics query timed out".into())).into_response(),
-        OperationsQueryError::Cache(StatisticsQueryCacheError::Busy) => (
+        OperationsQueryError::Read(QueryReadError::Timeout) => ManagerApiError::DatabaseFatal(Some("statistics query timed out".into())).into_response(),
+        OperationsQueryError::Read(QueryReadError::Busy) => (
             StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({"code":1002,"message":"statistics query capacity exceeded"})),
         ).into_response(),
-        OperationsQueryError::Cache(StatisticsQueryCacheError::Backend(message)) => ManagerApiError::DatabaseFatal(Some(message)).into_response(),
+        OperationsQueryError::Read(QueryReadError::Backend(message)) => ManagerApiError::DatabaseFatal(Some(message)).into_response(),
     }
 }
 
@@ -536,8 +536,8 @@ mod tests {
                 0
             );
             assert!(data["current"]["totals"]["quality"]["ttft"]["p99"].is_null());
-            assert_eq!(data["current"]["projection"]["mode"], "BUILDING");
-            assert!(data["current"]["projection"]["data_updated_at"].is_null());
+            assert!(data["current"].get("projection").is_none());
+            assert_eq!(data["current"]["query_complete"], true);
             assert!(
                 data["current"]["trend"].as_array().unwrap().len()
                     + data["previous"]["trend"].as_array().unwrap().len()
@@ -600,24 +600,6 @@ mod tests {
         database.execute_batch(fixture).await.unwrap();
         database.execute_batch("INSERT INTO credit_account(id,api_key_id,currency_code,status,revision,created_at,updated_at) VALUES(500,50,'USD','OPEN',0,1,1); INSERT INTO credit_balance_projection(credit_account_id,revision,available_amount_picos,consumed_amount_picos,unknown_exposure_count,updated_at) VALUES(500,0,0,0,0,1);").await.unwrap();
         upgrade_to_user_schema(database);
-        for id in [1001, 1002, 1003] {
-            StatisticsRepository::ingest_request_participation(database, id, 130_000 + id)
-                .await
-                .unwrap();
-            StatisticsRepository::ingest_usage(database, id, 130_000 + id)
-                .await
-                .unwrap();
-        }
-        for id in [1001, 1002] {
-            StatisticsRepository::ingest_money_source(
-                database,
-                id,
-                cyder_database::statistics::StatisticsMoneyKind::Valuation,
-                131_000 + id,
-            )
-            .await
-            .unwrap();
-        }
         let usd = "INSERT INTO cost_usd_fact(request_record_id,schema_version,source_coverage,usd_amount_picos,input_fingerprint,canonical_sha256,capture_source,created_at,amount_kind) VALUES (1001,2,'PARTIAL',100,X'41',X'51','BACKFILL',132001,'VALUATION'),(1002,2,'COMPLETE',200,X'42',X'52','BACKFILL',132002,'VALUATION'); INSERT INTO cost_usd_component(request_record_id,component_ordinal,source_currency_code,source_amount_picos,usd_amount_picos,missing_reason,amount_kind) VALUES (1001,0,'USD',100,100,NULL,'VALUATION'),(1001,1,'EUR',NULL,NULL,'AMOUNT_UNKNOWN','VALUATION'),(1002,0,'EUR',200,200,NULL,'VALUATION');";
         let mut usd = usd.to_owned();
         for byte in ["41", "51", "42", "52"] {
@@ -631,23 +613,31 @@ mod tests {
             })
             .await
             .unwrap();
-        for id in [1001, 1002] {
-            StatisticsRepository::ingest_money_usd(
-                database,
-                id,
-                cyder_database::statistics::StatisticsMoneyKind::Valuation,
-                133_000 + id,
-            )
-            .await
-            .unwrap();
-        }
 
         use cyder_domain::statistics::operations::*;
         let app_state = create_test_app_state(database.clone()).await;
-        assert_eq!(app_state.metrics().tick_statistics_worker().await.failed, 0);
-        let sources = StatisticsRepository::prepare_operations_projection_batch(
+        use cyder_database::statistics::facts::{FactReadPlan, StatisticsFacts};
+        let selection = OperationsSelection {
+            view: OperationsView::Request,
+            grouping: OperationsGrouping::Physical,
+            money_metric: OperationsMoneyMetric::Valuation,
+            filters: Default::default(),
+        };
+        let sources = StatisticsFacts::fold(
             database,
-            vec![1001, 1002, 1003],
+            FactReadPlan::ranges(
+                selection,
+                vec![cyder_domain::statistics::StatisticsRange {
+                    start_ms: 0,
+                    end_ms: 300_000,
+                }],
+            )
+            .unwrap(),
+            vec![],
+            |rows, source| {
+                rows.push(source);
+                Ok(())
+            },
         )
         .await
         .unwrap();

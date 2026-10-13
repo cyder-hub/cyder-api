@@ -205,8 +205,12 @@ retired execution identities.
 
 ## Durable operations and external monitoring
 
-The current product has 13 supervised tasks. `ops_event_evaluation` and `ops_notification_delivery` are always-resident DEGRADABLE owners in addition to the eleven pre-existing owners. They evaluate retained request/financial facts and current runtime observations; they never call models as probes. Unknown, stale, no-samples, disabled, silenced and restarted observations do not establish recovery. See [operations notifications](operations-notifications.md).
+The current product has 12 supervised tasks. `ops_event_evaluation` and `ops_notification_delivery` are always-resident DEGRADABLE owners alongside the retained execution/runtime owners and `performance_log_writer`. They evaluate retained request/financial facts and current runtime observations; they never call models as probes. Unknown, stale, no-samples, disabled, silenced and restarted observations do not establish recovery. See [operations notifications](operations-notifications.md).
 
 Use the management operation-record page for durable Actor/target/phase history and the operations event/delivery pages for lifecycle, admission and attempt results. A known commit is not a synchronized cache receipt; READ_STARTED is not complete client receipt; SMTP acceptance is not recipient receipt. Current business permissions still restrict these reads.
 
 The [Prometheus contract](prometheus-metrics.md) and [Grafana/Prometheus assets](../deploy/observability/README.md) expose current-process low-cardinality observations. They never replay persistent history. An external monitor can observe a missing scrape while the gateway cannot send its own notification; scrape failure alone cannot prove whether the process, network or credentials failed. Assets are validated static examples and do not deploy an external system or add a new product probe.
+
+## Persistent performance observations
+
+Default-enabled bounded JSONL files persist under `<data-dir>/logs/performance` and include server, database and authenticated browser timing. The admin settings page exposes collection/loss status and UTC-range `.jsonl.gz` export. Queue, rotation, retention and export limits are startup-only; no performance table is created. See [performance logs](performance-logs.md) for fields, loss semantics and export interpretation.

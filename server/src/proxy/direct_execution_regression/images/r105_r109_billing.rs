@@ -219,13 +219,6 @@ async fn r105_r109_host_and_tool_keep_separate_rated_components() {
             before.projection.consumed_amount_picos + 5
         );
         assert_eq!(upstream.requests().await.len(), 1);
-        let pending = StatisticsRepository::pending_items(fixture.database(), 5_000)
-            .await
-            .unwrap();
-        if !pending.is_empty() {
-            let result = fixture.app_state.metrics().tick_statistics_worker().await;
-            assert_eq!(result.failed, 0);
-        }
         let end_ms = chrono::Utc::now().timestamp_millis();
         let tokens = fixture
             .app_state

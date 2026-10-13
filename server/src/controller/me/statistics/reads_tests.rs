@@ -14,7 +14,7 @@ use cyder_database::{
     TestDatabase,
     api_key::ApiKeyIssuance,
     startup::StartupDatabaseConnection,
-    statistics::{StatisticsIngestOutcome, StatisticsRepository},
+    statistics::StatisticsRepository,
     terminal_v19::TerminalRequestInputV19,
     terminal_v20::{TerminalRequestInputV20, TerminalStoreV20},
     user::{CreateUserKeyInput, UserKeyRepository, UserKeySnapshot},
@@ -207,31 +207,8 @@ async fn verify(database: &TestDatabase) {
     )
     .await;
     assert_eq!(initial.0, StatusCode::OK, "{initial:?}");
-    assert_eq!(initial.1["data"]["projection"]["coverage_complete"], false);
+    assert_eq!(initial.1["data"]["query_complete"], true);
     assert!(initial.1["data"]["totals"]["wallet"]["complete_debit_picos"].is_null());
-    for _ in 0..5 {
-        StatisticsRepository::scan_rebuild_batch(database, 500, at + 100)
-            .await
-            .unwrap();
-        for item in StatisticsRepository::pending_items(database, 500)
-            .await
-            .unwrap()
-        {
-            assert_ne!(
-                StatisticsRepository::ingest_pending_item(database, &item, at + 100)
-                    .await
-                    .unwrap(),
-                StatisticsIngestOutcome::Pending
-            );
-        }
-        StatisticsRepository::complete_rebuild_if_drained(database, at + 100)
-            .await
-            .unwrap();
-    }
-    state.metrics().start_statistics_rebuild().await.unwrap();
-    for _ in 0..5 {
-        state.metrics().tick_statistics_worker().await;
-    }
     for (access, subject, key) in &users {
         let response = send(
             &router,
@@ -260,7 +237,7 @@ async fn verify(database: &TestDatabase) {
         assert_eq!(view["totals"]["wallet"]["unknown_requests"], 1);
         assert_eq!(view["physical"]["items"][0]["kind"], "UNKNOWN");
         assert_eq!(view["logical"]["items"][0]["kind"], "UNKNOWN");
-        assert_eq!(view["projection"]["coverage_complete"], true);
+        assert_eq!(view["query_complete"], true);
         for forbidden in [
             "credential_epoch",
             "cursor_received_at",
@@ -371,7 +348,7 @@ async fn verify(database: &TestDatabase) {
                 .await
                 .0,
             StatusCode::UNAUTHORIZED,
-            "logout must be checked before a warm cache"
+            "logout must be checked before read admission"
         );
     }
     state.shutdown_persistence().await;

@@ -20,7 +20,7 @@ paths:
     get:
       operationId: getSystemOverview
       description: Returns database resource counts, runtime-backend status, and one current-process supervised-task snapshot. Query parameters are rejected.
-      x-cyder-error-codes: [0, 1001, 1100, 1410, 1411, 1414]
+      x-cyder-error-codes: [0, 1001, 1002, 1100, 1410, 1411, 1414]
       responses:
         "200": { $ref: "#/components/responses/SystemOverviewSuccess" }
         "400": { $ref: "#/components/responses/ManagerError" }
@@ -30,14 +30,39 @@ paths:
   /api/admin/system/dashboard:
     get:
       operationId: getSystemDashboard
-      description: Returns the existing all-or-nothing operational dashboard and the same supervised-task projection. Query parameters are rejected.
-      x-cyder-error-codes: [0, 1001, 1100, 1410, 1411, 1414]
+      description: Database resource counts, today's request counts and Provider history share one read-only transaction. Runtime status, Transform diagnostics and supervision retain their current-process contracts. Query parameters are rejected.
+      x-cyder-error-codes: [0, 1001, 1002, 1100, 1410, 1411, 1414]
       responses:
         "200": { $ref: "#/components/responses/SystemDashboardSuccess" }
         "400": { $ref: "#/components/responses/ManagerError" }
         "401": { $ref: "#/components/responses/ManagerError" }
         "500": { $ref: "#/components/responses/ManagerError" }
         "503": { $ref: "#/components/responses/ManagerError" }
+  /api/admin/system/usage_stats:
+    get:
+      operationId: getSystemUsageStats
+      description: Retained usage quantities by the original six dimensions, including non-chargeable roles. Exact known totals are decimal strings. An epoch-zero start reads all retained history before the cutoff. No projection status or implicit writes.
+      parameters:
+        - { name: start_time, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+        - { name: end_time, in: query, schema: { type: integer, minimum: 0 }, description: Exclusive UTC millisecond cutoff; defaults to current time. Nonzero starts retain the 1827-day range limit. }
+      responses:
+        '200':
+          description: Complete query over retained facts; missing quantities remain unknown.
+          headers: { Cache-Control: { $ref: '#/components/headers/NoStore' } }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [code, data]
+                properties:
+                  code: { type: integer, const: 0 }
+                  data: { type: array, maxItems: 1080, items: { $ref: '#/components/schemas/UsageMetric' } }
+        '400': { $ref: '#/components/responses/ManagerError' }
+        '401': { $ref: '#/components/responses/ManagerError' }
+        '403': { $ref: '#/components/responses/ManagerError' }
+        '500': { $ref: '#/components/responses/ManagerError' }
+        '503': { $ref: '#/components/responses/ManagerError' }
 components:
   securitySchemes:
     managerAccessToken:
@@ -71,6 +96,22 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorEnvelope" }
   schemas:
+    UsageMetric:
+      type: object
+      additionalProperties: false
+      required: [measure, direction, modality, cache_kind, purpose, accounting_scope, known_quantity_sum, known_count, unknown_count, partial_fact_count, non_final_fact_count]
+      properties:
+        measure: { type: string, enum: [TOKEN, IMAGE] }
+        direction: { type: string, enum: [INPUT, OUTPUT, TOTAL] }
+        modality: { type: string, enum: [TEXT, IMAGE, ALL] }
+        cache_kind: { type: string, enum: [NOT_APPLICABLE, UNCACHED, READ, WRITE, AGGREGATE] }
+        purpose: { type: string, enum: [STANDARD, REASONING, REFERENCE_IMAGE, MASK_IMAGE, FINAL_IMAGE, PROVIDER_TOTAL] }
+        accounting_scope: { type: string, enum: [COMPONENT, INVOCATION] }
+        known_quantity_sum: { type: string, pattern: '^(0|[1-9][0-9]*)$', maxLength: 39 }
+        known_count: { $ref: '#/components/schemas/NonNegativeCount' }
+        unknown_count: { $ref: '#/components/schemas/NonNegativeCount' }
+        partial_fact_count: { $ref: '#/components/schemas/NonNegativeCount' }
+        non_final_fact_count: { $ref: '#/components/schemas/NonNegativeCount' }
     SystemOverviewEnvelope:
       type: object
       additionalProperties: false

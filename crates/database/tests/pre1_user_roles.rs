@@ -207,8 +207,8 @@ async fn upgrade(db: &TestDatabase, steps: usize) {
     }
     let before = graph(db);
     drop(start(db).unwrap());
-    assert_eq!(previous::markers(db).len(), 26);
-    assert_eq!(previous::markers(db).last().unwrap(), "20261008100000");
+    assert_eq!(previous::markers(db).len(), 27);
+    assert_eq!(previous::markers(db).last().unwrap(), "20261012090000");
     let after = graph(db);
     // Older origins introduce new columns and a migrated admin; the 20-step
     // origin must preserve every original table, column, row and binary byte.
@@ -218,7 +218,7 @@ async fn upgrade(db: &TestDatabase, steps: usize) {
                 graph
                     .iter()
                     .filter(|(table, _)| {
-                        !table.starts_with("statistics_")
+                        !cyder_database::TestDatabase::is_retired_derived_table_for_test(table)
                             && !["operation_audit", "operation_audit_stage"]
                                 .contains(&table.as_str())
                     })
@@ -283,7 +283,7 @@ async fn upgrade(db: &TestDatabase, steps: usize) {
         );
     } else {
         for (table, snapshot) in &before {
-            if table.starts_with("statistics_") {
+            if cyder_database::TestDatabase::is_retired_derived_table_for_test(table) {
                 continue;
             }
             if [
@@ -339,7 +339,7 @@ async fn migration_rollback(db: &TestDatabase) {
     .await
     .unwrap();
     drop(start(db).unwrap());
-    assert_eq!(previous::markers(db).len(), 26);
+    assert_eq!(previous::markers(db).len(), 27);
 }
 async fn constraints(db: &TestDatabase) {
     current(db).await;
@@ -679,7 +679,7 @@ async fn sqlite_supported_origins_upgrade_preserves_history() {
     }
     let db = TestDatabase::new_sqlite_default("role-empty.sqlite").await;
     drop(start(&db).unwrap());
-    assert_eq!(previous::markers(&db).len(), 26);
+    assert_eq!(previous::markers(&db).len(), 27);
     db.runtime().close_and_drain().await;
 }
 macro_rules! sqlite_case {
@@ -715,7 +715,7 @@ async fn postgres17_supported_origins_upgrade_preserves_history() {
     TestDatabase::reset_dedicated_postgres17_schema(&url, PG_DB, "postgres");
     let db = TestDatabase::new_postgres(&url).await;
     drop(start(&db).unwrap());
-    assert_eq!(previous::markers(&db).len(), 26);
+    assert_eq!(previous::markers(&db).len(), 27);
     db.runtime().close_and_drain().await;
 }
 macro_rules! postgres_case {

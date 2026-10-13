@@ -1,0 +1,27 @@
+{
+  "phase": "first",
+  "migration_count": 27,
+  "business_tables": 85,
+  "retained_tables_exact_before_login": 85,
+  "ready": true,
+  "personal_facts_read": true,
+  "boot_id": "0d90d238-816b-49e5-8476-b82c25189964",
+  "instance_id": "249bd6c4-93a5-4a32-b4ca-6af1bfb8ce48",
+  "source_files": 2,
+  "export_bytes": 42319,
+  "export_complete": true,
+  "retained_original_events_exact": 1167,
+  "boot_ids_in_export": [
+    "0d90d238-816b-49e5-8476-b82c25189964"
+  ],
+  "temporary_files_cleared": true,
+  "collector_losses": {
+    "after_close": 0,
+    "byte_limit": 0,
+    "invalid_event": 0,
+    "io_unconfirmed": 0,
+    "queue_full": 0,
+    "shutdown_unconfirmed": 0
+  },
+  "source_events": 1167
+}

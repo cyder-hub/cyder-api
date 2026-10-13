@@ -46,12 +46,11 @@ export interface StatisticsQueryDependencies {
   now(): number;
   isVisible(): boolean;
   subscribeVisibility(listener: () => void): () => void;
-  setInterval(listener: () => void, intervalMs: number): unknown;
-  clearInterval(handle: unknown): void;
   fetchContext(signal: AbortSignal): Promise<StatisticsContext>;
   resolveRange(payload: StatisticsResolveRequest, signal: AbortSignal): Promise<StatisticsResolvedRange>;
-  queryHome(input:OperationsHomeRequest, signal: AbortSignal): Promise<StatisticsPage>;
-  queryUsage(payload: StatisticsUsageRequest, signal: AbortSignal): Promise<StatisticsPage>;
+  queryHome(input:OperationsHomeRequest, signal: AbortSignal, parent?:string): Promise<StatisticsPage>;
+  queryUsage(payload: StatisticsUsageRequest, signal: AbortSignal, parent?:string): Promise<StatisticsPage>;
+  beginMeasurement?(): { parent_id: string; ready():void; finish(outcome:"SUCCESS"|"FAILURE"|"CANCELLED"):void } | null;
   onAppliedChange?(selection: StatisticsSelection): void;
 }
 
@@ -204,10 +203,6 @@ function isAbort(error: unknown): boolean {
   return value.name === "AbortError" || value.name === "CanceledError" || value.code === "ERR_CANCELED";
 }
 
-function shouldPoll(page: StatisticsPageKind, time: StatisticsTimeSelection): boolean {
-  return page === "HOME" || (time.kind === "PRESET" && time.preset !== "YESTERDAY" && time.preset !== "LAST_MONTH");
-}
-
 export function createStatisticsQueryState(
   page: StatisticsPageKind,
   dependencies: StatisticsQueryDependencies,
@@ -215,8 +210,8 @@ export function createStatisticsQueryState(
 ) {
   const listeners = new Set<(snapshot: StatisticsQuerySnapshot) => void>();
   let mounted = false;
+  let hasStarted = false;
   let visibilityUnsubscribe: (() => void) | null = null;
-  let interval: unknown = null;
   let active: { signature: string; controller: AbortController; promise: Promise<void> } | null = null;
   let applyController: AbortController | null = null;
   let generation = 0;
@@ -252,20 +247,25 @@ export function createStatisticsQueryState(
   };
   const notifyApplied = () => dependencies.onAppliedChange?.(cloneSelection(state.applied));
 
-  async function refresh(force = false): Promise<void> {
+  async function refresh(): Promise<void> {
     if (!mounted || !dependencies.isVisible()) return;
+    hasStarted=true;
     const signature = JSON.stringify(state.applied);
-    if (active && active.signature === signature && !force) return active.promise;
+    if (active && active.signature === signature) return active.promise;
     if (active) abortActive();
     const controller = new AbortController();
     const currentGeneration = ++generation;
+    const owned={signature,controller,promise:Promise.resolve()};
+    active=owned;
     state.lastStartedAt = dependencies.now();
     state.error = null;
     state.fieldErrors = [];
-    state.refreshing = state.data !== null;
+    state.refreshing = true;
     if (state.data === null) state.phase = "LOADING";
     publish();
     const promise = (async () => {
+      let measurement: ReturnType<NonNullable<StatisticsQueryDependencies["beginMeasurement"]>> = null;
+      let outcome: "SUCCESS"|"FAILURE"|"CANCELLED" = "CANCELLED";
       try {
         if (!state.context) {
           const context = await dependencies.fetchContext(controller.signal);
@@ -278,9 +278,10 @@ export function createStatisticsQueryState(
         }
         let resolved: StatisticsResolvedRange | null = null;
         let data: StatisticsPage;
+        measurement = dependencies.beginMeasurement?.() ?? null;
         if (page === "HOME") {
           const metric = state.applied.metric === "COST" ? "COST" : "VALUATION";
-          data = await dependencies.queryHome({metric,view:state.applied.view,grouping:state.applied.grouping,model_page:state.applied.modelPage,order:state.applied.order,expected_definition:state.context?.operations_definition}, controller.signal);
+          data = await dependencies.queryHome({metric,view:state.applied.view,grouping:state.applied.grouping,model_page:state.applied.modelPage,order:state.applied.order,expected_definition:state.context?.operations_definition}, controller.signal,measurement?.parent_id);
         } else {
           const time=state.applied.time;
           if(time.kind==="CUSTOM") resolved=fixedRange ?? await dependencies.resolveRange(time,controller.signal);
@@ -290,9 +291,10 @@ export function createStatisticsQueryState(
             filters:{...state.applied.filters},metric:state.applied.metric,
             view:state.applied.view,grouping:state.applied.grouping,model_page:{...state.applied.modelPage},order:state.applied.order,
             expected_definition:state.context?.operations_definition,
-          },controller.signal);
+          },controller.signal,measurement?.parent_id);
         }
         if (currentGeneration !== generation || controller.signal.aborted) return;
+        measurement?.ready();
         state.data = data;
         state.resolved = {
           timezone: data.timezone,
@@ -303,8 +305,10 @@ export function createStatisticsQueryState(
         };
         state.phase = "READY";
         state.error = null;
+        outcome = "SUCCESS";
       } catch (error) {
         if (currentGeneration !== generation || controller.signal.aborted || isAbort(error)) return;
+        outcome = "FAILURE";
         state.phase = "ERROR";
         state.error = errorMessage(error);
         state.fieldErrors = fieldErrors(error);
@@ -318,9 +322,10 @@ export function createStatisticsQueryState(
           state.refreshing = false;
           publish();
         }
+        measurement?.finish(outcome);
       }
     })();
-    active = { signature, controller, promise };
+    owned.promise = promise;
     return promise;
   }
 
@@ -405,7 +410,7 @@ export function createStatisticsQueryState(
       return;
     }
     publish();
-    void refresh(true);
+    if(!hasStarted)void refresh();
   }
 
   function start() {
@@ -413,9 +418,6 @@ export function createStatisticsQueryState(
     mounted = true;
     state.visible = dependencies.isVisible();
     visibilityUnsubscribe = dependencies.subscribeVisibility(visibilityChanged);
-    interval = dependencies.setInterval(() => {
-      if (shouldPoll(page, state.applied.time)) void refresh();
-    }, 5_000);
     void refresh();
   }
 
@@ -427,8 +429,6 @@ export function createStatisticsQueryState(
     applyController = null;
     visibilityUnsubscribe?.();
     visibilityUnsubscribe = null;
-    if (interval != null) dependencies.clearInterval(interval);
-    interval = null;
     publish();
   }
 

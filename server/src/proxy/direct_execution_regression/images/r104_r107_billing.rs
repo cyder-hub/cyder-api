@@ -251,7 +251,7 @@ async fn quantity_of(
                 && row.cache_kind == enum_text(&key.cache)
                 && row.purpose == enum_text(&key.purpose)
         })
-        .and_then(|row| row.quantity)
+        .and_then(|row| row.quantity.as_deref().map(|v| v.parse::<i64>().unwrap()))
 }
 
 #[tokio::test]
@@ -526,13 +526,6 @@ async fn r104_r107_openrouter_token_and_image_operations_settle_exact_amounts() 
     );
     assert_eq!(after.projection.unknown_exposure_count, 0);
 
-    let pending = StatisticsRepository::pending_items(fixture.database(), 5_000)
-        .await
-        .unwrap();
-    if !pending.is_empty() {
-        let result = fixture.app_state.metrics().tick_statistics_worker().await;
-        assert_eq!(result.failed, 0);
-    }
     let end_ms = chrono::Utc::now().timestamp_millis();
     let tokens = fixture
         .app_state

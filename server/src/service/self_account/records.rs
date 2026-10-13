@@ -64,11 +64,11 @@ pub(crate) struct SelfRecordSummary {
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct SelfRecordUsage {
     pub completeness: Option<String>,
-    pub known_input_tokens: Option<i64>,
-    pub known_cache_read_input_tokens: Option<i64>,
-    pub known_output_tokens: Option<i64>,
-    pub known_input_images: Option<i64>,
-    pub known_output_images: Option<i64>,
+    pub known_input_tokens: Option<String>,
+    pub known_cache_read_input_tokens: Option<String>,
+    pub known_output_tokens: Option<String>,
+    pub known_input_images: Option<String>,
+    pub known_output_images: Option<String>,
     pub unknown_quantity_count: Option<i64>,
 }
 
@@ -97,7 +97,7 @@ pub(crate) struct SelfUsageQuantity {
     pub cache_kind: String,
     pub purpose: String,
     pub availability: String,
-    pub quantity: Option<i64>,
+    pub quantity: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]

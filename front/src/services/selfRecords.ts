@@ -4,8 +4,8 @@ import type { SelfRecordFilters } from "@/pages/account-record/recordState";
 
 const BASE = "/api/me/request-records";
 
-export function listSelfRecords(filters: SelfRecordFilters, cursor: string | null, signal?: AbortSignal): Promise<SelfRecordPage> {
-  return request.get(BASE, { params: { ...filters, cursor, limit: 20 }, signal });
+export function listSelfRecords(filters: SelfRecordFilters, cursor: string | null, signal?: AbortSignal,parent?:string): Promise<SelfRecordPage> {
+  return request.get(BASE, { params: { ...filters, cursor, limit: 20 }, signal,_cyderPerformanceParent:parent });
 }
 
 export function listSelfRecordOptions(search: string, offset: number, signal?: AbortSignal): Promise<SelfRecordOptions> {

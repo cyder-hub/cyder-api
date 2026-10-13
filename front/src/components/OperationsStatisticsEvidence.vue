@@ -1,17 +1,15 @@
 <script setup lang="ts">
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
-import { computed, ref } from "vue";
+import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { Collapsible, CollapsibleTrigger, CollapsibleContent } from "@/components/ui/collapsible";
-import CostAnalysisMaintenance from "@/components/CostAnalysisMaintenance.vue";
 import type { OperationsStatisticsPage } from "@/services/types/operationsStatistics";
 import { formatIntegerString, formatPicoAmountString, formatRatioPercent } from "@/utils/exactAmounts";
 import { selectedMoney } from "@/utils/statisticsPresentation";
-import { comparisonText, exactRatio, quantileRange, recordDrilldownQuery } from "@/utils/operationsStatisticsPresentation";
+import { comparisonText, exactRatio, quantileRange } from "@/utils/operationsStatisticsPresentation";
 
 const props=defineProps<{page:OperationsStatisticsPage}>();
 const {t,locale}=useI18n();
-const maintenanceOpen=ref(false);
 const integer=(value:number|string)=>formatIntegerString(String(value),locale.value) ?? t('homeStats.noValidData');
 const unavailable=()=>t('homeStats.noValidData');
 function range(start:number,end:number) {
@@ -38,7 +36,7 @@ const cache=computed(()=>{
 });
 const money=computed(()=>selectedMoney(props.page.current.totals,props.page.metric));
 const currencies=computed(()=>Object.entries(money.value.source_picos).sort(([a],[b])=>a.localeCompare(b)).map(([currency,value])=>({currency,value:formatPicoAmountString(value,currency)??unavailable()})));
-const gapKeys=['unpriced','unknown_usage','missing_fx','pending_settlement','uncertain_settlement','pending_projection','unclassified_policy'] as const;
+const gapKeys=['unpriced','unknown_usage','missing_fx','pending_settlement','uncertain_settlement','unclassified_policy'] as const;
 </script>
 
 <template>
@@ -114,11 +112,7 @@ const gapKeys=['unpriced','unknown_usage','missing_fx','pending_settlement','unc
         <div v-for="key in gapKeys" :key="key" class="flex justify-between gap-3"><dt>{{ t(`operationsStatistics.gapKinds.${key}`) }}</dt><dd class="text-right tabular-nums">{{ t('operationsStatistics.gapCounts', {requests:integer(money.request_gaps[key]),components:integer(money.component_gaps[key])}) }}</dd></div>
       </dl>
     </CollapsibleContent></Collapsible>
-    <Collapsible v-model:open="maintenanceOpen" class="mt-4 border-t border-border pt-3 text-xs" data-cost-maintenance-trigger>
-      <CollapsibleTrigger class="font-medium">{{ t('operationsStatistics.maintenance') }}</CollapsibleTrigger><CollapsibleContent>
-      <p class="mt-2 text-muted-foreground">{{ t('operationsStatistics.maintenanceScope') }}</p>
-      <CostAnalysisMaintenance v-if="maintenanceOpen" class="mt-3" :initial-range="page.current.range" :record-query="Object.fromEntries(recordDrilldownQuery(page))" />
-    </CollapsibleContent></Collapsible>
+
   </section>
   </TabsContent></Tabs>
 </template>

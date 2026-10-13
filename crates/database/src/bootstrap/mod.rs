@@ -16,7 +16,9 @@ use diesel::{
 };
 use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
 
+pub(crate) mod facts_only;
 pub(crate) mod statistics_summary;
+pub(crate) mod statistics_summary_state;
 mod user_foundation;
 pub(crate) mod user_login;
 
@@ -94,6 +96,7 @@ enum MigrationState {
     OperationAudit,
     OperationsStatistics,
     OperationsNotifications,
+    Summary,
     Current,
 }
 
@@ -107,7 +110,7 @@ impl fmt::Display for MigrationRegistrationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} database has an unknown or non-contiguous migration registration {:?}; expected an empty registration or a prefix of [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}]",
+            "{} database has an unknown or non-contiguous migration registration {:?}; expected an empty registration or a prefix of [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}]",
             self.backend,
             self.versions,
             R101_BASELINE_VERSION,
@@ -135,7 +138,8 @@ impl fmt::Display for MigrationRegistrationError {
             OPERATION_AUDIT_VERSION,
             OPERATIONS_STATISTICS_VERSION,
             OPERATIONS_NOTIFICATIONS_VERSION,
-            statistics_summary::VERSION
+            statistics_summary::VERSION,
+            facts_only::VERSION
         )
     }
 }
@@ -199,7 +203,8 @@ fn classify_versions(
             OPERATIONS_NOTIFICATIONS_VERSION,
             MigrationState::OperationsNotifications,
         ),
-        (statistics_summary::VERSION, MigrationState::Current),
+        (statistics_summary::VERSION, MigrationState::Summary),
+        (facts_only::VERSION, MigrationState::Current),
     ];
     if versions.len() > CHAIN.len()
         || versions
@@ -296,11 +301,12 @@ fn require_supported_origin(state: MigrationState) -> MigrationBootstrapResult {
             | MigrationState::OperationAudit
             | MigrationState::OperationsStatistics
             | MigrationState::OperationsNotifications
+            | MigrationState::Summary
             | MigrationState::Current
     ) {
         Ok(())
     } else {
-        Err(std::io::Error::other("Current migration requires an empty database or the exact 16-, 17-, 18-, 19-, 20-, 21-, 22-, 23-, 24-, 25-, or 26-step registration").into())
+        Err(std::io::Error::other("Current migration requires an empty database or the exact 16-, 17-, 18-, 19-, 20-, 21-, 22-, 23-, 24-, 25-, 26-, or 27-step registration").into())
     }
 }
 
@@ -316,7 +322,7 @@ pub(crate) fn run_sqlite_migrations_with_generator_and_currency(
     generator: &IdGenerator,
     currency: AccountCurrency,
 ) -> MigrationBootstrapResult {
-    run_sqlite_migrations_to_target(connection, generator, currency, true)
+    run_sqlite_migrations_to_target(connection, generator, currency, MigrationTarget::Current)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -324,14 +330,53 @@ pub(crate) fn run_sqlite_notifications_boundary_for_test(
     connection: &mut SqliteConnection,
     generator: &IdGenerator,
 ) -> MigrationBootstrapResult {
-    run_sqlite_migrations_to_target(connection, generator, AccountCurrency::Usd, false)
+    run_sqlite_migrations_to_target(
+        connection,
+        generator,
+        AccountCurrency::Usd,
+        MigrationTarget::Notifications,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MigrationTarget {
+    Notifications,
+    Summary,
+    Current,
+    #[cfg(test)]
+    Historical(MigrationState),
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn run_sqlite_summary_boundary_for_test(
+    connection: &mut SqliteConnection,
+    generator: &IdGenerator,
+) -> MigrationBootstrapResult {
+    run_sqlite_migrations_to_target(
+        connection,
+        generator,
+        AccountCurrency::Usd,
+        MigrationTarget::Summary,
+    )
+}
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn run_postgres_summary_boundary_for_test(
+    connection: &mut PgConnection,
+    generator: &IdGenerator,
+) -> MigrationBootstrapResult {
+    run_postgres_migrations_to_target(
+        connection,
+        generator,
+        AccountCurrency::Usd,
+        MigrationTarget::Summary,
+    )
 }
 
 fn run_sqlite_migrations_to_target(
     connection: &mut SqliteConnection,
     generator: &IdGenerator,
     currency: AccountCurrency,
-    summary: bool,
+    target: MigrationTarget,
 ) -> MigrationBootstrapResult {
     let origin = sqlite_migration_state(connection)?;
     require_supported_origin(origin)?;
@@ -349,6 +394,12 @@ fn run_sqlite_migrations_to_target(
             }
         }
         tx.batch_execute("PRAGMA legacy_alter_table = ON;")?;
+        #[cfg(test)]
+        if target == MigrationTarget::Historical(MigrationState::SourceCurrent)
+            && sqlite_migration_state(tx)? == MigrationState::SourceCurrent
+        {
+            return validate_sqlite_foreign_keys(tx);
+        }
         if sqlite_migration_state(tx)? == MigrationState::SourceCurrent {
             let keys = user_foundation::preflight_sqlite(tx)?;
             user_foundation::prepare_sqlite_map(tx, &keys, generator)?;
@@ -359,6 +410,12 @@ fn run_sqlite_migrations_to_target(
             tx.run_migration(migration.as_ref())?;
             user_foundation::audit_sqlite(tx, keys.len())?;
             tx.batch_execute("DROP TABLE user_foundation_map;")?;
+        }
+        #[cfg(test)]
+        if target == MigrationTarget::Historical(MigrationState::UserFoundation)
+            && sqlite_migration_state(tx)? == MigrationState::UserFoundation
+        {
+            return validate_sqlite_foreign_keys(tx);
         }
         if sqlite_migration_state(tx)? == MigrationState::UserFoundation {
             let manager_count = user_login::prepare_sqlite_parameters(
@@ -375,6 +432,12 @@ fn run_sqlite_migrations_to_target(
             tx.run_migration(migration.as_ref())?;
             user_login::finish_sqlite(tx, manager_count).map_err(std::io::Error::other)?;
         }
+        #[cfg(test)]
+        if target == MigrationTarget::Historical(MigrationState::UserLogin)
+            && sqlite_migration_state(tx)? == MigrationState::UserLogin
+        {
+            return validate_sqlite_foreign_keys(tx);
+        }
         if sqlite_migration_state(tx)? == MigrationState::UserLogin {
             let migration = pending
                 .iter()
@@ -383,6 +446,12 @@ fn run_sqlite_migrations_to_target(
                 })
                 .ok_or_else(|| std::io::Error::other("User console migration asset is missing"))?;
             tx.run_migration(migration.as_ref())?;
+        }
+        #[cfg(test)]
+        if target == MigrationTarget::Historical(MigrationState::UserConsole)
+            && sqlite_migration_state(tx)? == MigrationState::UserConsole
+        {
+            return validate_sqlite_foreign_keys(tx);
         }
         if sqlite_migration_state(tx)? == MigrationState::UserConsole {
             let migration = pending
@@ -395,12 +464,24 @@ fn run_sqlite_migrations_to_target(
                 })?;
             tx.run_migration(migration.as_ref())?;
         }
+        #[cfg(test)]
+        if target == MigrationTarget::Historical(MigrationState::SensitiveContent)
+            && sqlite_migration_state(tx)? == MigrationState::SensitiveContent
+        {
+            return validate_sqlite_foreign_keys(tx);
+        }
         if sqlite_migration_state(tx)? == MigrationState::SensitiveContent {
             let migration = pending
                 .iter()
                 .find(|migration| migration.name().version().to_string() == USER_ROLES_VERSION)
                 .ok_or_else(|| std::io::Error::other("User roles migration asset is missing"))?;
             tx.run_migration(migration.as_ref())?;
+        }
+        #[cfg(test)]
+        if target == MigrationTarget::Historical(MigrationState::UserRoles)
+            && sqlite_migration_state(tx)? == MigrationState::UserRoles
+        {
+            return validate_sqlite_foreign_keys(tx);
         }
         if sqlite_migration_state(tx)? == MigrationState::UserRoles {
             let migration = pending
@@ -411,6 +492,12 @@ fn run_sqlite_migrations_to_target(
                 })?;
             tx.run_migration(migration.as_ref())?;
         }
+        #[cfg(test)]
+        if target == MigrationTarget::Historical(MigrationState::SelfStatistics)
+            && sqlite_migration_state(tx)? == MigrationState::SelfStatistics
+        {
+            return validate_sqlite_foreign_keys(tx);
+        }
         if sqlite_migration_state(tx)? == MigrationState::SelfStatistics {
             let migration = pending
                 .iter()
@@ -419,6 +506,12 @@ fn run_sqlite_migrations_to_target(
                     std::io::Error::other("Operation audit migration asset is missing")
                 })?;
             tx.run_migration(migration.as_ref())?;
+        }
+        #[cfg(test)]
+        if target == MigrationTarget::Historical(MigrationState::OperationAudit)
+            && sqlite_migration_state(tx)? == MigrationState::OperationAudit
+        {
+            return validate_sqlite_foreign_keys(tx);
         }
         if sqlite_migration_state(tx)? == MigrationState::OperationAudit {
             let migration = pending
@@ -431,6 +524,12 @@ fn run_sqlite_migrations_to_target(
                 })?;
             tx.run_migration(migration.as_ref())?;
         }
+        #[cfg(test)]
+        if target == MigrationTarget::Historical(MigrationState::OperationsStatistics)
+            && sqlite_migration_state(tx)? == MigrationState::OperationsStatistics
+        {
+            return validate_sqlite_foreign_keys(tx);
+        }
         if sqlite_migration_state(tx)? == MigrationState::OperationsStatistics {
             let migration = pending
                 .iter()
@@ -442,19 +541,51 @@ fn run_sqlite_migrations_to_target(
                 })?;
             tx.run_migration(migration.as_ref())?;
         }
-        if summary && sqlite_migration_state(tx)? == MigrationState::OperationsNotifications {
-            statistics_summary::apply_sqlite(tx, &Default::default())?;
+        #[cfg(test)]
+        if target == MigrationTarget::Historical(MigrationState::OperationsNotifications)
+            && sqlite_migration_state(tx)? == MigrationState::OperationsNotifications
+        {
+            return validate_sqlite_foreign_keys(tx);
         }
-        let expected = if summary {
-            MigrationState::Current
-        } else {
-            MigrationState::OperationsNotifications
+        if target != MigrationTarget::Notifications
+            && sqlite_migration_state(tx)? == MigrationState::OperationsNotifications
+        {
+            if target == MigrationTarget::Summary {
+                // Frozen historical boundary alone needs initialized summaries.
+                statistics_summary::apply_sqlite(tx, &Default::default())?;
+            } else {
+                // The same transaction drops these tables next; do not scan or
+                // rebuild discarded derived rows during ordinary startup.
+                let migration = pending
+                    .iter()
+                    .find(|m| m.name().version().to_string() == statistics_summary::VERSION)
+                    .ok_or_else(|| {
+                        std::io::Error::other("Historical summary migration asset is missing")
+                    })?;
+                tx.run_migration(migration.as_ref())?;
+            }
+        }
+        if target == MigrationTarget::Current
+            && sqlite_migration_state(tx)? == MigrationState::Summary
+        {
+            let migration = pending
+                .iter()
+                .find(|m| m.name().version().to_string() == facts_only::VERSION)
+                .ok_or_else(|| std::io::Error::other("Facts-only migration asset is missing"))?;
+            tx.run_migration(migration.as_ref())?;
+        }
+        let expected = match target {
+            MigrationTarget::Current => MigrationState::Current,
+            MigrationTarget::Summary => MigrationState::Summary,
+            MigrationTarget::Notifications => MigrationState::OperationsNotifications,
+            #[cfg(test)]
+            MigrationTarget::Historical(state) => state,
         };
         if sqlite_migration_state(tx)? != expected {
             return Err("SQLite migrations did not reach the current registration".into());
         }
-        if summary {
-            statistics_summary::validate_sqlite(tx)?;
+        if target == MigrationTarget::Current {
+            facts_only::validate_sqlite(tx)?;
         }
         validate_sqlite_foreign_keys(tx)
     });
@@ -481,7 +612,7 @@ pub(crate) fn run_postgres_migrations_with_generator_and_currency(
     generator: &IdGenerator,
     currency: AccountCurrency,
 ) -> MigrationBootstrapResult {
-    run_postgres_migrations_to_target(connection, generator, currency, true)
+    run_postgres_migrations_to_target(connection, generator, currency, MigrationTarget::Current)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -489,14 +620,19 @@ pub(crate) fn run_postgres_notifications_boundary_for_test(
     connection: &mut PgConnection,
     generator: &IdGenerator,
 ) -> MigrationBootstrapResult {
-    run_postgres_migrations_to_target(connection, generator, AccountCurrency::Usd, false)
+    run_postgres_migrations_to_target(
+        connection,
+        generator,
+        AccountCurrency::Usd,
+        MigrationTarget::Notifications,
+    )
 }
 
 fn run_postgres_migrations_to_target(
     connection: &mut PgConnection,
     generator: &IdGenerator,
     currency: AccountCurrency,
-    summary: bool,
+    target: MigrationTarget,
 ) -> MigrationBootstrapResult {
     let origin = postgres_migration_state(connection)?;
     require_supported_origin(origin)?;
@@ -510,6 +646,12 @@ fn run_postgres_migrations_to_target(
                 tx.run_migration(migration.as_ref())?;
             }
         }
+        #[cfg(test)]
+        if target == MigrationTarget::Historical(MigrationState::SourceCurrent)
+            && postgres_migration_state(tx)? == MigrationState::SourceCurrent
+        {
+            return Ok(());
+        }
         if postgres_migration_state(tx)? == MigrationState::SourceCurrent {
             let keys = user_foundation::preflight_postgres(tx)?;
             user_foundation::prepare_postgres_map(tx, &keys, generator)?;
@@ -519,6 +661,12 @@ fn run_postgres_migrations_to_target(
                 .ok_or_else(|| std::io::Error::other("User migration asset is missing"))?;
             tx.run_migration(migration.as_ref())?;
             user_foundation::audit_postgres(tx, keys.len())?;
+        }
+        #[cfg(test)]
+        if target == MigrationTarget::Historical(MigrationState::UserFoundation)
+            && postgres_migration_state(tx)? == MigrationState::UserFoundation
+        {
+            return Ok(());
         }
         if postgres_migration_state(tx)? == MigrationState::UserFoundation {
             let manager_count = user_login::prepare_postgres_parameters(
@@ -535,6 +683,12 @@ fn run_postgres_migrations_to_target(
             tx.run_migration(migration.as_ref())?;
             user_login::finish_postgres(tx, manager_count).map_err(std::io::Error::other)?;
         }
+        #[cfg(test)]
+        if target == MigrationTarget::Historical(MigrationState::UserLogin)
+            && postgres_migration_state(tx)? == MigrationState::UserLogin
+        {
+            return Ok(());
+        }
         if postgres_migration_state(tx)? == MigrationState::UserLogin {
             let migration = pending
                 .iter()
@@ -543,6 +697,12 @@ fn run_postgres_migrations_to_target(
                 })
                 .ok_or_else(|| std::io::Error::other("User console migration asset is missing"))?;
             tx.run_migration(migration.as_ref())?;
+        }
+        #[cfg(test)]
+        if target == MigrationTarget::Historical(MigrationState::UserConsole)
+            && postgres_migration_state(tx)? == MigrationState::UserConsole
+        {
+            return Ok(());
         }
         if postgres_migration_state(tx)? == MigrationState::UserConsole {
             let migration = pending
@@ -555,12 +715,24 @@ fn run_postgres_migrations_to_target(
                 })?;
             tx.run_migration(migration.as_ref())?;
         }
+        #[cfg(test)]
+        if target == MigrationTarget::Historical(MigrationState::SensitiveContent)
+            && postgres_migration_state(tx)? == MigrationState::SensitiveContent
+        {
+            return Ok(());
+        }
         if postgres_migration_state(tx)? == MigrationState::SensitiveContent {
             let migration = pending
                 .iter()
                 .find(|migration| migration.name().version().to_string() == USER_ROLES_VERSION)
                 .ok_or_else(|| std::io::Error::other("User roles migration asset is missing"))?;
             tx.run_migration(migration.as_ref())?;
+        }
+        #[cfg(test)]
+        if target == MigrationTarget::Historical(MigrationState::UserRoles)
+            && postgres_migration_state(tx)? == MigrationState::UserRoles
+        {
+            return Ok(());
         }
         if postgres_migration_state(tx)? == MigrationState::UserRoles {
             let migration = pending
@@ -571,6 +743,12 @@ fn run_postgres_migrations_to_target(
                 })?;
             tx.run_migration(migration.as_ref())?;
         }
+        #[cfg(test)]
+        if target == MigrationTarget::Historical(MigrationState::SelfStatistics)
+            && postgres_migration_state(tx)? == MigrationState::SelfStatistics
+        {
+            return Ok(());
+        }
         if postgres_migration_state(tx)? == MigrationState::SelfStatistics {
             let migration = pending
                 .iter()
@@ -579,6 +757,12 @@ fn run_postgres_migrations_to_target(
                     std::io::Error::other("Operation audit migration asset is missing")
                 })?;
             tx.run_migration(migration.as_ref())?;
+        }
+        #[cfg(test)]
+        if target == MigrationTarget::Historical(MigrationState::OperationAudit)
+            && postgres_migration_state(tx)? == MigrationState::OperationAudit
+        {
+            return Ok(());
         }
         if postgres_migration_state(tx)? == MigrationState::OperationAudit {
             let migration = pending
@@ -591,6 +775,12 @@ fn run_postgres_migrations_to_target(
                 })?;
             tx.run_migration(migration.as_ref())?;
         }
+        #[cfg(test)]
+        if target == MigrationTarget::Historical(MigrationState::OperationsStatistics)
+            && postgres_migration_state(tx)? == MigrationState::OperationsStatistics
+        {
+            return Ok(());
+        }
         if postgres_migration_state(tx)? == MigrationState::OperationsStatistics {
             let migration = pending
                 .iter()
@@ -602,19 +792,51 @@ fn run_postgres_migrations_to_target(
                 })?;
             tx.run_migration(migration.as_ref())?;
         }
-        if summary && postgres_migration_state(tx)? == MigrationState::OperationsNotifications {
-            statistics_summary::apply_postgres(tx, &Default::default())?;
+        #[cfg(test)]
+        if target == MigrationTarget::Historical(MigrationState::OperationsNotifications)
+            && postgres_migration_state(tx)? == MigrationState::OperationsNotifications
+        {
+            return Ok(());
         }
-        let expected = if summary {
-            MigrationState::Current
-        } else {
-            MigrationState::OperationsNotifications
+        if target != MigrationTarget::Notifications
+            && postgres_migration_state(tx)? == MigrationState::OperationsNotifications
+        {
+            if target == MigrationTarget::Summary {
+                // Frozen historical boundary alone needs initialized summaries.
+                statistics_summary::apply_postgres(tx, &Default::default())?;
+            } else {
+                // The same transaction drops these tables next; do not scan or
+                // rebuild discarded derived rows during ordinary startup.
+                let migration = pending
+                    .iter()
+                    .find(|m| m.name().version().to_string() == statistics_summary::VERSION)
+                    .ok_or_else(|| {
+                        std::io::Error::other("Historical summary migration asset is missing")
+                    })?;
+                tx.run_migration(migration.as_ref())?;
+            }
+        }
+        if target == MigrationTarget::Current
+            && postgres_migration_state(tx)? == MigrationState::Summary
+        {
+            let migration = pending
+                .iter()
+                .find(|m| m.name().version().to_string() == facts_only::VERSION)
+                .ok_or_else(|| std::io::Error::other("Facts-only migration asset is missing"))?;
+            tx.run_migration(migration.as_ref())?;
+        }
+        let expected = match target {
+            MigrationTarget::Current => MigrationState::Current,
+            MigrationTarget::Summary => MigrationState::Summary,
+            MigrationTarget::Notifications => MigrationState::OperationsNotifications,
+            #[cfg(test)]
+            MigrationTarget::Historical(state) => state,
         };
         if postgres_migration_state(tx)? != expected {
             return Err("PostgreSQL migrations did not reach the current registration".into());
         }
-        if summary {
-            statistics_summary::validate_postgres(tx)?;
+        if target == MigrationTarget::Current {
+            facts_only::validate_postgres(tx)?;
         }
         Ok(())
     })?;
@@ -978,6 +1200,7 @@ mod tests {
                 OPERATIONS_STATISTICS_VERSION,
                 OPERATIONS_NOTIFICATIONS_VERSION,
                 statistics_summary::VERSION,
+                facts_only::VERSION,
             ];
             assert_eq!(
                 classify_versions(
@@ -1050,3 +1273,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod facts_only_upgrade_tests;

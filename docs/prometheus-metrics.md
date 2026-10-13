@@ -104,8 +104,7 @@ stream mode, response visibility, API Key, Provider Credential, Model, Logical M
 request identity, names, URLs, and arbitrary input are not labels.
 
 Recording-failure `component` is restricted to `prometheus`, `proxy`,
-`provider_api`, `usage`, `cost`, `governance`, `transform`, or
-`metrics_reconciliation`.
+`provider_api`, `usage`, `cost`, `governance`, or `transform`.
 
 Both request-duration Histograms use explicit buckets at 0.025, 0.05, 0.1,
 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, and 600 seconds.
@@ -185,7 +184,7 @@ shown final `_seconds` suffix.
 
 | Metric | Type | Labels or condition |
 | --- | --- | --- |
-| `supervised_task_state` | Gauge | `task_id,policy,state`; exactly one current state with value `1` for each of the 13 fixed tasks |
+| `supervised_task_state` | Gauge | `task_id,policy,state`; exactly one current state with value `1` for each of the 12 fixed tasks |
 | `supervised_task_last_success_timestamp_seconds` | Gauge | `task_id`; absent until a successful task tick is known |
 | `supervised_task_last_failure_timestamp_seconds` | Gauge | `task_id,category`; absent until a failure is known and exposes only the most recent category |
 | `supervised_task_failures_total` | Counter | `task_id,category`; absent while the corresponding in-process count is zero |
@@ -199,21 +198,20 @@ The `task_id` catalog is fixed in this exact order:
 | 3 | `request_artifact_writer` | `DEGRADABLE` |
 | 4 | `request_artifact_reconciler` | `DEGRADABLE` |
 | 5 | `catalog_memory_cache_cleanup` | `DEGRADABLE` |
-| 6 | `metrics_reconciliation` | `DEGRADABLE` |
-| 7 | `cost_analysis_reconciliation` | `DEGRADABLE` |
-| 8 | `fx_rate_refresh` | `DEGRADABLE` |
-| 9 | `credit_replenishment` | `DEGRADABLE` |
-| 10 | `credit_runtime_reconciliation` | `DEGRADABLE` |
-| 11 | `manager_session_cleanup` | `DEGRADABLE` |
-| 12 | `ops_event_evaluation` | `DEGRADABLE` |
-| 13 | `ops_notification_delivery` | `DEGRADABLE` |
+| 6 | `fx_rate_refresh` | `DEGRADABLE` |
+| 7 | `credit_replenishment` | `DEGRADABLE` |
+| 8 | `credit_runtime_reconciliation` | `DEGRADABLE` |
+| 9 | `manager_session_cleanup` | `DEGRADABLE` |
+| 10 | `ops_event_evaluation` | `DEGRADABLE` |
+| 11 | `ops_notification_delivery` | `DEGRADABLE` |
+| 12 | `performance_log_writer` | `DEGRADABLE` |
 
 `policy` is
 `CRITICAL|DEGRADABLE`; `state` is
 `DISABLED|STARTING|RUNNING|DEGRADED|FAILED|STOPPING|STOPPED`; and `category` is
 `TICK_FAILED|UNEXPECTED_RETURN|PANIC|JOIN_FAILED`. Millisecond timestamps are
-converted exactly to seconds. A scrape adds at most 91 supervised-task series:
-13 current states, 13 success times, 13 latest-failure times, and 52 category
+converted exactly to seconds. A scrape adds at most 84 supervised-task series:
+12 current states, 12 success times, 12 latest-failure times, and 48 category
 counters. It does not expose summary, `started_at`, restart counts, health,
 readiness, raw errors, panic payloads, Join errors, thread names, or task
 history.
@@ -246,21 +244,15 @@ are excluded.
 Paths, object keys, hashes, bucket/endpoint topology, and credentials are
 excluded.
 
-### Database Runtime and Metrics Reconciliation
+### Database Runtime
 
 | Metric | Type | Labels or condition |
 | --- | --- | --- |
 | `database_runtime_active`, `database_runtime_waiting`, `database_runtime_waiting_foreground`, `database_runtime_shutting_down` | Gauge | `backend=sqlite|postgres` |
 | `database_runtime_failures_total` | Counter | `backend,reason`; reason is `queue_rejected`, `acquire_timeout`, `operation_deadline_exceeded`, or `execution_error` |
 | `database_runtime_last_success_timestamp_seconds`, `database_runtime_last_error_timestamp_seconds`, `database_runtime_last_recovery_timestamp_seconds` | Gauge | `backend`; absent until known |
-| `metrics_reconciliation_ticks_total` | Counter | `result=success|degraded`; absent before a real worker tick |
-| `metrics_reconciliation_records_total` | Counter | `outcome=processed|skipped|failed`; zero outcomes are not manufactured |
-| `metrics_reconciliation_last_tick_timestamp_seconds` | Gauge | absent before the first real worker tick |
 
-The reconciliation metrics observe the existing historical worker after a tick
-returns. Scraping never asks that worker or the database to count pending work.
-When the historical metrics worker is disabled, all three reconciliation
-families remain absent.
+The retired historical reconciliation task and its three metric families are removed. Scraping remains read-only and does not aggregate historical database facts.
 
 ## Operations observation catalog
 

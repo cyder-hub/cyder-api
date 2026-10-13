@@ -136,23 +136,14 @@ impl TerminalStoreV20 {
             .terminal_credit()
             .and_then(|credit| credit.transaction)
             .map(|_| database.id_generator().generate_id());
-        let statistics_epoch = crate::statistics::statistics_epoch(database);
-        let summary_enabled = database.statistics_summary_enabled();
         database
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
-                    let postgres =
-                        matches!(&*connection, crate::runtime::RuntimeConnection::Postgres(_));
                     async_db_execute!(
                         connection as conn,
                         no_models,
                         write_transaction(TerminalStoreV20Error),
                         async move |conn| {
-                            if summary_enabled {
-                                crate::statistics::summary::lock_rebuild_shared(conn, postgres)
-                                    .await?;
-                            }
-
                             if let Some(existing) = load_existing_digest(conn, &request_id).await? {
                                 let sensitive_digest =
                                     SensitiveSummaryRepository::digest_in_transaction(
@@ -205,7 +196,6 @@ impl TerminalStoreV20 {
                                 &digest,
                                 transaction_id,
                                 Some(identity),
-                                statistics_epoch,
                             )
                             .await?;
                             if let Some(summary) = &input.sensitive_content_summary {

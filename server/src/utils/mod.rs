@@ -25,6 +25,9 @@ where
     T: Serialize,
 {
     fn into_response(self) -> Response {
+        let _performance = cyder_database::runtime::observation::DatabaseObservationScope::phase(
+            cyder_database::runtime::observation::DatabaseObservationPhase::Serialize,
+        );
         Json(self).into_response()
     }
 }

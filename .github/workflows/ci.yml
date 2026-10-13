@@ -5,11 +5,6 @@ on:
   push:
     branches: ["master"]
   workflow_dispatch:
-    inputs:
-      operations_capacity:
-        description: Run the fixed 100,000-source SQLite/PostgreSQL capacity tier
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -386,7 +381,6 @@ jobs:
           cargo test --locked -p cyder-database --test user_foundation_repository postgres17_ -- --ignored --test-threads=1
           cargo test --locked -p cyder-database --test user_foundation_terminal postgres17_ -- --ignored --test-threads=1
           cargo test --locked -p cyder-database --test user_foundation_replenishment postgres17_ -- --ignored --test-threads=1
-          cargo test --locked -p cyder-database --test user_foundation_statistics postgres17_ -- --ignored --test-threads=1
           cargo test --locked -p cyder-database --test user_foundation_startup postgres17_production_startup_migrates_latest_source_once -- --ignored --exact --test-threads=1
 
       - name: Run User login PostgreSQL 17 contracts
@@ -428,7 +422,9 @@ jobs:
       - name: Prepare isolated operations PostgreSQL databases
         run: |
           docker exec ${{ job.services.operations_postgres.id }} psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE cyder_pre1_operation_audit_test'
-          docker exec ${{ job.services.operations_postgres.id }} psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE cyder_pre1_operations_statistics_test'
+          for database in cyder_facts_read_foundation_test cyder_facts_atomic_usd_test cyder_facts_management_test cyder_facts_personal_test cyder_facts_migration_preservation_test cyder_facts_records_test cyder_facts_migration_test; do
+            docker exec ${{ job.services.operations_postgres.id }} psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE $database"
+          done
 
       - name: Run explicit PostgreSQL operations families
         shell: bash
@@ -436,7 +432,7 @@ jobs:
           CARGO_INCREMENTAL: '0'
         run: |
           set -euo pipefail
-          for pair in pre1_operation_audit:cyder_pre1_operation_audit_test pre1_operations_statistics:cyder_pre1_operations_statistics_test pre1_operations_notifications:cyder_pre1_operations_notifications_test; do
+          for pair in pre1_operation_audit:cyder_pre1_operation_audit_test pre1_operations_notifications:cyder_pre1_operations_notifications_test facts_read_foundation:cyder_facts_read_foundation_test facts_atomic_usd:cyder_facts_atomic_usd_test facts_management:cyder_facts_management_test facts_personal:cyder_facts_personal_test facts_only_migration:cyder_facts_migration_preservation_test facts_records:cyder_facts_records_test; do
             target="${pair%%:*}"
             database="${pair#*:}"
             export CYDER_TEST_POSTGRES_URL="postgres://postgres:cyder_operations_fixture@127.0.0.1:5436/$database"
@@ -444,6 +440,11 @@ jobs:
             grep -Eq 'postgres17_.*: test' <<< "$listing"
             cargo test --locked -p cyder-database --test "$target" postgres17_ -- --ignored --test-threads=1
           done
+          export CYDER_TEST_POSTGRES_URL=postgres://postgres:cyder_operations_fixture@127.0.0.1:5436/cyder_facts_migration_test
+          case=bootstrap::facts_only_upgrade_tests::postgres17_empty_all_prefixes_index_collisions_and_restart
+          listing="$(cargo test --locked -p cyder-database --lib "$case" -- --ignored --exact --list)"
+          grep -Fq "$case: test" <<< "$listing"
+          cargo test --locked -p cyder-database --lib "$case" -- --ignored --exact --test-threads=1
           export CYDER_TEST_POSTGRES_URL=postgres://postgres:cyder_operations_fixture@127.0.0.1:5436/cyder_pre1_operations_notifications_test
           listing="$(cargo test --locked -p cyder-api --lib service::operations -- --ignored --list)"
           grep -Eq 'postgres17_.*: test' <<< "$listing"
@@ -658,48 +659,7 @@ jobs:
           docker run --rm --entrypoint /bin/promtool -v "$PWD/deploy/observability:/work:ro" prom/prometheus:v3.5.0 check rules /work/prometheus.rules.yaml
           docker run --rm --entrypoint /bin/promtool -v "$PWD/deploy/observability:/work:ro" prom/prometheus:v3.5.0 test rules /work/prometheus.rules.test.yaml
 
-  operations-capacity:
-    # Opt-in tier; finite correctness families remain mandatory in normal CI.
-    # All million-scale verification is SKIPPED_NOT_REQUIRED and never selected.
-    if: github.event_name == 'workflow_dispatch' && inputs.operations_capacity
-    runs-on: ubuntu-latest
-    timeout-minutes: 240
-    env:
-      CARGO_INCREMENTAL: '0'
-    services:
-      operations_capacity_postgres:
-        image: postgres:17.10
-        env:
-          POSTGRES_DB: cyder_pre1_operations_statistics_performance_test
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: cyder_capacity_fixture
-        ports:
-          - 5437:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d cyder_pre1_operations_statistics_performance_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Rust toolchain
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-      - name: Run only the fixed 100,000-source native and HTTP gates
-        shell: bash
-        env:
-          CYDER_TEST_POSTGRES_URL: postgres://postgres:cyder_capacity_fixture@127.0.0.1:5437/cyder_pre1_operations_statistics_performance_test
-        run: |
-          set -euo pipefail
-          for backend in sqlite postgres17; do
-            listing="$(cargo test --locked -p cyder-database --test pre1_operations_statistics_performance "${backend}_operations_hundred_thousand" -- --ignored --list)"
-            grep -Eq 'operations_hundred_thousand: test' <<< "$listing"
-            cargo test --locked -p cyder-database --test pre1_operations_statistics_performance "${backend}_operations_hundred_thousand" -- --ignored --test-threads=1 --nocapture
-            listing="$(cargo test --locked -p cyder-api --test pre1_user_console_http "${backend}_operations_statistics_twenty_callers_at_hundred_thousand" -- --ignored --list)"
-            grep -Eq 'operations_statistics_twenty_callers_at_hundred_thousand: test' <<< "$listing"
-            cargo test --locked -p cyder-api --test pre1_user_console_http "${backend}_operations_statistics_twenty_callers_at_hundred_thousand" -- --ignored --test-threads=1 --nocapture
-          done
+  # Previous capacity matrix: SKIPPED_NOT_REQUIRED; retired projection targets are absent.
 
   docker-smoke:
     needs: detect-changes

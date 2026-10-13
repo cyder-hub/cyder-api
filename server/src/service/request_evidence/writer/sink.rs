@@ -17,68 +17,7 @@ pub(crate) trait RequestRecordPersistedSink: Send + Sync {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RequestRecordPersistedSinkError {
-    IngestFailed,
-}
-
-pub(crate) struct RequestRecordPersistedSinkFanout {
-    sinks: Vec<Arc<dyn RequestRecordPersistedSink>>,
-}
-
-impl RequestRecordPersistedSinkFanout {
-    pub(crate) fn new(sinks: Vec<Arc<dyn RequestRecordPersistedSink>>) -> Self {
-        Self { sinks }
-    }
-}
-
-#[async_trait::async_trait]
-impl RequestRecordPersistedSink for RequestRecordPersistedSinkFanout {
-    async fn on_request_record_persisted(
-        &self,
-        context: RequestRecordPersistedContext,
-    ) -> Result<(), RequestRecordPersistedSinkError> {
-        let mut result = Ok(());
-        for (sink_index, sink) in self.sinks.iter().enumerate() {
-            #[cfg(test)]
-            let started = std::time::Instant::now();
-            match AssertUnwindSafe(sink.on_request_record_persisted(context.clone()))
-                .catch_unwind()
-                .await
-            {
-                Ok(Ok(())) => {}
-                Ok(Err(RequestRecordPersistedSinkError::IngestFailed)) => {
-                    #[cfg(test)]
-                    {
-                        static LOGGED: std::sync::atomic::AtomicUsize =
-                            std::sync::atomic::AtomicUsize::new(0);
-                        if LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 24 {
-                            eprintln!("statistics_fanout_failure sink_index={sink_index}");
-                        }
-                    }
-                    result = Err(RequestRecordPersistedSinkError::IngestFailed);
-                }
-                Err(_) => {
-                    crate::error_event!(
-                        "request_evidence.persisted_sink_fanout_panicked",
-                        sink_index = sink_index,
-                    );
-                    result = Err(RequestRecordPersistedSinkError::IngestFailed);
-                }
-            }
-            #[cfg(test)]
-            if started.elapsed() > std::time::Duration::from_millis(500) {
-                static LOGGED: std::sync::atomic::AtomicUsize =
-                    std::sync::atomic::AtomicUsize::new(0);
-                if LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 16 {
-                    eprintln!(
-                        "statistics_fanout_slow sink_index={} elapsed_ms={}",
-                        sink_index,
-                        started.elapsed().as_millis()
-                    );
-                }
-            }
-        }
-        result
-    }
+    StateSyncFailed,
 }
 
 #[cfg(test)]
@@ -263,10 +202,10 @@ pub(super) async fn run_notification_worker(
             .await
         {
             Ok(Ok(())) => NotificationOutcome::Completed,
-            Ok(Err(RequestRecordPersistedSinkError::IngestFailed)) => {
+            Ok(Err(RequestRecordPersistedSinkError::StateSyncFailed)) => {
                 crate::warn_event!(
                     "request_evidence.persisted_sink_failed",
-                    reason = "ingest_failed",
+                    reason = "state_sync_failed",
                 );
                 NotificationOutcome::Failed
             }

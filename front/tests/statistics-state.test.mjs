@@ -28,7 +28,7 @@ const deferred = () => {
 };
 const page = (range, marker = "page") => ({
   page: "USAGE", timezone: "Asia/Shanghai", snapshot_ms: range.end_ms,
-  current:{range,trend:[]}, granularity: "FIVE_MINUTE", snapshot_revision: marker,
+  current:{range,trend:[]}, granularity: "FIVE_MINUTE", models: {items:[{name:marker}]},
 });
 
 function fixture(overrides = {}) {
@@ -88,7 +88,7 @@ test("applied URL selection round-trips without browser timezone or draft values
   assert.equal(exclusive.filters.provider_id,"2");
 });
 
-test("each visible live tick resolves the preset again and crosses the application day", async () => {
+test("virtual ticks never reload; explicit refresh resolves the current application day", async () => {
   const f = fixture();
   const state = createStatisticsQueryState("USAGE", f.deps);
   state.start();
@@ -100,16 +100,18 @@ test("each visible live tick resolves the preset again and crosses the applicati
   f.setNow(DAY + 3_000);
   f.tick();
   await settle();
+  assert.equal(f.calls.usage.length,1);
+  await state.refresh();
   assert.equal(f.calls.usage[1].preset,"TODAY");
   assert.deepEqual(state.snapshot().data.current.range,{start_ms:DAY,end_ms:DAY+3_000});
   assert.equal(f.calls.resolve.length,0,"calendar presets are resolved once by the page API");
-  assert.equal(state.snapshot().data.snapshot_revision, "2");
+  assert.equal(state.snapshot().data.models.items[0].name, "2");
   state.stop();
   assert.equal(f.listenerCount(), 0);
-  assert.equal(f.calls.cleared, 1);
+  assert.equal(f.calls.cleared, 0);
 });
 
-test("hidden pages stop requests, restore refreshes immediately, and unmount removes the timer", async () => {
+test("hidden pages cancel reads and visibility restoration never refreshes business data", async () => {
   const f = fixture();
   const state = createStatisticsQueryState("USAGE", f.deps);
   state.start();
@@ -120,6 +122,8 @@ test("hidden pages stop requests, restore refreshes immediately, and unmount rem
   assert.equal(f.calls.usage.length, 1);
   f.setVisible(true);
   await settle();
+  assert.equal(f.calls.usage.length,1);
+  await state.refresh();
   assert.equal(f.calls.usage.length, 2);
   state.stop();
   f.tick();
@@ -151,10 +155,12 @@ test("identical in-flight home loads coalesce and visibility cancellation preven
   assert.equal(state.snapshot().data, null);
   f.setVisible(true);
   await settle();
+  assert.equal(pending.length,1);
+  void state.refresh();await settle();
   assert.equal(pending.length, 2);
   pending[1].resolve(page({ start_ms: 0, end_ms: DAY }, "fresh"));
   await settle();
-  assert.equal(state.snapshot().data.snapshot_revision, "fresh");
+  assert.equal(state.snapshot().data.models.items[0].name, "fresh");
   state.stop();
 });
 
@@ -182,7 +188,7 @@ test("filter changes abort stale work and never apply the custom draft", async (
   await settle();
   pending[0].resolve(page({start_ms:0,end_ms:DAY},"old"));
   await settle();
-  assert.equal(state.snapshot().data.snapshot_revision, "new");
+  assert.equal(state.snapshot().data.models.items[0].name, "new");
   assert.equal(f.calls.url.length, 1);
   assert.equal(f.calls.url[0].includes("st_start"), false);
   state.stop();
@@ -258,9 +264,9 @@ test("chart series leave unknown gaps and keep exact money for tooltips", () => 
   assert.deepEqual(requestTrendSeries(trend).failure, [1, 0]);
   assert.deepEqual(ttftTrendSeries(trend), [null, 0]);
   assert.equal(exactMoneyTooltip(money), "USD 90071992547409.93123456789");
-  assert.equal(moneyDisplayState(money, { mode: "READY" }), "UNKNOWN");
-  assert.equal(moneyDisplayState({ ...money, known_usd_components: 1 }, { mode: "READY" }), "PARTIAL");
-  assert.equal(moneyDisplayState(money, { mode: "BUILDING" }), "BUILDING");
+  assert.equal(moneyDisplayState(money), "UNKNOWN");
+  assert.equal(moneyDisplayState({ ...money, known_usd_components: 1 }), "PARTIAL");
+  assert.equal(moneyDisplayState({ ...money, complete: true }), "COMPLETE");
   assert.equal(formatAverageMs("1", 2), "0.5");
   assert.equal(formatAverageMs("0", 0), null);
 });
@@ -292,5 +298,27 @@ test("view, model page and all historical identities remain conjunctive without 
 test("definition conflict invalidates only query metadata and an explicit refresh reloads it", async () => {
   let attempt=0;const f=fixture({async queryUsage(payload){if(++attempt===1)throw {response:{data:{symbol:"STATISTICS_DEFINITION_CONFLICT",definition:{statistics_epoch:3,quality_version:1,histogram_version:1}}}};return page({start_ms:0,end_ms:DAY},"fresh-definition");}});
   const state=createStatisticsQueryState("USAGE",f.deps);state.start();await settle();assert.equal(state.snapshot().phase,"ERROR");assert.equal(state.snapshot().context,null);assert.equal(f.calls.context,1);
-  await state.refresh(true);assert.equal(f.calls.context,2);assert.equal(state.snapshot().data.snapshot_revision,"fresh-definition");assert.equal(state.snapshot().phase,"READY");state.stop();
+  await state.refresh(true);assert.equal(f.calls.context,2);assert.equal(state.snapshot().data.models.items[0].name,"fresh-definition");assert.equal(state.snapshot().phase,"READY");state.stop();
+});
+
+test("a synchronous query failure releases the owner and allows an explicit retry",async()=>{
+  let attempts=0;const f=fixture({queryUsage(){if(++attempts===2)throw new Error("local failure");return Promise.resolve(page({start_ms:0,end_ms:DAY}));}});
+  const state=createStatisticsQueryState("USAGE",f.deps);state.start();await settle();
+  await state.refresh();assert.equal(state.snapshot().phase,"ERROR");assert.equal(state.snapshot().refreshing,false);
+  await state.refresh();assert.equal(attempts,3);assert.equal(state.snapshot().phase,"READY");state.stop();
+});
+
+test("page measurement links the real query and finishes after state publication", async () => {
+  const phases=[];
+  const f=fixture({
+    beginMeasurement() { phases.push("begin"); return { parent_id:"operation-id",
+      ready() { phases.push("processing"); }, finish(outcome) { phases.push(outcome); } }; },
+    async queryUsage(input,signal,parent) { assert.equal(parent,"operation-id");
+      assert.equal(signal.aborted,false); phases.push("http"); return page({start_ms:0,end_ms:DAY}); },
+  });
+  const state=createStatisticsQueryState("USAGE",f.deps);
+  const unsubscribe=state.subscribe(next=> { if(next.phase==="READY" && !next.refreshing) phases.push("published"); });
+  state.start(); await settle();
+  assert.deepEqual(phases,["begin","http","processing","published","SUCCESS"]);
+  unsubscribe();state.stop();
 });

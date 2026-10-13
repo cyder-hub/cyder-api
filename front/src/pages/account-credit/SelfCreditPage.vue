@@ -11,6 +11,9 @@ import { useAppI18n } from "@/i18n";
 import { RouteName } from "@/router/route-names";
 import { accountVerificationState, currentAccountGeneration, onAccountScopeChange, onAccountVerificationChange } from "@/services/accountScope";
 import { getSelfCreditSummary, getSelfCreditTransactions } from "@/services/selfCredit";
+import { beginPageMeasurement } from "@/services/performance";
+import { createInitialRead } from "@/services/initialRead";
+import { Loader2, RefreshCw } from "lucide-vue-next";
 import type { SelfCreditTransaction } from "@/services/types/selfCredit";
 import { formatTimestamp } from "@/utils/datetime";
 import { createSelfCreditState } from "./creditState";
@@ -21,6 +24,7 @@ const router = useRouter();
 const revision = ref(0);
 const verification = ref(accountVerificationState());
 const controller = createSelfCreditState({ summary: getSelfCreditSummary, transactions: getSelfCreditTransactions,
+  beginMeasurement: () => beginPageMeasurement("SELF_CREDIT"),
   generation: currentAccountGeneration, blocked: () => verification.value.pending || verification.value.failed || document.visibilityState !== "visible" }, () => { revision.value++; });
 const state = computed(() => { revision.value; return { ...controller.state }; });
 const visible = computed(() => !verification.value.pending && !verification.value.failed);
@@ -35,17 +39,13 @@ function nextSchedule(): string {
   return creditScheduledTime(plan.value.next_scheduled_at, plan.value.timezone, locale.value) ?? t("selfCredit.unknown");
 }
 function records(row: SelfCreditTransaction): void { const query = creditRecordQuery(row); if (query) void router.push({ name: RouteName.SelfRecords, query }); }
-let timer: number | null = null;
-function stop(): void { if (timer !== null) { window.clearInterval(timer); timer = null; } controller.pause(); }
-function start(): void {
-  if (timer !== null || !visible.value || document.visibilityState !== "visible") return;
-  void controller.refresh(); timer = window.setInterval(() => { void controller.poll(); }, 60_000);
-}
-function visibilityChanged(): void { if (document.visibilityState === "visible") start(); else stop(); }
+function stop(): void {controller.pause();}
+const initialRead=createInitialRead(controller.refresh,()=>!visible.value||document.visibilityState!=="visible");
+function visibilityChanged(): void {if(document.visibilityState!=="visible")stop();else initialRead();}
 function clearScope(): void { stop(); controller.clear(); }
 const stopScope = onAccountScopeChange(clearScope);
-const stopVerification = onAccountVerificationChange((value) => { verification.value = value; if (value.pending || value.failed) stop(); else start(); });
-onMounted(() => { document.addEventListener("visibilitychange", visibilityChanged); start(); });
+const stopVerification = onAccountVerificationChange((value) => { verification.value = value; if (value.pending || value.failed) stop(); else initialRead(); });
+onMounted(() => { document.addEventListener("visibilitychange", visibilityChanged);initialRead(); });
 onBeforeUnmount(() => { document.removeEventListener("visibilitychange", visibilityChanged); stopScope(); stopVerification(); clearScope(); });
 </script>
 
@@ -53,6 +53,7 @@ onBeforeUnmount(() => { document.removeEventListener("visibilitychange", visibil
   <div class="app-page" data-self-credit><div class="app-page-shell space-y-6">
     <p v-if="!visible" role="status" class="py-10 text-center text-sm text-gray-500">{{ t("common.loading") }}</p>
     <template v-else>
+      <div class="flex justify-end"><Button variant="outline" size="sm" :disabled="state.summaryLoading||state.ledgerLoading" data-self-refresh @click="controller.refresh"><Loader2 v-if="state.summaryLoading||state.ledgerLoading" class="animate-spin" /><RefreshCw v-else />{{t('common.refresh')}}</Button></div>
       <SelfErrorNotice v-if="state.summaryFailed" context="query" :reason="state.summaryReason" :title="t('selfCredit.summaryFailed')" retry-read @retry="controller.summary" />
       <p v-if="state.summaryLoading && !summary" role="status" class="py-8 text-center text-sm text-gray-500">{{ t("common.loading") }}</p>
       <section v-if="summary" class="space-y-5 border-b border-gray-100 pb-5" data-self-credit-summary>

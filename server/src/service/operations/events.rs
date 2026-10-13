@@ -134,6 +134,9 @@ fn effective_enabled(
     settings: &NotificationSettings,
     key: EventKey,
 ) -> Result<bool, OperationsError> {
+    if key.is_retired() {
+        return Ok(false);
+    }
     match settings.rules.iter().find(|r| r.key() == key) {
         Some(rule) => Ok(rule.enabled),
         None => Ok(RuleConfig::default_for(key.rule, key.scope)?.enabled),

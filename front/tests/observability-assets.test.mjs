@@ -27,7 +27,7 @@ test("dashboard panels and external rules reference registered native metric fam
 });
 
 test("assets preserve fixed catalog, explicit unknown/freshness and minimum sample guards", () => {
-  assert.match(rules, /!= 13/);
+  assert.match(rules, /!= 12/);
   assert.match(rules, /state=~"DEGRADED\|FAILED"/);
   assert.match(rules, /snapshot_known.*== 1/);
   assert.match(rules, /observed_timestamp_seconds.*<= 90/);
@@ -46,9 +46,9 @@ test("synthetic samples cover every rule in every scenario and distinguish absen
     assert.deepEqual(scenario.alert_rule_test.map(t=>t.alertname).sort(), [...names].sort());
     assert.ok(scenario.alert_rule_test.every(t=>Array.isArray(t.exp_alerts)));
   }
-  for (const text of ["absent","reset","no traffic","unknown","stale","budget","backlog","small sample","thirteen"]) assert.ok(samples.tests.some(t=>t.name.includes(text)), text);
-  const healthy = samples.tests.find(t=>t.name==="healthy thirteen tasks empty queue");
-  assert.equal(healthy.input_series.filter(s=>s.series.startsWith("cyder_api_supervised_task_state{")).length, 13);
+  for (const text of ["absent","reset","no traffic","unknown","stale","budget","backlog","small sample","twelve"]) assert.ok(samples.tests.some(t=>t.name.includes(text)), text);
+  const healthy = samples.tests.find(t=>t.name==="healthy twelve tasks empty queue");
+  assert.equal(healthy.input_series.filter(s=>s.series.startsWith("cyder_api_supervised_task_state{")).length, 12);
   assert.ok(healthy.alert_rule_test.every(t=>t.exp_alerts.length===0));
   assert.deepEqual(samples.rule_files, ["prometheus.rules.yaml"]);
 });

@@ -428,10 +428,11 @@ fn apply_yaml_mapping(
                 field: Some(path.clone()),
                 source: Some(source.to_string()),
                 message: format!("retired configuration field '{path}' is not supported"),
-                remediation: replacement.map_or_else(
-                    || "remove base_path; UI, management API, and proxy routes are fixed at /app, /api, and /ai".to_string(),
-                    |replacement| format!("use '{replacement}'"),
-                ),
+                remediation: match replacement {
+                    Some(replacement) => format!("use '{replacement}'"),
+                    None if path == "base_path" => "remove base_path; UI, management API, and proxy routes are fixed at /app, /api, and /ai".to_string(),
+                    None => format!("remove '{path}' from the configuration file; this field has no replacement"),
+                },
             });
             continue;
         }
@@ -702,6 +703,18 @@ fn known_prefix(path: &str) -> bool {
 fn retired_replacement(path: &str) -> Option<Option<&'static str>> {
     match path {
         "base_path" => Some(None),
+        "metrics.enabled"
+        | "metrics.rollup_bucket_seconds"
+        | "metrics.ingest_batch_size"
+        | "metrics.reconciliation_batch_size"
+        | "metrics.request_record_query_fallback_enabled"
+        | "metrics.reconciliation_worker_interval_seconds"
+        | "metrics.reconciliation_worker_recent_window_seconds"
+        | "metrics.reconciliation_worker_safety_lag_seconds"
+        | "cost_analysis.reconciliation_batch_size"
+        | "cost_analysis.reconciliation_worker_interval_seconds"
+        | "cost_analysis.reconciliation_safety_lag_seconds"
+        | "cost_analysis" => Some(None),
         "proxy_request.connect_timeout_seconds" => {
             Some(Some("outbound_http.connect_timeout_seconds"))
         }

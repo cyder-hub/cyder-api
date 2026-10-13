@@ -62,17 +62,6 @@ async fn manager_usage_view(
 ) -> Value {
     if fixture.database.statistics_schema_epoch() < 3 {
         user_transition::install_current_statistics_for_test(&fixture.database).await;
-        fixture
-            .app_state
-            .metrics()
-            .start_statistics_rebuild()
-            .await
-            .unwrap();
-        crate::service::metrics::drain_statistics_for_test(
-            &fixture.database,
-            fixture.app_state.metrics(),
-        )
-        .await;
     }
     let body = json!({
         "range": { "start_ms": start_ms, "end_ms": end_ms },
@@ -116,7 +105,7 @@ impl RequestRecordPersistedSink for FailingStatisticsSink {
         &self,
         _context: RequestRecordPersistedContext,
     ) -> Result<(), RequestRecordPersistedSinkError> {
-        Err(RequestRecordPersistedSinkError::IngestFailed)
+        Err(RequestRecordPersistedSinkError::StateSyncFailed)
     }
 }
 
@@ -264,13 +253,6 @@ async fn four_accounting_policies_keep_valuation_equal_and_debit_only_wallet_mod
         assert_eq!(upstream.requests().await.len(), index + 1);
     }
     assert_eq!(debited, 14);
-    let pending = StatisticsRepository::pending_items(fixture.database(), 5_000)
-        .await
-        .unwrap();
-    if !pending.is_empty() {
-        let result = fixture.app_state.metrics().tick_statistics_worker().await;
-        assert_eq!(result.failed, 0);
-    }
     let end_ms = chrono::Utc::now().timestamp_millis();
     let tokens = fixture
         .app_state
@@ -439,13 +421,6 @@ async fn adjusted_v2_rate_card_flows_through_wallet_cost_and_manager_statistics(
         before.projection.consumed_amount_picos + 5
     );
     assert_eq!(upstream.requests().await.len(), 1);
-    let pending = StatisticsRepository::pending_items(fixture.database(), 5_000)
-        .await
-        .unwrap();
-    if !pending.is_empty() {
-        let result = fixture.app_state.metrics().tick_statistics_worker().await;
-        assert_eq!(result.failed, 0);
-    }
     let end_ms = chrono::Utc::now().timestamp_millis();
     let tokens = fixture
         .app_state
@@ -643,13 +618,6 @@ async fn retained_inline_v2_periodic_card_remains_executable_under_all_accountin
         after.projection.consumed_amount_picos,
         before.projection.consumed_amount_picos + 40
     );
-    let pending = StatisticsRepository::pending_items(fixture.database(), 5_000)
-        .await
-        .unwrap();
-    if !pending.is_empty() {
-        let result = fixture.app_state.metrics().tick_statistics_worker().await;
-        assert_eq!(result.failed, 0);
-    }
     let end_ms = chrono::Utc::now().timestamp_millis();
     let tokens = fixture
         .app_state
@@ -733,13 +701,6 @@ async fn cost_only_without_rate_card_dispatches_and_keeps_amount_unknown() {
         before.projection.unknown_exposure_count
     );
     assert_eq!(upstream.requests().await.len(), 1);
-    let pending = StatisticsRepository::pending_items(fixture.database(), 5_000)
-        .await
-        .unwrap();
-    if !pending.is_empty() {
-        let result = fixture.app_state.metrics().tick_statistics_worker().await;
-        assert_eq!(result.failed, 0);
-    }
     let end_ms = chrono::Utc::now().timestamp_millis();
     let tokens = fixture
         .app_state
@@ -966,11 +927,6 @@ async fn failed_statistics_sink_does_not_rollback_v20_evidence_or_wallet_debit()
         1
     );
     assert_eq!(upstream.requests().await.len(), 1);
-    let (first, second) = tokio::join!(
-        fixture.app_state.metrics().tick_statistics_worker(),
-        fixture.app_state.metrics().tick_statistics_worker(),
-    );
-    assert_eq!(first.failed + second.failed, 0);
     let end_ms = chrono::Utc::now().timestamp_millis();
     let tokens = fixture
         .app_state

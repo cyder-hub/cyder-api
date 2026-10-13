@@ -103,7 +103,7 @@ impl OperationsEvidenceRepository {
                 "invalid operations scan time".into(),
             )));
         }
-        let predicate = cost_predicate(category);
+        let predicate = cost_predicate(category)?;
         let backend = database.backend();
         let guard = budget::sql_guard(database);
         let remaining = budget.remaining_ms(backend)?;

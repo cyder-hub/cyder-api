@@ -219,14 +219,14 @@ import { buildRecordUsageCostView } from "../composables/recordUsageCost";
 
 const props = defineProps<{ record: RequestRecordDetail }>();
 const { t, te } = useI18n();
-const number = (value: number) => formatNumberValue(value);
+const number = (value: number | string) => formatNumberValue(typeof value === "string" ? BigInt(value) : value);
 const label = (value: string | null) => {
   if (!value) return t("common.notAvailable");
   const key = `recordPage.diagnostics.enum.${value}`;
   return te(key) ? t(key) : value;
 };
 const view = computed(() =>
-  buildRecordUsageCostView(props.record, t, formatNumberValue),
+  buildRecordUsageCostView(props.record, t, number),
 );
 const money = computed(() => requestFinancialPresentation(props.record));
 const ratingStatus = computed(() =>

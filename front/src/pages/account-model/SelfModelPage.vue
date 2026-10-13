@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { createInitialRead } from "@/services/initialRead";
+import { Loader2,RefreshCw } from "lucide-vue-next";
 import SelfErrorNotice from "@/components/account/SelfErrorNotice.vue";
 import { selfQueryReason } from "@/services/selfErrors";
 import type { SelfQueryReason } from "@/services/types/selfErrors";
@@ -40,6 +42,7 @@ const priceEpoch = ref(0);
 const connectionGuide = ref<InstanceType<typeof SelfConnectionGuide> | null>(null);
 function openGuide(row: SelfModelRow, name: string): void { void connectionGuide.value?.open(names(row), name); }
 let controller: AbortController | null = null;
+let readSignature = "";
 
 const hasFilters = computed(() => Boolean(search.value || providerIds.value.length || billing.value !== "ALL" || onlyLogical.value));
 function viewKey(): string | null { return auth.subject ? accountViewPreferenceKey(auth.subject.user_id) : null; }
@@ -51,9 +54,12 @@ function setMode(next: "cards" | "table"): void {
 
 async function load(): Promise<void> {
   if (accountVerificationState().pending) return;
+  const signature=JSON.stringify([search.value,providerIds.value,billing.value,onlyLogical.value,page.value]);
+  if(controller && readSignature===signature)return;
   controller?.abort();
   const current = new AbortController();
   controller = current;
+  readSignature=signature;
   loading.value = true;
   failed.value = false; failureReason.value = "UNAVAILABLE";
   try {
@@ -103,11 +109,12 @@ function clearScope(): void {
   search.value = ""; searchDraft.value = ""; providerIds.value = []; billing.value = "ALL"; onlyLogical.value = false; page.value = 1;
 }
 const stopScope = onAccountScopeChange(clearScope);
-const stopVerification = onAccountVerificationChange((state) => { if (state.pending) clearScope(); else void load(); });
+const initialRead=createInitialRead(load,()=>accountVerificationState().pending);
+const stopVerification = onAccountVerificationChange((state) => { if (state.pending) {controller?.abort();controller=null;loading.value=false;connectionGuide.value?.close();priceEpoch.value++;} else initialRead(); });
 onMounted(() => {
   const key = viewKey();
   if (key) try { mode.value = localStorage.getItem(key) === "table" ? "table" : "cards"; } catch { mode.value = "cards"; }
-  if (!accountVerificationState().pending) void load();
+  initialRead();
 });
 onBeforeUnmount(() => { stopScope(); stopVerification(); clearScope(); });
 
@@ -117,6 +124,7 @@ function names(row: SelfModelRow): ReturnType<typeof callableNames> { return cal
 <template>
   <div class="app-page"><div class="app-page-shell space-y-4" data-self-models>
     <div class="flex flex-wrap items-end gap-3 border-b border-gray-100 pb-4">
+      <Button variant="outline" size="sm" :disabled="loading" @click="load"><Loader2 v-if="loading" class="animate-spin" /><RefreshCw v-else />{{t('common.refresh')}}</Button>
       <div class="min-w-44 flex-1 sm:max-w-72"><label for="self-model-search" class="mb-1 block text-xs text-gray-500">{{ t("selfModels.search") }}</label><Input id="self-model-search" v-model="searchDraft" maxlength="100" :placeholder="t('selfModels.searchPlaceholder')" @keydown.enter="applySearch" /></div>
       <Button variant="outline" size="sm" @click="applySearch">{{ t("selfModels.search") }}</Button>
       <Popover><PopoverTrigger as-child><Button variant="outline" size="sm">{{ t("selfModels.providers", { count: providerIds.length }) }}</Button></PopoverTrigger><PopoverContent class="max-h-72 w-64 space-y-2 overflow-y-auto"><label v-for="provider in providers" :key="provider.id" class="flex cursor-pointer items-center gap-2 text-sm"><Checkbox :model-value="providerIds.includes(provider.id)" @update:model-value="toggleProvider(provider.id, Boolean($event))" /><span class="min-w-0 break-words">{{ provider.name }}</span></label><p v-if="!providers.length" class="text-xs text-gray-500">{{ t("selfModels.noProviders") }}</p></PopoverContent></Popover>

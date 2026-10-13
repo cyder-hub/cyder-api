@@ -1,0 +1,24 @@
+{
+  "examples": [
+    {
+      "sample": "config.example.yaml",
+      "status": "valid",
+      "exit": 0,
+      "warnings": 0
+    },
+    {
+      "sample": "deploy/minimal/config.example.yaml",
+      "status": "valid",
+      "exit": 0,
+      "warnings": 0
+    },
+    {
+      "sample": "deploy/full/config.example.yaml",
+      "status": "valid",
+      "exit": 0,
+      "warnings": 0
+    }
+  ],
+  "generated_byte_equal": true,
+  "checker_no_data_dir_write": true
+}

@@ -93,6 +93,60 @@ fn config_example_is_exact_without_configuration_network_or_writes() {
 }
 
 #[test]
+fn query_read_budget_default_explicit_and_overflow_checks_are_read_only() {
+    for (name, extra, exit, seconds) in [
+        ("default", "", 0, 300),
+        (
+            "explicit",
+            "query_read:\n  timeout_seconds: 3600\n",
+            0,
+            3600,
+        ),
+        ("zero", "query_read:\n  timeout_seconds: 0\n", 1, 0),
+        (
+            "overflow",
+            "query_read:\n  timeout_seconds: 18446744073709551615\n",
+            1,
+            0,
+        ),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let data = root.join("must-not-exist");
+        let yaml = root.join(format!("{name}/config.yaml"));
+        write_read_only_config(
+            &yaml,
+            &local_config(&data.join("db.sqlite"), &data.join("artifacts"), extra),
+        );
+        let before = snapshot_tree(root);
+        let output = base_command(root, &data, &yaml)
+            .args(["check", "config", "--format=json"])
+            .output()
+            .unwrap();
+        assert_exit(&output, exit);
+        assert!(output.stderr.is_empty());
+        let report = parse_json(&output);
+        if exit == 0 {
+            assert_eq!(
+                report["effective_config"]["query_read"]["timeout_seconds"],
+                seconds
+            );
+        } else {
+            assert!(
+                report["diagnostics"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["field"] == "query_read.timeout_seconds"
+                        && item["code"] == "invalid_value")
+            );
+        }
+        assert_eq!(snapshot_tree(root), before);
+        assert!(!data.exists());
+    }
+}
+
+#[test]
 fn wallet_currency_checker_is_read_only_and_rejects_invalid_recognized_value() {
     for (name, extra, expected_exit, expected_currency) in [
         ("default", "", 0, "USD"),
@@ -135,6 +189,80 @@ fn wallet_currency_checker_is_read_only_and_rejects_invalid_recognized_value() {
         }
         assert_eq!(snapshot_tree(root), before);
         assert!(!data_dir.exists());
+    }
+}
+
+#[test]
+fn performance_collection_defaults_overrides_and_invalid_limits_are_offline() {
+    for (name, extra, code, enabled, threshold) in [
+        ("default", "", 0, true, 1000),
+        (
+            "disabled",
+            "performance_log:\n  enabled: false\n  slow_request_ms: 7000\n",
+            0,
+            false,
+            7000,
+        ),
+        (
+            "zero",
+            "performance_log:\n  queue_capacity: 0\n",
+            1,
+            true,
+            1000,
+        ),
+        (
+            "overflow",
+            "performance_log:\n  max_total_size_mib: 18446744073709551615\n",
+            1,
+            true,
+            1000,
+        ),
+        (
+            "inconsistent",
+            "performance_log:\n  rotate_size_mib: 64\n  max_total_size_mib: 32\n",
+            1,
+            true,
+            1000,
+        ),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let data = root.join("runtime-data-must-not-exist");
+        let yaml = root.join(format!("{name}/config.yaml"));
+        write_read_only_config(
+            &yaml,
+            &local_config(&data.join("db.sqlite"), &data.join("artifacts"), extra),
+        );
+        let before = snapshot_tree(root);
+        let output = base_command(root, &data, &yaml)
+            .args(["check", "config", "--format=json"])
+            .output()
+            .unwrap();
+        assert_exit(&output, code);
+        assert!(output.stderr.is_empty());
+        let report = parse_json(&output);
+        if code == 0 {
+            assert_eq!(
+                report["effective_config"]["performance_log"]["enabled"],
+                enabled
+            );
+            assert_eq!(
+                report["effective_config"]["performance_log"]["slow_request_ms"],
+                threshold
+            );
+        } else {
+            assert!(
+                report["diagnostics"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|diagnostic| diagnostic["field"]
+                        .as_str()
+                        .is_some_and(|field| field.starts_with("performance_log")))
+            );
+        }
+        assert_eq!(snapshot_tree(root), before);
+        assert!(!data.exists());
     }
 }
 
@@ -187,6 +315,101 @@ fn retired_base_path_yaml_and_environment_fail_offline_without_writes() {
         assert_eq!(snapshot_tree(root), before);
         assert!(!data_dir.exists());
     }
+}
+
+#[test]
+fn invalid_configuration_diagnostics_are_separated_and_have_field_specific_remediation() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let data_dir = root.join("runtime-data-must-not-exist");
+    let config_path = root.join("input/config.yaml");
+    let retired_canary = "RETIRED_CONFIG_VALUE_CANARY";
+    let unknown_canary = "UNKNOWN_CONFIG_VALUE_CANARY";
+    write_read_only_config(
+        &config_path,
+        &local_config(
+            &data_dir.join("db.sqlite"),
+            &data_dir.join("artifacts"),
+            &format!(
+                "base_path: null\ncost_analysis: '{retired_canary}'\nmetrics:\n  enabled: '{retired_canary}'\nfuture_field: '{unknown_canary}'\n"
+            ),
+        ),
+    );
+    let before = snapshot_tree(root);
+
+    let serve = base_command(root, &data_dir, &config_path)
+        .arg("serve")
+        .output()
+        .unwrap();
+    let human = base_command(root, &data_dir, &config_path)
+        .args(["check", "config", "--format=human"])
+        .output()
+        .unwrap();
+    let json = base_command(root, &data_dir, &config_path)
+        .args(["check", "config", "--format=json"])
+        .output()
+        .unwrap();
+    for output in [&serve, &human, &json] {
+        assert_exit(output, 1);
+        assert_no_canaries(
+            output,
+            &[
+                TEST_JWT_SECRET,
+                TEST_ENCRYPTION_KEY,
+                retired_canary,
+                unknown_canary,
+            ],
+        );
+    }
+    assert!(serve.stdout.is_empty());
+    assert!(human.stderr.is_empty());
+    assert!(json.stderr.is_empty());
+
+    let startup = utf8(&serve.stderr);
+    assert_eq!(
+        startup.lines().next().unwrap().trim_end(),
+        "configuration is invalid: failed to load configuration:"
+    );
+    let blocks = startup.split("\n\n").collect::<Vec<_>>();
+    assert_eq!(blocks.len(), 3);
+    for (index, field) in ["base_path", "cost_analysis", "metrics.enabled"]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(blocks[index].contains(&format!("  {}. RetiredField [{field}]:", index + 1)));
+        assert!(blocks[index].contains("\n     Source: "));
+        assert!(blocks[index].contains("\n     Remediation: "));
+    }
+    assert!(!startup.contains("future_field"));
+
+    let human = utf8(&human.stdout);
+    let diagnostics = human
+        .split_once("Warnings/Errors\n")
+        .unwrap()
+        .1
+        .split_once("\nPaths\n")
+        .unwrap()
+        .0
+        .trim_end();
+    assert_eq!(diagnostics.split("\n\n").count(), 4);
+    let report = parse_json(&json);
+    let diagnostics = report["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 4);
+    for field in ["cost_analysis", "metrics.enabled"] {
+        let diagnostic = diagnostics
+            .iter()
+            .find(|item| item["field"] == field)
+            .unwrap();
+        let remediation =
+            format!("remove '{field}' from the configuration file; this field has no replacement");
+        assert_eq!(diagnostic["remediation"], remediation);
+        assert!(startup.contains(&remediation));
+        assert!(human.contains(&remediation));
+    }
+    assert_eq!(startup.matches("remove base_path").count(), 1);
+    assert_eq!(human.matches("remove base_path").count(), 1);
+    assert_eq!(snapshot_tree(root), before);
+    assert!(!data_dir.exists());
 }
 
 #[test]

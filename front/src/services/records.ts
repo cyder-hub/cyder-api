@@ -18,10 +18,12 @@ export {
 
 export function getRequestRecordList(
   params: RequestRecordListParams,
+  parent?:string,
 ): Promise<RequestRecordListPage> {
   const query = buildRecordListQuery(params);
   return request.get(
     `/api/admin/request-records${query ? `?${query}` : ""}`,
+    { _cyderPerformanceParent:parent },
   );
 }
 

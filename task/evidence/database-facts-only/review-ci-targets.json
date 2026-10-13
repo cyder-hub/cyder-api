@@ -1,0 +1,101 @@
+{
+  "checked_unique_targets": 24,
+  "targets": [
+    {
+      "package": "cyder-api",
+      "target": "pre1_operations_notifications_http"
+    },
+    {
+      "package": "cyder-api",
+      "target": "pre1_operations_runtime"
+    },
+    {
+      "package": "cyder-database",
+      "target": "facts_atomic_usd"
+    },
+    {
+      "package": "cyder-database",
+      "target": "facts_management"
+    },
+    {
+      "package": "cyder-database",
+      "target": "facts_only_migration"
+    },
+    {
+      "package": "cyder-database",
+      "target": "facts_personal"
+    },
+    {
+      "package": "cyder-database",
+      "target": "facts_read_foundation"
+    },
+    {
+      "package": "cyder-database",
+      "target": "facts_records"
+    },
+    {
+      "package": "cyder-database",
+      "target": "pre1_operation_audit"
+    },
+    {
+      "package": "cyder-database",
+      "target": "pre1_operations_notifications"
+    },
+    {
+      "package": "cyder-database",
+      "target": "user_console_migration"
+    },
+    {
+      "package": "cyder-database",
+      "target": "user_console_reads"
+    },
+    {
+      "package": "cyder-database",
+      "target": "user_foundation_migration"
+    },
+    {
+      "package": "cyder-database",
+      "target": "user_foundation_replenishment"
+    },
+    {
+      "package": "cyder-database",
+      "target": "user_foundation_repository"
+    },
+    {
+      "package": "cyder-database",
+      "target": "user_foundation_startup"
+    },
+    {
+      "package": "cyder-database",
+      "target": "user_foundation_terminal"
+    },
+    {
+      "package": "cyder-database",
+      "target": "user_group_repository"
+    },
+    {
+      "package": "cyder-database",
+      "target": "user_key_policy"
+    },
+    {
+      "package": "cyder-database",
+      "target": "user_login_baseline"
+    },
+    {
+      "package": "cyder-database",
+      "target": "user_login_migration"
+    },
+    {
+      "package": "cyder-database",
+      "target": "user_login_repository"
+    },
+    {
+      "package": "cyder-database",
+      "target": "user_login_schema"
+    },
+    {
+      "package": "cyder-database",
+      "target": "user_login_session"
+    }
+  ]
+}

@@ -63,9 +63,11 @@ test("returning to first page starts a new cutoff rather than reusing stale rows
   assert.equal(h.controller.state.navigationExtent, 50);
 });
 
-test("fresh reads abort an old appended-page request and ignore late completion", async () => {
+test("refresh cannot reenter an active page read; explicit pause cancels it before a fresh series", async () => {
   const h = harness(); await ready(h); const old = h.controller.page(2), fresh = h.controller.refresh();
-  assert.equal(h.ledgers[1].signal.aborted, true); h.summaries[1].work.resolve(summary("2")); h.ledgers[2].work.resolve(ledger(3, true, 200)); await fresh;
+  await fresh;assert.equal(h.ledgers[1].signal.aborted,false);assert.equal(h.summaries.length,1);
+  h.controller.pause();const latest=h.controller.refresh();
+  assert.equal(h.ledgers[1].signal.aborted, true); h.summaries[1].work.resolve(summary("2")); h.ledgers[2].work.resolve(ledger(3, true, 200)); await latest;
   h.ledgers[1].work.resolve(ledger(2)); await old;
   assert.equal(h.controller.state.page, 1); assert.equal(h.controller.state.ledger.as_of_ms, 200);
 });
@@ -83,37 +85,37 @@ test("retry repeats the failed next-page request without resetting valid prior p
   h.ledgers[2].work.resolve(ledger(2)); await retry; assert.equal(h.controller.state.page, 2); assert.equal(h.controller.state.ledgerFailed, false);
 });
 
-test("historical-page polling updates the wallet while preserving the audit series", async () => {
+test("explicit summary refresh preserves the historical audit series", async () => {
   const h = harness(); await ready(h); const next = h.controller.page(2); h.ledgers[1].work.resolve(ledger(2)); await next;
-  const previous = h.controller.state.ledger, poll = h.controller.poll(); h.summaries[1].work.resolve(summary("-1")); await poll;
+  const previous = h.controller.state.ledger, poll = h.controller.summary(); h.summaries[1].work.resolve(summary("-1")); await poll;
   assert.equal(h.ledgers.length, 2); assert.equal(h.controller.state.ledger, previous); assert.equal(h.controller.state.page, 2); assert.equal(h.controller.state.summary.balance_picos, "-1");
 });
 
-test("latest-page polling starts a fresh series and exposes newly posted rows", async () => {
-  const h = harness(); await ready(h); const poll = h.controller.poll(); h.summaries[1].work.resolve(summary("2")); h.ledgers[1].work.resolve(ledger(3, true, 200)); await poll;
+test("explicit latest-page refresh starts a fresh series and exposes newly posted rows", async () => {
+  const h = harness(); await ready(h); const poll = h.controller.refresh();await h.controller.refresh();assert.equal(h.summaries.length,2);assert.equal(h.ledgers.length,2);h.summaries[1].work.resolve(summary("2")); h.ledgers[1].work.resolve(ledger(3, true, 200)); await poll;
   assert.equal(h.ledgers[1].cursor, null); assert.equal(h.controller.state.ledger.as_of_ms, 200);
 });
 
-test("a poll during next-page loading keeps that request and its cursor series", async () => {
-  const h = harness(); await ready(h); const next = h.controller.page(2), poll = h.controller.poll();
+test("a manual summary read during next-page loading preserves that cursor series", async () => {
+  const h = harness(); await ready(h); const next = h.controller.page(2), poll = h.controller.summary();
   assert.equal(h.ledgers.length, 2); assert.equal(h.ledgers[1].signal.aborted, false);
   h.summaries[1].work.resolve(summary("2")); await poll; h.ledgers[1].work.resolve(ledger(2)); await next;
   assert.equal(h.controller.state.page, 2); assert.equal(h.controller.state.ledger.as_of_ms, 100);
 });
 
-test("old row pages are evicted at twenty while bounded cursor rereads stay valid", async () => {
+test("historical revisit always queries its original cursor and keeps only current rows", async () => {
   const h = harness(); await ready(h);
   for (let number = 2; number <= 22; number++) { const work = h.controller.page(number); h.ledgers.at(-1).work.resolve(ledger(number)); await work; }
   const older = h.controller.page(2); assert.equal(h.ledgers.length, 23); assert.equal(h.ledgers.at(-1).cursor, ledger().next_cursor);
   h.ledgers.at(-1).work.resolve(ledger(2)); await older; assert.equal(h.controller.state.page, 2);
 });
 
-test("only known cached pages or the next cursor can be requested", async () => {
+test("only known cursor pages can be requested and revisits query again", async () => {
   const h = harness(); await ready(h); await h.controller.page(99); await h.controller.page(-1); await h.controller.page(1.5); assert.equal(h.ledgers.length, 1);
   const second = h.controller.page(2); h.ledgers[1].work.resolve(ledger(2)); await second;
   const third = h.controller.page(3); h.ledgers[2].work.resolve(ledger(3, false)); await third;
-  await h.controller.page(2); assert.equal(h.ledgers.length, 3); assert.equal(h.controller.state.page, 2);
-  await h.controller.page(4); assert.equal(h.ledgers.length, 3);
+  const revisit=h.controller.page(2);assert.equal(h.ledgers.length,4);h.ledgers[3].work.resolve(ledger(2));await revisit;assert.equal(h.controller.state.page,2);
+  await h.controller.page(4); assert.equal(h.ledgers.length, 4);
 });
 
 test("partial summary failure leaves valid ledger data and can be retried independently", async () => {

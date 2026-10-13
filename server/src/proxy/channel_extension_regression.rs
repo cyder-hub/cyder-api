@@ -811,7 +811,7 @@ async fn r104_r107_openrouter_and_zen_persist_their_own_usage_ownership() {
                     && row.direction == direction
                     && row.cache_kind == cache_kind
                     && row.purpose == purpose
-                    && row.quantity == Some(quantity)),
+                    && row.quantity.as_deref().map(|v|v.parse::<i64>().unwrap()) == Some(quantity)),
                 "{channel:?}/{api_id:?} is missing {measure}/{direction}/{cache_kind}/{purpose}={quantity}: {quantities:?}"
             );
         }
@@ -819,7 +819,7 @@ async fn r104_r107_openrouter_and_zen_persist_their_own_usage_ownership() {
         let input_total: i64 = quantities
             .iter()
             .filter(|row| row.measure == "TOKEN" && row.direction == "INPUT" && row.purpose == "STANDARD")
-            .filter_map(|row| row.quantity)
+            .filter_map(|row| row.quantity.as_deref().map(|v|v.parse::<i64>().unwrap()))
             .sum();
         assert_eq!(
             input_total,
@@ -1118,7 +1118,7 @@ async fn r104_r107_openrouter_images_deliver_every_real_format_with_their_own_us
             .filter(|row| {
                 row.direction == direction && row.cache_kind == cache && row.purpose == purpose
             })
-            .filter_map(|row| row.quantity)
+            .filter_map(|row| row.quantity.as_deref().map(|v| v.parse::<i64>().unwrap()))
             .next()
     };
     // cached_tokens is a real partition of prompt_tokens, never an extra charge.
@@ -1127,9 +1127,10 @@ async fn r104_r107_openrouter_images_deliver_every_real_format_with_their_own_us
     assert_eq!(quantity("OUTPUT", "NOT_APPLICABLE", "STANDARD"), Some(900));
     // The platform `cost` never becomes a token quantity.
     assert!(
-        quantities
-            .iter()
-            .all(|row| row.quantity != Some(31) && row.quantity != Some(310)),
+        quantities.iter().all(
+            |row| row.quantity.as_deref().map(|v| v.parse::<i64>().unwrap()) != Some(31)
+                && row.quantity.as_deref().map(|v| v.parse::<i64>().unwrap()) != Some(310)
+        ),
         "{quantities:?}"
     );
 
@@ -1321,7 +1322,7 @@ async fn r104_r107_openrouter_chat_native_image_output_crosses_the_real_router_o
                 && row.measure == "IMAGE"
                 && row.direction == "OUTPUT"
                 && row.purpose == "FINAL_IMAGE"
-                && row.quantity == Some(2)
+                && row.quantity.as_deref().map(|v| v.parse::<i64>().unwrap()) == Some(2)
         }),
         "the two native chat images must be counted per image: {quantities:?}"
     );
@@ -1575,7 +1576,7 @@ async fn r104_r107_openrouter_images_stream_delivers_formats_and_counts_each_fac
             .filter(|row| {
                 row.direction == direction && row.cache_kind == cache && row.purpose == purpose
             })
-            .filter_map(|row| row.quantity)
+            .filter_map(|row| row.quantity.as_deref().map(|v| v.parse::<i64>().unwrap()))
             .next()
     };
     // The platform's cumulative usage is applied exactly once, not summed over
@@ -1661,7 +1662,7 @@ async fn r104_r107_openrouter_buffered_json_for_stream_becomes_one_terminal_sse(
     let output = quantities
         .iter()
         .filter(|row| row.direction == "OUTPUT" && row.cache_kind == "NOT_APPLICABLE")
-        .filter_map(|row| row.quantity)
+        .filter_map(|row| row.quantity.as_deref().map(|v| v.parse::<i64>().unwrap()))
         .next();
     // The buffered usage is counted once even though the downstream is SSE.
     assert_eq!(output, Some(512));

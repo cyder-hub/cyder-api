@@ -9,7 +9,7 @@ use std::{
 
 use tokio::sync::{Notify, watch};
 
-pub(crate) const TASK_COUNT: usize = 13;
+pub(crate) const TASK_COUNT: usize = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TaskPolicy {
@@ -146,14 +146,13 @@ define_task_catalog! {
     RequestArtifactWriter => ("request_artifact_writer", Degradable),
     RequestArtifactReconciler => ("request_artifact_reconciler", Degradable),
     CatalogMemoryCacheCleanup => ("catalog_memory_cache_cleanup", Degradable),
-    MetricsReconciliation => ("metrics_reconciliation", Degradable),
-    CostAnalysisReconciliation => ("cost_analysis_reconciliation", Degradable),
     FxRateRefresh => ("fx_rate_refresh", Degradable),
     CreditReplenishment => ("credit_replenishment", Degradable),
     CreditRuntimeReconciliation => ("credit_runtime_reconciliation", Degradable),
     ManagerSessionCleanup => ("manager_session_cleanup", Degradable),
     OpsEventEvaluation => ("ops_event_evaluation", Degradable),
     OpsNotificationDelivery => ("ops_notification_delivery", Degradable),
+    PerformanceLogWriter => ("performance_log_writer", Degradable),
 }
 
 pub(crate) trait TaskClock: Send + Sync {
@@ -632,6 +631,22 @@ impl TaskSupervisor {
         true
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn disable_unstarted_workers_for_test(&self) {
+        // Router-only fixtures deliberately omit the periodic supervisor.
+        // Owners which have entered their run body keep their real state.
+        let mut state = self.lock_state();
+        assert!(
+            !state.sealed,
+            "fixture must not replace a running supervisor"
+        );
+        assert!(state.registered.iter().all(|registered| *registered));
+        for task in &mut state.runtime.tasks {
+            if task.state == TaskState::Starting && task.started_at.is_none() {
+                task.reset(false);
+            }
+        }
+    }
     pub(crate) fn snapshot(&self) -> TaskSupervisionSnapshot {
         let now = self.clock.now_epoch_millis().max(0);
         let mut state = self.lock_state();
@@ -1063,14 +1078,13 @@ mod tests {
             ("request_artifact_writer", "DEGRADABLE"),
             ("request_artifact_reconciler", "DEGRADABLE"),
             ("catalog_memory_cache_cleanup", "DEGRADABLE"),
-            ("metrics_reconciliation", "DEGRADABLE"),
-            ("cost_analysis_reconciliation", "DEGRADABLE"),
             ("fx_rate_refresh", "DEGRADABLE"),
             ("credit_replenishment", "DEGRADABLE"),
             ("credit_runtime_reconciliation", "DEGRADABLE"),
             ("manager_session_cleanup", "DEGRADABLE"),
             ("ops_event_evaluation", "DEGRADABLE"),
             ("ops_notification_delivery", "DEGRADABLE"),
+            ("performance_log_writer", "DEGRADABLE"),
         ];
 
         assert_eq!(TASK_CATALOG.len(), TASK_COUNT);
@@ -1205,7 +1219,6 @@ mod tests {
             TaskState::Stopped,
             TaskState::Stopped,
             TaskState::Running,
-            TaskState::Running,
         ];
         for (task_id, state) in TaskId::ALL.into_iter().zip(states) {
             catalog.task_mut(task_id).set_state(state);
@@ -1214,7 +1227,7 @@ mod tests {
         let summary = catalog.snapshot(10).summary.expect("no task is STARTING");
         assert_eq!(summary.total, TASK_COUNT);
         assert_eq!(summary.disabled, 1);
-        assert_eq!(summary.running, 4);
+        assert_eq!(summary.running, 3);
         assert_eq!(summary.degraded, 2);
         assert_eq!(summary.failed, 2);
         assert_eq!(summary.stopping, 2);
@@ -1474,11 +1487,9 @@ mod tests {
     fn tick_failure_recovery_retains_history_and_uses_the_injected_monotonic_clock() {
         let clock = Arc::new(TestClock::new(100));
         let supervisor = TaskSupervisor::with_clock(clock.clone());
-        let reporters = register_all(&supervisor, |task_id| {
-            task_id == TaskId::MetricsReconciliation
-        });
+        let reporters = register_all(&supervisor, |task_id| task_id == TaskId::FxRateRefresh);
         supervisor.seal().expect("catalog should seal");
-        let reporter = &reporters[TaskId::MetricsReconciliation.index()];
+        let reporter = &reporters[TaskId::FxRateRefresh.index()];
 
         assert!(reporter.entered_run_body());
         clock.set(200);
@@ -1489,7 +1500,7 @@ mod tests {
         let first = supervisor.snapshot();
         clock.set(125);
         let second = supervisor.snapshot();
-        let task = second.tasks[TaskId::MetricsReconciliation.index()];
+        let task = second.tasks[TaskId::FxRateRefresh.index()];
 
         assert_eq!(first.evaluated_at, 150);
         assert_eq!(second.evaluated_at, 150);
@@ -1505,11 +1516,11 @@ mod tests {
     async fn degradable_normal_return_is_observed_once_without_restart() {
         let supervisor = TaskSupervisor::with_clock(Arc::new(TestClock::new(10)));
         let reporters = register_all(&supervisor, |task_id| {
-            task_id == TaskId::CostAnalysisReconciliation
+            task_id == TaskId::CreditReplenishment
         });
         supervisor.seal().expect("catalog should seal");
         let executions = Arc::new(AtomicUsize::new(0));
-        let handle = reporters[TaskId::CostAnalysisReconciliation.index()].spawn({
+        let handle = reporters[TaskId::CreditReplenishment.index()].spawn({
             let executions = Arc::clone(&executions);
             async move {
                 executions.fetch_add(1, Ordering::AcqRel);
@@ -1518,7 +1529,7 @@ mod tests {
 
         handle.join().await;
         assert_eq!(supervisor.wait_for_startup().await, Ok(()));
-        let task = supervisor.snapshot().tasks[TaskId::CostAnalysisReconciliation.index()];
+        let task = supervisor.snapshot().tasks[TaskId::CreditReplenishment.index()];
         assert_eq!(task.state, TaskState::Degraded);
         assert_eq!(
             task.failure_category,
@@ -1644,8 +1655,6 @@ mod tests {
     fn every_periodic_worker_tick_can_degrade_recover_and_preserve_fx_neutral_state() {
         let task_ids = [
             TaskId::CatalogMemoryCacheCleanup,
-            TaskId::MetricsReconciliation,
-            TaskId::CostAnalysisReconciliation,
             TaskId::FxRateRefresh,
             TaskId::CreditReplenishment,
             TaskId::CreditRuntimeReconciliation,
@@ -1688,8 +1697,6 @@ mod tests {
     async fn every_registry_owned_periodic_id_classifies_early_return_panic_and_abort_once() {
         let task_ids = [
             TaskId::CatalogMemoryCacheCleanup,
-            TaskId::MetricsReconciliation,
-            TaskId::CostAnalysisReconciliation,
             TaskId::FxRateRefresh,
             TaskId::CreditReplenishment,
             TaskId::CreditRuntimeReconciliation,

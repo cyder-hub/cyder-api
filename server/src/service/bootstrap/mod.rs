@@ -22,9 +22,7 @@ use crate::service::artifact::{
 };
 use crate::service::auth::{AuthService, PublishUser};
 use crate::service::catalog::CatalogService;
-use crate::service::cost_analysis::{
-    CostAnalysisService, CostAnalysisTimezone, CostAnalysisTimezoneError,
-};
+use crate::service::cost_analysis::{CostAnalysisTimezone, CostAnalysisTimezoneError};
 use crate::service::credit_replenishment::UserCreditReplenishmentService;
 use crate::service::fx_rate::FxRateService;
 use crate::service::infra::AppInfra;
@@ -33,7 +31,6 @@ use crate::service::metrics::MetricsService;
 use crate::service::metrics::process::{ProcessMetrics, PrometheusExporter};
 use crate::service::request_evidence::{
     EvidenceFinalizer, EvidenceTaskReporters, EvidenceWriter, RequestRecordPersistedSink,
-    RequestRecordPersistedSinkFanout,
 };
 use crate::service::runtime::{
     ProviderKeySelector, RuntimeStateBackendBundle, RuntimeStateBackendError,
@@ -152,6 +149,25 @@ impl AppStateBuilder {
             lifecycle.register_task(TaskId::RequestArtifactWriter, true)?;
         let artifact_reconciler_reporter =
             lifecycle.register_task(TaskId::RequestArtifactReconciler, true)?;
+        let performance_reporter = lifecycle
+            .register_task(TaskId::PerformanceLogWriter, config.performance_log.enabled)?;
+        #[cfg(not(test))]
+        let performance_root = CONFIG_PATHS
+            .persistence
+            .data_dir
+            .as_ref()
+            .ok_or(AppStateInitializationError::DataDirectoryUnavailable)?
+            .join("logs/performance");
+        #[cfg(test)]
+        let performance_root = artifact_temp_dir.path().join("logs/performance");
+        let performance_log = Arc::new(
+            crate::service::performance_log::PerformanceLog::new(
+                performance_root,
+                config.performance_log.clone(),
+                performance_reporter,
+            )
+            .await,
+        );
         let transform_context = TransformContext::new(Arc::clone(&id_generator));
         let cost_analysis_timezone =
             CostAnalysisTimezone::from_server_config(config.timezone.as_deref())?;
@@ -272,42 +288,14 @@ impl AppStateBuilder {
         // tests) always settles the prior process before accepting work.
         #[cfg(not(test))]
         operation_audit.settle_previous_process().await?;
-        let metrics = Arc::new(MetricsService::new_with_operation_audit(
+        let metrics = Arc::new(MetricsService::new_with_query_read(
             Arc::clone(&database),
             config.metrics.clone(),
-            Arc::clone(&operation_audit),
+            config.query_read.clone(),
         ));
         let process_metrics = Arc::new(ProcessMetrics::new(config.prometheus.enabled));
-        let cost_analysis = Arc::new(CostAnalysisService::new(
-            Arc::clone(&database),
-            config.cost_analysis.clone(),
-            Arc::clone(&operation_audit),
-        ));
-        cost_analysis
-            .recover_usd_backfill()
-            .await
-            .map_err(AppStateInitializationError::UsdBackfillRecovery)?;
-        match cost_analysis.record_interrupted_rebuild_on_startup().await {
-            Ok(true) => crate::warn_event!(
-                "cost_analysis.rebuild_interrupted",
-                recovery = "manual_rebuild_required",
-            ),
-            Ok(false) => {}
-            Err(_) => crate::warn_event!(
-                "cost_analysis.interrupted_rebuild_state_failed",
-                error_category = "state_update_failed",
-            ),
-        }
-        let credit_runtime_sink: Arc<dyn RequestRecordPersistedSink> =
-            runtime_backend.credit_runtime.clone();
-        let metrics_sink: Arc<dyn RequestRecordPersistedSink> = metrics.clone();
-        let cost_analysis_sink: Arc<dyn RequestRecordPersistedSink> = cost_analysis.clone();
         let persisted_sink: Arc<dyn RequestRecordPersistedSink> =
-            Arc::new(RequestRecordPersistedSinkFanout::new(vec![
-                credit_runtime_sink,
-                metrics_sink,
-                cost_analysis_sink,
-            ]));
+            runtime_backend.credit_runtime.clone();
         #[cfg(test)]
         let test_persisted_sink = Arc::new(TestRequestRecordPersistedSinkHub::new(persisted_sink));
         #[cfg(test)]
@@ -319,6 +307,7 @@ impl AppStateBuilder {
             config.evidence_writer.clone(),
             writer_sink,
             evidence_task_reporters,
+            Arc::clone(&performance_log),
         ));
         let evidence_finalizer = Arc::new(EvidenceFinalizer::new_with_process_metrics(
             Arc::clone(&evidence_writer),
@@ -454,8 +443,6 @@ impl AppStateBuilder {
             Arc::clone(&runtime_backend.provider_key_cursor_store),
         )
         .await;
-        lifecycle.register_task(TaskId::MetricsReconciliation, metrics.config().enabled)?;
-        lifecycle.register_task(TaskId::CostAnalysisReconciliation, true)?;
         lifecycle.register_task(TaskId::FxRateRefresh, worker_policy.fx_rate)?;
         lifecycle.register_task(
             TaskId::CreditReplenishment,
@@ -512,7 +499,7 @@ impl AppStateBuilder {
             admin,
             auth,
             metrics,
-            cost_analysis,
+            performance_log,
             secret_encryption,
             operations_settings,
             operations_evaluation: Arc::new(
@@ -626,6 +613,10 @@ impl TestAppStateBuilder {
         self.inner.config.metrics = config;
         self
     }
+    pub(crate) fn query_read_config(mut self, config: crate::config::QueryReadConfig) -> Self {
+        self.inner.config.query_read = config;
+        self
+    }
 
     pub(crate) fn request_artifact_worker_concurrency(mut self, workers: usize) -> Self {
         self.inner.config.request_artifact.worker_concurrency = workers;
@@ -634,6 +625,14 @@ impl TestAppStateBuilder {
 
     pub(crate) fn prometheus_config(mut self, config: crate::config::PrometheusConfig) -> Self {
         self.inner.config.prometheus = config;
+        self
+    }
+
+    pub(crate) fn performance_log_config(
+        mut self,
+        config: crate::config::PerformanceLogConfig,
+    ) -> Self {
+        self.inner.config.performance_log = config;
         self
     }
 
@@ -683,6 +682,9 @@ fn evidence_finalization_capacity(config: &FinalConfig) -> usize {
 fn isolated_artifact_config(mut config: FinalConfig) -> (FinalConfig, Arc<tempfile::TempDir>) {
     let artifact_temp_dir =
         Arc::new(tempfile::tempdir().expect("test Local Artifact Root directory should create"));
+    // Unrelated tests do not collect performance files. Dedicated lifecycle
+    // tests opt in, using this same test-local directory and real writer.
+    config.performance_log.enabled = false;
     config
         .request_artifact
         .local_backend_mut()

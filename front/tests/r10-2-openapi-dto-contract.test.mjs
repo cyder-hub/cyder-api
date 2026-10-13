@@ -9,7 +9,6 @@ test("Manager OpenAPI and frontend DTOs expose current image and User management
   const logicalDoc = read("docs/openapi/manager-logical-model.openapi.yaml");
   const rateDoc = read("docs/openapi/manager-rate-card.openapi.yaml");
   const recordDoc = read("docs/openapi/manager-request-record.openapi.yaml");
-  const analysisDoc = read("docs/openapi/manager-cost-analysis.openapi.yaml");
   const statisticsDoc = read("docs/openapi/manager-statistics.openapi.yaml");
   const systemDoc = read("docs/openapi/manager-system.openapi.yaml");
   const userDoc = read("docs/openapi/manager-user.openapi.yaml");
@@ -25,7 +24,7 @@ test("Manager OpenAPI and frontend DTOs expose current image and User management
   const dashboardTypes = read("front/src/services/types/dashboard.ts");
   const userTypes = read("front/src/services/types/users.ts");
 
-  for (const document of [logicalDoc, rateDoc, recordDoc, analysisDoc, userDoc]) {
+  for (const document of [logicalDoc, rateDoc, recordDoc, userDoc]) {
     assert.match(document, /^openapi: 3\.1\.0/m);
     assert.match(document, /managerAccessToken/);
     assert.match(document, /no-store/);
@@ -102,10 +101,8 @@ test("Manager OpenAPI and frontend DTOs expose current image and User management
     assert.match(statisticsDoc, new RegExp(`statistics/${route}`));
   }
   for (const field of [
-    "snapshot_revision",
+    "query_complete",
     "snapshot_ms",
-    "data_updated_at",
-    "pending_projection",
     "allowed_offsets_seconds",
     "quality",
     "current",
@@ -120,20 +117,14 @@ test("Manager OpenAPI and frontend DTOs expose current image and User management
     assert.match(statisticsTypes, new RegExp(`\\b${field}\\b`));
   }
   assert.match(statisticsDoc, /enum: \[VALUATION, COST, WALLET_DEBIT\]/);
-  assert.match(statisticsDoc, /enum: \[BUILDING, LAGGING, READY\]/);
+  assert.match(statisticsDoc, /query_complete/);
+  assert.doesNotMatch(statisticsDoc, /snapshot_revision|OperationsProjection|OperationsCoverage|pending_projection/);
   for (const field of ["user_count", "enabled_user_count"]) {
     assert.match(systemDoc, new RegExp(`\\b${field}\\b`));
     assert.match(dashboardTypes, new RegExp(`\\b${field}\\b`));
   }
   assert.doesNotMatch(systemDoc, /api_key_count|active_api_key_count/);
 
-  for (const route of ["status", "reconciliation/run", "usd-backfill"]) {
-    assert.match(analysisDoc, new RegExp(`cost-analysis/${route.replace("/", "\\/")}`));
-  }
-  assert.doesNotMatch(analysisDoc, /dashboard-period|DashboardPeriod/);
-  for (const field of ["projection_mode", "accepting_background_work", "scanned_count", "repaired"]) {
-    assert.match(analysisDoc, new RegExp(`\\b${field}\\b`));
-  }
   for (const field of ["username", "nickname", "rate_limit_rpm", "max_concurrent_requests", "unknown_exposure_count", "currency_code", "user_id", "api_key"]) {
     assert.match(userDoc, new RegExp(`\\b${field}\\b`));
     assert.match(userTypes, new RegExp(`\\b${field}\\b`));
@@ -156,6 +147,6 @@ test("Manager OpenAPI and frontend DTOs expose current image and User management
   }
 
   for (const retired of ["model_kind", "usage_meters", "with-version"]) {
-    assert.doesNotMatch(`${logicalDoc}\n${rateDoc}\n${recordDoc}\n${analysisDoc}`, new RegExp(`\\b${retired}\\b`));
+    assert.doesNotMatch(`${logicalDoc}\n${rateDoc}\n${recordDoc}`, new RegExp(`\\b${retired}\\b`));
   }
 });

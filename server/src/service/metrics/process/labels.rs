@@ -59,7 +59,6 @@ pub(crate) enum RecordingComponent {
     Cost,
     Governance,
     Transform,
-    MetricsReconciliation,
     Operations,
 }
 
@@ -73,7 +72,6 @@ impl RecordingComponent {
             Self::Cost => "cost",
             Self::Governance => "governance",
             Self::Transform => "transform",
-            Self::MetricsReconciliation => "metrics_reconciliation",
             Self::Operations => "operations",
         }
     }
@@ -234,16 +232,6 @@ pub(super) struct TransformLabels {
     pub(super) downstream_protocol: &'static str,
     pub(super) upstream_protocol: &'static str,
     pub(super) segment: &'static str,
-    pub(super) outcome: &'static str,
-}
-
-#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
-pub(super) struct ReconciliationTickLabels {
-    pub(super) result: &'static str,
-}
-
-#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
-pub(super) struct ReconciliationRecordLabels {
     pub(super) outcome: &'static str,
 }
 

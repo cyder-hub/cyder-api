@@ -32,7 +32,7 @@ struct SynchronousMode {
 }
 
 #[tokio::test]
-async fn rebuildable_projection_pool_keeps_durable_sqlite_pool_full() {
+async fn foreground_and_background_sqlite_operations_preserve_full_durability() {
     let database = TestDatabase::new_sqlite_default("runtime-projection-sync.sqlite").await;
     let runtime = database.runtime();
     let durable = runtime
@@ -52,7 +52,7 @@ async fn rebuildable_projection_pool_keeps_durable_sqlite_pool_full() {
         .await
         .unwrap();
     let projection = runtime
-        .run_projection_db(|connection| {
+        .run_db(DatabaseWorkload::Background, |connection| {
             Box::pin(async move {
                 db_execute!(connection as conn, no_models, {
                     diesel_async::RunQueryDsl::get_result::<SynchronousMode>(
@@ -68,12 +68,12 @@ async fn rebuildable_projection_pool_keeps_durable_sqlite_pool_full() {
         .await
         .unwrap();
     assert_eq!(durable, 2);
-    assert_eq!(projection, 1);
+    assert_eq!(projection, 2);
     runtime.close_and_drain().await;
 }
 
 #[tokio::test]
-async fn in_memory_sqlite_projection_uses_the_same_database() {
+async fn in_memory_sqlite_background_uses_the_same_database() {
     let runtime = DatabaseRuntime::connect(
         ":memory:",
         1,
@@ -98,7 +98,7 @@ async fn in_memory_sqlite_projection_uses_the_same_database() {
         .await
         .unwrap();
     let table_count = runtime
-        .run_projection_db(|connection| {
+        .run_db(DatabaseWorkload::Background, |connection| {
             Box::pin(async move {
                 db_execute!(connection as conn, no_models, {
                     diesel_async::RunQueryDsl::get_result::<CountValue>(

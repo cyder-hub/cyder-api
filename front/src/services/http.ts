@@ -20,6 +20,15 @@ import {
   type RetriableHttpRequest,
 } from "./httpAuthRefresh.ts";
 import { getAccessToken } from "./authTokens.ts";
+import { performanceCollector, registerPerformanceUploader } from "./performance.ts";
+import type { ClientPerformanceReceipt, PerformanceHttpAttempt } from "./performanceState.ts";
+
+declare module "axios" {
+  interface AxiosRequestConfig {
+    _cyderPerformanceParent?: string;
+    _cyderPerformanceAttempt?: PerformanceHttpAttempt;
+  }
+}
 import {
   accountRequestSignal,
   assertAccountGeneration,
@@ -84,6 +93,8 @@ apiClient.interceptors.request.use(
     if (existingGeneration !== undefined) assertAccountGeneration(existingGeneration);
     else if (hadSubject) assertAccountGeneration(startedGeneration);
     request._accountGeneration = currentAccountGeneration();
+    config._cyderPerformanceAttempt = performanceCollector.beginHttp(config.url, config._cyderPerformanceParent);
+    if (config._cyderPerformanceAttempt) config._cyderPerformanceParent = config._cyderPerformanceAttempt.parent;
     return config;
   },
   (error) => Promise.reject(error),
@@ -91,6 +102,9 @@ apiClient.interceptors.request.use(
 
 apiClient.interceptors.response.use(
   (response) => {
+    performanceCollector.finishHttp(response.config._cyderPerformanceAttempt ?? null, response.status,
+      response.headers["x-cyder-performance-id"]);
+    response.config._cyderPerformanceAttempt = null;
     assertAccountGeneration((response.config as unknown as RetriableHttpRequest)._accountGeneration ?? -1);
     if (
       (response.config as RawManagerHttpRequestConfig)[PRESERVE_RAW_RESPONSE]
@@ -113,6 +127,12 @@ apiClient.interceptors.response.use(
     return response.data;
   },
   (error) => {
+    const failed = error as { config?: AxiosRequestConfig; code?: string;
+      response?: { status?: number; headers?: Record<string, unknown> } };
+    performanceCollector.finishHttp(failed.config?._cyderPerformanceAttempt ?? null,
+      failed.response?.status, failed.response?.headers?.["x-cyder-performance-id"], failed.code === "ERR_CANCELED",
+      failed.code === "ECONNABORTED" || failed.code === "ETIMEDOUT");
+    if (failed.config) failed.config._cyderPerformanceAttempt = null;
     const generation = (error as HttpAuthRefreshError).config?._accountGeneration;
     if (generation !== undefined) assertAccountGeneration(generation);
     return handleAuthRefresh(error as HttpAuthRefreshError).then((result) => {
@@ -123,6 +143,9 @@ apiClient.interceptors.response.use(
 );
 
 export const request = apiClient;
+registerPerformanceUploader((batch, signal) => apiClient.post<ClientPerformanceReceipt, ClientPerformanceReceipt>(
+  "/api/me/performance-events", batch, { signal, _skipAuthRetry: true } as AxiosRequestConfig,
+));
 
 export function getRawManagerResponse<T>(
   url: string,

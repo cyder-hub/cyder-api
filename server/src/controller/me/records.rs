@@ -85,8 +85,44 @@ pub(super) async fn list(
         cursor: query.cursor,
         limit: query.limit.unwrap_or(20),
     };
-    match state.self_account().list_records(&subject, filters).await {
-        Ok(page) => no_store(HttpResult::new(page).into_response()),
+    let kinds = [
+        filters.api_key_id.is_some(),
+        filters.model_id.is_some(),
+        filters.logical_model_id.is_some(),
+        filters.status.is_some(),
+        filters.request_source.is_some(),
+        filters.operation.is_some(),
+        filters.downstream_protocol.is_some(),
+        filters.received_at_from.is_some(),
+        filters.received_at_to.is_some(),
+        filters.cursor.is_some(),
+    ]
+    .into_iter()
+    .enumerate()
+    .fold(0_u32, |mask, (index, present)| {
+        mask | (u32::from(present) << index)
+    });
+    crate::service::performance_log::trace::describe_query(
+        filters
+            .received_at_to
+            .zip(filters.received_at_from)
+            .and_then(|(end, start)| end.checked_sub(start))
+            .and_then(|span| u64::try_from(span).ok()),
+        kinds,
+        u32::try_from(filters.limit).ok(),
+    );
+    let service = state.self_account().clone();
+    match state
+        .metrics()
+        .read_personal(move || async move { service.list_records(&subject, filters).await })
+        .await
+    {
+        Ok(page) => {
+            crate::service::performance_log::trace::describe_rows(
+                page["items"].as_array().map_or(0, |rows| rows.len()) as u64,
+            );
+            no_store(HttpResult::new(page).into_response())
+        }
         Err(error) => self_account_error(error),
     }
 }
@@ -104,14 +140,19 @@ pub(super) async fn options(
         Ok(Query(value)) => value,
         Err(_) => return invalid_request(),
     };
+    let service = state.self_account().clone();
     match state
-        .self_account()
-        .record_options(
-            &subject,
-            query.search.unwrap_or_default(),
-            query.limit.unwrap_or(20),
-            query.offset.unwrap_or(0),
-        )
+        .metrics()
+        .read_personal(move || async move {
+            service
+                .record_options(
+                    &subject,
+                    query.search.unwrap_or_default(),
+                    query.limit.unwrap_or(20),
+                    query.offset.unwrap_or(0),
+                )
+                .await
+        })
         .await
     {
         Ok(page) => no_store(HttpResult::new(page).into_response()),
@@ -136,9 +177,11 @@ pub(super) async fn detail(
     let Ok(request_id) = RequestRecordId::parse(&request_id) else {
         return self_account_error(SelfAccountError::NotFound);
     };
+    let service = state.self_account().clone();
+    let request_id = request_id.as_str().to_owned();
     match state
-        .self_account()
-        .record_detail(&subject, request_id.as_str().to_owned())
+        .metrics()
+        .read_personal(move || async move { service.record_detail(&subject, request_id).await })
         .await
     {
         Ok(record) => no_store(HttpResult::new(record).into_response()),

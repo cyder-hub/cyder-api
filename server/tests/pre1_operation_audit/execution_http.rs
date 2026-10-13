@@ -224,37 +224,15 @@ pub(super) async fn contract(
     // effect when the durable STARTED append is unavailable.
     state.flush_request_records().await;
     let source_before = source_snapshot(url);
-    let derived_before = rows(
-        url,
-        "SELECT CAST(request_record_id AS TEXT) AS value FROM metric_ingested_request_record ORDER BY request_record_id",
-    );
     execute(
         url,
         "CREATE TRIGGER external_admission_fault BEFORE INSERT ON operation_audit_stage WHEN NEW.phase='STARTED' BEGIN SELECT RAISE(ABORT,'controlled execution admission fault'); END;",
     );
-    let end = chrono::Utc::now().timestamp_millis() + 1;
-    let range = json!({"start_time":0,"end_time":end,"limit":5000,"dry_run":false});
     for (token, path, payload) in [
         (manager, execute_path.as_str(), Some(formal.clone())),
         (manager, check_path.as_str(), Some(saved_check.clone())),
         (manager, check_path.as_str(), Some(temporary.clone())),
         (manager, "/api/admin/fx-rates/refresh", None),
-        (
-            admin,
-            "/api/admin/metrics/reconciliation/run",
-            Some(range.clone()),
-        ),
-        (
-            admin,
-            "/api/admin/metrics/reconciliation/repair",
-            Some(range.clone()),
-        ),
-        (
-            admin,
-            "/api/admin/cost-analysis/reconciliation/run",
-            Some(json!({"start_time":0,"end_time":end,"limit":5000})),
-        ),
-        (admin, "/api/admin/cost-analysis/usd-backfill", None),
     ] {
         let (status, body) = send(router, request(Method::POST, path, Some(token), payload)).await;
         assert!(
@@ -267,13 +245,7 @@ pub(super) async fn contract(
     }
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(source_snapshot(url), source_before);
-    assert_eq!(
-        rows(
-            url,
-            "SELECT CAST(request_record_id AS TEXT) AS value FROM metric_ingested_request_record ORDER BY request_record_id"
-        ),
-        derived_before
-    );
+
     assert!(external(url).is_empty());
     let attempts = provider::records(url)
         .into_iter()
@@ -296,7 +268,7 @@ pub(super) async fn contract(
         .collect::<Vec<_>>();
     assert_eq!(
         attempts.len(),
-        8,
+        4,
         "available failure storage records each admission refusal once"
     );
     assert!(
@@ -305,20 +277,7 @@ pub(super) async fn contract(
             .all(|(root, _)| root["target"]["kind"] == "UNRESOLVED")
     );
     execute(url, "DROP TRIGGER external_admission_fault;");
-    for path in [
-        "/api/admin/metrics/reconciliation/run",
-        "/api/admin/cost-analysis/reconciliation/run",
-    ] {
-        assert_eq!(
-            send(
-                router,
-                request(Method::POST, path, Some(manager), Some(range.clone()))
-            )
-            .await
-            .0,
-            StatusCode::FORBIDDEN
-        );
-    }
+
     assert_eq!(
         send(
             router,
@@ -478,114 +437,6 @@ pub(super) async fn contract(
         json!({"operation":"DELETE","variant_id":patch_id,"contract_version":removal["impact"]["contract_version"],"state_fingerprint":removal["state_fingerprint"]}),
     )
     .await;
-    // All repair commands leave exact source and financial facts intact.
-    let before_preview = provider::records(url).len();
-    let preview = call(
-        router,
-        admin,
-        Method::POST,
-        "/api/admin/metrics/reconciliation/preview",
-        range.clone(),
-    )
-    .await;
-    assert_eq!(preview["summary"]["ingested"], 0);
-    let mut dry = range.clone();
-    dry["dry_run"] = json!(true);
-    call(
-        router,
-        admin,
-        Method::POST,
-        "/api/admin/metrics/reconciliation/run",
-        dry.clone(),
-    )
-    .await;
-    call(
-        router,
-        admin,
-        Method::POST,
-        "/api/admin/metrics/reconciliation/repair",
-        dry,
-    )
-    .await;
-    assert_eq!(provider::records(url).len(), before_preview);
-    call(
-        router,
-        admin,
-        Method::POST,
-        "/api/admin/metrics/reconciliation/run",
-        range.clone(),
-    )
-    .await;
-    let repaired = call(
-        router,
-        admin,
-        Method::POST,
-        "/api/admin/metrics/reconciliation/repair",
-        range,
-    )
-    .await;
-    assert!(
-        repaired["deleted_ingest_markers"].as_u64().unwrap() > 0,
-        "{repaired}"
-    );
-    assert!(
-        repaired["reconciliation"]["ingested"].as_u64().unwrap() > 0,
-        "{repaired}"
-    );
-    execute(
-        url,
-        "DELETE FROM cost_analysis_component_projection; DELETE FROM cost_analysis_request_projection;",
-    );
-    let cost = call(
-        router,
-        admin,
-        Method::POST,
-        "/api/admin/cost-analysis/reconciliation/run",
-        json!({"start_time":0,"end_time":end,"limit":5000}),
-    )
-    .await;
-    assert!(cost["counts"]["repaired"].as_u64().unwrap() > 0, "{cost}");
-    assert_eq!(cost["counts"]["failed"], 0, "{cost}");
-    let (usd_status, usd) = send(
-        router,
-        request(
-            Method::POST,
-            "/api/admin/cost-analysis/usd-backfill",
-            Some(admin),
-            None,
-        ),
-    )
-    .await;
-    // The normal writer has already projected every new CostFact. Historical
-    // missing projections are covered by the actual backfill owner test.
-    assert_eq!(usd_status, StatusCode::BAD_REQUEST, "{usd}");
-    assert_eq!(usd["code"], 1001, "{usd}");
-    assert_eq!(usd["msg"], "USD backfill has no work", "{usd}");
-    let persisted_usd = call(
-        router,
-        admin,
-        Method::GET,
-        "/api/admin/cost-analysis/usd-backfill",
-        Value::Null,
-    )
-    .await;
-    assert_eq!(persisted_usd, Value::Null);
-    let (usd_root, usd_phases) = external(url)
-        .into_iter()
-        .rev()
-        .find(|(root, _)| root["kind"] == "COST_USD_BACKFILL")
-        .unwrap();
-    assert_eq!(usd_phases, ["STARTED", "FAILED"]);
-    assert_eq!(
-        rows(
-            url,
-            &format!(
-                "SELECT result AS value FROM operation_audit_stage WHERE operation_id={} AND sequence=1",
-                usd_root["id"].as_i64().unwrap()
-            )
-        ),
-        ["NOT_FOUND"]
-    );
     call(
         router,
         manager,
@@ -595,12 +446,7 @@ pub(super) async fn contract(
     )
     .await;
     assert_eq!(source_snapshot(url), source_after_formal);
-    for kind in [
-        "STATISTICS_RECONCILE",
-        "STATISTICS_REPAIR",
-        "COST_RECONCILE",
-        "FX_REFRESH",
-    ] {
+    for kind in ["FX_REFRESH"] {
         let (_, phases) = external(url)
             .into_iter()
             .rev()

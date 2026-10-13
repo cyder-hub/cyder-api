@@ -37,8 +37,8 @@ test("dashboard home uses one statistics response for four simultaneous groups a
   assert.doesNotMatch(group,/combination_ttft/);
   assert.match(group, /props\.page\.models\.items/);
   assert.match(group,/selectedMoney\(row\.current/);
-  assert.match(fx, /60_000/);
-  assert.match(fx, /visibilitychange/);
+  assert.doesNotMatch(fx, /setInterval|setTimeout|visibilitychange/);
+  assert.match(fx, /data-fx-refresh/);
   assert.match(service, /const BASE = "\/api\/admin\/statistics"/);
   assert.match(service, /request\.post\(`\$\{BASE\}\/home`/);
   assert.match(types,/type StatisticsPage = import\("\.\/operationsStatistics"\)\.OperationsStatisticsPage/);

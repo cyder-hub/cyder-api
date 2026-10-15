@@ -1,5 +1,4 @@
-//! Single-administrator group access repository. Every mutation locks the
-//! singleton access-policy row before touching group, member, or User rows.
+//! Group persistence. Default-group changes lock their setting before Group/User rows.
 
 mod member_options;
 mod read;
@@ -8,7 +7,7 @@ pub use member_options::{GroupUserOption, GroupUserPage};
 
 use cyder_domain::user_group::{
     GroupAction, GroupModelRule, GroupRuleTarget, UserGroup, UserGroupError, UserGroupMember,
-    UserGroupState, UserModelAccessPolicy,
+    UserGroupState,
 };
 use diesel::{
     QueryableByName,
@@ -38,7 +37,6 @@ pub struct GroupPage {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroupAccessSnapshot {
-    pub policy: UserModelAccessPolicy,
     pub groups: Vec<UserGroup>,
     pub members: Vec<UserGroupMember>,
 }
@@ -47,7 +45,6 @@ pub struct GroupAccessSnapshot {
 pub struct UserMembership {
     pub user_id: i64,
     pub group_ids: Vec<i64>,
-    pub access_revision: i64,
 }
 
 #[derive(Debug, Error)]
@@ -64,8 +61,8 @@ pub enum UserGroupRepositoryError {
     TargetNotFound(GroupRuleTarget),
     #[error("group revision conflict")]
     GroupRevisionConflict,
-    #[error("model access revision conflict")]
-    AccessRevisionConflict,
+    #[error("default group setting revision conflict")]
+    DefaultRevisionConflict,
     #[error("default group must exist, be enabled, and not be deleted")]
     InvalidDefaultGroup,
     #[error("group repository data is inconsistent")]
@@ -167,30 +164,6 @@ struct MemberRow {
 }
 
 #[derive(QueryableByName)]
-struct PolicyRow {
-    #[diesel(sql_type = Nullable<BigInt>)]
-    default_group_id: Option<i64>,
-    #[diesel(sql_type = BigInt)]
-    access_revision: i64,
-    #[diesel(sql_type = BigInt)]
-    updated_at: i64,
-}
-
-impl PolicyRow {
-    fn decode(self) -> Result<UserModelAccessPolicy, UserGroupRepositoryError> {
-        let policy = UserModelAccessPolicy {
-            default_group_id: self.default_group_id,
-            access_revision: self.access_revision,
-            updated_at: self.updated_at,
-        };
-        policy
-            .validate()
-            .map_err(|_| UserGroupRepositoryError::Inconsistent)?;
-        Ok(policy)
-    }
-}
-
-#[derive(QueryableByName)]
 struct CountRow {
     #[diesel(sql_type = BigInt)]
     value: i64,
@@ -237,18 +210,19 @@ fn validate_draft(
     )?)
 }
 
-macro_rules! lock_policy {
-    ($conn:expr) => {{
-        let changed = diesel_async::RunQueryDsl::execute(
-            diesel::sql_query(
-                "UPDATE user_model_access_policy SET updated_at=updated_at WHERE id=1",
-            ),
-            &mut *$conn,
-        )
-        .await?;
-        if changed != 1 {
-            return Err(UserGroupRepositoryError::Inconsistent);
+impl From<crate::system_setting::SystemSettingRepositoryError> for UserGroupRepositoryError {
+    fn from(error: crate::system_setting::SystemSettingRepositoryError) -> Self {
+        match error {
+            crate::system_setting::SystemSettingRepositoryError::Invalid(
+                cyder_domain::system_setting::SystemSettingError::RevisionConflict,
+            ) => Self::DefaultRevisionConflict,
+            crate::system_setting::SystemSettingRepositoryError::Database(error) => {
+                Self::Database(error)
+            }
+            crate::system_setting::SystemSettingRepositoryError::Runtime(error) => {
+                Self::Runtime(error)
+            }
+            _ => Self::Inconsistent,
         }
-    }};
+    }
 }
-pub(crate) use lock_policy;

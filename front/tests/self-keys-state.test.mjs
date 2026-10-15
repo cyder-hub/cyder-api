@@ -7,7 +7,7 @@ import { createProtectedManagerRequestRecovery } from "../src/services/httpAuthR
 const page = (total, max, canCreate = total < max) => ({ items: [], total,
   max_keys_per_user: max, policy_revision: 1, can_create: canCreate });
 const key = { id: 1, name: "k", description: null, revision: 2,
-  key_prefix: "cyder", key_last4: "1234", is_enabled: true,
+  key_mask: "cyder****1234", is_enabled: true,
   expires_at: null, status: "ACTIVE", can_rotate: true };
 
 test("Key capacity distinguishes at-limit creation from over-limit rotation", () => {

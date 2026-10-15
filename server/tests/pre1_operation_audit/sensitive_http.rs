@@ -113,7 +113,7 @@ pub(super) async fn contract(
         json!({"name":"sensitive-http-allow","default_action":"ALLOW","rules":[]}),
     )
     .await;
-    let membership = send(
+    let (membership_status, membership) = send(
         router,
         request(
             Method::GET,
@@ -122,11 +122,16 @@ pub(super) async fn contract(
             None,
         ),
     )
-    .await
-    .1["data"]
-        .clone();
-    call(router, manager, Method::PUT, &format!("/api/admin/user/{owner}/groups"),
-        json!({"expected_access_revision":membership["access_revision"],"group_ids":[group["state"]["id"]]})).await;
+    .await;
+    assert_eq!(membership_status, StatusCode::OK, "{membership}");
+    call(
+        router,
+        manager,
+        Method::PATCH,
+        &format!("/api/admin/user/{owner}/groups"),
+        json!({"add_group_ids":[group["state"]["id"]],"remove_group_ids":[]}),
+    )
+    .await;
     let issued = call(
         router,
         ordinary,

@@ -1,6 +1,7 @@
 //! Safe, body-independent public connection capabilities. No credential lookup,
 //! upstream request, wallet read, or merged directory-row capability inference.
 use super::{SelfAccountError, SelfAccountService, SelfSubject};
+use crate::service::user_model_access::PublishedGroupAccessSnapshot;
 use crate::service::{
     cache::types::{CacheModel, CacheModelsCatalog, CacheProvider},
     channel_planner::{
@@ -9,7 +10,6 @@ use crate::service::{
     model_availability::{ModelAvailabilityInput, evaluate_model_availability},
     public_model_name::{logical_public_model, resolve_direct_public_model},
 };
-use cyder_database::user_group::GroupAccessSnapshot;
 use cyder_domain::{
     channel::ApiRequestContractId,
     enums::{DownstreamProtocol, RequestOperation},
@@ -239,7 +239,7 @@ fn candidates<'a>(
 
 pub(super) fn build_connection(
     catalog: &CacheModelsCatalog,
-    access: &GroupAccessSnapshot,
+    access: &PublishedGroupAccessSnapshot,
     user_id: i64,
     name: &str,
     now: i64,
@@ -388,7 +388,7 @@ pub(super) fn build_connection(
             provider: provider.version_id.to_string(),
             physical_model: model.version_id.to_string(),
             logical_model: logical.map(|l| l.version_id.to_string()),
-            group_access: access.policy.access_revision.to_string(),
+            group_access: access.access_state_id.to_string(),
         },
         as_of_ms: now,
         cells,

@@ -193,7 +193,6 @@ async fn run(postgres: bool) {
                 password_verifier: verifier.clone(),
                 credential_epoch: uuid::Uuid::new_v4().to_string(),
                 now_ms: now,
-                now_sec: now / 1000,
             },
         )
         .await
@@ -209,7 +208,6 @@ async fn run(postgres: bool) {
                     },
                     new_epoch: uuid::Uuid::new_v4().to_string(),
                     now_ms: now,
-                    now_sec: now / 1000,
                 },
                 role,
             )

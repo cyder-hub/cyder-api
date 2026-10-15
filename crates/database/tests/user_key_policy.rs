@@ -43,7 +43,6 @@ async fn install(database: &TestDatabase) -> i64 {
             password_verifier: VERIFIER.into(),
             credential_epoch: EPOCH.into(),
             now_ms: NOW,
-            now_sec: NOW / 1_000,
         },
     )
     .await

@@ -25,7 +25,6 @@ management_routes! {
         ("POST", "/provider/bootstrap"),
         ("GET", "/provider/channel-definitions"),
         ("GET", "/provider/summary/list"),
-        ("GET", "/provider/balance-query/options"),
         ("POST", "/provider/balances/query"),
         ("GET", "/provider/list"),
         ("GET", "/provider/detail/list"),
@@ -68,7 +67,6 @@ management_routes! {
         ("POST", "/rate-card/price-simulation"),
         ("POST", "/rate-card"),
         ("GET", "/rate-card/list"),
-        ("GET", "/rate-card/legacy-schedule-check"),
         ("GET", "/rate-card/{id}"),
         ("POST", "/rate-card/{id}/version"),
         ("POST", "/rate-card/{id}/version/{version_id}/cancel"),
@@ -116,7 +114,7 @@ management_routes! {
         ("PUT", "/user-groups/{group_id}"),
         ("DELETE", "/user-groups/{group_id}"),
         ("GET", "/user/{user_id}/groups"),
-        ("PUT", "/user/{user_id}/groups"),
+        ("PATCH", "/user/{user_id}/groups"),
     ],
     DiagnosticsExecute => [
         ("POST", "/provider/{provider_id}/diagnostics/plan"),
@@ -346,6 +344,68 @@ mod tests {
         );
     }
 
+    #[test]
+    fn phase1_group_openapi_local_references_and_patch_body_are_complete() {
+        let doc: serde_yaml::Value = serde_yaml::from_str(include_str!(
+            "../../../docs/openapi/manager-user-group.openapi.yaml"
+        ))
+        .unwrap();
+        fn walk(value: &serde_yaml::Value, root: &serde_yaml::Value) {
+            match value {
+                serde_yaml::Value::Mapping(map) => {
+                    if let Some(reference) = map
+                        .get(serde_yaml::Value::String("$ref".into()))
+                        .and_then(serde_yaml::Value::as_str)
+                    {
+                        if let Some(pointer) = reference.strip_prefix("#/") {
+                            let mut resolved = root;
+                            for name in pointer.split('/') {
+                                resolved = resolved.get(name).unwrap_or_else(|| {
+                                    panic!("missing OpenAPI reference: {reference}")
+                                });
+                            }
+                        }
+                    }
+                    for child in map.values() {
+                        walk(child, root);
+                    }
+                }
+                serde_yaml::Value::Sequence(values) => {
+                    for child in values {
+                        walk(child, root);
+                    }
+                }
+                _ => {}
+            }
+        }
+        walk(&doc, &doc);
+        assert_eq!(
+            doc["components"]["schemas"]["PatchMembers"]["required"],
+            serde_yaml::to_value(["add_group_ids", "remove_group_ids"]).unwrap()
+        );
+        assert!(doc["components"]["schemas"].get("ReplaceMembers").is_none());
+        assert_eq!(
+            doc["components"]["schemas"]["Membership"]["required"],
+            serde_yaml::to_value(["user_id", "group_ids"]).unwrap()
+        );
+    }
+    #[test]
+    fn phase1_memberships_allow_patch_and_close_the_retired_put() {
+        assert_eq!(
+            operation(&Method::PATCH, Some("/api/admin/user/{user_id}/groups")),
+            UserOperation::GroupManagement
+        );
+        let retired = operation(&Method::PUT, Some("/api/admin/user/{user_id}/groups"));
+        assert_ne!(retired, UserOperation::GroupManagement);
+        assert!(!UserRole::Manager.allows(retired));
+        assert!(
+            !MANAGEMENT_ROUTES
+                .iter()
+                .any(|entry| entry.method == "PUT" && entry.path == "/user/{user_id}/groups")
+        );
+        assert!(UserRole::Manager.allows(UserOperation::GroupManagement));
+        assert!(!UserRole::User.allows(UserOperation::GroupManagement));
+    }
     #[test]
     fn mixed_routes_and_unclassified_operations_have_independent_permissions() {
         assert_eq!(

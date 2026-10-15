@@ -234,7 +234,7 @@ async fn execute_diagnostic(
         .await
         .map_err(consumer_identity_error)?;
     if consumer.api_key.id != credential.consumer_api_key_id
-        || consumer.api_key.current_version_id != credential.consumer_api_key_version_id
+        || consumer.api_key.revision != credential.consumer_api_key_revision
     {
         return Err(ManagerApiError::DiagnosticPlanStale);
     }
@@ -635,6 +635,7 @@ mod tests {
     #[tokio::test]
     async fn diagnostic_routes_do_not_allow_cross_origin_browser_preflight() {
         let database = TestDatabase::new_sqlite_default("model-diagnostic-cors.sqlite").await;
+        upgrade_to_user_schema(&database);
         let app_state = create_test_app_state(database).await;
         for (method, path) in [
             ("PUT", "/model-diagnostics/settings"),
@@ -660,4 +661,17 @@ mod tests {
             .await;
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn router_for_current_compat_test(
+    state: Arc<AppState>,
+    manager: ManagerAuthContext,
+) -> axum::Router {
+    create_model_diagnostics_router()
+        .layer(Extension(manager))
+        .layer(Extension(crate::service::admin::model::audit_tests::actor(
+            cyder_domain::user::UserOperation::DiagnosticsExecute,
+        )))
+        .with_state(state)
 }

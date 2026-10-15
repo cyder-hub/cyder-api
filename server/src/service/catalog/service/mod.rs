@@ -45,8 +45,11 @@ mod timeline;
 mod trust;
 
 type CacheRepo<T> = Arc<dyn DynCacheRepo<T>>;
-const CATALOG_CACHE_SCHEMA_PREFIX: &str = "user_group_access:";
+const CATALOG_CACHE_SCHEMA_PREFIX: &str = "price_v4:";
 const RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES: &[&str] = &[
+    "provider_credential_revision:",
+    "key_root_credential:",
+    "user_group_access:",
     "home_usage_accounting:",
     "r10509:",
     "r10407:",

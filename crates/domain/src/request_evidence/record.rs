@@ -53,14 +53,20 @@ impl RequestRecord {
         RequestRecordId::parse(input.request_id.as_str())?;
         validate_timing(&input.timing)?;
         validate_positive("identity.api_key.id", input.api_key.id)?;
-        validate_positive("identity.api_key.version_id", input.api_key.version_id)?;
         validate_positive(
             "identity.api_key.credential_id",
             input.api_key.credential_id,
         )?;
         validate_non_empty("identity.api_key.name", &input.api_key.name)?;
-        validate_non_empty("identity.api_key.key_prefix", &input.api_key.key_prefix)?;
-        validate_non_empty("identity.api_key.key_last4", &input.api_key.key_last4)?;
+        validate_non_empty("identity.api_key.key_mask", &input.api_key.key_mask)?;
+        if input.api_key.key_mask.len() > 128
+            || input.api_key.key_mask.chars().any(char::is_control)
+        {
+            return Err(invalid(
+                "identity.api_key.key_mask",
+                "must contain bounded redacted metadata",
+            ));
+        }
 
         input.downstream_method =
             normalize_method("request.downstream_method", &input.downstream_method)?;

@@ -578,6 +578,13 @@ pub(crate) struct TestAppStateBuilder {
 #[cfg(test)]
 impl TestAppStateBuilder {
     pub(crate) fn new(test_database: TestDatabase) -> Self {
+        // AppState exercises the running application, whose repositories require
+        // the complete current boundary. Historical database fixtures opt into
+        // their own pinned readers and never construct this application builder.
+        test_database
+            .upgrade_to_current_boundary_for_test()
+            .expect("application fixture should use the complete Current schema");
+        test_database.refresh_statistics_schema_boundary();
         let database = test_database.runtime();
         let id_generator = Arc::clone(database.id_generator());
         let mut inner = AppStateBuilder::new(database, id_generator);

@@ -1,7 +1,10 @@
 //! Trusted, process-local User group access state. Database rows are the
 //! authority; reads never repair a stale snapshot as a side effect.
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
 use crate::service::cache::types::CacheApiKey;
 use cyder_database::{
@@ -15,15 +18,58 @@ use cyder_domain::user_group::{
 use thiserror::Error;
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
+/// Process-local equality token; it is never persisted or ordered by consumers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AccessStateId {
+    boot: uuid::Uuid,
+    generation: u64,
+}
+impl std::fmt::Display for AccessStateId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.boot, self.generation)
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PublishedGroupAccessSnapshot {
+    pub access_state_id: AccessStateId,
+    graph: GroupAccessSnapshot,
+}
+impl std::ops::Deref for PublishedGroupAccessSnapshot {
+    type Target = GroupAccessSnapshot;
+    fn deref(&self) -> &Self::Target {
+        &self.graph
+    }
+}
+#[cfg(test)]
+impl std::ops::DerefMut for PublishedGroupAccessSnapshot {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.graph
+    }
+}
+impl PublishedGroupAccessSnapshot {
+    #[cfg(test)]
+    pub(crate) fn for_test(graph: GroupAccessSnapshot, generation: u64) -> Self {
+        Self {
+            access_state_id: AccessStateId {
+                boot: uuid::Uuid::new_v4(),
+                generation,
+            },
+            graph,
+        }
+    }
+}
+
 #[derive(Clone)]
 enum PublishedState {
-    Trusted(Arc<GroupAccessSnapshot>),
+    Trusted(Arc<PublishedGroupAccessSnapshot>),
     Mutating,
     Stale,
 }
 
 pub(crate) struct UserModelAccessService {
     database: Arc<DatabaseRuntime>,
+    boot: uuid::Uuid,
+    generation: AtomicU64,
     admission: Arc<RwLock<()>>,
     published: RwLock<PublishedState>,
     #[cfg(test)]
@@ -31,16 +77,16 @@ pub(crate) struct UserModelAccessService {
 }
 
 pub(crate) struct UserModelAccessLease {
-    snapshot: Arc<GroupAccessSnapshot>,
+    snapshot: Arc<PublishedGroupAccessSnapshot>,
     _admission: OwnedRwLockReadGuard<()>,
 }
 
 impl UserModelAccessLease {
-    pub(crate) fn access_revision(&self) -> i64 {
-        self.snapshot.policy.access_revision
+    pub(crate) fn access_state_id(&self) -> AccessStateId {
+        self.snapshot.access_state_id
     }
 
-    pub(crate) fn snapshot(&self) -> &GroupAccessSnapshot {
+    pub(crate) fn snapshot(&self) -> &PublishedGroupAccessSnapshot {
         &self.snapshot
     }
 
@@ -74,9 +120,18 @@ pub(crate) enum UserModelAccessError {
 
 impl UserModelAccessService {
     pub(crate) async fn new(database: Arc<DatabaseRuntime>) -> Result<Self, UserModelAccessError> {
-        let snapshot = Arc::new(UserGroupRepository::load_snapshot(&database).await?);
+        let boot = uuid::Uuid::new_v4();
+        let snapshot = Arc::new(PublishedGroupAccessSnapshot {
+            access_state_id: AccessStateId {
+                boot,
+                generation: 0,
+            },
+            graph: UserGroupRepository::load_snapshot(&database).await?,
+        });
         Ok(Self {
             database,
+            boot,
+            generation: AtomicU64::new(0),
             admission: Arc::new(RwLock::new(())),
             published: RwLock::new(PublishedState::Trusted(snapshot)),
             #[cfg(test)]
@@ -90,6 +145,8 @@ impl UserModelAccessService {
     pub(crate) fn unavailable_for_legacy_fixture(database: Arc<DatabaseRuntime>) -> Self {
         Self {
             database,
+            boot: uuid::Uuid::new_v4(),
+            generation: AtomicU64::new(0),
             admission: Arc::new(RwLock::new(())),
             published: RwLock::new(PublishedState::Stale),
             fail_next_publication: std::sync::atomic::AtomicBool::new(false),
@@ -130,9 +187,9 @@ impl UserModelAccessService {
         &self,
         user_id: i64,
         target: ModelAccessTarget,
-    ) -> Result<(i64, ModelAccessDecision), UserModelAccessError> {
+    ) -> Result<(AccessStateId, ModelAccessDecision), UserModelAccessError> {
         let lease = self.trusted_lease().await?;
-        Ok((lease.access_revision(), lease.evaluate(user_id, target)))
+        Ok((lease.access_state_id(), lease.evaluate(user_id, target)))
     }
 
     pub(crate) async fn begin_mutation(
@@ -165,13 +222,27 @@ impl UserModelAccessService {
     pub(crate) async fn finish_committed(
         &self,
         fence: UserModelAccessMutationFence,
-    ) -> Result<i64, UserModelAccessError> {
+    ) -> Result<AccessStateId, UserModelAccessError> {
         let loaded = self.load_authoritative().await;
         let result = match loaded {
             Ok(snapshot) => {
-                let revision = snapshot.policy.access_revision;
-                *self.published.write().await = PublishedState::Trusted(Arc::new(snapshot));
-                crate::info_event!("user_model_access.published", access_revision = revision);
+                let revision = match self.publish(snapshot).await {
+                    Ok(id) => id,
+                    Err(error) => {
+                        *self.published.write().await = PublishedState::Stale;
+                        crate::warn_event!(
+                            "user_model_access.publish_failed",
+                            committed = true,
+                            failure_reason = error.to_string()
+                        );
+                        drop(fence);
+                        return Err(UserModelAccessError::CommittedButUnpublished);
+                    }
+                };
+                crate::info_event!(
+                    "user_model_access.published",
+                    access_state_id = revision.to_string()
+                );
                 Ok(revision)
             }
             Err(error) => {
@@ -193,15 +264,21 @@ impl UserModelAccessService {
     pub(crate) async fn finish_uncommitted(
         &self,
         fence: UserModelAccessMutationFence,
-    ) -> Result<i64, UserModelAccessError> {
+    ) -> Result<AccessStateId, UserModelAccessError> {
         let result = self.load_authoritative().await;
         let result = match result {
             Ok(snapshot) => {
-                let revision = snapshot.policy.access_revision;
-                *self.published.write().await = PublishedState::Trusted(Arc::new(snapshot));
+                let revision = match self.publish(snapshot).await {
+                    Ok(id) => id,
+                    Err(error) => {
+                        *self.published.write().await = PublishedState::Stale;
+                        drop(fence);
+                        return Err(error);
+                    }
+                };
                 crate::info_event!(
                     "user_model_access.rollback_recovered",
-                    access_revision = revision
+                    access_state_id = revision.to_string()
                 );
                 Ok(revision)
             }
@@ -218,9 +295,31 @@ impl UserModelAccessService {
         result
     }
 
-    pub(crate) async fn recover(&self) -> Result<i64, UserModelAccessError> {
+    pub(crate) async fn recover(&self) -> Result<AccessStateId, UserModelAccessError> {
         let fence = self.begin_fence(true).await?;
         self.finish_uncommitted(fence).await
+    }
+
+    async fn publish(
+        &self,
+        graph: GroupAccessSnapshot,
+    ) -> Result<AccessStateId, UserModelAccessError> {
+        let old = self
+            .generation
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |generation| {
+                generation.checked_add(1)
+            })
+            .map_err(|_| UserModelAccessError::Unavailable("publication_generation_exhausted"))?;
+        let access_state_id = AccessStateId {
+            boot: self.boot,
+            generation: old + 1,
+        };
+        *self.published.write().await =
+            PublishedState::Trusted(Arc::new(PublishedGroupAccessSnapshot {
+                access_state_id,
+                graph,
+            }));
+        Ok(access_state_id)
     }
 
     async fn load_authoritative(&self) -> Result<GroupAccessSnapshot, UserGroupRepositoryError> {

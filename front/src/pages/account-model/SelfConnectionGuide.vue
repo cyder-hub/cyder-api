@@ -17,10 +17,12 @@ import { formatTimestamp } from "@/utils/datetime";
 import { createConnectionGuideState, connectionCellKey, type ConnectionNameOption } from "./connectionGuideState";
 
 const emit = defineEmits<{ stale: [] }>();
+const props = defineProps<{ accessStateId: string | null }>();
 const { t, locale } = useAppI18n();
 const revision = ref(0);
 const verification = ref(accountVerificationState());
 const controller = createConnectionGuideState({ fetch: getSelfModelConnection, generation: currentAccountGeneration,
+  accessStateId: () => props.accessStateId,
   blocked: () => verification.value.pending || verification.value.failed || document.visibilityState !== "visible",
   origin: () => window.location.origin, copy: copyText }, () => { revision.value++; });
 const state = computed(() => { revision.value; return { ...controller.state }; });
@@ -30,6 +32,7 @@ const shape = computed(() => cell.value?.shapes.find((value) => value.kind === s
 function close(): void {controller.close();}
 async function open(names: ConnectionNameOption[], name: string): Promise<void> {
   await controller.open(names, name);
+  if (controller.state.error === "changed") emit("stale");
 }
 async function retry(): Promise<void> { await controller.load(); if (controller.state.error === "unavailable"||controller.state.error === "changed") emit("stale"); }
 async function copy(field: "code" | "install" | "run"): Promise<void> {

@@ -93,7 +93,7 @@ pub(crate) fn descriptor(
         ("PUT", "/api/admin/user-groups/{}") => (UserGroupUpdate, first),
         ("DELETE", "/api/admin/user-groups/{}") => (UserGroupDelete, first),
         ("PUT", "/api/admin/user-groups/default") => (DefaultGroupSet, None),
-        ("PUT", "/api/admin/user/{}/groups") => (UserGroupMembersReplace, first),
+        ("PATCH", "/api/admin/user/{}/groups") => (UserGroupMembersReplace, first),
         ("POST", "/api/admin/user") => (UserCreate, None),
         ("PUT", "/api/admin/user/{}") => (UserUpdate, first),
         ("POST", "/api/admin/user/{}/password/reset") => (UserPasswordReset, first),

@@ -11,7 +11,7 @@ pub mod snapshot;
 use cyder_database::{
     TestDatabase,
     catalog_v2::CatalogV2Repository,
-    pricing_schedule::PricingScheduleRepository,
+    pricing_schedule::historical::PricingScheduleRepository,
     runtime::DatabaseBackendKind,
     terminal_v18::{
         BillingProfileSnapshotV17, ChannelSnapshotInputV17, TerminalPersistOutcomeV18,

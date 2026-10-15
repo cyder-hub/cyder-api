@@ -117,6 +117,7 @@
     "pageCount": "{from}–{to} of {total}",
     "searchBy": "Search by",
     "searchName": "Username or nickname",
+    "searchMask": "Key mask",
     "searchPrefix": "Key prefix",
     "searchLast4": "Key last four",
     "searchTerm": "Search text",
@@ -130,6 +131,9 @@
     "usernameHelp": "1–64 lowercase letters, digits, hyphens, or underscores. Cannot be changed later.",
     "usernameImmutable": "Username cannot be changed.",
     "invalidUsername": "Use 1–64 lowercase letters, digits, hyphens, or underscores.",
+    "editConflict": "The account changed. Your draft is kept. Review current values before saving again.",
+    "editConflictCurrent": "Current server values: {nickname}; {enabled}; RPM {rpm}; concurrency {concurrency}. Your draft is kept below.",
+    "editConflictReadFailed": "The account changed and current values could not be loaded. Your draft is kept; retry when ready.",
     "invalidNickname": "Enter a nickname.",
     "invalidAmount": "Enter a valid nonnegative amount with up to six decimal places.",
     "created": "User created.",
@@ -224,37 +228,6 @@
     "childSavedReadFailed": "Command saved for resource {id}, but current state could not be read. Check again before a new command.",
     "savedKeySecretUnavailable": "The Key was saved, but its one-time secret was not received. Read its current state, then explicitly rotate it if you need a new secret."
   },
-  "legacyScheduleCheck": {
-    "entry": "Legacy schedule check",
-    "title": "Legacy schedule check",
-    "run": "Run check",
-    "scopeTitle": "Configuration transition check",
-    "scope": "Scans every Rate Card and version, including unbound and archived cards. Only V2 inline periodic versions are listed.",
-    "notDeletionPermit": "Ready means no current or future legacy periodic version at the check time. It does not permit old table deletion or prove that in-flight requests have drained.",
-    "loading": "Checking all Rate Card versions…",
-    "failed": "The check failed. No current readiness conclusion is available.",
-    "ready": "Configuration transition ready",
-    "blocked": "Legacy schedule still current or scheduled",
-    "checkedAt": "Checked at",
-    "blockingCount": "{count} blocking versions",
-    "totals": "Scanned {cards} cards and {versions} versions; {legacy} legacy periodic versions.",
-    "sameSnapshot": "Same snapshot at",
-    "details": "Legacy versions",
-    "noLegacy": "No legacy periodic versions were found.",
-    "card": "Rate Card",
-    "version": "Version",
-    "phase": "Classification",
-    "effectiveFrom": "Effective from",
-    "models": "Model bindings",
-    "boundModels": "{count} bound models",
-    "cancelledAt": "Cancelled at",
-    "phases": {
-      "CURRENT": "Current",
-      "FUTURE": "Future",
-      "HISTORICAL": "Historical",
-      "CANCELLED": "Cancelled"
-    }
-  },
   "rateCardV3": {
     "scheduleTitle": "Shared pricing schedule",
     "scheduleImpact": "This Rate Card references the schedule root. Its effective version is selected at request time; publishing a schedule version affects every linked Rate Card.",
@@ -262,8 +235,6 @@
     "clearSchedule": "Clear selection",
     "searchSchedule": "Search schedules by name",
     "noSchedules": "No active schedules match. Create one in Pricing Schedules.",
-    "legacyMigration": "This version uses legacy inline conditions. Prices and tiers were retained; choose a shared schedule before publishing a scheduled-price version. The historical version stays unchanged.",
-    "legacyReadOnly": "Legacy inline conditions are historical and read only.",
     "scheduleReference": "Shared schedule #{id}",
     "currentVsRequest": "This card references the schedule root. Its current effective configuration may differ from the schedule version actually recorded for a past request.",
     "scheduleRequired": "Select a shared schedule before publishing scheduled prices."
@@ -314,7 +285,7 @@
       "NO_MATCH": "No matching rule"
     },
     "errors": {
-      "name": "Enter a name of at most 120 bytes without surrounding spaces.",
+      "name": "Enter a valid name of at most 120 UTF-8 bytes.",
       "description": "Description must be at most 1,000 bytes without control characters.",
       "timezone": "Choose a valid time zone.",
       "rules": "Add at least one base rule.",
@@ -382,7 +353,7 @@
     "publishVersion": "Publish new version",
     "publishFailed": "Could not publish the new version.",
     "reuseVersion": "Reuse as draft",
-    "sourceVersion": "Starting from version #{version}",
+    "sourceVersion": "Starting from the configuration effective {version}",
     "closeEditor": "Close editor",
     "dateCounts": "{include} included dates · {exclude} excluded dates",
     "previewVersion": "Preview version",
@@ -468,7 +439,8 @@
         "RESPONSE_TOO_LARGE": "The upstream response exceeded the safe size limit.",
         "UNSUPPORTED_ENCODING": "The upstream response encoding is unsupported.",
         "INVALID_JSON": "The upstream response was not valid JSON.",
-        "EXPRESSION_ERROR": "The configured balance expression could not read this response.",
+        "INVALID_RESPONSE": "The balance response does not match the fixed provider contract.",
+        "UPSTREAM_BUSINESS_ERROR": "The upstream balance operation failed.",
         "CANCELLED": "The balance query was cancelled.",
         "INTERNAL_ERROR": "The balance query could not be completed.",
         "SUM_OVERFLOW": "Successful balances could not be combined within the supported range."
@@ -1569,7 +1541,7 @@
     "membershipHelp": "A User inherits model access from all assigned, enabled groups.",
     "editMembership": "Edit groups",
     "noMembership": "No groups assigned.",
-    "membershipConfirm": "Replace this User's groups?",
+    "membershipConfirm": "Save group membership changes?",
     "membershipImpact": "Model access may expand or shrink. DENY rules win across groups. Wallet and admission limits are unchanged.",
     "saveMembership": "Save groups",
     "membershipSaved": "Groups saved.",
@@ -4101,7 +4073,7 @@
       "credentialIncompatible": "This credential belongs to a different channel credential form.",
       "checkSuccess": "Check successful. The connection is valid.",
       "checkFailed": "Check failed: {error}",
-      "apiKeyNameFallback": "Key ending in ...{lastKeyChars}"
+      "apiKeyNameFallback": "Key {keyMask}"
     },
     "sections": {
       "quickStart": {
@@ -4114,7 +4086,7 @@
       },
       "provider": {
         "title": "Provider configuration",
-        "description": "Edit the Provider identity, code-owned channel connection, and independent balance query."
+        "description": "Edit the Provider identity and code-owned channel connection."
       },
       "advanced": {
         "title": "Advanced",
@@ -4259,46 +4231,6 @@
       "placeholderProviderName": "Optional, for example DeepSeek",
       "placeholderProviderKey": "Required, for example ds"
     },
-    "balanceQuery": {
-      "title": "Balance Query",
-      "description": "Configure this Provider's own balance lookup. It is independent of the channel API root and query results are never saved.",
-      "optionsLoading": "Loading authentication and currency options…",
-      "optionsFailed": "The complete authentication and currency options could not be loaded. This configuration cannot be saved.",
-      "saveOnlyHelp": "Saving does not contact the upstream service. Balances are queried manually from the Provider list.",
-      "url": "Query URL",
-      "urlPlaceholder": "https://api.example.com/account/balance",
-      "urlHelp": "Enter the complete HTTP(S) GET URL. It is never joined to the channel API root.",
-      "authType": "Authentication",
-      "authTypePlaceholder": "Select authentication",
-      "currency": "Currency",
-      "currencyPlaceholder": "Select currency",
-      "useProxy": "Use Global Proxy",
-      "useProxyHelp": "Applies only to balance queries and is independent of the Channel connection proxy setting.",
-      "expression": "Amount Expression",
-      "expressionPlaceholder": "num(\"/balance\")",
-      "expressionHelp": "Supports only num(JSON Pointer), decimal constants, arithmetic, parentheses, and unary signs.",
-      "cancelChanges": "Cancel Balance Changes",
-      "revisionConflict": "The Provider changed elsewhere. Its latest state was loaded and your balance draft was preserved; review it before saving again.",
-      "conflictRefreshFailed": "The Provider revision conflicted and the latest balance configuration could not be loaded. Refresh the page and retry.",
-      "saveFailed": "Failed to save the balance configuration: {error}",
-      "authTypes": {
-        "BEARER_API_KEY": "Bearer API Key",
-        "ANTHROPIC_API_KEY": "Anthropic x-api-key",
-        "GEMINI_API_KEY": "Gemini x-goog-api-key",
-        "VERTEX_OAUTH": "Vertex OAuth"
-      },
-      "validation": {
-        "OPTIONS_UNAVAILABLE": "Load the complete authentication and currency options before saving.",
-        "URL_REQUIRED": "Query URL is required.",
-        "URL_INVALID": "Query URL must be a complete HTTP(S) URL without user information or a fragment.",
-        "URL_TOO_LONG": "Query URL cannot exceed 4096 bytes.",
-        "AUTH_TYPE_INVALID": "Select an authentication type supplied by the server.",
-        "CURRENCY_REQUIRED": "Select a currency.",
-        "CURRENCY_INVALID": "Only CNY or USD can currently be selected.",
-        "EXPRESSION_REQUIRED": "Amount expression is required.",
-        "EXPRESSION_TOO_LONG": "Amount expression cannot exceed 2048 bytes."
-      }
-    },
     "credentials": {
       "items": "credentials",
       "keyId": "Key #{id}",
@@ -4318,6 +4250,8 @@
       "revealConfirm": "Confirm this plaintext reveal. When authenticator verification is enabled, submit a fresh code before decryption.",
       "secretLocalOnly": "The plaintext is kept only in this dialog and is cleared when it closes.",
       "providerOwnership": "Credentials belong to the Provider and are selected from one shared pool for its Channel. Per-API credentials are not supported.",
+      "revisionConflict": "This credential changed. Current metadata is loaded; review it before saving again.",
+      "conflictReadFailed": "This credential changed and current metadata could not be loaded. Reopen the Provider before retrying.",
       "mutationSuccess": "Provider credential updated.",
       "mutationFailed": "The credential operation failed: {error}. The saved state was refreshed because runtime activation may have failed after persistence.",
       "revealFailed": "Failed to reveal provider credential: {error}"
@@ -4624,7 +4558,7 @@
     "table": {
       "identity": "Adjustment",
       "factor": "Factor",
-      "interval": "UTC interval"
+      "interval": "Interval ({timezone})"
     },
     "form": {
       "title": "Create Model Adjustment",
@@ -4714,7 +4648,6 @@
     "tierBasisAllInput": "All input tokens",
     "tierBasisAllInputHint": "The tier is selected from uncached input, cache-read input, and cache-write input combined; no extra price row is required.",
     "tierBasisLegacy": "Legacy custom token basis",
-    "tierBasisLegacyHint": "This draft preserves its saved custom basis without rewriting history. Remove all Tiers and add one again to use all input tokens.",
     "bandCurrency": "All amounts in this band use {currency}.",
     "minimumBasis": "Minimum basis quantity",
     "amountCurrency": "Amount in {currency}; empty and zero are different.",
@@ -4761,6 +4694,8 @@
     "versionCount": "{count} immutable Versions",
     "versions": "Versions",
     "modelBillingTitle": "Billing by scene",
+    "valuationWithoutCard": "Valuation only. Without a Rate Card, request valuation is unknown; wallet debit and internal cost are off.",
+    "costWithoutCard": "Internal cost is on. Without a Rate Card, valuation and cost may be unknown; wallet debit is off.",
     "modelBillingHint": "Configure each capability scene independently. Models bind a Rate Card; the effective Version is resolved at request time.",
     "noBillingScenes": "Select a billable model capability before configuring pricing.",
     "billingMode": "Billing mode",
@@ -4911,7 +4846,11 @@
     "costAndSettlement": "Cost and settlement",
     "openDiagnostics": "Open diagnostics",
     "diagnosticCount": "{count} diagnostic events",
-    "noDiagnostics": "No diagnostic events were recorded."
+    "noDiagnostics": "No diagnostic events were recorded.",
+    "savedPricing": "Saved pricing inputs",
+    "rateCardIdentity": "Rate Card / version ID",
+    "rateCardEffectiveFrom": "Version effective from",
+    "pricingInputs": "Schema / profile / schedule version ID"
   },
   "costV2": {
     "description": "Cost projection health, bounded reconciliation, and USD backfill. Per-request source and account amounts are available in Request Records.",
@@ -5251,7 +5190,7 @@
   },
   "sensitiveSummary": {
     "title": "Sensitive content protection",
-    "absent": "No protection record. This historical request cannot be classified as checked or disabled.",
+    "absent": "No rule-hit summary was retained. This does not confirm that protection was enabled or evaluated.",
     "invalid": "Protection summary unavailable.",
     "revision": "Policy revision {revision}",
     "candidates": "Candidates",

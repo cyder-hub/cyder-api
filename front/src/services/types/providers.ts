@@ -6,29 +6,6 @@ import type {
 import type { RequestPatchVariantAggregate } from "./requestPatch";
 import type { ApiRequestContractId } from "./requestPatch";
 
-export type ProviderBalanceAuthType =
-  | "BEARER_API_KEY"
-  | "ANTHROPIC_API_KEY"
-  | "GEMINI_API_KEY"
-  | "VERTEX_OAUTH";
-
-export interface ProviderBalanceQueryConfig {
-  url: string;
-  auth_type: ProviderBalanceAuthType;
-  currency: string;
-  use_proxy: boolean;
-  expression: string;
-}
-
-export interface ProviderBalanceQueryOptions {
-  auth_types: ProviderBalanceAuthType[];
-  currency_registry: {
-    published_at: string;
-    snapshot_at: string;
-    active_codes: string[];
-  };
-}
-
 export type ProviderBalanceQueryStatus = "SUCCESS" | "PARTIAL" | "FAILED";
 export type ProviderBalanceQueryErrorCode =
   | "CREDENTIAL_UNAVAILABLE"
@@ -40,7 +17,8 @@ export type ProviderBalanceQueryErrorCode =
   | "RESPONSE_TOO_LARGE"
   | "UNSUPPORTED_ENCODING"
   | "INVALID_JSON"
-  | "EXPRESSION_ERROR"
+  | "INVALID_RESPONSE"
+  | "UPSTREAM_BUSINESS_ERROR"
   | "CANCELLED"
   | "INTERNAL_ERROR"
   | "SUM_OVERFLOW";
@@ -54,8 +32,7 @@ export interface ProviderBalanceQueryError {
 export interface ProviderBalanceKeyResult {
   credential_id: number;
   description: string | null;
-  key_prefix: string;
-  key_last4: string;
+  key_mask: string;
   balance: string | null;
   attempted_at: number;
   completed_at: number;
@@ -219,7 +196,6 @@ export interface ProviderBase {
   revision: number;
   provider_key: string;
   name: string;
-  balance_query_config: ProviderBalanceQueryConfig | null;
   is_enabled: boolean;
   deleted_at: number | null;
   created_at: number;
@@ -244,8 +220,8 @@ export interface ProviderCredentialSummary {
   provider_id: number;
   credential_form: ChannelCredentialForm;
   description: string | null;
-  key_prefix: string;
-  key_last4: string;
+  key_mask: string;
+  revision: number;
   is_enabled: boolean;
   created_at: number;
   updated_at: number;
@@ -408,7 +384,6 @@ export interface ProviderUpdatePayload {
   credential_selection_mode: "QUEUE" | "RANDOM";
   channel_type: ChannelType;
   channel_config: ChannelConfig;
-  balance_query_config?: ProviderBalanceQueryConfig | null;
 }
 
 export interface ProviderCredentialCreatePayload {
@@ -417,6 +392,6 @@ export interface ProviderCredentialCreatePayload {
 }
 
 export interface ProviderCredentialUpdatePayload {
-  description: string | null;
+  expected_revision: number;  description: string | null;
   is_enabled: boolean;
 }

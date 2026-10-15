@@ -205,3 +205,41 @@ pub async fn pending_statistics_count(database: TestDatabase) -> i64 {
     .await
     .unwrap()
 }
+
+/// Read-only shape/evidence probe for the Current diagnostic compatibility tests.
+pub fn sqlite_phase1_diagnostic_shape(
+    url: &str,
+    request_id: Option<&str>,
+) -> (Vec<(String, i64)>, i64, Option<String>) {
+    use diesel::OptionalExtension;
+    #[derive(QueryableByName)]
+    struct Payload {
+        #[diesel(sql_type = Text)]
+        value: String,
+    }
+    let mut conn = SqliteConnection::establish(url).unwrap();
+    let tables = [
+        "diagnostic_settings",
+        "request_diagnostic_context",
+        "request_transform_segment_projection",
+        "request_transform_issue_projection",
+    ];
+    let shape = tables
+        .into_iter()
+        .map(|table| {
+            let n = diesel::sql_query(format!(
+                "SELECT CAST(COUNT(*) AS BIGINT) AS value FROM pragma_table_info('{table}')"
+            ))
+            .get_result::<I64Row>(&mut conn)
+            .unwrap()
+            .value;
+            (table.to_owned(), n)
+        })
+        .collect();
+    let transforms=diesel::sql_query("SELECT CAST((SELECT COUNT(*) FROM request_transform_segment_projection)+(SELECT COUNT(*) FROM request_transform_issue_projection) AS BIGINT) AS value").get_result::<I64Row>(&mut conn).unwrap().value;
+    let context=request_id.and_then(|id| {
+        assert!(cyder_domain::request_evidence::RequestRecordId::parse(id).is_ok());
+        diesel::sql_query("SELECT d.context_payload AS value FROM request_diagnostic_context d JOIN request_record r ON r.record_id=d.request_record_id WHERE r.request_id=$1").bind::<Text,_>(id).get_result::<Payload>(&mut conn).optional().unwrap().map(|v|v.value)
+    });
+    (shape, transforms, context)
+}

@@ -381,7 +381,6 @@ fn seed_api_key(database_path: &Path) -> String {
                 password_verifier: FIXTURE_PASSWORD_VERIFIER.to_owned(),
                 credential_epoch: "018fa7d8-6a00-7c9a-8f7e-555555555555".to_owned(),
                 now_ms: 1_700_000_000_000,
-                now_sec: 1_700_000_000,
             },
         )
         .await

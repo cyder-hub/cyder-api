@@ -44,7 +44,6 @@ pub struct UserAuthSession {
     pub user_id: i64,
     pub current_refresh_jti: String,
     pub refresh_generation: i64,
-    pub session_version: i64,
     pub signing_key_id: String,
     pub credential_epoch: String,
     pub created_at: i64,
@@ -62,7 +61,6 @@ impl fmt::Debug for UserAuthSession {
             .field("id", &self.id)
             .field("user_id", &self.user_id)
             .field("refresh_generation", &self.refresh_generation)
-            .field("session_version", &self.session_version)
             .field("revoked", &self.revoked_at.is_some())
             .finish_non_exhaustive()
     }
@@ -75,7 +73,6 @@ pub struct AuthRequestContext {
     pub nickname: String,
     pub role: UserRole,
     pub session_id: i64,
-    pub session_version: i64,
     pub credential_epoch: String,
 }
 
@@ -108,8 +105,6 @@ struct SessionRow {
     current_refresh_jti: String,
     #[diesel(sql_type = BigInt)]
     refresh_generation: i64,
-    #[diesel(sql_type = BigInt)]
-    session_version: i64,
     #[diesel(sql_type = Text)]
     signing_key_id: String,
     #[diesel(sql_type = Text)]
@@ -135,7 +130,6 @@ impl From<SessionRow> for UserAuthSession {
             user_id: row.user_id,
             current_refresh_jti: row.current_refresh_jti,
             refresh_generation: row.refresh_generation,
-            session_version: row.session_version,
             signing_key_id: row.signing_key_id,
             credential_epoch: row.credential_epoch,
             created_at: row.created_at,
@@ -160,8 +154,6 @@ struct ContextRow {
     role: String,
     #[diesel(sql_type = BigInt)]
     session_id: i64,
-    #[diesel(sql_type = BigInt)]
-    session_version: i64,
     #[diesel(sql_type = Text)]
     credential_epoch: String,
 }
@@ -178,7 +170,7 @@ struct UserStateRow {
     credential_epoch: String,
 }
 
-const SESSION_SELECT: &str = "SELECT id,user_id,current_refresh_jti,refresh_generation,session_version,signing_key_id,credential_epoch,created_at,last_rotated_at,idle_expires_at,absolute_expires_at,revoked_at,revoked_reason FROM user_auth_session";
+const SESSION_SELECT: &str = "SELECT id,user_id,current_refresh_jti,refresh_generation,signing_key_id,credential_epoch,created_at,last_rotated_at,idle_expires_at,absolute_expires_at,revoked_at,revoked_reason FROM user_auth_session";
 
 fn valid_reason(reason: &str) -> bool {
     !reason.is_empty() && reason.len() <= 128 && !reason.chars().any(char::is_control)
@@ -189,17 +181,17 @@ impl UserSessionRepository {
         database: &DatabaseRuntime,
         user_id: i64,
         expected_epoch: String,
-        now: i64,
+        now_ms: i64,
         session: NewUserSession,
     ) -> Result<Option<UserAuthSession>, UserSessionRepositoryError> {
         if user_id <= 0
-            || now < 0
+            || now_ms < 0
             || validate_manager_credential_epoch(&expected_epoch).is_err()
             || session.refresh_jti.is_empty()
             || session.refresh_jti.len() > 128
             || session.signing_key_id.is_empty()
             || session.signing_key_id.len() > 128
-            || session.idle_expires_at <= now
+            || session.idle_expires_at <= now_ms
             || session.absolute_expires_at < session.idle_expires_at
         {
             return Err(UserSessionRepositoryError::InvalidInput);
@@ -218,15 +210,15 @@ impl UserSessionRepository {
                 if UserRole::from_str(&owner.role).is_err() { return Err(UserSessionRepositoryError::Inconsistent); }
                 if !owner.is_enabled || !owner.has_password || owner.credential_epoch != expected_epoch { return Ok(None); }
                 diesel_async::RunQueryDsl::execute(
-                    diesel::sql_query("INSERT INTO user_auth_session(id,user_id,current_refresh_jti,refresh_generation,session_version,signing_key_id,credential_epoch,created_at,last_rotated_at,idle_expires_at,absolute_expires_at) VALUES($1,$2,$3,1,1,$4,$5,$6,$6,$7,$8)")
+                    diesel::sql_query("INSERT INTO user_auth_session(id,user_id,current_refresh_jti,refresh_generation,signing_key_id,credential_epoch,created_at,last_rotated_at,idle_expires_at,absolute_expires_at) VALUES($1,$2,$3,1,$4,$5,$6,$6,$7,$8)")
                         .bind::<BigInt,_>(id).bind::<BigInt,_>(user_id)
                         .bind::<Text,_>(&session.refresh_jti).bind::<Text,_>(&session.signing_key_id)
-                        .bind::<Text,_>(&expected_epoch).bind::<BigInt,_>(now)
+                        .bind::<Text,_>(&expected_epoch).bind::<BigInt,_>(now_ms)
                         .bind::<BigInt,_>(session.idle_expires_at).bind::<BigInt,_>(session.absolute_expires_at), &mut *conn,
                 ).await?;
                 Ok(Some(UserAuthSession { id,user_id,current_refresh_jti:session.refresh_jti,
-                    refresh_generation:1,session_version:1,signing_key_id:session.signing_key_id,
-                    credential_epoch:expected_epoch,created_at:now,last_rotated_at:now,
+                    refresh_generation:1,signing_key_id:session.signing_key_id,
+                    credential_epoch:expected_epoch,created_at:now_ms,last_rotated_at:now_ms,
                     idle_expires_at:session.idle_expires_at,absolute_expires_at:session.absolute_expires_at,
                     revoked_at:None,revoked_reason:None }))
             })
@@ -268,11 +260,11 @@ impl UserSessionRepository {
         session_id: i64,
         expected_epoch: &str,
         signing_key_id: &str,
-        now: i64,
+        now_ms: i64,
     ) -> Result<Option<AuthRequestContext>, UserSessionRepositoryError> {
         if user_id <= 0
             || session_id <= 0
-            || now < 0
+            || now_ms < 0
             || validate_manager_credential_epoch(expected_epoch).is_err()
             || signing_key_id.is_empty()
         {
@@ -283,10 +275,10 @@ impl UserSessionRepository {
         database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             let row = async_db_execute!(connection as conn, no_models, {
                 diesel_async::RunQueryDsl::get_result::<ContextRow>(
-                    diesel::sql_query("SELECT u.id AS user_id,u.username,u.nickname,u.role,s.id AS session_id,s.session_version,s.credential_epoch FROM users u JOIN user_auth_session s ON s.user_id=u.id WHERE u.id=$1 AND s.id=$2 AND u.is_enabled=TRUE AND u.password_verifier IS NOT NULL AND u.credential_epoch=$3 AND s.credential_epoch=$3 AND s.signing_key_id=$4 AND s.revoked_at IS NULL AND s.idle_expires_at>$5 AND s.absolute_expires_at>$5")
+                    diesel::sql_query("SELECT u.id AS user_id,u.username,u.nickname,u.role,s.id AS session_id,s.credential_epoch FROM users u JOIN user_auth_session s ON s.user_id=u.id WHERE u.id=$1 AND s.id=$2 AND u.is_enabled=TRUE AND u.password_verifier IS NOT NULL AND u.credential_epoch=$3 AND s.credential_epoch=$3 AND s.signing_key_id=$4 AND s.revoked_at IS NULL AND s.idle_expires_at>$5 AND s.absolute_expires_at>$5")
                         .bind::<BigInt,_>(user_id).bind::<BigInt,_>(session_id)
                         .bind::<Text,_>(&epoch).bind::<Text,_>(&signing_key_id)
-                        .bind::<BigInt,_>(now), &mut **conn,
+                        .bind::<BigInt,_>(now_ms), &mut **conn,
                 ).await.optional()
             })?;
             row.map(|row| Ok(AuthRequestContext {
@@ -295,7 +287,6 @@ impl UserSessionRepository {
                 nickname: row.nickname,
                 role: UserRole::from_str(&row.role).map_err(|_| UserSessionRepositoryError::Inconsistent)?,
                 session_id: row.session_id,
-                session_version: row.session_version,
                 credential_epoch: row.credential_epoch,
             })).transpose()
         })).await
@@ -310,7 +301,7 @@ impl UserSessionRepository {
         expected_epoch: &str,
         signing_key_id: &str,
         new_jti: String,
-        now: i64,
+        now_ms: i64,
         new_idle_expires_at: i64,
     ) -> Result<RefreshRotation, UserSessionRepositoryError> {
         if user_id <= 0
@@ -321,8 +312,8 @@ impl UserSessionRepository {
             || signing_key_id.is_empty()
             || new_jti.is_empty()
             || new_jti.len() > 128
-            || now < 0
-            || new_idle_expires_at <= now
+            || now_ms < 0
+            || new_idle_expires_at <= now_ms
         {
             return Err(UserSessionRepositoryError::InvalidInput);
         }
@@ -348,15 +339,15 @@ impl UserSessionRepository {
                 if UserRole::from_str(&owner.role).is_err() { return Err(UserSessionRepositoryError::Inconsistent); }
                 if !owner.is_enabled || !owner.has_password || owner.credential_epoch!=expected_epoch
                     || session.credential_epoch!=expected_epoch || session.signing_key_id!=signing_key_id
-                    || session.revoked_at.is_some() || now<session.last_rotated_at
-                    || session.idle_expires_at<=now
-                    || session.absolute_expires_at<=now || new_idle_expires_at>session.absolute_expires_at {
+                    || session.revoked_at.is_some() || now_ms<session.last_rotated_at
+                    || session.idle_expires_at<=now_ms
+                    || session.absolute_expires_at<=now_ms || new_idle_expires_at>session.absolute_expires_at {
                     return Ok(RefreshRotation::Invalid);
                 }
                 if session.current_refresh_jti!=expected_jti || session.refresh_generation!=expected_generation {
                     diesel_async::RunQueryDsl::execute(
                         diesel::sql_query("UPDATE user_auth_session SET revoked_at=$1,revoked_reason='refresh-replay' WHERE user_id=$2 AND id=$3 AND revoked_at IS NULL")
-                            .bind::<BigInt,_>(now).bind::<BigInt,_>(user_id).bind::<BigInt,_>(session_id), &mut *conn,
+                            .bind::<BigInt,_>(now_ms).bind::<BigInt,_>(user_id).bind::<BigInt,_>(session_id), &mut *conn,
                     ).await?;
                     return Ok(RefreshRotation::ReplayRevoked);
                 }
@@ -364,7 +355,7 @@ impl UserSessionRepository {
                 let changed=diesel_async::RunQueryDsl::execute(
                     diesel::sql_query("UPDATE user_auth_session SET current_refresh_jti=$1,refresh_generation=$2,last_rotated_at=$3,idle_expires_at=$4 WHERE user_id=$5 AND id=$6 AND current_refresh_jti=$7 AND refresh_generation=$8 AND credential_epoch=$9 AND revoked_at IS NULL")
                         .bind::<Text,_>(&new_jti).bind::<BigInt,_>(next)
-                        .bind::<BigInt,_>(now).bind::<BigInt,_>(new_idle_expires_at)
+                        .bind::<BigInt,_>(now_ms).bind::<BigInt,_>(new_idle_expires_at)
                         .bind::<BigInt,_>(user_id).bind::<BigInt,_>(session_id)
                         .bind::<Text,_>(&expected_jti).bind::<BigInt,_>(expected_generation)
                         .bind::<Text,_>(&expected_epoch), &mut *conn,
@@ -372,7 +363,7 @@ impl UserSessionRepository {
                 if changed!=1 { return Ok(RefreshRotation::Invalid); }
                 session.current_refresh_jti=new_jti;
                 session.refresh_generation=next;
-                session.last_rotated_at=now;
+                session.last_rotated_at=now_ms;
                 session.idle_expires_at=new_idle_expires_at;
                 Ok(RefreshRotation::Rotated(session))
             })
@@ -384,12 +375,12 @@ impl UserSessionRepository {
         user_id: i64,
         session_id: i64,
         expected_epoch: &str,
-        now: i64,
+        now_ms: i64,
         reason: &str,
     ) -> Result<bool, UserSessionRepositoryError> {
         if user_id <= 0
             || session_id <= 0
-            || now < 0
+            || now_ms < 0
             || validate_manager_credential_epoch(expected_epoch).is_err()
             || !valid_reason(reason)
         {
@@ -401,7 +392,7 @@ impl UserSessionRepository {
             let changed=async_db_execute!(connection as conn, no_models, {
                 diesel_async::RunQueryDsl::execute(
                     diesel::sql_query("UPDATE user_auth_session SET revoked_at=CASE WHEN created_at>$1 THEN created_at ELSE $1 END,revoked_reason=$2 WHERE user_id=$3 AND id=$4 AND credential_epoch=$5 AND revoked_at IS NULL AND idle_expires_at>$1 AND absolute_expires_at>$1")
-                        .bind::<BigInt,_>(now).bind::<Text,_>(&reason)
+                        .bind::<BigInt,_>(now_ms).bind::<Text,_>(&reason)
                         .bind::<BigInt,_>(user_id).bind::<BigInt,_>(session_id)
                         .bind::<Text,_>(&expected_epoch), &mut **conn,
                 ).await
@@ -414,10 +405,10 @@ impl UserSessionRepository {
     pub async fn revoke_all(
         database: &DatabaseRuntime,
         user_id: i64,
-        now: i64,
+        now_ms: i64,
         reason: &str,
     ) -> Result<usize, UserSessionRepositoryError> {
-        if user_id <= 0 || now < 0 || !valid_reason(reason) {
+        if user_id <= 0 || now_ms < 0 || !valid_reason(reason) {
             return Err(UserSessionRepositoryError::InvalidInput);
         }
         let reason = reason.to_owned();
@@ -425,7 +416,7 @@ impl UserSessionRepository {
             async_db_execute!(connection as conn, no_models, {
                 diesel_async::RunQueryDsl::execute(
                     diesel::sql_query("UPDATE user_auth_session SET revoked_at=CASE WHEN created_at>$1 THEN created_at ELSE $1 END,revoked_reason=$2 WHERE user_id=$3 AND revoked_at IS NULL AND idle_expires_at>$1 AND absolute_expires_at>$1")
-                        .bind::<BigInt,_>(now).bind::<Text,_>(&reason).bind::<BigInt,_>(user_id), &mut **conn,
+                        .bind::<BigInt,_>(now_ms).bind::<Text,_>(&reason).bind::<BigInt,_>(user_id), &mut **conn,
                 ).await
             }).map_err(UserSessionRepositoryError::from)
         })).await
@@ -436,12 +427,12 @@ impl UserSessionRepository {
         user_id: i64,
         current_session_id: i64,
         expected_epoch: String,
-        now: i64,
+        now_ms: i64,
         source: crate::operation_audit::SelfSecurityAudit,
     ) -> Result<usize, UserSessionRepositoryError> {
         if user_id <= 0
             || current_session_id <= 0
-            || now < 0
+            || now_ms < 0
             || validate_manager_credential_epoch(&expected_epoch).is_err()
         {
             return Err(UserSessionRepositoryError::InvalidInput);
@@ -453,10 +444,10 @@ impl UserSessionRepository {
                 let owner = diesel_async::RunQueryDsl::get_result::<LogoutOwnerRow>(diesel::sql_query(sql).bind::<BigInt,_>(user_id), &mut *conn).await.optional()?.ok_or(UserSessionRepositoryError::InvalidInput)?;
                 if !owner.is_enabled || owner.credential_epoch != expected_epoch { return Err(UserSessionRepositoryError::InvalidInput); }
                 let active = diesel_async::RunQueryDsl::get_result::<LogoutCountRow>(diesel::sql_query("SELECT COUNT(*) AS value FROM user_auth_session WHERE id=$1 AND user_id=$2 AND credential_epoch=$3 AND revoked_at IS NULL AND idle_expires_at>$4 AND absolute_expires_at>$4")
-                    .bind::<BigInt,_>(current_session_id).bind::<BigInt,_>(user_id).bind::<Text,_>(&expected_epoch).bind::<BigInt,_>(now), &mut *conn).await?.value;
+                    .bind::<BigInt,_>(current_session_id).bind::<BigInt,_>(user_id).bind::<Text,_>(&expected_epoch).bind::<BigInt,_>(now_ms), &mut *conn).await?.value;
                 if active != 1 { return Err(UserSessionRepositoryError::InvalidInput); }
                 let changed = diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE user_auth_session SET revoked_at=CASE WHEN created_at>$1 THEN created_at ELSE $1 END,revoked_reason='logout-all' WHERE user_id=$2 AND revoked_at IS NULL AND idle_expires_at>$1 AND absolute_expires_at>$1")
-                    .bind::<BigInt,_>(now).bind::<BigInt,_>(user_id), &mut *conn).await?;
+                    .bind::<BigInt,_>(now_ms).bind::<BigInt,_>(user_id), &mut *conn).await?;
                 source.require(cyder_domain::operation_audit::OperationKind::SelfLogoutAll, user_id, UserRole::from_str(&owner.role).map_err(|_| UserSessionRepositoryError::Inconsistent)?, None, &cyder_domain::operation_audit::AuditSummary::Security { password_changed: false, totp_changed: false, sessions_invalidated: true, credential_revision: None })?;
                 crate::operation_audit::self_security::append_self_security_audit!(conn, source);
                 Ok(changed)
@@ -467,16 +458,16 @@ impl UserSessionRepository {
     /// Called by the existing session cleanup task; it adds no new supervisor.
     pub async fn cleanup_expired(
         database: &DatabaseRuntime,
-        now: i64,
+        now_ms: i64,
     ) -> Result<usize, UserSessionRepositoryError> {
-        if now < 0 {
+        if now_ms < 0 {
             return Err(UserSessionRepositoryError::InvalidInput);
         }
         database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, {
                 diesel_async::RunQueryDsl::execute(
                     diesel::sql_query("DELETE FROM user_auth_session WHERE idle_expires_at<=$1 OR absolute_expires_at<=$1")
-                        .bind::<BigInt,_>(now), &mut **conn,
+                        .bind::<BigInt,_>(now_ms), &mut **conn,
                 ).await
             }).map_err(UserSessionRepositoryError::from)
         })).await

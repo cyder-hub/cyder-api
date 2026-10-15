@@ -72,8 +72,9 @@ pub(super) async fn verify(
         json!({"operation_id":uuid::Uuid::new_v4().to_string(),"operation":"ADD","amount_micros":10_000,"reason":"synthetic sensitive-content settlement fixture"})).await;
     assert_eq!(funding["wallet"]["available_amount_micros"], 10_000);
     let card = manager(router, Method::POST, "/api/admin/rate-card", admin,
-        json!({"pricing_schema_version":3,"name":"sensitive wallet fixture","scene":"CONVERSATION","currency_code":"USD","effective_from":chrono::Utc::now().timestamp_millis()-1000,
-        "pricing":{"standard":{"tier_basis":null,"base":{"min_basis_quantity":0,"items":[{"selector":{"kind":"REQUEST_COUNT"},"unit_price":{"mode":"FLAT","amount_picos":100_000_000,"pricing_quantity":1},"charge_trigger":"UPSTREAM_SUCCESS"}]},"tiers":[]},"scheduled":null}})).await;
+        json!({"pricing_schema_version":4,"schedule_id":null,"name":"sensitive wallet fixture","scene":"CONVERSATION","currency_code":"USD","effective_from":chrono::Utc::now().timestamp_millis()+500,
+        "pricing":{"standard":{"tier_mode":"NONE","base":{"min_basis_quantity":0,"items":[{"selector":{"kind":"REQUEST_COUNT"},"unit_price":{"mode":"FLAT","amount_picos":100_000_000,"pricing_quantity":1},"charge_trigger":"UPSTREAM_SUCCESS"}]},"tiers":[]},"scheduled":null}})).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
     manager(router, Method::POST, "/api/admin/model", admin,
         json!({"provider_id":100,"public_name":"wallet-chat","upstream_model_name":"upstream-synthetic","capabilities":["CONVERSATION"],"is_enabled":true,"direct_access_enabled":true,
         "billing_profiles":[{"scene":"CONVERSATION","accounting_mode":"WALLET_AND_COST","rate_card_id":card["id"]}]})).await;

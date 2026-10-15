@@ -114,7 +114,7 @@ impl ApiKeyAdminService {
     pub async fn ensure_api_key_exists(&self, id: i64) -> Result<(), ApiKeyAdminError> {
         let database = self.mutation_runner.database();
         Ok(
-            cyder_database::api_key::ApiKeyRepository::get_by_id(&database, id)
+            cyder_database::api_key::ApiKeyRepository::get_historical_by_id(&database, id)
                 .await
                 .map(|_| ())?,
         )
@@ -166,8 +166,7 @@ impl ApiKeyAdminService {
             credential_id: detail.credential_id,
             revision: detail.revision,
             name: detail.name.clone(),
-            key_prefix: detail.key_prefix.clone(),
-            key_last4: detail.key_last4.clone(),
+            key_mask: format!("{}****{}", detail.key_prefix, detail.key_last4),
             api_key: secret.to_unprotected_string(),
             updated_at: detail.updated_at,
             can_reveal: detail.can_reveal,
@@ -214,7 +213,8 @@ impl ApiKeyAdminService {
         };
         let acl_fence = if payload.acl_rules.is_some() {
             let existing =
-                cyder_database::api_key::ApiKeyRepository::get_by_id(&database, id).await?;
+                cyder_database::api_key::ApiKeyRepository::get_historical_by_id(&database, id)
+                    .await?;
             Some(
                 self.mutation_runner
                     .catalog()
@@ -328,7 +328,8 @@ impl ApiKeyAdminService {
         mutation: &'static str,
     ) -> Result<ApiKeyReveal, ApiKeyAdminError> {
         let database = self.mutation_runner.database();
-        let existing = cyder_database::api_key::ApiKeyRepository::get_by_id(&database, id).await?;
+        let existing =
+            cyder_database::api_key::ApiKeyRepository::get_historical_by_id(&database, id).await?;
         let old_hash = existing.api_key_hash.clone();
         let encrypted = self.encrypt_for_current_mode(id, &secret)?;
         let issuance = ApiKeyIssuance::new(
@@ -399,8 +400,7 @@ impl ApiKeyAdminService {
             credential_id: stored.credential_id,
             revision: stored.revision,
             name: stored.name,
-            key_prefix: stored.key_prefix,
-            key_last4: stored.key_last4,
+            key_mask: stored.key_mask,
             api_key: plaintext.to_unprotected_string(),
             updated_at: stored.updated_at,
             can_reveal: true,
@@ -416,7 +416,8 @@ impl ApiKeyAdminService {
 
     async fn delete_api_key_owned(&self, id: i64) -> Result<(), ApiKeyAdminError> {
         let database = self.mutation_runner.database();
-        let existing = cyder_database::api_key::ApiKeyRepository::get_by_id(&database, id).await?;
+        let existing =
+            cyder_database::api_key::ApiKeyRepository::get_historical_by_id(&database, id).await?;
         let account = CreditAccountRepository::load_by_api_key(&database, id)
             .await
             .map_err(|error| {

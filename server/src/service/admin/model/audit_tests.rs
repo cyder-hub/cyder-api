@@ -21,7 +21,7 @@ pub(crate) fn actor(permission: UserOperation) -> VerifiedOperationActor {
             nickname: String::new(),
             role: UserRole::Manager,
             session_id: 1,
-            session_version: 1,
+
             credential_epoch: uuid::Uuid::new_v4().to_string(),
         },
         permission,

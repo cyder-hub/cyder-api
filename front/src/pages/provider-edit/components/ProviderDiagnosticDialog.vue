@@ -30,7 +30,7 @@
             <Label>{{ $t("providerEditPage.diagnostics.credential") }}</Label>
             <Select :model-value="credentialId === null ? undefined : String(credentialId)" @update:model-value="credentialId = Number($event)">
               <SelectTrigger class="w-full"><SelectValue :placeholder="$t('providerEditPage.diagnostics.selectCredential')" /></SelectTrigger>
-              <SelectContent><SelectItem v-for="credential in usableCredentials" :key="credential.id" :value="String(credential.id)">{{ credential.description || credential.key_prefix }} · {{ credential.key_prefix }}••••{{ credential.key_last4 }}</SelectItem></SelectContent>
+              <SelectContent><SelectItem v-for="credential in usableCredentials" :key="credential.id" :value="String(credential.id)">{{ credential.description ? `${credential.description} · ${credential.key_mask}` : credential.key_mask }}</SelectItem></SelectContent>
             </Select>
           </div>
           <div v-if="hostCaseSelected" class="space-y-1.5">
@@ -47,7 +47,7 @@
           <p v-else-if="previewError" class="text-red-600">{{ previewError }}</p>
           <template v-else-if="preview">
             <div class="flex flex-wrap gap-x-5 gap-y-1"><span>{{ $t("providerEditPage.diagnostics.maxRequests") }}: <strong>{{ preview.max_requests }}</strong></span><span>{{ $t("providerEditPage.diagnostics.images") }}: <strong>{{ preview.involved_images }}</strong></span></div>
-            <p class="mt-2 text-xs text-gray-600">{{ $t("providerEditPage.diagnostics.consumer") }}: {{ preview.consumer.name }} · {{ preview.consumer.key_prefix }}••••{{ preview.consumer.key_last4 }}</p>
+            <p class="mt-2 text-xs text-gray-600">{{ $t("providerEditPage.diagnostics.consumer") }}: {{ preview.consumer.name }} · {{ preview.consumer.key_mask }}</p>
             <div v-for="group in previewGroups" :key="group.api" class="mt-3 border-t border-gray-200 pt-2">
               <p class="font-mono text-xs font-medium text-gray-900">{{ group.api }}</p>
               <div class="mt-1.5 flex flex-wrap gap-1.5">

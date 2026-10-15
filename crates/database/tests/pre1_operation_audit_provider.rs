@@ -6,10 +6,7 @@ use cyder_domain::{
         GenerationApiPolicy, KnownApiRootConfig,
     },
     enums::ProviderApiKeyMode,
-    provider::{
-        ProviderVersionDraft,
-        balance::{ProviderBalanceAuthType, ProviderBalanceQueryConfig},
-    },
+    provider::ProviderVersionDraft,
 };
 
 fn audit(
@@ -18,17 +15,46 @@ fn audit(
     target: OperationTarget,
     revision: Option<i64>,
 ) -> DatabaseMutationAudit {
+    let credential = matches!(
+        kind,
+        OperationKind::ProviderCredentialCreate
+            | OperationKind::ProviderCredentialUpdate
+            | OperationKind::ProviderCredentialDelete
+    );
+    let revision = match kind {
+        OperationKind::ProviderCredentialCreate => Some(1),
+        OperationKind::ProviderCredentialUpdate => Some(2),
+        OperationKind::ProviderCredentialDelete => revision.or(Some(3)),
+        _ => revision,
+    };
     DatabaseMutationAudit::new(
         AuditedOperation::new(
             OperationId::new(id).unwrap(),
             actor(7, UserRole::Manager),
             kind,
             target,
-            AuditSummary::Provider {
-                is_enabled: None,
-                channel: None,
-                credential_changed: true,
-                balance_config_changed: true,
+            AuditSummary::ProviderConfig {
+                is_enabled: if credential {
+                    Some(matches!(kind, OperationKind::ProviderCredentialCreate))
+                } else {
+                    Some(
+                        matches!(
+                            kind,
+                            OperationKind::ProviderCreate | OperationKind::ProviderBootstrap
+                        ) || id == 50008,
+                    )
+                },
+                channel: if credential {
+                    None
+                } else {
+                    Some(ChannelType::Openai)
+                },
+                credential_changed: credential || matches!(kind, OperationKind::ProviderBootstrap),
+                name_changed: id == 50007,
+                config_changed: matches!(
+                    kind,
+                    OperationKind::ProviderCreate | OperationKind::ProviderBootstrap
+                ) || matches!(id, 50006 | 50008),
             },
             100,
             revision,
@@ -68,8 +94,7 @@ fn credential(id: i64, provider_id: i64) -> NewProviderApiKey {
         provider_id,
         credential_form: ChannelCredentialForm::ApiKey,
         description: Some("fixture-secret-description-must-not-enter-audit".into()),
-        key_prefix: "sk-t".into(),
-        key_last4: "test".into(),
+        key_mask: "sk-t****test".to_string(),
         encrypted_secret: StoredSecretEnvelope::new(vec![1, 2, 3], vec![0; 24], 1, "a".repeat(64)),
         secret_hmac: format!("{id:064x}"),
         is_enabled: true,
@@ -91,8 +116,7 @@ fn bootstrap() -> BootstrapProviderInput {
         credential_id: key.id,
         credential_form: key.credential_form,
         credential_description: key.description,
-        key_prefix: key.key_prefix,
-        key_last4: key.key_last4,
+        key_mask: key.key_mask,
         encrypted_secret: key.encrypted_secret,
         secret_hmac: key.secret_hmac,
     }
@@ -242,6 +266,7 @@ async fn contract(db: &TestDatabase) {
     .await
     .unwrap();
     let change = UpdateProviderApiKeyMetadata {
+        expected_revision: 1,
         description: Some("new secret-bearing description".into()),
         is_enabled: false,
     };
@@ -267,11 +292,12 @@ async fn contract(db: &TestDatabase) {
             db,
             10001,
             20001,
+            1,
             audit(
                 50005,
                 OperationKind::ProviderCredentialDelete,
                 key_target.clone(),
-                None
+                Some(2)
             )
         )
         .await
@@ -285,7 +311,6 @@ async fn contract(db: &TestDatabase) {
             11001,
             200,
             draft(false),
-            None,
             audit(50006, OperationKind::ProviderUpdate, root.clone(), Some(1))
         )
         .await
@@ -344,26 +369,19 @@ async fn contract(db: &TestDatabase) {
         11001,
         200,
         draft(false),
-        None,
         audit(50006, OperationKind::ProviderUpdate, root.clone(), Some(1)),
     )
     .await
     .unwrap();
-    let balance = Some(ProviderBalanceQueryConfig {
-        url: "https://balance.example.test/private-secret?token=fixture".into(),
-        auth_type: ProviderBalanceAuthType::BearerApiKey,
-        currency: cyder_domain::cost::rate_card::CurrencyCode::parse("USD").unwrap(),
-        use_proxy: false,
-        expression: "num(\"/balance\")".into(),
-    });
+    let mut renamed = draft(false);
+    renamed.name = "renamed-root-only".into();
     ProviderVersionedRepository::update_provider_audited(
         db,
         10001,
         1,
         11002,
         201,
-        draft(false),
-        balance.clone(),
+        renamed.clone(),
         audit(50007, OperationKind::ProviderUpdate, root.clone(), Some(2)),
     )
     .await
@@ -378,7 +396,7 @@ async fn contract(db: &TestDatabase) {
     assert_eq!(
         count(db, "provider_version", "provider_id=10001"),
         2,
-        "balance-only update appends no version"
+        "rename-only update appends no config version"
     );
     assert!(
         ProviderVersionedRepository::update_provider_audited(
@@ -388,7 +406,6 @@ async fn contract(db: &TestDatabase) {
             11003,
             202,
             draft(true),
-            None,
             audit(50008, OperationKind::ProviderUpdate, root.clone(), Some(2))
         )
         .await
@@ -401,9 +418,8 @@ async fn contract(db: &TestDatabase) {
             2,
             11004,
             202,
-            draft(false),
-            balance,
-            audit(50010, OperationKind::ProviderUpdate, root.clone(), Some(3))
+            renamed,
+            audit(50010, OperationKind::ProviderUpdate, root.clone(), Some(2))
         )
         .await
         .unwrap(),
@@ -418,6 +434,7 @@ async fn contract(db: &TestDatabase) {
         db,
         10001,
         20001,
+        2,
         audit(
             50005,
             OperationKind::ProviderCredentialDelete,

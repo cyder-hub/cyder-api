@@ -78,54 +78,22 @@ export interface PriceProfile {
   tiers: PriceBand[];
 }
 
-export type DaySelector =
-  | { kind: "EVERY_DAY" }
-  | { kind: "WEEKDAYS" }
-  | { kind: "WEEKENDS" }
-  | { kind: "EXPLICIT_DAYS"; weekdays: number[] };
-
-export interface ScheduleWindow {
-  day_selector: DaySelector;
-  start_minute: number;
-  end_minute: number;
+export interface PriceProfileV4 { tier_mode: "NONE" | "INPUT_TOTAL_TOKENS"; base: PriceBand; tiers: PriceBand[]; }
+export interface PricingPayloadV4 {
+  standard: PriceProfileV4 | null;
+  scheduled: { default_profile: PriceProfileV4; alternate_profile: PriceProfileV4 } | null;
 }
-
-export interface ScheduledPricing {
-  default_profile: PriceProfile;
-  alternate_profile: PriceProfile;
-  timezone: string;
-  windows: ScheduleWindow[];
-}
-
-export interface PricingPayload {
-  standard: PriceProfile | null;
-  scheduled: ScheduledPricing | null;
-}
-
-export interface ScheduledPricingV3 {
-  default_profile: PriceProfile;
-  alternate_profile: PriceProfile;
-  schedule_id: number;
-}
-
-export interface PricingPayloadV3 {
-  standard: PriceProfile | null;
-  scheduled: ScheduledPricingV3 | null;
-}
-
-interface RateCardVersionBase {
+export interface RateCardVersionDetail {
   id: number;
-  version_no: number;
   effective_from: number;
+  pricing_schema_version: 4;
+  schedule_id: number | null;
+  pricing: PricingPayloadV4;
   payload_hash: string;
   cancelled_at: number | null;
   cancellation_reason: string | null;
   created_at: number;
 }
-
-export type RateCardVersionDetail =
-  | (RateCardVersionBase & { pricing_schema_version: 2; pricing: PricingPayload })
-  | (RateCardVersionBase & { pricing_schema_version: 3; pricing: PricingPayloadV3 });
 
 export interface RateCardDetail {
   id: number;
@@ -148,20 +116,22 @@ export interface RateCardListQuery {
 }
 
 export interface CreateRateCardPayload {
-  pricing_schema_version: 3;
+  pricing_schema_version: 4;
   name: string;
   description: string | null;
   scene: BillingScene;
   currency_code: string;
   effective_from: number;
-  pricing: PricingPayloadV3;
+  schedule_id: number | null;
+  pricing: PricingPayloadV4;
 }
 
 export interface CreateRateCardVersionPayload {
-  pricing_schema_version: 3;
+  pricing_schema_version: 4;
   expected_revision: number;
   effective_from: number;
-  pricing: PricingPayloadV3;
+  schedule_id: number | null;
+  pricing: PricingPayloadV4;
 }
 
 export interface CancelRateCardVersionPayload {
@@ -187,30 +157,4 @@ export interface BillingSceneBindingView {
   scene: BillingScene;
   profile: ModelBillingProfile | null;
   rate_card: RateCardDetail | null;
-}
-
-export type LegacyScheduleClass = "CURRENT" | "FUTURE" | "HISTORICAL" | "CANCELLED";
-export interface LegacyScheduleDetail {
-  rate_card_id: number;
-  rate_card_name: string;
-  rate_card_archived_at: number | null;
-  version_id: number;
-  version_no: number;
-  effective_from: number;
-  cancelled_at: number | null;
-  classification: LegacyScheduleClass;
-  bound_model_ids: number[];
-  bound_model_count: number;
-  rate_card_link: string;
-}
-export interface LegacyScheduleCheck {
-  checked_at: number;
-  scan_complete: boolean;
-  rate_card_count: number;
-  version_count: number;
-  legacy_version_count: number;
-  counts: Record<Lowercase<LegacyScheduleClass>, number>;
-  blocking_count: number;
-  configuration_transition_ready: boolean;
-  details: LegacyScheduleDetail[];
 }

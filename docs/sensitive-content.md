@@ -255,17 +255,17 @@ Retired snapshots return their reservation only when the last reference drops.
 Capacity held by in-flight requests causes an explicit unavailable result rather
 than unbounded growth. Presets are compiled once; a warm cached disabled policy
 does not compile/decrypt or run a matcher per request. Cancellation and draining
-remain within the existing request-cleanup ownership and fixed 13-task supervisor.
+remain within the existing request-cleanup ownership and fixed 12-task supervisor.
 
 ## Storage, evidence, and charging
 
-The incremental **20th migration** adds one encrypted policy per User and one
-immutable summary adjunct per request on SQLite and PostgreSQL. Empty and
-supported contiguous 16- through 22-step registrations reach the
-current schema; steps 21/22 add roles/User TOTP and reset only rebuildable
-statistics. They preserve policies, summaries and historical source facts. Existing migrations and historical evidence digests are
-unchanged. To roll back a database upgrade, restore a database backup matching
-the old binary; there is no destructive downgrade path.
+Historical migration 20 added the encrypted policy and request-summary tables;
+21/22 later added roles/TOTP and rebuilt historical projections. Current startup
+runs the 28-step chain. Step 28 preserves encrypted policies but clears the
+approved old request graph, including summary rows. New summaries are hit-only;
+normal restart does not clear them. Recovery requires the matching complete
+DB/configuration/Secret/Artifact set, not a destructive downgrade. See the
+[phase-one procedure](database-refactor-phase1-upgrade.md).
 
 Policy format 1 uses the existing XChaCha20-Poly1305 Secret envelope, with AAD
 binding the User ID, logical revision, and payload format. The existing system
@@ -302,23 +302,21 @@ can still charge once; failure does not erase the real upstream fact or add a
 second debit. Replacement can change upstream tokenization and therefore cost
 relative to an unprotected request.
 
-Both personal and administrator request details show the same immutable
-`SensitiveContentSummaryV1`. It contains frozen User/Provider, policy revision,
-catalog version, safe rule IDs/actions, candidate/replacement/mapping counts,
-logical restoration counts, and a closed failure reason. It never includes
-originals, targets, marker text, affixes, fragments, or free text. Status is one
-of `NOT_APPLICABLE`, `NOT_EVALUATED`, `DISABLED`, `PROVIDER_EXCLUDED`, `EVALUATED`,
-`BLOCKED`, `FAILED`, or `CANCELLED`; the UI distinguishes evaluated zero-hit
-content as **Unmatched**. A historical null means **No protection record**, not
-disabled or evaluated. Deleting a current entry leaves its historical ID intact.
-Early failures without authenticated User evidence cannot create this adjunct.
+Both personal and administrator details expose the same immutable
+`SensitiveContentSummaryV1` only when real hit candidates exist and an applicable
+frozen policy was captured. Counts come from actual matching/replacement/restoration;
+positive hits survive later cancellation, restoration failure or upstream failure.
+Disabled/excluded/non-applicable requests and evaluated zero-hit requests persist
+no summary. Null cannot prove whether protection was enabled, checked or executed.
+The retained closed JSON enum does not imply every status is newly written.
 
-The summary has its own canonical digest and commits atomically with the V20
-request graph and optional diagnostic context. Writer reservation includes it;
-replay must match all adjunct digests and presence/absence, otherwise it
-conflicts. The V20 main graph's original canonical bytes/digest remain unchanged
-and do not claim to cover adjuncts. Model diagnostics use the configured actual
-consumer User's policy even when the administrator initiated them.
+A saved summary contains frozen User/Provider, policy/catalog revision, safe rule
+IDs/actions and actual counts, never originals, target/marker text, affixes, restore
+maps or arbitrary text. Removing a current rule does not change its historical ID.
+Writer rejects zero-hit or fabricated summaries. Its digest and presence commit
+atomically with V21 and optional diagnostic context; the V21 auxiliary digest and
+idempotency comparison bind adjunct presence. Diagnostic context/timeline formats
+are unchanged. Diagnostics use the selected consumer User's policy.
 
 ## API and verification
 

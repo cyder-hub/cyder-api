@@ -23,8 +23,18 @@ use cyder_domain::{
 };
 use uuid::Uuid;
 
+async fn upgrade_current(database: &TestDatabase) {
+    // This current-repository fixture has a valid synthetic credential before
+    // crossing the frozen User-login boundary; the source17 baseline is intact.
+    database.execute_batch("UPDATE manager_credential SET password_verifier='$argon2id$v=19$m=65536,t=3,p=4$fixture$fixture',credential_epoch='00000000-0000-4000-8000-000000000001'").await.unwrap();
+    drop(cyder_database::startup::StartupDatabaseConnection::establish_with_id_generator_and_currency(
+        database.database_url(), std::time::Duration::from_secs(5), database.runtime().id_generator().as_ref(), AccountCurrency::Usd,
+    ).expect("owned current-repository fixture should upgrade successfully"));
+}
+
 async fn assert_user_wallet_adjustments(database: &TestDatabase) {
     assert!(transition::apply(database, false).unwrap());
+    upgrade_current(database).await;
     let first = UserRepository::create_with_account(
         database,
         CreateUserInput {
@@ -167,6 +177,7 @@ async fn sqlite_user_wallet_adjustments_serialize_concurrent_writers() {
     let database =
         TestDatabase::new_sqlite_default("user_foundation_wallet_concurrent.sqlite").await;
     assert!(transition::apply(&database, false).unwrap());
+    upgrade_current(&database).await;
     let created_at = 1_700_000_000_000;
     let user = UserRepository::create_with_account(
         &database,
@@ -218,7 +229,8 @@ async fn postgres17_user_wallet_adjustment_is_idempotent_and_owned() {
 
 async fn assert_create_and_update(database: &TestDatabase) {
     assert!(transition::apply(database, false).unwrap());
-    transition::install_key_policy_for_test(database, 100).await;
+    upgrade_current(database).await;
+    transition::install_current_key_policy_for_test(database, 100).await;
     let input = CreateUserInput {
         username: "operator_1".to_owned(),
         nickname: "First operator".to_owned(),
@@ -277,6 +289,7 @@ async fn assert_create_and_update(database: &TestDatabase) {
         0,
         1_700_000_000_001,
         UserUpdateDraft {
+            expected_policy_revision: 1,
             nickname: "Changed".to_owned(),
             is_enabled: false,
             rate_limit_rpm: Some(5),
@@ -295,6 +308,7 @@ async fn assert_create_and_update(database: &TestDatabase) {
             0,
             1_700_000_000_002,
             UserUpdateDraft {
+                expected_policy_revision: 1,
                 nickname: "Stale".to_owned(),
                 is_enabled: true,
                 rate_limit_rpm: None,
@@ -310,6 +324,7 @@ async fn assert_create_and_update(database: &TestDatabase) {
         1,
         1_700_000_000_003,
         UserUpdateDraft {
+            expected_policy_revision: disabled.admission_policy.revision(),
             nickname: "Changed".to_owned(),
             is_enabled: true,
             rate_limit_rpm: Some(5),
@@ -343,8 +358,8 @@ async fn assert_create_and_update(database: &TestDatabase) {
         expires_at: None,
         created_at,
     };
-    let first_secret = "cyder-alpha-1111";
-    let second_secret = "cyder-alpha-2222";
+    let first_secret = "cyder-alpha-long-secret-1111";
+    let second_secret = "cyder-alpha-long-secret-2222";
     let first_issuance = ApiKeyIssuance::new(
         database.runtime().id_generator().generate_id(),
         first_secret,
@@ -427,7 +442,7 @@ async fn assert_create_and_update(database: &TestDatabase) {
     let matches = UserRepository::search(
         database.runtime().as_ref(),
         UserSearch {
-            key_prefix: Some("cyder-alpha".to_owned()),
+            key_mask: Some("cyder-alpha".to_owned()),
             limit: 10,
             ..Default::default()
         },
@@ -439,7 +454,7 @@ async fn assert_create_and_update(database: &TestDatabase) {
     let suffix = UserRepository::search(
         database.runtime().as_ref(),
         UserSearch {
-            key_last4: Some("2222".to_owned()),
+            key_mask: Some("2222".to_owned()),
             limit: 10,
             ..Default::default()
         },
@@ -450,7 +465,7 @@ async fn assert_create_and_update(database: &TestDatabase) {
     let wildcard = UserRepository::search(
         database.runtime().as_ref(),
         UserSearch {
-            key_prefix: Some("%".to_owned()),
+            key_mask: Some("%".to_owned()),
             limit: 10,
             ..Default::default()
         },
@@ -458,9 +473,22 @@ async fn assert_create_and_update(database: &TestDatabase) {
     .await
     .unwrap();
     assert_eq!(wildcard.total, 0, "search wildcards must be literal");
-    let rotated = ApiKeyRepository::rotate_key(database.runtime().as_ref(), second.id)
-        .await
-        .unwrap();
+    let rotated_secret = cyder_database::api_key::generate_api_key_secret();
+    let rotated_at = 1_700_000_000_004;
+    let rotated = UserKeyRepository::rotate_credential_for_user(
+        database.runtime().as_ref(),
+        id,
+        second.id,
+        second.revision,
+        &ApiKeyIssuance::new(
+            database.runtime().id_generator().generate_id(),
+            &rotated_secret,
+            None,
+        ),
+        rotated_at,
+    )
+    .await
+    .unwrap();
     assert_eq!(rotated.revision, 1);
     assert!(
         UserKeyRepository::get_by_hash(database.runtime().as_ref(), &hash_api_key(second_secret))
@@ -469,21 +497,18 @@ async fn assert_create_and_update(database: &TestDatabase) {
             .is_none()
     );
     assert_eq!(
-        UserKeyRepository::get_by_hash(
-            database.runtime().as_ref(),
-            &hash_api_key(&rotated.api_key)
-        )
-        .await
-        .unwrap()
-        .unwrap()
-        .account_id,
+        UserKeyRepository::get_by_hash(database.runtime().as_ref(), &hash_api_key(&rotated_secret))
+            .await
+            .unwrap()
+            .unwrap()
+            .account_id,
         created.account_id
     );
     assert_eq!(
         UserRepository::search(
             database.runtime().as_ref(),
             UserSearch {
-                key_last4: Some("2222".to_owned()),
+                key_mask: Some("2222".to_owned()),
                 limit: 10,
                 ..Default::default()
             }
@@ -502,32 +527,18 @@ async fn assert_create_and_update(database: &TestDatabase) {
         .await
         .unwrap();
     assert!(matches!(
-        UserKeyRepository::revoke(
-            database.runtime().as_ref(),
-            second.id,
-            2,
-            rotated.updated_at + 1
-        )
-        .await,
+        UserKeyRepository::revoke(database.runtime().as_ref(), second.id, 2, rotated_at + 1).await,
         Err(UserRepositoryError::RevisionConflict)
     ));
     assert!(
-        UserKeyRepository::get_by_hash(
-            database.runtime().as_ref(),
-            &hash_api_key(&rotated.api_key)
-        )
-        .await
-        .unwrap()
-        .is_some()
+        UserKeyRepository::get_by_hash(database.runtime().as_ref(), &hash_api_key(&rotated_secret))
+            .await
+            .unwrap()
+            .is_some()
     );
-    UserKeyRepository::revoke(
-        database.runtime().as_ref(),
-        second.id,
-        1,
-        rotated.updated_at + 1,
-    )
-    .await
-    .unwrap();
+    UserKeyRepository::revoke(database.runtime().as_ref(), second.id, 1, rotated_at + 1)
+        .await
+        .unwrap();
     assert!(
         UserKeyRepository::get_by_hash(database.runtime().as_ref(), &hash_api_key(first_secret))
             .await
@@ -633,7 +644,8 @@ async fn assert_legacy_key_auth(database: &TestDatabase) {
         "SELECT CAST(COUNT(*) AS TEXT) AS value FROM manager_credential",
     );
     assert!(transition::apply(database, false).unwrap());
-    transition::install_key_policy_for_test(database, 100).await;
+    upgrade_current(database).await;
+    transition::install_current_key_policy_for_test(database, 100).await;
     let old_hash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     let old_key = ApiKeyRepository::get_by_hash(database.runtime().as_ref(), old_hash)
         .await
@@ -686,12 +698,24 @@ async fn assert_legacy_key_auth(database: &TestDatabase) {
             .await
             .is_err()
     );
-    assert_eq!(child.default_action, "DENY");
     assert!(
-        ApiKeyRepository::load_acl_rules(database.runtime().as_ref(), child.id)
-            .await
-            .unwrap()
-            .is_empty()
+        cyder_database::user_group::UserGroupRepository::membership(
+            database.runtime().as_ref(),
+            child.user_id
+        )
+        .await
+        .unwrap()
+        .group_ids
+        .is_empty(),
+        "new User has no model grant without group membership"
+    );
+    assert_eq!(
+        rows(
+            database,
+            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM api_key WHERE user_id IS NULL"
+        ),
+        ["0"],
+        "current credentials inherit model access from their User's groups",
     );
     assert_eq!(
         UserKeyRepository::get_by_hash(database.runtime().as_ref(), &hash_api_key(child_secret))
@@ -711,7 +735,7 @@ async fn assert_legacy_key_auth(database: &TestDatabase) {
     assert_eq!(
         rows(
             database,
-            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM manager_credential"
+            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM users WHERE password_verifier IS NOT NULL"
         ),
         manager_credentials_before
     );
@@ -736,6 +760,7 @@ async fn postgres17_migrated_key_verifier_still_resolves_with_its_user_account()
 async fn assert_user_projection_audit_and_rebuild(database: &TestDatabase) {
     baseline::seed(database).await;
     assert!(transition::apply(database, false).unwrap());
+    upgrade_current(database).await;
     let user = UserRepository::create_with_account(
         database.runtime().as_ref(),
         CreateUserInput {

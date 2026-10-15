@@ -2,8 +2,8 @@
 #[path = "fixtures/operations_statistics/mod.rs"]
 mod fixture;
 use cyder_database::{
-    TestDatabase, catalog_v2::CatalogV2Repository, runtime::observation::*, statistics::facts::*,
-    terminal_v20::TerminalStoreV20,
+    TestDatabase, catalog_v2::CatalogV2Repository, runtime::observation::*,
+    source27_statistics::facts::*, terminal_v20::TerminalStoreV20,
 };
 use cyder_domain::statistics::{StatisticsRange, operations::*};
 use fixture::baseline::accounting::snapshot::rows;
@@ -226,7 +226,7 @@ async fn matrix(db: &TestDatabase) {
     tokio::time::timeout(std::time::Duration::from_secs(5), barrier.entered())
         .await
         .unwrap();
-    let profile = CatalogV2Repository::get_accounting_profile(db, 42)
+    let profile = cyder_database::catalog_v2::accounting_historical::SourceAccountingRepository::get_accounting_profile(db, 42)
         .await
         .unwrap();
     let source = sources.iter().find(|s| s.record_id == 1004).unwrap();

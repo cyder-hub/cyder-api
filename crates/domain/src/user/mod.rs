@@ -6,9 +6,14 @@ use std::{fmt, str::FromStr, time::Duration};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use thiserror::Error;
 
+mod admission;
 mod authorization;
 mod role_change;
 
+pub use admission::{
+    UserAdmissionPolicy, UserAdmissionPolicyDraft, UserAdmissionPolicyPlan,
+    UserAdmissionPolicyState, UserGovernanceRevision,
+};
 pub use authorization::{UserOperation, UserReauthScope};
 pub use role_change::{ExpectedUserRevisions, UserRoleChangePlan};
 
@@ -205,7 +210,6 @@ pub struct UserRoot {
     role: UserRole,
     nickname: String,
     is_enabled: bool,
-    governance: UserGovernancePolicy,
     revision: i64,
     created_at: i64,
     updated_at: i64,
@@ -218,19 +222,40 @@ pub struct UserRootState {
     pub role: UserRole,
     pub nickname: String,
     pub is_enabled: bool,
-    pub rate_limit_rpm: Option<i32>,
-    pub max_concurrent_requests: Option<i32>,
     pub revision: i64,
     pub created_at: i64,
     pub updated_at: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserIdentityUpdateDraft {
+    pub nickname: String,
+    pub is_enabled: bool,
+}
+
+/// A management edit coordinates two independent persistent owners.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UserUpdateDraft {
     pub nickname: String,
     pub is_enabled: bool,
     pub rate_limit_rpm: Option<i32>,
     pub max_concurrent_requests: Option<i32>,
+    pub expected_policy_revision: i64,
+}
+
+impl UserUpdateDraft {
+    pub fn identity(&self) -> UserIdentityUpdateDraft {
+        UserIdentityUpdateDraft {
+            nickname: self.nickname.clone(),
+            is_enabled: self.is_enabled,
+        }
+    }
+    pub const fn admission(&self) -> UserAdmissionPolicyDraft {
+        UserAdmissionPolicyDraft {
+            rate_limit_rpm: self.rate_limit_rpm,
+            max_concurrent_requests: self.max_concurrent_requests,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -256,8 +281,6 @@ impl UserRoot {
             role: UserRole::User,
             nickname: nickname.into(),
             is_enabled: true,
-            rate_limit_rpm: None,
-            max_concurrent_requests: None,
             revision: 0,
             created_at: now,
             updated_at: now,
@@ -275,8 +298,6 @@ impl UserRoot {
             role: UserRole::Admin,
             nickname: nickname.into(),
             is_enabled: true,
-            rate_limit_rpm: None,
-            max_concurrent_requests: None,
             revision: 0,
             created_at: now,
             updated_at: now,
@@ -293,11 +314,6 @@ impl UserRoot {
     pub fn from_state(state: UserRootState) -> Result<Self, UserError> {
         let identity = UserIdentity::try_new(state.id, state.username)?;
         validate_nickname(&state.nickname)?;
-        let governance = UserGovernancePolicy::try_new(
-            state.id,
-            state.rate_limit_rpm,
-            state.max_concurrent_requests,
-        )?;
         if state.revision < 0 || state.created_at < 0 || state.updated_at < state.created_at {
             return Err(UserError::InvalidState);
         }
@@ -310,7 +326,6 @@ impl UserRoot {
             role: state.role,
             nickname: state.nickname,
             is_enabled: state.is_enabled,
-            governance,
             revision: state.revision,
             created_at: state.created_at,
             updated_at: state.updated_at,
@@ -324,8 +339,6 @@ impl UserRoot {
             role: self.role,
             nickname: self.nickname.clone(),
             is_enabled: self.is_enabled,
-            rate_limit_rpm: self.governance.rate_limit_rpm,
-            max_concurrent_requests: self.governance.max_concurrent_requests,
             revision: self.revision,
             created_at: self.created_at,
             updated_at: self.updated_at,
@@ -359,10 +372,6 @@ impl UserRoot {
         self.revision
     }
 
-    pub const fn governance(&self) -> UserGovernancePolicy {
-        self.governance
-    }
-
     pub fn assert_identity(&self, user_id: i64, username: &str) -> Result<(), UserError> {
         if self.id != user_id || self.username.as_str() != username {
             Err(UserError::IdentityImmutable)
@@ -375,7 +384,7 @@ impl UserRoot {
         &self,
         expected_revision: i64,
         now: i64,
-        draft: UserUpdateDraft,
+        draft: UserIdentityUpdateDraft,
     ) -> Result<UserMutationPlan, UserError> {
         if expected_revision != self.revision {
             return Err(UserError::RevisionConflict);
@@ -387,15 +396,7 @@ impl UserRoot {
             return Err(UserError::AdminCannotBeDisabled);
         }
         validate_nickname(&draft.nickname)?;
-        let governance = UserGovernancePolicy::try_new(
-            self.id,
-            draft.rate_limit_rpm,
-            draft.max_concurrent_requests,
-        )?;
-        if self.nickname == draft.nickname
-            && self.is_enabled == draft.is_enabled
-            && self.governance == governance
-        {
+        if self.nickname == draft.nickname && self.is_enabled == draft.is_enabled {
             return Ok(UserMutationPlan::Noop);
         }
         let revision = self.revision.checked_add(1).ok_or(UserError::Overflow)?;
@@ -407,7 +408,6 @@ impl UserRoot {
                 role: self.role,
                 nickname: draft.nickname,
                 is_enabled: draft.is_enabled,
-                governance,
                 revision,
                 created_at: self.created_at,
                 updated_at: now,
@@ -431,11 +431,9 @@ impl UserRoot {
                 let expected = self.plan_update(
                     *expected_revision,
                     next.updated_at,
-                    UserUpdateDraft {
+                    UserIdentityUpdateDraft {
                         nickname: next.nickname.clone(),
                         is_enabled: next.is_enabled,
-                        rate_limit_rpm: next.governance.rate_limit_rpm,
-                        max_concurrent_requests: next.governance.max_concurrent_requests,
                     },
                 )?;
                 if &expected == plan {
@@ -521,8 +519,8 @@ impl UserRequestLease {
 pub enum UserGovernanceAdmissionError {
     Disabled,
     PolicyStale {
-        expected_revision: i64,
-        cached_revision: Option<i64>,
+        expected_revision: UserGovernanceRevision,
+        cached_revision: Option<UserGovernanceRevision>,
     },
     RateLimited {
         limit: i32,

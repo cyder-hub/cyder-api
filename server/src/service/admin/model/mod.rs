@@ -193,7 +193,6 @@ impl ModelAdminService {
                 id: version_id,
                 model_id,
                 provider_id: input.provider_id,
-                version_no: 1,
                 public_name: input.public_name,
                 upstream_model_name: input.upstream_model_name,
                 is_enabled: input.is_enabled,
@@ -247,7 +246,6 @@ impl ModelAdminService {
                         id: version_id,
                         profile_id: id,
                         model_id,
-                        version_no: 1,
                         accounting_mode: input.accounting_mode,
                         rate_card_id: input.rate_card_id,
                         created_at: now,
@@ -495,7 +493,6 @@ impl ModelAdminService {
                         id: version_id,
                         profile_id: id,
                         model_id,
-                        version_no: 1,
                         accounting_mode: AccountingMode::CostOnly,
                         rate_card_id: None,
                         created_at: now,
@@ -635,7 +632,7 @@ impl ModelAdminService {
                             )?;
                             let changed = !matches!(
                                 plan,
-                                cyder_domain::model::ModelAccountingProfileMutationPlan::Noop
+                                cyder_domain::model::ModelAccountingProfileMutationPlan::Noop { .. }
                             );
                             let projected = batch::project_profile(&existing, &plan, now);
                             let audit = actor
@@ -686,7 +683,6 @@ impl ModelAdminService {
                                     id: version_id,
                                     profile_id: id,
                                     model_id,
-                                    version_no: 1,
                                     accounting_mode: input.draft.accounting_mode,
                                     rate_card_id: input.draft.rate_card_id,
                                     created_at: now,

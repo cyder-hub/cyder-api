@@ -65,7 +65,7 @@ async fn default_import_is_visible_to_allow_group_executes_without_wallet_and_re
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     let summary = fixture.request_summary(&request_id).await;
     let costs = QueryV2Repository::load_cost_components(fixture.database(), summary.record_id)
@@ -97,7 +97,7 @@ async fn default_import_is_visible_to_allow_group_executes_without_wallet_and_re
     let (response, denied_id) = fixture.post_json("/openai/chat/completions", request).await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     fixture
-        .assert_v20(&denied_id, "CONVERSATION", "ERROR", false)
+        .assert_v21(&denied_id, "CONVERSATION", "ERROR", false)
         .await;
     assert_eq!(upstream.requests().await.len(), 1);
     fixture.close().await;

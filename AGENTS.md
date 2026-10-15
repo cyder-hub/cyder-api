@@ -44,9 +44,9 @@ The codebase already has:
 - admin/manager-managed User Groups with DENY-precedence Provider/physical/Logical Model rules and one optional default group for newly created Users; admin governs the database-backed global Key-count policy (default 5)
 - seven personal console pages: Home, Records, Statistics, Credit, Models, Keys and Sensitive content under `/app/account`, plus Profile; all three identities share their own User-bound views
 - whole-request personal statistics directly from retained facts, exact posted wallet transactions, call-name-specific cURL/Python/TypeScript connection examples, and closed safe failure categories/actions
-- a 27-step paired SQLite/PostgreSQL migration chain; step 23 adds durable operation audit, step 24 resets only rebuildable statistics to epoch 3 and adds operations projections, step 25 adds operations notifications, and step 26 initializes a fixed 16-shard transactional statistics summary while preserving existing projections, source and financial facts; step 27 removes 29 approved derived tables and adds three nonunique indexes, retaining 85 business tables with at most 28 columns
-- immutable UsageFact evidence for billable gateway operations, with current Evidence V20 User attribution
-- versioned Rate Cards, FX and Pricing Adjustment inputs, immutable CostFacts, cost analysis, and User-wallet monetary governance
+- a 28-step paired SQLite/PostgreSQL migration chain; frozen step 27 removes 29 derived tables and retains the historical 85-table/766-column source; step 28 applies the approved phase-one JSON/config conversion and one-time 27-table request/financial reset, zeros wallet projections and disables retained plans, reaching 73 business tables/667 columns (maximum 27 columns)
+- immutable UsageFact evidence for billable gateway operations, with current Evidence V21 User attribution, RatingContext V6, CostFact V7 and Settlement V3
+- Pricing V4 JSON Rate Cards, schema-1 JSON shared calendars, model-owned immutable Pricing Adjustments, retained FX and new immutable CostFacts, cost analysis, and User-wallet monetary governance
 - provider runtime aggregation and dashboard operational signals
 - optional current-process Prometheus/OpenMetrics export at fixed root `/metrics`, with dedicated optional Bearer auth, bounded scrape concurrency, hard Provider/Source series budgets, and no database history replay
 - fixed 12-task single-instance supervision with a bind-time startup barrier, critical Evidence shutdown/exit behavior, owner-preserving Writer drain/Join, and read-only Manager, Prometheus, and Dashboard projections
@@ -79,6 +79,12 @@ lifecycle runtime. Manager auth hardening remains a later priority and must not
 recreate the retired request bundle contract.
 
 When deciding what to build next, bias toward those areas.
+
+Current phase-one upgrade and complete DB/Artifact backup/rollback behavior are documented in
+[`docs/database-refactor-phase1-upgrade.md`](docs/database-refactor-phase1-upgrade.md).
+Existing model scenes become `VALUATION_ONLY` with no card; new models default to
+`COST_ONLY` with no card, and missing prices remain Unknown. Provider balance queries
+use fixed DeepSeek/OpenRouter/SiliconFlow strategies; no editable balance configuration.
 
 ## Tech Stack
 

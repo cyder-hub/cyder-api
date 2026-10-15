@@ -105,6 +105,10 @@ async fn r104_r107_migrated_manager_and_api_keys_complete_application_authentica
         Some(TEST_SECRET_ENCRYPTION_KEY)
     );
 
+    // The retired Manager auth service uses seconds; the frozen channel
+    // artifact stores millisecond-shaped Manager timestamps. Make this
+    // synthetic authentication fixture internally consistent before mutation.
+    database.execute_batch("UPDATE manager_credential SET created_at=created_at/1000,updated_at=updated_at/1000,totp_enabled_at=totp_enabled_at/1000").await.unwrap();
     let manager = ManagerAuthService::new(database.runtime(), test_secret_encryption()).await;
     let source = test_source(78);
     let challenge = match manager
@@ -145,7 +149,7 @@ async fn r104_r107_migrated_manager_and_api_keys_complete_application_authentica
             access.login_instance_id,
             access.manager_id,
             &access.manager_subject,
-            access.session_version,
+            access.historical_session_version.unwrap(),
             &access.access_jti,
         ),
         Ok(())
@@ -156,6 +160,10 @@ async fn r104_r107_migrated_manager_and_api_keys_complete_application_authentica
         "only the freshly issued session is live; the migrated sessions carry the retired signing key id"
     );
 
+    // This early channel source predates wallets. Complete its real Source16
+    // wallet ownership before the registered User/phase1 upgrade, preserving
+    // each original Key/credential identity and lifecycle.
+    database.execute_batch("INSERT INTO credit_account(id,api_key_id,currency_code,status,revision,created_at,updated_at,closed_at) SELECT id+100000,id,'USD',CASE WHEN deleted_at IS NULL THEN 'OPEN' ELSE 'CLOSED' END,0,created_at,updated_at,deleted_at FROM api_key; INSERT INTO credit_balance_projection(credit_account_id,revision,available_amount_picos,consumed_amount_picos,unknown_exposure_count,updated_at) SELECT id,0,0,0,0,updated_at FROM credit_account;").await.unwrap();
     let app_state = crate::service::app_state::create_test_app_state_with_secret_encryption_key(
         database.clone(),
         TEST_SECRET_ENCRYPTION_KEY,
@@ -260,6 +268,10 @@ async fn r106_r108_migrated_manager_and_api_keys_complete_application_authentica
         Some(TEST_SECRET_ENCRYPTION_KEY)
     );
 
+    // The retired Manager auth service uses seconds; the frozen channel
+    // artifact stores millisecond-shaped Manager timestamps. Make this
+    // synthetic authentication fixture internally consistent before mutation.
+    database.execute_batch("UPDATE manager_credential SET created_at=created_at/1000,updated_at=updated_at/1000,totp_enabled_at=totp_enabled_at/1000").await.unwrap();
     let manager = ManagerAuthService::new(database.runtime(), test_secret_encryption()).await;
     let source = test_source(77);
     let challenge = match manager
@@ -291,6 +303,10 @@ async fn r106_r108_migrated_manager_and_api_keys_complete_application_authentica
         .await
         .expect("migrated Manager TOTP should authenticate");
 
+    // This early channel source predates wallets. Complete its real Source16
+    // wallet ownership before the registered User/phase1 upgrade, preserving
+    // each original Key/credential identity and lifecycle.
+    database.execute_batch("INSERT INTO credit_account(id,api_key_id,currency_code,status,revision,created_at,updated_at,closed_at) SELECT id+100000,id,'USD',CASE WHEN deleted_at IS NULL THEN 'OPEN' ELSE 'CLOSED' END,0,created_at,updated_at,deleted_at FROM api_key; INSERT INTO credit_balance_projection(credit_account_id,revision,available_amount_picos,consumed_amount_picos,unknown_exposure_count,updated_at) SELECT id,0,0,0,0,updated_at FROM credit_account;").await.unwrap();
     let app_state = crate::service::app_state::create_test_app_state_with_secret_encryption_key(
         database.clone(),
         TEST_SECRET_ENCRYPTION_KEY,

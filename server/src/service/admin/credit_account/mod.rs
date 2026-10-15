@@ -1,3 +1,5 @@
+#[cfg(test)]
+use cyder_database::api_key::ApiKeyCreditAccountSummary;
 use std::sync::Arc;
 
 use chrono::Utc;
@@ -10,7 +12,6 @@ use {
         CreditRuntimeMutationError, CreditRuntimeService, CreditRuntimeStoreError,
     },
     cyder_database::{
-        api_key::ApiKeyCreditAccountSummary,
         credit_account::{
             CreditAccountRepository, CreditAccountRepositoryError, CreditAccountSnapshot,
             CreditTransactionCursor, CreditTransactionPage, ManagerAdjustmentInput,
@@ -238,6 +239,7 @@ pub(crate) struct CreditTransactionPageCursor {
     pub(crate) id: i64,
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CreditAdjustmentResultView {
     pub created: bool,
@@ -634,6 +636,7 @@ fn plan_interval_name(interval: CreditReplenishmentInterval) -> &'static str {
     }
 }
 
+#[cfg(test)]
 fn project_summary(
     account: &CreditAccountSnapshot,
     plan: Option<&CreditReplenishmentPlanSnapshot>,
@@ -662,6 +665,7 @@ fn project_summary(
     })
 }
 
+#[cfg(test)]
 fn project_detail(
     account: &CreditAccountSnapshot,
     plan: Option<&CreditReplenishmentPlanSnapshot>,

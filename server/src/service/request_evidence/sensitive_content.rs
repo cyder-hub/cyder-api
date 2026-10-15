@@ -75,7 +75,7 @@ impl SensitiveEvaluation {
         &self,
         status: RequestRecordStatus,
         provider_id: Option<i64>,
-    ) -> Result<SensitiveContentSummaryV1, SummaryError> {
+    ) -> Result<Option<SensitiveContentSummaryV1>, SummaryError> {
         let mut state = self.state.lock().map_err(|_| SummaryError::Inconsistent)?;
         if state.sealed {
             return Err(SummaryError::Inconsistent);
@@ -98,7 +98,14 @@ impl SensitiveEvaluation {
             state.input.status = EvaluationStatus::Cancelled;
             state.input.failure_reason = None;
         }
-        SensitiveContentSummaryV1::try_new(state.input.clone())
+        if state.input.candidates == 0 {
+            return Ok(None);
+        }
+        let summary = SensitiveContentSummaryV1::try_new(state.input.clone())?;
+        if !summary.has_rule_hits() {
+            return Err(SummaryError::Inconsistent);
+        }
+        Ok(Some(summary))
     }
     #[cfg(test)]
     pub(crate) fn snapshot(&self) -> Result<SensitiveContentSummaryInputV1, ()> {
@@ -138,11 +145,17 @@ mod tests {
     #[test]
     fn sensitive_content_collector_seals_applicability_and_cancellation_once() {
         let utility = evaluation(RequestOperation::Embedding);
-        let summary = utility
-            .seal(RequestRecordStatus::Cancelled, Some(23))
-            .unwrap();
-        assert_eq!(summary.input().status, EvaluationStatus::NotApplicable);
-        assert_eq!(summary.input().provider_id, Some(23));
+        assert!(
+            utility
+                .seal(RequestRecordStatus::Cancelled, Some(23))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            utility.snapshot().unwrap().status,
+            EvaluationStatus::NotApplicable
+        );
+        assert_eq!(utility.snapshot().unwrap().provider_id, Some(23));
         assert!(utility.update(|facts| facts.restorations = 1).is_err());
         assert!(
             utility
@@ -150,12 +163,14 @@ mod tests {
                 .is_err()
         );
         let pending = evaluation(RequestOperation::Conversation);
-        assert_eq!(
+        assert!(
             pending
                 .seal(RequestRecordStatus::Cancelled, None)
                 .unwrap()
-                .input()
-                .status,
+                .is_none()
+        );
+        assert_eq!(
+            pending.snapshot().unwrap().status,
             EvaluationStatus::Cancelled
         );
         let failed = evaluation(RequestOperation::Conversation);
@@ -165,14 +180,13 @@ mod tests {
                 facts.failure_reason = Some(cyder_domain::sensitive_content::FailureReason::Busy);
             })
             .unwrap();
-        assert_eq!(
+        assert!(
             failed
                 .seal(RequestRecordStatus::Cancelled, None)
                 .unwrap()
-                .input()
-                .status,
-            EvaluationStatus::Failed
+                .is_none()
         );
+        assert_eq!(failed.snapshot().unwrap().status, EvaluationStatus::Failed);
     }
     #[test]
     fn sensitive_content_collector_terminal_seal_is_linearized_with_late_restoration_counts() {
@@ -184,6 +198,7 @@ mod tests {
         collector
             .update(|facts| {
                 facts.provider_id = Some(23);
+                facts.policy_revision = Some(1);
                 facts.status = EvaluationStatus::Evaluated;
                 facts.candidates = 1;
                 facts.replacements = 1;
@@ -212,6 +227,7 @@ mod tests {
         barrier.wait();
         let summary = collector
             .seal(RequestRecordStatus::Cancelled, Some(23))
+            .unwrap()
             .unwrap();
         job.join().unwrap();
         assert_eq!(

@@ -45,11 +45,11 @@ pub(in crate::statistics) fn sql(
     } = SourceSelection::new(selection)?;
     let (id,name,joins,extra)=match query.kind {
         StatisticsOperationsOptionKind::User=>("r.user_id","r.username_snapshot","", " AND EXISTS (SELECT 1 FROM api_key a WHERE a.id=r.api_key_id AND a.user_id=r.user_id) AND EXISTS (SELECT 1 FROM users u WHERE u.id=r.user_id)".to_owned()),
-        StatisticsOperationsOptionKind::Key=>("r.api_key_id","kv.name","LEFT JOIN api_key_version kv ON kv.id=r.api_key_version_id AND kv.api_key_id=r.api_key_id",String::new()),
+        StatisticsOperationsOptionKind::Key=>("r.api_key_id","kv.name","LEFT JOIN api_key kv ON kv.id=r.api_key_id",String::new()),
         StatisticsOperationsOptionKind::Logical=>("r.logical_model_id","COALESCE(lv.public_name,rd.base_requested_model_name,r.requested_model_name)","LEFT JOIN logical_model_version lv ON lv.id=r.logical_model_version_id AND lv.logical_model_id=r.logical_model_id",String::new()),
         StatisticsOperationsOptionKind::Primary=>("p.model_id","p.public_name","JOIN request_execution_component p ON p.request_record_id=r.record_id AND p.component_role='PRIMARY'",String::new()),
         StatisticsOperationsOptionKind::Physical=>("e.model_id","e.public_name","JOIN request_execution_component e ON e.request_record_id=r.record_id",format!(" AND ({component})")),
-        StatisticsOperationsOptionKind::Provider=>("e.provider_id","pv.name","JOIN request_execution_component e ON e.request_record_id=r.record_id LEFT JOIN provider_version pv ON pv.id=e.provider_version_id AND pv.provider_id=e.provider_id",format!(" AND ({component})")),
+        StatisticsOperationsOptionKind::Provider=>("e.provider_id","pv.name","JOIN request_execution_component e ON e.request_record_id=r.record_id LEFT JOIN provider pv ON pv.id=e.provider_id",format!(" AND ({component})")),
     };
     let range = query.range;
     let observed = format!(

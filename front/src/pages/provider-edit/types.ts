@@ -5,7 +5,6 @@ import type {
   ModelBillingProfile,
   ModelCapability,
   ModelChannelOperation,
-  ProviderBalanceQueryConfig,
   ModelDiagnosticCaseResult,
 } from "@/services/types";
 
@@ -14,8 +13,8 @@ export interface LocalProviderCredentialItem {
   provider_id: number;
   credential_form: ChannelCredentialForm;
   description: string | null;
-  key_prefix: string;
-  key_last4: string;
+  key_mask: string;
+  revision: number;
   is_enabled: boolean;
   created_at: number;
   updated_at: number;
@@ -49,7 +48,6 @@ export interface EditingProviderData {
   channel_type: ChannelType;
   config_structure_version: number;
   channel_config: ChannelConfig;
-  balance_query_config: ProviderBalanceQueryConfig | null;
   models: LocalEditableModelItem[];
   provider_credentials: LocalProviderCredentialItem[];
 }

@@ -1,13 +1,16 @@
-//! Downstream API key identity, ACL, quota, and runtime-governance contracts.
+//! Current downstream credential identity and explicit historical fixtures.
 
 mod acl;
 mod entity;
 mod governance;
+#[cfg(any(test, feature = "test-support"))]
 mod versioned;
 
 pub use acl::{
     ApiKeyAclRule, ApiKeyAclRuleInput, ApiKeyAclValidationError, validate_acl_rule_input,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use entity::HistoricalApiKey;
 pub use entity::{
     ApiKey, ApiKeyAuthenticationState, classify_api_key_authentication,
     classify_api_key_authentication_snapshot, hash_api_key,
@@ -21,4 +24,5 @@ pub use governance::{
     month_bucket_start, retry_after_to_next_day, retry_after_to_next_minute,
     retry_after_to_next_month,
 };
+#[cfg(any(test, feature = "test-support"))]
 pub use versioned::*;

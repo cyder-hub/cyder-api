@@ -37,11 +37,53 @@ use super::{
 use crate::logging::{RequestCompletionError, RequestCompletionFacts};
 
 #[derive(Debug, Clone)]
+pub(crate) enum RequestApiKeyIdentity {
+    Current {
+        id: i64,
+        credential_id: i64,
+        name: String,
+        key_mask: String,
+    },
+    #[cfg(test)]
+    Historical {
+        snapshot: ApiKeySnapshot,
+        version_id: i64,
+    },
+}
+
+impl RequestApiKeyIdentity {
+    fn into_snapshot(self) -> ApiKeySnapshot {
+        match self {
+            Self::Current {
+                id,
+                credential_id,
+                name,
+                key_mask,
+            } => ApiKeySnapshot {
+                id,
+                credential_id,
+                name,
+                key_mask,
+            },
+            #[cfg(test)]
+            Self::Historical { snapshot, .. } => snapshot,
+        }
+    }
+    #[cfg(test)]
+    fn source_version_id(&self) -> Option<i64> {
+        match self {
+            Self::Historical { version_id, .. } => Some(*version_id),
+            Self::Current { .. } => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct RequestEvidenceStart {
     pub(crate) request_id: String,
     pub(crate) observation: Arc<crate::logging::RequestObservationContext>,
     pub(crate) client_request_id: Option<String>,
-    pub(crate) api_key: ApiKeySnapshot,
+    pub(crate) api_key: RequestApiKeyIdentity,
     pub(crate) user_identity: Option<UserIdentity>,
     pub(crate) client_ip: Option<String>,
     pub(crate) operation: RequestOperation,
@@ -82,7 +124,7 @@ pub(crate) enum RequestEvidenceStreamingResponseCommit {
 struct RequestEvidenceDraft {
     request_id: RequestRecordId,
     client_request_id: Option<String>,
-    api_key: ApiKeySnapshot,
+    api_key: RequestApiKeyIdentity,
     user_identity: Option<UserIdentity>,
     client_ip: Option<String>,
     operation: RequestOperation,
@@ -106,7 +148,7 @@ struct RequestEvidenceDraft {
     usage_observation: Option<WireUsageObservation>,
     native_usage_components: BTreeMap<u16, cyder_domain::usage::v2::UsageComponentObservation>,
     usage_finality: WireFinality,
-    dispatch_pricing: Option<cyder_domain::cost::preflight::FrozenDispatchPricingV5>,
+    dispatch_pricing: Option<super::dispatch_pricing::FrozenEvidencePricing>,
     billing_profiles: Vec<cyder_database::terminal_v17::BillingProfileSnapshotV17>,
     diagnostic_context: Option<cyder_domain::model_diagnostics::DiagnosticRequestContext>,
     diagnostics: DiagnosticCollectorV5,
@@ -641,12 +683,13 @@ impl RequestEvidenceHandle {
 
     pub(crate) fn begin_dispatch_evidence(
         &self,
-        pricing: cyder_domain::cost::preflight::FrozenDispatchPricingV5,
+        pricing: impl Into<super::dispatch_pricing::FrozenEvidencePricing>,
         billing_profiles: Vec<cyder_database::terminal_v17::BillingProfileSnapshotV17>,
         profile: WireUsageProfile,
         input_image_count: i64,
         credit_lease: Option<CreditRuntimeLease>,
     ) -> Result<bool, WireUsageError> {
+        let pricing = pricing.into();
         if input_image_count < 0 {
             return Err(WireUsageError::NegativeQuantity(input_image_count));
         }
@@ -671,7 +714,7 @@ impl RequestEvidenceHandle {
             || draft.usage_observation.is_some()
             || expected_profile != Some(profile)
             || (credit_lease.is_some() && lease_slot.is_some())
-            || pricing.credit.is_some() != credit_lease.is_some()
+            || pricing.credit().is_some() != credit_lease.is_some()
         {
             return Ok(false);
         }
@@ -693,9 +736,10 @@ impl RequestEvidenceHandle {
     #[cfg(test)]
     pub(crate) fn freeze_dispatch_pricing(
         &self,
-        pricing: cyder_domain::cost::preflight::FrozenDispatchPricingV5,
+        pricing: impl Into<super::dispatch_pricing::FrozenEvidencePricing>,
         billing_profiles: Vec<cyder_database::terminal_v17::BillingProfileSnapshotV17>,
     ) -> bool {
+        let pricing = pricing.into();
         self.mutate(|draft| {
             if draft.dispatch_pricing.is_some() {
                 return false;
@@ -713,9 +757,8 @@ impl RequestEvidenceHandle {
         self.lock_draft()
             .dispatch_pricing
             .as_ref()?
-            .rating
-            .component(component_id)
-            .map(|component| component.identity.clone())
+            .identity(component_id)
+            .cloned()
     }
 
     pub(crate) fn component_image_spec(
@@ -740,8 +783,8 @@ impl RequestEvidenceHandle {
             let identity_matches = draft
                 .dispatch_pricing
                 .as_ref()
-                .and_then(|pricing| pricing.rating.component(component_id))
-                .is_some_and(|expected| expected.identity == *component.identity());
+                .and_then(|pricing| pricing.identity(component_id))
+                .is_some_and(|expected| expected == component.identity());
             if !identity_matches || draft.native_usage_components.contains_key(&component_id) {
                 return false;
             }
@@ -1149,7 +1192,8 @@ impl RequestEvidenceHandle {
                     "sensitive_content_summary",
                     "invalid safe evaluation",
                 )
-            })?;
+            })?
+            .flatten();
         let terminal_stage = outcome.stage;
         let completion = self.take_completion_notifier(
             &draft.request_id,
@@ -1185,10 +1229,12 @@ impl RequestEvidenceHandle {
             Ok(timing) => timing,
             Err(error) => return Err(self.invalid_snapshot(&request_id, error)),
         };
+        #[cfg(test)]
+        let source_api_key_version_id = draft.api_key.source_version_id();
         let input = RequestRecordInput {
             request_id: draft.request_id,
             client_request_id: draft.client_request_id,
-            api_key: draft.api_key,
+            api_key: draft.api_key.into_snapshot(),
             client_ip: draft.client_ip,
             operation: draft.operation,
             downstream_protocol: draft.downstream_protocol,
@@ -1271,12 +1317,7 @@ impl RequestEvidenceHandle {
             Some(pricing) => super::project_request_usage_v2(
                 wire_usage_observation.as_ref(),
                 draft.usage_finality,
-                &pricing
-                    .rating
-                    .components()
-                    .iter()
-                    .map(|component| component.identity.clone())
-                    .collect::<Vec<_>>(),
+                &pricing.identities(),
                 draft.native_usage_components.into_values().collect(),
                 record.facts().outcome.status == RequestRecordStatus::Success,
                 record.facts().actual_response_mode != ActualResponseMode::NotFormed,
@@ -1296,6 +1337,8 @@ impl RequestEvidenceHandle {
         Ok(FrozenRequestEvidence {
             request_id,
             request_record: record,
+            #[cfg(test)]
+            source_api_key_version_id,
             user_identity: draft.user_identity,
             usage_fact,
             diagnostic_events,
@@ -1373,6 +1416,11 @@ impl RequestEvidenceHandle {
         request_id: &RequestRecordId,
         error: RequestRecordValidationError,
     ) -> RequestEvidenceFinish {
+        #[cfg(test)]
+        eprintln!(
+            "test request snapshot rejected: field={} reason={}",
+            error.field, error.reason
+        );
         crate::error_event!(
             "persistence.request_record_freeze_failed",
             request_id = request_id.as_str(),
@@ -1419,6 +1467,8 @@ impl RequestEvidenceHandle {
         field: &'static str,
         reason: &str,
     ) -> RequestEvidenceFinish {
+        #[cfg(test)]
+        eprintln!("test domain snapshot rejected: field={field} reason={reason}");
         crate::error_event!(
             "persistence.request_record_freeze_failed",
             request_id = request_id.as_str(),

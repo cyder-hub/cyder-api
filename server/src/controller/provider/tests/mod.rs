@@ -49,7 +49,7 @@ async fn delete_provider_handler_removes_provider_from_manager_list() {
             nickname: String::new(),
             role: cyder_domain::user::UserRole::Manager,
             session_id: 1,
-            session_version: 1,
+
             credential_epoch: uuid::Uuid::new_v4().to_string(),
         },
         cyder_domain::user::UserOperation::ProviderManagement,
@@ -368,4 +368,113 @@ fn provider_openapi_requires_instance_policy_and_documents_switch_outcome() {
             Some("boolean")
         );
     }
+}
+
+#[test]
+fn phase1_provider_update_rejects_retired_root_balance_config() {
+    let mut value = serde_json::json!({"expected_revision":0,"name":"Renamed","is_enabled":true,"credential_selection_mode":"QUEUE","channel_type":"OPENAI",
+        "channel_config":{"channel_type":"OPENAI","config":{"base_url_override":null,"use_proxy":false,"generation_api_policy":{"default_api":"responses","disabled_apis":[]}}}});
+    serde_json::from_value::<UpdateProviderPayload>(value.clone()).unwrap();
+    value["balance_query_config"] = serde_json::Value::Null;
+    assert!(
+        serde_json::from_value::<UpdateProviderPayload>(value)
+            .unwrap_err()
+            .to_string()
+            .contains("unknown field")
+    );
+    let doc: serde_yaml::Value = serde_yaml::from_str(include_str!(
+        "../../../../../docs/openapi/manager-provider.openapi.yaml"
+    ))
+    .unwrap();
+    assert!(
+        doc["components"]["schemas"]["ProviderUpdate"]["properties"]["balance_query_config"]
+            .is_null()
+    );
+}
+
+#[test]
+fn phase1_provider_credential_write_contract_requires_revision_and_rejects_secret_updates() {
+    use super::{DeleteProviderCredentialPayload, UpdateProviderCredentialPayload};
+    let update: UpdateProviderCredentialPayload = serde_json::from_value(
+        serde_json::json!({"expected_revision": 7, "description": "label", "is_enabled": false}),
+    )
+    .unwrap();
+    assert_eq!(update.expected_revision, 7);
+    assert!(
+        serde_json::from_value::<UpdateProviderCredentialPayload>(
+            serde_json::json!({"description": null, "is_enabled": true})
+        )
+        .is_err()
+    );
+    for field in [
+        "api_key",
+        "key_mask",
+        "key_prefix",
+        "key_last4",
+        "secret_hmac",
+        "secret_ciphertext",
+    ] {
+        let mut payload =
+            serde_json::json!({"expected_revision": 7, "description": null, "is_enabled": true});
+        payload[field] = serde_json::json!("forbidden");
+        assert!(serde_json::from_value::<UpdateProviderCredentialPayload>(payload).is_err());
+    }
+    let delete: DeleteProviderCredentialPayload =
+        serde_json::from_value(serde_json::json!({"expected_revision": 8})).unwrap();
+    assert_eq!(delete.expected_revision, 8);
+    assert!(
+        serde_json::from_value::<DeleteProviderCredentialPayload>(serde_json::json!({})).is_err()
+    );
+    assert!(
+        serde_json::from_value::<DeleteProviderCredentialPayload>(
+            serde_json::json!({"expected_revision": 8, "key_mask": "forbidden"})
+        )
+        .is_err()
+    );
+    let schema: serde_yaml::Value = serde_yaml::from_str(include_str!(
+        "../../../../../docs/openapi/manager-provider.openapi.yaml"
+    ))
+    .unwrap();
+    assert!(schema["paths"]["/api/admin/provider/{id}/credentials/{key_id}"]["delete"]["requestBody"]["required"].as_bool().unwrap());
+    assert_eq!(schema["components"]["schemas"]["ProviderCredentialDelete"]["properties"]["expected_revision"]["minimum"].as_i64(), Some(1));
+    assert!(
+        schema["components"]["schemas"]["ProviderCredentialSummary"]["properties"]
+            .get("key_prefix")
+            .is_none()
+    );
+}
+
+#[test]
+fn phase1_provider_openapi_internal_references_resolve() {
+    let root: serde_yaml::Value = serde_yaml::from_str(include_str!(
+        "../../../../../docs/openapi/manager-provider.openapi.yaml"
+    ))
+    .unwrap();
+    fn visit(node: &serde_yaml::Value, root: &serde_yaml::Value) {
+        match node {
+            serde_yaml::Value::Mapping(mapping) => {
+                if let Some(reference) = node.get("$ref").and_then(serde_yaml::Value::as_str) {
+                    if let Some(path) = reference.strip_prefix("#/") {
+                        let mut current = root;
+                        for part in path.split('/') {
+                            let key = part.replace("~1", "/").replace("~0", "~");
+                            current = current
+                                .get(key.as_str())
+                                .unwrap_or_else(|| panic!("unresolved reference {reference}"));
+                        }
+                    }
+                }
+                for child in mapping.values() {
+                    visit(child, root);
+                }
+            }
+            serde_yaml::Value::Sequence(values) => {
+                for child in values {
+                    visit(child, root);
+                }
+            }
+            _ => {}
+        }
+    }
+    visit(&root, &root);
 }

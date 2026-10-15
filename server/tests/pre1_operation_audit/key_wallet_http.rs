@@ -286,14 +286,18 @@ pub(super) async fn contract(
     .await
     .1["data"]
         .clone();
-    call(
+    let updated_policy = call(
         router,
         admin,
         Method::PUT,
         "/api/admin/user-key-policy",
-        json!({"expected_revision":policy["revision"],"max_keys_per_user":5}),
+        json!({"expected_revision":policy["revision"],"max_keys_per_user":policy["max_keys_per_user"].as_u64().unwrap()+1}),
     )
     .await;
+    assert_eq!(
+        updated_policy["revision"].as_u64().unwrap(),
+        policy["revision"].as_u64().unwrap() + 1
+    );
     let adjustment = json!({"operation_id":uuid::Uuid::new_v4().to_string(),"operation":"ADD","amount_micros":10,"reason":"private-wallet-reason"});
     let wallet_path = format!("{root}/wallet/adjustments");
     let committed = call(
@@ -353,11 +357,18 @@ pub(super) async fn contract(
     )
     .await;
     state.take_operation_actors_for_test();
+    #[derive(diesel::QueryableByName)]
+    struct PolicyRestore {
+        #[diesel(sql_type=diesel::sql_types::Text)]
+        value: String,
+    }
+    let restore_policy=diesel::sql_query(format!("SELECT 'INSERT INTO user_admission_policy(user_id,rate_limit_rpm,max_concurrent_requests,revision,created_at,updated_at) VALUES(' || user_id || ',' || COALESCE(CAST(rate_limit_rpm AS TEXT),'NULL') || ',' || COALESCE(CAST(max_concurrent_requests AS TEXT),'NULL') || ',' || revision || ',' || created_at || ',' || updated_at || ')' AS value FROM user_admission_policy WHERE user_id={uid}"))
+        .get_result::<PolicyRestore>(&mut diesel::SqliteConnection::establish(url).unwrap()).unwrap().value;
     // Real post-commit read/publication failure, changing only fixture metadata.
     execute(
         url,
         &format!(
-            "CREATE TRIGGER wallet_saved_fault AFTER INSERT ON credit_adjustment_receipt WHEN NEW.credit_account_id={account} BEGIN UPDATE users SET rate_limit_rpm=2147483648 WHERE id={uid}; END;"
+            "CREATE TRIGGER wallet_saved_fault AFTER INSERT ON credit_adjustment_receipt WHEN NEW.credit_account_id={account} BEGIN DELETE FROM user_admission_policy WHERE user_id={uid}; END;"
         ),
     );
     let mut saved_adjustment = adjustment;
@@ -378,10 +389,7 @@ pub(super) async fn contract(
     assert_eq!(saved["resource"]["user_id"], uid);
     assert_eq!(saved["resource"]["id"], account);
     execute(url, "DROP TRIGGER wallet_saved_fault;");
-    execute(
-        url,
-        &format!("UPDATE users SET rate_limit_rpm=NULL WHERE id={uid}"),
-    );
+    execute(url, &restore_policy);
     let committed = provider::records(url)
         .into_iter()
         .filter(|(root, stages)| {

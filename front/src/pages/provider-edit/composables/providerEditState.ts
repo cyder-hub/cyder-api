@@ -7,9 +7,6 @@ import type {
   ChannelDefinition,
   ChannelType,
   ProviderBase,
-  ProviderBalanceAuthType,
-  ProviderBalanceQueryConfig,
-  ProviderBalanceQueryOptions,
 } from "@/services/types";
 import type {
   EditingProviderData,
@@ -36,97 +33,6 @@ export interface ProviderBootstrapFormState
   provider_key: string;
 }
 
-export interface ProviderBalanceQueryFormState {
-  enabled: boolean;
-  url: string;
-  auth_type: ProviderBalanceAuthType;
-  currency: string;
-  use_proxy: boolean;
-  expression: string;
-  baseline: ProviderBalanceQueryConfig | null;
-}
-
-export type ProviderBalanceQueryValidationField =
-  | "options"
-  | "url"
-  | "auth_type"
-  | "currency"
-  | "expression";
-
-export interface ProviderBalanceQueryValidationIssue {
-  field: ProviderBalanceQueryValidationField;
-  code:
-    | "OPTIONS_UNAVAILABLE"
-    | "URL_REQUIRED"
-    | "URL_INVALID"
-    | "URL_TOO_LONG"
-    | "AUTH_TYPE_INVALID"
-    | "CURRENCY_REQUIRED"
-    | "CURRENCY_INVALID"
-    | "EXPRESSION_REQUIRED"
-    | "EXPRESSION_TOO_LONG";
-}
-
-const DEFAULT_PROVIDER_BALANCE_AUTH_TYPE: ProviderBalanceAuthType =
-  "BEARER_API_KEY";
-export const PROVIDER_BALANCE_UI_CURRENCIES = ["CNY", "USD"] as const;
-
-function cloneProviderBalanceQueryConfig(
-  config: ProviderBalanceQueryConfig | null | undefined,
-): ProviderBalanceQueryConfig | null {
-  return config ? { ...config } : null;
-}
-
-export function createProviderBalanceQueryFormState(
-  config?: ProviderBalanceQueryConfig | null,
-): ProviderBalanceQueryFormState {
-  const baseline = cloneProviderBalanceQueryConfig(config);
-  return {
-    enabled: baseline !== null,
-    url: baseline?.url ?? "",
-    auth_type: baseline?.auth_type ?? DEFAULT_PROVIDER_BALANCE_AUTH_TYPE,
-    currency: baseline?.currency ?? "",
-    use_proxy: baseline?.use_proxy ?? false,
-    expression: baseline?.expression ?? "",
-    baseline,
-  };
-}
-
-export function setProviderBalanceQueryEnabled(
-  state: ProviderBalanceQueryFormState,
-  enabled: boolean,
-): void {
-  state.enabled = enabled;
-  if (enabled && !state.auth_type) {
-    state.auth_type = DEFAULT_PROVIDER_BALANCE_AUTH_TYPE;
-  }
-}
-
-export function resetProviderBalanceQueryFormState(
-  state: ProviderBalanceQueryFormState,
-  config: ProviderBalanceQueryConfig | null = state.baseline,
-): void {
-  Object.assign(state, createProviderBalanceQueryFormState(config));
-}
-
-export function rebaseProviderBalanceQueryFormState(
-  state: ProviderBalanceQueryFormState,
-  config: ProviderBalanceQueryConfig | null,
-): void {
-  state.baseline = cloneProviderBalanceQueryConfig(config);
-}
-
-export function getProviderBalanceCurrencyOptions(
-  options: ProviderBalanceQueryOptions | null,
-): string[] {
-  const activeCodes = new Set(
-    options?.currency_registry.active_codes ?? [],
-  );
-  return PROVIDER_BALANCE_UI_CURRENCIES.filter((code) =>
-    activeCodes.has(code),
-  );
-}
-
 export function isProviderRevisionConflict(error: unknown): boolean {
   if (typeof error !== "object" || error === null || !("response" in error)) {
     return false;
@@ -141,6 +47,12 @@ export function isProviderRevisionConflict(error: unknown): boolean {
     response.data?.code === 1216 &&
     response.data.symbol === "PROVIDER_REVISION_CONFLICT"
   );
+}
+
+export function isProviderCredentialRevisionConflict(error: unknown): boolean {
+  const response = (error as { response?: { status?: number; data?: { code?: unknown; symbol?: unknown } } } | null)?.response;
+  return response?.status === 409 && response.data?.code === 1216
+    && response.data.symbol === "PROVIDER_CREDENTIAL_REVISION_CONFLICT";
 }
 
 export function providerUpdateErrorMessage(
@@ -181,102 +93,6 @@ export function providerCommittedReceipt(error: unknown): ProviderCommitReceipt 
       !Number.isSafeInteger(receipt.resource_id) || (receipt.resource_id ?? 0) <= 0 ||
       (receipt.revision !== null && (!Number.isSafeInteger(receipt.revision) || (receipt.revision ?? -1) < 0))) return null;
   return { resource_kind: receipt.resource_kind, resource_id: receipt.resource_id!, revision: receipt.revision! };
-}
-
-function normalizedProviderBalanceQueryConfig(
-  state: ProviderBalanceQueryFormState,
-): ProviderBalanceQueryConfig | null {
-  if (!state.enabled) return null;
-  return {
-    url: state.url.trim(),
-    auth_type: state.auth_type,
-    currency: state.currency,
-    use_proxy: state.use_proxy,
-    expression: state.expression.trim(),
-  };
-}
-
-function sameProviderBalanceQueryConfig(
-  left: ProviderBalanceQueryConfig | null,
-  right: ProviderBalanceQueryConfig | null,
-): boolean {
-  if (left === null || right === null) return left === right;
-  return (
-    left.url === right.url &&
-    left.auth_type === right.auth_type &&
-    left.currency === right.currency &&
-    left.use_proxy === right.use_proxy &&
-    left.expression === right.expression
-  );
-}
-
-export function buildProviderBalanceQueryMutation(
-  state: ProviderBalanceQueryFormState,
-): ProviderBalanceQueryConfig | null | undefined {
-  const current = normalizedProviderBalanceQueryConfig(state);
-  return sameProviderBalanceQueryConfig(current, state.baseline)
-    ? undefined
-    : current;
-}
-
-function utf8Length(value: string): number {
-  return new TextEncoder().encode(value).length;
-}
-
-export function validateProviderBalanceQueryFormState(
-  state: ProviderBalanceQueryFormState,
-  options: ProviderBalanceQueryOptions | null,
-): ProviderBalanceQueryValidationIssue | null {
-  if (!state.enabled) return null;
-  const currencyOptions = getProviderBalanceCurrencyOptions(options);
-  if (
-    !options ||
-    options.auth_types.length === 0 ||
-    currencyOptions.length === 0
-  ) {
-    return { field: "options", code: "OPTIONS_UNAVAILABLE" };
-  }
-
-  const url = state.url.trim();
-  if (!url) return { field: "url", code: "URL_REQUIRED" };
-  if (utf8Length(url) > 4096) {
-    return { field: "url", code: "URL_TOO_LONG" };
-  }
-  if (/[\u0000-\u001f\u007f]/.test(state.url) || url.includes("#")) {
-    return { field: "url", code: "URL_INVALID" };
-  }
-  try {
-    const parsed = new URL(url);
-    if (
-      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
-      !parsed.hostname ||
-      parsed.username ||
-      parsed.password
-    ) {
-      return { field: "url", code: "URL_INVALID" };
-    }
-  } catch {
-    return { field: "url", code: "URL_INVALID" };
-  }
-
-  if (!options.auth_types.includes(state.auth_type)) {
-    return { field: "auth_type", code: "AUTH_TYPE_INVALID" };
-  }
-  if (!state.currency) {
-    return { field: "currency", code: "CURRENCY_REQUIRED" };
-  }
-  if (!currencyOptions.includes(state.currency)) {
-    return { field: "currency", code: "CURRENCY_INVALID" };
-  }
-
-  const expression = state.expression.trim();
-  if (!expression) {
-    return { field: "expression", code: "EXPRESSION_REQUIRED" };
-  }
-  if (utf8Length(expression) > 2048) {
-    return { field: "expression", code: "EXPRESSION_TOO_LONG" };
-  }
-  return null;
 }
 
 export function createProviderBootstrapFormState(
@@ -409,9 +225,6 @@ export function rebaseEditingProviderDataFromProvider(
   editingData.channel_type = provider.channel_type;
   editingData.config_structure_version = provider.config_structure_version;
   editingData.channel_config = provider.channel_config;
-  editingData.balance_query_config = cloneProviderBalanceQueryConfig(
-    provider.balance_query_config,
-  );
   return editingData;
 }
 
@@ -424,12 +237,42 @@ export function mapProviderCredentialSummary(
     provider_id: key.provider_id,
     credential_form: key.credential_form,
     description: key.description ?? null,
-    key_prefix: key.key_prefix,
-    key_last4: key.key_last4,
+    key_mask: key.key_mask,
+    revision: key.revision,
     is_enabled: key.is_enabled,
     created_at: key.created_at,
     updated_at: key.updated_at,
     checkStatus: "unchecked",
+  };
+}
+
+/** Updating a row cannot resurrect one removed while the request was pending. */
+export function applyProviderCredentialSummary(
+  editingData: EditingProviderData,
+  summary: ProviderCredentialSummary,
+  allowInsert = false,
+): boolean {
+  if (summary.provider_id !== editingData.id) return false;
+  const index = editingData.provider_credentials.findIndex((key) => key.id === summary.id);
+  const previous = editingData.provider_credentials[index];
+  if (index < 0 && !allowInsert || previous && previous.revision > summary.revision) return false;
+  const next = mapProviderCredentialSummary(summary)!;
+  if (previous) {
+    next.checkStatus = previous.checkStatus;
+    next.checkMessage = previous.checkMessage;
+    editingData.provider_credentials.splice(index, 1, next);
+  } else editingData.provider_credentials.push(next);
+  return true;
+}
+
+export function createProviderCredentialRequestScope(providerId: () => number | null, accountGeneration: () => number) {
+  let epoch = 0;
+  return {
+    invalidate: () => { epoch++; },
+    capture: () => {
+      const started = epoch, owner = providerId(), generation = accountGeneration();
+      return () => started === epoch && owner === providerId() && generation === accountGeneration();
+    },
   };
 }
 
@@ -449,7 +292,6 @@ export function createEmptyEditingProviderData(
       createChannelConfigDraft(definition),
       definition,
     ),
-    balance_query_config: null,
     models: [],
     provider_credentials: [],
   };
@@ -482,7 +324,6 @@ export function buildProviderUpdatePayload(
   editingData: EditingProviderData,
   form: ProviderBootstrapFormState,
   definition: ChannelDefinition,
-  balanceQueryConfig?: ProviderBalanceQueryConfig | null,
 ): ProviderUpdatePayload {
   const payload: ProviderUpdatePayload = {
     expected_revision: editingData.revision,
@@ -492,9 +333,6 @@ export function buildProviderUpdatePayload(
     channel_type: definition.channel_type,
     channel_config: buildChannelConfig(form, definition),
   };
-  if (balanceQueryConfig !== undefined) {
-    payload.balance_query_config = balanceQueryConfig;
-  }
   return payload;
 }
 
@@ -551,9 +389,6 @@ export function hydrateEditingProviderDataFromBootstrap(
   editingData.channel_type = provider.channel_type;
   editingData.config_structure_version = provider.config_structure_version;
   editingData.channel_config = provider.channel_config;
-  editingData.balance_query_config = cloneProviderBalanceQueryConfig(
-    provider.balance_query_config,
-  );
 
   if (response.created_credential) {
     const normalizedKey = mapProviderCredentialSummary(response.created_credential);

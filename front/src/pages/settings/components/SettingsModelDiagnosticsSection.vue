@@ -32,8 +32,8 @@ const { settings, apiKeys, selected, loading, saving, error: stateError, conflic
 const error = computed(() => stateError.value ? t(`settingsPage.modelDiagnostics.${stateError.value}`) : null);
 const isExpired = (key: UserKeyOption["key"]) => key.expires_at != null && key.expires_at <= Date.now();
 const selectable = (option: UserKeyOption) => option.owner.is_enabled && option.key.is_enabled && !isExpired(option.key);
-const keyLabel = (key: { name: string; key_prefix: string; key_last4: string }) =>
-  `${key.name} · ${key.key_prefix}••••${key.key_last4}`;
+const keyLabel = (key: { name: string; key_mask: string }) =>
+  `${key.name} (${key.key_mask})`;
 const optionLabel = (option: UserKeyOption) =>
   `${option.owner.nickname || option.owner.username} / ${keyLabel(option.key)}`;
 const availabilityLabel = computed(() =>

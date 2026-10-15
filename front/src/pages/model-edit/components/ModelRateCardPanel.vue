@@ -303,6 +303,9 @@ onMounted(() => {
           <p class="mt-1 text-xs leading-5 text-gray-500">
             {{ $t("rateCardV2.effectiveVersionAutomatic") }}
           </p>
+          <p v-if="ensure(scene).rateCardId === 'NONE' && !requiresWallet(ensure(scene).accountingMode)" class="mt-1 text-xs leading-5 text-gray-500" data-accounting-without-card>
+            {{ $t(ensure(scene).accountingMode === 'VALUATION_ONLY' ? 'rateCardV2.valuationWithoutCard' : 'rateCardV2.costWithoutCard') }}
+          </p>
         </div>
       </div>
       <p

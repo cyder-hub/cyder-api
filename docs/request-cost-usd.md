@@ -1,11 +1,11 @@
 # Request valuation, cost attribution, wallet debit, and USD facts
 
-The current write path freezes `AccountingMode`, `RatingContext V5`,
-`CostFact V6`, `CreditSettlement V3`, and `EvidenceEnvelopeV20` for each new
-request. Retained V17–V19 evidence and CostFact V4/V5 remain readable with
-their original canonical digests, amounts, settlement and ledger rows; they
-are not rerated. Pricing V3 is the new Rate Card write format, while retained
-Pricing V2 remains executable, including inline periodic pricing.
+The only current terminal path freezes `AccountingMode`, `RatingContext V6`,
+`CostFact V7`, `CreditSettlement V3`, and `EvidenceEnvelopeV21`. Pricing V4 and
+schema-1 shared-calendar JSON are the current configuration contracts. Step 28
+clears the approved old request/financial history; historical Source tests remain
+pinned to their old boundary, rather than providing a production V2/V3 price
+execution path. New V21 facts keep their original digests, prices and debits.
 
 ## Three different monetary measures
 
@@ -30,13 +30,11 @@ is a separate conversion with coverage, not a replacement for source facts.
 | `COST_ONLY` (new-model default) | No | `INCLUDED` |
 | `WALLET_AND_COST` | Yes | `INCLUDED` |
 
-An upgraded model receives a new configuration version: former `FREE` becomes
-`COST_ONLY`, former `METERED` becomes `WALLET_AND_COST`. Historical requests
-keep their original `FREE`/`METERED` facts. Their cost attribution is
-`UNCLASSIFIED`, because current policy cannot be inferred retroactively.
-Retained `FREE` stored zero is not a known valuation. A new
-`VALUATION_ONLY` request still rates known usage, while a missing price stays
-unknown. A wallet-enabled request requires the User wallet and frozen
+At step 28, every retained model scene becomes `VALUATION_ONLY` with no card;
+new models default to `COST_ONLY` with no card. Rebinding and enabling wallet
+policy are deliberate Manager operations. A missing effective V4 price remains
+unknown, even with a zero adjustment factor; it does not become a free known
+zero. A wallet-enabled request requires the owning User wallet and frozen
 conversion facts at admission; a cost-only request does not debit that wallet.
 
 For example, if two components are valued at 5 USD and 2 USD, and only the
@@ -45,7 +43,7 @@ when that exact debit is present in the ledger. If only the second is cost
 included, cost is 2 USD. These three totals cannot be substituted for each
 other. Partial or unavailable components remain visible in coverage counts.
 
-The administrator's saved-model and unsaved V3 Rate Card simulations use the
+The administrator's saved-model and unsaved V4 Rate Card simulations use the
 same integer pricing calculation as production. They return original-currency
 valuation and coverage, without FX, wallet/cost policy simulation, generation,
 or persisted financial facts. Changing the accounting mode does not change
@@ -64,11 +62,11 @@ price or accounting edits cannot change that explanation. See
 
 ## Immutable evidence and USD kinds
 
-RatingContext V5 freezes the pricing instant, component identities, Rate Card
-versions, selected Pricing V3 Schedule version and digest when applicable,
+RatingContext V6 freezes the pricing instant, component identities, Rate Card
+versions, selected schema-1 shared Schedule version and digest when applicable,
 accounting policy, adjustments, and relevant FX evidence. The finalizer emits
-one CostFact V6 with original-currency component lines and issues; terminal
-writer commits the V20 graph and settlement atomically. A posted debit is
+one CostFact V7 with original-currency component lines and issues; terminal
+writer commits the V21 graph and settlement atomically. A posted debit is
 idempotent by request settlement key and ledger uniqueness. Missing known
 usage, price, image specification or FX may produce partial or unknown
 coverage; it is not silently converted to zero.
@@ -97,8 +95,20 @@ from the real ledger. See [Request Record OpenAPI](openapi/manager-request-recor
 
 ## Atomic USD and recovery
 
-New Native V19/V20 terminal commits create applicable VALUATION and WALLET_DEBIT USD facts in the same transaction as CostFact, settlement and posted ledger facts. Missing FX/source money retains a typed missing observation and does not reject an otherwise permitted request. Saved historical USD remains unchanged. Reads never create or recalculate USD; there is no backfill/reconciliation API or historical scan.
+New V21 terminal commits create applicable VALUATION and WALLET_DEBIT USD facts
+in the same transaction as CostFact7, Settlement3 and posted ledger facts. Missing
+FX or source money records typed missing coverage; reads do not create USD,
+rerate, backfill or post another debit.
 
-The current paired chain has 27 steps. Step 27 removes 29 approved statistics/cost derived tables and USD backfill progress, adds three nonunique indexes, and preserves the 85 retained business tables and all source/financial facts. Historical migration SQL remains unchanged. Current startup supports empty databases and contiguous supported 16–27 sources.
+The paired chain has 28 steps and 73 business tables/667 columns. Frozen step 27
+removed 29 derived tables while preserving its then-current 85-table source;
+step 28 performs the separately approved 27-table request/financial reset,
+wallet zeroing, plan disabling and configuration conversion. FX, operation audit
+and notification state remain. Source-27 historical facts are not promised to
+survive that reset. New Current facts are never reset on restart.
 
-Preserve a tested complete database/configuration/Secret/Artifact recovery set before normal Docker replacement. New-container startup applies pending migrations automatically; no manual SQL or migration command is needed. An old 26-step image cannot open a 27-step database. Before new traffic, restore the complete pre-upgrade recovery set for rollback. After new traffic, preserve every new request and ledger fact and repair forward; an old snapshot must not overwrite them. See [deployment](deployment.md) and [performance logs](performance-logs.md).
+Read the [phase-one upgrade and recovery procedure](database-refactor-phase1-upgrade.md)
+for complete DB/configuration/Secret/Artifact backups, conversion gaps and
+rollback. A down migration cannot recover cleared history, and an old binary
+cannot open a new database. If new traffic must be retained, preserve the new
+DB and use a separately validated forward repair. No fact merge is provided.

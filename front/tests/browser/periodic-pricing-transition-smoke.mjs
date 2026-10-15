@@ -1,208 +1,59 @@
 #!/usr/bin/env node
+// Current V4 UI, actual product routes/SQLite, and the retained calendar interaction fixture.
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, extname, join, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join, extname, normalize } from "node:path";
+import { productionConsole, root, wait } from "./helpers/productionConsole.mjs";
+import { addPricingTier as addTier, createEmptyPricingV4Editor, buildPricingV4Payload } from "../../src/pages/rate-card/composables/pricingProfileV4Editor.ts";
 
-const browserRoot = dirname(fileURLToPath(import.meta.url));
-const frontRoot = resolve(browserRoot, "../..");
-const temporaryRoot = mkdtempSync(join(tmpdir(), "cyder-periodic-editor-smoke-"));
-const distRoot = join(temporaryRoot, "dist");
-const appDistRoot = join(frontRoot, "dist");
-const chromeProfile = join(temporaryRoot, "chrome-profile");
-const chromeBinary = process.env.CHROME_BIN || "/usr/bin/google-chrome";
-const mime = new Map([[".html", "text/html"], [".js", "text/javascript"], [".css", "text/css"], [".svg", "image/svg+xml"], [".woff2", "font/woff2"]]);
-const build = spawnSync("rtk", ["npm", "--prefix", frontRoot, "exec", "--", "vite", "build", "--config", "tests/browser/fixtures/periodic-pricing-editor.config.ts"], {
-  cwd: frontRoot,
-  env: { ...process.env, CYDER_SCHEDULE_SMOKE_OUT_DIR: distRoot },
-  encoding: "utf8",
-  timeout: 120_000,
+const temporary = mkdtempSync(join(tmpdir(), "cyder-phase1-pricing-component-"));
+const dist = join(temporary, "dist"), frontRoot = join(root, "front");
+const build = spawnSync("rtk", ["npm", "--prefix", frontRoot, "exec", "--", "vite", "build", "--config", "tests/browser/fixtures/periodic-pricing-editor.config.ts"], { cwd: frontRoot, env: { ...process.env, CYDER_SCHEDULE_SMOKE_OUT_DIR: dist }, encoding: "utf8", timeout: 120000 });
+assert.equal(build.status, 0, `calendar fixture build: ${build.stderr.slice(-800)}`);
+const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" };
+const staticServer = createServer((request, response) => {
+  const path = new URL(request.url, "http://127.0.0.1").pathname;
+  const file = join(dist, path === "/" ? "index.html" : normalize(path).replace(/^\/+/, ""));
+  try { assert.ok(file.startsWith(dist + "/")); assert.ok(statSync(file).isFile()); response.writeHead(200, { "content-type": mime[extname(file)] ?? "application/octet-stream" }); response.end(readFileSync(file)); }
+  catch { response.writeHead(404); response.end(); }
 });
-assert.equal(build.status, 0, `component fixture build failed:\n${build.stdout}\n${build.stderr}`);
-statSync(join(distRoot, "index.html"));
-statSync(join(appDistRoot, "index.html"));
-
-let fixtureSchedule = null;
-let nextVersionId = 902;
-let forceConflictOnce = true;
-let failNextList = false;
-const apiActions = [];
-const rateProfile = (amount) => ({
-  tier_basis: null,
-  base: { min_basis_quantity: 0, items: [{ selector: { kind: "REQUEST_COUNT" }, unit_price: { mode: "FLAT", amount_picos: amount, pricing_quantity: 1 }, charge_trigger: "UPSTREAM_SUCCESS" }] },
-  tiers: [],
-});
-const legacyCard = {
-  id: 100, name: "Legacy scheduled card", description: "Price preservation fixture", scene: "CONVERSATION", currency_code: "USD", revision: 0, archived_at: null,
-  versions: [{ id: 1001, version_no: 1, effective_from: Date.now() - 86_400_000, pricing_schema_version: 2, pricing: {
-    standard: null, scheduled: { default_profile: rateProfile(3_000_000_000_000), alternate_profile: rateProfile(1_000_000_000_000), timezone: "Asia/Shanghai", windows: [{ day_selector: { kind: "WEEKDAYS" }, start_minute: 540, end_minute: 720 }] },
-  }, payload_hash: "fixture-v2", cancelled_at: null, cancellation_reason: null, created_at: Date.now() - 86_400_000 }],
-};
-const retainedLegacyVersion = JSON.stringify(legacyCard.versions[0]);
-let newRateCard = null;
-let legacyCheckMode = "blocked";
-let legacyCheckCalls = 0;
-function legacyDetail(versionId, classification, archived = null) {
-  return { rate_card_id: 100, rate_card_name: "Legacy scheduled card", rate_card_archived_at: archived,
-    version_id: versionId, version_no: versionId, effective_from: Date.now() - 1_000, cancelled_at: classification === "CANCELLED" ? Date.now() - 500 : null,
-    classification, bound_model_ids: versionId % 2 ? [] : [10], bound_model_count: versionId % 2 ? 0 : 1, rate_card_link: "/rate-card/edit/100" };
-}
-function legacyCheckResponse() {
-  const historical = Array.from({ length: 20 }, (_, index) => legacyDetail(2000 + index, "HISTORICAL", index === 0 ? Date.now() - 1_000 : null));
-  const variants = {
-    blocked: { counts: { current: 1, future: 1, historical: 20, cancelled: 1 }, blocking_count: 2, configuration_transition_ready: false, details: [legacyDetail(1001, "CURRENT"), legacyDetail(1002, "FUTURE"), ...historical, legacyDetail(3001, "CANCELLED")] },
-    historical: { counts: { current: 0, future: 0, historical: 1, cancelled: 0 }, blocking_count: 0, configuration_transition_ready: true, details: [legacyDetail(1001, "HISTORICAL", Date.now() - 1_000)] },
-    future: { counts: { current: 0, future: 1, historical: 0, cancelled: 0 }, blocking_count: 1, configuration_transition_ready: false, details: [legacyDetail(1002, "FUTURE")] },
-    plain: { counts: { current: 0, future: 0, historical: 0, cancelled: 0 }, blocking_count: 0, configuration_transition_ready: true, details: [] },
-  };
-  const value = variants[legacyCheckMode];
-  return { checked_at: 1_780_000_000_000 + legacyCheckCalls, scan_complete: true, rate_card_count: 3, version_count: 6, legacy_version_count: value.details.length, ...value };
-}
-function json(response, status, value) {
-  response.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-  response.end(JSON.stringify(status < 400 ? { code: 0, data: value } : value));
-}
-function hydrateSchedule() {
-  if (!fixtureSchedule) return null;
-  const current = fixtureSchedule.versions.filter((version) => version.cancelled_at === null && version.effective_from <= Date.now()).sort((a, b) => b.effective_from - a.effective_from)[0];
-  // This UI fixture predates the one-future-slot server invariant. Expose the
-  // just-published version as the cancel target for its historical scenario.
-  const future = fixtureSchedule.versions.filter((version) => version.cancelled_at === null && version.effective_from > Date.now()).sort((a, b) => b.effective_from - a.effective_from)[0];
-  return { ...fixtureSchedule, effective_version_id: current?.id ?? null, future_version_id: future?.id ?? null, current_version_id: fixtureSchedule.versions.at(-1)?.id ?? null };
-}
-const server = createServer(async (request, response) => {
-  const pathname = decodeURIComponent(new URL(request.url ?? "/", "http://127.0.0.1").pathname);
-  if (pathname.startsWith("/api/")) {
-    const body = request.method === "POST" || request.method === "PUT" ? JSON.parse((await Array.fromAsync(request, (chunk) => chunk.toString())).join("") || "{}") : null;
-    apiActions.push({ method: request.method, path: pathname, body });
-    if (pathname === "/api/auth/bootstrap/status") return json(response, 200, { initialized: true });
-    if (pathname === "/api/auth/access") return json(response, 200, { access_token: "pricing-smoke-access", subject: { user_id: 1, username: "admin", nickname: "Administrator", role: "admin", is_enabled: true } });
-    if (pathname === "/api/admin/pricing-schedule/list") {
-      if (failNextList) { failNextList = false; return json(response, 500, { code: 1500, msg: "temporary list failure" }); }
-      const params = new URL(request.url, "http://127.0.0.1").searchParams;
-      const items = fixtureSchedule && (params.get("include_archived") !== "false" || fixtureSchedule.archived_at === null) && (!params.get("name") || fixtureSchedule.name.toLowerCase().includes(params.get("name").toLowerCase())) ? [hydrateSchedule()] : [];
-      return json(response, 200, { page: Number(params.get("page") ?? 1), page_size: 20, total: items.length, items });
-    }
-    if (pathname === "/api/admin/rate-card/list" && request.method === "GET") return json(response, 200, [legacyCard]);
-    if (pathname === "/api/admin/rate-card/legacy-schedule-check" && request.method === "GET") {
-      legacyCheckCalls++;
-      if (legacyCheckMode === "failure") { await delay(150); return json(response, 503, { code: 1503, msg: "legacy scan unavailable" }); }
-      return json(response, 200, legacyCheckResponse());
-    }
-    if (pathname === "/api/admin/rate-card" && request.method === "POST") {
-      if (body.pricing_schema_version !== 3 || !body.pricing?.standard || body.pricing?.scheduled !== null)
-        return json(response, 400, { code: 1001, msg: "new Rate Cards must write V3" });
-      newRateCard = { id: 101, name: body.name, description: body.description, scene: body.scene, currency_code: body.currency_code, revision: 0, archived_at: null,
-        versions: [{ id: 1011, version_no: 1, effective_from: body.effective_from, pricing_schema_version: 3, pricing: body.pricing, payload_hash: "new-v3", cancelled_at: null, cancellation_reason: null, created_at: Date.now() }] };
-      return json(response, 200, newRateCard);
-    }
-    if (pathname === "/api/admin/rate-card/100" && request.method === "GET") return json(response, 200, legacyCard);
-    if (pathname === "/api/admin/rate-card/101" && request.method === "GET") return json(response, 200, newRateCard);
-    if (pathname === "/api/admin/rate-card/100/version" && request.method === "POST") {
-      if (body.pricing_schema_version !== 3 || body.pricing?.scheduled?.schedule_id !== 900 || body.expected_revision !== legacyCard.revision)
-        return json(response, 400, { code: 1001, msg: "V3 schedule reference and revision are required" });
-      legacyCard.versions.push({ id: 1002, version_no: 2, effective_from: body.effective_from, pricing_schema_version: 3, pricing: body.pricing, payload_hash: "fixture-v3", cancelled_at: null, cancellation_reason: null, created_at: Date.now() });
-      legacyCard.revision++;
-      return json(response, 200, legacyCard);
-    }
-    if (pathname === "/api/admin/pricing-schedule/" && request.method === "POST") {
-      fixtureSchedule = {
-        id: 900, name_key: body.name_key, name: body.name, description: body.description, revision: 0,
-        archived_at: null, created_at: Date.now(), updated_at: Date.now(),
-        versions: [{ id: 901, version_no: 1, effective_from: body.effective_from, created_at: Date.now(), cancelled_at: null, cancellation_reason: null, schema_version: 1, payload_sha256: "fixture-v1", payload: body.payload }],
-        referencing_rate_cards: [
-          { rate_card_id: 10, rate_card_name: "Active card", rate_card_archived_at: null, version_id: 110, version_no: 2, effective_from: 1, cancelled_at: null, phase: "CURRENT" },
-          { rate_card_id: 10, rate_card_name: "Active card", rate_card_archived_at: null, version_id: 109, version_no: 1, effective_from: 0, cancelled_at: null, phase: "HISTORICAL" },
-        ], current_reference_count: 1, future_reference_count: 0,
-      };
-      return json(response, 200, hydrateSchedule());
-    }
-    if (pathname === "/api/admin/pricing-schedule/preview" && request.method === "POST") {
-      return json(response, 200, { schedule_id: body.version_id ? 900 : null, version_id: body.version_id ?? null, pricing_at: body.pricing_at, timezone: "UTC", local_date: "2026-12-31", local_datetime: "2026-12-31 10:00", matched: true, reason: "INCLUDED_DATE", rule_keys: ["rule_1"] });
-    }
-    if (pathname === "/api/admin/pricing-schedule/900" && request.method === "GET") return json(response, 200, hydrateSchedule());
-    if (pathname === "/api/admin/pricing-schedule/900" && request.method === "PUT") {
-      if (body.expected_revision !== fixtureSchedule.revision) return json(response, 409, { code: 1217, symbol: "PRICING_SCHEDULE_REVISION_CONFLICT", msg: "pricing schedule revision changed" });
-      Object.assign(fixtureSchedule, { name_key: body.name_key, name: body.name, description: body.description, revision: fixtureSchedule.revision + 1, updated_at: Date.now(), archived_at: body.archive ? Date.now() : fixtureSchedule.archived_at });
-      return json(response, 200, hydrateSchedule());
-    }
-    if (pathname === "/api/admin/pricing-schedule/900/version" && request.method === "POST") {
-      if (forceConflictOnce) { forceConflictOnce = false; fixtureSchedule.revision++; return json(response, 409, { code: 1217, symbol: "PRICING_SCHEDULE_REVISION_CONFLICT", msg: "pricing schedule revision changed" }); }
-      if (body.expected_revision !== fixtureSchedule.revision) return json(response, 409, { code: 1217, symbol: "PRICING_SCHEDULE_REVISION_CONFLICT", msg: "pricing schedule revision changed" });
-      fixtureSchedule.versions.push({ id: nextVersionId++, version_no: fixtureSchedule.versions.length + 1, effective_from: body.effective_from, created_at: Date.now(), cancelled_at: null, cancellation_reason: null, schema_version: 1, payload_sha256: "fixture-v2", payload: body.payload });
-      fixtureSchedule.revision++; return json(response, 200, hydrateSchedule());
-    }
-    if (pathname === "/api/admin/pricing-schedule/900/version/902/cancel" && request.method === "POST") {
-      if (body.expected_revision !== fixtureSchedule.revision) return json(response, 409, { code: 1217, symbol: "PRICING_SCHEDULE_REVISION_CONFLICT", msg: "pricing schedule revision changed" });
-      Object.assign(fixtureSchedule.versions[1], { cancelled_at: Date.now(), cancellation_reason: body.reason }); fixtureSchedule.revision++;
-      return json(response, 200, hydrateSchedule());
-    }
-    return json(response, 200, []);
-  }
-  const isApp = pathname.startsWith("/app");
-  const staticRoot = isApp ? appDistRoot : distRoot;
-  const relative = isApp ? pathname.slice("/app".length) : pathname;
-  let path = resolve(staticRoot, `.${relative === "/" || !relative ? "/index.html" : relative}`);
-  if (!path.startsWith(`${staticRoot}${sep}`)) { response.writeHead(403); response.end(); return; }
-  try {
-    const bytes = readFileSync(path);
-    response.writeHead(200, { "content-type": `${mime.get(extname(path)) ?? "application/octet-stream"}; charset=utf-8`, "cache-control": "no-store" });
-    response.end(bytes);
-  } catch {
-    if (isApp && !relative.startsWith("/assets/")) path = join(staticRoot, "index.html");
-    else { response.writeHead(404); response.end(); return; }
-    response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }); response.end(readFileSync(path));
-  }
-});
-await new Promise((done) => server.listen(0, "127.0.0.1", done));
-const appPort = server.address().port;
-const probe = createServer();
-await new Promise((done) => probe.listen(0, "127.0.0.1", done));
-const debugPort = probe.address().port;
-await new Promise((done) => probe.close(done));
-const chrome = spawn(chromeBinary, [
-  "--headless=new", "--disable-gpu", "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check",
-  `--remote-debugging-port=${debugPort}`, "--remote-debugging-address=127.0.0.1", `--user-data-dir=${chromeProfile}`,
-  "--lang=en-US", "--window-size=1280,900", "about:blank",
-], { stdio: ["ignore", "ignore", "pipe"] });
-let chromeStderr = "";
-chrome.stderr.on("data", (chunk) => { chromeStderr += chunk.toString(); });
-const delay = (ms) => new Promise((done) => setTimeout(done, ms));
-class Cdp {
-  constructor(url) {
-    this.ws = new WebSocket(url); this.id = 0; this.pending = new Map();
-    this.ready = new Promise((resolveReady, rejectReady) => { this.ws.onopen = resolveReady; this.ws.onerror = rejectReady; });
-    this.ws.onmessage = (event) => { const message = JSON.parse(event.data); const pending = this.pending.get(message.id); if (!pending) return; this.pending.delete(message.id); message.error ? pending.reject(new Error(message.error.message)) : pending.resolve(message.result); };
-  }
-  async send(method, params = {}) { await this.ready; const id = ++this.id; const result = new Promise((resolveResult, rejectResult) => this.pending.set(id, { resolve: resolveResult, reject: rejectResult })); this.ws.send(JSON.stringify({ id, method, params })); return result; }
-  close() { this.ws.close(); }
-}
-async function debugJson(path, init) {
-  const deadline = Date.now() + 10_000;
-  while (Date.now() < deadline) { try { const response = await fetch(`http://127.0.0.1:${debugPort}${path}`, init); if (response.ok) return response.json(); } catch { /* Chrome starting. */ } await delay(100); }
-  throw new Error(`Chrome debugging endpoint did not start: ${chromeStderr.slice(-1500)}`);
-}
-let cdp;
+await new Promise(yes => staticServer.listen(0, "127.0.0.1", yes));
+const componentUrl = `http://127.0.0.1:${staticServer.address().port}`;
+const env = await productionConsole({ controlledClock: true });
+const { api, ok } = env;
+const report = { task: 30, passed: false, production_router: true, checks: [], controlled_clock: "isolated child starts one day behind; forward-only advance to realtime; monotonic clock unchanged" };
+let tab;
 try {
-  await debugJson("/json/version");
-  const target = await debugJson(`/json/new?${encodeURIComponent(`http://127.0.0.1:${appPort}/`)}`, { method: "PUT" });
-  cdp = new Cdp(target.webSocketDebuggerUrl);
-  await cdp.send("Page.enable"); await cdp.send("Runtime.enable");
-  await cdp.send("Emulation.setTimezoneOverride", { timezoneId: "America/Los_Angeles" });
-  await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/` });
-  async function evaluate(expression) {
-    const result = await cdp.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
-    return result.result.value;
+  const password = "Phase1 pricing administrator password 123";
+  let access = ok(await api("POST", "/api/auth/bootstrap", { password }), "bootstrap").access_token;
+  const now = Date.now();
+  const calendarPayload = { timezone: "America/New_York", rules: [{ rule_key: "weekend", name: "Weekend hour", day_kind: "SATURDAY_AND_SUNDAY", intervals: [{ start_minute: 60, end_minute: 120 }] }], include_dates: [{ date: "2026-12-31", rule_key: "weekend" }], exclude_dates: ["2026-11-02"] };
+  let calendar = ok(await api("POST", "/api/admin/pricing-schedule/", { name: "Current calendar", description: null, effective_from: now - 120000, payload: calendarPayload }, access), "calendar seed through real API");
+  const image = createEmptyPricingV4Editor("IMAGE_GENERATION");
+  image.mode = "SCHEDULED"; image.scheduleId = calendar.id; image.effectiveFromUtc = new Date(now - 60000).toISOString();
+  addTier(image); image.tiers[0].threshold = "100";
+  for (const band of [image.base, ...image.tiers]) for (const item of band.items) { item.flatPrimaryAmount = "0.000000000001"; item.flatAlternateAmount = "0.000000000002"; }
+  for (const band of [image.base, ...image.tiers]) {
+    const item = band.items.find(item => item.selectorId === "image_final"); item.mode = "SPEC_TABLE";
+    Object.assign(item.specRows[0], { width: "1024", height: "1024", primaryAmount: "0.123456789012", alternateAmount: "0.023456789012" });
+    item.specDefaultEnabled = true; item.specPrimaryDefaultAmount = "0.345678901234"; item.specAlternateDefaultAmount = "0.045678901234";
   }
-  async function waitFor(expression, label) {
-    const deadline = Date.now() + 10_000;
-    while (Date.now() < deadline) { if (await evaluate(expression)) return; await delay(100); }
-    throw new Error(`Timed out waiting for ${label}; body: ${String(await evaluate("document.body?.innerText")).slice(0, 1800)}`);
-  }
+  const built = buildPricingV4Payload(image, "IMAGE_GENERATION", now - 86400000); assert.equal(built.ok, true);
+  let card = ok(await api("POST", "/api/admin/rate-card", { name: "Current V4 images", description: null, scene: "IMAGE_GENERATION", currency_code: "USD", pricing_schema_version: 4, effective_from: built.effectiveFrom, schedule_id: built.scheduleId, pricing: built.pricing }, access), "V4 scheduled spec/tier card");
+  const originalPrice = structuredClone(card.versions[0].pricing);
+  const provider = ok(await api("POST", "/api/admin/provider", { name: "Pricing Provider", provider_key: "pricing-provider", channel_type: "OPENAI", channel_config: { channel_type: "OPENAI", config: { base_url_override: "http://127.0.0.1:9/v1", use_proxy: false, generation_api_policy: { default_api: "chat_completions", disabled_apis: [] } } } }, access), "Provider");
+  const model = ok(await api("POST", "/api/admin/model", { provider_id: provider.id, public_name: "pricing-model", upstream_model_name: "synthetic", capabilities: ["CONVERSATION"], is_enabled: true, direct_access_enabled: true, billing_profiles: [] }, access), "new model default");
+  const adjustment = ok(await api("POST", "/api/admin/pricing-adjustment", { model_id: model.id, name: "Active adjustment", description: null, factor_ppm: 1250000, starts_at: now - 30000, ends_at: now + 3600000 }, access), "scheduled adjustment");
+  env.advanceToRealTime();
+  access = ok(await api("POST", "/api/auth/login/password", { username: "admin", password }), "fresh session after clock advance").access_token;
+  tab = await env.tab(); const cdp = tab;
+  await tab.send("Emulation.setTimezoneOverride", { timezoneId: "America/Los_Angeles" });
+  await tab.viewport(1440, 1000);
+  await tab.send("Page.navigate", { url: componentUrl });
+  const evaluate = expression => tab.eval(expression), waitFor = (expression, label) => tab.wait(expression, label);
   await waitFor("Boolean(document.querySelector('[data-schedule-editor]'))", "editor mount");
   assert.equal(await evaluate("document.querySelector('[data-schedule-preview]')?.innerText.includes('2026-12-31 10:00')"), true);
   assert.equal(await evaluate("document.querySelector('[data-schedule-preview]')?.innerText.includes('Draft')"), true);
@@ -255,157 +106,99 @@ try {
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 375, height: 812, deviceScaleFactor: 1, mobile: true });
   assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), true, "mobile editor has no horizontal overflow");
   assert.equal(await evaluate("(() => { const popup=document.querySelector('[data-slot=popover-content][data-state=open]'); const rect=popup?.getBoundingClientRect(); return !!rect && rect.left>=-1 && rect.right<=innerWidth+1; })()"), true, "mobile calendar fits viewport");
-  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
-  await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/app/admin/pricing-schedule` });
-  await waitFor("document.body?.innerText.includes('Pricing Schedules')", "pricing schedule management page");
-  await waitFor("document.body?.innerText.includes('No schedules match these filters.')", "schedule list empty state");
-  async function clickButton(label, scope = "document", last = false) {
-    assert.equal(await evaluate(`(() => { const root=${scope}; const buttons=[...root.querySelectorAll('button')].filter(node=>node.textContent.trim()===${JSON.stringify(label)}); const button=buttons[${last ? "buttons.length - 1" : "0"}]; button?.click(); return !!button; })()`), true, `button ${label} should exist`);
+
+  report.checks.push("calendar cross-year/leap-day multi-select, timezone labels, keyboard removal/selection, exclude precedence and 375px popup");
+  await tab.viewport(1440, 1000); await tab.login("admin", password);
+  const writes = [];
+  tab.ws.addEventListener("message", event => { const value = JSON.parse(event.data); if (value.method === "Network.requestWillBeSent" && value.params.request.method !== "GET") { const request = value.params.request; if (request.url.includes("/api/admin/")) writes.push({ path: new URL(request.url).pathname, body: request.postData ? JSON.parse(request.postData) : null }); } });
+  // Both repeated local hours on the DST fall-back day use the same declared rule.
+  for (const instant of ["2026-11-01T05:30:00Z", "2026-11-01T06:30:00Z"]) {
+    const preview = ok(await api("POST", "/api/admin/pricing-schedule/preview", { pricing_at: Date.parse(instant), version_id: calendar.versions[0].id, payload: null }, access), "actual DST preview");
+    assert.equal(preview.matched, true); assert.equal(preview.timezone, "America/New_York"); assert.match(preview.local_datetime, /01:30/);
   }
-  async function fill(selector, value, last = false) {
-    assert.equal(await evaluate(`(() => { const inputs=[...document.querySelectorAll(${JSON.stringify(selector)})]; const input=inputs[${last ? "inputs.length - 1" : "0"}]; if (!input) return false; const setter=Object.getOwnPropertyDescriptor(input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype,'value').set; setter.call(input,${JSON.stringify(value)}); input.dispatchEvent(new Event('input',{bubbles:true})); return true; })()`), true, `input ${selector} should exist`);
-  }
-  await clickButton("Create schedule");
-  await waitFor("location.pathname.endsWith('/pricing-schedule/new') && Boolean(document.querySelector('[data-schedule-editor]'))", "new schedule page");
-  await fill("#schedule-name-key", "operations-schedule");
-  await fill("#schedule-name", "Operations schedule");
-  await fill("#rule-name-0", "Business hours");
-  await fill("#schedule-preview-at", "2026-12-31T10:00");
-  await clickButton("Check match");
-  await waitFor("Boolean(document.querySelector('[data-schedule-preview]'))", "draft preview result");
-  assert.equal(apiActions.some((action) => action.path === "/api/admin/pricing-schedule/preview" && action.body?.payload?.rules?.length === 1), true);
-  await clickButton("Create schedule");
-  await waitFor("location.pathname.endsWith('/pricing-schedule/900/edit')", "created schedule detail");
-  assert.equal(fixtureSchedule?.versions.length, 1);
-  await waitFor("document.body?.innerText.includes('Rate Card references')", "reference overview");
-  assert.equal(await evaluate("document.body.innerText.includes('Historical · 1')"), true, "historical reference remains visible");
-  await clickButton("Publish new version");
-  await waitFor("Boolean(document.querySelector('[data-schedule-version-editor]'))", "version draft editor");
-  await fill("#schedule-version-effective", "2027-01-01T10:00");
-  await clickButton("Add interval", "document.querySelector('[data-schedule-version-editor]')");
-  await waitFor("document.querySelectorAll('[data-schedule-version-editor] input[aria-label=\"Start time\"]').length === 2", "second interval");
-  await fill("[data-schedule-version-editor] input[aria-label='Start time']", "18:00", true);
-  await fill("[data-schedule-version-editor] input[aria-label='End time']", "20:00", true);
-  await clickButton("Publish new version", "document.querySelector('[data-schedule-version-editor]')");
-  await waitFor("document.body?.innerText.includes('Your draft is preserved')", "CAS conflict guidance");
-  assert.equal(await evaluate("document.querySelectorAll('[data-schedule-version-editor] input[aria-label=\"Start time\"]')[1]?.value"), "18:00", "CAS conflict preserves draft intervals");
-  await clickButton("Refresh revision");
-  await waitFor("document.body?.innerText.includes('Revision 1')", "refreshed revision");
-  assert.equal(await evaluate("document.querySelectorAll('[data-schedule-version-editor] input[aria-label=\"Start time\"]')[1]?.value"), "18:00", "revision refresh preserves draft");
-  await clickButton("Publish new version", "document.querySelector('[data-schedule-version-editor]')");
-  await waitFor("!document.querySelector('[data-schedule-version-editor]') && document.querySelectorAll('[data-schedule-version]').length === 2", "published future version");
-  assert.equal(fixtureSchedule.versions[1].payload.rules[0].intervals.length, 2);
-  await clickButton("Preview version", "document.querySelector('[data-schedule-version=\"902\"]')");
-  await waitFor("Boolean(document.querySelector('[data-version-preview]'))", "version preview result");
-  assert.equal(await evaluate("document.querySelector('[data-version-preview]')?.textContent.includes('Version #2')"), true);
-  await clickButton("Cancel future version", "document.querySelector('[data-schedule-version=\"902\"]')");
-  await waitFor("Boolean(document.querySelector('[role=alertdialog]'))", "cancel confirmation");
-  await clickButton("Cancel future version", "document.querySelector('[role=alertdialog]')");
-  await waitFor("document.querySelector('[data-schedule-version=\"902\"]')?.textContent.includes('Cancelled')", "future version cancellation");
-  assert.equal(fixtureSchedule.versions[1].cancelled_at !== null, true);
-  assert.equal(apiActions.some((action) => action.path === "/api/admin/pricing-schedule/preview" && action.body?.version_id === 902), true);
-  await fill("#schedule-meta-name", "Renamed operations schedule");
-  await clickButton("Save details");
-  await waitFor("document.querySelector('#schedule-meta-name')?.value==='Renamed operations schedule' && document.body?.innerText.includes('Revision 4')", "renamed schedule metadata");
-  assert.equal(fixtureSchedule.name, "Renamed operations schedule");
-  await clickButton("Archive");
-  await waitFor("Boolean(document.querySelector('[role=alertdialog]'))", "archive confirmation");
-  await clickButton("Archive", "document.querySelector('[role=alertdialog]')");
-  await waitFor("document.body?.innerText.includes('Archived')", "archived schedule");
-  assert.equal(fixtureSchedule.archived_at !== null, true);
-  assert.equal(await evaluate("[...document.querySelectorAll('button')].some(button=>button.textContent.trim()==='Publish new version')"), false, "archive prevents publication");
-  assert.equal(await evaluate("document.body.innerText.includes('Active card')"), true, "archive retains Rate Card references");
-  failNextList = true;
-  await clickButton("Back");
-  await waitFor("document.body?.innerText.includes('Request failed with status code 500')", "schedule list failure state");
-  await clickButton("Retry");
-  await waitFor("document.body?.innerText.includes('Renamed operations schedule')", "schedule list retry");
-  assert.equal(await evaluate("document.body.innerText.includes('Archived')"), true);
-  fixtureSchedule.archived_at = null;
-  await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/app/admin/rate-card/edit/100` });
-  await waitFor("Boolean(document.querySelector('[data-rate-card-current] [data-rate-card-version-preview]'))", "legacy Rate Card detail");
-  assert.equal(await evaluate("document.body.innerText.includes('Legacy inline conditions are historical and read only.')"), true);
-  await clickButton("Use as starting point", "document.querySelector('[data-rate-card-current]')");
-  await waitFor("Boolean(document.querySelector('[data-rate-card-editor]'))", "Rate Card V3 version editor");
-  assert.equal(await evaluate("document.body.innerText.includes('This version uses legacy inline conditions.')"), true);
-  assert.equal(await evaluate("!document.querySelector('#rate-card-timezone') && !document.body.innerText.includes('Custom days')"), true);
-  await clickButton("Create Version", "document", true);
-  await waitFor("document.body.innerText.includes('Select a shared schedule before publishing scheduled prices.')", "missing schedule validation");
-  assert.equal(apiActions.some((action) => action.path === "/api/admin/rate-card/100/version"), false, "missing schedule blocks the POST");
-  await waitFor("[...document.querySelectorAll('[data-rate-card-schedule-picker] button')].some(button=>button.textContent.includes('Renamed operations schedule'))", "schedule search result");
-  assert.equal(await evaluate("(() => { const button=[...document.querySelectorAll('[data-rate-card-schedule-picker] button')].find(node=>node.textContent.includes('Renamed operations schedule')); button?.click(); return !!button; })()"), true);
-  await waitFor("document.querySelector('[data-rate-card-schedule-picker]')?.textContent.includes('Manage schedule')", "selected schedule summary");
-  await clickButton("Create Version", "document", true);
-  const versionDeadline = Date.now() + 10_000;
-  while (Date.now() < versionDeadline && legacyCard.revision !== 1) await delay(100);
-  assert.equal(legacyCard.revision, 1, `Rate Card save did not complete: ${await evaluate("document.body.innerText.slice(-1600)")}`);
-  assert.equal(JSON.stringify(legacyCard.versions[0]), retainedLegacyVersion, "legacy version stays byte-for-byte unchanged");
-  assert.equal(legacyCard.versions[1].pricing_schema_version, 3);
-  assert.equal(legacyCard.versions[1].pricing.scheduled.schedule_id, 900);
-  assert.equal(legacyCard.versions[1].pricing.scheduled.default_profile.base.items[0].unit_price.amount_picos, 3_000_000_000_000);
-  assert.equal(legacyCard.versions[1].pricing.scheduled.alternate_profile.base.items[0].unit_price.amount_picos, 1_000_000_000_000);
-  await waitFor("Boolean(document.querySelector('[data-rate-card-future]'))", "future V3 Rate Card timeline");
-  await clickButton("View pricing", "document.querySelector('[data-rate-card-future]')");
-  await waitFor("document.body.innerText.includes('Shared schedule #900')", "V3 schedule root link in read-only preview");
-  await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/app/admin/rate-card/new` });
-  await waitFor("Boolean(document.querySelector('[data-rate-card-editor]'))", "new Rate Card V3 editor");
-  await fill("#rate-card-name", "New standard card");
-  const filledAmounts = await evaluate(`(() => { const inputs=[...document.querySelectorAll('[data-rate-card-matrix] input[inputmode="decimal"]')]; const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set; for (const input of inputs) { setter.call(input,'0.000000000001'); input.dispatchEvent(new Event('input',{bubbles:true})); } return inputs.length; })()`);
-  assert.ok(filledAmounts >= 2, "standard price matrix exposes editable amounts");
-  await clickButton("Create Rate Card");
-  await waitFor("location.pathname.endsWith('/rate-card/edit/101')", "new V3 Rate Card detail");
-  assert.equal(newRateCard.versions[0].pricing_schema_version, 3);
-  assert.equal(newRateCard.versions[0].pricing.standard.base.items[0].unit_price.amount_picos, 1);
-  await clickButton("Back");
-  await waitFor("location.pathname === '/app/admin/rate-card'", "Rate Card fallback returns to list");
-  await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/app/admin/rate-card/edit/100?returnRoute=RateCard&returnName=Legacy` });
-  await waitFor("Boolean(document.querySelector('[data-rate-card-current]'))", "Rate Card return to filtered list");
-  await clickButton("Back");
-  await waitFor("location.pathname === '/app/admin/rate-card' && new URLSearchParams(location.search).get('name') === 'Legacy'", "Rate Card filter survives return");
-  await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/app/admin/rate-card/edit/100?returnRoute=Model&returnEdit=10` });
-  await waitFor("Boolean(document.querySelector('[data-rate-card-current]'))", "Rate Card return to model editor");
-  await clickButton("Back");
-  await waitFor("location.pathname === '/app/admin/model' && new URLSearchParams(location.search).get('edit') === '10'", "model editor return uses named route");
-  await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/app/admin/rate-card` });
-  await waitFor("[...document.querySelectorAll('button')].some(button=>button.textContent.trim()==='Legacy schedule check')", "Rate Card check entry");
-  await clickButton("Legacy schedule check");
-  await waitFor("Boolean(document.querySelector('[data-legacy-check-status]'))", "legacy check result");
-  assert.equal(await evaluate("document.querySelector('[data-legacy-check-status]')?.textContent.includes('Legacy schedule still current or scheduled')"), true);
-  assert.equal(await evaluate("document.body.innerText.includes('2 blocking versions')"), true);
-  assert.equal(await evaluate(`Boolean(document.querySelector('a[href*="/rate-card/edit/100"]'))`), true, "card detail jump is present");
-  const firstSnapshot = await evaluate("document.querySelector('[data-legacy-check-status]')?.textContent");
-  await clickButton("Next");
-  await waitFor("document.body.innerText.includes('2 / 2')", "local detail second page");
-  assert.equal(await evaluate("document.querySelector('[data-legacy-check-status]')?.textContent"), firstSnapshot, "local pagination keeps one checked_at");
-  legacyCheckMode = "historical";
-  await clickButton("Run check");
-  await waitFor("document.querySelector('[data-legacy-check-status]')?.textContent.includes('Configuration transition ready')", "historical-only readiness");
-  assert.equal(await evaluate("document.body.innerText.includes('Historical')"), true);
-  legacyCheckMode = "future";
-  await clickButton("Run check");
-  await waitFor("document.querySelector('[data-legacy-check-status]')?.textContent.includes('1 blocking versions')", "future legacy blocker");
-  legacyCheckMode = "plain";
-  await clickButton("Run check");
-  await waitFor("document.body.innerText.includes('No legacy periodic versions were found.')", "ordinary V2 excluded from legacy blockers");
-  assert.equal(await evaluate("document.querySelector('[data-legacy-check-status]')?.textContent.includes('Configuration transition ready')"), true);
-  legacyCheckMode = "failure";
-  await clickButton("Run check");
-  assert.equal(await evaluate("Boolean(document.querySelector('[data-legacy-check-status]'))"), false, "a new check clears stale green immediately");
-  await waitFor("document.body.innerText.includes('No current readiness conclusion is available.')", "failed scan state");
-  assert.equal(await evaluate("Boolean(document.querySelector('[data-legacy-check-status]'))"), false, "failure does not retain old readiness");
-  legacyCheckMode = "historical";
-  await clickButton("Retry");
-  await waitFor("document.querySelector('[data-legacy-check-status]')?.textContent.includes('Configuration transition ready')", "retry restored fresh result");
-  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 375, height: 812, deviceScaleFactor: 1, mobile: true });
-  assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), true, "mobile legacy check has no horizontal overflow");
-  assert.equal(await evaluate(`Boolean(document.querySelector('article a[href*="/rate-card/edit/100"]'))`), true, "mobile detail card keeps Rate Card link");
-  console.log(JSON.stringify({ passed: true, scope: "Task 10–13 / C4", checks: ["calendar multi-select, timezone, keyboard, mobile", "schedule Manager empty/error/create/preview/CAS/version/cancel/archive", "V2 Rate Card read-only and V2-to-V3 price-preserving conversion", "new standard Rate Card V3 pico precision", "legacy check entry, four classes, local snapshot pagination, archived/unbound details", "historical-only readiness, future blocker, ordinary V2 excluded, failure clears stale green"] }));
+  report.checks.push("real server DST repeated-hour previews use the selected calendar version");
+  await tab.navigate(`/app/admin/pricing-schedule/${calendar.id}/edit`);
+  await tab.wait("Boolean(document.querySelector('#schedule-meta-name'))", "calendar current detail");
+  assert.equal(await tab.eval("Boolean(document.querySelector('#schedule-name-key'))"), false);
+  await tab.click("button", "Publish new version");
+  await tab.wait("Boolean(document.querySelector('[data-schedule-version-editor]'))", "calendar editor");
+  calendar = ok(await api("PUT", `/api/admin/pricing-schedule/${calendar.id}`, { expected_revision: calendar.revision, name: "Renamed current calendar", description: null, archive: false }, access), "concurrent calendar metadata");
+  await tab.click("[data-schedule-version-editor] button", "Publish new version");
+  await tab.wait("document.body.innerText.includes('Your draft is preserved')", "real calendar CAS");
+  await tab.click("button", "Refresh revision");
+  await tab.click("[data-schedule-version-editor] button", "Publish new version");
+  await wait(async () => ok(await api("GET", `/api/admin/pricing-schedule/${calendar.id}`, undefined, access), "calendar versions").versions.length === 2, "calendar publication");
+  calendar = ok(await api("GET", `/api/admin/pricing-schedule/${calendar.id}`, undefined, access), "calendar readback");
+  assert.deepEqual(calendar.versions.find(version => version.id === calendar.future_version_id).payload, calendarPayload);
+  const futureCalendar = calendar.future_version_id;
+  await tab.click(`[data-schedule-version='${futureCalendar}'] button`, "Cancel future version");
+  await tab.click("[role=alertdialog] button", "Cancel future version");
+  await wait(async () => ok(await api("GET", `/api/admin/pricing-schedule/${calendar.id}`, undefined, access), "cancelled calendar").future_version_id === null, "calendar cancellation");
+  report.checks.push("actual calendar CAS keeps draft; explicit revision refresh/publish round-trips all dates/rules; future cancellation");
+
+  await tab.navigate(`/app/admin/rate-card/edit/${card.id}`);
+  await tab.wait("Boolean(document.querySelector('[data-rate-card-current]'))", "V4 current card");
+  await tab.click("[data-rate-card-current] button", "Use as starting point");
+  await tab.wait("Boolean(document.querySelector('[data-rate-card-editor]'))", "V4 reuse editor");
+  await tab.click("button", "Show pricing preview");
+  await tab.wait(`document.querySelector('[data-rate-card-preview]')?.textContent.includes('Shared schedule #${calendar.id}')`, "external calendar preview binding");
+  await tab.click("section:has(> [data-rate-card-editor]) button", "Create Version");
+  await wait(async () => ok(await api("GET", `/api/admin/rate-card/${card.id}`, undefined, access), "V4 version readback").versions.length === 2, "V4 publication");
+  await tab.wait("!document.querySelector('[data-rate-card-editor]')", "saved version editor closes");
+  card = ok(await api("GET", `/api/admin/rate-card/${card.id}`, undefined, access), "V4 complete readback");
+  const next = card.versions.find(version => version.effective_from > Date.now());
+  assert.equal(next.pricing_schema_version, 4); assert.equal(next.schedule_id, calendar.id);
+  assert.deepEqual(next.pricing, originalPrice);
+  const publish = writes.find(write => write.path === `/api/admin/rate-card/${card.id}/version`);
+  assert.equal(publish.body.pricing_schema_version, 4); assert.equal(publish.body.schedule_id, calendar.id);
+  assert.equal(Object.hasOwn(publish.body.pricing.scheduled, "schedule_id"), false);
+  assert.equal(Object.hasOwn(publish.body.pricing.scheduled, "windows"), false);
+  report.checks.push("V4 reuse/preview/save/actual readback preserves tiers, pico amounts, image specs/defaults and separate schedule_id");
+
+  await tab.navigate("/app/admin/rate-card/new");
+  await tab.wait("Boolean(document.querySelector('#rate-card-name'))", "new card");
+  await tab.fill("#rate-card-name", "Pico card");
+  const filled = await tab.eval(`(() => { const inputs = [...document.querySelectorAll('[data-rate-card-matrix] input[inputmode="decimal"]')]; for (const input of inputs) { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '0.000000000001'); input.dispatchEvent(new Event('input', { bubbles: true })); } return inputs.length; })()`);
+  assert.ok(filled >= 2); await tab.click("button", "Create Rate Card");
+  await tab.wait("location.pathname.startsWith('/app/admin/rate-card/edit/')", "new V4 card saved");
+  const createdId = await tab.eval("location.pathname.split('/').at(-1)");
+  const created = ok(await api("GET", `/api/admin/rate-card/${createdId}`, undefined, access), "new V4 pico readback");
+  assert.equal(created.versions[0].pricing_schema_version, 4);
+  assert.equal(created.versions[0].pricing.standard.base.items[0].unit_price.amount_picos, 1);
+  assert.equal(created.versions[0].schedule_id, null);
+  report.checks.push("new ordinary V4 card stores exact one-pico prices");
+
+  await tab.navigate(`/app/admin/model/edit/${model.id}`);
+  await tab.click("[role=tab]", "Billing by scene");
+  await tab.wait("Boolean(document.querySelector('[data-accounting-without-card]'))", "new model cost-only explanation");
+  assert.match(await tab.eval("document.querySelector('[data-accounting-without-card]').textContent"), /Internal cost is on/);
+  const beforeProfile = ok(await api("GET", `/api/admin/model/${model.id}`, undefined, access), "new model profile").billing_profiles.find(profile => profile.scene === "CONVERSATION");
+  assert.equal(beforeProfile.accounting_mode, "COST_ONLY"); assert.equal(beforeProfile.rate_card_id, null);
+  await tab.click("#wallet-CONVERSATION"); await tab.click("article:has([data-accounting-switches]) button", "Save Changes");
+  await tab.wait("document.body.innerText.includes('Wallet debit requires an explicit Rate Card.')", "wallet requires card");
+  await tab.click("#wallet-CONVERSATION"); await tab.click("#cost-CONVERSATION");
+  await tab.click("article:has([data-accounting-switches]) button", "Save Changes");
+  await wait(async () => ok(await api("GET", `/api/admin/model/${model.id}`, undefined, access), "valuation-only profile").billing_profiles.find(profile => profile.scene === "CONVERSATION").accounting_mode === "VALUATION_ONLY", "valuation-only save");
+  await tab.wait("document.querySelector('[data-accounting-without-card]')?.textContent.includes('Valuation only')", "valuation-only without a card stays unknown");
+  report.checks.push("new model COST_ONLY default and VALUATION_ONLY without a card are distinct; wallet mode requires an explicit binding");
+
+  await tab.navigate("/app/admin/pricing-adjustment");
+  await tab.wait("document.body.innerText.includes('Active adjustment')", "active adjustment");
+  assert.equal(await tab.eval("document.body.innerText.includes('Interval (America/Los_Angeles)')"), true);
+  const beforeStop = Date.now(); await tab.click("table button", "Stop now"); await tab.click("[role=alertdialog] button", "Confirm");
+  let stopped;
+  await wait(async () => { stopped = ok(await api("GET", "/api/admin/pricing-adjustment/list", undefined, access), "stopped adjustment").items.find(item => item.id === adjustment.id); return stopped.phase === "STOPPED"; }, "server-timestamped stop");
+  assert.ok(stopped.stopped_at >= beforeStop && stopped.stopped_at <= Date.now());
+  assert.deepEqual(writes.find(write => write.path === `/api/admin/pricing-adjustment/${adjustment.id}/stop`).body, {});
+  report.checks.push("actual stop sends an empty action body and records server time");
+  await tab.viewport(390, 844); assert.equal(await tab.eval("document.documentElement.scrollWidth <= innerWidth"), true);
+  await tab.screenshot("phase1-pricing-mobile");
+  assert.deepEqual(tab.errors, []); report.passed = true;
 } catch (error) {
-  console.error(error);
-  console.error(chromeStderr.slice(-2000));
-  process.exitCode = 1;
+  if (tab) { report.failure_url = await tab.eval("location.pathname").catch(() => null); report.failure_body = await tab.eval("document.body?.innerText.slice(-1400)").catch(() => null); await tab.screenshot("phase1-task30-failure").catch(() => {}); }
+  throw error;
 } finally {
-  cdp?.close(); chrome.kill("SIGTERM");
-  await new Promise((done) => server.close(done));
-  rmSync(temporaryRoot, { recursive: true, force: true });
+  writeFileSync(join(env.artifactDir, "phase1-task30-report.json"), JSON.stringify(report, null, 2));
+  await env.close(); await new Promise(yes => staticServer.close(yes));
+  console.log(JSON.stringify({ ...report, artifacts: env.artifactDir }));
 }

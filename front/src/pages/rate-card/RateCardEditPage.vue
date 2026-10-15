@@ -23,26 +23,26 @@ import {
   buildRateCardLifecycleCapabilities,
 } from "./composables/rateCardEditState";
 import {
-  buildPricingV3Payload,
-  buildPricingV3Structure,
-  createEmptyPricingV3Editor,
-  hydratePricingV3Editor,
-} from "./composables/pricingProfileV3Editor";
+  buildPricingV4Payload,
+  buildPricingV4Structure,
+  createEmptyPricingV4Editor,
+  hydratePricingV4Editor,
+} from "./composables/pricingProfileV4Editor";
 import { buildRateCardRouteQuery, parseRateCardRouteQuery } from "./composables/rateCardListState";
 
 const route = useRoute();
 const router = useRouter();
 const { t } = useI18n();
 const store = useRateCardStore();
-const editor = ref<ReturnType<typeof createEmptyPricingV3Editor> | null>(null);
+const editor = ref<ReturnType<typeof createEmptyPricingV4Editor> | null>(null);
 const baseline = ref("");
 const editorOpen = ref(false);
 const previewOpen = ref(false);
 const simulationOpen = ref(false);
 const simulationTarget = computed<PriceSimulationTarget | null>(() => {
   if (!editor.value || !detail.value) return null;
-  const structure = buildPricingV3Structure(editor.value, detail.value.scene);
-  return { kind: "DRAFT", scene: detail.value.scene, currency: detail.value.currency_code, pricing: structure.ok ? structure.pricing : null };
+  const structure = buildPricingV4Structure(editor.value, detail.value.scene);
+  return { kind: "DRAFT", scene: detail.value.scene, currency: detail.value.currency_code, scheduleId: editor.value?.mode === "SCHEDULED" ? editor.value.scheduleId : null, pricing: structure.ok ? structure.pricing : null };
 });
 const issues = ref<{ path: string; code: string; message: string }[]>([]);
 const id = computed(() => Number(route.params.id));
@@ -57,13 +57,13 @@ const dirty = computed(
 );
 const previewPayload = computed(() => {
   if (!editor.value || !detail.value) return null;
-  const result = buildPricingV3Payload(editor.value, detail.value.scene);
+  const result = buildPricingV4Payload(editor.value, detail.value.scene);
   return result.ok ? result.pricing : null;
 });
 
 function resetEditor(): void {
   if (!detail.value) return;
-  editor.value = createEmptyPricingV3Editor(detail.value.scene);
+  editor.value = createEmptyPricingV4Editor(detail.value.scene);
   baseline.value = buildRateCardEditorSnapshot(editor.value);
   issues.value = [];
 }
@@ -77,8 +77,8 @@ function openEditor(versionId?: number): void {
     ? detail.value.versions.find((candidate) => candidate.id === versionId)
     : undefined;
   editor.value = version
-    ? hydratePricingV3Editor(version)
-    : createEmptyPricingV3Editor(detail.value.scene);
+    ? hydratePricingV4Editor(version)
+    : createEmptyPricingV4Editor(detail.value.scene);
   baseline.value = buildRateCardEditorSnapshot(editor.value);
   issues.value = [];
   editorOpen.value = true;
@@ -86,7 +86,7 @@ function openEditor(versionId?: number): void {
 async function saveVersion(): Promise<void> {
   if (!detail.value || !editor.value || !lifecycle.value?.canCreateVersion)
     return;
-  const built = buildPricingV3Payload(editor.value, detail.value.scene);
+  const built = buildPricingV4Payload(editor.value, detail.value.scene);
   if (!built.ok) {
     issues.value = built.issues;
     return;
@@ -94,9 +94,10 @@ async function saveVersion(): Promise<void> {
   try {
     const updated = await store.runDetailMutation(() =>
       createRateCardVersion(detail.value!.id, {
-        pricing_schema_version: 3,
+        pricing_schema_version: 4,
         expected_revision: detail.value!.revision,
         effective_from: built.effectiveFrom,
+        schedule_id: built.scheduleId,
         pricing: built.pricing,
       }),
     );
@@ -311,6 +312,7 @@ onBeforeRouteLeave(
           v-if="previewOpen && previewPayload"
           data-rate-card-preview
           :pricing="previewPayload"
+          :schedule-id="editor?.mode === 'SCHEDULED' ? editor.scheduleId : null"
           :currency="detail.currency_code"
         />
         <div class="flex justify-end">

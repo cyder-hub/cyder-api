@@ -37,7 +37,6 @@ pub(super) fn model() -> VersionedCapabilityModel {
             id: 30002,
             model_id: 30001,
             provider_id: 10001,
-            version_no: 1,
             public_name: "private-model-name".into(),
             upstream_model_name: "private-upstream".into(),
             is_enabled: true,
@@ -64,7 +63,6 @@ fn profile() -> VersionedModelAccountingProfile {
             id: 32002,
             profile_id: 32001,
             model_id: 30001,
-            version_no: 1,
             accounting_mode: AccountingMode::CostOnly,
             rate_card_id: None,
             created_at: 100,
@@ -459,7 +457,6 @@ async fn contract(db: &TestDatabase) {
         current: CapabilityLogicalModelVersion {
             id: 40002,
             logical_model_id: 40001,
-            version_no: 1,
             public_name: "private-logical-name".into(),
             target_model_id: 30001,
             is_enabled: false,
@@ -793,14 +790,49 @@ async fn additional_contract(db: &TestDatabase) {
         provider_id: 10001,
         id: 33100,
     };
+    assert!(
+        Catalog::insert_model_with_accounting_profiles_audited(
+            &runtime,
+            gap.clone(),
+            vec![],
+            audit(
+                81000,
+                OperationKind::ModelCreate,
+                gap_target.clone(),
+                0,
+                summary(),
+                None
+            )
+        )
+        .await
+        .is_err(),
+        "formal Current model creation requires scene coverage"
+    );
+    let mut complete = gap.clone();
+    complete.root.id = 33110;
+    complete.root.current_version_id = 33111;
+    complete.root.current_public_name = "private-complete".into();
+    complete.current.id = 33111;
+    complete.current.model_id = 33110;
+    complete.current.public_name = "private-complete".into();
+    let mut initial = profile();
+    initial.root.id = 34110;
+    initial.root.model_id = 33110;
+    initial.root.current_version_id = 34111;
+    initial.current.id = 34111;
+    initial.current.profile_id = 34110;
+    initial.current.model_id = 33110;
     Catalog::insert_model_with_accounting_profiles_audited(
         &runtime,
-        gap.clone(),
-        vec![],
+        complete,
+        vec![initial],
         audit(
             81000,
             OperationKind::ModelCreate,
-            gap_target.clone(),
+            OperationTarget::PhysicalModel {
+                provider_id: 10001,
+                id: 33110,
+            },
             0,
             summary(),
             None,
@@ -808,6 +840,9 @@ async fn additional_contract(db: &TestDatabase) {
     )
     .await
     .unwrap();
+    // Explicit incomplete internal fixture for the independent scene-ensure audit;
+    // the public create path above still requires complete default profiles.
+    Catalog::insert_model(&runtime, gap.clone()).await.unwrap();
     let mut missing = profile();
     missing.root.id = 34100;
     missing.root.model_id = 33100;
@@ -870,7 +905,6 @@ async fn additional_contract(db: &TestDatabase) {
         current: CapabilityLogicalModelVersion {
             id: 56001,
             logical_model_id: 56000,
-            version_no: 1,
             public_name: "private-apply-logical".into(),
             target_model_id: 33100,
             is_enabled: true,

@@ -1,3 +1,5 @@
+#[cfg(test)]
+use cyder_domain::provider::balance::ProviderBalanceAuthType;
 use std::{fmt, sync::Arc};
 
 use axum::http::HeaderMap;
@@ -20,7 +22,6 @@ use {
     cyder_database::provider::{ProviderApiKeyRepository, StoredProviderApiKey},
     cyder_domain::channel::{ChannelApiAuth, ChannelCredentialForm},
     cyder_domain::enums::ProviderApiKeyMode,
-    cyder_domain::provider::balance::ProviderBalanceAuthType,
     cyder_domain::request_evidence::{DiagnosticApiSelectionProof, DiagnosticSelectionException},
 };
 
@@ -104,8 +105,12 @@ impl SelectedProviderCredential {
                     id: 30,
                     provider_id,
                     credential_form,
-                    key_prefix: "test".to_string(),
-                    key_last4: "test".to_string(),
+                    key_mask: "test****test".to_string(),
+                    revision: 1,
+                    description: None,
+                    is_enabled: true,
+                    created_at: 1,
+                    updated_at: 1,
                     secret_ciphertext: vec![1],
                     secret_nonce: vec![2],
                     secret_format_version: 1,
@@ -154,21 +159,12 @@ impl SelectedProviderCredential {
         }
     }
 
-    pub(crate) fn key_prefix(&self) -> &str {
+    pub(crate) fn key_mask(&self) -> &str {
         match &self.source {
             SelectedProviderCredentialSource::Runtime { selected_key, .. } => {
-                &selected_key.key_prefix
+                &selected_key.key_mask
             }
-            SelectedProviderCredentialSource::Diagnostic { summary, .. } => &summary.key_prefix,
-        }
-    }
-
-    pub(crate) fn key_last4(&self) -> &str {
-        match &self.source {
-            SelectedProviderCredentialSource::Runtime { selected_key, .. } => {
-                &selected_key.key_last4
-            }
-            SelectedProviderCredentialSource::Diagnostic { summary, .. } => &summary.key_last4,
+            SelectedProviderCredentialSource::Diagnostic { summary, .. } => &summary.key_mask,
         }
     }
 
@@ -196,12 +192,12 @@ impl SelectedProviderCredential {
                     id: selected_key.id,
                     provider_id: selected_key.provider_id,
                     credential_form: selected_key.credential_form,
-                    description: None,
-                    key_prefix: selected_key.key_prefix.clone(),
-                    key_last4: selected_key.key_last4.clone(),
-                    is_enabled: true,
-                    created_at: 0,
-                    updated_at: 0,
+                    description: selected_key.description.clone(),
+                    key_mask: selected_key.key_mask.clone(),
+                    revision: selected_key.revision,
+                    is_enabled: selected_key.is_enabled,
+                    created_at: selected_key.created_at,
+                    updated_at: selected_key.updated_at,
                 }
             }
             SelectedProviderCredentialSource::Diagnostic { summary, .. } => summary.clone(),
@@ -302,6 +298,7 @@ const fn credential_form_for_channel_auth(auth: ChannelApiAuth) -> ChannelCreden
 
 /// Materialize one already-decrypted Provider Credential for an explicit auth
 /// contract without constructing or consulting a Source.
+#[cfg(test)]
 pub(crate) async fn materialize_provider_credential_for_auth(
     client: &reqwest::Client,
     auth_type: ProviderBalanceAuthType,
@@ -545,6 +542,7 @@ pub(crate) async fn resolve_stored_provider_credential_for_channel_auth(
 /// Resolve a current Stored Provider Credential for an explicit, Source-free
 /// auth contract. The caller owns the absolute deadline and may include its DB
 /// revalidation phase under the same deadline before invoking this helper.
+#[cfg(test)]
 pub(crate) async fn resolve_stored_provider_credential_for_auth(
     stored: &StoredProviderApiKey,
     auth_type: ProviderBalanceAuthType,
@@ -573,6 +571,7 @@ pub(crate) async fn resolve_stored_provider_credential_for_auth(
 
 /// Apply exactly one of the closed Provider auth headers without consulting a
 /// Source. Existing auth headers are removed before inserting the new value.
+#[cfg(test)]
 pub(crate) fn apply_provider_credential_auth_header(
     headers: &mut HeaderMap,
     auth_type: ProviderBalanceAuthType,
@@ -762,18 +761,18 @@ mod tests {
 
     #[tokio::test]
     async fn source_free_stored_credential_failure_is_safe() {
-        let database = cyder_database::TestDatabase::new_sqlite_default(
-            "provider-credential-channel-invalid.sqlite",
+        let config: crate::config::SecretEncryptionConfig = serde_yaml::from_str(
+            "encryption_key: '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'\n",
         )
-        .await;
-        let app_state = crate::service::app_state::create_test_app_state(database).await;
+        .unwrap();
+        let encryption = SecretEncryptionService::from_config(&config);
         let mut stored = StoredProviderApiKey {
             id: 91,
             provider_id: 9,
             credential_form: ChannelCredentialForm::ApiKey,
             description: Some("safe description".to_string()),
-            key_prefix: "secret-marker-prefix".to_string(),
-            key_last4: "last".to_string(),
+            key_mask: "secret-marker-prefix****last".to_string(),
+            revision: 1,
             secret_ciphertext: None,
             secret_nonce: None,
             secret_format_version: None,
@@ -789,8 +788,8 @@ mod tests {
             &stored,
             ChannelApiAuth::BearerApiKey,
             &reqwest::Client::new(),
-            app_state.secret_encryption(),
-            &app_state.infra().proxy_request_config().non_stream_response,
+            &encryption,
+            &crate::config::ProxyRequestConfig::default().non_stream_response,
             Instant::now() + Duration::from_secs(1),
         )
         .await
@@ -805,8 +804,8 @@ mod tests {
             &stored,
             ChannelApiAuth::BearerApiKey,
             &reqwest::Client::new(),
-            app_state.secret_encryption(),
-            &app_state.infra().proxy_request_config().non_stream_response,
+            &encryption,
+            &crate::config::ProxyRequestConfig::default().non_stream_response,
             Instant::now() + Duration::from_secs(1),
         )
         .await;
@@ -831,8 +830,12 @@ mod tests {
                     id: 7,
                     provider_id: 1,
                     credential_form: ChannelCredentialForm::ApiKey,
-                    key_prefix: "sensitive-prefix".to_string(),
-                    key_last4: "last".to_string(),
+                    key_mask: "sensitive-prefix****last".to_string(),
+                    revision: 1,
+                    description: None,
+                    is_enabled: true,
+                    created_at: 1,
+                    updated_at: 1,
                     secret_ciphertext: vec![1, 2, 3, 4],
                     secret_nonce: vec![0; 24],
                     secret_format_version: 1,
@@ -893,8 +896,8 @@ mod tests {
             provider_id: 9,
             credential_form: ChannelCredentialForm::ApiKey,
             description: None,
-            key_prefix: "sk-test".into(),
-            key_last4: "test".into(),
+            key_mask: "sk-test****test".to_string(),
+            revision: 1,
             secret_ciphertext: Some(vec![1]),
             secret_nonce: Some(vec![2]),
             secret_format_version: Some(1),

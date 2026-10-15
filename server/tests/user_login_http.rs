@@ -358,6 +358,7 @@ async fn production_user_login_routes_create_reset_and_admin_guard() {
             Some(admin_access),
             Some(json!({
                 "expected_revision": 0,
+                "expected_policy_revision": 1,
                 "nickname": "HTTP User",
                 "is_enabled": false,
                 "rate_limit_rpm": null,

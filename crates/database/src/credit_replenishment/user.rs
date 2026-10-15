@@ -10,7 +10,7 @@ use crate::user::{UserRepository, UserUpdateResult};
 use cyder_domain::credit::{UserDueCycleDecision, user_due_cycle_decision};
 use cyder_domain::operation_audit::{AuditSummary, OperationKind, OperationTarget};
 use cyder_domain::user::{UserMutationPlan, UserUpdateDraft};
-use diesel::sql_types::{BigInt, Bool, Integer, Nullable, Text};
+use diesel::sql_types::{BigInt, Bool, Text};
 
 #[derive(QueryableByName)]
 pub(super) struct UserLockRow {
@@ -222,7 +222,6 @@ impl UserCreditReplenishmentRepository {
             expected_revision,
             now_ms,
             draft,
-            false,
             MutationAudit::HistoricalFixture,
         )
         .await
@@ -243,7 +242,6 @@ impl UserCreditReplenishmentRepository {
             expected_revision,
             now_ms,
             draft,
-            true,
             MutationAudit::HistoricalFixture,
         )
         .await
@@ -263,7 +261,6 @@ impl UserCreditReplenishmentRepository {
             expected_revision,
             now_ms,
             draft,
-            true,
             MutationAudit::Required(audit),
         )
         .await
@@ -275,22 +272,20 @@ impl UserCreditReplenishmentRepository {
         expected_revision: i64,
         now_ms: i64,
         draft: UserUpdateDraft,
-        auth_revocation: bool,
         audit: MutationAudit,
     ) -> Result<UserReenableResult, CreditReplenishmentRepositoryError> {
         let account = UserRepository::get(database, user_id).await?;
         let plan = account
             .user
-            .plan_update(expected_revision, now_ms, draft.clone())
+            .plan_update(expected_revision, now_ms, draft.identity())
             .map_err(crate::user::UserRepositoryError::InvalidUser)?;
-        if auth_revocation && account.user.is_enabled() && !draft.is_enabled {
+        if account.user.is_enabled() && !draft.is_enabled {
             let update = UserRepository::update_internal(
                 database,
                 user_id,
                 expected_revision,
                 now_ms,
                 draft,
-                true,
                 audit,
             )
             .await?;
@@ -311,7 +306,6 @@ impl UserCreditReplenishmentRepository {
                 expected_revision,
                 now_ms,
                 draft,
-                auth_revocation,
                 audit,
             )
             .await?;
@@ -337,11 +331,11 @@ impl UserCreditReplenishmentRepository {
                             expected:expected_revision,actual:expected_revision,
                         });
                     }
+                    let prior_policy = crate::user_admission_policy::load_admission_policy!(conn, user_id);
+                    let (policy, _) = crate::user_admission_policy::write_admission_policy!(conn, prior_policy, draft.expected_policy_revision, now_ms, draft.admission());
                     let affected = diesel_async::RunQueryDsl::execute(
-                        diesel::sql_query("UPDATE users SET nickname=$1,is_enabled=TRUE,rate_limit_rpm=$2,max_concurrent_requests=$3,revision=$4,updated_at=$5 WHERE id=$6 AND revision=$7 AND is_enabled=FALSE")
+                        diesel::sql_query("UPDATE users SET nickname=$1,is_enabled=TRUE,revision=$2,updated_at=$3 WHERE id=$4 AND revision=$5 AND is_enabled=FALSE")
                             .bind::<Text,_>(&state.nickname)
-                            .bind::<Nullable<Integer>,_>(state.rate_limit_rpm)
-                            .bind::<Nullable<Integer>,_>(state.max_concurrent_requests)
                             .bind::<BigInt,_>(state.revision)
                             .bind::<BigInt,_>(state.updated_at)
                             .bind::<BigInt,_>(user_id)
@@ -387,12 +381,12 @@ impl UserCreditReplenishmentRepository {
                     audit.require(OperationKind::UserUpdate, OperationTarget::User { id: state.id }, Some(state.revision))?;
                     audit.require_summary(&AuditSummary::User {
                         is_enabled: Some(true), role: None,
-                        limits_changed: account.user.state().rate_limit_rpm != state.rate_limit_rpm || account.user.state().max_concurrent_requests != state.max_concurrent_requests,
+                        limits_changed: prior_policy.governance() != policy.governance(),
                         credential_revision: None,
                     })?;
                     append_mutation_audit!(conn, audit);
                     Ok(UserReenableResult {
-                        update:UserUpdateResult {user:next,reenabled:true},enable_cycle,
+                        update:UserUpdateResult {user:next,admission_policy:policy,changed:true,reenabled:true},enable_cycle,
                     })
                 })
             })

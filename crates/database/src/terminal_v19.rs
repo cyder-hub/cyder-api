@@ -710,7 +710,7 @@ where
     Ok(())
 }
 
-async fn insert_cost_line<C>(
+pub(crate) async fn insert_cost_line<C>(
     conn: &mut C,
     record_id: i64,
     component_id: u16,
@@ -856,7 +856,7 @@ fn image_spec_source(value: ImageSpecSource) -> &'static str {
         ImageSpecSource::RequestDeclared => "REQUEST_DECLARED",
     }
 }
-fn enum_text<T: serde::Serialize>(value: &T) -> Result<String, TerminalStoreV19Error> {
+pub(crate) fn enum_text<T: serde::Serialize>(value: &T) -> Result<String, TerminalStoreV19Error> {
     match serde_json::to_value(value).map_err(|_| TerminalStoreV19Error::InvalidInput)? {
         serde_json::Value::String(v) => Ok(v),
         _ => Err(TerminalStoreV19Error::InvalidInput),

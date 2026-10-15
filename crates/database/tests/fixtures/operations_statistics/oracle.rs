@@ -1,9 +1,11 @@
 //! Shared frozen-domain oracle; never reads materialized projection rows.
-use cyder_database::statistics::facts::FactSnapshot as OperationsProjectionSource;
+use cyder_database::source27_statistics::facts::FactSnapshot as OperationsProjectionSource;
 use cyder_domain::{enums::RequestRecordStatus, statistics::operations::*};
 
-pub fn empty_read(view: OperationsView) -> cyder_database::statistics::StatisticsOperationsTotals {
-    cyder_database::statistics::StatisticsOperationsTotals {
+pub fn empty_read(
+    view: OperationsView,
+) -> cyder_database::source27_statistics::StatisticsOperationsTotals {
+    cyder_database::source27_statistics::StatisticsOperationsTotals {
         totals: OperationsTotals::empty(view),
         quality: Default::default(),
         wallet_usd: (view == OperationsView::Request).then(OperationsMoneyTotals::default),
@@ -17,14 +19,14 @@ pub fn range_oracle(
     sources: &[OperationsProjectionSource],
     selected: OperationsSelection,
     range: cyder_domain::statistics::StatisticsRange,
-) -> cyder_database::statistics::StatisticsOperationsTotals {
+) -> cyder_database::source27_statistics::StatisticsOperationsTotals {
     let mut expected = empty_read(selected.view);
     fold_range_oracle(&mut expected, sources, selected, range);
     expected
 }
 
 pub fn fold_range_oracle(
-    expected: &mut cyder_database::statistics::StatisticsOperationsTotals,
+    expected: &mut cyder_database::source27_statistics::StatisticsOperationsTotals,
     sources: &[OperationsProjectionSource],
     selected: OperationsSelection,
     range: cyder_domain::statistics::StatisticsRange,

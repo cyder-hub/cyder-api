@@ -4,12 +4,9 @@
 use chrono::Utc;
 use cyder_database::catalog_v2::CatalogV2Repository;
 use cyder_domain::{
-    cost::{
-        rate_card::{
-            v2::{PriceBandV2, SelectedPriceProfileV2, UnitPriceV2},
-            v3::SelectedPriceProfileV3,
-        },
-        rating::v5::FrozenRateCardAny,
+    cost::rate_card::{
+        v2::{PriceBandV2, UnitPriceV2},
+        v4::{SelectedPriceProfileV4, TierModeV4},
     },
     credit::format_picos_decimal,
     model::BillingScene,
@@ -26,7 +23,7 @@ use super::{SelfAccountError, SelfAccountService, SelfSubject, catalog::build_vi
 pub(crate) struct SelfModelPrices {
     pub model_id: i64,
     pub quoted_at: i64,
-    pub access_revision: i64,
+    pub access_state_id: String,
     pub scenes: Vec<SelfScenePrice>,
 }
 
@@ -115,7 +112,7 @@ impl SelfAccountService {
             .get_models_catalog()
             .await
             .map_err(|_| SelfAccountError::Unavailable)?;
-        let access_revision = lease.access_revision();
+        let access_state_id = lease.access_state_id().to_string();
         let row = build_visible_model_rows(&catalog, lease.snapshot(), subject.user_id())
             .into_iter()
             .find(|row| row.model_id == model_id)
@@ -136,14 +133,14 @@ impl SelfAccountService {
                 scenes.push(SelfScenePrice::unavailable(scene, None));
                 continue;
             };
-            if !binding.accounting_mode.requires_wallet() {
-                scenes.push(SelfScenePrice::free(scene));
-                continue;
-            }
             let Some(rate_card_id) = binding.rate_card_id else {
                 scenes.push(SelfScenePrice::unavailable(scene, None));
                 continue;
             };
+            if !binding.accounting_mode.requires_wallet() {
+                scenes.push(SelfScenePrice::free(scene));
+                continue;
+            }
             let identity = UsageComponentIdentity::new(
                 1,
                 UsageComponentRole::Primary,
@@ -179,7 +176,7 @@ impl SelfAccountService {
         Ok(SelfModelPrices {
             model_id,
             quoted_at,
-            access_revision,
+            access_state_id,
             scenes,
         })
     }
@@ -191,32 +188,20 @@ fn project_price(
     resolved: crate::service::rating_context::ValuationPriceResolution,
 ) -> Result<SelfScenePrice, SelfAccountError> {
     let price = &resolved.price;
-    let (profile, selected, profile_valid_until) = match &price.rate_card {
-        FrozenRateCardAny::V2(card) => {
-            let (selected, profile) = card
-                .pricing
-                .profile_at(quoted_at)
-                .map_err(|_| SelfAccountError::Unavailable)?;
-            let boundary = next_v2_profile_boundary(&card.pricing, quoted_at)?;
-            let name = match selected {
-                SelectedPriceProfileV2::Standard => "STANDARD",
-                SelectedPriceProfileV2::PeriodicAlternate => "PERIODIC_ALTERNATE",
-            };
-            (profile, name.to_owned(), boundary)
-        }
-        FrozenRateCardAny::V3(card) => {
-            let (selected, profile) = card
-                .pricing()
-                .selected_profile(card.schedule().map(|value| value.matched))
-                .map_err(|_| SelfAccountError::Unavailable)?;
-            let name = match selected {
-                SelectedPriceProfileV3::Standard => "STANDARD",
-                SelectedPriceProfileV3::PeriodicDefault => "PERIODIC_DEFAULT",
-                SelectedPriceProfileV3::PeriodicAlternate => "PERIODIC_ALTERNATE",
-            };
-            (profile, name.to_owned(), None)
-        }
-    };
+    if quoted_at != price.rate_card.pricing_at() {
+        return Err(SelfAccountError::Unavailable);
+    }
+    let (selected, profile) = price
+        .rate_card
+        .pricing()
+        .selected_profile(price.schedule().map(|v| v.matched))
+        .map_err(|_| SelfAccountError::Unavailable)?;
+    let selected = match selected {
+        SelectedPriceProfileV4::Standard => "STANDARD",
+        SelectedPriceProfileV4::PeriodicDefault => "PERIODIC_DEFAULT",
+        SelectedPriceProfileV4::PeriodicAlternate => "PERIODIC_ALTERNATE",
+    }
+    .to_owned();
     let factor = price.adjustment.map(|value| value.factor_ppm);
     let bands = std::iter::once(&profile.base)
         .chain(profile.tiers.iter())
@@ -227,26 +212,19 @@ fn project_price(
         status: "METERED",
         currency: Some(price.currency().as_str().to_owned()),
         rate_card_version_id: Some(price.version_id()),
-        rate_card_effective_from: Some(match &price.rate_card {
-            FrozenRateCardAny::V2(card) => card.effective_from,
-            FrozenRateCardAny::V3(card) => card.effective_from(),
-        }),
+        rate_card_effective_from: Some(price.rate_card.effective_from()),
         schedule_version_id: price.schedule().map(|value| value.version_id),
         selected_profile: Some(selected),
         adjustment_factor_ppm: factor,
-        valid_until: resolved
-            .valid_until
-            .into_iter()
-            .chain(profile_valid_until)
-            .min(),
-        tier_basis: profile
-            .tier_basis
-            .as_ref()
-            .map(|value| serde_json::to_value(value).expect("validated tier basis serializes")),
+        valid_until: resolved.valid_until,
+        tier_basis: (profile.tier_mode == TierModeV4::InputTotalTokens).then(|| {
+            serde_json::to_value(cyder_domain::usage::v2::TOKEN_INPUT_TOTAL).expect("typed key")
+        }),
         bands,
     })
 }
 
+#[cfg(test)]
 fn next_v2_profile_boundary(
     pricing: &cyder_domain::cost::rate_card::v2::ValidatedPricingPayloadV2,
     at: i64,
@@ -362,9 +340,8 @@ mod tests {
                 },
             },
             rating::{
-                v4::{FrozenPricingAdjustmentV2, FrozenRateCardV2},
-                v5::FrozenRateCardAny,
-                v6::FrozenValuationPrice,
+                v4::FrozenPricingAdjustmentV2,
+                v7::{FrozenRateCardV4, FrozenValuationPriceV2},
             },
         },
         model::BillingScene,
@@ -392,11 +369,12 @@ mod tests {
             },
             charge_trigger: None,
         };
-        let pricing = ValidatedPricingPayloadV2::try_new(
+        let pricing = cyder_domain::cost::rate_card::v4::ValidatedPricingPayloadV4::try_new(
             BillingScene::Conversation,
-            PricingPayloadV2 {
-                standard: Some(PriceProfileV2 {
-                    tier_basis: Some(TOKEN_INPUT_STANDARD),
+            None,
+            cyder_domain::cost::rate_card::v4::PricingPayloadV4 {
+                standard: Some(cyder_domain::cost::rate_card::v4::PriceProfileV4 {
+                    tier_mode: cyder_domain::cost::rate_card::v4::TierModeV4::InputTotalTokens,
                     base: PriceBandV2 {
                         min_basis_quantity: 0,
                         items: vec![item(1_000_000_000_000)],
@@ -410,18 +388,19 @@ mod tests {
             },
         )
         .unwrap();
-        let card = FrozenRateCardV2::try_new(
+        let card = FrozenRateCardV4::try_new(
             10,
             11,
             1,
-            1,
             CurrencyCode::parse("EUR").unwrap(),
             pricing,
+            None,
             BillingScene::Conversation,
+            5,
         )
         .unwrap();
-        let price = FrozenValuationPrice {
-            rate_card: FrozenRateCardAny::V2(card),
+        let price = FrozenValuationPriceV2 {
+            rate_card: card,
             adjustment: Some(FrozenPricingAdjustmentV2::try_new(30, 20, 900_000).unwrap()),
             dispatch_price_issues: vec![],
         };

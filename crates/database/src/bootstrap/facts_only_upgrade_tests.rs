@@ -16,7 +16,7 @@ const PREFIXES: &[MigrationState] = &[
 fn sqlite_empty_and_each_supported_prefix_upgrade_to_85_tables_and_restart_without_summary_reads() {
     let generator = IdGenerator::new(0);
     let mut empty = SqliteConnection::establish(":memory:").unwrap();
-    run_sqlite_migrations(&mut empty).unwrap();
+    run_sqlite_facts_only27_boundary_for_test(&mut empty, &generator).unwrap();
     facts_only::validate_sqlite(&mut empty).unwrap();
     for (i, state) in PREFIXES
         .iter()
@@ -36,13 +36,13 @@ fn sqlite_empty_and_each_supported_prefix_upgrade_to_85_tables_and_restart_witho
             sqlite_registered_versions(&mut connection).unwrap().len(),
             16 + i
         );
-        run_sqlite_migrations_with_generator(&mut connection, &generator).unwrap();
+        run_sqlite_facts_only27_boundary_for_test(&mut connection, &generator).unwrap();
         assert_eq!(
             sqlite_registered_versions(&mut connection).unwrap().len(),
             27
         );
         facts_only::validate_sqlite(&mut connection).unwrap();
-        run_sqlite_migrations_with_generator(&mut connection, &generator).unwrap();
+        run_sqlite_facts_only27_boundary_for_test(&mut connection, &generator).unwrap();
         facts_only::validate_sqlite(&mut connection).unwrap();
         validate_sqlite_foreign_keys(&mut connection).unwrap();
     }
@@ -60,7 +60,7 @@ fn sqlite_same_name_different_index_rolls_back_every_drop_and_migration_marker()
         connection
             .batch_execute(&format!("CREATE INDEX {name} ON {table}(id)"))
             .unwrap();
-        assert!(run_sqlite_migrations_with_generator(&mut connection, &generator).is_err());
+        assert!(run_sqlite_facts_only27_boundary_for_test(&mut connection, &generator).is_err());
         assert_eq!(
             sqlite_migration_state(&mut connection).unwrap(),
             MigrationState::Summary
@@ -72,7 +72,7 @@ fn sqlite_same_name_different_index_rolls_back_every_drop_and_migration_marker()
         connection
             .batch_execute(&format!("DROP INDEX {name}"))
             .unwrap();
-        run_sqlite_migrations_with_generator(&mut connection, &generator).unwrap();
+        run_sqlite_facts_only27_boundary_for_test(&mut connection, &generator).unwrap();
         facts_only::validate_sqlite(&mut connection).unwrap();
     }
 }
@@ -106,13 +106,13 @@ fn postgres17_empty_all_prefixes_index_collisions_and_restart() {
             .unwrap();
             assert_eq!(postgres_migration_state(&mut connection).unwrap(), state);
         }
-        run_postgres_migrations_with_generator(&mut connection, &generator).unwrap();
+        run_postgres_facts_only27_boundary_for_test(&mut connection, &generator).unwrap();
         assert_eq!(
             postgres_registered_versions(&mut connection).unwrap().len(),
             27
         );
         facts_only::validate_postgres(&mut connection).unwrap();
-        run_postgres_migrations_with_generator(&mut connection, &generator).unwrap();
+        run_postgres_facts_only27_boundary_for_test(&mut connection, &generator).unwrap();
     }
     for (name, table) in [
         ("idx_credit_transaction_account_time", "credit_transaction"),
@@ -129,7 +129,7 @@ fn postgres17_empty_all_prefixes_index_collisions_and_restart() {
         connection
             .batch_execute(&format!("CREATE INDEX {name} ON {table}(id)"))
             .unwrap();
-        assert!(run_postgres_migrations_with_generator(&mut connection, &generator).is_err());
+        assert!(run_postgres_facts_only27_boundary_for_test(&mut connection, &generator).is_err());
         assert_eq!(
             postgres_migration_state(&mut connection).unwrap(),
             MigrationState::Summary
@@ -141,7 +141,7 @@ fn postgres17_empty_all_prefixes_index_collisions_and_restart() {
         connection
             .batch_execute(&format!("DROP INDEX {name}"))
             .unwrap();
-        run_postgres_migrations_with_generator(&mut connection, &generator).unwrap();
+        run_postgres_facts_only27_boundary_for_test(&mut connection, &generator).unwrap();
         facts_only::validate_postgres(&mut connection).unwrap();
     }
 }

@@ -45,7 +45,7 @@ async fn sensitive_content_user(database: &TestDatabase, username: &str) -> i64 
         username: username.into(), nickname: username.into(), currency: AccountCurrency::Usd,
         opening_balance: cyder_domain::credit::ManagerAmountMicros::try_new(0).unwrap(),
         password_verifier: "$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00".into(),
-        credential_epoch: uuid::Uuid::new_v4().to_string(), now_ms: 1_800_000_000_000, now_sec: 1_800_000_000,
+        credential_epoch: uuid::Uuid::new_v4().to_string(), now_ms: 1_800_000_000_000,
     }).await.unwrap().user_id
 }
 async fn sensitive_content_save(
@@ -500,7 +500,7 @@ fn prepare_with_context(
     config: &SecretEncryptionConfig,
 ) -> Result<SecretPreparationSummary, SecretPreparationError> {
     let mut startup = context.startup_connection();
-    prepare_secrets_before_startup(config, &mut startup)
+    prepare_empty_provider_fixture(config, &mut startup)
 }
 
 fn downstream_cas_update_count(
@@ -570,11 +570,10 @@ async fn store_encrypted_secret(database: &DatabaseRuntime, id: i64, encrypted: 
 }
 
 async fn load_encrypted_secret(database: &DatabaseRuntime, id: i64) -> EncryptedSecret {
-    let row = cyder_database::api_key::ApiKeyRepository::get_stored_secret(database, id)
+    let envelope = cyder_database::test_support::load_key_cipher_envelope_for_fixture(database, id)
         .await
-        .expect("stored secret should load");
-    EncryptedSecret::from_stored_envelope(row.envelope)
-        .expect("stored secret should be structurally valid")
+        .unwrap();
+    EncryptedSecret::from_stored_envelope(envelope).unwrap()
 }
 
 fn encrypt_for(id: i64, service: &SecretEncryptionService, value: &str) -> EncryptedSecret {
@@ -682,15 +681,7 @@ async fn create_test_provider_secret(
             provider_id,
             credential_form: ChannelCredentialForm::ApiKey,
             description: Some("startup rotation".to_string()),
-            key_prefix: value.chars().take(4).collect(),
-            key_last4: value
-                .chars()
-                .rev()
-                .take(4)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect(),
+            key_mask: cyder_domain::credential_mask::provider_credential_mask(value),
             encrypted_secret: service
                 .encrypt_current(SecretDomain::ProviderApiKey(id), &plaintext)
                 .expect("provider secret should encrypt")
@@ -888,28 +879,47 @@ async fn startup_manager_totp_authenticates_current_and_rotates_previous_secret(
 async fn corrupt_manager_totp_is_preserved_while_other_secret_domains_prepare() {
     let context = TestDatabase::new_sqlite_default("manager-totp-startup-degraded.sqlite").await;
     let database = context.runtime();
-    create_manager_credential(&database).await;
+    user_login_fixture::install(
+        &context,
+        user_login_fixture::Case {
+            with_users: false,
+            initialized: true,
+            totp: user_login_fixture::TotpCase::Disabled,
+            admin_name_collision: false,
+        },
+    )
+    .await;
+    let mut startup = phase1_startup(&context);
+    #[derive(diesel::QueryableByName)]
+    struct AdminId {
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        id: i64,
+    }
+    let mut inspection =
+        cyder_database::test_support::SqliteFixtureConnection::connect(context.database_url())
+            .unwrap();
+    let admin_id = inspection
+        .get_result::<AdminId>("SELECT id FROM users WHERE role='admin'")
+        .unwrap()
+        .id;
     let current_service = service_for_key(KEY_A);
     let previous_service = service_for_key(KEY_B);
     let plaintext = SensitiveSecret::new("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ".to_string());
     let mut corrupt = current_service
-        .encrypt_current(SecretDomain::ManagerTotp(MANAGER_ID), &plaintext)
+        .encrypt_current(SecretDomain::UserTotp(admin_id), &plaintext)
         .expect("current manager TOTP should encrypt");
     corrupt.ciphertext[0] ^= 1;
-    store_manager_totp_secret(&database, &corrupt, 100, 200).await;
-    let corrupt_before = load_manager_totp_secret(&database).await;
+    let envelope = corrupt.to_stored_envelope();
+    let hex = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    inspection.batch_execute(&format!("INSERT INTO user_totp(user_id,secret_ciphertext,secret_nonce,secret_format_version,secret_key_fingerprint,last_accepted_step,enabled_at,binding_version) VALUES({admin_id},X'{}',X'{}',{},'{}',100,200,'USER_V1')", hex(envelope.ciphertext()), hex(envelope.nonce()), envelope.format_version(), envelope.key_fingerprint())).unwrap();
+    let corrupt_before = load_current_admin_totp(&context);
 
-    let downstream_id = create_test_api_key(&database, "manager-degraded-downstream").await;
-    store_encrypted_secret(
-        &database,
-        downstream_id,
-        &encrypt_for(
-            downstream_id,
-            &previous_service,
-            "rotatable-downstream-secret",
-        ),
-    )
-    .await;
+    let (_downstream_id, _) = create_current_downstream_secret(&database, &previous_service).await;
     let provider = create_test_provider(&database, 9_001).await;
     create_test_provider_secret(
         &database,
@@ -921,7 +931,7 @@ async fn corrupt_manager_totp_is_preserved_while_other_secret_domains_prepare() 
     .await;
 
     let config = rotation_config(DownstreamSecretMode::Recoverable);
-    let summary = prepare_with_context(&context, &config)
+    let summary = prepare_secrets_before_startup(&config, &mut startup)
         .expect("corrupt manager TOTP must not block other secret domains");
     assert_eq!(summary.downstream.rotated, 1);
     assert_eq!(summary.provider.current, 1);
@@ -933,7 +943,7 @@ async fn corrupt_manager_totp_is_preserved_while_other_secret_domains_prepare() 
         summary.manager_totp.failure,
         Some(ManagerTotpPreparationFailure::DecryptFailed)
     );
-    assert_eq!(load_manager_totp_secret(&database).await, corrupt_before);
+    assert_eq!(load_current_admin_totp(&context), corrupt_before);
     assert!(!config.has_previous_encryption_key());
 }
 
@@ -988,7 +998,11 @@ async fn unknown_key_and_invalid_plaintext_manager_totp_are_preserved() {
 
 #[tokio::test]
 async fn startup_preparation_authenticates_current_and_rotates_previous_provider_secrets() {
-    let context = TestDatabase::new_sqlite_default("provider-secret-startup-success.sqlite").await;
+    let context = TestDatabase::new_sqlite_phase1_for_test(
+        "provider-secret-startup-success.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     let database = context.runtime();
     let provider = create_test_provider(&database, 1_001).await;
     let current_service = service_for_key(KEY_A);
@@ -1015,8 +1029,8 @@ async fn startup_preparation_authenticates_current_and_rotates_previous_provider
         .expect("previous nonce should exist");
 
     let config = rotation_config(DownstreamSecretMode::OneTime);
-    let summary =
-        prepare_with_context(&context, &config).expect("valid provider secrets should prepare");
+    let summary = prepare_secrets_before_startup(&config, &mut phase1_startup(&context))
+        .expect("valid provider secrets should prepare");
     assert_eq!(summary.provider.current, 1);
     assert_eq!(summary.provider.rotated, 1);
     assert_eq!(summary.provider.unavailable_preserved, 0);
@@ -1054,13 +1068,16 @@ async fn startup_preparation_authenticates_current_and_rotates_previous_provider
 
 #[tokio::test]
 async fn provider_failure_rolls_back_downstream_rotation_and_preserves_previous_key_for_retry() {
-    let context = TestDatabase::new_sqlite_default("provider-secret-startup-rollback.sqlite").await;
+    let context = TestDatabase::new_sqlite_phase1_for_test(
+        "provider-secret-startup-rollback.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     let database = context.runtime();
     let previous_service = service_for_key(KEY_B);
     let current_service = service_for_key(KEY_A);
-    let downstream_id = create_test_api_key(&database, "rollback-with-provider").await;
-    let downstream_before = encrypt_for(downstream_id, &previous_service, "downstream-value");
-    store_encrypted_secret(&database, downstream_id, &downstream_before).await;
+    let (downstream_id, downstream_before) =
+        create_current_downstream_secret(&database, &previous_service).await;
     let provider = create_test_provider(&database, 2_001).await;
     create_test_provider_secret(
         &database,
@@ -1070,7 +1087,7 @@ async fn provider_failure_rolls_back_downstream_rotation_and_preserves_previous_
         "provider-value",
     )
     .await;
-    let mut startup = context.startup_connection();
+    let mut startup = phase1_startup(&context);
     context
         .execute_sqlite_batch("DROP TRIGGER trg_provider_credential_lifecycle;")
         .await
@@ -1120,7 +1137,7 @@ async fn assert_sqlite_provider_secret_failure(
     mutation_sql: &str,
     expected_reason: &str,
 ) {
-    let context = TestDatabase::new_sqlite_default(file_name).await;
+    let context = TestDatabase::new_sqlite_phase1_for_test(file_name, 1_700_000_000_000).await;
     let database = context.runtime();
     let provider = create_test_provider(&database, 3_001).await;
     let stored_service = service_for_key(stored_key);
@@ -1132,7 +1149,7 @@ async fn assert_sqlite_provider_secret_failure(
         "strict-provider-secret",
     )
     .await;
-    let mut startup = context.startup_connection();
+    let mut startup = phase1_startup(&context);
     if !mutation_sql.is_empty() {
         context
             .execute_sqlite_batch(format!(
@@ -1476,4 +1493,619 @@ async fn postgres_startup_rotation_reencrypts_previous_and_preserves_unknown() {
     drop(context);
 
     TestDatabase::reset_dedicated_postgres_schema(&database_url, POSTGRES_SMOKE_DATABASE);
+}
+
+async fn seed_phase1_provider_credential(
+    context: &TestDatabase,
+    provider_id: i64,
+    id: i64,
+    service: &SecretEncryptionService,
+    plaintext: &str,
+    is_enabled: bool,
+) -> cyder_domain::provider::ProviderCredentialMetadata {
+    let secret = SensitiveSecret::new(plaintext.to_string());
+    let encrypted = service
+        .encrypt_current(SecretDomain::ProviderApiKey(id), &secret)
+        .unwrap();
+    cyder_database::provider::ProviderCredentialRepository::create(
+        &context.runtime(),
+        &cyder_database::provider::NewProviderCredential {
+            id,
+            provider_id,
+            credential_form: ChannelCredentialForm::ApiKey,
+            description: Some("synthetic startup credential".into()),
+            key_mask: "migrated****display".into(),
+            encrypted_secret: encrypted.to_stored_envelope(),
+            secret_hmac: service
+                .provider_secret_fingerprint(provider_id, &secret)
+                .unwrap()
+                .as_str()
+                .into(),
+            is_enabled,
+            created_at: 1_700_000_000_000,
+            updated_at: 1_700_000_000_000,
+        },
+    )
+    .await
+    .unwrap()
+}
+
+fn phase1_startup(context: &TestDatabase) -> StartupDatabaseConnection {
+    StartupDatabaseConnection::establish_with_id_generator_and_currency(
+        context.database_url(),
+        std::time::Duration::from_secs(5),
+        context.runtime().id_generator().as_ref(),
+        AccountCurrency::Usd,
+    )
+    .unwrap()
+}
+
+fn phase1_provider_envelope(context: &TestDatabase, id: i64) -> StoredProviderSecretEnvelope {
+    with_startup_secret_transaction::<_, cyder_database::error::PersistenceError>(
+        &mut phase1_startup(context),
+        |store| {
+            let row = store
+                .load_provider_secrets()?
+                .into_iter()
+                .find(|row| row.id == id)
+                .unwrap();
+            let StoredProviderSecretEnvelopeState::Complete(secret) = row.secret else {
+                panic!("complete synthetic provider secret expected")
+            };
+            Ok(secret)
+        },
+    )
+    .unwrap()
+}
+
+async fn assert_phase1_provider_startup_preserves_business_state(context: TestDatabase) {
+    use cyder_database::provider::ProviderCredentialRepository as Credentials;
+    let runtime = context.runtime();
+    let provider = create_test_provider(&runtime, 31_001).await;
+    let current = service_for_key(KEY_A);
+    let previous = service_for_key(KEY_B);
+    let first = seed_phase1_provider_credential(
+        &context,
+        provider.id,
+        31_101,
+        &current,
+        "current synthetic provider secret",
+        true,
+    )
+    .await;
+    let disabled = seed_phase1_provider_credential(
+        &context,
+        provider.id,
+        31_102,
+        &previous,
+        "previous synthetic provider secret",
+        false,
+    )
+    .await;
+    seed_phase1_provider_credential(
+        &context,
+        provider.id,
+        31_103,
+        &previous,
+        "deleted synthetic provider secret",
+        true,
+    )
+    .await;
+    let deleted = Credentials::delete(&runtime, provider.id, 31_103, 1)
+        .await
+        .unwrap();
+    let previous_envelope = phase1_provider_envelope(&context, disabled.id);
+    let config = rotation_config(DownstreamSecretMode::OneTime);
+    let result = prepare_secrets_before_startup(&config, &mut phase1_startup(&context)).unwrap();
+    assert_eq!(result.provider.current, 1);
+    assert_eq!(result.provider.rotated, 1);
+    assert!(!config.has_previous_encryption_key());
+    assert_eq!(
+        Credentials::get(&runtime, provider.id, first.id)
+            .await
+            .unwrap(),
+        first
+    );
+    assert_eq!(
+        Credentials::get(&runtime, provider.id, disabled.id)
+            .await
+            .unwrap(),
+        disabled
+    );
+    assert_eq!(
+        Credentials::get_historical(&runtime, provider.id, deleted.id)
+            .await
+            .unwrap(),
+        deleted
+    );
+    let rotated = phase1_provider_envelope(&context, disabled.id);
+    assert_ne!(rotated.secret().nonce(), previous_envelope.secret().nonce());
+    assert_ne!(rotated.hmac(), previous_envelope.hmac());
+    let encrypted = EncryptedSecret::from_stored_envelope(rotated.secret().clone()).unwrap();
+    let plaintext = current
+        .decrypt_current(SecretDomain::ProviderApiKey(disabled.id), &encrypted)
+        .unwrap();
+    assert_eq!(plaintext.expose(), "previous synthetic provider secret");
+    assert_eq!(
+        rotated.hmac(),
+        current
+            .provider_secret_fingerprint(provider.id, &plaintext)
+            .unwrap()
+            .as_str()
+    );
+    assert!(
+        current
+            .decrypt_current(SecretDomain::ProviderApiKey(disabled.id + 1), &encrypted)
+            .is_err()
+    );
+    let again = prepare_secrets_before_startup(&config, &mut phase1_startup(&context)).unwrap();
+    assert_eq!(again.provider.current, 2);
+    assert_eq!(again.provider.rotated, 0);
+    assert_eq!(phase1_provider_envelope(&context, disabled.id), rotated);
+    runtime.close_and_drain().await;
+}
+
+async fn assert_phase1_provider_startup_rolls_back_on_corrupt_secret(context: TestDatabase) {
+    use cyder_database::provider::ProviderCredentialRepository as Credentials;
+    let runtime = context.runtime();
+    let provider = create_test_provider(&runtime, 32_001).await;
+    let previous = service_for_key(KEY_B);
+    let first = seed_phase1_provider_credential(
+        &context,
+        provider.id,
+        32_101,
+        &previous,
+        "first synthetic provider secret",
+        true,
+    )
+    .await;
+    let second = seed_phase1_provider_credential(
+        &context,
+        provider.id,
+        32_102,
+        &previous,
+        "second synthetic provider secret",
+        true,
+    )
+    .await;
+    ProviderApiKeyRepository::corrupt_secret_ciphertext_for_test(&runtime, provider.id, second.id)
+        .await
+        .unwrap();
+    let original = phase1_provider_envelope(&context, first.id);
+    let corrupt = phase1_provider_envelope(&context, second.id);
+    let config = rotation_config(DownstreamSecretMode::OneTime);
+    let error = prepare_secrets_before_startup(&config, &mut phase1_startup(&context)).unwrap_err();
+    assert!(matches!(
+        error,
+        SecretPreparationError::Provider {
+            id: 32_102,
+            provider_id: 32_001,
+            reason: "decrypt_failed"
+        }
+    ));
+    assert!(config.has_previous_encryption_key());
+    assert_eq!(phase1_provider_envelope(&context, first.id), original);
+    assert_eq!(phase1_provider_envelope(&context, second.id), corrupt);
+    assert_eq!(
+        Credentials::get(&runtime, provider.id, first.id)
+            .await
+            .unwrap(),
+        first
+    );
+    assert_eq!(
+        Credentials::get(&runtime, provider.id, second.id)
+            .await
+            .unwrap(),
+        second
+    );
+    runtime.close_and_drain().await;
+}
+
+#[tokio::test]
+async fn sqlite_phase1_provider_startup_preserves_business_state() {
+    assert_phase1_provider_startup_preserves_business_state(
+        TestDatabase::new_sqlite_phase1_for_test(
+            "phase1-provider-startup.sqlite",
+            1_700_000_000_000,
+        )
+        .await,
+    )
+    .await;
+}
+#[tokio::test]
+async fn sqlite_phase1_provider_startup_rolls_back_on_corrupt_secret() {
+    assert_phase1_provider_startup_rolls_back_on_corrupt_secret(
+        TestDatabase::new_sqlite_phase1_for_test(
+            "phase1-provider-startup-corrupt.sqlite",
+            1_700_000_000_000,
+        )
+        .await,
+    )
+    .await;
+}
+#[tokio::test]
+#[ignore = "requires dedicated loopback PostgreSQL17 cyder_database_refactor_phase1_test"]
+async fn postgres17_phase1_provider_startup_preserves_business_state() {
+    let url = env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    assert_phase1_provider_startup_preserves_business_state(
+        TestDatabase::new_postgres_phase1_for_test(&url, 1_700_000_000_000).await,
+    )
+    .await;
+}
+#[tokio::test]
+#[ignore = "requires dedicated loopback PostgreSQL17 cyder_database_refactor_phase1_test"]
+async fn postgres17_phase1_provider_startup_rolls_back_on_corrupt_secret() {
+    let url = env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    assert_phase1_provider_startup_rolls_back_on_corrupt_secret(
+        TestDatabase::new_postgres_phase1_for_test(&url, 1_700_000_000_000).await,
+    )
+    .await;
+}
+
+async fn create_current_downstream_secret(
+    database: &DatabaseRuntime,
+    encryption: &SecretEncryptionService,
+) -> (i64, EncryptedSecret) {
+    use cyder_database::user::{
+        CreateUserInput, CreateUserKeyInput, UserKeyRepository, UserRepository,
+    };
+    let now = 1_700_000_000_000;
+    let user = UserRepository::create_with_account(
+        database,
+        CreateUserInput {
+            username: "startup_secret_owner".into(),
+            nickname: "Secret Owner".into(),
+            currency: AccountCurrency::Usd,
+            opening_balance: cyder_domain::credit::ManagerAmountMicros::try_new(0).unwrap(),
+            created_at: now,
+        },
+    )
+    .await
+    .unwrap()
+    .user
+    .id();
+    let id = database.id_generator().generate_id();
+    let encrypted = encrypt_for(id, encryption, "downstream-value");
+    UserKeyRepository::issue(
+        database,
+        CreateUserKeyInput {
+            user_id: user,
+            name: "rollback-with-provider".into(),
+            description: None,
+            is_enabled: true,
+            expires_at: None,
+            created_at: now,
+        },
+        &ApiKeyIssuance::new(id, "downstream-value", Some(encrypted.to_stored_envelope())),
+    )
+    .await
+    .unwrap();
+    (id, encrypted)
+}
+
+#[tokio::test]
+async fn phase1_empty_provider_fixture_rejects_live_credentials_without_skipping_them() {
+    let db = TestDatabase::new_sqlite_phase1_for_test(
+        "phase1-empty-fixture-reject.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
+    let provider = create_test_provider(&db.runtime(), 33_001).await;
+    let previous = service_for_key(KEY_B);
+    seed_phase1_provider_credential(
+        &db,
+        provider.id,
+        33_101,
+        &previous,
+        "synthetic retained credential",
+        true,
+    )
+    .await;
+    let before = phase1_provider_envelope(&db, 33_101);
+    let config = rotation_config(DownstreamSecretMode::OneTime);
+    assert!(prepare_empty_provider_fixture(&config, &mut phase1_startup(&db)).is_err());
+    assert_eq!(phase1_provider_envelope(&db, 33_101), before);
+    assert!(config.has_previous_encryption_key());
+    db.runtime().close_and_drain().await;
+}
+
+fn load_current_admin_totp(context: &TestDatabase) -> EncryptedSecret {
+    let row = with_startup_secret_transaction::<_, ()>(&mut phase1_startup(context), |store| {
+        Ok(store.load_user_totp_secret()?.unwrap())
+    })
+    .unwrap();
+    let StoredSecretEnvelopeState::Complete(envelope) = row.secret else {
+        panic!("complete admin TOTP fixture expected")
+    };
+    EncryptedSecret::from_stored_envelope(envelope).unwrap()
+}
+
+async fn assert_phase1_all_user_totp_rotate_before_previous_key_removal(
+    db: TestDatabase,
+    corrupt_manager: bool,
+) {
+    use crate::service::auth::{AuthService, PasswordLoginResult, password::PasswordEngine};
+    use cyder_database::user_auth::{
+        BootstrapAdminInput, CompleteTotpSetupInput, CreateAuthenticatedUserInput, NewRecoveryCode,
+        NewUserSession, UserAuthRepository as Users, UserSecurityMutationInput,
+        UserTotpRepository as Totp,
+    };
+    use cyder_domain::{
+        credit::ManagerAmountMicros,
+        user::{ExpectedUserRevisions, UserRole},
+    };
+    db.upgrade_to_current_boundary_for_test().unwrap();
+    let now = chrono::Utc::now().timestamp_millis();
+    let password = "Phase1 all identity rotation password 123";
+    let verifier = PasswordEngine::new()
+        .hash(zeroize::Zeroizing::new(password.into()))
+        .await
+        .unwrap();
+    let session = || NewUserSession {
+        refresh_jti: uuid::Uuid::new_v4().to_string(),
+        signing_key_id: "phase1-totp-rotation".into(),
+        idle_expires_at: now + 3_600_000,
+        absolute_expires_at: now + 7_200_000,
+    };
+    let admin = Users::bootstrap_admin(
+        &db,
+        BootstrapAdminInput {
+            nickname: "Rotation admin".into(),
+            currency: AccountCurrency::Usd,
+            password_verifier: verifier.to_string(),
+            credential_epoch: uuid::Uuid::new_v4().to_string(),
+            now_ms: now,
+            session: session(),
+        },
+    )
+    .await
+    .unwrap();
+    let mut actors = vec![(admin.user_id, "admin".to_string(), UserRole::Admin)];
+    for (name, role) in [
+        ("rotate_manager", UserRole::Manager),
+        ("rotate_user", UserRole::User),
+    ] {
+        let user = Users::create_user(
+            &db,
+            CreateAuthenticatedUserInput {
+                username: name.into(),
+                nickname: name.into(),
+                currency: AccountCurrency::Usd,
+                opening_balance: ManagerAmountMicros::try_new(0).unwrap(),
+                password_verifier: verifier.to_string(),
+                credential_epoch: uuid::Uuid::new_v4().to_string(),
+                now_ms: now,
+            },
+        )
+        .await
+        .unwrap();
+        if role == UserRole::Manager {
+            Users::change_user_role(
+                &db,
+                UserSecurityMutationInput {
+                    user_id: user.user_id,
+                    expected: ExpectedUserRevisions {
+                        revision: 0,
+                        credential_revision: 1,
+                    },
+                    new_epoch: uuid::Uuid::new_v4().to_string(),
+                    now_ms: now,
+                },
+                role,
+            )
+            .await
+            .unwrap();
+        }
+        actors.push((user.user_id, name.into(), role));
+    }
+    let old = service_for_key(KEY_B);
+    let secrets = [
+        "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+        "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
+        "MFRGGZDFMZTWQ2LKNFZWY3DPEHPK3PXP",
+    ]
+    .map(|value| SensitiveSecret::new(value.into()));
+    let mut corrupt_before = None;
+    let mut before = Vec::new();
+    for (index, (id, _, role)) in actors.iter().enumerate() {
+        let secret = &secrets[index];
+        let credential = Users::load(&db, *id).await.unwrap();
+        let mut encrypted = old
+            .encrypt_current(SecretDomain::UserTotp(*id), &secret)
+            .unwrap();
+        if corrupt_manager && *role == UserRole::Manager {
+            encrypted.ciphertext[0] ^= 1;
+        }
+        Totp::complete_setup(
+            &db,
+            CompleteTotpSetupInput {
+                user_id: *id,
+                expected_epoch: credential.credential_epoch().into(),
+                expected_step: None,
+                current_session_id: None,
+                new_epoch: uuid::Uuid::new_v4().to_string(),
+                secret_ciphertext: encrypted.ciphertext().to_vec(),
+                secret_nonce: encrypted.nonce().to_vec(),
+                secret_format_version: encrypted.format_version(),
+                secret_key_fingerprint: encrypted.key_fingerprint().as_str().into(),
+                accepted_step: now / 30_000 - 2,
+                recovery_codes: (0..10)
+                    .map(|n| NewRecoveryCode {
+                        code_id: format!("A{n:03}"),
+                        code_verifier: verifier.to_string(),
+                    })
+                    .collect(),
+                now_ms: now,
+                session: session(),
+            },
+        )
+        .await
+        .unwrap();
+        let stored = Totp::load_enabled(&db, *id).await.unwrap().unwrap();
+        if corrupt_manager && *role == UserRole::Manager {
+            corrupt_before = Some(stored.clone());
+        }
+        before.push((
+            stored.user_id,
+            stored.last_accepted_step,
+            stored.enabled_at,
+            stored.binding_version,
+        ));
+    }
+    let mut expected_ids = actors.iter().map(|actor| actor.0).collect::<Vec<_>>();
+    expected_ids.sort_unstable();
+    let scanned = with_startup_secret_transaction::<_, ()>(&mut phase1_startup(&db), |store| {
+        assert!(store.load_user_totp_secrets_after(0, 65).is_err());
+        let mut after = 0;
+        let mut ids = Vec::new();
+        loop {
+            let page = store.load_user_totp_secrets_after(after, 1)?;
+            assert!(page.len() <= 1);
+            let Some(row) = page.first() else { break };
+            after = row.user_id;
+            ids.push(after);
+        }
+        Ok(ids)
+    })
+    .unwrap();
+    assert_eq!(
+        scanned, expected_ids,
+        "bounded cursor visits every identity exactly once"
+    );
+    let config = rotation_config(DownstreamSecretMode::OneTime);
+    let mut startup = phase1_startup(&db);
+    let result = prepare_secrets_before_startup(&config, &mut startup).unwrap();
+    assert_eq!(
+        result.manager_totp.state,
+        if corrupt_manager {
+            ManagerTotpPreparationState::UnavailablePreserved
+        } else {
+            ManagerTotpPreparationState::Rotated
+        }
+    );
+    assert!(!config.has_previous_encryption_key());
+    let current = Arc::new(SecretEncryptionService::from_config(&config));
+    let auth = AuthService::new_candidate(
+        db.runtime(),
+        AccountCurrency::Usd,
+        Arc::new(|_| Box::pin(async { Ok(()) })),
+        b"phase1-test-jwt-secret-at-least-32-bytes",
+        current.clone(),
+    );
+    let source = "127.0.0.1".parse().unwrap();
+    for (index, ((id, name, role), metadata)) in actors.iter().zip(before).enumerate() {
+        let secret = &secrets[index];
+        let stored = Totp::load_enabled(&db, *id).await.unwrap().unwrap();
+        assert_eq!(
+            (
+                stored.user_id,
+                stored.last_accepted_step,
+                stored.enabled_at,
+                stored.binding_version.clone()
+            ),
+            metadata
+        );
+        if corrupt_manager && *role == UserRole::Manager {
+            assert_eq!(
+                &stored,
+                corrupt_before.as_ref().unwrap(),
+                "bad nonadmin ciphertext must be retained unchanged"
+            );
+            let PasswordLoginResult::SecondFactorRequired(challenge) = auth
+                .login_user_password(source, name, password)
+                .await
+                .unwrap()
+            else {
+                panic!("stored TOTP remains bound")
+            };
+            let code = cyder_domain::auth::generate_manager_totp_code(
+                secret.expose(),
+                chrono::Utc::now().timestamp(),
+            )
+            .unwrap();
+            assert!(matches!(
+                auth.verify_user_totp_challenge(source, challenge.challenge, &code)
+                    .await,
+                Err(crate::service::auth::UserSessionError::Unavailable)
+            ));
+            continue;
+        }
+        assert_eq!(
+            stored.secret_key_fingerprint,
+            current.current_fingerprint().unwrap().as_str(),
+            "every retained identity must rotate: {role:?}"
+        );
+        let encrypted = EncryptedSecret::from_parts(
+            stored.secret_ciphertext,
+            stored.secret_nonce,
+            stored.secret_format_version,
+            stored.secret_key_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(
+            current
+                .decrypt_current(SecretDomain::UserTotp(*id), &encrypted)
+                .unwrap()
+                .expose(),
+            secret.expose()
+        );
+        let PasswordLoginResult::SecondFactorRequired(challenge) = auth
+            .login_user_password(source, name, password)
+            .await
+            .unwrap()
+        else {
+            panic!("TOTP required for {role:?}")
+        };
+        let code = cyder_domain::auth::generate_manager_totp_code(
+            secret.expose(),
+            chrono::Utc::now().timestamp(),
+        )
+        .unwrap();
+        let tokens = auth
+            .verify_user_totp_challenge(source, challenge.challenge, &code)
+            .await
+            .unwrap();
+        assert!(!tokens.access_token.is_empty());
+    }
+    assert_eq!(
+        prepare_secrets_before_startup(&config, &mut startup)
+            .unwrap()
+            .manager_totp
+            .state,
+        if corrupt_manager {
+            ManagerTotpPreparationState::UnavailablePreserved
+        } else {
+            ManagerTotpPreparationState::Current
+        }
+    );
+    db.runtime().close_and_drain().await;
+}
+
+#[tokio::test]
+async fn phase1_all_user_totp_rotate_before_previous_key_removal_sqlite() {
+    let db = TestDatabase::new_sqlite_default("phase1-all-identity-totp-rotation.sqlite").await;
+    assert_phase1_all_user_totp_rotate_before_previous_key_removal(db, false).await;
+}
+
+#[tokio::test]
+#[ignore = "dedicated loopback PG17 cyder_database_refactor_phase1_test"]
+async fn postgres17_phase1_all_user_totp_rotate_before_previous_key_removal() {
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    TestDatabase::validate_phase1_postgres_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        "cyder_database_refactor_phase1_test",
+        "postgres",
+    );
+    assert_phase1_all_user_totp_rotate_before_previous_key_removal(
+        TestDatabase::new_postgres(&url).await,
+        false,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn phase1_corrupt_nonadmin_totp_preserves_failure_and_prepares_other_users() {
+    let db = TestDatabase::new_sqlite_default("phase1-corrupt-nonadmin-totp.sqlite").await;
+    assert_phase1_all_user_totp_rotate_before_previous_key_removal(db, true).await;
 }

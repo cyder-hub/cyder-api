@@ -530,7 +530,7 @@ const server = createServer(async (req, res) => {
     return;
   }
   if (path === "/api/admin/request-evidence/runtime") {
-    return json(res, 200, { evidence_schema_version: 17, lifecycle: "OPEN", accepting: true, degraded: false });
+    return json(res, 200, { evidence_schema_version: 21, lifecycle: "OPEN", accepting: true, degraded: false });
   }
   if (path.startsWith("/api/")) return json(res, 200, []);
 

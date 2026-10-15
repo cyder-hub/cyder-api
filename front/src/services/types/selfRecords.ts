@@ -23,6 +23,7 @@ export interface SelfRecordSummary {
   request_id: string;
   received_at: number;
   key_name: string;
+  key_mask: string;
   requested_model_name: string;
   model_id: number | null;
   physical_model_name: string | null;

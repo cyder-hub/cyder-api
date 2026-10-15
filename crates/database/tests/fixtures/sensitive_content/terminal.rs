@@ -4,7 +4,7 @@ mod transition;
 use super::{previous::foundation, rows, start};
 use cyder_database::{
     TestDatabase,
-    catalog_v2::CatalogV2Repository,
+    catalog_v2::accounting_historical::SourceAccountingRepository as CatalogV2Repository,
     runtime::DatabaseBackendKind,
     sensitive_content::{PreparedSensitiveContentSummaryV1, SensitiveSummaryRepository},
     terminal_v20::{
@@ -82,6 +82,16 @@ pub async fn assert_terminal(database: &TestDatabase, present_first: bool) {
         failure_reason: None,
         rules: vec![],
     };
+    let mut facts = facts;
+    facts.candidates = 1;
+    facts.rules = vec![cyder_domain::sensitive_content::RuleSummary {
+        rule_id: cyder_domain::sensitive_content::RuleId::Preset(
+            cyder_domain::sensitive_content::PresetId::PrivateKey,
+        ),
+        action: cyder_domain::sensitive_content::RuleAction::Replace,
+        candidates: 1,
+        replacements: 0,
+    }];
     let summary = SensitiveContentSummaryV1::try_new(facts.clone()).unwrap();
     let prepared = PreparedSensitiveContentSummaryV1::try_new(&summary).unwrap();
     let plain = TerminalRequestInputV20 {

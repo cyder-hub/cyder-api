@@ -146,7 +146,7 @@ async fn verify(db: &TestDatabase) {
     let names = kept.keys().cloned().collect::<Vec<_>>();
     let ddl = catalog(db, &names);
     let finance = fixture::baseline::accounting::snapshot::finance(db);
-    let probe = db.restart_statistics_schema_for_test().unwrap();
+    let probe = db.restart_facts_only27_schema_for_test().unwrap();
     assert_eq!(probe.source_scan_queries, 0);
     assert_eq!(probe.control_reads, 0);
     assert_eq!(probe.shard_reads, 0);
@@ -172,7 +172,7 @@ async fn verify(db: &TestDatabase) {
     );
     assert_eq!(versions.len(), 27);
     assert_eq!(versions.last().unwrap(), "20261012090000");
-    let second = db.restart_statistics_schema_for_test().unwrap();
+    let second = db.restart_facts_only27_schema_for_test().unwrap();
     assert_eq!(
         second.source_scan_queries
             + second.control_reads

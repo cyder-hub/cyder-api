@@ -16,7 +16,7 @@ fn actor(
             nickname: "not copied".into(),
             role,
             session_id: 9,
-            session_version: 1,
+
             credential_epoch: uuid::Uuid::new_v4().to_string(),
         },
         permission,

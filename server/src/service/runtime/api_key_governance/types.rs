@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 
 use crate::service::app_state::AppStoreError;
-use crate::service::cache::types::CacheApiKey;
+use crate::service::cache::types::HistoricalCacheApiKey as CacheApiKey;
 use cyder_domain::api_key::{
     ApiKeyGovernanceAdmissionError, ApiKeyGovernancePolicy, ApiKeyGovernanceSnapshot,
     ApiKeyRequestLease, ApiKeyRollupBaseline,

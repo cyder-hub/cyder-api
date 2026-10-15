@@ -342,7 +342,7 @@ fn availability_invariant_error(
     crate::error_event!(
         "proxy.logical_model_availability_invariant_failed",
         logical_model_id = logical_model.id,
-        logical_model_version_no = logical_model.revision,
+        logical_model_version_id = logical_model.version_id,
         invariant = error.to_string(),
     );
     ExecutionPlanBuildError::TargetInvariant(

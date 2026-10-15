@@ -5,6 +5,9 @@ mod credential;
 mod entity;
 mod versioned;
 
-pub use credential::ProviderCredentialSummary;
+pub use credential::{
+    FrozenProviderCredentialSource, HistoricalProviderCredentialSummary,
+    ProviderCredentialMetadata, ProviderCredentialSummary,
+};
 pub use entity::{Provider, ProviderAggregate, ProviderSummaryItem};
 pub use versioned::*;

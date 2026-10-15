@@ -49,17 +49,14 @@ export function getDefaultUserGroup(signal?: AbortSignal): Promise<DefaultUserGr
   return request.get(`${GROUPS}/default`, { signal });
 }
 
-export function setDefaultUserGroup(accessRevision: number, groupId: number | null): Promise<DefaultUserGroupPolicy> {
-  return request.put(`${GROUPS}/default`, { expected_access_revision: accessRevision, group_id: groupId });
+export function setDefaultUserGroup(revision: number, groupId: number | null): Promise<DefaultUserGroupPolicy> {
+  return request.put(`${GROUPS}/default`, { expected_revision: revision, group_id: groupId });
 }
 
 export function getUserGroupMembership(userId: number, signal?: AbortSignal): Promise<UserGroupMembership> {
   return request.get(`/api/admin/user/${userId}/groups`, { signal });
 }
 
-export function replaceUserGroupMembership(userId: number, accessRevision: number, groupIds: number[]): Promise<UserGroupMembership> {
-  return request.put(`/api/admin/user/${userId}/groups`, {
-    expected_access_revision: accessRevision,
-    group_ids: groupIds,
-  });
+export function patchUserGroupMembership(userId: number, addGroupIds: number[], removeGroupIds: number[]): Promise<UserGroupMembership> {
+  return request.patch(`/api/admin/user/${userId}/groups`, { add_group_ids: addGroupIds, remove_group_ids: removeGroupIds });
 }

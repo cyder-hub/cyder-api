@@ -44,7 +44,7 @@ async fn r105_r109_xai_image_tool_keeps_local_component_but_sends_no_tool_model(
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["output"][0]["type"], "image_generation_call");
         fixture
-            .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
         fixture.app_state.flush_request_records().await;
         let record = QueryV2Repository::get_request(fixture.database(), request_id)
@@ -330,7 +330,7 @@ async fn r105_r109_xai_image_tool_multiple_calls_and_no_call_have_distinct_facts
         })).await;
         assert_eq!(consume(response).await.0, StatusCode::OK);
         fixture
-            .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
         fixture.app_state.flush_request_records().await;
         let record = QueryV2Repository::get_request(fixture.database(), request_id)
@@ -418,7 +418,7 @@ async fn r105_r109_xai_image_tool_stream_deduplicates_final_and_records_failed_t
         String::from_utf8_lossy(&bytes)
     );
     fixture
-        .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     fixture.app_state.flush_request_records().await;
     let record = QueryV2Repository::get_request(fixture.database(), request_id)
@@ -480,7 +480,7 @@ async fn r105_r109_xai_image_tool_failed_stream_preserves_dispatch_without_final
     assert!(String::from_utf8_lossy(&bytes).contains("response.failed"));
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v20(&request_id, "CONVERSATION", "ERROR", true)
+        .assert_v21(&request_id, "CONVERSATION", "ERROR", true)
         .await;
     fixture.app_state.flush_request_records().await;
     let record = QueryV2Repository::get_request(fixture.database(), request_id)
@@ -524,7 +524,7 @@ async fn r105_r109_xai_image_tool_client_cancel_keeps_frozen_dispatch_identity()
     assert_eq!(response.status(), StatusCode::OK);
     drop(response);
     fixture
-        .assert_v20(&request_id, "CONVERSATION", "CANCELLED", true)
+        .assert_v21(&request_id, "CONVERSATION", "CANCELLED", true)
         .await;
     fixture.app_state.flush_request_records().await;
     let record = QueryV2Repository::get_request(fixture.database(), request_id)
@@ -589,7 +589,7 @@ async fn r105_r109_xai_image_tool_unusable_final_payload_fails_after_one_dispatc
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v20(&request_id, "CONVERSATION", "ERROR", true)
+        .assert_v21(&request_id, "CONVERSATION", "ERROR", true)
         .await;
     fixture.app_state.flush_request_records().await;
     let record = QueryV2Repository::get_request(fixture.database(), request_id)

@@ -23,16 +23,41 @@ async fn rejected_version_count(database: &crate::TestDatabase) -> i64 {
 }
 
 async fn database(name: &str) -> crate::TestDatabase {
-    let database = crate::TestDatabase::new_sqlite_default(name).await;
-    let graph = include_str!("../../../tests/fixtures/channel_schema/config_graph.sql")
-        .replace("{{TRUE}}", "1")
-        .replace("{{FALSE}}", "0")
-        .replace("{{BLOB8}}", "zeroblob(8)")
-        .replace("{{BLOB32}}", "zeroblob(32)");
-    database
-        .execute_batch(format!("BEGIN;{graph}COMMIT;"))
-        .await
-        .unwrap();
+    let database = crate::TestDatabase::new_sqlite_phase1_for_test(name, 1_700_000_000_000).await;
+    for (provider_id, model_id) in [(1, 2), (6, 7)] {
+        super::super::tests::seed_provider(&database, provider_id).await;
+        use cyder_domain::model::{
+            CapabilityModelRoot, CapabilityModelVersion, ModelCapability, ModelCapabilitySet,
+            VersionedCapabilityModel,
+        };
+        let model = VersionedCapabilityModel {
+            root: CapabilityModelRoot {
+                id: model_id,
+                provider_id,
+                current_version_id: model_id + 30_000,
+                current_public_name: format!("Model {model_id}"),
+                revision: 0,
+                deleted_at: None,
+                created_at: 2,
+                updated_at: 2,
+            },
+            current: CapabilityModelVersion {
+                id: model_id + 30_000,
+                model_id,
+                provider_id,
+                public_name: format!("Model {model_id}"),
+                upstream_model_name: format!("upstream-{model_id}"),
+                is_enabled: true,
+                direct_access_enabled: true,
+                capabilities: ModelCapabilitySet::from_array([ModelCapability::Conversation]),
+                default_image_tool_model_id: None,
+                created_at: 2,
+            },
+        };
+        crate::catalog_v2::CatalogV2Repository::insert_model(&database, model)
+            .await
+            .unwrap();
+    }
     database
 }
 
@@ -59,7 +84,6 @@ fn aggregate(
         current: RequestPatchVariantVersion {
             id: version_id,
             variant_id: id,
-            version_no: 1,
             suffix: Some("quiet".into()),
             is_enabled: false,
             expose_in_models: false,

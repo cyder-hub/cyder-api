@@ -57,6 +57,8 @@ mod fx_rate;
 mod logical_model;
 mod model;
 mod model_diagnostics;
+#[cfg(test)]
+pub(crate) use model_diagnostics::router_for_current_compat_test;
 mod operation_audit;
 mod operations;
 mod performance;

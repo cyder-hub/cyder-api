@@ -141,6 +141,11 @@ async fn four_accounting_modes_share_single_validation_preserve_binding_and_do_n
     )
     .await
     .unwrap();
+    assert_eq!(
+        before.subtotal_after_adjustment_picos.as_deref(),
+        Some("10")
+    );
+    let mut seen_versions = std::collections::BTreeSet::from([31]);
     let mut revision = 0;
     for mode in AccountingMode::ALL {
         let request = accounting(
@@ -170,7 +175,8 @@ async fn four_accounting_modes_share_single_validation_preserve_binding_and_do_n
             .unwrap();
         assert_eq!(profiles.len(), 1);
         assert_eq!(profiles[0].root.revision, revision);
-        assert_eq!(profiles[0].current.version_no, revision + 1);
+        assert_eq!(profiles[0].root.current_version_id, profiles[0].current.id);
+        assert!(seen_versions.insert(profiles[0].current.id));
         assert_eq!(profiles[0].current.rate_card_id, Some(200));
         assert_eq!(profiles[0].current.accounting_mode, mode);
         let mut input = crate::service::price_simulation::tests::model_request(10);
@@ -301,15 +307,17 @@ async fn missing_card_scene_or_profile_and_changed_model_are_explicit_failures()
             .unwrap(),
         saved
     );
-    // Append at the historical persistence boundary, retaining immutable rows.
+    // Current rejects wallet-without-card storage; valid non-wallet changes remain append-only.
     let now = chrono::Utc::now().timestamp_millis();
+    let invalid_id = state.database().id_generator().generate_id();
+    assert!(db.execute_batch(format!("INSERT INTO model_billing_profile_version(id,profile_id,model_id,accounting_mode,rate_card_id,created_at) VALUES({invalid_id},{},{},'WALLET_ONLY',NULL,{now})",saved[0].root.id,ids[0])).await.is_err());
     let plan = saved[0]
         .plan_update(
             0,
             state.database().id_generator().generate_id(),
             now,
             ModelAccountingProfileDraft {
-                accounting_mode: AccountingMode::WalletOnly,
+                accounting_mode: AccountingMode::ValuationOnly,
                 rate_card_id: None,
             },
         )
@@ -330,7 +338,7 @@ async fn missing_card_scene_or_profile_and_changed_model_are_explicit_failures()
             0,
             1,
             "CONVERSATION",
-            json!({"wallet_debit_enabled":false}),
+            json!({"cost_included":true}),
         ))
         .await
         .unwrap();
@@ -340,7 +348,7 @@ async fn missing_card_scene_or_profile_and_changed_model_are_explicit_failures()
         .unwrap()
         .root
         .provider_id;
-    db.execute_batch(format!("BEGIN; INSERT INTO model(id,provider_id,current_version_id,current_public_name,revision,created_at,updated_at) VALUES(100,{provider_id},101,'Missing Profile',0,1,1); INSERT INTO model_version(id,model_id,provider_id,version_no,public_name,upstream_model_name,is_enabled,direct_access_enabled,created_at) VALUES(101,100,{provider_id},1,'Missing Profile','missing',TRUE,TRUE,1); INSERT INTO model_version_capability(model_version_id,capability) VALUES(101,'CONVERSATION'); COMMIT;")).await.unwrap();
+    db.execute_batch(format!("BEGIN; INSERT INTO model(id,provider_id,current_version_id,current_public_name,revision,created_at,updated_at) VALUES(100,{provider_id},101,'Missing Profile',0,1,1); INSERT INTO model_version_capability(model_version_id,capability) VALUES(101,'CONVERSATION'); INSERT INTO model_version(id,model_id,provider_id,public_name,upstream_model_name,is_enabled,direct_access_enabled,created_at) VALUES(101,100,{provider_id},'Missing Profile','missing',TRUE,TRUE,1); COMMIT;")).await.unwrap();
     let result = service
         .apply_batch(accounting(
             100,

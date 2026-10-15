@@ -7,6 +7,7 @@ mod lifecycle;
 mod types;
 pub mod v2;
 pub mod v3;
+pub mod v4;
 
 pub use currency::{
     ACTIVE_CURRENCY_CODES, CURRENCY_REGISTRY_PUBLISHED_AT, CURRENCY_REGISTRY_SNAPSHOT_AT,

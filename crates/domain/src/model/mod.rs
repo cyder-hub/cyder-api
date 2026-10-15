@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 
 mod accounting;
+#[cfg(any(test, feature = "test-support"))]
+pub mod accounting_historical;
 mod contracts;
 mod planner;
 

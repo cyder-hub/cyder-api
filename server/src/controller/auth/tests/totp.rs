@@ -421,8 +421,7 @@ async fn auth_http_password_reauth_contract_tracks_access_state() {
                 .user
                 .search_users(cyder_database::user::UserSearch {
                     name: Some("password_reauth_user".to_owned()),
-                    key_prefix: None,
-                    key_last4: None,
+                    key_mask: None,
                     limit: 10,
                     offset: 0,
                 })

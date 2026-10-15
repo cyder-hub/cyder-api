@@ -136,9 +136,9 @@ test("preview is read-only and persistence always rebuilds and validates the dra
     read("../src/pages/rate-card/RateCardNewPage.vue"),
     read("../src/pages/rate-card/components/RateCardVersionPreview.vue"),
   ]);
-  assert.match(edit, /buildPricingV3Payload/);
+  assert.match(edit, /buildPricingV4Payload/);
   assert.match(edit, /createRateCardVersion/);
-  assert.match(create, /buildPricingV3Payload/);
+  assert.match(create, /buildPricingV4Payload/);
   assert.match(create, /createRateCard/);
   assert.match(preview, /Read-only|previewExact/);
   assert.doesNotMatch(
@@ -173,4 +173,19 @@ test("Rate Card pricing quantity is fixed text and previews render the read-only
   assert.match(preview, /RateCardPriceMatrix/);
   assert.match(matrix, /quantityText\(row\.id, row\.item\.unit_price\.pricing_quantity\)/);
   assert.match(matrix, /rateCardEditPage\.editor\.alternateAmount/);
+});
+
+
+test("Current preview shares V4 prices and the separate calendar binding with save", async () => {
+  const [create, edit, preview, current, common] = await Promise.all([
+    readFile(new URL("../src/pages/rate-card/RateCardNewPage.vue", import.meta.url), "utf8"),
+    readFile(new URL("../src/pages/rate-card/RateCardEditPage.vue", import.meta.url), "utf8"),
+    readFile(new URL("../src/pages/rate-card/components/RateCardVersionPreview.vue", import.meta.url), "utf8"),
+    readFile(new URL("../src/pages/rate-card/composables/pricingProfileV4Editor.ts", import.meta.url), "utf8"),
+    readFile(new URL("../src/pages/rate-card/composables/pricingProfileEditor.ts", import.meta.url), "utf8"),
+  ]);
+  assert.match(create, /:schedule-id="previewPricing.scheduleId"/);
+  assert.match(edit, /:schedule-id="editor\?\.mode === 'SCHEDULED' \? editor.scheduleId : null"/);
+  assert.match(preview, /pricing\?: PricingPayloadV4/);
+  assert.doesNotMatch(create + edit + current + common, /buildPricingV3|migratedFromLegacySchedule|splitCrossMidnightWindow|function buildPricingPayload/);
 });

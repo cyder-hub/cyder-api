@@ -18,6 +18,7 @@ pub(crate) const PROVIDER_BALANCE_BODY_LIMIT_BYTES: usize = 64 * 1024;
 pub(crate) struct ProviderBalanceService {
     semaphore: Arc<Semaphore>,
     key_timeout: Duration,
+    transport: Arc<dyn BalanceHttpTransport>,
 }
 
 impl ProviderBalanceService {
@@ -25,6 +26,7 @@ impl ProviderBalanceService {
         Self {
             semaphore: Arc::new(Semaphore::new(PROVIDER_BALANCE_MAX_CONCURRENCY)),
             key_timeout: PROVIDER_BALANCE_KEY_TIMEOUT,
+            transport: Arc::new(FixedBalanceHttpTransport),
         }
     }
 
@@ -35,6 +37,7 @@ impl ProviderBalanceService {
         Self {
             semaphore: Arc::new(Semaphore::new(max_concurrency)),
             key_timeout,
+            transport: Arc::new(FixedBalanceHttpTransport),
         }
     }
 
@@ -46,3 +49,27 @@ impl ProviderBalanceService {
 
 #[cfg(test)]
 mod tests;
+
+#[async_trait::async_trait]
+trait BalanceHttpTransport: Send + Sync {
+    async fn send(
+        &self,
+        client: &reqwest::Client,
+        strategy: cyder_domain::provider::balance::ProviderBalanceStrategy,
+        headers: reqwest::header::HeaderMap,
+    ) -> Result<reqwest::Response, reqwest::Error>;
+}
+
+struct FixedBalanceHttpTransport;
+
+#[async_trait::async_trait]
+impl BalanceHttpTransport for FixedBalanceHttpTransport {
+    async fn send(
+        &self,
+        client: &reqwest::Client,
+        strategy: cyder_domain::provider::balance::ProviderBalanceStrategy,
+        headers: reqwest::header::HeaderMap,
+    ) -> Result<reqwest::Response, reqwest::Error> {
+        client.get(strategy.url()).headers(headers).send().await
+    }
+}

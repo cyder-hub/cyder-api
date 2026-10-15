@@ -27,11 +27,9 @@ import type {
   ChannelDefinition,
   ChannelSwitchPreview,
   ChannelType,
-  ProviderBalanceQueryOptions,
 } from "@/services/types";
 import type { EditingProviderData } from "../types";
 import type { ProviderDraftChannel } from "../composables/useProviderCheck";
-import ProviderBalanceQueryForm from "./ProviderBalanceQueryForm.vue";
 import ProviderChannelConfigFields from "./ProviderChannelConfigFields.vue";
 import {
   buildChannelConfig,
@@ -45,13 +43,11 @@ import {
 import {
   activateProviderChannelDraft,
   beginProviderChannelPreview,
-  buildProviderBalanceQueryMutation,
   buildProviderBootstrapPayload,
   buildProviderBootstrapPreview,
   buildProviderUpdatePayload,
   clearProviderChannelDraftSession,
   commitProviderChannelPreview,
-  createProviderBalanceQueryFormState,
   createProviderBootstrapFormState,
   createProviderChannelDraftSession,
   hydrateEditingProviderDataFromBootstrap,
@@ -62,11 +58,7 @@ import {
   providerUpdateErrorMessage,
   providerCommittedReceipt,
   rebaseEditingProviderDataFromProvider,
-  rebaseProviderBalanceQueryFormState,
-  resetProviderBalanceQueryFormState,
   syncProviderBootstrapFormState,
-  validateProviderBalanceQueryFormState,
-  type ProviderBalanceQueryValidationIssue,
 } from "../composables/providerEditState";
 
 const providerApiKeyModes = ["QUEUE", "RANDOM"] as const;
@@ -99,17 +91,8 @@ const channelSwitchPreview = ref<ChannelSwitchPreview | null>(null);
 const channelSwitchPreviewError = ref<string | null>(null);
 const channelConflictNotice = ref<string | null>(null);
 const channelSwitchPreviewLoading = ref(false);
-const balanceQueryState = reactive(
-  createProviderBalanceQueryFormState(editingData.value.balance_query_config),
-);
-const balanceQueryOptions = ref<ProviderBalanceQueryOptions | null>(null);
-const balanceQueryOptionsLoading = ref(false);
-const balanceQueryOptionsError = ref(false);
-const balanceQueryValidationIssue = ref<ProviderBalanceQueryValidationIssue | null>(null);
-const balanceQueryBackendError = ref<string | null>(null);
 const isSubmitting = ref(false);
 const pendingAction = ref<"save" | "test" | null>(null);
-let balanceOptionsRequestEpoch = 0;
 
 const definitions = computed(() => definitionStore.definitions);
 const selectedDefinition = computed(() => requireDefinition(quickStart.channel_type));
@@ -269,56 +252,7 @@ function resetChannelDraft(): void {
   invalidateChannelPreview();
 }
 
-watch(
-  () => [
-    balanceQueryState.enabled,
-    balanceQueryState.url,
-    balanceQueryState.auth_type,
-    balanceQueryState.currency,
-    balanceQueryState.use_proxy,
-    balanceQueryState.expression,
-  ],
-  () => {
-    balanceQueryValidationIssue.value = null;
-    balanceQueryBackendError.value = null;
-  },
-);
-
-async function loadBalanceQueryOptions(): Promise<void> {
-  if (!editingData.value.id || balanceQueryOptionsLoading.value) return;
-  const requestEpoch = ++balanceOptionsRequestEpoch;
-  balanceQueryOptionsLoading.value = true;
-  balanceQueryOptionsError.value = false;
-  try {
-    const options = await providerService.getProviderBalanceQueryOptions();
-    if (requestEpoch === balanceOptionsRequestEpoch) balanceQueryOptions.value = options;
-  } catch {
-    if (requestEpoch === balanceOptionsRequestEpoch) {
-      balanceQueryOptions.value = null;
-      balanceQueryOptionsError.value = true;
-    }
-  } finally {
-    if (requestEpoch === balanceOptionsRequestEpoch) balanceQueryOptionsLoading.value = false;
-  }
-}
-
-watch(
-  () => editingData.value.id,
-  (providerId) => {
-    resetProviderBalanceQueryFormState(balanceQueryState, editingData.value.balance_query_config);
-    balanceQueryValidationIssue.value = null;
-    balanceQueryBackendError.value = null;
-    credentialSecret.value = "";
-    if (providerId) void loadBalanceQueryOptions();
-  },
-  { immediate: true },
-);
-
-function resetBalanceQueryDraft(): void {
-  resetProviderBalanceQueryFormState(balanceQueryState);
-  balanceQueryValidationIssue.value = null;
-  balanceQueryBackendError.value = null;
-}
+watch(() => editingData.value.id, () => { credentialSecret.value = ""; }, { immediate: true });
 
 function validateCoreForm(forBootstrap: boolean): boolean {
   if (!quickStart.provider_name.trim()) {
@@ -395,7 +329,6 @@ async function refreshProviderAfterRevisionConflict(data: EditingProviderData): 
   try {
     const latest = await providerService.getProviderDetail(data.id);
     rebaseEditingProviderDataFromProvider(data, latest.provider);
-    rebaseProviderBalanceQueryFormState(balanceQueryState, data.balance_query_config);
     invalidateChannelPreview();
     void providerStore.fetchProviders().catch(() => undefined);
     return true;
@@ -412,19 +345,6 @@ async function handleUpdateProvider(): Promise<void> {
     return;
   }
 
-  const balanceQueryMutation = buildProviderBalanceQueryMutation(balanceQueryState);
-  if (balanceQueryMutation !== undefined) {
-    const issue = validateProviderBalanceQueryFormState(
-      balanceQueryState,
-      balanceQueryOptions.value,
-    );
-    if (issue) {
-      balanceQueryValidationIssue.value = issue;
-      toastController.warn(t(`providerEditPage.balanceQuery.validation.${issue.code}`));
-      return;
-    }
-  }
-
   isSubmitting.value = true;
   pendingAction.value = "save";
   try {
@@ -434,7 +354,6 @@ async function handleUpdateProvider(): Promise<void> {
         data,
         quickStart,
         selectedDefinition.value,
-        balanceQueryMutation,
       ),
     );
     rebaseEditingProviderDataFromProvider(data, updated);
@@ -445,7 +364,6 @@ async function handleUpdateProvider(): Promise<void> {
       requireDefinition(data.channel_type),
       data,
     );
-    resetProviderBalanceQueryFormState(balanceQueryState, data.balance_query_config);
     invalidateChannelPreview();
     void providerStore.fetchProviders().catch(() => undefined);
     providerStore.notifyBalanceConfigurationChanged(data.id);
@@ -457,7 +375,6 @@ async function handleUpdateProvider(): Promise<void> {
       if (refreshed) {
         clearProviderChannelDraftSession(channelDraftSession);
         syncProviderBootstrapFormState(quickStart, requireDefinition(data.channel_type), data);
-        resetProviderBalanceQueryFormState(balanceQueryState, data.balance_query_config);
       }
       providerStore.notifyBalanceConfigurationChanged(data.id);
       channelConflictNotice.value = t(refreshed
@@ -474,19 +391,10 @@ async function handleUpdateProvider(): Promise<void> {
           ? "providerEditPage.channel.revisionConflict"
           : "providerEditPage.channel.conflictRefreshFailed",
       );
-      balanceQueryBackendError.value = t(
-        refreshed
-          ? "providerEditPage.balanceQuery.revisionConflict"
-          : "providerEditPage.balanceQuery.conflictRefreshFailed",
-      );
-    } else if (balanceQueryMutation !== undefined) {
-      balanceQueryBackendError.value = t("providerEditPage.balanceQuery.saveFailed", {
-        error: operatorError,
-      });
     }
     toastController.error(
       t("providerEditPage.alert.baseInfoSaveFailed", {
-        error: channelConflictNotice.value || balanceQueryBackendError.value || operatorError,
+        error: channelConflictNotice.value || operatorError,
       }),
     );
   } finally {
@@ -502,7 +410,6 @@ watch(
   },
 );
 onBeforeUnmount(() => {
-  balanceOptionsRequestEpoch += 1;
   clearProviderChannelDraftSession(channelDraftSession);
   credentialSecret.value = "";
 });
@@ -650,18 +557,6 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </template>
-
-    <ProviderBalanceQueryForm
-      v-if="editingData.id"
-      v-model="balanceQueryState"
-      :options="balanceQueryOptions"
-      :options-loading="balanceQueryOptionsLoading"
-      :options-error="balanceQueryOptionsError"
-      :validation-issue="balanceQueryValidationIssue"
-      :backend-error="balanceQueryBackendError"
-      @retry-options="loadBalanceQueryOptions"
-      @reset="resetBalanceQueryDraft"
-    />
 
     <dl class="grid grid-cols-1 gap-3 border-t border-gray-100 pt-4 sm:grid-cols-2">
       <div><dt class="text-xs text-gray-500">{{ t("providerEditPage.preview.providerName") }}</dt><dd class="mt-1 break-all font-mono text-sm">{{ preview.provider_name }}</dd></div>

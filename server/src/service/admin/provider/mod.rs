@@ -11,8 +11,8 @@ use cyder_database::{
     error::PersistenceError,
     provider::{
         BootstrapProviderInput, BootstrapProviderResult, NewProvider, NewProviderApiKey,
-        ProviderApiKeyRepository, ProviderVersionedRepository, ProviderVersionedRepositoryError,
-        UpdateProviderApiKeyMetadata, VersionedWriteOutcome,
+        ProviderApiKeyRepository, ProviderCredentialRepositoryError, ProviderVersionedRepository,
+        ProviderVersionedRepositoryError, UpdateProviderApiKeyMetadata, VersionedWriteOutcome,
     },
     request_patch::RequestPatchVariantRepository,
 };
@@ -23,10 +23,7 @@ use cyder_domain::{
     },
     enums::{ProviderApiKeyMode, RequestOperation},
     model::ModelCapability,
-    provider::{
-        ProviderAggregate, ProviderCredentialSummary, ProviderVersionDraft,
-        balance::ProviderBalanceQueryConfig,
-    },
+    provider::{ProviderAggregate, ProviderCredentialSummary, ProviderVersionDraft},
     request_patch::RequestPatchApplicability,
 };
 
@@ -78,6 +75,13 @@ pub enum ProviderAdminError {
         provider_id: i64,
         expected_revision: i64,
     },
+    #[error("Provider credential revision is stale")]
+    CredentialRevisionConflict {
+        provider_id: i64,
+        credential_id: i64,
+        expected_revision: i64,
+        actual_revision: i64,
+    },
     #[error("Provider resource was not found")]
     NotFound(Option<String>),
     #[error("Provider Credential secret is unavailable")]
@@ -88,6 +92,28 @@ pub enum ProviderAdminError {
     RuntimeSync { receipt: ProviderAdminCommitReceipt },
     #[error("Provider administration invariant failed")]
     Invariant(Option<String>),
+}
+
+impl From<ProviderCredentialRepositoryError> for ProviderAdminError {
+    fn from(error: ProviderCredentialRepositoryError) -> Self {
+        match error {
+            ProviderCredentialRepositoryError::Persistence(error) => Self::Persistence(error),
+            ProviderCredentialRepositoryError::Contract(error) => {
+                Self::InvalidInput(Some(error.to_string()))
+            }
+            ProviderCredentialRepositoryError::RevisionConflict {
+                provider_id,
+                id,
+                expected_revision,
+                actual_revision,
+            } => Self::CredentialRevisionConflict {
+                provider_id,
+                credential_id: id,
+                expected_revision,
+                actual_revision,
+            },
+        }
+    }
 }
 
 impl From<ModelAdminError> for ProviderAdminError {
@@ -128,7 +154,6 @@ pub struct ProviderUpdateInput {
     pub credential_selection_mode: ProviderApiKeyMode,
     pub channel_type: ChannelType,
     pub channel_config: ChannelConfig,
-    pub balance_query_config: Option<Option<ProviderBalanceQueryConfig>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -193,6 +218,7 @@ pub struct CreateProviderCredentialInput {
 
 #[derive(Debug, Clone)]
 pub struct UpdateProviderCredentialInput {
+    pub expected_revision: i64,
     pub description: Option<String>,
     pub is_enabled: bool,
 }
@@ -317,11 +343,12 @@ impl ProviderAdminService {
             &actor,
             OperationKind::ProviderCreate,
             OperationTarget::Provider { id: provider_id },
-            AuditSummary::Provider {
+            AuditSummary::ProviderConfig {
                 is_enabled: Some(input.is_enabled),
                 channel: Some(input.channel_type),
                 credential_changed: false,
-                balance_config_changed: false,
+                name_changed: false,
+                config_changed: false,
             },
             Some(0),
         )?;
@@ -426,21 +453,54 @@ impl ProviderAdminService {
                 .map_err(|error| {
                     map_provider_update_error(error, provider_id, input.expected_revision)
                 })?;
-        let balance_changed = input
-            .balance_query_config
-            .as_ref()
-            .is_some_and(|value| value != &current.root.balance_query_config);
+        let planned_at = Utc::now().timestamp_millis();
+        let new_version_id = self.mutation_runner.database().id_generator().generate_id();
+        let draft = ProviderVersionDraft {
+            name: input.name.clone(),
+            is_enabled: input.is_enabled,
+            credential_selection_mode: input.credential_selection_mode,
+            channel_type: input.channel_type,
+            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
+            channel_config: input.channel_config.clone(),
+        };
+        let plan = current
+            .plan_current_update(
+                input.expected_revision,
+                new_version_id,
+                planned_at,
+                draft.clone(),
+            )
+            .map_err(|error| {
+                map_provider_update_error(error.into(), provider_id, input.expected_revision)
+            })?;
+        let planned_revision = match &plan {
+            cyder_domain::provider::ProviderCurrentMutationPlan::Noop => input.expected_revision,
+            cyder_domain::provider::ProviderCurrentMutationPlan::UpdateRoot {
+                new_revision,
+                ..
+            }
+            | cyder_domain::provider::ProviderCurrentMutationPlan::AppendVersion {
+                new_revision,
+                ..
+            } => *new_revision,
+        };
+        let name_changed = current.root.name != input.name;
+        let config_changed = matches!(
+            plan,
+            cyder_domain::provider::ProviderCurrentMutationPlan::AppendVersion { .. }
+        );
         let audit = self.prepare_audit(
             &actor,
             OperationKind::ProviderUpdate,
             OperationTarget::Provider { id: provider_id },
-            AuditSummary::Provider {
+            AuditSummary::ProviderConfig {
                 is_enabled: Some(input.is_enabled),
                 channel: Some(input.channel_type),
                 credential_changed: false,
-                balance_config_changed: balance_changed,
+                name_changed,
+                config_changed,
             },
-            input.expected_revision.checked_add(1),
+            Some(planned_revision),
         )?;
         let database = self.mutation_runner.database();
         let transaction_audit = audit.clone();
@@ -449,14 +509,6 @@ impl ProviderAdminService {
                 &audit,
                 AdminModelsCatalogWriter::Provider { provider_id },
                 async move {
-                    let current = ProviderVersionedRepository::get(&database, provider_id)
-                        .await
-                        .map_err(|error| {
-                            map_provider_update_error(error, provider_id, input.expected_revision)
-                        })?;
-                    let balance = input
-                        .balance_query_config
-                        .unwrap_or_else(|| current.root.balance_query_config.clone());
                     let (outcome, provider) = provider_repository_write!(
                         transaction_audit,
                         ProviderVersionedRepository,
@@ -466,17 +518,9 @@ impl ProviderAdminService {
                             &database,
                             provider_id,
                             input.expected_revision,
-                            database.id_generator().generate_id(),
-                            Utc::now().timestamp_millis(),
-                            ProviderVersionDraft {
-                                name: input.name,
-                                is_enabled: input.is_enabled,
-                                credential_selection_mode: input.credential_selection_mode,
-                                channel_type: input.channel_type,
-                                config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
-                                channel_config: input.channel_config,
-                            },
-                            balance,
+                            new_version_id,
+                            planned_at,
+                            draft,
                         )
                     )
                     .map_err(|error| {
@@ -698,16 +742,17 @@ impl ProviderAdminService {
                 provider_id,
                 id: key_id,
             },
-            AuditSummary::Provider {
+            AuditSummary::ProviderConfig {
                 is_enabled: Some(true),
                 channel: None,
                 credential_changed: true,
-                balance_config_changed: false,
+                name_changed: false,
+                config_changed: false,
             },
-            None,
+            Some(1),
         )?;
         let secret = validate_provider_secret(input.api_key)?;
-        let (key_prefix, key_last4) = secret_mask_parts(secret.expose());
+        let key_mask = cyder_domain::credential_mask::provider_credential_mask(secret.expose());
         let encrypted_secret = self
             .secret_encryption
             .encrypt_current(SecretDomain::ProviderApiKey(key_id), &secret)
@@ -728,8 +773,7 @@ impl ProviderAdminService {
                     provider_id,
                     credential_form: provider.channel_type.definition().credential_form,
                     description: input.description,
-                    key_prefix,
-                    key_last4,
+                    key_mask,
                     encrypted_secret: encrypted_secret.to_stored_envelope(),
                     secret_hmac: secret_hmac.as_str().to_string(),
                     is_enabled: true,
@@ -800,8 +844,30 @@ impl ProviderAdminService {
         key_id: i64,
         input: UpdateProviderCredentialInput,
     ) -> Result<ProviderCredentialSummary, ProviderAdminError> {
-        self.validate_provider_key_membership(provider_id, key_id)
+        let current = self
+            .validate_provider_key_membership(provider_id, key_id)
             .await?;
+        require_credential_revision(
+            provider_id,
+            key_id,
+            current.revision,
+            input.expected_revision,
+        )?;
+        cyder_domain::provider::ProviderCredentialIdentity::validate_description(
+            input.description.as_deref(),
+        )
+        .map_err(|error| ProviderAdminError::InvalidInput(Some(error.to_string())))?;
+        let changed =
+            current.description != input.description || current.is_enabled != input.is_enabled;
+        let revision = if changed {
+            current.revision.checked_add(1).ok_or_else(|| {
+                ProviderAdminError::InvalidInput(Some(
+                    "Provider credential revision overflow".into(),
+                ))
+            })?
+        } else {
+            current.revision
+        };
         let audit = self.prepare_audit(
             &actor,
             OperationKind::ProviderCredentialUpdate,
@@ -809,13 +875,14 @@ impl ProviderAdminService {
                 provider_id,
                 id: key_id,
             },
-            AuditSummary::Provider {
+            AuditSummary::ProviderConfig {
                 is_enabled: Some(input.is_enabled),
                 channel: None,
-                credential_changed: false,
-                balance_config_changed: false,
+                credential_changed: changed,
+                name_changed: false,
+                config_changed: false,
             },
-            None,
+            Some(revision),
         )?;
         let updated = provider_repository_write!(
             audit,
@@ -827,11 +894,15 @@ impl ProviderAdminService {
                 provider_id,
                 key_id,
                 &UpdateProviderApiKeyMetadata {
+                    expected_revision: input.expected_revision,
                     description: input.description,
                     is_enabled: input.is_enabled,
                 },
             )
         )?;
+        if updated.revision == current.revision {
+            return Ok(updated);
+        }
         invalidate_vertex_token(key_id);
         self.finish_audited_effects(
             &audit,
@@ -851,11 +922,13 @@ impl ProviderAdminService {
         &self,
         provider_id: i64,
         key_id: i64,
+        expected_revision: i64,
     ) -> Result<(), ProviderAdminError> {
         self.delete_provider_credential_write(
             ProviderCommandActor::HistoricalFixture,
             provider_id,
             key_id,
+            expected_revision,
         )
         .await
     }
@@ -865,6 +938,7 @@ impl ProviderAdminService {
         actor: &VerifiedOperationActor,
         provider_id: i64,
         key_id: i64,
+        expected_revision: i64,
     ) -> Result<(), ProviderAdminError> {
         actor.mark_command_started();
         let evidence_actor = actor.clone();
@@ -876,7 +950,12 @@ impl ProviderAdminService {
                 &evidence_actor,
                 OperationKind::ProviderCredentialDelete,
                 Some(key_id),
-                service.delete_provider_credential_write(command_actor, provider_id, key_id),
+                service.delete_provider_credential_write(
+                    command_actor,
+                    provider_id,
+                    key_id,
+                    expected_revision,
+                ),
                 provider_failure,
             )
             .await
@@ -890,10 +969,18 @@ impl ProviderAdminService {
         actor: ProviderCommandActor,
         provider_id: i64,
         key_id: i64,
+        expected_revision: i64,
     ) -> Result<(), ProviderAdminError> {
-        let summary = self
-            .validate_provider_key_membership(provider_id, key_id)
-            .await?;
+        let summary = ProviderApiKeyRepository::get_historical_summary_by_id(
+            &self.mutation_runner.database(),
+            provider_id,
+            key_id,
+        )
+        .await?;
+        require_credential_revision(provider_id, key_id, summary.revision, expected_revision)?;
+        let revision = summary.revision.checked_add(1).ok_or_else(|| {
+            ProviderAdminError::InvalidInput(Some("Provider credential revision overflow".into()))
+        })?;
         let audit = self.prepare_audit(
             &actor,
             OperationKind::ProviderCredentialDelete,
@@ -901,20 +988,26 @@ impl ProviderAdminService {
                 provider_id,
                 id: key_id,
             },
-            AuditSummary::Provider {
+            AuditSummary::ProviderConfig {
                 is_enabled: Some(false),
                 channel: None,
                 credential_changed: true,
-                balance_config_changed: false,
+                name_changed: false,
+                config_changed: false,
             },
-            None,
+            Some(revision),
         )?;
-        provider_repository_write!(
+        let deleted = provider_repository_write!(
             audit,
             ProviderApiKeyRepository,
             soft_delete,
             soft_delete_audited,
-            (&self.mutation_runner.database(), provider_id, key_id,)
+            (
+                &self.mutation_runner.database(),
+                provider_id,
+                key_id,
+                expected_revision,
+            )
         )?;
         invalidate_vertex_token(key_id);
         self.finish_audited_effects(
@@ -923,7 +1016,7 @@ impl ProviderAdminService {
                 AdminMutationEffect::catalog_invalidation(
                     AdminCatalogInvalidation::ProviderApiKeys { provider_id },
                 ),
-                AdminMutationEffect::event(provider_credential_mutation_event("delete", &summary)),
+                AdminMutationEffect::event(provider_credential_mutation_event("delete", &deleted)),
             ],
         )
         .await?;
@@ -1012,7 +1105,7 @@ impl ProviderAdminService {
                     provider_id,
                     id: key_id,
                 },
-                None,
+                Some(summary.revision),
                 cyder_domain::operation_audit::OperationLinks::default(),
             )
             .await?;
@@ -1079,11 +1172,12 @@ impl ProviderAdminService {
             &actor,
             OperationKind::ProviderDelete,
             OperationTarget::Provider { id },
-            AuditSummary::Provider {
+            AuditSummary::ProviderConfig {
                 is_enabled: None,
                 channel: None,
                 credential_changed: true,
-                balance_config_changed: false,
+                name_changed: false,
+                config_changed: false,
             },
             None,
         )?;
@@ -1217,18 +1311,19 @@ impl ProviderAdminService {
             OperationTarget::Provider {
                 id: input.provider_id,
             },
-            AuditSummary::Provider {
+            AuditSummary::ProviderConfig {
                 is_enabled: Some(true),
                 channel: Some(input.channel_type),
                 credential_changed: true,
-                balance_config_changed: false,
+                name_changed: false,
+                config_changed: false,
             },
             Some(0),
         )?;
         let credential_form = input.channel_type.definition().credential_form;
         let credential_id = crate::service::id_generator::generate_id();
         let secret = validate_provider_secret(input.credential)?;
-        let (key_prefix, key_last4) = secret_mask_parts(secret.expose());
+        let key_mask = cyder_domain::credential_mask::provider_credential_mask(secret.expose());
         let encrypted_secret = self
             .secret_encryption
             .encrypt_current(SecretDomain::ProviderApiKey(credential_id), &secret)
@@ -1251,8 +1346,7 @@ impl ProviderAdminService {
             credential_selection_mode: input.credential_selection_mode,
             credential_id,
             credential_description: input.credential_description,
-            key_prefix,
-            key_last4,
+            key_mask,
             encrypted_secret: encrypted_secret.to_stored_envelope(),
             secret_hmac: secret_hmac.as_str().to_string(),
         };
@@ -1494,23 +1588,27 @@ fn validate_provider_secret(value: String) -> Result<SensitiveSecret, ProviderAd
     Ok(SensitiveSecret::new(value))
 }
 
-pub(crate) fn secret_mask_parts(secret: &str) -> (String, String) {
-    let characters = secret.chars().collect::<Vec<_>>();
-    let visible_budget = characters.len().saturating_sub(1);
-    let prefix_len = visible_budget.div_ceil(2).min(4);
-    let suffix_len = visible_budget.saturating_sub(prefix_len).min(4);
-    let prefix = characters.iter().take(prefix_len).collect::<String>();
-    let last4 = characters
-        .iter()
-        .rev()
-        .take(suffix_len)
-        .rev()
-        .collect::<String>();
-    (prefix, last4)
+fn require_credential_revision(
+    provider_id: i64,
+    credential_id: i64,
+    actual_revision: i64,
+    expected_revision: i64,
+) -> Result<(), ProviderAdminError> {
+    if expected_revision < 1 {
+        return Err(ProviderAdminError::InvalidInput(Some(
+            "expected_revision must be positive".into(),
+        )));
+    }
+    if expected_revision != actual_revision {
+        return Err(ProviderAdminError::CredentialRevisionConflict {
+            provider_id,
+            credential_id,
+            expected_revision,
+            actual_revision,
+        });
+    }
+    Ok(())
 }
-
-#[cfg(test)]
-mod tests;
 
 fn provider_failure(
     error: &ProviderAdminError,
@@ -1520,7 +1618,8 @@ fn provider_failure(
         ProviderAdminError::AuditUnavailable(_) => Some(OperationResult::StorageUnavailable),
         ProviderAdminError::Persistence(error) => super::audit::persistence_failure(error),
         ProviderAdminError::LogicalModelReferences { .. }
-        | ProviderAdminError::RevisionConflict { .. } => Some(OperationResult::Conflict),
+        | ProviderAdminError::RevisionConflict { .. }
+        | ProviderAdminError::CredentialRevisionConflict { .. } => Some(OperationResult::Conflict),
         ProviderAdminError::InvalidInput(_) => Some(OperationResult::InvalidInput),
         ProviderAdminError::NotFound(_) => Some(OperationResult::NotFound),
         ProviderAdminError::CredentialUnavailable => Some(OperationResult::StorageUnavailable),

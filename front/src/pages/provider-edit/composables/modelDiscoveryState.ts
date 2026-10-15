@@ -5,7 +5,7 @@ export const MAX_DISCOVERY_SELECTION = 100;
 
 export function discoveryCredentialOptions(keys: ProviderCredentialSummary[], form: ChannelCredentialForm) {
   const mapped = keys.map(key => ({ ...key, checkStatus: "unchecked" as const }));
-  return buildEnabledApiKeyOptions(mapped, form, key => key.description || `${key.key_prefix}…${key.key_last4}`)
+  return buildEnabledApiKeyOptions(mapped, form, key => key.description || key.key_mask)
     .map(option => ({ value: String(keys[option.value]!.id), label: option.label }));
 }
 

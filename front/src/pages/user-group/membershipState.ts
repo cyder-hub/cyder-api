@@ -6,7 +6,7 @@ import { isRevisionConflict } from "./groupState.ts";
 interface Dependencies {
   membership: (id: number, signal: AbortSignal) => Promise<UserGroupMembership>;
   groups: (signal: AbortSignal) => Promise<UserGroupState[]>;
-  replace: (id: number, revision: number, ids: number[]) => Promise<UserGroupMembership>;
+  patch: (id: number, addIds: number[], removeIds: number[]) => Promise<UserGroupMembership>;
   confirm: () => Promise<boolean>;
   notify: (outcome: "saved" | "conflict" | "failed") => void;
 }
@@ -22,11 +22,13 @@ export function createGroupMembershipState(userId: () => number, deps: Dependenc
   let controller: AbortController | null = null;
   let disposed = false;
   let incarnation = 0;
+  let editBaseline: number[] | null = null;
 
   function reset(): void {
     incarnation += 1;
     controller?.abort();
     membership.value = null;
+    editBaseline = null;
     groups.value = [];
     selected.value = [];
     open.value = false;
@@ -59,6 +61,13 @@ export function createGroupMembershipState(userId: () => number, deps: Dependenc
     }
   }
 
+  function beginEdit(): void {
+    if (!membership.value || loading.value || error.value) return;
+    editBaseline = [...membership.value.group_ids];
+    selected.value = [...editBaseline];
+    open.value = true;
+  }
+
   async function save(): Promise<void> {
     const target = membership.value;
     if (disposed || !target || busy.value || loading.value || error.value) return;
@@ -70,10 +79,14 @@ export function createGroupMembershipState(userId: () => number, deps: Dependenc
     busy.value = true;
     try {
       if (!(await deps.confirm()) || !current()) return;
-      const updated = await deps.replace(target.user_id, target.access_revision, ids);
+      const original = new Set(editBaseline ?? target.group_ids);
+      const requested = new Set(ids);
+      const updated = await deps.patch(target.user_id, ids.filter(id => !original.has(id)), [...original].filter(id => !requested.has(id)));
       if (!current()) return;
       if (updated.user_id !== target.user_id) throw new Error("membership owner differs");
       membership.value = updated;
+      editBaseline = [...updated.group_ids];
+      selected.value = [...updated.group_ids];
       open.value = false;
       deps.notify("saved");
     } catch (cause) {
@@ -90,5 +103,5 @@ export function createGroupMembershipState(userId: () => number, deps: Dependenc
 
   function dispose(): void { disposed = true; reset(); stopScope(); }
   const stopScope = onAccountScopeChange(dispose);
-  return { membership, groups, selected, open, busy, loading, error, load, save, reset, dispose };
+  return { membership, groups, selected, open, busy, loading, error, load, beginEdit, save, reset, dispose };
 }

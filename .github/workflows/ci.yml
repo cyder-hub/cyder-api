@@ -328,6 +328,19 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      phase1_postgres:
+        image: postgres:17.10
+        env:
+          POSTGRES_DB: cyder_database_refactor_phase1_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: cyder_phase1_fixture
+        ports:
+          - 5437:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cyder_database_refactor_phase1_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -358,6 +371,27 @@ jobs:
       - name: Run SQLite migration smoke
         run: >-
           cargo test --locked -p cyder-database migration_smoke_tests:: -- --nocapture
+
+      - name: Run database phase 1 SQLite upgrade and rollback contracts
+        run: cargo test --locked -p cyder-database --test database_refactor_phase1_migration
+
+      - name: Run database phase 1 PostgreSQL 17 contracts explicitly
+        env:
+          CYDER_TEST_POSTGRES_URL: postgres://postgres:cyder_phase1_fixture@127.0.0.1:5437/cyder_database_refactor_phase1_test
+        shell: bash
+        run: |
+          set -euo pipefail
+          for source in crates/database/tests/database_refactor_phase1_migration.rs crates/database/tests/phase1_*.rs; do
+            target="${source##*/}"
+            target="${target%.rs}"
+            listing="$(cargo test --locked -p cyder-database --test "$target" -- --ignored --list)"
+            if ! grep -Eq '^postgres17_.*: test$' <<< "$listing"; then
+              echo "No PostgreSQL 17 phase 1 tests selected in $target" >&2
+              exit 1
+            fi
+            cargo test --locked -p cyder-database --test "$target" -- --ignored --test-threads=1
+          done
+          # Million-scale verification is SKIPPED_NOT_REQUIRED.
 
       - name: Check SQLite terminal schema contract
         run: python3 scripts/schema_contract_check.py --backend sqlite

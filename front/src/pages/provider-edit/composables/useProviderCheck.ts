@@ -53,7 +53,7 @@ export function useProviderCheck(
     if (checkDialogKind.value === "apiKey" && targetApiKeyIndex.value !== null) {
       const key = data.provider_credentials[targetApiKeyIndex.value];
       return key?.description || t("providerEditPage.alert.apiKeyNameFallback", {
-        lastKeyChars: key?.key_last4 || "",
+        keyMask: key?.key_mask || "",
       });
     }
     return "";
@@ -73,7 +73,7 @@ export function useProviderCheck(
       (key) =>
         key.description ||
         t("providerEditPage.alert.apiKeyNameFallback", {
-          lastKeyChars: key.key_last4,
+          keyMask: key.key_mask,
         }),
     );
   });
@@ -139,7 +139,7 @@ export function useProviderCheck(
       const evidence = formatCheckChannelEvidence(result, {
         channel: t(`providerEditPage.channel.types.${result.channel_api.channel_type}`),
         api: t(`providerEditPage.channel.apis.${result.channel_api.api_id}`),
-        credential: credential.description || credential.key_last4,
+        credential: credential.description || credential.key_mask,
       });
       setTargetStatus(kind, targetIndex, "success", evidence);
       toastController.success(t("providerEditPage.alert.checkSuccess"), evidence);

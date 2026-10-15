@@ -203,7 +203,7 @@ const loadFilterOptions = async () => {
   filterOptions.credentials = providerItems.flatMap(({ provider, provider_credentials: credentials }) =>
     credentials.map((credential) => ({
       value: String(credential.id),
-      label: `${provider.name} · ${credential.description || `${credential.key_prefix}••••${credential.key_last4}`}`,
+      label: `${provider.name} · ${credential.description || credential.key_mask}`,
     })),
   );
 };

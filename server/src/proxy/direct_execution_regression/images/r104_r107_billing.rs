@@ -71,15 +71,16 @@ async fn meter_scenes(
             .app_state
             .admin()
             .rate_card
-            .create(CreateRateCardInput {
+            .create_v4(CreateRateCardV4Input {
                 name: format!("R10.4/R10.7 {scene:?} {}", fixture.physical_model_id),
                 description: Some("R10.4/R10.7 metered evidence regression".to_owned()),
                 scene: *scene,
                 currency_code: "USD".to_owned(),
                 effective_from,
-                pricing: PricingPayloadV2 {
-                    standard: Some(PriceProfileV2 {
-                        tier_basis: None,
+                schedule_id: None,
+                pricing: PricingPayloadV4 {
+                    standard: Some(PriceProfileV4 {
+                        tier_mode: TierModeV4::None,
                         base: PriceBandV2 {
                             min_basis_quantity: 0,
                             items: items
@@ -195,7 +196,7 @@ fn image_output_tokens() -> UsageQuantityKey {
 
 async fn settled_amount(fixture: &ImageRouterFixture, request_id: &str, operation: &str) -> i64 {
     fixture
-        .assert_v20(request_id, operation, "SUCCESS", true)
+        .assert_v21(request_id, operation, "SUCCESS", true)
         .await;
     let request = persisted_record(fixture, request_id).await;
     let issues = QueryV2Repository::load_cost_issues(fixture.database(), request.record_id)
@@ -609,15 +610,16 @@ async fn meter_spec_table(fixture: &ImageRouterFixture, amount_picos: i64) {
         .app_state
         .admin()
         .rate_card
-        .create(CreateRateCardInput {
+        .create_v4(CreateRateCardV4Input {
             name: format!("R10.4/R10.7 spec table {}", fixture.physical_model_id),
             description: Some("R10.4/R10.7 image spec billing regression".to_owned()),
             scene: BillingScene::ImageGeneration,
             currency_code: "USD".to_owned(),
             effective_from,
-            pricing: PricingPayloadV2 {
-                standard: Some(PriceProfileV2 {
-                    tier_basis: None,
+            schedule_id: None,
+            pricing: PricingPayloadV4 {
+                standard: Some(PriceProfileV4 {
+                    tier_mode: TierModeV4::None,
                     base: PriceBandV2 {
                         min_basis_quantity: 0,
                         items: vec![
@@ -814,7 +816,7 @@ async fn r104_r107_openrouter_spec_table_needs_a_trusted_specification() {
         "an unpriceable image request must never reach the platform"
     );
     fixture
-        .assert_v20(&refused_id, "IMAGE_GENERATION", "ERROR", false)
+        .assert_v21(&refused_id, "IMAGE_GENERATION", "ERROR", false)
         .await;
     let refused = persisted_record(&fixture, &refused_id).await;
     let refused_costs =
@@ -857,7 +859,7 @@ async fn r104_r107_openrouter_spec_table_needs_a_trusted_specification() {
     assert_eq!(body["data"].as_array().unwrap().len(), 4);
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let request = persisted_record(&fixture, &request_id).await;
     // The declared token usage is priced, so the component is only partially
@@ -971,7 +973,7 @@ async fn r104_r107_openrouter_post_dispatch_failure_is_never_reported_as_free() 
     // The one dispatch really happened and produced real platform consumption.
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v20(&request_id, "IMAGE_GENERATION", "ERROR", true)
+        .assert_v21(&request_id, "IMAGE_GENERATION", "ERROR", true)
         .await;
     let request = persisted_record(&fixture, &request_id).await;
     assert!(request.error_code.is_some(), "{request:?}");
@@ -1121,7 +1123,7 @@ async fn r104_r107_openrouter_original_bytes_and_url_only_references_stay_verbat
     // A URL-only reference is forwarded as the caller's own URL: the gateway
     // never downloads it and never rewrites it into bytes.
     router
-        .assert_v20(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_v21(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
     let requests = upstream.requests().await;
     assert_eq!(requests.len(), 1);

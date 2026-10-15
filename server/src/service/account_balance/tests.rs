@@ -22,7 +22,8 @@ async fn candidate_state(file_name: &str) -> (TestDatabase, Arc<AppState>) {
     let database = TestDatabase::new_sqlite_default(file_name).await;
     baseline::seed(&database).await;
     assert!(transition::apply(&database, false).unwrap());
-    transition::install_key_policy_for_test(&database, 100).await;
+    transition::upgrade_current_for_key_tests(&database).await;
+    transition::install_current_key_policy_for_test(&database, 100).await;
     let state = create_test_app_state(database.clone()).await;
     (database, state)
 }
@@ -103,6 +104,7 @@ async fn exact_user_wallet_balance_is_shared_across_keys_and_ignores_generation_
         .update_user(
             user.id,
             UpdateUserRequest {
+                expected_policy_revision: user.policy_revision,
                 expected_revision: user.revision,
                 nickname: user.nickname.clone(),
                 is_enabled: true,
@@ -193,6 +195,7 @@ async fn user_and_key_lifecycle_are_enforced_for_balance_queries() {
         .update_user(
             disabled_user.id,
             UpdateUserRequest {
+                expected_policy_revision: disabled_user.policy_revision,
                 expected_revision: disabled_user.revision,
                 nickname: disabled_user.nickname,
                 is_enabled: false,

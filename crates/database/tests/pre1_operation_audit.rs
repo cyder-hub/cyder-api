@@ -119,6 +119,16 @@ fn start(db: &TestDatabase) -> Result<(), String> {
     .map_err(|error| error.to_string())
 }
 
+fn start_source27(db: &TestDatabase) -> Result<(), String> {
+    StartupDatabaseConnection::establish_facts_only27_for_test(
+        db.database_url(),
+        Duration::from_secs(5),
+        db.runtime().id_generator(),
+    )
+    .map(|_| db.refresh_statistics_schema_boundary())
+    .map_err(|error| error.to_string())
+}
+
 async fn existing_22(db: &TestDatabase) {
     previous::install(db, 19).await;
     let assets = match db.backend() {
@@ -174,7 +184,7 @@ async fn existing_22(db: &TestDatabase) {
 async fn current(db: &TestDatabase) {
     existing_22(db).await;
     start(db).unwrap();
-    assert_eq!(previous::markers(db).len(), 27);
+    assert_eq!(previous::markers(db).len(), 28);
 }
 
 fn scalar(db: &TestDatabase, sql: &str) -> i64 {
@@ -336,7 +346,7 @@ async fn migration_contract(db: &TestDatabase) {
         .await
         .unwrap();
     assert!(
-        start(db).is_err(),
+        start_source27(db).is_err(),
         "new migration failure must not register step 23"
     );
     assert_eq!(previous::markers(db).len(), 22);
@@ -357,7 +367,7 @@ async fn migration_contract(db: &TestDatabase) {
     db.execute_batch("DROP TABLE operation_audit_stage;")
         .await
         .unwrap();
-    start(db).unwrap();
+    start_source27(db).unwrap();
     assert_eq!(previous::markers(db).len(), 27);
     assert_eq!(previous::markers(db).last().unwrap(), "20261012090000");
     assert_sources_unchanged(db, &source, true);
@@ -369,7 +379,7 @@ async fn migration_contract(db: &TestDatabase) {
         0,
         "no fabricated historical actors"
     );
-    start(db).unwrap();
+    start_source27(db).unwrap();
     assert_eq!(previous::markers(db).len(), 27);
     assert_sources_unchanged(db, &source, true);
     assert_eq!(cyder_database::statistics::STATISTICS_SCHEMA_EPOCH, 3);
@@ -817,7 +827,7 @@ async fn sqlite_empty_startup_and_normal_projection_rejection() {
         .unwrap(),
     );
     let db = TestDatabase::from_existing_sqlite(dir, url, 5, DatabaseIoConfig::default()).await;
-    assert_eq!(previous::markers(&db).len(), 27);
+    assert_eq!(previous::markers(&db).len(), 28);
     // Empty tables conceal dangling schema references from foreign_key_check.
     // Verify the fresh production chain points at every actual final table.
     assert_eq!(
@@ -900,7 +910,7 @@ async fn postgres17_empty_startup_has_no_fabricated_audit() {
         .unwrap(),
     );
     let db = TestDatabase::from_existing_postgres(&url).await;
-    assert_eq!(previous::markers(&db).len(), 27);
+    assert_eq!(previous::markers(&db).len(), 28);
     assert_eq!(
         scalar(
             &db,

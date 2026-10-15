@@ -9,7 +9,6 @@ import type {
   ChannelSwitchPreview,
   ProviderBootstrapPayload,
   ProviderBootstrapResponse,
-  ProviderBalanceQueryOptions,
   ProviderBalanceBatchResult,
   ProviderCheckPayload,
   ProviderCheckResponse,
@@ -35,9 +34,7 @@ export function getChannelDefinitions(signal?: AbortSignal): Promise<ChannelDefi
   return request.get("/api/admin/provider/channel-definitions", { signal });
 }
 
-export function getProviderBalanceQueryOptions(): Promise<ProviderBalanceQueryOptions> {
-  return request.get("/api/admin/provider/balance-query/options");
-}
+
 
 export function queryProviderBalances(
   signal?: AbortSignal,
@@ -129,9 +126,11 @@ export function revealProviderCredential(
 export function deleteProviderCredential(
   id: number | string,
   credentialId: number | string,
+  expectedRevision: number,
 ): Promise<void> {
   return request.delete(
     `/api/admin/provider/${id}/credentials/${credentialId}`,
+    { data: { expected_revision: expectedRevision } },
   );
 }
 

@@ -36,7 +36,6 @@ pub struct RequestPatchVariantRoot {
 pub struct RequestPatchVariantVersion {
     pub id: i64,
     pub variant_id: i64,
-    pub version_no: i64,
     pub suffix: Option<String>,
     pub is_enabled: bool,
     pub expose_in_models: bool,
@@ -81,7 +80,7 @@ impl RequestPatchRulePayloadV1 {
         }
     }
 
-    fn to_input(&self) -> RequestPatchRuleInput {
+    pub fn to_input(&self) -> RequestPatchRuleInput {
         match self {
             Self::Set {
                 placement,
@@ -162,7 +161,7 @@ pub enum VersionedRequestPatchError {
     InvalidRulesPayload,
     #[error("Request Patch rule identity is invalid")]
     InvalidRuleIdentity,
-    #[error("Request Patch revision or version overflow")]
+    #[error("Request Patch revision overflow")]
     Overflow,
 }
 
@@ -346,7 +345,7 @@ impl VersionedRequestPatchVariant {
             || self.root.provider_id <= 0
             || self.root.current_version_id != self.current.id
             || self.current.variant_id != self.root.id
-            || self.current.version_no <= 0
+            || self.current.id <= 0
             || self.root.current_suffix != self.current.suffix
             || self.root.revision < 0
             || self.root.updated_at < self.root.created_at
@@ -390,11 +389,6 @@ impl VersionedRequestPatchVariant {
         let version = RequestPatchVariantVersion {
             id: new_version_id,
             variant_id: self.root.id,
-            version_no: self
-                .current
-                .version_no
-                .checked_add(1)
-                .ok_or(VersionedRequestPatchError::Overflow)?,
             suffix,
             is_enabled: input.enabled,
             expose_in_models: input.expose_in_models,
@@ -600,8 +594,8 @@ mod tests {
                 0 => *expected_revision = 2,
                 1 => *new_revision = 3,
                 2 => *new_revision = 5,
-                3 => version.version_no = 1,
-                4 => version.version_no = 3,
+                3 => version.id = 0,
+                4 => version.rules_schema_version = 2,
                 5 => version.variant_id = 9,
                 6 => version.id = current.current.id,
                 7 => version.created_at = 1,
@@ -708,7 +702,6 @@ mod tests {
             current: RequestPatchVariantVersion {
                 id: 100,
                 variant_id: 1,
-                version_no: 1,
                 suffix: Some("tools".into()),
                 is_enabled: true,
                 expose_in_models: true,

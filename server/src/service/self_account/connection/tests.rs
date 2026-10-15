@@ -1,5 +1,6 @@
 use super::*;
 use crate::service::cache::types::{CacheLogicalModel, CacheModelRateCardBinding};
+use cyder_database::user_group::GroupAccessSnapshot;
 use cyder_domain::{
     channel::{CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, ChannelType, KnownApiRootConfig},
     cost::accounting::AccountingMode,
@@ -8,10 +9,9 @@ use cyder_domain::{
     request_patch::{CatalogRequestPatchRule, CatalogRequestPatchVariant},
     user_group::{
         GroupAction, GroupModelRule, GroupRuleTarget, UserGroup, UserGroupMember, UserGroupState,
-        UserModelAccessPolicy,
     },
 };
-fn fixture() -> (CacheModelsCatalog, GroupAccessSnapshot) {
+fn fixture() -> (CacheModelsCatalog, PublishedGroupAccessSnapshot) {
     let mut catalog = CacheModelsCatalog {
         providers: vec![CacheProvider {
             id: 1,
@@ -75,11 +75,6 @@ fn fixture() -> (CacheModelsCatalog, GroupAccessSnapshot) {
         provenance: vec![],
     });
     let access = GroupAccessSnapshot {
-        policy: UserModelAccessPolicy {
-            default_group_id: None,
-            access_revision: 4,
-            updated_at: 0,
-        },
         groups: vec![UserGroup {
             state: UserGroupState {
                 id: 5,
@@ -105,7 +100,7 @@ fn fixture() -> (CacheModelsCatalog, GroupAccessSnapshot) {
     catalog
         .logical_public_names
         .sort_by(|a, b| a.public_name.cmp(&b.public_name));
-    (catalog, access)
+    (catalog, PublishedGroupAccessSnapshot::for_test(access, 4))
 }
 
 fn patch(id: i64, exposed: bool) -> CatalogRequestPatchVariant {
@@ -132,7 +127,11 @@ fn patch(id: i64, exposed: bool) -> CatalogRequestPatchVariant {
         }],
     }
 }
-fn get(c: &CacheModelsCatalog, a: &GroupAccessSnapshot, name: &str) -> Option<SelfModelConnection> {
+fn get(
+    c: &CacheModelsCatalog,
+    a: &PublishedGroupAccessSnapshot,
+    name: &str,
+) -> Option<SelfModelConnection> {
     build_connection(c, a, 7, name, 1_000)
 }
 
@@ -143,6 +142,7 @@ fn names_authorize_independently_and_logical_allow_passes_only_silent_denial() {
     a.groups[0].rules.remove(0);
     let result = get(&c, &a, "alias-41").unwrap();
     assert_eq!(result.identity, "LOGICAL");
+    assert_eq!(result.versions.group_access, a.access_state_id.to_string());
     assert_eq!(result.cells.len(), 4);
     assert!(get(&c, &a, "provider/physical-chat").is_none());
     assert!(get(&c, &a, "alias-42").is_none());
@@ -318,7 +318,7 @@ fn disablement_and_catalog_or_group_changes_are_observed_without_cached_capabili
     }
     let (c, mut a) = fixture();
     a.groups[0].rules.clear();
-    a.policy.access_revision += 1;
+    a.access_state_id = PublishedGroupAccessSnapshot::for_test((*a).clone(), 5).access_state_id;
     assert!(get(&c, &a, "alias-41").is_none());
 }
 #[test]

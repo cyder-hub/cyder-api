@@ -34,7 +34,7 @@ async fn contract(cancel: bool) {
     let now = Utc::now().timestamp_millis();
     let user=UserAuthRepository::create_user(&db.runtime(),CreateAuthenticatedUserInput {
         username:"diagnostic_settings_owner".into(),nickname:"private-consumer".into(),currency:AccountCurrency::Usd,opening_balance:ManagerAmountMicros::try_new(0).unwrap(),
-        password_verifier:"$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00".into(),credential_epoch:uuid::Uuid::new_v4().to_string(),now_ms:now,now_sec:now/1000,
+        password_verifier:"$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00".into(),credential_epoch:uuid::Uuid::new_v4().to_string(),now_ms:now,
     }).await.unwrap();
     let key = UserKeyRepository::issue(
         &db.runtime(),
@@ -94,7 +94,7 @@ async fn contract(cancel: bool) {
         .unwrap();
         assert_eq!(runner.drain_mutation_events().len(), 1);
     } else {
-        db.execute_batch("ALTER TABLE api_key_version RENAME TO unavailable_key_metadata;")
+        db.execute_batch("ALTER TABLE api_key_credential RENAME TO unavailable_key_metadata;")
             .await
             .unwrap();
         gate.resume();
@@ -118,7 +118,7 @@ async fn contract(cancel: bool) {
         assert_eq!(body["code"], 1236);
         assert_eq!(body["committed"], true);
         assert_eq!(body["resource"]["revision"], 1);
-        db.execute_batch("ALTER TABLE unavailable_key_metadata RENAME TO api_key_version;")
+        db.execute_batch("ALTER TABLE unavailable_key_metadata RENAME TO api_key_credential;")
             .await
             .unwrap();
     }

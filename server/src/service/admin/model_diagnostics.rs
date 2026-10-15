@@ -36,10 +36,9 @@ pub enum DiagnosticApiKeyAvailability {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DiagnosticApiKeyReference {
     pub id: i64,
-    pub current_version_id: i64,
+    pub revision: i64,
     pub name: String,
-    pub key_prefix: String,
-    pub key_last4: String,
+    pub key_mask: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -275,10 +274,9 @@ impl ModelDiagnosticsAdminService {
             default_api_key_id: Some(api_key_id),
             default_api_key: api_key.map(|api_key| DiagnosticApiKeyReference {
                 id: api_key.id,
-                current_version_id: api_key.current_version_id,
+                revision: api_key.revision,
                 name: api_key.name,
-                key_prefix: api_key.key_prefix,
-                key_last4: api_key.key_last4,
+                key_mask: api_key.key_mask,
             }),
             availability,
             revision: settings.revision,
@@ -338,13 +336,8 @@ fn api_key_availability(api_key: &ApiKey, now_ms: i64) -> DiagnosticApiKeyAvaila
 
 #[cfg(test)]
 mod tests {
-    use cyder_database::{
-        TestDatabase,
-        api_key::{
-            CreateApiKeyCreditAccountPayload, CreateApiKeyPayload, UpdateApiKeyMetadataPayload,
-        },
-    };
-    use cyder_domain::{credit::AccountCurrency, enums::Action};
+    use cyder_database::TestDatabase;
+    use cyder_domain::credit::AccountCurrency;
 
     use crate::service::{
         app_state::create_test_app_state,
@@ -356,28 +349,13 @@ mod tests {
 
     use super::*;
 
-    fn key_payload() -> CreateApiKeyPayload {
-        CreateApiKeyPayload {
-            name: "diagnostic consumer".to_string(),
-            description: Some("formal model diagnostics".to_string()),
-            default_action: Some(Action::Allow),
-            is_enabled: Some(true),
-            expires_at: None,
-            rate_limit_rpm: None,
-            max_concurrent_requests: None,
-            quota_daily_requests: None,
-            quota_daily_tokens: None,
-            quota_monthly_tokens: None,
-            acl_rules: None,
-            credit_account: CreateApiKeyCreditAccountPayload::zero_balance_for_test(
-                AccountCurrency::Usd,
-            ),
-        }
-    }
-
     #[tokio::test]
     async fn settings_and_identity_resolver_recheck_current_api_key_state() {
-        let database = TestDatabase::new_sqlite_default("model-diagnostic-admin.sqlite").await;
+        let database = TestDatabase::new_sqlite_phase1_for_test(
+            "model-diagnostic-admin.sqlite",
+            Utc::now().timestamp_millis(),
+        )
+        .await;
         let app_state = create_test_app_state(database).await;
         let initial = app_state
             .admin()
@@ -413,10 +391,28 @@ mod tests {
             ))
         ));
 
+        let owner = app_state
+            .auth()
+            .create_user(crate::service::auth::CreateLoginUser {
+                username: "diagnostic_owner".into(),
+                nickname: "Diagnostic owner".into(),
+                currency: Some(AccountCurrency::Usd),
+                opening_balance_micros: 0,
+            })
+            .await
+            .unwrap();
         let created = app_state
             .admin()
-            .api_key
-            .create_api_key(key_payload())
+            .user
+            .issue_key(
+                owner.user_id,
+                crate::service::admin::user::CreateUserKeyRequest {
+                    name: "diagnostic consumer".into(),
+                    description: Some("formal model diagnostics".into()),
+                    is_enabled: true,
+                    expires_at: None,
+                },
+            )
             .await
             .unwrap();
         app_state
@@ -429,7 +425,7 @@ mod tests {
             .model_diagnostics
             .update_settings(UpdateDiagnosticSettingsInput {
                 expected_revision: initial.revision,
-                default_api_key_id: Some(created.detail.id),
+                default_api_key_id: Some(created.key.id),
             })
             .await
             .unwrap();
@@ -439,10 +435,10 @@ mod tests {
         );
         let reference = selected.default_api_key.as_ref().unwrap();
         assert_eq!(reference.name, "diagnostic consumer");
-        assert_eq!(reference.key_prefix, created.detail.key_prefix);
-        assert_eq!(reference.key_last4, created.detail.key_last4);
+        assert_eq!(reference.key_mask, created.key.key_mask);
+        assert_eq!(reference.revision, created.key.revision);
         let serialized = serde_json::to_string(&selected).unwrap();
-        assert!(!serialized.contains(&created.reveal.api_key));
+        assert!(!serialized.contains(&created.api_key));
         assert!(!serialized.contains("api_key_hash"));
         let events = app_state
             .admin()
@@ -459,7 +455,7 @@ mod tests {
                 .fields()
                 .iter()
                 .any(|field| field.key() == "default_api_key_id"
-                    && field.value() == created.detail.id.to_string())
+                    && field.value() == created.key.id.to_string())
         );
 
         let identity = app_state
@@ -467,7 +463,7 @@ mod tests {
             .resolve(Utc::now().timestamp_millis())
             .await
             .unwrap();
-        assert_eq!(identity.api_key.id, created.detail.id);
+        assert_eq!(identity.api_key.id, created.key.id);
         assert!(matches!(
             app_state
                 .admin()
@@ -485,13 +481,16 @@ mod tests {
 
         app_state
             .admin()
-            .api_key
-            .update_api_key(
-                created.detail.id,
-                UpdateApiKeyMetadataPayload {
-                    expected_revision: created.detail.revision,
-                    is_enabled: Some(false),
-                    ..UpdateApiKeyMetadataPayload::default()
+            .user
+            .update_key(
+                owner.user_id,
+                created.key.id,
+                crate::service::admin::user::UpdateUserKeyRequest {
+                    expected_revision: created.key.revision,
+                    name: created.key.name.clone(),
+                    description: created.key.description.clone(),
+                    is_enabled: false,
+                    expires_at: None,
                 },
             )
             .await

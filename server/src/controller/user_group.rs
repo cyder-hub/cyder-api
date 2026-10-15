@@ -60,15 +60,8 @@ struct ExpectedRevision {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DefaultGroupRequest {
-    expected_access_revision: i64,
+    expected_revision: i64,
     group_id: Option<i64>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReplaceMembersRequest {
-    expected_access_revision: i64,
-    group_ids: Vec<i64>,
 }
 
 fn payload<T>(input: Result<Json<T>, JsonRejection>) -> Result<T, Response> {
@@ -214,7 +207,7 @@ async fn set_default(
         .user_group_admin()
         .set_default_audited(
             &actor,
-            request.expected_access_revision,
+            request.expected_revision,
             request.group_id,
             chrono::Utc::now().timestamp_millis(),
         )
@@ -236,20 +229,19 @@ async fn get_membership(
     ))
 }
 
-async fn replace_members(
+async fn patch_members(
     Extension(actor): Extension<VerifiedOperationActor>,
     State(state): State<Arc<AppState>>,
     Path(user_id): Path<i64>,
-    body: Result<Json<ReplaceMembersRequest>, JsonRejection>,
+    body: Result<Json<cyder_domain::user_group::MembershipDelta>, JsonRejection>,
 ) -> Result<Response, Response> {
     let request = payload(body)?;
     let membership = state
         .user_group_admin()
-        .replace_members_audited(
+        .patch_members_audited(
             &actor,
             user_id,
-            request.expected_access_revision,
-            request.group_ids,
+            request,
             chrono::Utc::now().timestamp_millis(),
         )
         .await
@@ -268,9 +260,49 @@ pub(super) fn create_user_group_router() -> StateRouter {
         )
         .route(
             "/user/{user_id}/groups",
-            get(get_membership).put(replace_members),
+            get(get_membership).patch(patch_members),
         )
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod phase1_settings {
+    use super::*;
+    #[test]
+    fn membership_request_accepts_only_incremental_fields() {
+        use cyder_domain::user_group::MembershipDelta;
+        let command: MembershipDelta = serde_json::from_value(
+            serde_json::json!({"add_group_ids":[1,1],"remove_group_ids":[2]}),
+        )
+        .unwrap();
+        assert!(command.validate().is_ok());
+        for value in [
+            serde_json::json!({"group_ids":[1],"expected_access_revision":7}),
+            serde_json::json!({"add_group_ids":[1],"remove_group_ids":[],"access_state_id":"x"}),
+        ] {
+            assert!(serde_json::from_value::<MembershipDelta>(value).is_err());
+        }
+    }
+    #[test]
+    fn default_group_request_requires_its_own_revision() {
+        let request: DefaultGroupRequest =
+            serde_json::from_value(serde_json::json!({"expected_revision":7,"group_id":42}))
+                .unwrap();
+        assert_eq!(request.expected_revision, 7);
+        assert_eq!(request.group_id, Some(42));
+        assert!(
+            serde_json::from_value::<DefaultGroupRequest>(
+                serde_json::json!({"expected_access_revision":7,"group_id":42})
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<DefaultGroupRequest>(
+                serde_json::json!({"expected_revision":7,"group_id":42,"setting_key":"arbitrary"})
+            )
+            .is_err()
+        );
+    }
+}

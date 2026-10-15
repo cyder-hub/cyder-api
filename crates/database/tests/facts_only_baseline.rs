@@ -5,7 +5,7 @@ mod fixture;
 mod observation_baseline;
 
 use cyder_database::{
-    TestDatabase, runtime::DatabaseBackendKind, statistics::StatisticsRepository,
+    TestDatabase, runtime::DatabaseBackendKind, source27_statistics::StatisticsRepository,
     terminal_v20::TerminalStoreV20,
 };
 use cyder_domain::statistics::{StatisticsRange, operations::*};
@@ -135,7 +135,7 @@ async fn capture(database: &TestDatabase) {
         database,
         "SELECT CAST(record_id AS TEXT) AS value FROM request_record ORDER BY record_id",
     );
-    use cyder_database::statistics::facts::{FactReadPlan, StatisticsFacts};
+    use cyder_database::source27_statistics::facts::{FactReadPlan, StatisticsFacts};
     let selection = OperationsSelection {
         view: OperationsView::Request,
         grouping: OperationsGrouping::Physical,

@@ -107,9 +107,18 @@ impl UserKeyCommandService {
             let result = async {
                 let requested = UserKeyPolicy::try_new(max_keys_per_user, expected_revision)
                     .map_err(UserKeyPolicyRepositoryError::from)?;
-                let next = expected_revision
-                    .checked_add(1)
-                    .ok_or(UserKeyPolicyRepositoryError::RevisionConflict)?;
+                let current = UserKeyPolicyRepository::get(&service.database).await?;
+                if current.revision() != expected_revision {
+                    return Err(UserKeyPolicyRepositoryError::RevisionConflict.into());
+                }
+                let changed = current.max_keys_per_user() != requested.max_keys_per_user();
+                let next = if changed {
+                    expected_revision
+                        .checked_add(1)
+                        .ok_or(UserKeyPolicyRepositoryError::RevisionConflict)?
+                } else {
+                    expected_revision
+                };
                 let root = service.operation_audit.prepare(
                     &actor,
                     OperationKind::KeyPolicyUpdate,
@@ -130,9 +139,11 @@ impl UserKeyCommandService {
                     audit.clone(),
                 )
                 .await?;
-                PreparedMutationAudit::Required(audit)
-                    .record_sync_with_service(&service.operation_audit, true)
-                    .await;
+                if changed {
+                    PreparedMutationAudit::Required(audit)
+                        .record_sync_with_service(&service.operation_audit, true)
+                        .await;
+                }
                 Ok(policy)
             }
             .await;
@@ -260,7 +271,14 @@ impl UserKeyCommandService {
         input: UpdateUserKeyInput,
     ) -> Result<UserKeySnapshot, UserKeyCommandError> {
         let _coordination = self.catalog.begin_lifecycle_key_coordination().await;
-        UserKeyRepository::get_for_user(&self.database, user_id, key_id).await?;
+        let current = UserKeyRepository::get_for_user(&self.database, user_id, key_id).await?;
+        if current.revision != input.expected_revision {
+            return Err(UserRepositoryError::RevisionConflict.into());
+        }
+        let changed = current.name != input.name
+            || current.description != input.description
+            || current.is_enabled != input.is_enabled
+            || current.expires_at != input.expires_at;
         let old_hash = ApiKeyRepository::get_by_id(&self.database, key_id)
             .await?
             .api_key_hash;
@@ -268,10 +286,14 @@ impl UserKeyCommandService {
             &source,
             user_id,
             key_id,
-            input
-                .expected_revision
-                .checked_add(1)
-                .ok_or(UserRepositoryError::RevisionConflict)?,
+            if changed {
+                input
+                    .expected_revision
+                    .checked_add(1)
+                    .ok_or(UserRepositoryError::RevisionConflict)?
+            } else {
+                input.expected_revision
+            },
             AuditSummary::Key {
                 is_enabled: Some(input.is_enabled),
                 credential_changed: false,
@@ -298,11 +320,19 @@ impl UserKeyCommandService {
                 return Err(error.into());
             }
         };
+        if !changed {
+            self.catalog
+                .finish_api_key_snapshot_mutation_noop(fence)
+                .await;
+            return Ok(key);
+        }
         let synchronized = self
             .catalog
             .finish_api_key_snapshot_mutation_committed(fence, updated_at)
             .await;
-        self.record_sync(&audit, synchronized.is_ok()).await;
+        if changed {
+            self.record_sync(&audit, synchronized.is_ok()).await;
+        }
         synchronized.map_err(|error| UserKeyCommandError::CommittedButUnpublished {
             user_id,
             key_id,
@@ -649,7 +679,6 @@ mod tests {
                 password_verifier: VERIFIER.into(),
                 credential_epoch: "018fa7d8-6a00-7c9a-8f7e-111111111111".into(),
                 now_ms: now,
-                now_sec: now / 1_000,
             },
         )
         .await

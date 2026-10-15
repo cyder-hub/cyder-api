@@ -4,8 +4,8 @@ info:
   version: 1.0.0-user-groups
   description: >-
     Admin and manager manage model-access groups and memberships. Every successful response
-    uses {code: 0, data}. Group and membership mutations advance the shared
-    access revision. A 503 RUNTIME_SYNC_FAILED response means the database
+    uses {code: 0, data}. Group and membership mutations publish a complete process-local
+    access snapshot. Its access_state_id is an opaque equality token, never a durable revision. A 503 RUNTIME_SYNC_FAILED response means the database
     committed but the process snapshot remains fail-closed; read current state
     before retrying. Ordinary Users cannot access any route in this document.
     A Logical name requires its own ALLOW and passes through silent physical
@@ -22,7 +22,7 @@ x-cyder-roles: [admin, manager]
 x-cyder-operation-audit:
   actor: current verified admin or manager session and fixed GroupManagement route permission
   transaction: group/rule, default-group and membership writes append COMMITTED in the same policy transaction
-  revisions: group commands retain their group revision; default/membership commands retain the actual shared access revision
+  revisions: group commands retain their group revision; default commands retain the setting value revision; membership deltas have no global revision CAS
   ownership: existing access fence publishes only the committed snapshot; caller cancellation retains the accepted command owner
   secrecy: counts and stable IDs only; no names, descriptions, credentials or full rule DTOs
 paths:
@@ -113,12 +113,12 @@ paths:
       responses:
         '200': { $ref: '#/components/responses/Membership' }
         default: { $ref: '#/components/responses/Error' }
-    put:
-      operationId: replaceUserGroupMembership
+    patch:
+      operationId: patchUserGroupMembership
       description: >-
-        Replaces the User's entire membership set. This does not change the
+        Applies explicit membership additions and removals; duplicate additions and absent removals are idempotent. This does not change the
         User's browser role, wallet, shared RPM or concurrency policy.
-      requestBody: { $ref: '#/components/requestBodies/ReplaceMembers' }
+      requestBody: { $ref: '#/components/requestBodies/PatchMembers' }
       responses:
         '200': { $ref: '#/components/responses/Membership' }
         '409': { $ref: '#/components/responses/Error' }
@@ -135,14 +135,14 @@ components:
     UpdateGroup: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UpdateGroup' } } } }
     ExpectedRevision: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ExpectedRevision' } } } }
     SetDefault: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/SetDefault' } } } }
-    ReplaceMembers: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ReplaceMembers' } } } }
+    PatchMembers: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/PatchMembers' } } } }
   responses:
     GroupUserPage: { description: Narrow group member options, content: { application/json: { schema: { $ref: '#/components/schemas/GroupUserPageEnvelope' } } } }
     GroupPage: { description: Page of active or disabled, non-deleted groups, content: { application/json: { schema: { $ref: '#/components/schemas/GroupPageEnvelope' } } } }
     Group: { description: Group state and rules, content: { application/json: { schema: { $ref: '#/components/schemas/GroupEnvelope' } } } }
     GroupState: { description: Group state after logical deletion, content: { application/json: { schema: { $ref: '#/components/schemas/GroupStateEnvelope' } } } }
-    Policy: { description: Default group and access revision, content: { application/json: { schema: { $ref: '#/components/schemas/PolicyEnvelope' } } } }
-    Membership: { description: User membership and access revision, content: { application/json: { schema: { $ref: '#/components/schemas/MembershipEnvelope' } } } }
+    Policy: { description: Default group setting and its value revision, content: { application/json: { schema: { $ref: '#/components/schemas/PolicyEnvelope' } } } }
+    Membership: { description: Final User membership set, content: { application/json: { schema: { $ref: '#/components/schemas/MembershipEnvelope' } } } }
     Error: { description: Authentication, validation, conflict or fail-closed runtime error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
   schemas:
     GroupUserOption:
@@ -214,17 +214,18 @@ components:
     SetDefault:
       type: object
       additionalProperties: false
-      required: [expected_access_revision, group_id]
+      required: [expected_revision, group_id]
       properties:
-        expected_access_revision: { type: integer, format: int64, minimum: 0 }
+        expected_revision: { type: integer, format: int64, minimum: 0 }
         group_id: { type: [integer, 'null'], format: int64, minimum: 1 }
-    ReplaceMembers:
+    PatchMembers:
+      example: {add_group_ids: [11, 12], remove_group_ids: [13]}
       type: object
       additionalProperties: false
-      required: [expected_access_revision, group_ids]
+      required: [add_group_ids, remove_group_ids]
       properties:
-        expected_access_revision: { type: integer, format: int64, minimum: 0 }
-        group_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
+        add_group_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
+        remove_group_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
     GroupState:
       type: object
       required: [id, name, description, default_action, is_enabled, revision, created_at, updated_at, deleted_at]
@@ -252,18 +253,17 @@ components:
         total: { type: integer, format: int64 }
     Policy:
       type: object
-      required: [default_group_id, access_revision, updated_at]
+      required: [default_group_id, revision, updated_at]
       properties:
         default_group_id: { type: [integer, 'null'], format: int64 }
-        access_revision: { type: integer, format: int64 }
+        revision: { type: integer, format: int64 }
         updated_at: { type: integer, format: int64 }
     Membership:
       type: object
-      required: [user_id, group_ids, access_revision]
+      required: [user_id, group_ids]
       properties:
         user_id: { type: integer, format: int64 }
         group_ids: { type: array, items: { type: integer, format: int64 } }
-        access_revision: { type: integer, format: int64 }
     GroupPageEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/GroupPage' } } }
     GroupEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/Group' } } }
     GroupStateEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/GroupState' } } }

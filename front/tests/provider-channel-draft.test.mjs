@@ -14,15 +14,12 @@ import {
   clearProviderChannelDraftSession,
   commitProviderChannelPreview,
   createEmptyEditingProviderData,
-  createProviderBalanceQueryFormState,
   createProviderBootstrapFormState,
   createProviderChannelDraftSession,
   invalidateProviderChannelPreview,
   providerChannelPreviewIsCurrent,
   providerChannelPreviewTokenIsCurrent,
   rebaseEditingProviderDataFromProvider,
-  rebaseProviderBalanceQueryFormState,
-  resetProviderBalanceQueryFormState,
 } from "../src/pages/provider-edit/composables/providerEditState.ts";
 
 const ROOT = new URL("../", import.meta.url);
@@ -431,7 +428,6 @@ test("revision conflict rebases the baseline and keeps every local channel draft
     revision: 9,
     provider_key: "provider-a",
     name: "Server name",
-    balance_query_config: null,
     is_enabled: false,
     deleted_at: null,
     created_at: 1,
@@ -509,40 +505,14 @@ test("ordinary failure keeps drafts while success, reset and provider switch cle
   assert.equal(remapped.channel_type, "VERTEX_AI");
 });
 
-test("balance query draft is independent from the channel draft session", () => {
-  const baseline = {
-    url: "https://api.example.com/account/balance",
-    auth_type: "BEARER_API_KEY",
-    currency: "USD",
-    use_proxy: false,
-    expression: 'num("/balance")',
-  };
-  const balance = createProviderBalanceQueryFormState(baseline);
-  balance.url = "https://edited.example/balance";
-  balance.use_proxy = true;
-
+test("channel draft resets retain only current channel configuration fields", () => {
   const session = createProviderChannelDraftSession();
-  const onVertex = activateProviderChannelDraft(
-    session,
-    vertex,
-    createChannelConfigDraft(openai),
-    openai,
-  );
+  const onVertex = activateProviderChannelDraft(session, vertex, createChannelConfigDraft(openai), openai);
   clearProviderChannelDraftSession(session);
-
-  assert.equal(balance.url, "https://edited.example/balance");
-  assert.equal(balance.use_proxy, true);
   assert.equal(session.drafts.size, 0);
   assert.equal(onVertex.channel_type, "VERTEX_AI");
-
-  const nextBaseline = { ...baseline, currency: "CNY" };
-  rebaseProviderBalanceQueryFormState(balance, nextBaseline);
-  assert.equal(balance.url, "https://edited.example/balance");
-  assert.equal(balance.baseline.currency, "CNY");
-  resetProviderBalanceQueryFormState(balance);
-  assert.equal(balance.url, "https://api.example.com/account/balance");
-  assert.equal(balance.use_proxy, false);
-  assert.equal(session.drafts.size, 0);
+  assert.equal(Object.hasOwn(onVertex, "balance_query_config"), false);
+  assert.equal(Object.hasOwn(session, "balance"), false);
 });
 
 test("returning to the provider's saved type restores its baseline instead of code defaults", () => {

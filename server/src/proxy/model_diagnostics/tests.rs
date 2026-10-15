@@ -2519,3 +2519,6 @@ async fn real_http_disconnect_cancels_diagnostic_stream_and_releases_global_perm
     upstream.stop().await;
     fixture.close().await;
 }
+
+#[path = "phase1_diagnostic_compat.rs"]
+mod phase1_diagnostic_compat;

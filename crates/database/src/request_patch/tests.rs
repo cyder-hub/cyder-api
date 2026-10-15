@@ -15,7 +15,7 @@ use cyder_domain::{
 };
 use serde_json::json;
 
-async fn seed_provider(database: &DatabaseRuntime, provider_id: i64) {
+pub(super) async fn seed_provider(database: &DatabaseRuntime, provider_id: i64) {
     let channel_config = cyder_domain::channel::ChannelConfig::Openai(Default::default());
     crate::provider::ProviderRepository::create(
         database,
@@ -58,7 +58,6 @@ async fn seed_model(
             id: version_id,
             model_id,
             provider_id,
-            version_no: 1,
             public_name: public_name.into(),
             upstream_model_name: public_name.into(),
             is_enabled: true,
@@ -97,7 +96,6 @@ async fn seed_logical_model(
             current: CapabilityLogicalModelVersion {
                 id: version_id,
                 logical_model_id: logical_id,
-                version_no: 1,
                 public_name: public_name.into(),
                 target_model_id: target.root.id,
                 is_enabled: true,
@@ -131,7 +129,9 @@ fn input(provider_id: i64, suffix: Option<&str>, target: &str) -> RequestPatchVa
 
 #[tokio::test]
 async fn terminal_variant_create_persists_version_and_ordinal_identity() {
-    let database = TestDatabase::new_sqlite_default("patch-terminal-create.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_phase1_for_test("patch-terminal-create.sqlite", 1_700_000_000_000)
+            .await;
     exercise_terminal_variant_create_persists_version_and_ordinal_identity(&database).await;
 }
 
@@ -158,7 +158,11 @@ async fn exercise_terminal_variant_create_persists_version_and_ordinal_identity(
 
 #[tokio::test]
 async fn terminal_replace_appends_version_and_preserves_root_identity() {
-    let database = TestDatabase::new_sqlite_default("patch-terminal-replace.sqlite").await;
+    let database = TestDatabase::new_sqlite_phase1_for_test(
+        "patch-terminal-replace.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     exercise_terminal_replace_appends_version_and_preserves_root_identity(&database).await;
 }
 
@@ -192,7 +196,11 @@ async fn exercise_terminal_replace_appends_version_and_preserves_root_identity(
 
 #[tokio::test]
 async fn preview_reports_body_ancestor_conflict_without_writing() {
-    let database = TestDatabase::new_sqlite_default("patch-terminal-preview.sqlite").await;
+    let database = TestDatabase::new_sqlite_phase1_for_test(
+        "patch-terminal-preview.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     exercise_preview_reports_body_ancestor_conflict_without_writing(&database).await;
 }
 
@@ -221,7 +229,9 @@ async fn exercise_preview_reports_body_ancestor_conflict_without_writing(databas
 
 #[tokio::test]
 async fn model_scoped_variant_requires_actual_provider_owner() {
-    let database = TestDatabase::new_sqlite_default("patch-terminal-scope.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_phase1_for_test("patch-terminal-scope.sqlite", 1_700_000_000_000)
+            .await;
     exercise_model_scoped_variant_requires_actual_provider_owner(&database).await;
 }
 
@@ -272,7 +282,11 @@ async fn version_count(database: &DatabaseRuntime) -> i64 {
 
 #[tokio::test]
 async fn channel_round_trip_preserves_patch_bytes_and_rejects_each_stale_apply() {
-    let database = TestDatabase::new_sqlite_default("patch-channel-roundtrip.sqlite").await;
+    let database = TestDatabase::new_sqlite_phase1_for_test(
+        "patch-channel-roundtrip.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     exercise_channel_round_trip_preserves_patch_bytes_and_rejects_each_stale_apply(&database).await;
 }
 
@@ -319,14 +333,13 @@ async fn exercise_channel_round_trip_preserves_patch_bytes_and_rejects_each_stal
             id,
             id,
             cyder_domain::provider::ProviderVersionDraft {
-                name: provider.current.name.clone(),
+                name: provider.root.name.clone(),
                 is_enabled: provider.current.is_enabled,
                 credential_selection_mode: provider.current.credential_selection_mode.clone(),
                 channel_type: config.channel_type(),
                 config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
                 channel_config: config,
             },
-            None,
         )
         .await
         .unwrap();
@@ -375,7 +388,11 @@ async fn exercise_channel_round_trip_preserves_patch_bytes_and_rejects_each_stal
 
 #[tokio::test]
 async fn instance_and_contract_slots_are_independent_but_disabled_slots_stay_reserved() {
-    let database = TestDatabase::new_sqlite_default("patch-instance-contract-slots.sqlite").await;
+    let database = TestDatabase::new_sqlite_phase1_for_test(
+        "patch-instance-contract-slots.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     exercise_instance_and_contract_slots_are_independent_but_disabled_slots_stay_reserved(
         &database,
     )
@@ -444,7 +461,11 @@ async fn exercise_instance_and_contract_slots_are_independent_but_disabled_slots
 
 #[tokio::test]
 async fn concurrent_applies_recompute_fingerprint_inside_name_transaction() {
-    let database = TestDatabase::new_sqlite_default("patch-concurrent-applies.sqlite").await;
+    let database = TestDatabase::new_sqlite_phase1_for_test(
+        "patch-concurrent-applies.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     exercise_concurrent_applies_recompute_fingerprint_inside_name_transaction(&database).await;
 }
 
@@ -521,7 +542,9 @@ async fn exercise_concurrent_applies_recompute_fingerprint_inside_name_transacti
 
 #[tokio::test]
 async fn model_tombstone_overrides_inheritance_without_releasing_cross_contract_name() {
-    let database = TestDatabase::new_sqlite_default("patch-model-tombstone.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_phase1_for_test("patch-model-tombstone.sqlite", 1_700_000_000_000)
+            .await;
     exercise_model_tombstone_overrides_inheritance_without_releasing_cross_contract_name(&database)
         .await;
 }
@@ -617,7 +640,11 @@ async fn exercise_model_tombstone_overrides_inheritance_without_releasing_cross_
 
 #[tokio::test]
 async fn main_replace_rolls_back_root_cas_when_version_insert_fails() {
-    let database = TestDatabase::new_sqlite_default("patch-main-cas-rollback.sqlite").await;
+    let database = TestDatabase::new_sqlite_phase1_for_test(
+        "patch-main-cas-rollback.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     exercise_main_replace_rolls_back_root_cas_when_version_insert_fails(&database).await;
 }
 
@@ -637,15 +664,21 @@ async fn exercise_main_replace_rolls_back_root_cas_when_version_insert_fails(
     let failure_trigger = match database.runtime().backend() {
         crate::runtime::DatabaseBackendKind::Sqlite =>
             "CREATE TRIGGER fixture_reject_patch_append BEFORE INSERT ON request_patch_variant_version
-             WHEN NEW.version_no > 1 BEGIN SELECT RAISE(ABORT, 'fixture version insert rejection'); END;",
+             WHEN NEW.id <> {initial_version_id} BEGIN SELECT RAISE(ABORT, 'fixture version insert rejection'); END;",
         crate::runtime::DatabaseBackendKind::Postgres =>
             "CREATE FUNCTION fixture_reject_patch_append() RETURNS trigger LANGUAGE plpgsql AS $b$
-             BEGIN IF NEW.version_no > 1 THEN RAISE EXCEPTION 'fixture version insert rejection'; END IF;
+             BEGIN IF NEW.id <> {initial_version_id} THEN RAISE EXCEPTION 'fixture version insert rejection'; END IF;
              RETURN NEW; END $b$;
              CREATE TRIGGER fixture_reject_patch_append BEFORE INSERT ON request_patch_variant_version
              FOR EACH ROW EXECUTE FUNCTION fixture_reject_patch_append();",
     };
-    database.execute_batch(failure_trigger).await.unwrap();
+    database
+        .execute_batch(failure_trigger.replace(
+            "{initial_version_id}",
+            &created.variant.current_version_id.to_string(),
+        ))
+        .await
+        .unwrap();
     let replacement = input(8901, None, "/top_p");
     assert!(
         RequestPatchVariantRepository::replace(&database, created.variant.id, &replacement)
@@ -663,7 +696,11 @@ async fn exercise_main_replace_rolls_back_root_cas_when_version_insert_fails(
 
 #[tokio::test]
 async fn destructive_suffix_replace_and_delete_require_preview_without_partial_writes() {
-    let database = TestDatabase::new_sqlite_default("patch-main-destructive-preview.sqlite").await;
+    let database = TestDatabase::new_sqlite_phase1_for_test(
+        "patch-main-destructive-preview.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     exercise_destructive_suffix_replace_and_delete_require_preview_without_partial_writes(
         &database,
     )
@@ -785,8 +822,7 @@ async fn exercise_destructive_suffix_replace_and_delete_require_preview_without_
 #[tokio::test]
 #[ignore = "requires dedicated single-loopback PostgreSQL 17 CYDER_TEST_POSTGRES_URL; run this reset suite alone"]
 async fn postgres_main_patch_repository_contract_suite() {
-    const POSTGRES_DATABASE: &str = "cyder_schema_test";
-    const POSTGRES_USER: &str = "postgres";
+    const POSTGRES_DATABASE: &str = "cyder_database_refactor_phase1_test";
     let database_url =
         std::env::var("CYDER_TEST_POSTGRES_URL").expect("dedicated test URL required");
     let host_port = database_url
@@ -812,12 +848,8 @@ async fn postgres_main_patch_repository_contract_suite() {
     // SQLite cases remain default-parallel; this one destructive PG suite must
     // run alone, never concurrently with another dedicated reset test group.
     for case in 0..10 {
-        TestDatabase::reset_dedicated_postgres17_schema(
-            &database_url,
-            POSTGRES_DATABASE,
-            POSTGRES_USER,
-        );
-        let database = TestDatabase::new_postgres(&database_url).await;
+        let database =
+            TestDatabase::new_postgres_phase1_for_test(&database_url, 1_700_000_000_000).await;
         match case {
             0 => exercise_terminal_variant_create_persists_version_and_ordinal_identity(&database).await,
             1 => exercise_terminal_replace_appends_version_and_preserves_root_identity(&database).await,

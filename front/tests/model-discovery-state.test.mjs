@@ -7,10 +7,10 @@ const entry=(id,patch={})=>({id,issue:null,existing_model_id:null,existing_model
 const result=(models,patch={})=>({provider_id:1,provider_revision:2,credential_id:3,channel_type:"OPENAI",public_catalog:false,completeness:"COMPLETE",reason:null,upstream_status:null,pages_read:1,duplicates:0,missing_ids:0,models,...patch});
 
 test("directory credentials reuse compatible enabled saved choices and preserve credential IDs",()=>{
-  const keys=[{id:10,provider_id:1,credential_form:"API_KEY",description:"first",key_prefix:"key",key_last4:"1234",is_enabled:true},{id:20,provider_id:1,credential_form:"API_KEY",description:"disabled",is_enabled:false},{id:30,provider_id:1,credential_form:"VERTEX_SERVICE_ACCOUNT",description:"wrong form",is_enabled:true},{id:40,provider_id:1,credential_form:"API_KEY",description:null,key_prefix:"other",key_last4:"4567",is_enabled:true}];
+  const keys=[{id:10,provider_id:1,credential_form:"API_KEY",description:"first",key_mask:"key****1234",revision:1,is_enabled:true},{id:20,provider_id:1,credential_form:"API_KEY",description:"disabled",is_enabled:false},{id:30,provider_id:1,credential_form:"VERTEX_SERVICE_ACCOUNT",description:"wrong form",is_enabled:true},{id:40,provider_id:1,credential_form:"API_KEY",description:null,key_mask:"other****4567",revision:1,is_enabled:true}];
   const options=discoveryCredentialOptions(keys,"API_KEY");
   assert.deepEqual(options.map(option=>option.value),["10","40"]);
-  assert.match(options[1].label,/other…4567/);
+  assert.match(options[1].label,/other\*\*\*\*4567/);
   assert.equal(discoveryCredentialOptions(keys.slice(0,1),"API_KEY").length,1);
 });
 

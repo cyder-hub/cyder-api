@@ -1,4 +1,5 @@
 use cyder_domain::cost::accounting::AccountingMode;
+use cyder_domain::cost::rate_card::v4::{PriceProfileV4, PricingPayloadV4, TierModeV4};
 use std::{
     collections::{BTreeMap, VecDeque},
     net::SocketAddr,
@@ -14,11 +15,7 @@ use axum::{
     routing::any,
 };
 use cyder_database::{
-    TestDatabase,
-    api_key::UpdateApiKeyMetadataPayload,
-    api_key::{ApiKeyRepository, CreateApiKeyCreditAccountPayload, CreateApiKeyPayload},
-    query_v2::QueryV2Repository,
-    runtime::DatabaseBackendKind,
+    TestDatabase, api_key::UpdateApiKeyMetadataPayload, query_v2::QueryV2Repository,
     user_group::GroupDraft,
 };
 use cyder_domain::{
@@ -27,11 +24,9 @@ use cyder_domain::{
         GenerationApiPolicy, KnownApiRootConfig, OpenRouterOptions, OpenrouterChannelConfig,
         VertexChannelConfig,
     },
-    cost::rate_card::v2::{
-        PriceBandV2, PriceItemV2, PriceProfileV2, PriceSelectorV2, PricingPayloadV2, UnitPriceV2,
-    },
+    cost::rate_card::v2::{PriceBandV2, PriceItemV2, PriceSelectorV2, UnitPriceV2},
     credit::AccountCurrency,
-    enums::{Action, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement, RuleScope},
+    enums::{ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement, RuleScope},
     model::{
         BillingScene, LogicalCapabilityPolicy, ModelAccountingProfileDraft, ModelCapability,
         ModelCapabilitySet,
@@ -66,7 +61,7 @@ use crate::{
                 UpdateModelInput,
             },
             provider::BootstrapProviderCommand,
-            rate_card::CreateRateCardInput,
+            rate_card::CreateRateCardV4Input,
         },
         app_state::{AppState, create_test_app_state, create_test_app_state_with_artifact_workers},
         artifact::ArtifactReadEncoding,
@@ -433,6 +428,9 @@ async fn user_wallet_for_key(
 }
 
 impl ImageRouterFixture {
+    pub(in crate::proxy) fn test_database(&self) -> &TestDatabase {
+        &self.database
+    }
     /// Enters through the real proxy router without adding any implicit headers.
     /// A caller can use HeaderMap::append to exercise repeated credentials.
     pub(in crate::proxy) async fn request(
@@ -525,13 +523,21 @@ impl ImageRouterFixture {
             .trusted_lease()
             .await
             .expect("fixture group snapshot should be trusted")
-            .access_revision();
+            .access_state_id();
         self.app_state
             .user_group_admin()
-            .replace_members(
+            .patch_members(
                 self.downstream_user_id,
-                revision,
-                Vec::new(),
+                cyder_domain::user_group::MembershipDelta {
+                    add_group_ids: vec![],
+                    remove_group_ids: self
+                        .app_state
+                        .user_group_admin()
+                        .membership(self.downstream_user_id)
+                        .await
+                        .unwrap()
+                        .group_ids,
+                },
                 chrono::Utc::now().timestamp_millis(),
             )
             .await
@@ -588,6 +594,7 @@ impl ImageRouterFixture {
                 .update_user(
                     key.user_id,
                     UpdateUserRequest {
+                        expected_policy_revision: user.policy_revision,
                         expected_revision: user.revision,
                         nickname: user.nickname,
                         is_enabled: user.is_enabled,
@@ -740,6 +747,9 @@ impl ImageRouterFixture {
         default_api: Option<ChannelApiId>,
         artifact_workers: Option<usize>,
     ) -> Self {
+        database
+            .upgrade_to_current_boundary_for_test()
+            .expect("execution fixture should use the complete Current schema");
         let app_state = if let Some(worker_concurrency) = artifact_workers {
             create_test_app_state_with_artifact_workers(database.clone(), worker_concurrency).await
         } else {
@@ -824,66 +834,31 @@ impl ImageRouterFixture {
             profile.accounting_mode == AccountingMode::CostOnly && profile.rate_card_id.is_none()
         }));
 
-        let mut credit_account =
-            CreateApiKeyCreditAccountPayload::zero_balance_for_test(AccountCurrency::Usd);
-        credit_account.opening_balance_micros = 1_000_000;
-        let key = ApiKeyRepository::create_test_aggregate(
-            &database,
-            &CreateApiKeyPayload {
-                name: format!("r102-image-key-{provider_id}"),
-                description: Some("R10.2 image regression".to_owned()),
-                default_action: Some(Action::Allow),
-                is_enabled: Some(true),
-                expires_at: None,
-                rate_limit_rpm: None,
-                max_concurrent_requests: None,
-                quota_daily_requests: None,
-                quota_daily_tokens: None,
-                quota_monthly_tokens: None,
-                acl_rules: None,
-                credit_account,
-            },
-        )
-        .await
-        .expect("downstream key create");
-        assert!(
-            user_transition::apply(&database, false)
-                .expect("User migration should apply to the fixture")
-        );
-        // Retain the frozen financial/User baseline; current runtime requests
-        // still require their new adjunct dependency. This is test-only DDL,
-        // without changing old migrations, digests or production startup.
-        user_transition::install_sensitive_content_for_test(&database).await;
-        let downstream_user_id = cyder_database::user::UserKeyRepository::get_by_id(
-            database.runtime().as_ref(),
-            key.detail.id,
-        )
-        .await
-        .expect("migrated Key should have one User")
-        .user_id;
-        // These retained execution fixtures deliberately use the pre-login
-        // User schema. Install only the exact paired group tables here so the
-        // old Manager-auth tests keep their original credential-epoch boundary.
-        // The full 18→19 migration is covered by user_console_migration.
-        let group_sql = match database.runtime().backend() {
-            DatabaseBackendKind::Sqlite => include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../crates/database/migrations/sqlite_r102/2026-09-29-120000_user_console_phase2/up.sql"
-            )),
-            DatabaseBackendKind::Postgres => include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../crates/database/migrations/postgres_r102/2026-09-29-120000_user_console_phase2/up.sql"
-            )),
-        };
-        database
-            .execute_batch(group_sql)
+        let owner = app_state
+            .auth()
+            .create_user(crate::service::auth::CreateLoginUser {
+                username: format!("image_owner_{provider_id}"),
+                nickname: format!("Image owner {provider_id}"),
+                currency: Some(AccountCurrency::Usd),
+                opening_balance_micros: 1_000_000,
+            })
             .await
-            .expect("fixture should install current group tables");
-        app_state
-            .user_group_admin()
-            .recover()
+            .expect("current User and wallet create");
+        let downstream_user_id = owner.user_id;
+        let key = app_state
+            .admin()
+            .user
+            .issue_key(
+                downstream_user_id,
+                crate::service::admin::user::CreateUserKeyRequest {
+                    name: format!("r102-image-key-{provider_id}"),
+                    description: Some("R10.2 image regression".into()),
+                    is_enabled: true,
+                    expires_at: None,
+                },
+            )
             .await
-            .expect("fixture should publish the current group snapshot");
+            .expect("current subordinate Key create");
         let access_group = app_state
             .user_group_admin()
             .create(
@@ -903,13 +878,15 @@ impl ImageRouterFixture {
             .trusted_lease()
             .await
             .expect("fixture access should be trusted")
-            .access_revision();
+            .access_state_id();
         app_state
             .user_group_admin()
-            .replace_members(
+            .patch_members(
                 downstream_user_id,
-                access_revision,
-                vec![access_group.state.id],
+                cyder_domain::user_group::MembershipDelta {
+                    add_group_ids: vec![access_group.state.id],
+                    remove_group_ids: vec![],
+                },
                 2,
             )
             .await
@@ -929,8 +906,8 @@ impl ImageRouterFixture {
         Self {
             database,
             app_state,
-            downstream_key: key.reveal.api_key,
-            downstream_key_id: key.detail.id,
+            downstream_key: key.api_key,
+            downstream_key_id: key.key.id,
             downstream_user_id,
             provider_id,
             physical_model_id: model.id,
@@ -1220,15 +1197,16 @@ impl ImageRouterFixture {
             .app_state
             .admin()
             .rate_card
-            .create(CreateRateCardInput {
+            .create_v4(CreateRateCardV4Input {
                 name: format!("R10.2 image USD {}", self.physical_model_id),
                 description: Some("R10.2 PostgreSQL billed image acceptance".to_owned()),
                 scene: BillingScene::ImageGeneration,
                 currency_code: "USD".to_owned(),
                 effective_from,
-                pricing: PricingPayloadV2 {
-                    standard: Some(PriceProfileV2 {
-                        tier_basis: None,
+                schedule_id: None,
+                pricing: PricingPayloadV4 {
+                    standard: Some(PriceProfileV4 {
+                        tier_mode: TierModeV4::None,
                         base: PriceBandV2 {
                             min_basis_quantity: 0,
                             items: vec![PriceItemV2 {
@@ -1343,15 +1321,16 @@ impl ImageRouterFixture {
                 .app_state
                 .admin()
                 .rate_card
-                .create(CreateRateCardInput {
+                .create_v4(CreateRateCardV4Input {
                     name: format!("R10.6/R10.8 {scene:?} {model_id}"),
                     description: Some("R10.6/R10.8 metered evidence regression".to_owned()),
                     scene: *scene,
                     currency_code: "USD".to_owned(),
                     effective_from,
-                    pricing: PricingPayloadV2 {
-                        standard: Some(PriceProfileV2 {
-                            tier_basis: None,
+                    schedule_id: None,
+                    pricing: PricingPayloadV4 {
+                        standard: Some(PriceProfileV4 {
+                            tier_mode: TierModeV4::None,
                             base: PriceBandV2 {
                                 min_basis_quantity: 0,
                                 items: keys
@@ -1488,7 +1467,7 @@ impl ImageRouterFixture {
             .await
     }
 
-    pub(in crate::proxy) async fn assert_v20(
+    pub(in crate::proxy) async fn assert_v21(
         &self,
         request_id: &str,
         operation: &str,
@@ -1507,19 +1486,19 @@ impl ImageRouterFixture {
                     let _ = error;
                 }
                 Err(error) => panic!(
-                    "V20 request {request_id} was not persisted after flush: {error:?}; writer={:?}",
+                    "V21 request {request_id} was not persisted after flush: {error:?}; writer={:?}",
                     self.app_state.evidence_writer().snapshot(),
                 ),
             }
         };
-        let graph = cyder_database::terminal_v19::TerminalStoreV19::load_summary(
+        let graph = cyder_database::terminal_v21::TerminalStoreV21::load_summary(
             self.app_state.database(),
             request_id.to_owned(),
         )
         .await
         .unwrap();
-        assert_eq!(graph.evidence_schema_version, 20);
-        assert_eq!(graph.cost_schema_version, dispatched.then_some(6));
+        assert_eq!(graph.evidence_schema_version, 21);
+        assert_eq!(graph.cost_schema_version, dispatched.then_some(7));
         assert!(
             graph
                 .settlement_schema_version
@@ -1763,7 +1742,7 @@ async fn native_openai_generation_dispatches_once_and_persists_v17() {
     assert_eq!(wire["model"], "upstream-image-model");
     assert_eq!(wire["prompt"], "draw a gateway");
     fixture
-        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -1836,7 +1815,7 @@ async fn cliproxyapi_generation_preserves_owned_extensions_and_truthful_output_c
     assert_eq!(wire["opaque_text_extension"], "keep-native");
     assert_eq!(wire["response_format"], "url");
     fixture
-        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -1883,7 +1862,7 @@ async fn cliproxyapi_json_edit_forwards_external_and_data_urls_without_fetching(
         Some("data:image/png;base64,TUFTSw==")
     );
     fixture
-        .assert_v20(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_v21(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -1934,7 +1913,7 @@ async fn cliproxyapi_multipart_edit_binds_images_mask_and_text_extension_once() 
         assert!(wire.contains(expected), "missing {expected} in {wire}");
     }
     fixture
-        .assert_v20(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_v21(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -1977,7 +1956,7 @@ async fn cliproxyapi_image_stream_forwards_preview_and_completed_but_counts_one_
     );
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -2013,7 +1992,7 @@ async fn non_cli_image_channels_reject_candidate_extensions_before_dispatch() {
             "{channel:?} must reject before dispatch"
         );
         fixture
-            .assert_v20(&request_id, "IMAGE_GENERATION", "ERROR", false)
+            .assert_v21(&request_id, "IMAGE_GENERATION", "ERROR", false)
             .await;
         fixture.close().await;
     }
@@ -2061,7 +2040,7 @@ async fn native_multipart_edit_preserves_attachment_and_dispatches_once() {
             .starts_with("multipart/form-data; boundary=")
     );
     fixture
-        .assert_v20(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_v21(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
     assert_eq!(
         read_artifact_identity(
@@ -2119,7 +2098,7 @@ async fn native_unversioned_generation_and_versioned_json_edit_aliases_dispatch_
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].path, "/v1/images/generations");
     generation
-        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     generation_upstream.stop().await;
     generation.close().await;
@@ -2153,7 +2132,7 @@ async fn native_unversioned_generation_and_versioned_json_edit_aliases_dispatch_
         wire.pointer("/image/0").and_then(Value::as_str),
         Some("data:image/png;base64,UE5H")
     );
-    edit.assert_v20(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+    edit.assert_v21(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
     edit_upstream.stop().await;
     edit.close().await;
@@ -2196,7 +2175,7 @@ async fn gemini_bridge_generation_maps_once_and_persists_v17() {
         Some("bridge this")
     );
     fixture
-        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -2232,7 +2211,7 @@ async fn gemini_compatible_bridge_uses_the_same_single_dispatch_contract() {
         PROVIDER_SECRET
     );
     fixture
-        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -2268,7 +2247,7 @@ async fn vertex_bridge_uses_cached_oauth_and_single_generate_content_dispatch() 
         "Bearer r102-vertex-token"
     );
     fixture
-        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -2301,7 +2280,7 @@ async fn logical_image_execution_uses_its_independent_acl_and_single_physical_ta
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
 
     let (response, denied_request_id) = fixture
@@ -2317,7 +2296,7 @@ async fn logical_image_execution_uses_its_independent_acl_and_single_physical_ta
         "closed direct entry must make zero additional business calls"
     );
     fixture
-        .assert_v20(&denied_request_id, "IMAGE_GENERATION", "ERROR", false)
+        .assert_v21(&denied_request_id, "IMAGE_GENERATION", "ERROR", false)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -2346,7 +2325,7 @@ async fn image_generation_suffix_applies_the_images_contract_before_one_dispatch
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].headers["x-r102-image-suffix"], "applied");
     fixture
-        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -2383,7 +2362,7 @@ async fn gemini_bridge_stream_rejects_before_dispatch_and_persists_v17() {
             "{channel:?} pre-dispatch rejection must make zero business calls"
         );
         fixture
-            .assert_v20(&request_id, "IMAGE_GENERATION", "ERROR", false)
+            .assert_v21(&request_id, "IMAGE_GENERATION", "ERROR", false)
             .await;
         fixture.close().await;
     }
@@ -2423,7 +2402,7 @@ async fn channels_without_independent_images_reject_without_fallback_or_dispatch
             "{channel:?} must not fall back to another API"
         );
         fixture
-            .assert_v20(&request_id, "IMAGE_GENERATION", "ERROR", false)
+            .assert_v21(&request_id, "IMAGE_GENERATION", "ERROR", false)
             .await;
         fixture.close().await;
     }

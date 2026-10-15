@@ -6,7 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Drawer, DrawerContent, DrawerFooter, DrawerHeader, DrawerTitle } from "@/components/ui/drawer";
-import { getUserGroupMembership, listAllUserGroups, replaceUserGroupMembership } from "@/services/userGroups";
+import { getUserGroupMembership, listAllUserGroups, patchUserGroupMembership } from "@/services/userGroups";
 import { confirm, toastController } from "@/services/uiFeedback";
 import { selectedGroupIds } from "./groupState";
 import { createGroupMembershipState } from "./membershipState";
@@ -14,10 +14,10 @@ import { createGroupMembershipState } from "./membershipState";
 const props = defineProps<{ userId: number }>();
 const { t } = useAppI18n();
 const isDesktop = useMediaQuery("(min-width: 768px)");
-const { membership, groups, selected, open, busy, loading, error, load, save: saveMembership, reset, dispose } = createGroupMembershipState(() => props.userId, {
+const { membership, groups, selected, open, busy, loading, error, load, beginEdit, save: saveMembership, reset, dispose } = createGroupMembershipState(() => props.userId, {
   membership: getUserGroupMembership,
   groups: listAllUserGroups,
-  replace: replaceUserGroupMembership,
+  patch: patchUserGroupMembership,
   confirm: () => confirm({ title: t("userGroups.membershipConfirm"),
     description: t("userGroups.membershipImpact"), confirmText: t("userGroups.saveMembership") }),
   notify: (outcome) => {
@@ -37,17 +37,12 @@ const entries = computed(() => {
 const memberNames = computed(() => entries.value.filter((entry) => membership.value?.group_ids.includes(entry.id)));
 
 function startEdit(): void {
-  selected.value = [...(membership.value?.group_ids ?? [])];
-  open.value = true;
+  beginEdit();
 }
 function toggle(id: number, value: boolean | "indeterminate"): void {
   selected.value = selectedGroupIds(selected.value, id, value === true);
 }
 async function save(): Promise<void> {
-  if (entries.value.some((entry) => entry.missing && selected.value.includes(entry.id))) {
-    toastController.error(t("userGroups.removeUnavailableMembership"));
-    return;
-  }
   await saveMembership();
 }
 watch(() => props.userId, () => { reset(); void load(); });

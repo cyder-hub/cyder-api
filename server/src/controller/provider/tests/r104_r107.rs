@@ -437,7 +437,6 @@ async fn r104_r107_provider_save_never_probes_the_platform_and_switch_keeps_mode
                 credential_selection_mode: ProviderApiKeyMode::Queue,
                 channel_type: ChannelType::OpencodeZen,
                 channel_config: applied_config,
-                balance_query_config: None,
             },
         )
         .await
@@ -509,7 +508,6 @@ async fn r104_r107_provider_save_never_probes_the_platform_and_switch_keeps_mode
                     base_url_override: Some(format!("{}/v1", upstream.base_url)),
                     use_proxy: true,
                 }),
-                balance_query_config: None,
             },
         )
         .await
@@ -550,7 +548,6 @@ async fn r104_r107_provider_save_never_probes_the_platform_and_switch_keeps_mode
                 credential_selection_mode: ProviderApiKeyMode::Queue,
                 channel_type: ChannelType::Openrouter,
                 channel_config: openrouter_config(None),
-                balance_query_config: None,
             },
         )
         .await

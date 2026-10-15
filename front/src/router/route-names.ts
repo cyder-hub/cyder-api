@@ -29,7 +29,6 @@ export const RouteName = {
   ProviderNew: "ProviderNew",
   ProviderEdit: "ProviderEdit",
   RateCardNew: "RateCardNew",
-  LegacyScheduleCheck: "LegacyScheduleCheck",
   PricingScheduleNew: "PricingScheduleNew",
   PricingScheduleEdit: "PricingScheduleEdit",
   RateCardEdit: "RateCardEdit",

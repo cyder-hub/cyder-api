@@ -57,8 +57,8 @@ test("Manager OpenAPI and frontend DTOs expose current image and User management
     assert.match(rateDoc, new RegExp(`\\b${value}\\b`));
     assert.match(rateTypes, new RegExp(`\\b${value}\\b`));
   }
-  assert.match(rateDoc, /pricing_schema_version: \{ type: integer, const: 3 \}/);
-  assert.match(rateDoc, /pricing_schema_version: \{ type: integer, enum: \[2, 3\] \}/);
+  assert.match(rateDoc, /pricing_schema_version: \{ type: integer, const: 4 \}/);
+  assert.match(rateDoc, /pricing_schema_version: \{ type: integer, enum: \[4\] \}/);
 
   for (const field of [
     "usage_quantities",

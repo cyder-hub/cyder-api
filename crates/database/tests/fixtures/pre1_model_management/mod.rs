@@ -1,3 +1,5 @@
+#[path = "../source20_credentials.rs"]
+mod source_credentials;
 use cyder_database::{
     TestDatabase,
     api_key::ApiKeyIssuance,
@@ -28,7 +30,7 @@ pub fn dedicated_postgres_url() -> String {
 
 pub async fn wallet_matrix(database: &TestDatabase) {
     drop(
-        StartupDatabaseConnection::establish_with_id_generator_and_currency(
+        StartupDatabaseConnection::establish_facts_only27_with_currency_for_test(
             database.database_url(),
             std::time::Duration::from_secs(5),
             database.runtime().id_generator().as_ref(),
@@ -36,34 +38,13 @@ pub async fn wallet_matrix(database: &TestDatabase) {
         )
         .unwrap(),
     );
+    use cyder_database::source27_query_v2::QueryV2Repository;
     let runtime = database.runtime();
     let mut users = Vec::new();
     for name in ["pre1_owner", "pre1_other"] {
-        users.push(UserAuthRepository::create_user(&runtime, CreateAuthenticatedUserInput {
-            username:name.into(), nickname:name.into(), currency:AccountCurrency::Usd,
-            opening_balance:ManagerAmountMicros::try_new(0).unwrap(),
-            password_verifier:"$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00".into(),
-            credential_epoch:uuid::Uuid::new_v4().to_string(), now_ms:1_800_000_000_000, now_sec:1_800_000_000,
-        }).await.unwrap());
+        users.push(source_credentials::user(database, name, 1_800_000_000_000).await);
     }
-    let key = UserKeyRepository::issue(
-        &runtime,
-        CreateUserKeyInput {
-            user_id: users[0].user_id,
-            name: "fixture key".into(),
-            description: None,
-            is_enabled: true,
-            expires_at: None,
-            created_at: 1_800_000_000_000,
-        },
-        &ApiKeyIssuance::new(
-            runtime.id_generator().generate_id(),
-            "cyder-pre1-synthetic-key",
-            None,
-        ),
-    )
-    .await
-    .unwrap();
+    let key = source_credentials::key(database, users[0].user_id, 1_800_000_000_000).await;
     let mut sql = "BEGIN;
       INSERT INTO provider(id,current_version_id,provider_key,current_name,revision,created_at,updated_at) VALUES(1,2,'pre1','Pre1 Provider',0,1,1);
       INSERT INTO provider_version(id,provider_id,version_no,name,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json) VALUES(2,1,1,'Pre1 Provider',TRUE,'QUEUE',1,'OPENAI',1,'{}');
@@ -107,12 +88,12 @@ pub async fn wallet_matrix(database: &TestDatabase) {
         sql.push_str(&format!("
           INSERT INTO model_billing_profile_version(id,profile_id,model_id,version_no,billing_mode,rate_card_id,created_at) VALUES({version},30,10,{version},'{mode}',1000,1);
           INSERT INTO request_record(record_id,request_id,user_id,username_snapshot,api_key_id,api_key_version_id,api_key_credential_id,operation,downstream_protocol,requested_model_name,requested_model_namespace,requested_model_variant,status,terminal_stage,visibility,received_at,persisted_at,total_duration_ms,evidence_schema_version,evidence_content_sha256,canonical_request_sha256)
-          VALUES({record},'00000000-0000-0000-0000-{record:012}',{user},{username},{key},{kv},{kc},'CONVERSATION','OPENAI','retained-chat','PHYSICAL','BASE','SUCCESS','DOWNSTREAM_DELIVERY','body_started',1,2,1,{evidence_schema},X'01',X'{record:08x}');
+          VALUES({record},'00000000-0000-0000-0000-{record:012}',{user},{username},{key},{key},{kc},'CONVERSATION','OPENAI','retained-chat','PHYSICAL','BASE','SUCCESS','DOWNSTREAM_DELIVERY','body_started',1,2,1,{evidence_schema},X'01',X'{record:08x}');
           INSERT INTO request_record_detail(request_record_id,downstream_route_id,upstream_outcome,actual_response_mode) VALUES({record},'openai.chat','SUCCEEDED','NON_STREAMING');
           INSERT INTO request_execution_component(request_record_id,component_ordinal,component_role,billing_scene,provider_id,provider_version_id,model_id,model_version_id,public_name,upstream_model_name,billing_profile_id,billing_profile_version_id,producer_profile,usage_finality) VALUES({record},0,'PRIMARY','CONVERSATION',1,2,10,11,'retained-chat','private-chat',30,{version},'OPENAI_CHAT','FINAL');
           INSERT INTO cost_fact(request_record_id,schema_version,status,pricing_at,input_fingerprint,canonical_sha256,created_at) VALUES({record},{cost_schema},'{status}',1,X'01',X'02',2);
           INSERT INTO cost_component(request_record_id,component_ordinal,status,billing_mode,billing_scene,currency_code,known_subtotal_picos,adjusted_subtotal_picos,rate_card_id,rate_card_version_id,price_profile,adjustment_factor_ppm) VALUES({record},0,'{status}','{mode}','CONVERSATION','USD',{before},{after},1000,1001,'STANDARD',900000);
-        ",username=if legacy {"NULL"} else {"'pre1_owner'"},user=users[0].user_id,key=key.id,kv=key.current_version_id,kc=key.credential_id,before=amount(*before),after=amount(*after)));
+        ",username=if legacy {"NULL"} else {"'pre1_owner'"},user=users[0].user_id,key=key.id,kc=key.credential_id,before=amount(*before),after=amount(*after)));
         if before.is_some() {
             sql.push_str(&format!("INSERT INTO cost_line(request_record_id,component_ordinal,line_ordinal,selector_kind,quantity,pricing_quantity,unit_amount_picos,amount_picos,unit_price_source) VALUES({record},0,0,'REQUEST_COUNT',1,1,{n},{n},'FLAT');",n=before.unwrap()));
         }
@@ -214,9 +195,7 @@ pub async fn wallet_matrix(database: &TestDatabase) {
         QueryV2Repository::load_user_wallet_pricing_components(&runtime, users[0].user_id, 5002)
             .await
             .unwrap();
-    UserKeyRepository::revoke(&runtime, key.id, 0, 1_800_000_000_001)
-        .await
-        .unwrap();
+    database.execute_batch(format!("BEGIN; UPDATE api_key SET deleted_at=1800000000001,revision=revision+1,updated_at=1800000000001 WHERE id={key}; UPDATE api_key_credential SET api_key_hash=NULL,revoked_at=1800000000001,secret_ciphertext=NULL,secret_nonce=NULL,secret_format_version=NULL,secret_key_fingerprint=NULL WHERE api_key_id={key}; COMMIT;",key=key.id)).await.unwrap();
     database.execute_batch("UPDATE model_billing_profile SET current_version_id=303,revision=revision+1 WHERE id=30;").await.unwrap();
     assert_eq!(
         QueryV2Repository::load_user_wallet_pricing_components(&runtime, users[0].user_id, 5002)
@@ -229,6 +208,7 @@ pub async fn wallet_matrix(database: &TestDatabase) {
 pub async fn import_atomic_matrix(database: &TestDatabase) {
     use cyder_database::catalog_v2::CatalogV2Repository;
     use cyder_domain::{cost::accounting::AccountingMode, model::*};
+    database.upgrade_to_current_boundary_for_test().unwrap();
     let runtime = database.runtime();
     let config = cyder_domain::channel::ChannelConfig::Openai(
         cyder_domain::channel::KnownApiRootConfig::default(),
@@ -236,7 +216,7 @@ pub async fn import_atomic_matrix(database: &TestDatabase) {
     .to_json()
     .unwrap()
     .replace(char::from(39), "''");
-    database.execute_batch(format!("BEGIN; INSERT INTO provider(id,current_version_id,provider_key,current_name,revision,created_at,updated_at) VALUES(1,2,'atomic','Atomic',0,1,1),(3,4,'other','Other',0,1,1); INSERT INTO provider_version(id,provider_id,version_no,name,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json) VALUES(2,1,1,'Atomic',TRUE,'QUEUE',1,'OPENAI',2,'{config}'),(4,3,1,'Other',TRUE,'QUEUE',1,'OPENAI',2,'{config}'); COMMIT;")).await.unwrap();
+    database.execute_batch(format!("BEGIN; INSERT INTO provider(id,current_version_id,provider_key,name,revision,created_at,updated_at) VALUES(1,2,'atomic','Atomic',0,1,1),(3,4,'other','Other',0,1,1); INSERT INTO provider_version(id,provider_id,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json) VALUES(2,1,TRUE,'QUEUE',1,'OPENAI',2,'{config}'),(4,3,TRUE,'QUEUE',1,'OPENAI',2,'{config}'); COMMIT;")).await.unwrap();
     let graph = |id: i64, profile_id: i64, provider_id: i64, public: &str, upstream: &str| {
         let version_id = id + 1000;
         (
@@ -255,7 +235,6 @@ pub async fn import_atomic_matrix(database: &TestDatabase) {
                     id: version_id,
                     model_id: id,
                     provider_id,
-                    version_no: 1,
                     public_name: public.into(),
                     upstream_model_name: upstream.into(),
                     is_enabled: true,
@@ -279,7 +258,6 @@ pub async fn import_atomic_matrix(database: &TestDatabase) {
                     id: id + 2000,
                     profile_id,
                     model_id: id,
-                    version_no: 1,
                     accounting_mode: AccountingMode::CostOnly,
                     rate_card_id: None,
                     created_at: 1,
@@ -446,40 +424,15 @@ pub async fn batch_cas_matrix(database: &TestDatabase) {
         CatalogV2Repository::get_model(&runtime, 100).await.unwrap(),
         saved
     );
-    let payload = ValidatedPricingPayloadV3::try_new(BillingScene::Conversation, serde_json::from_value(serde_json::json!({"standard":{"tier_basis":null,"base":{"min_basis_quantity":0,"items":[{"selector":{"kind":"REQUEST_COUNT"},"unit_price":{"mode":"FLAT","amount_picos":5,"pricing_quantity":1},"charge_trigger":"UPSTREAM_DISPATCHED"}]},"tiers":[]},"scheduled":null})).unwrap()).unwrap();
-    CatalogV2Repository::insert_rate_card_v3(
+    use cyder_domain::cost::rate_card::v4::*;
+    let payload=ValidatedPricingPayloadV4::try_new(BillingScene::Conversation,None,serde_json::from_value(serde_json::json!({"standard":{"tier_mode":"NONE","base":{"min_basis_quantity":0,"items":[{"selector":{"kind":"REQUEST_COUNT"},"unit_price":{"mode":"FLAT","amount_picos":5,"pricing_quantity":1},"charge_trigger":"UPSTREAM_DISPATCHED"}]},"tiers":[]},"scheduled":null})).unwrap()).unwrap();
+    cyder_database::catalog_v2::rate_card_json::RateCardJsonRepository::insert_with_initial_version(
         &runtime,
-        RateCardAggregateMixed {
-            root: RateCardRootV2 {
-                id: 3000,
-                name_key: "batch".into(),
-                name: "Batch".into(),
-                description: None,
-                scene: BillingScene::Conversation,
-                currency_code: CurrencyCode::parse("USD").unwrap(),
-                archived_at: None,
-                revision: 0,
-                created_at: 1,
-                updated_at: 1,
-            },
-            current_version_id: 3001,
-            versions: vec![RateCardVersionAny::V3(RateCardVersionV3 {
-                id: 3001,
-                rate_card_id: 3000,
-                version_no: 1,
-                effective_from: 1,
-                pricing_schema_version: 3,
-                pricing_payload: payload.canonical().into(),
-                payload_hash: payload.digest(),
-                cancelled_at: None,
-                cancellation_reason: None,
-                created_at: 1,
-            })],
-        },
-        2,
-    )
-    .await
-    .unwrap();
+        RateCardAggregateV4 {
+            root:RateCardRootV4{id:3000,name_key:"batch".into(),name:"Batch".into(),description:None,scene:BillingScene::Conversation,currency_code:CurrencyCode::parse("USD").unwrap(),archived_at:None,revision:0,created_at:1,updated_at:1},
+            versions:vec![RateCardVersionV4{id:3001,rate_card_id:3000,effective_from:1,pricing_schema_version:4,pricing_payload:payload.canonical().into(),schedule_id:None,payload_hash:payload.digest(),cancelled_at:None,cancellation_reason:None,created_at:1}],
+        },2,
+    ).await.unwrap();
     let first = profiles
         .iter()
         .find(|profile| profile.root.model_id == 100)
@@ -533,7 +486,7 @@ pub async fn batch_cas_matrix(database: &TestDatabase) {
         assert_eq!(current.current.accounting_mode, mode);
         assert_eq!(current.current.rate_card_id, Some(3000));
         assert_eq!(current.root.revision, index as i64 + 1);
-        assert_eq!(current.current.version_no, index as i64 + 2);
+        assert_eq!(current.current.id, 2200 + index as i64);
         assert_eq!(
             CatalogV2Repository::get_model(&runtime, 100).await.unwrap(),
             saved

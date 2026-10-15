@@ -20,7 +20,7 @@ fn records(url: &str) -> Vec<(Value, Vec<String>)> {
         .collect()
 }
 fn price() -> Value {
-    json!({"standard":{"tier_basis":null,"base":{"min_basis_quantity":0,"items":[{
+    json!({"standard":{"tier_mode":"NONE","base":{"min_basis_quantity":0,"items":[{
         "selector":{"kind":"REQUEST_COUNT"},"unit_price":{"mode":"FLAT","amount_picos":123,"pricing_quantity":1},
         "charge_trigger":"UPSTREAM_DISPATCHED"}]},"tiers":[]},"scheduled":null})
 }
@@ -36,7 +36,7 @@ async fn call(router: &Router, manager: &str, method: Method, path: &str, payloa
 pub(super) async fn contract(
     router: &Router,
     state: &Arc<AppState>,
-    database: &Arc<DatabaseRuntime>,
+    _database: &Arc<DatabaseRuntime>,
     url: &str,
     manager_id: i64,
     manager: &str,
@@ -45,7 +45,7 @@ pub(super) async fn contract(
     assert!(records(url).is_empty());
     let now = chrono::Utc::now().timestamp_millis();
     let effective = now + 1000;
-    let create = json!({"pricing_schema_version":3,"name":"private-price-card","description":"private-description",
+    let create = json!({"pricing_schema_version":4,"schedule_id":null,"name":"private-price-card","description":"private-description",
         "scene":"CONVERSATION","currency_code":"USD","effective_from":effective,"pricing":price()});
     assert_eq!(
         send(
@@ -111,7 +111,7 @@ pub(super) async fn contract(
     ))
     .await;
     let path = format!("/api/admin/rate-card/{id}/version");
-    let publish = json!({"pricing_schema_version":3,"expected_revision":0,"effective_from":effective+600_000,"pricing":price()});
+    let publish = json!({"pricing_schema_version":4,"schedule_id":null,"expected_revision":0,"effective_from":effective+600_000,"pricing":price()});
     let updated = call(router, manager, Method::POST, &path, publish.clone()).await;
     assert_eq!(updated["revision"], 1);
     assert_ne!(
@@ -137,7 +137,7 @@ pub(super) async fn contract(
     assert_eq!(cancelled["versions"][0], card["versions"][0]);
 
     let effective = chrono::Utc::now().timestamp_millis() + 1000;
-    let create = json!({"name_key":"audit-schedule-http","name":"private-schedule","description":null,
+    let create = json!({"name":"private-schedule","description":null,
         "effective_from":effective,"payload":schedule()});
     let created = call(
         router,
@@ -153,7 +153,7 @@ pub(super) async fn contract(
     ))
     .await;
     let updated = call(router, manager, Method::PUT, &format!("/api/admin/pricing-schedule/{id}"),
-        json!({"expected_revision":0,"name_key":"audit-schedule-http","name":"private-updated-name","description":null,"archive":false})).await;
+        json!({"expected_revision":0,"name":"private-updated-name","description":null,"archive":false})).await;
     assert_eq!(updated["revision"], 1);
     let published = call(
         router,
@@ -189,19 +189,17 @@ pub(super) async fn contract(
     // Force a real post-commit schedule load failure in this isolated database.
     execute(
         url,
-        "CREATE TRIGGER pricing_committed_fault AFTER INSERT ON operation_audit_stage WHEN NEW.sequence=0 AND EXISTS(SELECT 1 FROM operation_audit a WHERE a.id=NEW.operation_id AND a.operation_kind='PRICING_SCHEDULE_CREATE') BEGIN UPDATE pricing_schedule SET name_key='INVALID_RUNTIME_KEY' WHERE id=(SELECT json_extract(root_payload,'$.target.id') FROM operation_audit WHERE id=NEW.operation_id); END;",
+        "CREATE TRIGGER pricing_committed_fault AFTER INSERT ON operation_audit_stage WHEN NEW.sequence=0 AND EXISTS(SELECT 1 FROM operation_audit a WHERE a.id=NEW.operation_id AND a.operation_kind='PRICING_SCHEDULE_CREATE') BEGIN UPDATE pricing_schedule SET name=' ' WHERE id=(SELECT json_extract(root_payload,'$.target.id') FROM operation_audit WHERE id=NEW.operation_id); END;",
     );
     let (status, saved) = send(router, request(Method::POST, "/api/admin/pricing-schedule", Some(manager),
-        Some(json!({"name_key":"audit-schedule-saved-http","name":"private-saved-schedule","description":null,"effective_from":effective+600_000,"payload":schedule()})))).await;
+        Some(json!({"name":"private-saved-schedule","description":null,"effective_from":effective+600_000,"payload":schedule()})))).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{saved}");
     assert_eq!(saved["committed"], true);
     let saved_id = saved["resource"]["id"].as_i64().unwrap();
     execute(url, "DROP TRIGGER pricing_committed_fault;");
     execute(
         url,
-        &format!(
-            "UPDATE pricing_schedule SET name_key='audit-schedule-saved-http' WHERE id={saved_id};"
-        ),
+        &format!("UPDATE pricing_schedule SET name='private-saved-schedule' WHERE id={saved_id};"),
     );
     let (status, read_back) = send(
         router,
@@ -226,11 +224,13 @@ pub(super) async fn contract(
     .await;
     let model = call(router, manager, Method::POST, "/api/admin/model", json!({"provider_id":provider["id"],"public_name":"audit-pricing-model",
         "upstream_model_name":"private-upstream","is_enabled":true,"direct_access_enabled":true,"capabilities":["CONVERSATION"],
-        "default_image_tool_model_id":null,"billing_profiles":[]})).await;
-    let effective = chrono::Utc::now().timestamp_millis() + 600_000;
+        "default_image_tool_model_id":null,"billing_profiles":[{"scene":"CONVERSATION","accounting_mode":"COST_ONLY","rate_card_id":null}]})).await;
+    let effective = chrono::Utc::now().timestamp_millis() + 1000;
     let adjustment = call(router, manager, Method::POST, "/api/admin/pricing-adjustment",
         json!({"model_id":model["id"],"name":"private-adjustment","description":null,"factor_ppm":0,"starts_at":effective,"ends_at":effective+300_000})).await;
     assert_eq!(adjustment["factor_ppm"], 0);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let stop_started = chrono::Utc::now().timestamp_millis();
     let stopped = call(
         router,
         manager,
@@ -239,10 +239,11 @@ pub(super) async fn contract(
             "/api/admin/pricing-adjustment/{}/stop",
             adjustment["id"].as_i64().unwrap()
         ),
-        json!({"stopped_at":effective+10_000}),
+        json!({}),
     )
     .await;
-    assert_eq!(stopped["stopped_at"], effective + 10_000);
+    let stopped_at = stopped["stopped_at"].as_i64().unwrap();
+    assert!((stop_started..=chrono::Utc::now().timestamp_millis()).contains(&stopped_at));
     let second = call(router, manager, Method::POST, "/api/admin/pricing-adjustment",
         json!({"model_id":model["id"],"name":"private-adjustment-second","description":null,"factor_ppm":500_000,"starts_at":effective+400_000,"ends_at":effective+500_000})).await;
     call(

@@ -22,7 +22,7 @@ import {
 } from "../composables/pricingProfileEditor";
 
 const props = defineProps<{
-  state: EditableProfileFields;
+  state: Pick<EditableProfileFields, "mode" | "base" | "tiers">;
   selectorId: string;
   currency: string;
   disabled?: boolean;

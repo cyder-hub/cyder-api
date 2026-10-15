@@ -31,8 +31,10 @@ pub struct UserRequestRawV1 {
     pub request_id: String,
     pub received_at: i64,
     pub api_key_name: String,
+    pub api_key_mask: String,
     pub requested_model_name: String,
     pub physical_model_name: Option<String>,
+    pub logical_model_name: Option<String>,
     pub logical_model_id: Option<i64>,
     pub model_id: Option<i64>,
     pub operation: String,
@@ -116,9 +118,13 @@ struct UserRequestRow {
     #[diesel(sql_type = Text)]
     api_key_name: String,
     #[diesel(sql_type = Text)]
+    api_key_mask: String,
+    #[diesel(sql_type = Text)]
     requested_model_name: String,
     #[diesel(sql_type = Nullable<Text>)]
     physical_model_name: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    logical_model_name: Option<String>,
     #[diesel(sql_type = Nullable<BigInt>)]
     logical_model_id: Option<i64>,
     #[diesel(sql_type = Nullable<BigInt>)]
@@ -172,8 +178,10 @@ impl From<UserRequestRow> for UserRequestRawV1 {
             request_id: row.request_id,
             received_at: row.received_at,
             api_key_name: row.api_key_name,
+            api_key_mask: row.api_key_mask,
             requested_model_name: row.requested_model_name,
             physical_model_name: row.physical_model_name,
+            logical_model_name: row.logical_model_name,
             logical_model_id: row.logical_model_id,
             model_id: row.model_id,
             operation: row.operation,
@@ -260,15 +268,16 @@ impl QueryV2Repository {
                         SELECT 'PHYSICAL' AS kind,e.model_id AS id,e.public_name AS name,pv.name AS provider_name
                           FROM request_record r
                           JOIN request_execution_component e ON e.request_record_id=r.record_id AND e.component_role='PRIMARY'
-                          JOIN provider_version pv ON pv.provider_id=e.provider_id AND pv.id=e.provider_version_id
+                          JOIN provider pv ON pv.id=e.provider_id
                          WHERE r.user_id=$1 AND LOWER(e.public_name) LIKE '%' || LOWER($2) || '%'
                          GROUP BY e.model_id,e.public_name,pv.name
                         UNION ALL
-                        SELECT 'LOGICAL' AS kind,r.logical_model_id AS id,r.requested_model_name AS name,NULL AS provider_name
+                        SELECT 'LOGICAL' AS kind,r.logical_model_id AS id,lv.public_name AS name,NULL AS provider_name
                           FROM request_record r
+                          JOIN logical_model_version lv ON lv.id=r.logical_model_version_id AND lv.logical_model_id=r.logical_model_id
                          WHERE r.user_id=$1 AND r.logical_model_id IS NOT NULL
-                           AND LOWER(r.requested_model_name) LIKE '%' || LOWER($2) || '%'
-                         GROUP BY r.logical_model_id,r.requested_model_name
+                           AND LOWER(lv.public_name) LIKE '%' || LOWER($2) || '%'
+                         GROUP BY r.logical_model_id,lv.public_name
                     )
                 "#;
                 let count_query = format!("{OPTIONS} SELECT CAST(COUNT(*) AS BIGINT) AS total FROM options");
@@ -360,8 +369,8 @@ impl QueryV2Repository {
                                CAST(MAX(CASE WHEN c.billing_mode IN ('METERED','WALLET_ONLY','WALLET_AND_COST') THEN 1 ELSE 0 END) AS BIGINT) AS wallet_required
                         FROM cost_component c JOIN page p ON p.record_id=c.request_record_id GROUP BY c.request_record_id
                     )
-                    SELECT r.record_id,r.request_id,r.received_at,kv.name AS api_key_name,
-                           r.requested_model_name,e.public_name AS physical_model_name,
+                    SELECT r.record_id,r.request_id,r.received_at,kv.name AS api_key_name,kc.key_mask AS api_key_mask,
+                           r.requested_model_name,e.public_name AS physical_model_name,lv.public_name AS logical_model_name,
                            r.logical_model_id,e.model_id,r.operation,r.downstream_protocol,
                            COALESCE(dc.source,'STANDARD') AS request_source,r.status,r.error_code,
                            r.total_duration_ms,r.first_token_after_ms,u.completeness AS usage_completeness,
@@ -373,7 +382,9 @@ impl QueryV2Repository {
                            w.amount_picos AS wallet_debit_delta_picos,w.currency_code AS wallet_debit_currency,
                            c.wallet_required
                     FROM page p JOIN request_record r ON r.record_id=p.record_id
-                    JOIN api_key_version kv ON kv.id=r.api_key_version_id AND kv.api_key_id=r.api_key_id
+                    JOIN api_key kv ON kv.id=r.api_key_id
+                    JOIN api_key_credential kc ON kc.id=r.api_key_credential_id AND kc.api_key_id=r.api_key_id
+                    LEFT JOIN logical_model_version lv ON lv.id=r.logical_model_version_id AND lv.logical_model_id=r.logical_model_id
                     LEFT JOIN request_execution_component e ON e.request_record_id=r.record_id AND e.component_role='PRIMARY'
                     LEFT JOIN request_diagnostic_context dc ON dc.request_record_id=r.record_id
                     LEFT JOIN request_usage_fact u ON u.request_record_id=r.record_id

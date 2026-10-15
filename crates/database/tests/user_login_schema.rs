@@ -13,7 +13,7 @@ async fn assert_formal_upgrade(database: &TestDatabase) {
     let source = fixture::source_graph(database);
     assert_eq!(fixture::foundation::markers(database).len(), 17);
     drop(
-        StartupDatabaseConnection::establish_with_id_generator_and_currency(
+        StartupDatabaseConnection::establish_facts_only27_with_currency_for_test(
             database.database_url(),
             Duration::from_secs(5),
             database.runtime().id_generator().as_ref(),
@@ -53,7 +53,7 @@ async fn assert_formal_upgrade(database: &TestDatabase) {
     );
     let after = fixture::source_graph(database);
     drop(
-        StartupDatabaseConnection::establish_with_id_generator_and_currency(
+        StartupDatabaseConnection::establish_facts_only27_with_currency_for_test(
             database.database_url(),
             Duration::from_secs(5),
             database.runtime().id_generator().as_ref(),
@@ -69,7 +69,7 @@ async fn assert_formal_sixteen_step_upgrade(database: &TestDatabase) {
     fixture::foundation::seed(database).await;
     let source = fixture::source_graph(database);
     assert_eq!(fixture::foundation::markers(database).len(), 16);
-    let invalid = StartupDatabaseConnection::establish_with_id_generator_and_currency(
+    let invalid = StartupDatabaseConnection::establish_facts_only27_with_currency_for_test(
         database.database_url(),
         Duration::from_secs(5),
         database.runtime().id_generator().as_ref(),
@@ -92,7 +92,7 @@ async fn assert_formal_sixteen_step_upgrade(database: &TestDatabase) {
         "SELECT CAST(id AS TEXT) || ':' || current_name AS value FROM api_key ORDER BY id",
     );
     drop(
-        StartupDatabaseConnection::establish_with_id_generator_and_currency(
+        StartupDatabaseConnection::establish_facts_only27_with_currency_for_test(
             database.database_url(),
             Duration::from_secs(5),
             database.runtime().id_generator().as_ref(),

@@ -20,8 +20,6 @@ pub struct UserCredentialRecord {
     pub password_verifier: Option<String>,
     pub credential_epoch: String,
     pub credential_revision: i64,
-    pub credential_created_at: Option<i64>,
-    pub credential_updated_at: Option<i64>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -32,8 +30,6 @@ pub struct UserCredentialState {
     password_verifier: Option<String>,
     credential_epoch: String,
     credential_revision: i64,
-    credential_created_at: Option<i64>,
-    credential_updated_at: Option<i64>,
 }
 
 impl fmt::Debug for UserCredentialState {
@@ -65,7 +61,7 @@ pub enum UserCredentialStateError {
     InvalidEpoch,
     #[error("credential revision is invalid")]
     InvalidRevision,
-    #[error("credential timestamps are invalid")]
+    #[error("credential operation timestamp is invalid")]
     InvalidTime,
     #[error("credential revision conflict")]
     RevisionConflict,
@@ -84,8 +80,6 @@ impl UserCredentialState {
             password_verifier: None,
             credential_epoch: epoch,
             credential_revision: 0,
-            credential_created_at: None,
-            credential_updated_at: None,
         })
     }
 
@@ -132,6 +126,9 @@ impl UserCredentialState {
         created_at: i64,
         updated_at: i64,
     ) -> Result<Self, UserCredentialStateError> {
+        if created_at < 0 || updated_at < created_at {
+            return Err(UserCredentialStateError::InvalidTime);
+        }
         Self::from_record(UserCredentialRecord {
             user_id,
             role,
@@ -139,8 +136,6 @@ impl UserCredentialState {
             password_verifier: Some(verifier),
             credential_epoch: epoch,
             credential_revision: 1,
-            credential_created_at: Some(created_at),
-            credential_updated_at: Some(updated_at),
         })
     }
 
@@ -162,20 +157,13 @@ impl UserCredentialState {
         }
         validate_manager_credential_epoch(&record.credential_epoch)
             .map_err(|_| UserCredentialStateError::InvalidEpoch)?;
-        match (
-            &record.password_verifier,
-            record.credential_created_at,
-            record.credential_updated_at,
-        ) {
-            (None, None, None) if record.credential_revision == 0 => {}
-            (Some(verifier), Some(created), Some(updated))
-                if record.credential_revision >= 1 && created >= 0 && updated >= created =>
-            {
+        match &record.password_verifier {
+            None if record.credential_revision == 0 => {}
+            Some(verifier) if record.credential_revision >= 1 => {
                 validate_manager_credential_fields(verifier, &record.credential_epoch)
                     .map_err(|_| UserCredentialStateError::InvalidVerifier)?;
             }
-            (None, None, None) => return Err(UserCredentialStateError::InvalidRevision),
-            _ => return Err(UserCredentialStateError::InvalidTime),
+            _ => return Err(UserCredentialStateError::InvalidRevision),
         }
         Ok(Self {
             user_id: record.user_id,
@@ -184,8 +172,6 @@ impl UserCredentialState {
             password_verifier: record.password_verifier,
             credential_epoch: record.credential_epoch,
             credential_revision: record.credential_revision,
-            credential_created_at: record.credential_created_at,
-            credential_updated_at: record.credential_updated_at,
         })
     }
 
@@ -221,14 +207,6 @@ impl UserCredentialState {
         self.password_verifier.as_deref()
     }
 
-    pub const fn credential_created_at(&self) -> Option<i64> {
-        self.credential_created_at
-    }
-
-    pub const fn credential_updated_at(&self) -> Option<i64> {
-        self.credential_updated_at
-    }
-
     pub fn replace_password(
         &self,
         expected_revision: i64,
@@ -236,6 +214,9 @@ impl UserCredentialState {
         epoch: String,
         now: i64,
     ) -> Result<Self, UserCredentialStateError> {
+        if now < 0 {
+            return Err(UserCredentialStateError::InvalidTime);
+        }
         if expected_revision != self.credential_revision {
             return Err(UserCredentialStateError::RevisionConflict);
         }
@@ -253,8 +234,6 @@ impl UserCredentialState {
             password_verifier: Some(verifier),
             credential_epoch: epoch,
             credential_revision: next_revision,
-            credential_created_at: Some(self.credential_created_at.unwrap_or(now)),
-            credential_updated_at: Some(now),
         })
     }
 }
@@ -293,14 +272,14 @@ mod tests {
         assert!(!old.can_authenticate());
         assert!(!old.has_password());
         assert_eq!(old.credential_revision(), 0);
-        assert_eq!(old.credential_created_at(), None);
+        assert_eq!(old.credential_epoch(), EPOCH_A);
         let initialized = old
             .replace_password(0, VERIFIER.into(), EPOCH_B.into(), 100)
             .unwrap();
         assert!(initialized.can_authenticate());
         assert_eq!(initialized.credential_revision(), 1);
-        assert_eq!(initialized.credential_created_at(), Some(100));
-        assert_eq!(initialized.credential_updated_at(), Some(100));
+        assert_eq!(initialized.credential_epoch(), EPOCH_B);
+        assert_eq!(initialized.password_verifier(), Some(VERIFIER));
     }
 
     #[test]
@@ -319,13 +298,9 @@ mod tests {
         let migrated =
             UserCredentialState::migrated_admin(8, VERIFIER.into(), EPOCH_A.into(), 10, 100)
                 .unwrap();
-        assert_eq!(
-            (
-                migrated.credential_created_at(),
-                migrated.credential_updated_at()
-            ),
-            (Some(10), Some(100))
-        );
+        assert_eq!(migrated.credential_epoch(), EPOCH_A);
+        assert_eq!(migrated.password_verifier(), Some(VERIFIER));
+        assert_eq!(migrated.credential_revision(), 1);
         assert_eq!(
             UserCredentialState::new_user(7, "plaintext password".into(), EPOCH_A.into(), 100),
             Err(UserCredentialStateError::InvalidVerifier)
@@ -345,8 +320,6 @@ mod tests {
             password_verifier: Some(VERIFIER.into()),
             credential_epoch: EPOCH_A.into(),
             credential_revision: 1,
-            credential_created_at: Some(10),
-            credential_updated_at: Some(100),
         });
         assert_eq!(disabled, Err(UserCredentialStateError::AdminDisabled));
     }
@@ -366,8 +339,8 @@ mod tests {
             .replace_password(1, VERIFIER.into(), EPOCH_B.into(), 101)
             .unwrap();
         assert_eq!(next.credential_revision(), 2);
-        assert_eq!(next.credential_created_at(), Some(100));
-        assert_eq!(next.credential_updated_at(), Some(101));
+        assert_eq!(next.credential_epoch(), EPOCH_B);
+        assert_eq!(next.password_verifier(), Some(VERIFIER));
         assert!(!format!("{next:?}").contains(VERIFIER));
         assert!(!format!("{next:?}").contains(EPOCH_B));
     }

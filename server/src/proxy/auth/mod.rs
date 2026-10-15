@@ -638,12 +638,18 @@ pub(crate) async fn resolve_user_identity(
                 ));
             }
         };
-    let key = key.filter(|key| key.id == api_key.id).ok_or_else(|| {
-        authentication_error(
-            ProxyErrorCode::AuthenticationError,
-            "API key credential is no longer active",
-        )
-    })?;
+    let key = key
+        .filter(|key| {
+            key.id == api_key.id
+                && key.user_id == api_key.user_id
+                && key.credential_id == api_key.credential_id
+        })
+        .ok_or_else(|| {
+            authentication_error(
+                ProxyErrorCode::AuthenticationError,
+                "API key credential is no longer active",
+            )
+        })?;
     if !key.user_enabled || !key.is_enabled {
         return Err(authentication_error(
             ProxyErrorCode::ApiKeyDisabledError,

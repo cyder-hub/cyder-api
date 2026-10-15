@@ -20,7 +20,7 @@ use {
     crate::service::{
         admin::AdminServices,
         admin::auth::{ManagerAuthService, totp::generate_manager_totp_code},
-        app_state::{AppState, create_test_app_state},
+        app_state::AppState,
         secret_encryption::{SecretEncryptionService, SensitiveSecret},
     },
     crate::utils::auth::{
@@ -53,6 +53,8 @@ struct EnrolledHttpManager {
     manual_secret: String,
     recovery_codes: Vec<String>,
 }
+
+use crate::service::app_state::create_test_app_state_for_historical_manager_auth as create_test_app_state;
 
 async fn send(app_state: &Arc<AppState>, request: Request<Body>) -> axum::response::Response {
     send_from(
@@ -257,7 +259,10 @@ fn totp_code_at(manual_secret: &str, timestamp: i64) -> String {
 async fn create_totp_test_app_state(
     test_db_context: TestDatabase,
 ) -> (Arc<AppState>, Arc<AtomicI64>) {
-    let mut app_state = AppState::new_for_test(test_db_context).await;
+    let mut app_state = AppState::new_for_test(
+        TestDatabase::new_sqlite_default("historical-totp-current-services.sqlite").await,
+    )
+    .await;
     let now = Arc::new(AtomicI64::new(get_current_timestamp()));
     let config: SecretEncryptionConfig = serde_yaml::from_str(&format!(
         "downstream_mode: recoverable\nencryption_key: '{TEST_SECRET_ENCRYPTION_KEY}'\n"
@@ -278,7 +283,7 @@ async fn create_totp_test_app_state(
         .expect("fresh test AdminServices should be uniquely owned")
         .auth = Arc::new(
         ManagerAuthService::new_for_test_with_secret_encryption(
-            Arc::clone(&app_state.database()),
+            test_db_context.runtime(),
             Arc::new(move || service_now.load(Ordering::SeqCst)),
             Arc::clone(&secret_encryption),
         )
@@ -295,7 +300,7 @@ async fn restart_with_corrupt_totp(
     app_state: &Arc<AppState>,
     now: &Arc<AtomicI64>,
 ) -> Arc<AppState> {
-    ManagerCredential::corrupt_totp_ciphertext_for_test(&app_state.database())
+    ManagerCredential::corrupt_totp_ciphertext_for_test(app_state.admin().auth.database())
         .await
         .expect("TOTP corruption should succeed");
 
@@ -310,7 +315,7 @@ async fn restart_with_corrupt_totp(
     let service_now = Arc::clone(now);
     admin.auth = Arc::new(
         ManagerAuthService::new_for_test_with_secret_encryption(
-            Arc::clone(&restarted.database()),
+            app_state.admin().auth.database_runtime_for_test(),
             Arc::new(move || service_now.load(Ordering::SeqCst)),
             Arc::clone(&restarted.secret_encryption()),
         )

@@ -5,10 +5,10 @@ use crate::service::request_evidence::{
 };
 use cyder_database::{
     credit_account::CreditAccountRepository, statistics::StatisticsRepository,
-    terminal_v19::TerminalStoreV19,
+    terminal_v21::TerminalStoreV21,
 };
 use cyder_domain::cost::rate_card::ChargeTrigger;
-use cyder_domain::cost::rate_card::v2::{DaySelectorV2, ScheduleWindowV2, ScheduledPricingV2};
+use cyder_domain::cost::rate_card::v4::ScheduledPricingV4;
 
 pub(super) async fn manager_usage(
     fixture: &ImageRouterFixture,
@@ -60,9 +60,11 @@ async fn manager_usage_view(
     filters: Value,
     view: &str,
 ) -> Value {
-    if fixture.database.statistics_schema_epoch() < 3 {
-        user_transition::install_current_statistics_for_test(&fixture.database).await;
-    }
+    assert_eq!(
+        fixture.database.statistics_schema_epoch(),
+        0,
+        "Current facts do not install historical projection adjuncts"
+    );
     let body = json!({
         "range": { "start_ms": start_ms, "end_ms": end_ms },
         "filters": filters,
@@ -183,7 +185,7 @@ async fn four_accounting_policies_keep_valuation_equal_and_debit_only_wallet_mod
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{mode:?}: {body}");
         fixture
-            .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+            .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
             .await;
         let request = fixture.request_summary(&request_id).await;
         let costs = QueryV2Repository::load_cost_components(fixture.database(), request.record_id)
@@ -193,7 +195,7 @@ async fn four_accounting_policies_keep_valuation_equal_and_debit_only_wallet_mod
         assert_eq!(costs[0].rating_status, "RATED");
         assert_eq!(costs[0].source_currency_code.as_deref(), Some("USD"));
         assert_eq!(costs[0].source_amount_picos, Some(7));
-        let graph = TerminalStoreV19::load_summary(fixture.database(), request_id.clone())
+        let graph = TerminalStoreV21::load_summary(fixture.database(), request_id.clone())
             .await
             .unwrap();
         let detail = serde_json::to_value(
@@ -344,7 +346,7 @@ async fn four_accounting_policies_keep_valuation_equal_and_debit_only_wallet_mod
 }
 
 #[tokio::test]
-async fn adjusted_v2_rate_card_flows_through_wallet_cost_and_manager_statistics() {
+async fn adjusted_v4_rate_card_flows_through_wallet_cost_and_manager_statistics() {
     let upstream = MockUpstream::spawn(json!({"created":1,"data":[{"b64_json":"AA=="}]})).await;
     let fixture = ImageRouterFixture::new(
         "accounting-adjusted-v2-proxy.sqlite",
@@ -390,21 +392,21 @@ async fn adjusted_v2_rate_card_flows_through_wallet_cost_and_manager_statistics(
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let record = fixture.request_summary(&request_id).await;
     let components = QueryV2Repository::load_cost_components(fixture.database(), record.record_id)
         .await
         .unwrap();
     assert_eq!(components.len(), 1);
-    assert_eq!(components[0].rate_card_schema_version, Some(2));
+    assert_eq!(components[0].rate_card_schema_version, Some(4));
     assert_eq!(components[0].source_amount_picos, Some(5));
     assert!(components[0].wallet_debit_enabled);
     assert_eq!(
         components[0].cost_attribution,
         cyder_domain::cost::accounting::CostAttribution::Included
     );
-    let graph = TerminalStoreV19::load_summary(fixture.database(), request_id)
+    let graph = TerminalStoreV21::load_summary(fixture.database(), request_id)
         .await
         .unwrap();
     assert_eq!(graph.debit_count, 1);
@@ -451,7 +453,7 @@ async fn adjusted_v2_rate_card_flows_through_wallet_cost_and_manager_statistics(
 }
 
 #[tokio::test]
-async fn retained_inline_v2_periodic_card_remains_executable_under_all_accounting_modes() {
+async fn current_v4_calendar_card_executes_under_all_accounting_modes() {
     let upstream = MockUpstream::spawn(json!({
         "id":"chat-v2", "object":"chat.completion", "created":1,
         "model":"upstream-image-model",
@@ -459,14 +461,15 @@ async fn retained_inline_v2_periodic_card_remains_executable_under_all_accountin
         "usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}
     })).await;
     let fixture = ImageRouterFixture::new_for_conversation_api(
-        "accounting-inline-v2-periodic.sqlite",
+        "accounting-v4-calendar-periodic.sqlite",
         ChannelType::NewApi,
         ChannelApiId::ChatCompletions,
         &upstream.base_url,
     )
     .await;
-    let profile = |amount_picos| PriceProfileV2 {
-        tier_basis: None,
+    let (schedule_id, _, _) = super::r_periodic_boundary::install_periodic_card(&fixture).await;
+    let profile = |amount_picos| PriceProfileV4 {
+        tier_mode: TierModeV4::None,
         base: PriceBandV2 {
             min_basis_quantity: 0,
             items: vec![PriceItemV2 {
@@ -485,23 +488,18 @@ async fn retained_inline_v2_periodic_card_remains_executable_under_all_accountin
         .app_state
         .admin()
         .rate_card
-        .create(CreateRateCardInput {
-            name: "retained inline periodic V2".into(),
+        .create_v4(CreateRateCardV4Input {
+            name: "current V4 separate calendar".into(),
             description: None,
             scene: BillingScene::Conversation,
             currency_code: "USD".into(),
             effective_from,
-            pricing: PricingPayloadV2 {
+            schedule_id: Some(schedule_id),
+            pricing: PricingPayloadV4 {
                 standard: None,
-                scheduled: Some(ScheduledPricingV2 {
+                scheduled: Some(ScheduledPricingV4 {
                     default_profile: profile(10),
                     alternate_profile: profile(20),
-                    timezone: "UTC".into(),
-                    windows: vec![ScheduleWindowV2 {
-                        day_selector: DaySelectorV2::EveryDay,
-                        start_minute: 0,
-                        end_minute: 1_440,
-                    }],
                 }),
             },
         })
@@ -515,7 +513,7 @@ async fn retained_inline_v2_periodic_card_remains_executable_under_all_accountin
             fixture.physical_model_id,
             BillingScene::Conversation,
             UpdateBillingProfileInput {
-                expected_revision: 0,
+                expected_revision: 1,
                 draft: ModelAccountingProfileDraft {
                     accounting_mode: AccountingMode::CostOnly,
                     rate_card_id: Some(card.id),
@@ -571,12 +569,12 @@ async fn retained_inline_v2_periodic_card_remains_executable_under_all_accountin
             .unwrap();
         let (response, request_id) = fixture.post_json(
             "/openai/v1/chat/completions",
-            json!({"model":fixture.requested_model(),"messages":[{"role":"user","content":"old inline schedule"}]}),
+            json!({"model":fixture.requested_model(),"messages":[{"role":"user","content":"current calendar schedule"}]}),
         ).await;
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{mode:?}: {body}");
         fixture
-            .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
         let record = fixture.request_summary(&request_id).await;
         let costs = QueryV2Repository::load_cost_components(fixture.database(), record.record_id)
@@ -584,12 +582,13 @@ async fn retained_inline_v2_periodic_card_remains_executable_under_all_accountin
             .unwrap();
         assert_eq!(costs.len(), 1);
         assert_eq!(costs[0].rate_card_id, Some(card.id));
-        assert_eq!(costs[0].rate_card_schema_version, Some(2));
+        assert_eq!(costs[0].rate_card_schema_version, Some(4));
         assert_eq!(
             costs[0].price_profile.as_deref(),
             Some("PERIODIC_ALTERNATE")
         );
-        assert!(costs[0].schedule.is_none());
+        assert_eq!(costs[0].schedule.as_ref().unwrap().schedule_id, schedule_id);
+        assert!(costs[0].schedule.as_ref().unwrap().matched);
         assert_eq!(costs[0].source_amount_picos, Some(20));
         assert_eq!(costs[0].wallet_debit_enabled, mode.requires_wallet());
         assert_eq!(
@@ -600,7 +599,7 @@ async fn retained_inline_v2_periodic_card_remains_executable_under_all_accountin
                 cyder_domain::cost::accounting::CostAttribution::Excluded
             },
         );
-        let summary = TerminalStoreV19::load_summary(fixture.database(), request_id)
+        let summary = TerminalStoreV21::load_summary(fixture.database(), request_id)
             .await
             .unwrap();
         assert_eq!(summary.debit_count, i64::from(mode.requires_wallet()));
@@ -623,7 +622,7 @@ async fn retained_inline_v2_periodic_card_remains_executable_under_all_accountin
         .app_state
         .admin()
         .auth
-        .bootstrap("inline v2 statistics password")
+        .bootstrap("current v4 statistics password")
         .await
         .unwrap();
     for (metric, amount) in [("VALUATION", "80"), ("COST", "40"), ("WALLET_DEBIT", "40")] {
@@ -670,7 +669,7 @@ async fn cost_only_without_rate_card_dispatches_and_keeps_amount_unknown() {
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let record = fixture.request_summary(&request_id).await;
     let components = QueryV2Repository::load_cost_components(fixture.database(), record.record_id)
@@ -766,15 +765,16 @@ async fn wallet_only_without_effective_rate_card_rejects_before_upstream_dispatc
         .app_state
         .admin()
         .rate_card
-        .create(CreateRateCardInput {
+        .create_v4(CreateRateCardV4Input {
             name: "future wallet rate card".into(),
             description: None,
             scene: BillingScene::ImageGeneration,
             currency_code: "USD".into(),
             effective_from: chrono::Utc::now().timestamp_millis() + 60_000,
-            pricing: PricingPayloadV2 {
-                standard: Some(PriceProfileV2 {
-                    tier_basis: None,
+            schedule_id: None,
+            pricing: PricingPayloadV4 {
+                standard: Some(PriceProfileV4 {
+                    tier_mode: TierModeV4::None,
                     base: PriceBandV2 {
                         min_basis_quantity: 0,
                         items: vec![PriceItemV2 {
@@ -841,7 +841,7 @@ async fn wallet_only_without_effective_rate_card_rejects_before_upstream_dispatc
     let (status, _) = consume(response).await;
     assert!(status.is_server_error(), "{status}");
     fixture
-        .assert_v20(&request_id, "IMAGE_GENERATION", "ERROR", false)
+        .assert_v21(&request_id, "IMAGE_GENERATION", "ERROR", false)
         .await;
     let record = fixture.request_summary(&request_id).await;
     assert_eq!(record.error_code.as_deref(), Some("service_unavailable"));
@@ -864,7 +864,7 @@ async fn wallet_only_without_effective_rate_card_rejects_before_upstream_dispatc
 }
 
 #[tokio::test]
-async fn failed_statistics_sink_does_not_rollback_v20_evidence_or_wallet_debit() {
+async fn failed_statistics_sink_does_not_rollback_v21_evidence_or_wallet_debit() {
     let upstream = MockUpstream::spawn(json!({"created":1,"data":[{"b64_json":"AA=="}]})).await;
     let fixture = ImageRouterFixture::new(
         "accounting-sink-failure.sqlite",
@@ -892,9 +892,9 @@ async fn failed_statistics_sink_does_not_rollback_v20_evidence_or_wallet_debit()
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
-    let graph = TerminalStoreV19::load_summary(fixture.database(), request_id)
+    let graph = TerminalStoreV21::load_summary(fixture.database(), request_id)
         .await
         .unwrap();
     assert_eq!(
@@ -904,7 +904,7 @@ async fn failed_statistics_sink_does_not_rollback_v20_evidence_or_wallet_debit()
             graph.settlement_schema_version,
             graph.debit_count
         ),
-        (20, Some(6), Some(3), 1)
+        (21, Some(7), Some(3), 1)
     );
     let after = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
         .await

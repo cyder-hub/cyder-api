@@ -12,9 +12,6 @@ use cyder_domain::{
 use std::time::Duration;
 
 mod boundary;
-#[path = "../../../../../crates/database/tests/fixtures/user_foundation_transition/mod.rs"]
-#[allow(dead_code)]
-mod user_transition;
 
 fn dispatch(mode: AccountingMode, binding: Option<i64>) -> AccountingDispatchTarget {
     AccountingDispatchTarget {
@@ -25,9 +22,42 @@ fn dispatch(mode: AccountingMode, binding: Option<i64>) -> AccountingDispatchTar
     }
 }
 
-async fn account(db: &TestDatabase, status: &str, balance: i64) {
-    let hash = cyder_domain::api_key::hash_api_key("cyder-accounting-test");
-    db.execute_batch(format!("BEGIN; INSERT INTO api_key(id,current_version_id,current_name,revision,created_at,updated_at) VALUES(2,3,'accounting',0,1,1); INSERT INTO api_key_version(id,api_key_id,version_no,name,is_enabled,default_action,created_at) VALUES(3,2,1,'accounting',TRUE,'ALLOW',1); INSERT INTO api_key_credential(id,api_key_id,api_key_hash,key_prefix,key_last4,created_at) VALUES(6,2,'{hash}','cyder-acc','test',1); INSERT INTO credit_account(id,api_key_id,currency_code,status,revision,created_at,updated_at,closed_at) VALUES(4,2,'USD','{status}',0,1,1,CASE WHEN '{status}'='CLOSED' THEN 1 ELSE NULL END); INSERT INTO credit_balance_projection(credit_account_id,revision,available_amount_picos,consumed_amount_picos,unknown_exposure_count,updated_at) VALUES(4,0,{balance},0,0,1); INSERT INTO credit_transaction(id,credit_account_id,kind,amount_picos,created_at) SELECT 5,4,'OPENING_GRANT',{balance},1 WHERE {balance}>0; COMMIT;")).await.unwrap();
+async fn account(db: &TestDatabase, status: &str, balance: i64) -> i64 {
+    use cyder_database::{
+        api_key::ApiKeyIssuance,
+        user::{CreateUserInput, CreateUserKeyInput, UserKeyRepository, UserRepository},
+    };
+    use cyder_domain::credit::{AccountCurrency, ManagerAmountMicros};
+    let owner = UserRepository::create_with_account(
+        db,
+        CreateUserInput {
+            username: "accounting_owner".into(),
+            nickname: "Accounting owner".into(),
+            currency: AccountCurrency::Usd,
+            opening_balance: ManagerAmountMicros::try_new(balance).unwrap(),
+            created_at: 1,
+        },
+    )
+    .await
+    .unwrap();
+    UserKeyRepository::issue(
+        db,
+        CreateUserKeyInput {
+            user_id: owner.user.id(),
+            name: "accounting".into(),
+            description: None,
+            is_enabled: true,
+            expires_at: None,
+            created_at: 1,
+        },
+        &ApiKeyIssuance::new(2, "cyder-accounting-test", None),
+    )
+    .await
+    .unwrap();
+    if status == "CLOSED" {
+        db.execute_batch(format!("UPDATE credit_account SET status='CLOSED',closed_at=1,updated_at=1,revision=revision+1 WHERE id={}",owner.account_id)).await.unwrap();
+    }
+    owner.account_id
 }
 
 #[tokio::test]
@@ -38,7 +68,11 @@ async fn non_wallet_modes_never_depend_on_missing_empty_closed_or_unavailable_wa
         (2, BillingPreflightFailureKind::CreditAccountClosed),
         (3, BillingPreflightFailureKind::CreditUnavailable),
     ] {
-        let db = TestDatabase::new_sqlite_default("accounting-no-wallet.sqlite").await;
+        let db = TestDatabase::new_sqlite_phase1_for_test(
+            "accounting-no-wallet.sqlite",
+            1_800_000_000_000,
+        )
+        .await;
         card(&db, "EUR", 20).await;
         if case == 1 {
             account(&db, "OPEN", 0).await;
@@ -46,7 +80,6 @@ async fn non_wallet_modes_never_depend_on_missing_empty_closed_or_unavailable_wa
         if case == 2 {
             account(&db, "CLOSED", 100).await;
         }
-        assert!(user_transition::apply(&db, false).unwrap());
         let state = create_test_app_state(db.clone()).await;
         if case == 3 {
             db.execute_batch("DROP TABLE credit_account").await.unwrap();
@@ -79,10 +112,13 @@ async fn non_wallet_modes_never_depend_on_missing_empty_closed_or_unavailable_wa
 
 #[tokio::test]
 async fn mixed_wallet_and_unpriced_tool_keeps_the_wallet_lease_and_releases_on_price_failure() {
-    let db = TestDatabase::new_sqlite_default("accounting-mixed-admission.sqlite").await;
+    let db = TestDatabase::new_sqlite_phase1_for_test(
+        "accounting-mixed-admission.sqlite",
+        1_800_000_000_000,
+    )
+    .await;
     card(&db, "USD", 20).await;
-    account(&db, "OPEN", 100).await;
-    assert!(user_transition::apply(&db, false).unwrap());
+    let account_id = account(&db, "OPEN", 100).await;
     let state = create_test_app_state(db.clone()).await;
     let mut request = dispatch(AccountingMode::WalletOnly, Some(100));
     let mut tool = target(AccountingMode::CostOnly, None);
@@ -113,11 +149,25 @@ async fn mixed_wallet_and_unpriced_tool_keeps_the_wallet_lease_and_releases_on_p
     assert_eq!(resolved.snapshot().rating.components().len(), 2);
     assert_eq!(
         resolved.snapshot().rating.components()[1].pricing,
-        FrozenComponentPricingV1::Unavailable(PricingUnavailableReason::MissingBinding)
+        FrozenComponentPricingV2::Unavailable(PricingUnavailableReason::MissingBinding)
     );
-    assert_eq!(state.credit_runtime().in_flight_count(4).await.unwrap(), 1);
+    assert_eq!(
+        state
+            .credit_runtime()
+            .in_flight_count(account_id)
+            .await
+            .unwrap(),
+        1
+    );
     resolved.release_credit_lease().await;
-    assert_eq!(state.credit_runtime().in_flight_count(4).await.unwrap(), 0);
+    assert_eq!(
+        state
+            .credit_runtime()
+            .in_flight_count(account_id)
+            .await
+            .unwrap(),
+        0
+    );
     let rejected = resolve_dispatch_accounting_context(
         &state,
         dispatch(AccountingMode::WalletAndCost, Some(999)),
@@ -129,13 +179,22 @@ async fn mixed_wallet_and_unpriced_tool_keeps_the_wallet_lease_and_releases_on_p
         rejected.err().unwrap().kind,
         BillingPreflightFailureKind::RateCardUnavailable
     );
-    assert_eq!(state.credit_runtime().in_flight_count(4).await.unwrap(), 0);
+    assert_eq!(
+        state
+            .credit_runtime()
+            .in_flight_count(account_id)
+            .await
+            .unwrap(),
+        0
+    );
     assert!(state.evidence_writer().close_and_drain().await.completed);
 }
 
 #[tokio::test]
 async fn exhausted_price_budget_downgrades_non_wallet_valuation_but_never_wallet_admission() {
-    let db = TestDatabase::new_sqlite_default("accounting-budget.sqlite").await;
+    let db =
+        TestDatabase::new_sqlite_phase1_for_test("accounting-budget.sqlite", 1_800_000_000_000)
+            .await;
     card(&db, "USD", 20).await;
     let state = create_test_app_state(db).await;
     let resolved = resolve_dispatch_accounting_context(
@@ -148,7 +207,7 @@ async fn exhausted_price_budget_downgrades_non_wallet_valuation_but_never_wallet
     .unwrap();
     assert_eq!(
         resolved.snapshot().rating.components()[0].pricing,
-        FrozenComponentPricingV1::Unavailable(PricingUnavailableReason::LookupTimeout)
+        FrozenComponentPricingV2::Unavailable(PricingUnavailableReason::LookupTimeout)
     );
     let deadline = Instant::now();
     let rejected = resolve_dispatch_accounting_context(

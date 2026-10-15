@@ -1,16 +1,16 @@
 use super::r_periodic_boundary::{install_periodic_card, profile, schedule_payload};
 use super::*;
 use cyder_database::{
-    catalog_v2::CatalogV2Repository, pricing_schedule::PricingScheduleRepository,
-    statistics::StatisticsRepository, terminal_v19::TerminalStoreV19,
+    catalog_v2::rate_card_json::RateCardJsonRepository,
+    pricing_schedule::PricingScheduleRepository, statistics::StatisticsRepository,
+    terminal_v21::TerminalStoreV21,
 };
 use cyder_domain::cost::accounting::CostAttribution;
 use cyder_domain::cost::rate_card::{
     CurrencyCode,
-    v2::RateCardRootV2,
-    v3::{
-        PricingPayloadV3, RateCardAggregateMixed, RateCardVersionAny, RateCardVersionV3,
-        ScheduledPricingV3, ValidatedPricingPayloadV3,
+    v4::{
+        RateCardAggregateV4, RateCardRootV4, RateCardVersionV4, ScheduledPricingV4,
+        ValidatedPricingPayloadV4,
     },
 };
 
@@ -26,7 +26,7 @@ async fn assert_persisted_price(
     matched: bool,
 ) -> Vec<u8> {
     fixture
-        .assert_v20(request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v21(request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     let record = QueryV2Repository::get_request(fixture.database(), request_id.to_owned())
         .await
@@ -38,7 +38,7 @@ async fn assert_persisted_price(
     let component = &components[0];
     assert_eq!(component.rate_card_id, Some(card_id));
     assert_eq!(component.rate_card_version_id, Some(card_version_id));
-    assert_eq!(component.rate_card_schema_version, Some(3));
+    assert_eq!(component.rate_card_schema_version, Some(4));
     assert_eq!(component.source_amount_picos, Some(amount_picos));
     let schedule = component
         .schedule
@@ -128,24 +128,24 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
         .unwrap();
     let second_card_id = runtime.id_generator().generate_id();
     let second_card_version_id = runtime.id_generator().generate_id();
-    let pricing = ValidatedPricingPayloadV3::try_new(
+    let pricing = ValidatedPricingPayloadV4::try_new(
         BillingScene::Conversation,
-        PricingPayloadV3 {
+        Some(schedule_id),
+        PricingPayloadV4 {
             standard: None,
-            scheduled: Some(ScheduledPricingV3 {
+            scheduled: Some(ScheduledPricingV4 {
                 default_profile: profile(40),
                 alternate_profile: profile(50),
-                schedule_id,
             }),
         },
     )
     .unwrap();
-    CatalogV2Repository::insert_rate_card_v3(
+    RateCardJsonRepository::insert_with_initial_version(
         runtime,
-        RateCardAggregateMixed {
-            root: RateCardRootV2 {
+        RateCardAggregateV4 {
+            root: RateCardRootV4 {
                 id: second_card_id,
-                name_key: "route-periodic-card-second".into(),
+                name_key: "route periodic card second".into(),
                 name: "Route periodic card second".into(),
                 description: None,
                 scene: BillingScene::Conversation,
@@ -155,19 +155,18 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
                 created_at: 1,
                 updated_at: 1,
             },
-            current_version_id: second_card_version_id,
-            versions: vec![RateCardVersionAny::V3(RateCardVersionV3 {
+            versions: vec![RateCardVersionV4 {
                 id: second_card_version_id,
                 rate_card_id: second_card_id,
-                version_no: 1,
                 effective_from: 20,
-                pricing_schema_version: 3,
+                pricing_schema_version: 4,
+                schedule_id: Some(schedule_id),
                 pricing_payload: pricing.canonical().into(),
                 payload_hash: pricing.digest(),
                 cancelled_at: None,
                 cancellation_reason: None,
                 created_at: 1,
-            })],
+            }],
         },
         10,
     )
@@ -192,15 +191,15 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
         .unwrap();
     fixture.app_state.catalog().clear_cache().await;
     fixture.app_state.catalog().reload().await;
-    let first_card = CatalogV2Repository::get_rate_card_mixed(runtime, first_card_id, 10)
+    let first_card = RateCardJsonRepository::get(runtime, first_card_id, 10)
         .await
         .unwrap();
-    let second_card = CatalogV2Repository::get_rate_card_mixed(runtime, second_card_id, 10)
+    let second_card = RateCardJsonRepository::get(runtime, second_card_id, 10)
         .await
         .unwrap();
-    let first_card_version_id = first_card.current_version_id;
-    let first_card_digest = first_card.versions[0].payload_hash();
-    let second_card_digest = second_card.versions[0].payload_hash();
+    let first_card_version_id = first_card.versions[0].id;
+    let first_card_digest = first_card.versions[0].payload_hash;
+    let second_card_digest = second_card.versions[0].payload_hash;
     let first_schedule = PricingScheduleRepository::get(runtime, schedule_id, 10)
         .await
         .unwrap();
@@ -277,19 +276,19 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
             .unwrap();
     let second_schedule_digest = updated_schedule.versions[1].payload_digest.to_hex();
     assert_eq!(
-        CatalogV2Repository::get_rate_card_mixed(runtime, first_card_id, 10)
+        RateCardJsonRepository::get(runtime, first_card_id, 10)
             .await
             .unwrap()
             .versions[0]
-            .payload_hash(),
+            .payload_hash,
         first_card_digest
     );
     assert_eq!(
-        CatalogV2Repository::get_rate_card_mixed(runtime, second_card_id, 10)
+        RateCardJsonRepository::get(runtime, second_card_id, 10)
             .await
             .unwrap()
             .versions[0]
-            .payload_hash(),
+            .payload_hash,
         second_card_digest
     );
 
@@ -339,15 +338,15 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
             .unwrap();
         last_prior_received_at = last_prior_received_at.max(record.received_at);
     }
-    let legacy =
-        CatalogV2Repository::check_legacy_schedules(runtime, chrono::Utc::now().timestamp_millis())
-            .await
-            .unwrap();
-    assert!(legacy.scan_complete);
-    assert_eq!(legacy.rate_card_count, 2);
-    assert_eq!(legacy.version_count, 2);
-    assert!(legacy.details.is_empty());
-    assert!(legacy.configuration_transition_ready);
+    for card_id in [first_card_id, second_card_id] {
+        let retained =
+            RateCardJsonRepository::get(runtime, card_id, chrono::Utc::now().timestamp_millis())
+                .await
+                .unwrap();
+        assert_eq!(retained.versions.len(), 1);
+        assert_eq!(retained.versions[0].pricing_schema_version, 4);
+        assert_eq!(retained.versions[0].schedule_id, Some(schedule_id));
+    }
 
     let start_ms = last_prior_received_at + 1;
     let mut mode_fingerprints = Vec::new();
@@ -389,7 +388,7 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{mode:?}: {body}");
         fixture
-            .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
         let record = QueryV2Repository::get_request(fixture.database(), request_id.clone())
             .await
@@ -405,7 +404,7 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
             components[0].rate_card_version_id,
             Some(first_card_version_id)
         );
-        assert_eq!(components[0].rate_card_schema_version, Some(3));
+        assert_eq!(components[0].rate_card_schema_version, Some(4));
         let schedule = components[0].schedule.as_ref().unwrap();
         assert_eq!(schedule.version_id, second_schedule_version_id);
         assert_eq!(schedule.digest, second_schedule_digest);
@@ -419,7 +418,7 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
                 CostAttribution::Excluded
             }
         );
-        let summary = TerminalStoreV19::load_summary(fixture.database(), request_id)
+        let summary = TerminalStoreV21::load_summary(fixture.database(), request_id)
             .await
             .unwrap();
         assert_eq!(summary.debit_count, i64::from(mode.requires_wallet()));

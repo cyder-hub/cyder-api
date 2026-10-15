@@ -53,7 +53,7 @@ function effectiveFrom(card: RateCardDetail): string {
           ><TableCell class="font-mono">{{ card.currency_code }}</TableCell
           ><TableCell>{{
             buildRateCardLifecycleCapabilities(card).currentVersion
-              ? `v${buildRateCardLifecycleCapabilities(card).currentVersion?.version_no}`
+              ? new Date(buildRateCardLifecycleCapabilities(card).currentVersion!.effective_from).toLocaleString()
               : $t("rateCardEditPage.timeline.noCurrent")
           }}</TableCell
           ><TableCell

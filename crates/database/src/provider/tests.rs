@@ -1,7 +1,7 @@
 use super::*;
 use crate::StoredSecretEnvelope;
 use cyder_domain::channel::{ChannelApiId, KnownApiRootConfig};
-use cyder_domain::provider::balance::{ProviderBalanceAuthType, ProviderBalanceQueryConfig};
+use cyder_domain::provider::balance::ProviderBalanceStrategy;
 use serde_json::Value;
 
 fn stored_secret_fixture(seed: u8) -> StoredSecretEnvelope {
@@ -33,26 +33,15 @@ fn sample_input() -> BootstrapProviderInput {
         credential_selection_mode: ProviderApiKeyMode::Queue,
         credential_id,
         credential_description: Some("bootstrap key".to_string()),
-        key_prefix: "sk-t".to_string(),
-        key_last4: "test".to_string(),
+        key_mask: "sk-t****test".to_string(),
         encrypted_secret: stored_secret_fixture(1),
         secret_hmac: "b".repeat(64),
     }
 }
 
-fn balance_config() -> ProviderBalanceQueryConfig {
-    ProviderBalanceQueryConfig {
-        url: "https://balance.example.test/v1?scope=all".to_string(),
-        auth_type: ProviderBalanceAuthType::BearerApiKey,
-        currency: cyder_domain::cost::rate_card::CurrencyCode::parse("USD").unwrap(),
-        use_proxy: false,
-        expression: "num(\"/balance\")".to_string(),
-    }
-}
-
 fn current_version_draft(provider: &ProviderCatalogAggregate) -> ProviderVersionDraft {
     ProviderVersionDraft {
-        name: provider.current.name.clone(),
+        name: provider.root.name.clone(),
         is_enabled: provider.current.is_enabled,
         credential_selection_mode: provider.current.credential_selection_mode.clone(),
         channel_type: provider.current.channel_type,
@@ -84,8 +73,11 @@ async fn provider_version_count(database: &crate::TestDatabase, provider_id: i64
 
 #[tokio::test]
 async fn bootstrap_provider_creates_provider_and_key_atomically() {
-    let database =
-        crate::TestDatabase::new_sqlite_default("provider-bootstrap-atomic.sqlite").await;
+    let database = crate::TestDatabase::new_sqlite_phase1_for_test(
+        "provider-bootstrap-atomic.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     let result = crate::provider::ProviderRepository::bootstrap(&database, &sample_input())
         .await
         .expect("bootstrap should succeed");
@@ -110,8 +102,8 @@ async fn bootstrap_provider_creates_provider_and_key_atomically() {
         ChannelCredentialForm::ApiKey
     );
     assert_eq!(result.created_credential.provider_id, result.provider.id);
-    assert_eq!(result.created_credential.key_prefix, "sk-t");
-    assert_eq!(result.created_credential.key_last4, "test");
+    assert_eq!(result.created_credential.key_mask, "sk-t****test");
+    assert_eq!(result.created_credential.revision, 1);
 
     assert_eq!(
         crate::provider::ProviderRepository::list_all(&database)
@@ -131,8 +123,11 @@ async fn bootstrap_provider_creates_provider_and_key_atomically() {
 
 #[tokio::test]
 async fn bootstrap_database_failure_rolls_back_provider_version_and_credential() {
-    let database =
-        crate::TestDatabase::new_sqlite_default("provider-bootstrap-sql-failure.sqlite").await;
+    let database = crate::TestDatabase::new_sqlite_phase1_for_test(
+        "provider-bootstrap-sql-failure.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     let mut input = sample_input();
     // Rejected by the credential CHECK only after Provider root/version inserts.
     input.encrypted_secret =
@@ -161,7 +156,11 @@ async fn bootstrap_database_failure_rolls_back_provider_version_and_credential()
 
 #[tokio::test]
 async fn bootstrap_rejects_incompatible_credential_form_before_writes() {
-    let database = crate::TestDatabase::new_sqlite_default("provider-bootstrap-form.sqlite").await;
+    let database = crate::TestDatabase::new_sqlite_phase1_for_test(
+        "provider-bootstrap-form.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     let mut input = sample_input();
     input.channel_type = ChannelType::VertexAi;
     input.channel_config = ChannelConfig::VertexAi(cyder_domain::channel::VertexChannelConfig {
@@ -233,7 +232,11 @@ fn provider_mutation_dtos_reject_retired_source_and_ignored_key_updates() {
 
 #[tokio::test]
 async fn provider_summary_list_returns_lightweight_rows() {
-    let database = crate::TestDatabase::new_sqlite_default("provider-summary-list.sqlite").await;
+    let database = crate::TestDatabase::new_sqlite_phase1_for_test(
+        "provider-summary-list.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     crate::provider::ProviderRepository::bootstrap(&database, &sample_input())
         .await
         .expect("bootstrap should succeed");
@@ -260,7 +263,6 @@ fn provider_detail_contract_uses_variant_fields() {
                 revision: 0,
                 provider_key: "openai".into(),
                 name: "OpenAI".into(),
-                balance_query_config: None,
                 is_enabled: true,
                 deleted_at: None,
                 created_at: 1,
@@ -296,7 +298,11 @@ fn provider_detail_contract_uses_variant_fields() {
 
 #[tokio::test]
 async fn provider_aggregate_update_and_delete_are_atomic() {
-    let database = crate::TestDatabase::new_sqlite_default("provider-aggregate-crud.sqlite").await;
+    let database = crate::TestDatabase::new_sqlite_phase1_for_test(
+        "provider-aggregate-crud.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     ProviderRepository::create(
         &database,
         &NewProvider {
@@ -351,7 +357,11 @@ async fn provider_aggregate_update_and_delete_are_atomic() {
 
 #[tokio::test]
 async fn channel_instance_has_one_typed_configuration_and_code_owned_generation_default() {
-    let database = crate::TestDatabase::new_sqlite_default("provider-channel-config.sqlite").await;
+    let database = crate::TestDatabase::new_sqlite_phase1_for_test(
+        "provider-channel-config.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     let created = ProviderRepository::create(
         &database,
         &NewProvider {
@@ -398,7 +408,11 @@ async fn channel_instance_has_one_typed_configuration_and_code_owned_generation_
 
 #[tokio::test]
 async fn provider_key_repository_enforces_safe_projection_membership_and_hmac_lifecycle() {
-    let database = crate::TestDatabase::new_sqlite_default("provider-key-repository.sqlite").await;
+    let database = crate::TestDatabase::new_sqlite_phase1_for_test(
+        "provider-key-repository.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     (async {
         crate::provider::ProviderRepository::create(
             &database,
@@ -440,8 +454,7 @@ async fn provider_key_repository_enforces_safe_projection_membership_and_hmac_li
             provider_id: 501,
             credential_form: ChannelCredentialForm::ApiKey,
             description: Some("primary".to_string()),
-            key_prefix: "sk-r".to_string(),
-            key_last4: "cret".to_string(),
+            key_mask: "sk-r****cret".to_string(),
             encrypted_secret: stored_secret_fixture((id & 0xff) as u8),
             secret_hmac: "c".repeat(64),
             is_enabled: true,
@@ -473,6 +486,7 @@ async fn provider_key_repository_enforces_safe_projection_membership_and_hmac_li
                 502,
                 601,
                 &UpdateProviderApiKeyMetadata {
+                    expected_revision: 1,
                     description: None,
                     is_enabled: false,
                 },
@@ -486,6 +500,7 @@ async fn provider_key_repository_enforces_safe_projection_membership_and_hmac_li
             501,
             601,
             &UpdateProviderApiKeyMetadata {
+                expected_revision: 1,
                 description: Some("disabled".to_string()),
                 is_enabled: false,
             },
@@ -495,7 +510,8 @@ async fn provider_key_repository_enforces_safe_projection_membership_and_hmac_li
         assert!(
             ProviderApiKeyRepository::insert(&database, &new_key(602))
                 .await
-                .is_err()
+                .is_err(),
+            "the same credential root ID cannot be recreated"
         );
 
         let stored = ProviderApiKeyRepository::get_stored_by_id(&database, 501, 601)
@@ -506,7 +522,7 @@ async fn provider_key_repository_enforces_safe_projection_membership_and_hmac_li
         assert!(!debug.contains("sk-repository-secret"));
         assert!(!debug.contains(stored.secret_hmac.as_deref().unwrap_or_default()));
 
-        ProviderApiKeyRepository::soft_delete(&database, 501, 601)
+        ProviderApiKeyRepository::soft_delete(&database, 501, 601, 2)
             .await
             .expect("provider key soft delete should succeed");
         assert!(
@@ -521,392 +537,250 @@ async fn provider_key_repository_enforces_safe_projection_membership_and_hmac_li
     .await;
 }
 
-#[tokio::test]
-async fn balance_config_uses_root_cas_without_creating_provider_history() {
-    let database =
-        crate::TestDatabase::new_sqlite_default("provider-balance-root-cas.sqlite").await;
-    ProviderRepository::bootstrap(&database, &sample_input())
-        .await
-        .unwrap();
-    let initial = ProviderVersionedRepository::get(&database, 101)
-        .await
-        .unwrap();
-    assert_eq!(initial.root.balance_query_config, None);
-    assert_eq!(provider_version_count(&database, 101).await, 1);
-    let initial_version_id = initial.root.current_version_id;
-    let now = initial.root.updated_at + 1;
-    let config = balance_config();
-
-    assert_eq!(
-        ProviderVersionedRepository::update_provider(
-            &database,
-            101,
-            0,
-            201,
-            now,
-            current_version_draft(&initial),
-            Some(config.clone()),
-        )
-        .await
-        .unwrap(),
-        VersionedWriteOutcome::Updated {
-            root_id: 101,
-            revision: 1,
-        }
-    );
-    let configured = ProviderVersionedRepository::get(&database, 101)
-        .await
-        .unwrap();
-    assert_eq!(configured.root.current_version_id, initial_version_id);
-    assert_eq!(configured.root.revision, 1);
-    assert_eq!(configured.root.balance_query_config, Some(config.clone()));
-    assert_eq!(provider_version_count(&database, 101).await, 1);
-
-    assert_eq!(
-        ProviderVersionedRepository::update_provider(
-            &database,
-            101,
-            1,
-            202,
-            now + 1,
-            current_version_draft(&configured),
-            Some(config.clone()),
-        )
-        .await
-        .unwrap(),
-        VersionedWriteOutcome::Noop
-    );
-    assert!(matches!(
-        ProviderVersionedRepository::update_provider(
-            &database,
-            101,
-            0,
-            203,
-            now + 1,
-            current_version_draft(&configured),
-            None,
-        )
-        .await,
-        Err(ProviderVersionedRepositoryError::Contract(
-            cyder_domain::provider::ProviderContractError::RevisionConflict
-        ))
-    ));
-
-    assert_eq!(
-        ProviderVersionedRepository::update_provider(
-            &database,
-            101,
-            1,
-            204,
-            now + 2,
-            current_version_draft(&configured),
-            None,
-        )
-        .await
-        .unwrap(),
-        VersionedWriteOutcome::Updated {
-            root_id: 101,
-            revision: 2,
-        }
-    );
-    let cleared = ProviderVersionedRepository::get(&database, 101)
-        .await
-        .unwrap();
-    assert_eq!(cleared.root.balance_query_config, None);
-    assert_eq!(cleared.root.current_version_id, initial_version_id);
-    assert_eq!(provider_version_count(&database, 101).await, 1);
-    ProviderVersionedRepository::update_provider(
-        &database,
-        101,
-        2,
-        205,
-        now + 3,
-        current_version_draft(&cleared),
-        Some(config),
+async fn fixed_balance_fixture() -> crate::TestDatabase {
+    let database = crate::TestDatabase::new_sqlite_phase1_for_test(
+        "provider-fixed-balance.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
+    let runtime = database.runtime();
+    ProviderRepository::create(
+        &runtime,
+        &NewProvider {
+            id: 101,
+            provider_key: "fixed-balance".into(),
+            name: "Fixed balance".into(),
+            is_enabled: true,
+            created_at: 1_700_000_000_000,
+            updated_at: 1_700_000_000_000,
+            credential_selection_mode: ProviderApiKeyMode::Queue,
+            channel_type: ChannelType::Deepseek,
+            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
+            channel_config: ChannelConfig::Deepseek(KnownApiRootConfig::for_channel(
+                ChannelType::Deepseek,
+            )),
+        },
     )
     .await
     .unwrap();
-    let restored = ProviderVersionedRepository::get(&database, 101)
-        .await
-        .unwrap();
-
-    let mut renamed = current_version_draft(&restored);
-    renamed.name = "Renamed Provider".to_string();
-    assert_eq!(
-        ProviderVersionedRepository::update_provider(
-            &database,
-            101,
-            3,
-            206,
-            now + 4,
-            renamed,
-            None,
-        )
-        .await
-        .unwrap(),
-        VersionedWriteOutcome::Appended {
-            root_id: 101,
-            version_id: 206,
-            revision: 4,
-        }
-    );
-    let combined = ProviderVersionedRepository::get(&database, 101)
-        .await
-        .unwrap();
-    assert_eq!(combined.current.name, "Renamed Provider");
-    assert_eq!(combined.root.balance_query_config, None);
-    assert_eq!(combined.root.revision, 4);
-    assert_eq!(provider_version_count(&database, 101).await, 2);
+    ProviderCredentialRepository::create(
+        &runtime,
+        &NewProviderCredential {
+            id: 102,
+            provider_id: 101,
+            credential_form: ChannelCredentialForm::ApiKey,
+            description: None,
+            key_mask: "kept****mask".into(),
+            encrypted_secret: stored_secret_fixture(1),
+            secret_hmac: "synthetic-fixed-hmac".into(),
+            is_enabled: true,
+            created_at: 1_700_000_000_000,
+            updated_at: 1_700_000_000_000,
+        },
+    )
+    .await
+    .unwrap();
+    database
 }
 
 #[tokio::test]
-async fn channel_type_changes_preserve_current_root_balance_config() {
-    let database = crate::TestDatabase::new_sqlite_default("provider-balance-source.sqlite").await;
-    ProviderRepository::bootstrap(&database, &sample_input())
+async fn balance_fixed_strategy_survives_root_cas_without_creating_provider_history() {
+    let database = fixed_balance_fixture().await;
+    let runtime = database.runtime();
+    let initial = ProviderVersionedRepository::get(&runtime, 101)
         .await
         .unwrap();
-    let initial = ProviderVersionedRepository::get(&database, 101)
-        .await
-        .unwrap();
-    let now = initial.root.updated_at + 1;
+    let mut draft = current_version_draft(&initial);
+    draft.name = "Renamed balance provider".into();
     ProviderVersionedRepository::update_provider(
-        &database,
+        &runtime,
         101,
         initial.root.revision,
-        211,
-        now,
-        current_version_draft(&initial),
-        Some(balance_config()),
+        103,
+        initial.root.updated_at + 1,
+        draft.clone(),
     )
     .await
     .unwrap();
+    assert!(
+        ProviderVersionedRepository::update_provider(
+            &runtime,
+            101,
+            initial.root.revision,
+            104,
+            initial.root.updated_at + 2,
+            draft
+        )
+        .await
+        .is_err()
+    );
+    let updated = ProviderVersionedRepository::get(&runtime, 101)
+        .await
+        .unwrap();
+    assert_eq!(
+        updated.root.current_version_id,
+        initial.root.current_version_id
+    );
+    assert_eq!(
+        ProviderBalanceQueryRepository::list_targets(&runtime)
+            .await
+            .unwrap()[0]
+            .strategy,
+        ProviderBalanceStrategy::Deepseek
+    );
+    assert_eq!(provider_version_count(&database, 101).await, 1);
+    runtime.close_and_drain().await;
+}
 
-    let configured = ProviderVersionedRepository::get(&database, 101)
+#[tokio::test]
+async fn channel_type_changes_switch_current_fixed_balance_eligibility() {
+    let database = fixed_balance_fixture().await;
+    let runtime = database.runtime();
+    let initial = ProviderVersionedRepository::get(&runtime, 101)
         .await
         .unwrap();
-    let mut changed = current_version_draft(&configured);
-    changed.channel_type = ChannelType::Gemini;
-    changed.channel_config = ChannelConfig::Gemini(KnownApiRootConfig::for_channel(
-        cyder_domain::channel::ChannelType::Gemini,
-    ));
+    let mut draft = current_version_draft(&initial);
+    draft.channel_type = ChannelType::Openai;
+    draft.channel_config = ChannelConfig::Openai(KnownApiRootConfig::default());
     ProviderVersionedRepository::update_provider(
-        &database,
+        &runtime,
         101,
-        configured.root.revision,
-        212,
-        now + 1,
-        changed,
-        configured.root.balance_query_config,
+        initial.root.revision,
+        103,
+        initial.root.updated_at + 1,
+        draft,
     )
     .await
     .unwrap();
-    let updated = ProviderVersionedRepository::get(&database, 101)
+    assert!(
+        ProviderBalanceQueryRepository::list_targets(&runtime)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        ProviderBalanceQueryRepository::list_available_provider_ids(&runtime)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        ProviderBalanceQueryRepository::load_available_credential(
+            &runtime,
+            101,
+            102,
+            ProviderBalanceStrategy::Deepseek
+        )
         .await
-        .unwrap();
-    assert_eq!(updated.root.balance_query_config, Some(balance_config()));
-    assert_eq!(updated.current.channel_type, ChannelType::Gemini);
+        .unwrap()
+        .is_none()
+    );
+    assert_eq!(
+        ProviderVersionedRepository::list_versions(&runtime, 101)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    runtime.close_and_drain().await;
 }
 
 #[tokio::test]
 async fn balance_target_snapshot_filters_lifecycle_and_revalidates_credentials() {
-    let database = crate::TestDatabase::new_sqlite_default("provider-balance-targets.sqlite").await;
-    ProviderRepository::bootstrap(&database, &sample_input())
-        .await
-        .unwrap();
-    let initial = ProviderVersionedRepository::get(&database, 101)
-        .await
-        .unwrap();
-    let now = initial.root.updated_at + 1;
-    ProviderVersionedRepository::update_provider(
-        &database,
-        101,
-        0,
-        221,
-        now,
-        current_version_draft(&initial),
-        Some(balance_config()),
-    )
-    .await
-    .unwrap();
-
-    let targets = ProviderBalanceQueryRepository::list_targets(&database)
+    let database = fixed_balance_fixture().await;
+    let runtime = database.runtime();
+    let targets = ProviderBalanceQueryRepository::list_targets(&runtime)
         .await
         .unwrap();
     assert_eq!(targets.len(), 1);
-    assert_eq!(targets[0].provider_id, 101);
-    assert_eq!(targets[0].provider_revision, 1);
-    assert_eq!(targets[0].credentials.len(), 1);
-    assert_eq!(targets[0].credentials[0].credential_id, 102);
-    assert!(
-        ProviderBalanceQueryRepository::load_available_credential(&database, 101, 102)
+    assert_eq!(targets[0].credentials[0].key_mask, "kept****mask");
+    assert_eq!(
+        ProviderBalanceQueryRepository::list_available_provider_ids(&runtime)
             .await
-            .unwrap()
-            .is_some()
+            .unwrap(),
+        vec![101]
     );
-
-    ProviderApiKeyRepository::update_metadata(
-        &database,
+    ProviderCredentialRepository::update(
+        &runtime,
         101,
         102,
-        &UpdateProviderApiKeyMetadata {
-            description: Some("disabled".to_string()),
+        &UpdateProviderCredentialMetadata {
+            expected_revision: 1,
+            description: None,
             is_enabled: false,
         },
     )
     .await
     .unwrap();
     assert!(
-        ProviderBalanceQueryRepository::list_targets(&database)
+        ProviderBalanceQueryRepository::list_targets(&runtime)
             .await
             .unwrap()
             .is_empty()
     );
     assert!(
-        ProviderBalanceQueryRepository::load_available_credential(&database, 101, 102)
-            .await
-            .unwrap()
-            .is_none()
+        ProviderBalanceQueryRepository::load_available_credential(
+            &runtime,
+            101,
+            102,
+            ProviderBalanceStrategy::Deepseek
+        )
+        .await
+        .unwrap()
+        .is_none()
     );
-
-    ProviderApiKeyRepository::update_metadata(
-        &database,
-        101,
-        102,
-        &UpdateProviderApiKeyMetadata {
-            description: Some("enabled".to_string()),
-            is_enabled: true,
-        },
-    )
-    .await
-    .unwrap();
-    let configured = ProviderVersionedRepository::get(&database, 101)
+    ProviderCredentialRepository::delete(&runtime, 101, 102, 2)
         .await
         .unwrap();
-    let mut disabled_provider = current_version_draft(&configured);
-    disabled_provider.is_enabled = false;
-    ProviderVersionedRepository::update_provider(
-        &database,
-        101,
-        configured.root.revision,
-        222,
-        configured.root.updated_at + 1,
-        disabled_provider,
-        configured.root.balance_query_config,
-    )
-    .await
-    .unwrap();
     assert!(
-        ProviderBalanceQueryRepository::list_targets(&database)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-
-    let disabled = ProviderVersionedRepository::get(&database, 101)
+        ProviderBalanceQueryRepository::load_available_credential(
+            &runtime,
+            101,
+            102,
+            ProviderBalanceStrategy::Deepseek
+        )
         .await
-        .unwrap();
-    let mut enabled_provider = current_version_draft(&disabled);
-    enabled_provider.is_enabled = true;
-    ProviderVersionedRepository::update_provider(
-        &database,
-        101,
-        disabled.root.revision,
-        223,
-        disabled.root.updated_at + 1,
-        enabled_provider,
-        disabled.root.balance_query_config,
-    )
-    .await
-    .unwrap();
+        .unwrap()
+        .is_none()
+    );
     assert_eq!(
-        ProviderBalanceQueryRepository::list_targets(&database)
+        ProviderCredentialRepository::get_historical(&runtime, 101, 102)
             .await
             .unwrap()
-            .len(),
-        1
+            .key_mask,
+        "kept****mask"
     );
-    ProviderApiKeyRepository::soft_delete(&database, 101, 102)
-        .await
-        .unwrap();
-    assert!(
-        ProviderBalanceQueryRepository::list_targets(&database)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    ProviderApiKeyRepository::insert(
-        &database,
-        &NewProviderApiKey {
-            id: 224,
-            provider_id: 101,
-            credential_form: ChannelCredentialForm::ApiKey,
-            description: Some("replacement".to_string()),
-            key_prefix: "sk-r".to_string(),
-            key_last4: "lace".to_string(),
-            encrypted_secret: stored_secret_fixture(9),
-            secret_hmac: "d".repeat(64),
-            is_enabled: true,
-            created_at: 1,
-            updated_at: 1,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        ProviderBalanceQueryRepository::list_targets(&database)
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(ProviderRepository::delete(&database, 101).await.unwrap(), 1);
-    assert!(
-        ProviderBalanceQueryRepository::list_targets(&database)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    runtime.close_and_drain().await;
 }
 
 #[tokio::test]
-async fn corrupted_persisted_balance_config_is_an_explicit_read_error() {
-    let database = crate::TestDatabase::new_sqlite_default("provider-balance-corrupt.sqlite").await;
-    ProviderRepository::bootstrap(&database, &sample_input())
-        .await
-        .unwrap();
-    database
-        .runtime()
-        .run_db(DatabaseWorkload::Foreground, move |connection| {
-            Box::pin(async move {
-                async_db_execute!(connection as conn, {
-                    diesel_async::RunQueryDsl::execute(
-                        diesel::update(provider::table.filter(provider::dsl::id.eq(101)))
-                            .set(provider::dsl::balance_query_config_json.eq(Some("{}"))),
-                        &mut **conn,
-                    )
-                    .await
-                    .map(|_| ())
-                    .map_err(PersistenceError::from)
-                })
-            })
-        })
-        .await
-        .unwrap();
-
-    let error = ProviderRepository::get_by_id(&database, 101)
-        .await
-        .expect_err("corrupted config must not be treated as unconfigured");
-    match error {
-        PersistenceError::DatabaseFatal(Some(message)) => assert!(
-            message
-                .to_ascii_lowercase()
-                .contains("balance query config is invalid")
-        ),
-        other => panic!("unexpected error: {other:?}"),
-    }
+async fn retired_balance_config_cannot_enter_current_provider_storage() {
+    let database = fixed_balance_fixture().await;
+    let runtime = database.runtime();
+    let provider = ProviderRepository::get_by_id(&runtime, 101).await.unwrap();
     assert!(
-        ProviderBalanceQueryRepository::list_targets(&database)
+        serde_json::to_value(&provider)
+            .unwrap()
+            .get("balance_query_config")
+            .is_none()
+    );
+    let mut dto = serde_json::json!({"id":provider.id,"provider_key":provider.provider_key,"name":provider.name,"is_enabled":provider.is_enabled,"created_at":provider.created_at,"updated_at":provider.updated_at,"credential_selection_mode":provider.credential_selection_mode,"channel_type":provider.channel_type,"config_structure_version":provider.config_structure_version,"channel_config":provider.channel_config});
+    assert!(serde_json::from_value::<NewProvider>(dto.clone()).is_ok());
+    dto["balance_query_config"] =
+        serde_json::json!({"url":"https://arbitrary.invalid/", "expression":"0"});
+    assert!(serde_json::from_value::<NewProvider>(dto).is_err());
+    assert!(
+        database
+            .execute_batch("SELECT balance_query_config_json FROM provider")
             .await
             .is_err()
     );
+    assert_eq!(
+        ProviderBalanceQueryRepository::list_targets(&runtime)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    runtime.close_and_drain().await;
 }

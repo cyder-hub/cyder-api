@@ -1,5 +1,5 @@
 //! Each cell uses production selection/transform/transport, an actual upstream
-//! socket, four real Artifact byte comparisons and the committed V20 adjunct.
+//! socket, four real Artifact byte comparisons and the committed V21 rule-hit summary.
 use super::*;
 use cyder_domain::channel::CompatibleApiRootConfig;
 

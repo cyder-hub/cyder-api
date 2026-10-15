@@ -15,12 +15,24 @@ async fn memberships(router: &Router, manager: &str, id: i64, groups: Value) {
     let url = format!("/api/admin/user/{id}/groups");
     let (s, v, _) = send(router, request(Method::GET, &url, Some(manager), None)).await;
     assert_eq!(s, StatusCode::OK, "{v}");
+    let current = v["data"]["group_ids"].as_array().unwrap();
+    let wanted = groups.as_array().unwrap();
+    let add = wanted
+        .iter()
+        .filter(|id| !current.contains(id))
+        .cloned()
+        .collect::<Vec<_>>();
+    let remove = current
+        .iter()
+        .filter(|id| !wanted.contains(id))
+        .cloned()
+        .collect::<Vec<_>>();
     command(
         router,
         manager,
-        Method::PUT,
+        Method::PATCH,
         &url,
-        json!({"expected_access_revision":v["data"]["access_revision"],"group_ids":groups}),
+        json!({"add_group_ids":add,"remove_group_ids":remove}),
     )
     .await;
 }
@@ -54,7 +66,14 @@ pub(super) async fn verify(router: &Router, admin: &str, manager: &str, user: &s
         "IMAGE_EDIT",
         "CONVERSATION_IMAGE_OUTPUT"
     ]);
-    let model=command(router,manager,Method::POST,"/api/admin/model",json!({"provider_id":provider_id,"public_name":"org/中文-v1","upstream_model_name":"SECRET_CONNECTION_UPSTREAM_NAME","capabilities":capabilities,"is_enabled":true,"direct_access_enabled":true,"billing_profiles":[]})).await;
+    let profiles = [
+        "CONVERSATION",
+        "COUNT_TOKENS",
+        "IMAGE_GENERATION",
+        "IMAGE_EDIT",
+    ]
+    .map(|scene| json!({"scene":scene,"accounting_mode":"COST_ONLY","rate_card_id":null}));
+    let model=command(router,manager,Method::POST,"/api/admin/model",json!({"provider_id":provider_id,"public_name":"org/中文-v1","upstream_model_name":"SECRET_CONNECTION_UPSTREAM_NAME","capabilities":capabilities,"is_enabled":true,"direct_access_enabled":true,"billing_profiles":profiles})).await;
     let model_id = model["id"].as_i64().unwrap();
     let direct = "connection-gemini/org/中文-v1";
     let mut logical_ids = vec![];

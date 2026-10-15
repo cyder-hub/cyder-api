@@ -184,7 +184,7 @@ mod tests {
                 password_verifier: "$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00".into(),
                 credential_epoch: "018fa7d8-6a00-7c9a-8f7e-111111111111".into(),
                 now_ms: now,
-                now_sec: now / 1_000,
+
             },
         ).await.unwrap();
         let own_id = database.runtime().id_generator().generate_id();

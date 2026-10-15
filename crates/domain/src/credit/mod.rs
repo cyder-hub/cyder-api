@@ -6,6 +6,7 @@ mod ledger;
 mod money;
 mod plan;
 mod schedule;
+mod settlement_current;
 pub mod settlement_v2;
 pub mod settlement_v3;
 

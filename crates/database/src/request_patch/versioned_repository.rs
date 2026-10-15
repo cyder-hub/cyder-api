@@ -38,7 +38,6 @@ pub(super) struct CurrentPatchRow {
     updated_at: i64,
     version_id: i64,
     variant_id: i64,
-    version_no: i64,
     suffix: Option<String>,
     is_enabled: bool,
     expose_in_models: bool,
@@ -87,7 +86,6 @@ impl CurrentPatchRow {
             current: RequestPatchVariantVersion {
                 id: self.version_id,
                 variant_id: self.variant_id,
-                version_no: self.version_no,
                 suffix: self.suffix,
                 is_enabled: self.is_enabled,
                 expose_in_models: self.expose_in_models,
@@ -119,7 +117,6 @@ macro_rules! current_patch_projection {
             request_patch_variant::dsl::updated_at,
             request_patch_variant_version::dsl::id,
             request_patch_variant_version::dsl::variant_id,
-            request_patch_variant_version::dsl::version_no,
             request_patch_variant_version::dsl::suffix,
             request_patch_variant_version::dsl::is_enabled,
             request_patch_variant_version::dsl::expose_in_models,

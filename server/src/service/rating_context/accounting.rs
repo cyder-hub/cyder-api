@@ -8,10 +8,8 @@ use cyder_domain::{
         rate_card::CurrencyCode,
         rating::{
             v4::FrozenFxConversionV2,
-            v6::{
-                ComponentRatingContextV5, FrozenAccountingProfileV1, FrozenComponentPricingV1,
-                PricingUnavailableReason,
-            },
+            v6::{FrozenAccountingProfileV1, PricingUnavailableReason},
+            v7::{ComponentRatingContextV6, FrozenComponentPricingV2},
         },
     },
     usage::v2::UsageComponentIdentity,
@@ -26,7 +24,7 @@ pub(crate) struct AccountingRatingDispatchTarget {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AccountingRatingResolution {
-    pub(crate) component: ComponentRatingContextV5,
+    pub(crate) component: ComponentRatingContextV6,
     pub(crate) valid_until: Option<i64>,
 }
 
@@ -61,16 +59,16 @@ pub(crate) async fn resolve_dispatch_accounting_rating_context(
     };
     let (pricing, valid_until) = match price {
         Ok(resolution) => (
-            FrozenComponentPricingV1::Ready(resolution.price),
+            FrozenComponentPricingV2::Ready(resolution.price),
             resolution.valid_until,
         ),
         Err((reason, _)) if needs_wallet => return Err(failure(admission_failure(reason))),
-        Err((reason, boundary)) => (FrozenComponentPricingV1::Unavailable(reason), boundary),
+        Err((reason, boundary)) => (FrozenComponentPricingV2::Unavailable(reason), boundary),
     };
     let wallet_fx = if needs_wallet {
         let target_currency = account_currency
             .ok_or_else(|| failure(BillingPreflightFailureKind::CreditCurrencyMismatch))?;
-        let FrozenComponentPricingV1::Ready(price) = &pricing else {
+        let FrozenComponentPricingV2::Ready(price) = &pricing else {
             unreachable!("wallet price failures return above")
         };
         if price.currency() == target_currency {
@@ -103,7 +101,7 @@ pub(crate) async fn resolve_dispatch_accounting_rating_context(
         None
     };
     Ok(AccountingRatingResolution {
-        component: ComponentRatingContextV5 {
+        component: ComponentRatingContextV6 {
             identity: target.identity,
             profile: target.profile,
             pricing,

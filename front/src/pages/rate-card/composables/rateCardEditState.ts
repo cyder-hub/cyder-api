@@ -4,8 +4,7 @@ import type {
   RateCardVersionPhase,
   RateCardVersionProjection,
 } from "../../../services/types/index";
-import type { PricingProfileEditorState } from "./pricingProfileEditor.ts";
-import type { PricingProfileV3EditorState } from "./pricingProfileV3Editor.ts";
+import type { PricingProfileV4EditorState } from "./pricingProfileV4Editor.ts";
 
 export interface RateCardLifecycleCapabilities {
   canCreateVersion: boolean;
@@ -21,11 +20,11 @@ export function rateCardVersionProjections(
 ): RateCardVersionProjection[] {
   const active = detail.versions
     .filter((version) => version.cancelled_at === null)
-    .sort((left, right) => left.effective_from - right.effective_from);
+    .sort((left, right) => left.effective_from - right.effective_from || left.created_at - right.created_at || left.id - right.id);
   const effective = active.filter((version) => version.effective_from <= now);
   const currentId = effective.at(-1)?.id ?? null;
   return [...detail.versions]
-    .sort((left, right) => right.version_no - left.version_no)
+    .sort((left, right) => right.effective_from - left.effective_from || right.created_at - left.created_at || right.id - left.id)
     .map((version) => {
       let phase: RateCardVersionPhase;
       if (version.cancelled_at !== null) phase = "CANCELLED";
@@ -47,10 +46,7 @@ export function buildRateCardLifecycleCapabilities(
   return {
     canCreateVersion:
       detail.archived_at === null && futureVersions.length === 0,
-    cancellableVersionIds:
-      detail.archived_at === null
-        ? futureVersions.map((version) => version.id)
-        : [],
+    cancellableVersionIds: futureVersions.map((version) => version.id),
     currentVersion:
       versions.find(({ phase }) => phase === "CURRENT")?.version ?? null,
     futureVersions,
@@ -73,7 +69,7 @@ function normalize(value: unknown): unknown {
 }
 
 export function buildRateCardEditorSnapshot(
-  editor: PricingProfileEditorState | PricingProfileV3EditorState,
+  editor: PricingProfileV4EditorState,
 ): string {
   return JSON.stringify(normalize(editor));
 }

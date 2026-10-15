@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { RouteName } from "@/router/route-names";
+import { isUserEditConflict } from "./userState";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
@@ -57,6 +58,7 @@ const nickname = ref("");
 const rpm = ref("");
 const concurrency = ref("");
 const enabled = ref(true);
+const userConflict = ref(false);
 const userSavedNotice = ref(route.query.saved === "1");
 const savedUserReadFailed = ref(false);
 const savedUserPending = ref(route.query.saved === "1");
@@ -127,6 +129,7 @@ async function loadUsage(id: number) {
 }
 
 function syncUser(value: User) {
+  userConflict.value = false;
   user.value = value; nickname.value = value.nickname; enabled.value = value.is_enabled;
   rpm.value = value.rate_limit_rpm === null ? "" : String(value.rate_limit_rpm);
   concurrency.value = value.max_concurrent_requests === null ? "" : String(value.max_concurrent_requests);
@@ -164,10 +167,10 @@ async function reloadKeys() {
   keys.value = result;
 }
 async function saveUser() {
-  if (!user.value || savedUserPending.value) return;
+  if (!user.value || savedUserPending.value || busy.value) return;
   const id = user.value.id;
   let payload;
-  try { payload = buildUserUpdate({ revision: user.value.revision, nickname: nickname.value, isEnabled: user.value.role === "admin" ? true : enabled.value, rpm: rpm.value, concurrency: concurrency.value }); }
+  try { payload = buildUserUpdate({ revision: user.value.revision, policyRevision: user.value.policy_revision, nickname: nickname.value, isEnabled: user.value.role === "admin" ? true : enabled.value, rpm: rpm.value, concurrency: concurrency.value }); }
   catch (cause) { toastController.error(t(cause instanceof Error && cause.message === "INVALID_LIMIT" ? "userPage.invalidLimit" : "userPage.invalidNickname")); return; }
   busy.value = true;
   try {
@@ -181,6 +184,15 @@ async function saveUser() {
     if (saved?.id === id) {
       userSavedNotice.value = true; savedUserPending.value = true;
       await readSavedUser(id);
+    } else if (isUserEditConflict(cause)) {
+      const draft = { nickname: nickname.value, enabled: enabled.value, rpm: rpm.value, concurrency: concurrency.value };
+      try {
+        await reloadUser(id);
+        nickname.value = draft.nickname; enabled.value = draft.enabled;
+        rpm.value = draft.rpm; concurrency.value = draft.concurrency;
+        userConflict.value = true;
+        toastController.warn(t("userPage.editConflict"));
+      } catch { if (isCurrent(id)) toastController.error(t("userPage.editConflictReadFailed")); }
     } else toastController.error(normalizeError(cause, t("common.unknownError")).message);
   }
   finally { busy.value = false; }
@@ -393,6 +405,7 @@ onMounted(load);
     <template #error="{ error: message }"><div role="alert" class="space-y-2 rounded-lg border p-5 text-sm text-red-700">{{ message }}<Button variant="outline" @click="load">{{ t("userPage.retry") }}</Button></div></template>
     <div v-if="user" class="space-y-6">
       <section class="space-y-4 rounded-xl border border-gray-200 p-4 sm:p-5"><h2 class="text-base font-semibold text-gray-900">{{ t("userPage.profile") }}</h2>
+        <p v-if="userConflict" role="status" class="text-sm text-gray-600" data-user-edit-conflict>{{ t("userPage.editConflictCurrent", { nickname: user.nickname, enabled: t(user.is_enabled ? 'userPage.enabled' : 'userPage.disabled'), rpm: user.rate_limit_rpm ?? t('userPage.unlimited'), concurrency: user.max_concurrent_requests ?? t('userPage.unlimited') }) }}</p>
         <div class="grid gap-4 sm:grid-cols-2">
           <div><Label for="detail-username">{{ t("userPage.username") }}</Label><Input id="detail-username" :model-value="user.username" readonly class="mt-1 bg-gray-50" /><p class="mt-1 text-xs text-gray-500">{{ t("userPage.usernameImmutable") }}</p></div>
           <div><Label for="detail-nickname">{{ t("userPage.nickname") }}</Label><Input id="detail-nickname" v-model="nickname" class="mt-1" /></div>
@@ -423,7 +436,7 @@ onMounted(load);
       <section class="space-y-4 rounded-xl border border-gray-200 p-4 sm:p-5"><div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><h2 class="text-base font-semibold">{{ t("userPage.plan") }}</h2><p class="mt-1 text-sm text-gray-500">{{ plan ? `${t(`creditAccount.plan.modes.${plan.mode}`)} · ${t(`creditAccount.plan.intervals.${plan.interval}`)} · ${t(plan.enabled ? 'userPage.enabled' : 'userPage.disabled')}` : t("userPage.noPlan") }}</p><p v-if="plan?.next_scheduled_at" class="mt-1 text-xs text-gray-500">{{ t("userPage.nextGrant") }}: {{ new Date(plan.next_scheduled_at).toLocaleString() }}</p></div><div class="flex gap-2"><Button variant="outline" :disabled="childSavedPending" @click="openPlan">{{ t(plan ? 'userPage.editPlan' : 'userPage.createPlan') }}</Button><Button v-if="plan?.enabled" variant="outline" :disabled="busy || childSavedPending" @click="disablePlan">{{ t("userPage.disablePlan") }}</Button></div></div></section>
       <section class="space-y-4 rounded-xl border border-gray-200 p-4 sm:p-5"><div class="flex items-center justify-between"><div><h2 class="text-base font-semibold">{{ t("userPage.keys") }}</h2><p class="text-xs text-gray-500">{{ t("userPage.keyCount", { count: keys.total }) }}</p></div><Button :disabled="childSavedPending" @click="newKey">{{ t("userPage.issueKey") }}</Button></div>
         <p v-if="keys.total === 0" class="py-5 text-center text-sm text-gray-500">{{ t("userPage.noKeys") }}</p>
-        <div v-for="key in keys.items" :key="key.id" class="flex flex-col gap-3 border-t border-gray-100 py-3 sm:flex-row sm:items-center sm:justify-between"><div><p class="font-medium">{{ key.name }}</p><p class="font-mono text-xs text-gray-500">{{ key.key_prefix }}…{{ key.key_last4 }}</p><p class="text-xs text-gray-500">{{ t(key.is_enabled ? 'userPage.enabled' : 'userPage.disabled') }}<span v-if="key.expires_at"> · {{ t("userPage.expiresAt") }} {{ new Date(key.expires_at).toLocaleString() }}</span></p></div><Button variant="outline" size="sm" @click="openKey(key.id)">{{ t("userPage.manageKey") }}</Button></div>
+        <div v-for="key in keys.items" :key="key.id" class="flex flex-col gap-3 border-t border-gray-100 py-3 sm:flex-row sm:items-center sm:justify-between"><div><p class="font-medium">{{ key.name }}</p><p class="font-mono text-xs text-gray-500">{{ key.key_mask }}</p><p class="text-xs text-gray-500">{{ t(key.is_enabled ? 'userPage.enabled' : 'userPage.disabled') }}<span v-if="key.expires_at"> · {{ t("userPage.expiresAt") }} {{ new Date(key.expires_at).toLocaleString() }}</span></p></div><Button variant="outline" size="sm" @click="openKey(key.id)">{{ t("userPage.manageKey") }}</Button></div>
         <div v-if="keys.total > KEY_PAGE_SIZE" class="flex justify-end gap-2"><Button variant="outline" size="sm" :disabled="keyPage === 0" @click="keyPageChange(-1)">{{ t("userPage.previous") }}</Button><Button variant="outline" size="sm" :disabled="(keyPage + 1) * KEY_PAGE_SIZE >= keys.total" @click="keyPageChange(1)">{{ t("userPage.next") }}</Button></div>
       </section>
     </div>
@@ -431,7 +444,7 @@ onMounted(load);
       <Dialog :open="walletOpen" @update:open="walletOpen = $event"><DialogContent><DialogHeader><DialogTitle>{{ t("userPage.adjustWallet") }}</DialogTitle></DialogHeader><form id="wallet-adjust-form" class="space-y-4" @submit.prevent="adjustWallet"><div><Label for="wallet-operation">{{ t("userPage.operation") }}</Label><Select v-model="adjustmentOperation"><SelectTrigger id="wallet-operation" class="mt-1 w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="ADD">{{ t("userPage.add") }}</SelectItem><SelectItem value="DEDUCT">{{ t("userPage.deduct") }}</SelectItem><SelectItem value="SET_TO">{{ t("userPage.setTo") }}</SelectItem></SelectContent></Select></div><CreditMoneyInput id="wallet-amount" v-model="adjustmentAmount" :label="t('userPage.amount')" :currency="user?.wallet.currency_code ?? 'CNY'" required /><div><Label for="wallet-reason">{{ t("userPage.reason") }}</Label><Textarea id="wallet-reason" v-model="adjustmentReason" maxlength="500" required class="mt-1" /></div></form><DialogFooter><Button variant="outline" @click="walletOpen = false">{{ t("common.cancel") }}</Button><Button type="submit" form="wallet-adjust-form" :disabled="busy">{{ t("userPage.save") }}</Button></DialogFooter></DialogContent></Dialog>
       <Dialog :open="planOpen" @update:open="planOpen = $event"><DialogContent><DialogHeader><DialogTitle>{{ t(plan ? 'userPage.editPlan' : 'userPage.createPlan') }}</DialogTitle></DialogHeader><form id="user-plan-form" @submit.prevent="savePlan"><CreditPlanFields id-prefix="user-plan" v-model="planDraft" :currency="user?.wallet.currency_code ?? 'CNY'" /></form><DialogFooter><Button variant="outline" @click="planOpen = false">{{ t("common.cancel") }}</Button><Button type="submit" form="user-plan-form" :disabled="busy">{{ t("userPage.save") }}</Button></DialogFooter></DialogContent></Dialog>
       <UserKeyDialog v-if="user" :key="user.id" v-model:open="keyEditorOpen" :user-id="user.id" :detail="keyEditorDetail" @saved="keySaved" @committed="childCommitted" />
-      <Drawer :open="keyDrawerOpen" @update:open="closeKey"><DrawerContent class="flex flex-col p-0"><DrawerHeader class="border-b border-gray-200 px-4 py-4"><DrawerTitle>{{ keyDetail?.key.name ?? t('userPage.keys') }}</DrawerTitle></DrawerHeader><div v-if="keyDetail" class="space-y-5 overflow-y-auto p-4 text-sm"><p class="font-mono text-xs text-gray-500">{{ keyDetail.key.key_prefix }}…{{ keyDetail.key.key_last4 }}</p><p>{{ t(keyDetail.key.is_enabled ? 'userPage.enabled' : 'userPage.disabled') }}</p><p v-if="keyDetail.key.description" class="text-gray-600">{{ keyDetail.key.description }}</p><p v-if="keyDetail.key.expires_at" class="text-gray-600">{{ t("userPage.expiresAt") }}: {{ new Date(keyDetail.key.expires_at).toLocaleString() }}</p><div class="flex flex-wrap gap-2"><Button variant="outline" size="sm" @click="editKey">{{ t("userPage.editKey") }}</Button><Button v-if="keyDetail.key.can_reveal" variant="outline" size="sm" :disabled="busy" @click="keyAction('reveal')">{{ t("userPage.reveal") }}</Button><Button variant="outline" size="sm" :disabled="busy" @click="keyAction('rotate')">{{ t("userPage.rotate") }}</Button><Button variant="outline" size="sm" @click="newSecret = ''; setSecretOpen = true">{{ t("userPage.setSecret") }}</Button><Button variant="destructive" size="sm" :disabled="busy" @click="keyAction('revoke')">{{ t("userPage.revoke") }}</Button></div></div></DrawerContent></Drawer>
+      <Drawer :open="keyDrawerOpen" @update:open="closeKey"><DrawerContent class="flex flex-col p-0"><DrawerHeader class="border-b border-gray-200 px-4 py-4"><DrawerTitle>{{ keyDetail?.key.name ?? t('userPage.keys') }}</DrawerTitle></DrawerHeader><div v-if="keyDetail" class="space-y-5 overflow-y-auto p-4 text-sm"><p class="font-mono text-xs text-gray-500">{{ keyDetail.key.key_mask }}</p><p>{{ t(keyDetail.key.is_enabled ? 'userPage.enabled' : 'userPage.disabled') }}</p><p v-if="keyDetail.key.description" class="text-gray-600">{{ keyDetail.key.description }}</p><p v-if="keyDetail.key.expires_at" class="text-gray-600">{{ t("userPage.expiresAt") }}: {{ new Date(keyDetail.key.expires_at).toLocaleString() }}</p><div class="flex flex-wrap gap-2"><Button variant="outline" size="sm" @click="editKey">{{ t("userPage.editKey") }}</Button><Button v-if="keyDetail.key.can_reveal" variant="outline" size="sm" :disabled="busy" @click="keyAction('reveal')">{{ t("userPage.reveal") }}</Button><Button variant="outline" size="sm" :disabled="busy" @click="keyAction('rotate')">{{ t("userPage.rotate") }}</Button><Button variant="outline" size="sm" @click="newSecret = ''; setSecretOpen = true">{{ t("userPage.setSecret") }}</Button><Button variant="destructive" size="sm" :disabled="busy" @click="keyAction('revoke')">{{ t("userPage.revoke") }}</Button></div></div></DrawerContent></Drawer>
       <Dialog :open="issued !== null" @update:open="() => undefined"><DialogContent layer="nested" :show-close-button="false" @escape-key-down.prevent @pointer-down-outside.prevent @interact-outside.prevent><DialogHeader><DialogTitle>{{ t("userPage.secretTitle") }}</DialogTitle></DialogHeader><p class="text-sm text-gray-500">{{ t(issued?.key.can_reveal ? 'userPage.secretRecoverable' : 'userPage.secretOneTime') }}</p><Textarea v-if="issued" :model-value="issued.api_key" readonly class="font-mono" /><DialogFooter><Button variant="outline" @click="copySecret">{{ t("userPage.copy") }}</Button><Button @click="issued = null">{{ t("userPage.secretAcknowledge") }}</Button></DialogFooter></DialogContent></Dialog>
       <Dialog :open="setSecretOpen" @update:open="setSecretOpen = $event"><DialogContent layer="nested"><DialogHeader><DialogTitle>{{ t("userPage.setSecret") }}</DialogTitle></DialogHeader><form id="set-user-key-secret-form" @submit.prevent="saveSecret"><Label for="new-user-key-secret">{{ t("userPage.newSecret") }}</Label><Input id="new-user-key-secret" v-model="newSecret" autocomplete="off" spellcheck="false" required class="mt-1 font-mono" /></form><DialogFooter><Button variant="outline" @click="setSecretOpen = false">{{ t("common.cancel") }}</Button><Button type="submit" form="set-user-key-secret-form" :disabled="busy || !newSecret">{{ t("userPage.save") }}</Button></DialogFooter></DialogContent></Dialog>
       <OneTimeUserPasswordDialog :username="user?.username ?? ''" :password="issuedPassword" @close="closeIssuedPassword" />

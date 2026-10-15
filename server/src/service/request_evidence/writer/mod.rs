@@ -23,7 +23,7 @@ use cyder_database::{
     credit_account::CreditAccountSnapshot,
     runtime::{DatabaseBackendKind, DatabaseRuntime},
     terminal_v19::TerminalStoreV19Error,
-    terminal_v20::{TerminalStoreV20, TerminalStoreV20Error},
+    terminal_v21::{TerminalStoreV21, TerminalStoreV21Error},
     user::{UserAccountSnapshot, UserRepository},
 };
 
@@ -31,6 +31,7 @@ use cyder_database::{
 use cyder_database::{
     terminal_v17::{TerminalStoreV17, TerminalStoreV17Error},
     terminal_v18::{TerminalStoreV18, TerminalStoreV18Error},
+    terminal_v20::{TerminalStoreV20, TerminalStoreV20Error},
 };
 
 use super::{

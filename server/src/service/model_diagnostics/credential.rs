@@ -15,10 +15,10 @@ use cyder_domain::{
 
 type HmacSha256 = Hmac<Sha256>;
 
-const CREDENTIAL_SCHEMA_VERSION: u32 = 1;
+const CREDENTIAL_SCHEMA_VERSION: u32 = 2;
 const CREDENTIAL_LIFETIME_SECONDS: i64 = 15 * 60;
 const DIAGNOSTIC_CONCURRENCY: usize = 3;
-const SIGNATURE_DOMAIN: &[u8] = b"cyder-model-diagnostic-execution-v1\0";
+const SIGNATURE_DOMAIN: &[u8] = b"cyder-model-diagnostic-execution-v2\0";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -39,7 +39,7 @@ pub(crate) struct DiagnosticExecutionCredential {
     pub(crate) credential_id: i64,
     pub(crate) credential_updated_at: i64,
     pub(crate) consumer_api_key_id: i64,
-    pub(crate) consumer_api_key_version_id: i64,
+    pub(crate) consumer_api_key_revision: i64,
     pub(crate) api: ChannelApiIdentity,
 }
 
@@ -166,7 +166,7 @@ mod tests {
             credential_id: 6,
             credential_updated_at: 60,
             consumer_api_key_id: 7,
-            consumer_api_key_version_id: 8,
+            consumer_api_key_revision: 8,
             api: ChannelApiIdentity {
                 channel_type: ChannelType::Openai,
                 api_id: ChannelApiId::ChatCompletions,

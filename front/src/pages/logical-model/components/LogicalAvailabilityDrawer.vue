@@ -62,7 +62,7 @@ const selectedKey = computed({
             <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="NONE">{{ $t("logicalModelPage.availability.apiKeyNotEvaluated") }}</SelectItem>
-              <SelectItem v-for="option in apiKeys" :key="option.key.id" :value="String(option.key.id)">{{ option.owner.nickname || option.owner.username }} / {{ option.key.name }} · {{ option.key.key_prefix }}••••{{ option.key.key_last4 }}</SelectItem>
+              <SelectItem v-for="option in apiKeys" :key="option.key.id" :value="String(option.key.id)">{{ option.owner.nickname || option.owner.username }} / {{ option.key.name }} · {{ option.key.key_mask }}</SelectItem>
             </SelectContent>
           </Select>
           <div v-if="apiKeysError" class="flex items-center gap-2 text-sm text-red-700" role="alert">

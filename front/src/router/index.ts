@@ -308,18 +308,6 @@ const router = createRouter({
           },
         },
         {
-          path: "rate-card/legacy-schedule-check",
-          name: RouteName.LegacyScheduleCheck,
-          component: () => import("@/pages/rate-card/LegacyScheduleCheckPage.vue"),
-          meta: {
-            titleKey: "legacyScheduleCheck.title",
-            navKey: "legacyScheduleCheck",
-            parentNavKey: "rateCard",
-            navGroup: "governance",
-            operatorPriority: "detail",
-          },
-        },
-        {
           path: "pricing-schedule/new",
           name: RouteName.PricingScheduleNew,
           component: () => import("@/pages/pricing-schedule/PricingScheduleNewPage.vue"),

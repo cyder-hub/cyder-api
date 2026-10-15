@@ -1,5 +1,6 @@
 //! Request evidence runtime orchestration used by the proxy and persistence layers.
 
+mod dispatch_pricing;
 use cyder_domain::request_evidence::*;
 
 mod completion;

@@ -34,7 +34,7 @@ unknown operations cannot authorize manager. There is no configurable RBAC.
 | Unclassified/system governance, including the authenticated unavailable Portable boundary | Yes | No | No |
 
 Manager membership selection uses `GET /api/admin/user-groups/users` and its
-six-field safe projection. Membership GET/PUT under `/api/admin/user/{id}/groups`
+six-field safe projection. Membership GET/PATCH under `/api/admin/user/{id}/groups`
 does not authorize User details, wallet/limits, credential state or Key options.
 Manager diagnostics read the saved identity and availability without fetching
 User/Key selectors. Formal execution still admits and charges the selected
@@ -72,6 +72,14 @@ See [Web authentication OpenAPI](openapi/web-auth.openapi.yaml),
 [User operations OpenAPI](openapi/manager-user.openapi.yaml), and
 [web security](web-security-client-identity.md).
 
+## Current revision and membership contracts
+
+User identity/metadata revision and `user_admission_policy.revision` are independent. A User update requires both `expected_revision` and `expected_policy_revision`; unchanged values do not advance either revision. Shared RPM/concurrency changes preserve counters and active leases in Memory and Redis. `policy_revision` is returned with the User. Password/role/TOTP commands continue to use their own credential/security CAS.
+
+Global Key capacity and default Group are two typed `system_setting` rows, each with its own value revision. They do not create a generic config API. Membership PATCH sends `add_group_ids` and `remove_group_ids`; sets must be disjoint and use stable Group IDs. It applies a delta without replacing unrelated memberships or requiring a global revision. Group publication remains fail-closed through commit and complete snapshot publication. `access_state_id` is a process-local opaque equality token; do not sort it or persist it as a database revision. Key names may repeat; `key_mask` is the only Credential display field.
+
+Startup encryption rotation pages through every retained User role, including disabled identities, before removing the previous key. It preserves TOTP AAD, step and binding. A malformed row remains unavailable and unchanged while other valid Users continue preparation; it is never silently treated as an unbound account.
+
 ## Ownership and request behavior
 
 Each User has an immutable, unique username of 1–64 ASCII lowercase letters,
@@ -85,7 +93,7 @@ Each User owns one CNY or USD wallet and can own multiple
 Keys. Username, wallet currency and Key ownership cannot be changed through
 the Manager API. Key names, masked credential identifiers and enabled/expiry
 state remain on each Key. User Groups now own current physical and Logical
-Model authorization; retained Key ACL rows are historical only. A Key can be
+Model authorization; the old Key version/ACL tables are absent after step 28. A Key can be
 rotated, given a new secret or revoked; there is no User or Key delete route.
 
 Proxy authentication resolves the presented credential to its Key and User.
@@ -110,18 +118,9 @@ and a simultaneous debit are serialized through wallet ownership. There is
 no credit transfer between Users, checkout, payment processing, or end-user
 billing portal.
 
-New terminal requests write **Evidence V20** with immutable User ID/name
-attribution alongside the Key credential identity and ordinary Usage, Cost,
-settlement and diagnostic facts. Historical V17–V19 facts retain their frozen
-meaning; no historical ledger, pricing, or digest is rerated. Request Record
-lists/details show User attribution and allow `user_id` filtering. The
-dashboard and Usage Statistics rank/filter by User through the existing
-rebuildable statistics projection; `st_user` is the current Usage Statistics
-URL parameter. The lower-level Key statistics read path remains for
-diagnostics, but there is no Manager Key rank/filter panel. Prometheus exports
-closed, low-cardinality governance dimensions and no User/Key identity label.
-See [Home and usage accounting](home-usage-accounting.md) and
-[Prometheus metrics](prometheus-metrics.md).
+New terminal requests write **Evidence V21 / RatingContext V6 / CostFact V7 / Settlement V3** with the actual User, Key Root and saved Credential identity. There is no Key metadata-version identity. Current Key/Provider names can change while request-time Credential masks and model identity remain frozen. Personal views never expose upstream Credential details. Whole-request statistics read retained facts directly; there is no rebuildable statistics projection or Manager Key rank panel. Prometheus has no User/Key identity labels.
+
+Step 28 intentionally clears the approved old request/financial history and wallet balances, disables retained plans, and resets existing model scenes to `VALUATION_ONLY` with no card. Earlier migrations' historical-preservation statements below apply to those historical boundaries. New V21 facts persist normally and repeated Current startup never resets them. See [phase-one upgrade](database-refactor-phase1-upgrade.md), [usage accounting](home-usage-accounting.md), and [Prometheus](prometheus-metrics.md).
 
 ## Manager workflow
 
@@ -135,7 +134,7 @@ checks its User ownership. The summary uses the application timezone and links t
 User-filtered Usage Statistics page. A former Key deep link resolves its owner with
 `GET /api/admin/user/keys/{key_id}/owner` before opening that User.
 Admin and manager manage Group rules, memberships and the optional default
-Group for newly created Users. Only admin changes the singleton Key-count policy. Existing Users receive no group automatically when migrating or when
+Group for newly created Users. Only admin changes the global Key-count setting. Existing Users receive no group automatically when migrating or when
 the default changes; a User with no active Group cannot call a model.
 Creating a User requires a one-use `user_create` approval and atomically
 returns a generated password once; the form reads the configured default wallet
@@ -149,7 +148,7 @@ separate one-use `secret_governance` approval. Plaintext Key material returned b
 as a secret by the browser. User metadata changes, wallet adjustments and plan
 edits still require Manager authentication and their normal revision or
 idempotency checks. A malformed command returns Manager code `1001`; a
-missing User/Key returns `1002`; username, Key name/credential, revision or
+missing User/Key returns `1002`; username, credential, revision or
 wallet-operation conflicts return `1101` (HTTP 400); a credential that
 cannot be revealed returns `1004` (HTTP 409). Authentication and
 reauthentication failures use the Manager auth contract. The server can report
@@ -196,14 +195,13 @@ Key capacity and personal-page behavior.
 
 Step 20 adds encrypted User sensitive-content policies and immutable request
 summary adjuncts. It enables no rules automatically and leaves prior evidence
-digests and settled amounts unchanged. At that historical stage the paired chain had 20 steps. Current startup
-accepts empty and the supported contiguous 16- through 22-step registration.
+digests and settled amounts unchanged. At that historical stage the paired chain had 20 steps. At that historical stage startup accepted empty and supported contiguous 16- through 22-step registration; Current supports the original 16–27 prefixes and Current 28.
 See [Sensitive content](sensitive-content.md) for policy ownership, rotation,
 coverage and fixed resource limits.
 
 ## Current roles and personal statistics upgrade (steps 21–22)
 
-The paired SQLite/PostgreSQL current chain has 27 ordered migrations; the following step-21/22 description is historical. Step 21 changes
+The paired SQLite/PostgreSQL current chain has 28 ordered migrations; the following step-21/22 description is historical. Step 21 changes
 only role/TOTP constraints and adds fixed manager/User security contracts.
 It preserves identifiers, password verifiers, encrypted bindings/recovery,
 sessions, wallet, Keys, Groups and historical facts; migration itself does not

@@ -9,7 +9,7 @@ use std::{env, sync::Arc};
 
 use cyder_database::{
     DatabaseIoConfig, TestDatabase, catalog_v2::CatalogV2Repository,
-    pricing_schedule::PricingScheduleRepository, runtime::DatabaseRuntime,
+    pricing_schedule::historical::PricingScheduleRepository, runtime::DatabaseRuntime,
     startup::StartupDatabaseConnection,
 };
 use cyder_domain::id::IdGenerator;

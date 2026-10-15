@@ -1,6 +1,8 @@
 #[path = "fixtures/operations_statistics/mod.rs"]
 mod fixture;
-use cyder_database::{TestDatabase, query_v2::QueryV2Repository, terminal_v20::TerminalStoreV20};
+use cyder_database::{
+    TestDatabase, source27_query_v2::QueryV2Repository, terminal_v20::TerminalStoreV20,
+};
 use cyder_domain::{
     cost::rating::v6::rate_cost_fact_v6,
     credit::{
@@ -95,7 +97,7 @@ async fn verify(db: &TestDatabase) {
         .unwrap();
     let page = QueryV2Repository::list_requests(
         db,
-        cyder_database::query_v2::RequestReadBoundaryV2 {
+        cyder_database::source27_query_v2::RequestReadBoundaryV2 {
             cutoff: boundary,
             after: None,
         },
@@ -112,7 +114,7 @@ async fn verify(db: &TestDatabase) {
     .unwrap();
     let numbered = QueryV2Repository::list_requests_numbered(
         db,
-        cyder_database::query_v2::RequestListFiltersV2 {
+        cyder_database::source27_query_v2::RequestListFiltersV2 {
             request_id: Some(request_id.clone()),
             ..Default::default()
         },

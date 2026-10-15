@@ -14,7 +14,7 @@ pub(crate) async fn fixture(name: &str) -> (TestDatabase, Arc<AppState>, i64) {
     state
         .admin()
         .provider
-        .delete_provider_credential(provider, key)
+        .delete_provider_credential(provider, key, 1)
         .await
         .unwrap();
     (db, state, provider)
@@ -325,7 +325,6 @@ async fn provider_revision_is_rechecked_after_accounting_fence_admission() {
                 credential_selection_mode: current.credential_selection_mode.clone(),
                 channel_type: current.channel_type,
                 channel_config: current.channel_config.clone(),
-                balance_query_config: None,
             },
         )
         .await
@@ -346,7 +345,7 @@ async fn provider_revision_is_rechecked_after_accounting_fence_admission() {
     db.runtime().close_and_drain().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancellation_after_writer_fence_finishes_started_item_and_stops_unstarted_items() {
     let (db, state, provider) = fixture("model-import-cancel.sqlite").await;
     let gate = state

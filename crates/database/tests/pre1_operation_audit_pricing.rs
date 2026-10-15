@@ -1,11 +1,12 @@
 use super::*;
 use cyder_database::{
-    catalog_v2::CatalogV2Repository as Catalog,
+    catalog_v2::{CatalogV2Repository as Catalog, rate_card_json::RateCardJsonRepository as Cards},
     fx_rate::{FxManualObservationInput, FxRateRepository as Fx},
     operation_audit::DatabaseMutationAudit,
-    pricing_schedule::PricingScheduleRepository as Schedule,
+    pricing_schedule::current::PricingScheduleRepositoryV2 as Schedule,
     provider::ProviderRepository,
 };
+use cyder_domain::cost::{pricing_schedule::v2::*, rate_card::v4::*};
 use cyder_domain::{
     cost::{
         pricing_schedule::{
@@ -33,12 +34,13 @@ use provider::{count, fail_audit};
 fn usd() -> CurrencyCode {
     CurrencyCode::parse("USD").unwrap()
 }
-fn pricing() -> ValidatedPricingPayloadV3 {
-    ValidatedPricingPayloadV3::try_new(
+fn pricing() -> ValidatedPricingPayloadV4 {
+    ValidatedPricingPayloadV4::try_new(
         BillingScene::Conversation,
-        PricingPayloadV3 {
-            standard: Some(PriceProfileV2 {
-                tier_basis: None,
+        None,
+        PricingPayloadV4 {
+            standard: Some(PriceProfileV4 {
+                tier_mode: TierModeV4::None,
                 base: PriceBandV2 {
                     min_basis_quantity: 0,
                     items: vec![PriceItemV2 {
@@ -57,12 +59,12 @@ fn pricing() -> ValidatedPricingPayloadV3 {
     )
     .unwrap()
 }
-fn card() -> RateCardAggregateMixed {
+fn card() -> RateCardAggregateV4 {
     let payload = pricing();
-    RateCardAggregateMixed {
-        root: RateCardRootV2 {
+    RateCardAggregateV4 {
+        root: RateCardRootV4 {
             id: 60001,
-            name_key: "audit-card".into(),
+            name_key: "private-card".into(),
             name: "private-card".into(),
             description: Some("private-description".into()),
             scene: BillingScene::Conversation,
@@ -72,19 +74,18 @@ fn card() -> RateCardAggregateMixed {
             created_at: 100,
             updated_at: 100,
         },
-        current_version_id: 60002,
-        versions: vec![RateCardVersionAny::V3(RateCardVersionV3 {
+        versions: vec![RateCardVersionV4 {
             id: 60002,
             rate_card_id: 60001,
-            version_no: 1,
             effective_from: 100,
-            pricing_schema_version: 3,
+            pricing_schema_version: 4,
             pricing_payload: payload.canonical().into(),
+            schedule_id: None,
             payload_hash: payload.digest(),
             cancelled_at: None,
             cancellation_reason: None,
             created_at: 100,
-        })],
+        }],
     }
 }
 fn schedule_payload() -> ValidatedPricingScheduleV1 {
@@ -104,24 +105,21 @@ fn schedule_payload() -> ValidatedPricingScheduleV1 {
     })
     .unwrap()
 }
-fn schedule() -> PricingScheduleAggregateV1 {
+fn schedule() -> PricingScheduleAggregateV2 {
     let payload = schedule_payload();
-    PricingScheduleAggregateV1 {
-        root: PricingScheduleRootV1 {
+    PricingScheduleAggregateV2 {
+        root: PricingScheduleRootV2 {
             id: 61001,
-            name_key: "audit-schedule".into(),
             name: "private-schedule".into(),
             description: None,
-            current_version_id: Some(61002),
             revision: 0,
             created_at: 100,
             updated_at: 100,
             archived_at: None,
         },
-        versions: vec![PricingScheduleVersionV1 {
+        versions: vec![PricingScheduleVersionV2 {
             id: 61002,
             schedule_id: 61001,
-            version_no: 1,
             effective_from: 100,
             created_at: 100,
             cancelled_at: None,
@@ -186,7 +184,7 @@ async fn contract(db: &TestDatabase) {
     );
     fail_audit(db, true).await;
     assert!(
-        Catalog::insert_rate_card_v3_audited(&rt, card(), 100, create.clone())
+        Cards::insert_with_initial_version_audited(&rt, card(), 100, create.clone())
             .await
             .is_err()
     );
@@ -202,17 +200,17 @@ async fn contract(db: &TestDatabase) {
         summary(Some(60003), None, Some(usd()), Some(100)),
     );
     assert!(
-        Catalog::insert_rate_card_v3_audited(&rt, card(), 100, wrong)
+        Cards::insert_with_initial_version_audited(&rt, card(), 100, wrong)
             .await
             .is_err()
     );
     assert_eq!(count(db, "rate_card", "id=60001"), 0);
-    Catalog::insert_rate_card_v3_audited(&rt, card(), 100, create)
+    Cards::insert_with_initial_version_audited(&rt, card(), 100, create)
         .await
         .unwrap();
-    let original = Catalog::get_rate_card_mixed(&rt, 60001, 100).await.unwrap();
+    let original = Cards::get(&rt, 60001, 100).await.unwrap();
     let plan = original
-        .plan_v3_version(0, 60003, 300, pricing(), 100)
+        .plan_version(0, 60003, 300, pricing(), 100)
         .unwrap();
     let create_version = audit(
         90002,
@@ -223,45 +221,21 @@ async fn contract(db: &TestDatabase) {
     );
     fail_audit(db, true).await;
     assert!(
-        Catalog::commit_rate_card_version_v3_audited(
-            &rt,
-            60001,
-            BillingScene::Conversation,
-            plan.clone(),
-            100,
-            create_version.clone()
-        )
-        .await
-        .is_err()
+        Cards::commit_version_audited(&rt, 60001, plan.clone(), 100, create_version.clone())
+            .await
+            .is_err()
     );
     fail_audit(db, false).await;
-    assert_eq!(
-        Catalog::get_rate_card_mixed(&rt, 60001, 100).await.unwrap(),
-        original
-    );
-    Catalog::commit_rate_card_version_v3_audited(
-        &rt,
-        60001,
-        BillingScene::Conversation,
-        plan.clone(),
-        100,
-        create_version.clone(),
-    )
-    .await
-    .unwrap();
-    assert!(
-        Catalog::commit_rate_card_version_v3_audited(
-            &rt,
-            60001,
-            BillingScene::Conversation,
-            plan,
-            100,
-            create_version
-        )
+    assert_eq!(Cards::get(&rt, 60001, 100).await.unwrap(), original);
+    Cards::commit_version_audited(&rt, 60001, plan.clone(), 100, create_version.clone())
         .await
-        .is_err()
+        .unwrap();
+    assert!(
+        Cards::commit_version_audited(&rt, 60001, plan, 100, create_version)
+            .await
+            .is_err()
     );
-    let published = Catalog::get_rate_card_mixed(&rt, 60001, 100).await.unwrap();
+    let published = Cards::get(&rt, 60001, 100).await.unwrap();
     let cancel = published
         .plan_cancel(1, 60003, 100, "private-cancel-reason".into())
         .unwrap();
@@ -274,26 +248,18 @@ async fn contract(db: &TestDatabase) {
     );
     fail_audit(db, true).await;
     assert!(
-        Catalog::cancel_rate_card_version_mixed_audited(
-            &rt,
-            60001,
-            cancel.clone(),
-            cancel_audit.clone()
-        )
-        .await
-        .is_err()
+        Cards::cancel_version_audited(&rt, 60001, cancel.clone(), cancel_audit.clone())
+            .await
+            .is_err()
     );
     fail_audit(db, false).await;
-    assert_eq!(
-        Catalog::get_rate_card_mixed(&rt, 60001, 100).await.unwrap(),
-        published
-    );
-    Catalog::cancel_rate_card_version_mixed_audited(&rt, 60001, cancel, cancel_audit)
+    assert_eq!(Cards::get(&rt, 60001, 100).await.unwrap(), published);
+    Cards::cancel_version_audited(&rt, 60001, cancel, cancel_audit)
         .await
         .unwrap();
-    let cancelled = Catalog::get_rate_card_mixed(&rt, 60001, 100).await.unwrap();
+    let cancelled = Cards::get(&rt, 60001, 100).await.unwrap();
     assert_eq!(cancelled.versions[0], original.versions[0]);
-    assert_eq!(cancelled.versions[1].cancelled_at(), Some(100));
+    assert_eq!(cancelled.versions[1].cancelled_at, Some(100));
 
     let target = OperationTarget::PricingSchedule { id: 61001 };
     let create = audit(

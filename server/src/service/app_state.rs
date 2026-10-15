@@ -790,6 +790,27 @@ pub(crate) async fn create_test_app_state(test_database: TestDatabase) -> Arc<Ap
     create_configured_app_state(AppState::new_for_test(test_database).await).await
 }
 
+/// Frozen pre-User Manager authentication runs against its own Source data;
+/// all other application services still use the complete Current schema.
+#[cfg(test)]
+pub(crate) async fn create_test_app_state_for_historical_manager_auth(
+    source: TestDatabase,
+) -> Arc<AppState> {
+    let current = TestDatabase::new_sqlite_default("historical-auth-current-services.sqlite").await;
+    let mut state = AppState::new_for_test(current).await;
+    let auth = Arc::new(
+        crate::service::admin::auth::ManagerAuthService::new(
+            source.runtime(),
+            Arc::clone(state.secret_encryption()),
+        )
+        .await,
+    );
+    Arc::get_mut(state.admin_mut_for_test())
+        .unwrap()
+        .replace_historical_auth_for_test(source, auth);
+    create_configured_app_state(state).await
+}
+
 #[cfg(test)]
 pub(crate) async fn create_test_app_state_with_artifact_workers(
     test_database: TestDatabase,

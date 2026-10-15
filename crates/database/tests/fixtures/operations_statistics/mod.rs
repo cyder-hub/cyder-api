@@ -14,8 +14,8 @@ pub mod transition;
 use cyder_database::{
     CandidateFailure, TestDatabase,
     catalog_v2::CatalogV2Repository,
-    query_v2::QueryV2Repository,
     runtime::DatabaseBackendKind,
+    source27_query_v2::QueryV2Repository,
     startup::StartupDatabaseConnection,
     terminal_v19::TerminalRequestInputV19,
     terminal_v20::{TerminalRequestInputV20, TerminalStoreV20},
@@ -38,7 +38,7 @@ const NOW: i64 = 1_800_000_000_000;
 const VERIFIER: &str = "$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00";
 
 pub fn start(database: &TestDatabase) -> Result<(), String> {
-    StartupDatabaseConnection::establish_with_id_generator_and_currency(
+    StartupDatabaseConnection::establish_facts_only27_with_currency_for_test(
         database.database_url(),
         Duration::from_secs(5),
         database.runtime().id_generator(),

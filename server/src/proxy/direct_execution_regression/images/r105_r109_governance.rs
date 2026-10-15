@@ -29,7 +29,7 @@ async fn r105_r109_governance_direct_logical_suffix_and_acl_preserve_one_target(
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{name}: {body}");
         fixture
-            .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+            .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
             .await;
         let expected_dispatches = if channel == ChannelType::Xai {
             let unsupported = fixture
@@ -70,7 +70,7 @@ async fn r105_r109_governance_direct_logical_suffix_and_acl_preserve_one_target(
             let (status, body) = consume(response).await;
             assert_eq!(status, StatusCode::OK, "{name}: {body}");
             fixture
-                .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+                .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
                 .await;
             assert_eq!(
                 upstream.requests().await[1].headers["x-r102-image-suffix"],
@@ -90,7 +90,7 @@ async fn r105_r109_governance_direct_logical_suffix_and_acl_preserve_one_target(
             .await;
         assert_eq!(consume(response).await.0, StatusCode::OK);
         fixture
-            .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+            .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
             .await;
         let (response, request_id) = fixture
             .post_json(
@@ -100,7 +100,7 @@ async fn r105_r109_governance_direct_logical_suffix_and_acl_preserve_one_target(
             .await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         fixture
-            .assert_v20(&request_id, "IMAGE_GENERATION", "ERROR", false)
+            .assert_v21(&request_id, "IMAGE_GENERATION", "ERROR", false)
             .await;
         assert_eq!(upstream.requests().await.len(), expected_dispatches);
         upstream.stop().await;
@@ -155,7 +155,7 @@ async fn r105_r109_xai_chat_suffix_uses_applicable_conversation_contract() {
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     assert_eq!(upstream.requests().await.len(), 1);
     assert_eq!(
@@ -228,7 +228,7 @@ async fn r105_r109_governance_disabled_expired_and_user_rpm_dispatch_zero_when_d
             .await;
         assert_eq!(consume(response).await.0, StatusCode::OK);
         fixture
-            .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+            .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
             .await;
         let (response, _) = fixture
             .post_json(
@@ -339,7 +339,7 @@ async fn r105_r109_governance_rpm_and_stream_concurrency_are_pre_dispatch() {
         .await;
     assert_eq!(consume(response).await.0, StatusCode::OK);
     fixture
-        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let (response, _) = fixture
         .post_json(
@@ -392,7 +392,7 @@ async fn r105_r109_governance_rpm_and_stream_concurrency_are_pre_dispatch() {
     assert_eq!(upstream.requests().await.len(), 1);
     drop(first_response);
     fixture
-        .assert_v20(&first_id, "IMAGE_GENERATION", "CANCELLED", true)
+        .assert_v21(&first_id, "IMAGE_GENERATION", "CANCELLED", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -449,23 +449,12 @@ async fn r105_r109_upgrade_keeps_retained_key_and_diagnostic_selection_executabl
         image_capabilities(),
     )
     .await;
+    // ImageRouterFixture upgraded the authentic retained Source database before
+    // constructing Current AppState; never remove target tables to replay it.
     fixture
         .database
-        .execute_batch(
-            "DROP TABLE request_sensitive_content_summary; DROP TABLE user_sensitive_content_policy; \
-         DROP TABLE user_group_member; DROP TABLE user_group_model_rule; \
-         DROP TABLE user_model_access_policy; DROP TABLE user_key_policy; DROP TABLE user_group;",
-        )
-        .await
-        .expect("retained migration fixture should remove its temporary current adjunct/group tables");
-    drop(
-        cyder_database::startup::StartupDatabaseConnection::establish_with_id_generator(
-            fixture.database.database_url(),
-            cyder_database::DatabaseIoConfig::default().sqlite_busy_timeout(),
-            &cyder_domain::id::IdGenerator::new(0),
-        )
-        .expect("retained 17-step fixture should reach the current 20-step schema"),
-    );
+        .upgrade_to_current_boundary_for_test()
+        .unwrap();
     fixture
         .app_state
         .user_group_admin()
@@ -499,14 +488,16 @@ async fn r105_r109_upgrade_keeps_retained_key_and_diagnostic_selection_executabl
             .trusted_lease()
             .await
             .unwrap()
-            .access_revision();
+            .access_state_id();
         fixture
             .app_state
             .user_group_admin()
-            .replace_members(
+            .patch_members(
                 user_id,
-                revision,
-                vec![group.state.id],
+                cyder_domain::user_group::MembershipDelta {
+                    add_group_ids: vec![group.state.id],
+                    remove_group_ids: vec![],
+                },
                 chrono::Utc::now().timestamp_millis(),
             )
             .await
@@ -522,7 +513,7 @@ async fn r105_r109_upgrade_keeps_retained_key_and_diagnostic_selection_executabl
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     assert_eq!(upstream.requests().await.len(), 1);
     assert_eq!(

@@ -20,7 +20,7 @@ struct HistoricalRequest {
 
 pub(super) async fn verify(router: &Router, db: &str, admin: &str, manager: &str, user: &str) {
     let mut connection = diesel::SqliteConnection::establish(db).unwrap();
-    let rows = diesel::sql_query("SELECT r.request_id, r.api_key_id AS key_id, r.user_id, kv.name AS key_name FROM request_record r JOIN api_key_version kv ON kv.id=r.api_key_version_id AND kv.api_key_id=r.api_key_id ORDER BY r.received_at,r.record_id")
+    let rows = diesel::sql_query("SELECT r.request_id, r.api_key_id AS key_id, r.user_id, kv.name AS key_name FROM request_record r JOIN api_key kv ON kv.id=r.api_key_id ORDER BY r.received_at,r.record_id")
         .load::<HistoricalRequest>(&mut connection).unwrap();
     assert!(
         !rows.is_empty(),

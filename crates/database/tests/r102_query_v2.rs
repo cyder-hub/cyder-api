@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use cyder_database::{
     TestDatabase,
     catalog_v2::{CatalogV2PersistenceError, CatalogV2Repository},
-    query_v2::{
+    source27_query_v2::{
         QueryV2Repository, RequestCursorV2, RequestListFiltersV2, RequestReadBoundaryV2,
         UsdComponentInputV2, UsdProjectionInputV2, UsdWriteOutcome, source_currency_totals,
     },
@@ -29,6 +29,7 @@ const FIXTURE_SQL: &str = include_str!("fixtures/r102_query_v2.sql");
 
 #[tokio::test]
 async fn empty_current_database_supports_facts_and_retained_transform_diagnostics() {
+    use cyder_database::query_v2::QueryV2Repository;
     let database = TestDatabase::new_sqlite_default("r102-empty-dashboard-stats.sqlite").await;
     drop(cyder_database::startup::StartupDatabaseConnection::establish_with_id_generator_and_currency(database.database_url(),std::time::Duration::from_secs(5),database.runtime().id_generator(),cyder_domain::credit::AccountCurrency::Usd).unwrap());
     let overview =
@@ -72,11 +73,12 @@ async fn empty_current_database_supports_facts_and_retained_transform_diagnostic
 #[tokio::test]
 async fn catalog_v2_model_graph_round_trips_through_the_current_schema() {
     let database = TestDatabase::new_sqlite_default("r102-catalog-v2.sqlite").await;
+    database.upgrade_to_current_boundary_for_test().unwrap();
     database
         .execute_batch(
             "BEGIN;
-             INSERT INTO provider(id,current_version_id,provider_key,current_name,revision,created_at,updated_at) VALUES(1,2,'p','Provider',0,1,1);
-             INSERT INTO provider_version(id,provider_id,version_no,name,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json) VALUES(2,1,1,'Provider',TRUE,'QUEUE',1,'OPENAI',1,'{}');
+             INSERT INTO provider(id,current_version_id,provider_key,name,revision,created_at,updated_at) VALUES(1,2,'p','Provider',0,1,1);
+             INSERT INTO provider_version(id,provider_id,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json) VALUES(2,1,TRUE,'QUEUE',1,'OPENAI',1,'{}');
              COMMIT;",
         )
         .await
@@ -96,7 +98,6 @@ async fn catalog_v2_model_graph_round_trips_through_the_current_schema() {
             id: 11,
             model_id: 10,
             provider_id: 1,
-            version_no: 1,
             public_name: "multi-capability".into(),
             upstream_model_name: "upstream".into(),
             is_enabled: true,

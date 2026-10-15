@@ -31,13 +31,12 @@ export interface GroupUserOption {
 export interface GroupUserPage { items: GroupUserOption[]; total: number }
 export interface DefaultUserGroupPolicy {
   default_group_id: number | null;
-  access_revision: number;
+  revision: number;
   updated_at: number;
 }
 export interface UserGroupMembership {
   user_id: number;
   group_ids: number[];
-  access_revision: number;
 }
 export interface GroupDraft {
   name: string;

@@ -5,9 +5,12 @@ use cyder_database::pricing_schedule::{
     ReferencingRateCardVersion,
 };
 use cyder_domain::cost::pricing_schedule::{
-    PRICING_SCHEDULE_SCHEMA_VERSION, PricingScheduleAggregateV1, PricingScheduleError,
-    PricingSchedulePayloadV1, PricingSchedulePreviewV1, PricingScheduleRootV1,
-    PricingScheduleVersionV1, ValidatedPricingScheduleV1,
+    PRICING_SCHEDULE_SCHEMA_VERSION, PricingScheduleError, PricingSchedulePayloadV1,
+    PricingSchedulePreviewV1, ValidatedPricingScheduleV1,
+    v2::{
+        PricingScheduleAggregateV2, PricingScheduleRootV2, PricingScheduleVersionV2,
+        normalize_schedule_name,
+    },
 };
 use serde::Serialize;
 
@@ -41,7 +44,6 @@ pub enum PricingScheduleAdminError {
 
 #[derive(Clone)]
 pub struct CreatePricingScheduleInput {
-    pub name_key: String,
     pub name: String,
     pub description: Option<String>,
     pub effective_from: i64,
@@ -51,7 +53,6 @@ pub struct CreatePricingScheduleInput {
 #[derive(Clone)]
 pub struct UpdatePricingScheduleInput {
     pub expected_revision: i64,
-    pub name_key: String,
     pub name: String,
     pub description: Option<String>,
     pub archive: bool,
@@ -74,7 +75,6 @@ pub struct PreviewPricingScheduleInput {
 #[derive(Debug, Clone, Serialize)]
 pub struct PricingScheduleVersionDetail {
     pub id: i64,
-    pub version_no: i64,
     pub effective_from: i64,
     pub created_at: i64,
     pub cancelled_at: Option<i64>,
@@ -87,11 +87,9 @@ pub struct PricingScheduleVersionDetail {
 #[derive(Debug, Clone, Serialize)]
 pub struct PricingScheduleDetail {
     pub id: i64,
-    pub name_key: String,
     pub name: String,
     pub description: Option<String>,
     pub revision: i64,
-    pub current_version_id: Option<i64>,
     pub effective_version_id: Option<i64>,
     pub future_version_id: Option<i64>,
     pub archived_at: Option<i64>,
@@ -138,18 +136,15 @@ impl PricingScheduleAdminService {
         let mut aggregates = PricingScheduleRepository::list(&db, now).await?;
         if let Some(name) = name {
             let name = name.to_lowercase();
-            aggregates.retain(|value| {
-                value.root.name.to_lowercase().contains(&name)
-                    || value.root.name_key.contains(&name)
-            });
+            aggregates.retain(|value| value.root.name.to_lowercase().contains(&name));
         }
         if !include_archived {
             aggregates.retain(|value| value.root.archived_at.is_none());
         }
         aggregates.sort_by(|left, right| {
             left.root
-                .name_key
-                .cmp(&right.root.name_key)
+                .name
+                .cmp(&right.root.name)
                 .then(left.root.id.cmp(&right.root.id))
         });
         let total = aggregates.len();
@@ -226,22 +221,22 @@ impl PricingScheduleAdminService {
             let id = db.id_generator().generate_id();
             let version_id = db.id_generator().generate_id();
             let payload = ValidatedPricingScheduleV1::try_new(input.payload)?;
-            let aggregate = PricingScheduleAggregateV1 {
-                root: PricingScheduleRootV1 {
+            let aggregate = PricingScheduleAggregateV2 {
+                root: PricingScheduleRootV2 {
                     id,
-                    name_key: input.name_key,
-                    name: input.name,
+
+                    name: normalize_schedule_name(&input.name)?,
                     description: input.description,
-                    current_version_id: Some(version_id),
+
                     revision: 0,
                     created_at: now,
                     updated_at: now,
                     archived_at: None,
                 },
-                versions: vec![PricingScheduleVersionV1 {
+                versions: vec![PricingScheduleVersionV2 {
                     id: version_id,
                     schedule_id: id,
-                    version_no: 1,
+
                     effective_from: input.effective_from,
                     created_at: now,
                     cancelled_at: None,
@@ -335,6 +330,7 @@ impl PricingScheduleAdminService {
         let catalog = self.mutation_runner.catalog();
         let db = self.mutation_runner.database();
         tokio::spawn(async move {
+            let normalized_name = normalize_schedule_name(&input.name)?;
             let now = now();
             let new_revision = input.expected_revision.checked_add(1).ok_or_else(|| {
                 PricingScheduleAdminError::InvalidInput("revision overflow".into())
@@ -362,9 +358,16 @@ impl PricingScheduleAdminService {
                     return Err(error.into());
                 }
             };
-            let root = PricingScheduleRootV1 {
-                name_key: input.name_key,
-                name: input.name,
+            if input.archive {
+                if let Err(error) = aggregate.validate_archive(input.expected_revision, now) {
+                    catalog
+                        .finish_pricing_schedule_mutation_uncommitted(fence)
+                        .await;
+                    return Err(error.into());
+                }
+            }
+            let root = PricingScheduleRootV2 {
+                name: normalized_name,
                 description: input.description,
                 revision: new_revision,
                 updated_at: now,
@@ -375,7 +378,7 @@ impl PricingScheduleAdminService {
                 },
                 ..aggregate.root
             };
-            let projected = PricingScheduleAggregateV1 {
+            let projected = PricingScheduleAggregateV2 {
                 root: root.clone(),
                 versions: aggregate.versions,
             };
@@ -500,13 +503,12 @@ impl PricingScheduleAdminService {
                     return Err(error.into());
                 }
             };
-            let cyder_domain::cost::pricing_schedule::PricingScheduleVersionPlanV1::Create {
+            let cyder_domain::cost::pricing_schedule::v2::PricingScheduleVersionPlanV2::Create {
                 ref version,
                 ..
             } = plan;
             aggregate.root.revision = new_revision;
             aggregate.root.updated_at = now;
-            aggregate.root.current_version_id = Some(version_id);
             aggregate.versions.push(version.clone());
             let detail = match project_detail(&db, aggregate, now).await {
                 Ok(value) => value,
@@ -617,7 +619,7 @@ impl PricingScheduleAdminService {
                     return Err(error.into());
                 }
             };
-            let cyder_domain::cost::pricing_schedule::PricingScheduleCancellationPlanV1::Cancel {
+            let cyder_domain::cost::pricing_schedule::v2::PricingScheduleCancellationPlanV2::Cancel {
                 new_revision,
                 ref reason,
                 ..
@@ -728,7 +730,7 @@ fn now() -> i64 {
 
 async fn project_detail(
     db: &cyder_database::runtime::DatabaseRuntime,
-    aggregate: PricingScheduleAggregateV1,
+    mut aggregate: PricingScheduleAggregateV2,
     now: i64,
 ) -> Result<PricingScheduleDetail, PricingScheduleAdminError> {
     let references =
@@ -747,6 +749,9 @@ async fn project_detail(
         .iter()
         .filter(|value| value.phase == RateCardReferencePhase::Future)
         .count();
+    aggregate
+        .versions
+        .sort_by_key(|version| (version.effective_from, version.id));
     let versions = aggregate
         .versions
         .into_iter()
@@ -754,7 +759,7 @@ async fn project_detail(
             let payload = version.validated_payload()?.payload().clone();
             Ok(PricingScheduleVersionDetail {
                 id: version.id,
-                version_no: version.version_no,
+
                 effective_from: version.effective_from,
                 created_at: version.created_at,
                 cancelled_at: version.cancelled_at,
@@ -767,11 +772,11 @@ async fn project_detail(
         .collect::<Result<Vec<_>, PricingScheduleAdminError>>()?;
     Ok(PricingScheduleDetail {
         id: aggregate.root.id,
-        name_key: aggregate.root.name_key,
+
         name: aggregate.root.name,
         description: aggregate.root.description,
         revision: aggregate.root.revision,
-        current_version_id: aggregate.root.current_version_id,
+
         effective_version_id,
         future_version_id,
         archived_at: aggregate.root.archived_at,
@@ -809,6 +814,8 @@ fn schedule_failure(error: &PricingScheduleAdminError) -> Option<OperationResult
 
 #[cfg(test)]
 mod tests {
+    use super::now;
+    use cyder_domain::cost::pricing_schedule::PricingScheduleError;
     use std::sync::Arc;
 
     use cyder_database::TestDatabase;
@@ -843,7 +850,11 @@ mod tests {
 
     #[tokio::test]
     async fn manager_publication_preview_cas_and_archive_keep_runtime_trusted() {
-        let db = TestDatabase::new_sqlite_default("admin-pricing-schedule.sqlite").await;
+        let db = TestDatabase::new_sqlite_phase1_for_test(
+            "admin-pricing-schedule.sqlite",
+            1_700_000_000_000,
+        )
+        .await;
         let catalog = Arc::new(CatalogService::new(db.runtime(), true).await);
         let service = PricingScheduleAdminService::new(Arc::new(AdminMutationRunner::new(
             Arc::clone(&catalog),
@@ -851,7 +862,6 @@ mod tests {
         let first_effective = chrono::Utc::now().timestamp_millis() + 1000;
         let created = service
             .create(CreatePricingScheduleInput {
-                name_key: "shared".into(),
                 name: "Shared".into(),
                 description: None,
                 effective_from: first_effective,
@@ -875,7 +885,7 @@ mod tests {
             .preview(PreviewPricingScheduleInput {
                 pricing_at: first_effective,
                 payload: None,
-                version_id: Some(created.current_version_id.unwrap()),
+                version_id: Some(created.versions[0].id),
             })
             .await
             .unwrap();
@@ -937,7 +947,7 @@ mod tests {
                 created.id,
                 UpdatePricingScheduleInput {
                     expected_revision: 1,
-                    name_key: "renamed".into(),
+
                     name: "Renamed".into(),
                     description: Some("Archived".into()),
                     archive: true,
@@ -947,6 +957,57 @@ mod tests {
             .unwrap();
         assert!(archived.archived_at.is_some());
         assert_eq!(catalog.pricing_generation(), 8);
+        assert!(matches!(
+            service
+                .update(
+                    created.id,
+                    UpdatePricingScheduleInput {
+                        expected_revision: 2,
+                        name: archived.name.clone(),
+                        description: archived.description.clone(),
+                        archive: true
+                    }
+                )
+                .await,
+            Err(PricingScheduleAdminError::Contract(
+                PricingScheduleError::Archived
+            ))
+        ));
+        assert_eq!(
+            catalog
+                .get_pricing_schedule_timeline(created.id, now())
+                .await
+                .unwrap()
+                .0
+                .root
+                .archived_at,
+            archived.archived_at
+        );
+        let generation = catalog.pricing_generation();
+        assert!(matches!(
+            service
+                .update(
+                    created.id,
+                    UpdatePricingScheduleInput {
+                        expected_revision: 2,
+                        name: "   ".into(),
+                        description: None,
+                        archive: false
+                    }
+                )
+                .await,
+            Err(PricingScheduleAdminError::Contract(
+                PricingScheduleError::InvalidMetadata
+            ))
+        ));
+        assert_eq!(catalog.pricing_generation(), generation);
+        assert!(
+            catalog
+                .get_pricing_schedule_timeline(created.id, now())
+                .await
+                .is_ok()
+        );
+
         assert_eq!(service.list(1, 20, None, false).await.unwrap().total, 0);
         assert!(matches!(
             service

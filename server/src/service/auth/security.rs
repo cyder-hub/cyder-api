@@ -232,13 +232,11 @@ impl AuthService {
         if now_ms < 0 {
             return Err(UserSecurityMutationError::InvalidInput);
         }
-        let now_sec = now_ms / 1_000;
         let input = UserSecurityMutationInput {
             user_id,
             expected,
             new_epoch: Uuid::new_v4().to_string(),
             now_ms,
-            now_sec,
         };
         let kind = match command {
             UserSecurityCommand::ChangeRole(_) => OperationKind::UserRoleChange,

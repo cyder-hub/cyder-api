@@ -218,3 +218,84 @@ path = "tests/facts_only_migration.rs"
 [[test]]
 name = "facts_records"
 path = "tests/facts_records.rs"
+
+[[test]]
+name = "database_refactor_phase1_migration"
+path = "tests/database_refactor_phase1_migration.rs"
+
+[[test]]
+name = "phase1_admission"
+path = "tests/phase1_admission.rs"
+
+[[test]]
+name = "phase1_settings"
+path = "tests/phase1_settings.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "phase1_groups"
+path = "tests/phase1_groups.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "phase1_keys"
+path = "tests/phase1_keys.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "phase1_providers"
+path = "tests/phase1_providers.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "phase1_provider_credentials"
+path = "tests/phase1_provider_credentials.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "phase1_balance_strategy"
+path = "tests/phase1_balance_strategy.rs"
+
+[[test]]
+name = "phase1_model_versions"
+path = "tests/phase1_model_versions.rs"
+
+[[test]]
+name = "phase1_patch_versions"
+path = "tests/phase1_patch_versions.rs"
+
+[[test]]
+name = "phase1_schedule_json"
+path = "tests/phase1_schedule_json.rs"
+
+[[test]]
+name = "phase1_rate_card_json"
+path = "tests/phase1_rate_card_json.rs"
+
+[[test]]
+name = "phase1_accounting"
+path = "tests/phase1_accounting.rs"
+
+[[test]]
+name = "phase1_rating_v7"
+path = "tests/phase1_rating_v7.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "phase1_adjustment"
+path = "tests/phase1_adjustment.rs"
+
+[[test]]
+name = "phase1_terminal_v21"
+path = "tests/phase1_terminal_v21.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "phase1_history_identity"
+path = "tests/phase1_history_identity.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "phase1_sensitive_hit_only"
+path = "tests/phase1_sensitive_hit_only.rs"
+required-features = ["test-support"]

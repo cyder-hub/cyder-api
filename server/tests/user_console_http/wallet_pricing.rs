@@ -7,12 +7,18 @@ pub(super) async fn verify(
     db_url: &str,
     access: &str,
     user: i64,
-    (key, version, credential): (i64, i64, i64),
+    (key, credential): (i64, i64),
 ) {
-    let mut sql="BEGIN;
-      INSERT INTO rate_card(id,name_key,name,billing_scene,currency_code,current_version_id,revision,created_at,updated_at) VALUES(4000,'http-frozen-wallet','HTTP frozen wallet','CONVERSATION','USD',4001,0,1,1);
-      INSERT INTO rate_card_version(id,rate_card_id,version_no,effective_from,pricing_schema_version,canonical_sha256,created_at) VALUES(4001,4000,1,1,2,zeroblob(32),1);
-    ".to_owned();
+    use cyder_domain::{
+        cost::rate_card::{CurrencyCode, v4::*},
+        model::BillingScene,
+    };
+    let pricing=ValidatedPricingPayloadV4::try_new(BillingScene::Conversation,None,serde_json::from_value(serde_json::json!({"standard":{"tier_mode":"NONE","base":{"min_basis_quantity":0,"items":[{"selector":{"kind":"REQUEST_COUNT"},"unit_price":{"mode":"FLAT","amount_picos":1000,"pricing_quantity":1},"charge_trigger":"UPSTREAM_SUCCESS"}]},"tiers":[]},"scheduled":null})).unwrap()).unwrap();
+    cyder_database::catalog_v2::rate_card_json::RateCardJsonRepository::insert_with_initial_version(database,RateCardAggregateV4 {
+        root:RateCardRootV4{id:4000,name_key:"http frozen wallet".into(),name:"HTTP frozen wallet".into(),description:None,scene:BillingScene::Conversation,currency_code:CurrencyCode::parse("USD").unwrap(),archived_at:None,revision:0,created_at:1,updated_at:1},
+        versions:vec![RateCardVersionV4{id:4001,rate_card_id:4000,effective_from:1,pricing_schema_version:4,pricing_payload:pricing.canonical().into(),schedule_id:None,payload_hash:pricing.digest(),cancelled_at:None,cancellation_reason:None,created_at:1}]
+    },2).await.unwrap();
+    let mut sql = "BEGIN;".to_owned();
     for (i, mode) in [
         "COST_ONLY",
         "VALUATION_ONLY",
@@ -25,13 +31,13 @@ pub(super) async fn verify(
         let record = 8100 + i;
         let profile_version = 6000 + i;
         sql.push_str(&format!("
-          INSERT INTO model_billing_profile_version(id,profile_id,model_id,version_no,billing_mode,rate_card_id,created_at) VALUES({profile_version},30,10,{profile_version},'{mode}',4000,1);
-          INSERT INTO request_record(record_id,request_id,user_id,username_snapshot,api_key_id,api_key_version_id,api_key_credential_id,operation,downstream_protocol,requested_model_name,requested_model_namespace,requested_model_variant,status,terminal_stage,visibility,received_at,persisted_at,total_duration_ms,evidence_schema_version,evidence_content_sha256,canonical_request_sha256)
-          VALUES({record},'00000000-0000-0000-0000-{record:012}',{user},'console_user',{key},{version},{credential},'CONVERSATION','OPENAI','frozen-priced-chat','PHYSICAL','BASE','SUCCESS','DOWNSTREAM_DELIVERY','body_started',1,2,1,20,X'01',X'{record:08x}');
+          INSERT INTO model_billing_profile_version(id,profile_id,model_id,accounting_mode,rate_card_id,created_at) VALUES({profile_version},30,10,'{mode}',4000,1);
+          INSERT INTO request_record(record_id,request_id,user_id,username_snapshot,api_key_id,api_key_credential_id,operation,downstream_protocol,requested_model_name,requested_model_namespace,requested_model_variant,status,terminal_stage,visibility,received_at,persisted_at,total_duration_ms,evidence_schema_version,evidence_content_sha256,canonical_request_sha256)
+          VALUES({record},'00000000-0000-0000-0000-{record:012}',{user},'console_user',{key},{credential},'CONVERSATION','OPENAI','frozen-priced-chat','PHYSICAL','BASE','SUCCESS','DOWNSTREAM_DELIVERY','body_started',1,2,1,21,X'01',X'{record:08x}');
           INSERT INTO request_record_detail(request_record_id,downstream_route_id,upstream_outcome,actual_response_mode) VALUES({record},'openai.chat','SUCCEEDED','NON_STREAMING');
           INSERT INTO request_execution_component(request_record_id,component_ordinal,component_role,billing_scene,provider_id,provider_version_id,model_id,model_version_id,public_name,upstream_model_name,billing_profile_id,billing_profile_version_id,producer_profile,usage_finality) VALUES({record},0,'PRIMARY','CONVERSATION',1,2,10,11,'frozen-priced-chat','SECRET_UPSTREAM_PRICE',30,{profile_version},'OPENAI_CHAT','FINAL');
-          INSERT INTO cost_fact(request_record_id,schema_version,status,pricing_at,input_fingerprint,canonical_sha256,created_at) VALUES({record},6,'RATED',1,X'01',X'02',2);
-          INSERT INTO cost_component(request_record_id,component_ordinal,status,billing_mode,billing_scene,currency_code,known_subtotal_picos,adjusted_subtotal_picos,rate_card_id,rate_card_version_id,price_profile,adjustment_factor_ppm) VALUES({record},0,'RATED','{mode}','CONVERSATION','USD',1000,900,4000,4001,'STANDARD',900000);
+          INSERT INTO cost_fact(request_record_id,schema_version,status,pricing_at,input_fingerprint,canonical_sha256,created_at) VALUES({record},7,'RATED',1,X'01',X'02',2);
+          INSERT INTO cost_component(request_record_id,component_ordinal,status,billing_mode,billing_scene,currency_code,known_subtotal_picos,adjusted_subtotal_picos,rate_card_id,rate_card_version_id,price_profile,adjustment_factor_ppm) VALUES({record},0,'RATED','{mode}','CONVERSATION','USD',1000,900,4000,4001,'DEFAULT',900000);
           INSERT INTO cost_line(request_record_id,component_ordinal,line_ordinal,selector_kind,quantity,pricing_quantity,unit_amount_picos,amount_picos,unit_price_source) VALUES({record},0,0,'REQUEST_COUNT',1,1,1000,1000,'FLAT');
         "));
     }

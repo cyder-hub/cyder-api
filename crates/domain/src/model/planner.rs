@@ -612,7 +612,6 @@ mod tests {
                 id: id + 100,
                 model_id: id,
                 provider_id,
-                version_no: 1,
                 public_name: name.into(),
                 upstream_model_name: format!("upstream-{name}"),
                 is_enabled: true,
@@ -657,7 +656,6 @@ mod tests {
             current: CapabilityLogicalModelVersion {
                 id: 140,
                 logical_model_id: 40,
-                version_no: 1,
                 public_name: "logical".into(),
                 target_model_id: 10,
                 is_enabled: true,

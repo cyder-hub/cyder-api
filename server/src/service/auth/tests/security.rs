@@ -67,7 +67,6 @@ fn input(id: i64, revision: i64, credential_revision: i64) -> UserSecurityMutati
         expected: expected(revision, credential_revision),
         new_epoch: Uuid::new_v4().to_string(),
         now_ms: NOW * 1000,
-        now_sec: NOW,
     }
 }
 
@@ -499,7 +498,7 @@ async fn seed_totp(database: &TestDatabase, user_id: i64) {
             "decode(repeat('00',24),'hex')",
         ),
     };
-    database.execute_batch(format!("INSERT INTO user_totp(user_id,secret_ciphertext,secret_nonce,secret_format_version,secret_key_fingerprint,last_accepted_step,enabled_at,binding_version) VALUES({user_id},{cipher},{nonce},1,'{}',10,{NOW},'USER_V1'); INSERT INTO user_totp_recovery_code(user_id,code_id,code_verifier,created_at) VALUES({user_id},'ABCD','{}',{NOW});", "a".repeat(64), DUMMY_VERIFIER)).await.unwrap();
+    database.execute_batch(format!("INSERT INTO user_totp(user_id,secret_ciphertext,secret_nonce,secret_format_version,secret_key_fingerprint,last_accepted_step,enabled_at,binding_version) VALUES({user_id},{cipher},{nonce},1,'{}',10,{NOW},'USER_V1'); INSERT INTO user_totp_recovery_code(user_id,code_id,code_verifier) VALUES({user_id},'ABCD','{}');", "a".repeat(64), DUMMY_VERIFIER)).await.unwrap();
 }
 
 async fn clear_rollback(database: &TestDatabase) {

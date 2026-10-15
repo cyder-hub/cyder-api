@@ -708,6 +708,7 @@ mod tests {
     #[tokio::test]
     async fn catalog_writer_fences_before_work_publishes_once_and_exact_effects_do_not_republish() {
         let database = TestDatabase::new_sqlite_default("r52-admin-writer-fence.sqlite").await;
+        database.upgrade_to_current_boundary_for_test().unwrap();
         let cache = Arc::new(SwitchableCacheRepository::<CacheModelsCatalog>::new());
         let mut catalog = CatalogService::new(database.runtime(), true).await;
         catalog.set_models_catalog_cache_for_test(cache.clone());
@@ -764,6 +765,7 @@ mod tests {
     #[tokio::test]
     async fn catalog_writer_noop_rollback_and_caller_cancellation_recover_deterministically() {
         let database = TestDatabase::new_sqlite_default("r52-admin-writer-recovery.sqlite").await;
+        database.upgrade_to_current_boundary_for_test().unwrap();
         let cache = Arc::new(SwitchableCacheRepository::<CacheModelsCatalog>::new());
         let mut catalog = CatalogService::new(database.runtime(), true).await;
         catalog.set_models_catalog_cache_for_test(cache.clone());

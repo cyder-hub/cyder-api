@@ -560,7 +560,11 @@ async fn app_state_builds_when_manager_credential_is_uninitialized_or_corrupt() 
     let uninitialized_db =
         TestDatabase::new_sqlite_default("app-state-auth-uninitialized.sqlite").await;
     (async {
-        let app_state = create_test_app_state(uninitialized_db.clone()).await;
+        let app_state =
+            crate::service::app_state::create_test_app_state_for_historical_manager_auth(
+                uninitialized_db.clone(),
+            )
+            .await;
         assert_eq!(
             app_state
                 .admin()
@@ -584,7 +588,11 @@ async fn app_state_builds_when_manager_credential_is_uninitialized_or_corrupt() 
         )
         .await
         .expect("corrupt fixture should persist");
-        let app_state = create_test_app_state(corrupt_db.clone()).await;
+        let app_state =
+            crate::service::app_state::create_test_app_state_for_historical_manager_auth(
+                corrupt_db.clone(),
+            )
+            .await;
         assert_eq!(
             app_state.admin().auth.bootstrap_status(),
             Err(super::BootstrapStatusError::Unavailable)
@@ -609,7 +617,11 @@ async fn app_state_builds_when_manager_credential_is_uninitialized_or_corrupt() 
             .await
             .expect_err("terminal schema should reject a corrupt credential epoch");
         assert!(format!("{rejected:?}").contains("credential_epoch"));
-        let app_state = create_test_app_state(corrupt_epoch_db.clone()).await;
+        let app_state =
+            crate::service::app_state::create_test_app_state_for_historical_manager_auth(
+                corrupt_epoch_db.clone(),
+            )
+            .await;
         assert_eq!(
             app_state.admin().auth.bootstrap_status(),
             Ok(BootstrapStatus::Ready)

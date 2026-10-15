@@ -71,6 +71,10 @@ pub struct AdminServices {
     pub(crate) operation_audit: Arc<crate::service::operation_audit::OperationAuditService>,
     #[cfg(test)]
     pub auth: Arc<ManagerAuthService>,
+    // The retired Manager auth service is only compiled for frozen historical
+    // tests. Its Source database must never be added to the Current schema.
+    #[cfg(test)]
+    _historical_auth_database: cyder_database::TestDatabase,
     pub provider: Arc<ProviderAdminService>,
     pub cost_fact: Arc<CostFactAdminService>,
     pub fx_rate: Arc<FxRateAdminService>,
@@ -91,6 +95,16 @@ pub struct AdminServices {
 }
 
 impl AdminServices {
+    #[cfg(test)]
+    pub(crate) fn replace_historical_auth_for_test(
+        &mut self,
+        database: cyder_database::TestDatabase,
+        auth: Arc<ManagerAuthService>,
+    ) {
+        self.auth = auth;
+        self._historical_auth_database = database;
+    }
+
     #[cfg(test)]
     pub async fn new(
         catalog: Arc<CatalogService>,
@@ -151,13 +165,22 @@ impl AdminServices {
             Arc::clone(&catalog),
             operation_audit,
         ));
+        #[cfg(test)]
+        let historical_auth_database =
+            cyder_database::TestDatabase::new_sqlite_default("historical-manager-auth.sqlite")
+                .await;
         Self {
             operation_audit: Arc::clone(mutation_runner.operation_audit()),
             #[cfg(test)]
             auth: Arc::new(
-                ManagerAuthService::new(Arc::clone(&database), Arc::clone(&secret_encryption))
-                    .await,
+                ManagerAuthService::new(
+                    historical_auth_database.runtime(),
+                    Arc::clone(&secret_encryption),
+                )
+                .await,
             ),
+            #[cfg(test)]
+            _historical_auth_database: historical_auth_database,
             provider: Arc::new(ProviderAdminService::new(
                 Arc::clone(&mutation_runner),
                 Arc::clone(&secret_encryption),

@@ -117,6 +117,7 @@
     "pageCount": "第 {from}–{to} 项，共 {total} 项",
     "searchBy": "搜索方式",
     "searchName": "用户名或昵称",
+    "searchMask": "Key 掩码",
     "searchPrefix": "Key 前缀",
     "searchLast4": "Key 后四位",
     "searchTerm": "搜索内容",
@@ -130,6 +131,9 @@
     "usernameHelp": "1–64 位小写字母、数字、连字符或下划线；创建后不可修改。",
     "usernameImmutable": "用户名不可修改。",
     "invalidUsername": "请输入 1–64 位小写字母、数字、连字符或下划线。",
+    "editConflict": "账号已变化，草稿已保留。请核对当前值后再次保存。",
+    "editConflictCurrent": "服务端当前值：{nickname}；{enabled}；RPM {rpm}；并发 {concurrency}。下方保留你的草稿。",
+    "editConflictReadFailed": "账号已变化，暂时无法读取当前值。草稿已保留，请稍后重试。",
     "invalidNickname": "请输入昵称。",
     "invalidAmount": "请输入非负金额，最多六位小数。",
     "created": "用户已创建。",
@@ -224,37 +228,6 @@
     "childSavedReadFailed": "对象 {id} 的命令已保存，但当前状态读取失败。请先重新检查，再执行新命令。",
     "savedKeySecretUnavailable": "Key 已保存，但未收到一次性明文。请先读回当前状态，需要新明文时再明确执行轮换。"
   },
-  "legacyScheduleCheck": {
-    "entry": "旧周期配置检查",
-    "title": "旧周期配置检查",
-    "run": "重新检查",
-    "scopeTitle": "配置切换检查",
-    "scope": "扫描所有费率卡及版本，包括未绑定和已归档卡片；仅列出 V2 内联周期版本。",
-    "notDeletionPermit": "“就绪”只表示检查时刻没有当前或未来旧周期版本；不代表允许删除旧表，也不证明在途请求已经排空。",
-    "loading": "正在检查所有费率卡版本…",
-    "failed": "检查失败，本次没有可用的就绪结论。",
-    "ready": "配置切换就绪",
-    "blocked": "仍有运行或待生效旧周期",
-    "checkedAt": "检查时间",
-    "blockingCount": "阻塞版本 {count} 个",
-    "totals": "扫描 {cards} 张卡、{versions} 个版本，其中旧周期版本 {legacy} 个。",
-    "sameSnapshot": "同一快照时间",
-    "details": "旧周期版本详情",
-    "noLegacy": "没有发现旧内联周期版本。",
-    "card": "费率卡",
-    "version": "版本",
-    "phase": "分类",
-    "effectiveFrom": "生效时间",
-    "models": "模型绑定",
-    "boundModels": "绑定模型 {count} 个",
-    "cancelledAt": "取消时间",
-    "phases": {
-      "CURRENT": "当前",
-      "FUTURE": "未来",
-      "HISTORICAL": "历史",
-      "CANCELLED": "已取消"
-    }
-  },
   "rateCardV3": {
     "scheduleTitle": "共享周期规则",
     "scheduleImpact": "此费率卡引用周期根对象。请求时选择当时生效的周期版本；发布周期新版本会影响所有关联费率卡。",
@@ -262,8 +235,6 @@
     "clearSchedule": "清除选择",
     "searchSchedule": "按名称搜索周期",
     "noSchedules": "没有符合条件的可用周期。可先到周期规则中创建。",
-    "legacyMigration": "此版本使用旧内联条件。价格和阶梯已保留；发布周期价格新版前请选择共享周期。历史版本保持原样。",
-    "legacyReadOnly": "旧内联条件仅供历史只读查看。",
     "scheduleReference": "共享周期 #{id}",
     "currentVsRequest": "此卡引用周期根对象。当前生效配置可能与历史请求实际记录的周期版本不同。",
     "scheduleRequired": "发布周期价格前必须选择共享周期。"
@@ -314,7 +285,7 @@
       "NO_MATCH": "无匹配规则"
     },
     "errors": {
-      "name": "填写不超过 120 字节且无首尾空格的名称。",
+      "name": "填写不超过 120 字节的有效名称。",
       "description": "说明不超过 1000 字节且不能含控制字符。",
       "timezone": "选择有效时区。",
       "rules": "至少添加一条基础规则。",
@@ -382,7 +353,7 @@
     "publishVersion": "发布新版本",
     "publishFailed": "发布新版本失败。",
     "reuseVersion": "复用为草稿",
-    "sourceVersion": "基于版本 #{version}",
+    "sourceVersion": "基于 {version} 生效的配置",
     "closeEditor": "关闭编辑",
     "dateCounts": "纳入 {include} 个日期 · 排除 {exclude} 个日期",
     "previewVersion": "预览版本",
@@ -468,7 +439,8 @@
         "RESPONSE_TOO_LARGE": "上游响应超过安全大小限制。",
         "UNSUPPORTED_ENCODING": "不支持上游响应的编码格式。",
         "INVALID_JSON": "上游响应不是有效 JSON。",
-        "EXPRESSION_ERROR": "配置的余额表达式无法读取此响应。",
+        "INVALID_RESPONSE": "余额响应不符合固定供应商合同。",
+        "UPSTREAM_BUSINESS_ERROR": "上游余额查询返回业务失败。",
         "CANCELLED": "余额查询已取消。",
         "INTERNAL_ERROR": "无法完成余额查询。",
         "SUM_OVERFLOW": "成功结果的合计超出支持范围。"
@@ -1569,7 +1541,7 @@
     "membershipHelp": "用户从所有已分配且启用的组继承模型权限。",
     "editMembership": "编辑分组",
     "noMembership": "尚未分配用户组。",
-    "membershipConfirm": "替换该用户的全部分组？",
+    "membershipConfirm": "保存此用户的群组变更？",
     "membershipImpact": "模型权限可能扩大或收紧；跨组拒绝规则优先。钱包和请求限制不受影响。",
     "saveMembership": "保存分组",
     "membershipSaved": "分组已保存。",
@@ -4101,7 +4073,7 @@
       "credentialIncompatible": "该凭证的形态与当前渠道不兼容。",
       "checkSuccess": "检查成功。连接有效。",
       "checkFailed": "检查失败: {error}",
-      "apiKeyNameFallback": "以...{lastKeyChars}结尾的密钥"
+      "apiKeyNameFallback": "密钥 {keyMask}"
     },
     "sections": {
       "quickStart": {
@@ -4114,7 +4086,7 @@
       },
       "provider": {
         "title": "渠道配置",
-        "description": "编辑渠道身份、由代码定义的连接参数和独立余额查询。"
+        "description": "编辑 Provider 身份与代码定义的渠道连接。"
       },
       "advanced": {
         "title": "高级",
@@ -4259,46 +4231,6 @@
       "placeholderProviderName": "可选：例如 DeepSeek",
       "placeholderProviderKey": "必填：例如 ds"
     },
-    "balanceQuery": {
-      "title": "余额查询",
-      "description": "配置这个 Provider 自身的余额读取方式；它不依赖通道 API 根地址，也不会保存查询结果。",
-      "optionsLoading": "正在加载鉴权与币种选项…",
-      "optionsFailed": "无法加载完整的鉴权与币种选项，当前配置不能保存。",
-      "saveOnlyHelp": "保存配置不会请求上游；余额仅在渠道列表中手动查询。",
-      "url": "查询 URL",
-      "urlPlaceholder": "https://api.example.com/account/balance",
-      "urlHelp": "填写完整 HTTP(S) GET 地址；不会与通道 API 根地址拼接。",
-      "authType": "鉴权方式",
-      "authTypePlaceholder": "选择鉴权方式",
-      "currency": "币种",
-      "currencyPlaceholder": "选择币种",
-      "useProxy": "使用全局代理",
-      "useProxyHelp": "仅影响余额查询，与渠道连接的代理设置相互独立。",
-      "expression": "金额表达式",
-      "expressionPlaceholder": "num(\"/balance\")",
-      "expressionHelp": "仅支持 num(JSON Pointer)、十进制常量、四则运算、括号和一元正负号。",
-      "cancelChanges": "取消余额配置更改",
-      "revisionConflict": "渠道已被其他操作修改，最新渠道状态已载入；你的余额配置草稿已保留，请重新确认后保存。",
-      "conflictRefreshFailed": "渠道版本冲突，且无法重新载入最新余额配置。请刷新页面后重试。",
-      "saveFailed": "余额配置保存失败：{error}",
-      "authTypes": {
-        "BEARER_API_KEY": "Bearer API Key",
-        "ANTHROPIC_API_KEY": "Anthropic x-api-key",
-        "GEMINI_API_KEY": "Gemini x-goog-api-key",
-        "VERTEX_OAUTH": "Vertex OAuth"
-      },
-      "validation": {
-        "OPTIONS_UNAVAILABLE": "必须先加载完整的鉴权与币种选项。",
-        "URL_REQUIRED": "查询 URL 不能为空。",
-        "URL_INVALID": "查询 URL 必须是无用户信息、无 fragment 的完整 HTTP(S) 地址。",
-        "URL_TOO_LONG": "查询 URL 不能超过 4096 字节。",
-        "AUTH_TYPE_INVALID": "请选择服务端提供的鉴权方式。",
-        "CURRENCY_REQUIRED": "请选择币种。",
-        "CURRENCY_INVALID": "当前仅支持选择 CNY 或 USD。",
-        "EXPRESSION_REQUIRED": "金额表达式不能为空。",
-        "EXPRESSION_TOO_LONG": "金额表达式不能超过 2048 字节。"
-      }
-    },
     "credentials": {
       "items": "个凭据",
       "keyId": "Key #{id}",
@@ -4318,6 +4250,8 @@
       "revealConfirm": "请确认查看凭据明文。启用认证器验证后，解密前需要提交一枚新的验证码。",
       "secretLocalOnly": "明文只保留在当前对话框内，关闭时会立即清除。",
       "providerOwnership": "凭据归属 Provider，其渠道从同一凭据池选择；不支持按 API 配置凭据。",
+      "revisionConflict": "凭据已变化，已读取当前信息。请核对后再次保存。",
+      "conflictReadFailed": "凭据已变化，暂时无法读取当前信息。请重新打开 Provider 后再操作。",
       "mutationSuccess": "Provider 凭据已更新。",
       "mutationFailed": "凭据操作失败：{error}。由于持久化后可能发生运行时激活失败，页面已重新拉取保存状态。",
       "revealFailed": "查看 Provider 凭据失败：{error}"
@@ -4624,7 +4558,7 @@
     "table": {
       "identity": "Adjustment",
       "factor": "因子",
-      "interval": "UTC 区间"
+      "interval": "时间区间（{timezone}）"
     },
     "form": {
       "title": "创建模型价格调整",
@@ -4714,7 +4648,6 @@
     "tierBasisAllInput": "全部输入 Token",
     "tierBasisAllInputHint": "按非缓存输入、缓存读取输入与缓存写入输入之和选择阶梯，无需添加额外计价行。",
     "tierBasisLegacy": "历史自定义 Token 依据",
-    "tierBasisLegacyHint": "此版本沿用已保存的自定义依据；保存新版本时不会静默改写。删除全部阶梯后再添加可恢复为全部输入 Token。",
     "bandCurrency": "本价格带的所有金额均使用 {currency}。",
     "minimumBasis": "最小依据数量",
     "amountCurrency": "金额使用 {currency}；空值与零不同。",
@@ -4761,6 +4694,8 @@
     "versionCount": "{count} 个不可变版本",
     "versions": "版本",
     "modelBillingTitle": "按场景计费",
+    "valuationWithoutCard": "仅估值。未绑定价卡时，请求估值未知；不扣钱包，也不计内部成本。",
+    "costWithoutCard": "已开启内部成本。未绑定价卡时，估值与成本可能未知；不扣钱包。",
     "modelBillingHint": "分别配置每个能力场景。模型只绑定费率卡，具体版本由请求时刻自动解析。",
     "noBillingScenes": "请先选择可计费的模型能力。",
     "billingMode": "计费模式",
@@ -4911,7 +4846,11 @@
     "costAndSettlement": "费用与结算",
     "openDiagnostics": "打开诊断",
     "diagnosticCount": "{count} 条诊断事件",
-    "noDiagnostics": "未记录诊断事件。"
+    "noDiagnostics": "未记录诊断事件。",
+    "savedPricing": "已保存的价格输入",
+    "rateCardIdentity": "价卡 / 版本 ID",
+    "rateCardEffectiveFrom": "版本生效时间",
+    "pricingInputs": "格式 / 价格档 / 时间表版本 ID"
   },
   "costV2": {
     "description": "费用投影健康、有限范围对账和 USD 回填。逐请求原币及账户金额请在请求记录中查看。",
@@ -5251,7 +5190,7 @@
   },
   "sensitiveSummary": {
     "title": "敏感内容防护",
-    "absent": "无防护记录，不能据此将此历史请求判断为已检查或未启用。",
+    "absent": "未保留规则命中摘要，无法据此判断保护是否启用或执行。",
     "invalid": "防护摘要不可用。",
     "revision": "策略版本 {revision}",
     "candidates": "候选命中",

@@ -16,6 +16,7 @@ use diesel::{
 };
 use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
 
+pub(crate) mod database_refactor_phase1;
 pub(crate) mod facts_only;
 pub(crate) mod statistics_summary;
 pub(crate) mod statistics_summary_state;
@@ -97,6 +98,7 @@ enum MigrationState {
     OperationsStatistics,
     OperationsNotifications,
     Summary,
+    FactsOnly27,
     Current,
 }
 
@@ -110,7 +112,7 @@ impl fmt::Display for MigrationRegistrationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} database has an unknown or non-contiguous migration registration {:?}; expected an empty registration or a prefix of [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}]",
+            "{} database has an unknown or non-contiguous migration registration {:?}; expected an empty registration or a prefix of [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}]",
             self.backend,
             self.versions,
             R101_BASELINE_VERSION,
@@ -139,7 +141,8 @@ impl fmt::Display for MigrationRegistrationError {
             OPERATIONS_STATISTICS_VERSION,
             OPERATIONS_NOTIFICATIONS_VERSION,
             statistics_summary::VERSION,
-            facts_only::VERSION
+            facts_only::VERSION,
+            database_refactor_phase1::sqlite::VERSION
         )
     }
 }
@@ -204,7 +207,11 @@ fn classify_versions(
             MigrationState::OperationsNotifications,
         ),
         (statistics_summary::VERSION, MigrationState::Summary),
-        (facts_only::VERSION, MigrationState::Current),
+        (facts_only::VERSION, MigrationState::FactsOnly27),
+        (
+            database_refactor_phase1::sqlite::VERSION,
+            MigrationState::Current,
+        ),
     ];
     if versions.len() > CHAIN.len()
         || versions
@@ -302,11 +309,12 @@ fn require_supported_origin(state: MigrationState) -> MigrationBootstrapResult {
             | MigrationState::OperationsStatistics
             | MigrationState::OperationsNotifications
             | MigrationState::Summary
+            | MigrationState::FactsOnly27
             | MigrationState::Current
     ) {
         Ok(())
     } else {
-        Err(std::io::Error::other("Current migration requires an empty database or the exact 16-, 17-, 18-, 19-, 20-, 21-, 22-, 23-, 24-, 25-, 26-, or 27-step registration").into())
+        Err(std::io::Error::other("Current migration requires an empty database or the exact 16-, 17-, 18-, 19-, 20-, 21-, 22-, 23-, 24-, 25-, 26-, 27-, or 28-step registration").into())
     }
 }
 
@@ -342,9 +350,54 @@ pub(crate) fn run_sqlite_notifications_boundary_for_test(
 enum MigrationTarget {
     Notifications,
     Summary,
+    FactsOnly27,
     Current,
     #[cfg(test)]
     Historical(MigrationState),
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn run_sqlite_facts_only27_boundary_for_test(
+    connection: &mut SqliteConnection,
+    generator: &IdGenerator,
+) -> MigrationBootstrapResult {
+    run_sqlite_facts_only27_with_currency_for_test(connection, generator, AccountCurrency::Usd)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn run_sqlite_facts_only27_with_currency_for_test(
+    connection: &mut SqliteConnection,
+    generator: &IdGenerator,
+    currency: AccountCurrency,
+) -> MigrationBootstrapResult {
+    run_sqlite_migrations_to_target(
+        connection,
+        generator,
+        currency,
+        MigrationTarget::FactsOnly27,
+    )
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn run_postgres_facts_only27_boundary_for_test(
+    connection: &mut PgConnection,
+    generator: &IdGenerator,
+) -> MigrationBootstrapResult {
+    run_postgres_facts_only27_with_currency_for_test(connection, generator, AccountCurrency::Usd)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn run_postgres_facts_only27_with_currency_for_test(
+    connection: &mut PgConnection,
+    generator: &IdGenerator,
+    currency: AccountCurrency,
+) -> MigrationBootstrapResult {
+    run_postgres_migrations_to_target(
+        connection,
+        generator,
+        currency,
+        MigrationTarget::FactsOnly27,
+    )
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -378,6 +431,16 @@ fn run_sqlite_migrations_to_target(
     currency: AccountCurrency,
     target: MigrationTarget,
 ) -> MigrationBootstrapResult {
+    if target == MigrationTarget::Current {
+        return database_refactor_phase1::sqlite::apply(
+            connection,
+            generator,
+            currency,
+            chrono::Utc::now().timestamp_millis(),
+            database_refactor_phase1::prepare::FailurePoint::None,
+        )
+        .map(|_| ());
+    }
     let origin = sqlite_migration_state(connection)?;
     require_supported_origin(origin)?;
     if origin == MigrationState::SourceCurrent {
@@ -565,8 +628,10 @@ fn run_sqlite_migrations_to_target(
                 tx.run_migration(migration.as_ref())?;
             }
         }
-        if target == MigrationTarget::Current
-            && sqlite_migration_state(tx)? == MigrationState::Summary
+        if matches!(
+            target,
+            MigrationTarget::Current | MigrationTarget::FactsOnly27
+        ) && sqlite_migration_state(tx)? == MigrationState::Summary
         {
             let migration = pending
                 .iter()
@@ -576,6 +641,7 @@ fn run_sqlite_migrations_to_target(
         }
         let expected = match target {
             MigrationTarget::Current => MigrationState::Current,
+            MigrationTarget::FactsOnly27 => MigrationState::FactsOnly27,
             MigrationTarget::Summary => MigrationState::Summary,
             MigrationTarget::Notifications => MigrationState::OperationsNotifications,
             #[cfg(test)]
@@ -584,7 +650,10 @@ fn run_sqlite_migrations_to_target(
         if sqlite_migration_state(tx)? != expected {
             return Err("SQLite migrations did not reach the current registration".into());
         }
-        if target == MigrationTarget::Current {
+        if matches!(
+            target,
+            MigrationTarget::Current | MigrationTarget::FactsOnly27
+        ) {
             facts_only::validate_sqlite(tx)?;
         }
         validate_sqlite_foreign_keys(tx)
@@ -634,6 +703,16 @@ fn run_postgres_migrations_to_target(
     currency: AccountCurrency,
     target: MigrationTarget,
 ) -> MigrationBootstrapResult {
+    if target == MigrationTarget::Current {
+        return database_refactor_phase1::postgres::apply(
+            connection,
+            generator,
+            currency,
+            chrono::Utc::now().timestamp_millis(),
+            database_refactor_phase1::prepare::FailurePoint::None,
+        )
+        .map(|_| ());
+    }
     let origin = postgres_migration_state(connection)?;
     require_supported_origin(origin)?;
     if origin == MigrationState::SourceCurrent {
@@ -816,8 +895,10 @@ fn run_postgres_migrations_to_target(
                 tx.run_migration(migration.as_ref())?;
             }
         }
-        if target == MigrationTarget::Current
-            && postgres_migration_state(tx)? == MigrationState::Summary
+        if matches!(
+            target,
+            MigrationTarget::Current | MigrationTarget::FactsOnly27
+        ) && postgres_migration_state(tx)? == MigrationState::Summary
         {
             let migration = pending
                 .iter()
@@ -827,6 +908,7 @@ fn run_postgres_migrations_to_target(
         }
         let expected = match target {
             MigrationTarget::Current => MigrationState::Current,
+            MigrationTarget::FactsOnly27 => MigrationState::FactsOnly27,
             MigrationTarget::Summary => MigrationState::Summary,
             MigrationTarget::Notifications => MigrationState::OperationsNotifications,
             #[cfg(test)]
@@ -835,7 +917,10 @@ fn run_postgres_migrations_to_target(
         if postgres_migration_state(tx)? != expected {
             return Err("PostgreSQL migrations did not reach the current registration".into());
         }
-        if target == MigrationTarget::Current {
+        if matches!(
+            target,
+            MigrationTarget::Current | MigrationTarget::FactsOnly27
+        ) {
             facts_only::validate_postgres(tx)?;
         }
         Ok(())
@@ -1246,6 +1331,12 @@ mod tests {
             assert_eq!(
                 classify_versions(backend, current.into_iter().map(str::to_owned).collect())
                     .unwrap(),
+                MigrationState::FactsOnly27
+            );
+            let mut registered28 = current.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            registered28.push(database_refactor_phase1::sqlite::VERSION.to_string());
+            assert_eq!(
+                classify_versions(backend, registered28).unwrap(),
                 MigrationState::Current
             );
             for invalid in [

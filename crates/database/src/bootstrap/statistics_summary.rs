@@ -253,7 +253,7 @@ validate!(validate_postgres, PgConnection);
 macro_rules! repair {
     ($name:ident,$connection:ty,$state:ident,$validate:ident,$initialize:ident,$pg:literal) => {
         pub(crate) fn $name(connection:&mut $connection,options:&InitializeOptions)->MigrationBootstrapResult<StatisticsSummaryInitialization> {
-            if super::$state(connection)?!=super::MigrationState::Current {
+            if !matches!(super::$state(connection)?,super::MigrationState::FactsOnly27 | super::MigrationState::Current) {
                 return Err("statistics summary repair requires exact26-step registration".into());
             }
             let old_timeout=if $pg {Some(diesel::sql_query("SELECT current_setting('statement_timeout') AS value").get_result::<TextValue>(connection)?.value)} else {None};

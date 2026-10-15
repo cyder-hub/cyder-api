@@ -3,8 +3,6 @@ use serde::{Deserialize, Serialize};
 use crate::channel::{ChannelConfig, ChannelType};
 use crate::enums::ProviderApiKeyMode;
 
-use super::balance::ProviderBalanceQueryConfig;
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Provider {
     pub id: i64,
@@ -12,7 +10,6 @@ pub struct Provider {
     pub revision: i64,
     pub provider_key: String,
     pub name: String,
-    pub balance_query_config: Option<ProviderBalanceQueryConfig>,
     pub is_enabled: bool,
     pub deleted_at: Option<i64>,
     pub created_at: i64,

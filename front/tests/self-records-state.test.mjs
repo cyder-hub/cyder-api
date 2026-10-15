@@ -35,6 +35,9 @@ test("personal records use only the self DTO and preserve scoped cursor/detail s
   ]);
   assert.match(service, /\/api\/me\/request-records/);
   assert.doesNotMatch(service + page, /\/api\/admin|@\/services\/records|payload|downloadManagerArtifact/i);
+  assert.match(page, /record\.key_mask/);
+  assert.match(page, /detail\.summary\.key_mask/);
+  assert.doesNotMatch(page, /provider_credential|provider_api_key|api_key_version_id/);
   assert.match(page, /onAccountScopeChange\(clearScope\)/);
   assert.match(page, /loadedPages\.value\[page\.value - 1\] = data/);
   assert.match(page, /detailRequest\?\.abort\(\)/);

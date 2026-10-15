@@ -28,9 +28,8 @@ mod transition;
 
 async fn candidate_state(file_name: &str) -> (TestDatabase, Arc<AppState>) {
     let database = TestDatabase::new_sqlite_default(file_name).await;
-    baseline::seed(&database).await;
-    assert!(transition::apply(&database, false).unwrap());
-    transition::install_key_policy_for_test(&database, 100).await;
+    database.upgrade_to_current_boundary_for_test().unwrap();
+    transition::install_current_key_policy_for_test(&database, 100).await;
     let state = create_test_app_state(database.clone()).await;
     (database, state)
 }

@@ -70,7 +70,7 @@ pub(crate) struct DiagnosticRequestCancellation {
 #[derive(Clone, Copy)]
 struct DiagnosticConsumerBinding {
     api_key_id: i64,
-    api_key_version_id: i64,
+    api_key_revision: i64,
 }
 
 impl DiagnosticRequestCancellation {
@@ -89,10 +89,10 @@ impl DiagnosticRequestCancellation {
         }
     }
 
-    pub(crate) fn bind_consumer(mut self, api_key_id: i64, api_key_version_id: i64) -> Self {
+    pub(crate) fn bind_consumer(mut self, api_key_id: i64, api_key_revision: i64) -> Self {
         self.consumer_binding = Some(DiagnosticConsumerBinding {
             api_key_id,
-            api_key_version_id,
+            api_key_revision,
         });
         self
     }
@@ -482,7 +482,7 @@ async fn execute_diagnostic_request(
         .await?;
     if input.cancellation.consumer_binding.is_some_and(|binding| {
         consumer.api_key.id != binding.api_key_id
-            || consumer.api_key.current_version_id != binding.api_key_version_id
+            || consumer.api_key.revision != binding.api_key_revision
     }) {
         return Err(DiagnosticConversationSetupError::ConsumerIdentityChanged);
     }
@@ -546,13 +546,11 @@ async fn execute_diagnostic_request(
             request_id: request_context.request_id.as_str().to_string(),
             observation: request_context.observation(),
             client_request_id: None,
-            api_key: ApiKeySnapshot {
+            api_key: crate::service::request_evidence::RequestApiKeyIdentity::Current {
                 id: api_key.id,
-                version_id: api_key.version_id,
                 credential_id: api_key.credential_id,
                 name: api_key.name.clone(),
-                key_prefix: api_key.key_prefix.clone(),
-                key_last4: api_key.key_last4.clone(),
+                key_mask: api_key.key_mask.clone(),
             },
             user_identity,
             client_ip: None,

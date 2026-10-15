@@ -242,17 +242,8 @@ fn inactive_groups_and_nonmembers_contribute_nothing() {
 }
 
 #[test]
-fn identity_survives_rename_and_default_only_selects_active_group() {
+fn identity_survives_rename_and_disabled_group_never_grants() {
     let mut granted = group(1, GroupAction::Allow, vec![]);
-    let policy = UserModelAccessPolicy {
-        default_group_id: Some(1),
-        access_revision: 2,
-        updated_at: 3,
-    };
-    assert_eq!(
-        policy.effective_default_group_id(&[granted.clone()]),
-        Some(1)
-    );
     let before = evaluate_user_model_access(
         7,
         &members(&[1]),
@@ -268,7 +259,16 @@ fn identity_survives_rename_and_default_only_selects_active_group() {
     );
     assert_eq!(before, after);
     granted.state.is_enabled = false;
-    assert_eq!(policy.effective_default_group_id(&[granted]), None);
+    assert_eq!(
+        evaluate_user_model_access(
+            7,
+            &members(&[1]),
+            &[granted],
+            ModelAccessTarget::Direct(physical())
+        )
+        .physical,
+        LayerDecision::Deny
+    );
 }
 
 #[test]
@@ -288,4 +288,30 @@ fn invalid_stable_ids_and_group_state_are_rejected() {
     let mut state = group(1, GroupAction::Deny, vec![]).state;
     state.name = " ".into();
     assert_eq!(state.validate(), Err(UserGroupError::InvalidName));
+}
+
+#[test]
+fn phase1_membership_delta_is_positive_disjoint_deduplicated_and_idempotent() {
+    let delta = super::MembershipDelta {
+        add_group_ids: vec![2, 2, 3],
+        remove_group_ids: vec![1, 1, 9],
+    };
+    assert_eq!(delta.apply_to(&[1, 2, 4]).unwrap(), [2, 3, 4]);
+    assert_eq!(delta.apply_to(&[2, 3, 4]).unwrap(), [2, 3, 4]);
+    assert!(
+        super::MembershipDelta {
+            add_group_ids: vec![0],
+            remove_group_ids: vec![]
+        }
+        .validate()
+        .is_err()
+    );
+    assert!(
+        super::MembershipDelta {
+            add_group_ids: vec![1],
+            remove_group_ids: vec![1]
+        }
+        .validate()
+        .is_err()
+    );
 }

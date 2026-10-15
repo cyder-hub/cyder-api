@@ -14,10 +14,9 @@ use cyder_database::{
     TestDatabase,
     catalog_v2::CatalogV2Repository,
     model_diagnostics::PreparedRequestDiagnosticContextV1,
-    pricing_schedule::PricingScheduleRepository,
+    pricing_schedule::historical::PricingScheduleRepository,
     terminal_v17::{BillingProfileSnapshotV17, ChannelSnapshotInputV17, TerminalRequestInputV17},
     terminal_v18::TerminalRequestInputV18,
-    terminal_v20::TerminalRequestInputV20,
 };
 use cyder_domain::{
     channel::{
@@ -796,6 +795,9 @@ fn persistence_concurrency_remains_single_writer_for_sqlite() {
     assert_eq!(persistence_concurrency(DatabaseBackendKind::Postgres, 3), 3);
 }
 
+#[path = "../../../../../crates/database/tests/fixtures/phase1_terminal_v21.rs"]
+mod current_terminal_fixture;
+
 #[tokio::test]
 async fn v17_submission_retries_then_flushes_and_drains_under_the_same_owner() {
     let database = TestDatabase::new_sqlite_default("v17-writer-retry.sqlite").await;
@@ -1118,18 +1120,17 @@ async fn writer_rejects_new_v17_submission_after_owner_drain() {
 }
 
 #[tokio::test]
-async fn repository_writer_persists_a_v17_graph_visible_to_manager_queries() {
-    let database = TestDatabase::new_sqlite_default("v17-writer-repository.sqlite").await;
-    seed_terminal_input_identities(&database).await;
-    let existing = terminal_input("12000000-0000-4000-8000-000000000003", 1003);
+async fn repository_writer_persists_current_v21_graph_visible_to_manager_queries() {
+    let database = TestDatabase::new_sqlite_default("v21-writer-repository.sqlite").await;
+    let existing = current_terminal_fixture::setup(&database).await;
     assert_eq!(
-        cyder_database::terminal_v17::TerminalStoreV17::persist(&database, existing.clone(),)
+        cyder_database::terminal_v21::TerminalStoreV21::persist(&database, existing.clone(),)
             .await
             .unwrap(),
-        cyder_database::terminal_v17::TerminalPersistOutcomeV17::Inserted
+        cyder_database::terminal_v21::TerminalPersistOutcomeV21::Inserted
     );
     let restarted = EvidenceWriter::new(database.runtime());
-    assert!(restarted.admit_input(existing).await.accepted());
+    assert!(restarted.admit_input(existing.clone()).await.accepted());
     let restart_flush = restarted.flush().await.unwrap();
     assert_eq!(restart_flush.inserted, 0, "{restart_flush:?}");
     assert_eq!(restart_flush.already_persisted, 1, "{restart_flush:?}");
@@ -1139,7 +1140,9 @@ async fn repository_writer_persists_a_v17_graph_visible_to_manager_queries() {
     let request_id = "12000000-0000-4000-8000-000000000004";
     assert!(
         writer
-            .admit_input(terminal_input(request_id, 1004))
+            .admit_input(current_terminal_fixture::reidentify(
+                &existing, 23001, request_id
+            ))
             .await
             .accepted()
     );
@@ -1162,13 +1165,12 @@ async fn repository_writer_persists_a_v17_graph_visible_to_manager_queries() {
 async fn repository_performance_trace_preserves_write_retry_and_parent_link() {
     use crate::service::{bootstrap::TestAppStateBuilder, performance_log::tests::events};
     let database = TestDatabase::new_sqlite_default("writer-performance.sqlite").await;
-    seed_terminal_input_identities(&database).await;
+    let input = current_terminal_fixture::setup(&database).await;
+    let parent = input.envelope.request_id().as_str().to_owned();
     let app = TestAppStateBuilder::new(database.clone())
         .performance_log_config(Default::default())
         .build()
         .await;
-    let parent = "12000000-0000-4000-8000-000000000024";
-    let input = terminal_input_v18(parent, 1024);
     assert!(
         app.evidence_writer()
             .admit_input(input.clone())
@@ -1196,11 +1198,10 @@ async fn repository_performance_trace_preserves_write_retry_and_parent_link() {
 }
 
 #[tokio::test]
-async fn repository_writer_persists_v18_and_preserves_idempotency() {
-    let database = TestDatabase::new_sqlite_default("v18-writer-repository.sqlite").await;
-    seed_terminal_input_identities(&database).await;
-    let request_id = "12000000-0000-4000-8000-000000000024";
-    let input = terminal_input_v18(request_id, 1024);
+async fn repository_writer_persists_current_v21_and_preserves_idempotency() {
+    let database = TestDatabase::new_sqlite_default("v21-writer-idempotency.sqlite").await;
+    let input = current_terminal_fixture::setup(&database).await;
+    let request_id = input.envelope.request_id().as_str().to_owned();
     let writer = EvidenceWriter::new(database.runtime());
     assert!(writer.admit_input(input.clone()).await.accepted());
     assert_eq!(writer.flush().await.unwrap().inserted, 1);
@@ -1209,18 +1210,17 @@ async fn repository_writer_persists_v18_and_preserves_idempotency() {
     assert_eq!(retry.inserted, 1);
     assert_eq!(retry.already_persisted, 1);
     let summary =
-        cyder_database::terminal_v18::TerminalStoreV18::load_summary(&database, request_id.into())
+        cyder_database::terminal_v21::TerminalStoreV21::load_summary(&database, request_id.clone())
             .await
             .unwrap();
     assert_eq!(summary.cost_components, 1);
     assert_eq!(summary.debit_count, 0);
-    let row =
-        cyder_database::query_v2::QueryV2Repository::get_request(&database, request_id.into())
-            .await
-            .unwrap();
+    let row = cyder_database::query_v2::QueryV2Repository::get_request(&database, request_id)
+        .await
+        .unwrap();
     assert_eq!(row.cost.component_count, 1);
     let components =
-        cyder_database::query_v2::QueryV2Repository::load_cost_components(&database, 1024)
+        cyder_database::query_v2::QueryV2Repository::load_cost_components(&database, 23000)
             .await
             .unwrap();
     assert_eq!(components.len(), 1);
@@ -1606,84 +1606,28 @@ impl RequestRecordPersistedSink for UserAccountSink {
 }
 
 #[tokio::test]
-async fn sensitive_content_v20_writer_reserves_summary_rolls_back_faults_and_notifies_once() {
-    use cyder_domain::request_evidence::{
-        v19::EvidenceEnvelopeV19Input,
-        v20::{EvidenceEnvelopeV20, EvidenceEnvelopeV20Input},
-    };
-
-    let database = TestDatabase::new_sqlite_default("v20-writer-user-wallet.sqlite").await;
-    let sources = user_foundation_baseline::seed(&database).await;
-    user_foundation_transition::v19::seed(&database, &sources).await;
-    assert!(user_foundation_transition::apply(&database, false).unwrap());
-    user_foundation_transition::install_sensitive_content_for_test(&database).await;
-    let profile = CatalogV2Repository::get_accounting_profile(&database, 42)
-        .await
-        .unwrap();
-    let source = sources
-        .iter()
-        .find(|source| source.record_id == 1004)
-        .unwrap();
-    let graph = user_foundation_transition::v19::input(source, &profile, 2002);
-    let owner = user_foundation_baseline::accounting::snapshot::rows(
+async fn sensitive_content_v21_writer_reserves_summary_rolls_back_faults_and_notifies_once() {
+    let database = TestDatabase::new_sqlite_default("v21-writer-user-wallet.sqlite").await;
+    let mut input = current_terminal_fixture::setup_mode(
         &database,
-        "SELECT CAST(u.id AS TEXT)||':'||u.username AS value FROM users u JOIN api_key k ON k.user_id=u.id WHERE k.id=50",
-    );
-    let (owner_id, username) = owner[0].split_once(':').unwrap();
-    let owner_id = owner_id.parse::<i64>().unwrap();
-    let identity = cyder_domain::user::UserIdentity::try_new(owner_id, username).unwrap();
-    let source_envelope = &graph.envelope;
-    let envelope = EvidenceEnvelopeV20::try_new(EvidenceEnvelopeV20Input {
-        user_identity: identity.clone(),
-        graph: EvidenceEnvelopeV19Input {
-            request_record: source_envelope.request_record().clone(),
-            usage_fact: source_envelope.usage_fact().clone(),
-            rating_context: source_envelope.rating_context().cloned(),
-            cost_fact: source_envelope.cost_fact().cloned(),
-            terminal_credit: source_envelope.terminal_credit().cloned(),
-            diagnostics: source_envelope.diagnostics().to_vec(),
-            artifact_initial_manifests: source_envelope.artifact_initial_manifests().to_vec(),
-        },
-    })
-    .unwrap();
-    let mut input = TerminalRequestInputV20 {
-        graph,
-        envelope,
-        sensitive_content_summary: None,
-    };
-    let base_bytes = input.canonical_size_bytes();
-    let provider_id = input
+        cyder_domain::cost::accounting::AccountingMode::WalletAndCost,
+    )
+    .await;
+    let owner_id = input.envelope.user_identity().user_id();
+    let account_id = input
         .envelope
         .request_record()
         .execution
         .as_ref()
         .unwrap()
-        .components
-        .iter()
-        .find(|c| c.role == cyder_domain::usage::v2::UsageComponentRole::Primary)
+        .credit
+        .as_ref()
         .unwrap()
-        .provider_id;
-    let evaluation = crate::service::request_evidence::SensitiveEvaluation::new(
-        input.envelope.request_id().clone(),
-        owner_id,
-        cyder_domain::enums::RequestOperation::Conversation,
-    );
-    evaluation
-        .update(|facts| {
-            facts.status = cyder_domain::sensitive_content::EvaluationStatus::Disabled;
-            facts.policy_revision = Some(0);
-        })
-        .unwrap();
-    let summary = evaluation
-        .seal(
-            cyder_domain::enums::RequestRecordStatus::Success,
-            Some(provider_id),
-        )
-        .unwrap();
-    input.sensitive_content_summary = Some(
-        cyder_database::sensitive_content::PreparedSensitiveContentSummaryV1::try_new(&summary)
-            .unwrap(),
-    );
+        .credit_account_id;
+    let base_bytes = input.canonical_size_bytes();
+    let prepared = current_terminal_fixture::summary(&input, 1);
+    let summary = prepared.validate().unwrap();
+    input.sensitive_content_summary = Some(prepared);
     let exact_bytes = input.canonical_size_bytes();
     assert!(exact_bytes > base_bytes);
     let sink = Arc::new(UserAccountSink(
@@ -1707,7 +1651,7 @@ async fn sensitive_content_v20_writer_reserves_summary_rolls_back_faults_and_not
     ));
     assert_eq!(budget_writer.snapshot().buffered_bytes, 0);
     assert!(budget_writer.close_and_drain().await.completed);
-    let before = user_foundation_baseline::accounting::snapshot::finance(&database);
+    let before = current_terminal_fixture::fingerprints(&database);
     database.execute_batch("CREATE TRIGGER test_writer_sensitive_summary_failure BEFORE INSERT ON request_sensitive_content_summary BEGIN SELECT RAISE(ABORT,'synthetic writer summary failure'); END;").await.unwrap();
     let failed_writer =
         EvidenceWriter::with_config_and_sink(database.runtime(), Default::default(), sink.clone());
@@ -1716,10 +1660,7 @@ async fn sensitive_content_v20_writer_reserves_summary_rolls_back_faults_and_not
     assert_eq!(fault.gaps, 1);
     assert_eq!(failed_writer.snapshot().permanent_failures, 1);
     assert_eq!(failed_writer.snapshot().buffered_bytes, 0);
-    assert_eq!(
-        user_foundation_baseline::accounting::snapshot::finance(&database),
-        before
-    );
+    assert_eq!(current_terminal_fixture::fingerprints(&database), before);
     assert!(sink.0.lock().unwrap().is_empty());
     assert!(
         cyder_database::sensitive_content::SensitiveSummaryRepository::load_by_request_id(
@@ -1768,7 +1709,7 @@ async fn sensitive_content_v20_writer_reserves_summary_rolls_back_faults_and_not
     assert!(contexts[0].credit_account.is_none());
     let wallet = contexts[0].user_account.as_ref().unwrap();
     assert_eq!(wallet.user.id(), owner_id);
-    assert_eq!(wallet.account_id, 70);
+    assert_eq!(wallet.account_id, account_id);
     drop(contexts);
     assert!(writer.close_and_drain().await.completed);
     database.runtime().close_and_drain().await;

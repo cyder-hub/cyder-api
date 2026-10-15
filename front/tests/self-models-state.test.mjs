@@ -51,7 +51,7 @@ test("personal model view filters self catalog and clears stale quote content", 
   assert.doesNotMatch(page, /hasPriceDetails|v-if="row.billing === 'PAID'"/);
   assert.match(price, /t\("selfModels.priceNote"\)/);
   assert.doesNotMatch(price, /v-if="data.scenes.some/);
-  assert.match(price, /result\.access_revision !== props\.accessRevision/);
+  assert.match(price, /result\.access_state_id !== props\.accessStateId/);
   assert.match(price, /<SelfPriceMatrix :scene="scene"/);
   assert.doesNotMatch(price + matrix, /JSON\.stringify|describePriceObject/);
   assert.match(price, /@mouseenter="openPrice"/);

@@ -174,11 +174,9 @@ impl AuthService {
         actor: MutationCommandActor,
         command: CreateLoginUser,
     ) -> Result<IssuedUserPassword, CredentialMutationError> {
-        let now_sec = (self.now)();
-        let now_ms = now_sec
-            .checked_mul(1_000)
-            .filter(|value| *value >= 0)
-            .ok_or(CredentialMutationError::InvalidInput)?;
+        let now_ms = self
+            .database_time_ms()
+            .map_err(|_| CredentialMutationError::InvalidInput)?;
         let opening_balance = ManagerAmountMicros::try_new(command.opening_balance_micros)
             .map_err(|_| CredentialMutationError::InvalidInput)?;
         let password = generate_password();
@@ -218,7 +216,6 @@ impl AuthService {
             password_verifier: verifier.to_string(),
             credential_epoch: Uuid::new_v4().to_string(),
             now_ms,
-            now_sec,
         };
         let persisted = match &audit {
             PreparedMutationAudit::Required(evidence) => {
@@ -299,10 +296,9 @@ impl AuthService {
         actor: MutationCommandActor,
         command: ResetUserPassword,
     ) -> Result<IssuedUserPassword, CredentialMutationError> {
-        let now_sec = (self.now)();
-        if now_sec < 0 {
-            return Err(CredentialMutationError::InvalidInput);
-        }
+        let now_ms = self
+            .database_time_ms()
+            .map_err(|_| CredentialMutationError::InvalidInput)?;
         let password = generate_password();
         let verifier = self
             .password_engine
@@ -333,7 +329,7 @@ impl AuthService {
                     command.expected_credential_revision,
                     verifier.to_string(),
                     Uuid::new_v4().to_string(),
-                    now_sec,
+                    now_ms,
                     evidence.clone(),
                 )
                 .await?
@@ -346,7 +342,7 @@ impl AuthService {
                     command.expected_credential_revision,
                     verifier.to_string(),
                     Uuid::new_v4().to_string(),
-                    now_sec,
+                    now_ms,
                 )
                 .await?
             }

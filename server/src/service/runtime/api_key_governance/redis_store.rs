@@ -7,7 +7,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use crate::service::app_state::AppStoreError;
-use crate::service::cache::types::CacheApiKey;
+use crate::service::cache::types::HistoricalCacheApiKey as CacheApiKey;
 use crate::service::redis::RedisPool;
 use cyder_domain::api_key::{
     ApiKeyGovernanceAdmissionError, ApiKeyGovernanceSnapshot, ApiKeyRequestLease,
@@ -1179,7 +1179,7 @@ mod tests {
             .await
             .expect("durable rollup should reconcile");
 
-        let conflicting_baseline = ApiKeyRollupBaseline {
+        let newer_baseline = ApiKeyRollupBaseline {
             daily_request_count: 999,
             daily_known_token_lower_bound: 999,
             daily_token_usage_gap_count: 999,
@@ -1188,7 +1188,7 @@ mod tests {
             ..baseline.clone()
         };
         store_b
-            .try_begin_request(&api_key, now_ms + 1_000, &conflicting_baseline)
+            .try_begin_request(&api_key, now_ms + 1_000, &newer_baseline)
             .await
             .expect("same bucket request should be admitted");
 
@@ -1196,10 +1196,16 @@ mod tests {
             .snapshot(api_key.id)
             .await
             .expect("snapshot should load");
-        assert_eq!(snapshot.daily_request_count, 12);
-        assert_eq!(snapshot.daily_known_token_lower_bound, 25);
-        assert_eq!(snapshot.daily_token_usage_gap_count, 3);
-        assert_eq!(snapshot.monthly_known_token_lower_bound, 45);
-        assert_eq!(snapshot.monthly_token_usage_gap_count, 4);
+        assert_eq!(snapshot.daily_request_count, 1000);
+        assert_eq!(snapshot.daily_known_token_lower_bound, 999);
+        assert_eq!(snapshot.daily_token_usage_gap_count, 999);
+        assert_eq!(snapshot.monthly_known_token_lower_bound, 999);
+        assert_eq!(snapshot.monthly_token_usage_gap_count, 999);
+        // A later stale snapshot cannot roll durable counters back.
+        store_b
+            .reconcile_rollup_baseline(api_key.id, &baseline)
+            .await
+            .unwrap();
+        assert_eq!(store_b.snapshot(api_key.id).await.unwrap(), snapshot);
     }
 }

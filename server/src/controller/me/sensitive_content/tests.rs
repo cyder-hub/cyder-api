@@ -276,7 +276,6 @@ async fn sensitive_content_self_routes_expose_plaintext_cas_warnings_and_reject_
         0,
         uuid::Uuid::new_v4().to_string(),
         now.timestamp_millis(),
-        now.timestamp(),
     )
     .await
     .unwrap();

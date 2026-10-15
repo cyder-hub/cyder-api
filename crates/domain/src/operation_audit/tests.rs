@@ -1023,3 +1023,28 @@ fn operation_audit_correlation_revalidates_the_shared_unchecked_uuid_decoder() {
         Err(OperationAuditError::InvalidLink)
     );
 }
+
+#[test]
+fn provider_current_summary_excludes_retired_balance_while_old_records_stay_readable() {
+    let old = serde_json::json!({"kind":"PROVIDER","is_enabled":true,"channel":"OPENAI","credential_changed":false,"balance_config_changed":true});
+    let parsed: AuditSummary = serde_json::from_value(old.clone()).unwrap();
+    assert!(OperationKind::ProviderUpdate.accepts_summary(&parsed));
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), old);
+    let current = AuditSummary::ProviderConfig {
+        is_enabled: Some(true),
+        channel: Some(crate::channel::ChannelType::Openai),
+        credential_changed: false,
+        name_changed: true,
+        config_changed: false,
+    };
+    assert!(OperationKind::ProviderUpdate.accepts_summary(&current));
+    assert!(!OperationKind::UserUpdate.accepts_summary(&current));
+    let mut value = serde_json::to_value(current).unwrap();
+    assert!(value.get("balance_config_changed").is_none());
+    value["balance_config_changed"] = serde_json::json!(false);
+    assert!(serde_json::from_value::<AuditSummary>(value).is_err());
+    assert_eq!(
+        OperationKind::ProviderUpdate.permission(),
+        crate::user::UserOperation::ProviderManagement
+    );
+}

@@ -31,8 +31,8 @@ test("Settings exposes one masked API Key selector and an explicit conflict reba
   assert.match(page, /SettingsModelDiagnosticsSection/);
   assert.match(section, /<Select v-if="canWrite" v-model="selected"/);
   assert.match(section, /key\.name/);
-  assert.match(section, /key\.key_prefix/);
-  assert.match(section, /key\.key_last4/);
+  assert.match(section, /key\.key_mask/);
+  assert.doesNotMatch(section, /key\.(?:key_prefix|key_last4)/);
   const state = await read("src/pages/settings/diagnosticSettingsState.ts");
   assert.match(state, /expected_revision: settings\.value\.revision/);
   assert.match(state, /MODEL_DIAGNOSTIC_SETTINGS_REVISION_CONFLICT/);

@@ -1,4 +1,4 @@
-//! Manager-only singleton User Key limit.
+//! Admin-only specialized User Key limit setting.
 
 use std::sync::Arc;
 
@@ -174,6 +174,30 @@ mod tests {
             .0,
             StatusCode::BAD_REQUEST
         );
+        let before = cyder_database::system_setting::SystemSettingRepository::get(
+            &database.runtime(),
+            cyder_domain::system_setting::SystemSettingKey::UserMaxKeysPerUser,
+        )
+        .await
+        .unwrap();
+        let (status, unchanged, _) = send(
+            &state,
+            Method::PUT,
+            Some(&access),
+            Some(json!({"expected_revision":0,"max_keys_per_user":5})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{unchanged}");
+        assert_eq!(unchanged["data"], initial["data"]);
+        assert_eq!(
+            cyder_database::system_setting::SystemSettingRepository::get(
+                &database.runtime(),
+                cyder_domain::system_setting::SystemSettingKey::UserMaxKeysPerUser,
+            )
+            .await
+            .unwrap(),
+            before
+        );
         let (status, updated, no_store) = send(
             &state,
             Method::PUT,
@@ -203,6 +227,33 @@ mod tests {
         assert_eq!(
             send(&state, Method::GET, Some(&access), None).await.1["data"]["max_keys_per_user"],
             3
+        );
+        database
+            .execute_batch(format!(
+                "UPDATE system_setting SET revision={} WHERE setting_key='user.max_keys_per_user'",
+                i64::MAX
+            ))
+            .await
+            .unwrap();
+        let (status, unchanged, _) = send(
+            &state,
+            Method::PUT,
+            Some(&access),
+            Some(json!({"expected_revision":i64::MAX,"max_keys_per_user":3})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{unchanged}");
+        assert_eq!(unchanged["data"]["revision"], i64::MAX);
+        assert_eq!(
+            send(
+                &state,
+                Method::PUT,
+                Some(&access),
+                Some(json!({"expected_revision":i64::MAX,"max_keys_per_user":4}))
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
         );
         database.runtime().close_and_drain().await;
     }

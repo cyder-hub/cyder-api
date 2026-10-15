@@ -31,7 +31,7 @@ async fn settings_contract(db: &TestDatabase) {
             username:"diagnostic_audit_owner".into(),nickname:"private-consumer".into(),
             currency:AccountCurrency::Usd,opening_balance:cyder_domain::credit::ManagerAmountMicros::try_new(0).unwrap(),
             password_verifier:"$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00".into(),
-            credential_epoch:uuid::Uuid::new_v4().to_string(),now_ms:1_800_000_000_000,now_sec:1_800_000_000,
+            credential_epoch:uuid::Uuid::new_v4().to_string(),now_ms:1_800_000_000_000,
         }).await.unwrap();
     let key = cyder_database::user::UserKeyRepository::issue(
         &rt,

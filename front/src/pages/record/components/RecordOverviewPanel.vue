@@ -17,6 +17,10 @@
           <Field :label="t('recordV2.requestId')" :value="record.request_id" mono />
           <Field :label="t('recordPage.table.model')" :value="record.requested_model_name" />
           <Field :label="t('recordPage.table.user')" :value="record.user_name" />
+          <Field :label="t('recordPage.detail.fields.apiKey')" :value="record.api_key_name" data-record-key-name />
+          <Field :label="t('recordPage.detail.fields.apiKeyMask')" :value="record.api_key_mask" mono data-record-key-mask />
+          <Field v-if="record.provider_name" :label="t('recordPage.detail.fields.provider')" :value="record.provider_name" data-record-provider-name />
+          <Field v-if="record.provider_credential_mask" :label="t('recordPage.detail.fields.providerCredentialMask')" :value="record.provider_credential_mask" mono data-record-provider-mask />
           <Field :label="t('recordPage.table.time')" :value="formatDate(record.received_at)" />
           <Field :label="t('recordPage.detail.fields.totalDuration')" :value="formatMilliseconds(record.total_duration_ms)" mono />
           <Field v-if="record.first_response_body_after_ms != null" :label="t('recordV2.firstResponseBody')" :value="formatMilliseconds(record.first_response_body_after_ms)" mono />

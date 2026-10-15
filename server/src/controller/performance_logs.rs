@@ -218,7 +218,6 @@ mod tests {
                         },
                         new_epoch: Uuid::new_v4().to_string(),
                         now_ms: now * 1000,
-                        now_sec: now,
                     },
                     role,
                 )

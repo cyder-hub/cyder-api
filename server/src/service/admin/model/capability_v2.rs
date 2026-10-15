@@ -76,7 +76,6 @@ impl CapabilityModelAdminService {
                 id: version_id,
                 model_id,
                 provider_id: input.provider_id,
-                version_no: 1,
                 public_name: input.public_name,
                 upstream_model_name: input.upstream_model_name,
                 is_enabled: input.is_enabled,

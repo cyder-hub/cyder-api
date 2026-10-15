@@ -548,3 +548,37 @@ fn sensitive_content_summary_exact_rule_and_payload_boundaries_are_closed() {
         Err(SummaryError::TooLarge)
     ));
 }
+
+#[test]
+fn phase1_sensitive_hit_only_retention_requires_observed_rules_and_policy() {
+    let no_hit = SensitiveContentSummaryV1::try_new(summary_input()).unwrap();
+    assert!(!no_hit.has_rule_hits());
+    let mut input = summary_input();
+    input.candidates = 1;
+    input.rules = vec![RuleSummary {
+        rule_id: RuleId::Preset(PresetId::PrivateKey),
+        action: RuleAction::Replace,
+        candidates: 1,
+        replacements: 0,
+    }];
+    assert!(
+        SensitiveContentSummaryV1::try_new(input.clone())
+            .unwrap()
+            .has_rule_hits()
+    );
+    input.policy_revision = None;
+    assert!(
+        !SensitiveContentSummaryV1::try_new(input.clone())
+            .unwrap()
+            .has_rule_hits()
+    );
+    input.policy_revision = Some(1);
+    input.status = EvaluationStatus::Disabled;
+    assert!(SensitiveContentSummaryV1::try_new(input).is_err());
+    let mut wrong = serde_json::to_value(no_hit).unwrap();
+    wrong["schema_version"] = json!(2);
+    assert!(matches!(
+        SensitiveContentSummaryV1::decode(&serde_json::to_string(&wrong).unwrap()),
+        Err(SummaryError::UnsupportedVersion)
+    ));
+}

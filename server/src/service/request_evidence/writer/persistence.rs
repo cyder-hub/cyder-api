@@ -76,6 +76,7 @@ impl TerminalPersistenceError {
         }
     }
 
+    #[cfg(test)]
     fn from_store_v20(error: TerminalStoreV20Error) -> Self {
         match error {
             TerminalStoreV20Error::Persistence(error) => Self::from_persistence(error),
@@ -93,6 +94,23 @@ impl TerminalPersistenceError {
         }
     }
 
+    fn from_store_v21(error: TerminalStoreV21Error) -> Self {
+        match error {
+            TerminalStoreV21Error::Persistence(error) => Self::from_persistence(error),
+            TerminalStoreV21Error::HistoricalShared(error) => Self::from_store_v19(error),
+            TerminalStoreV21Error::InvalidInput => Self {
+                category: EvidenceErrorCategory::Validation,
+                transient: false,
+            },
+            TerminalStoreV21Error::OwnerMismatch
+            | TerminalStoreV21Error::IdempotencyConflict
+            | TerminalStoreV21Error::InconsistentGraph
+            | TerminalStoreV21Error::CreditConflict => Self {
+                category: EvidenceErrorCategory::Invariant,
+                transient: false,
+            },
+        }
+    }
     fn from_persistence(error: cyder_database::error::PersistenceError) -> Self {
         use cyder_database::error::PersistenceError;
         match error {
@@ -253,6 +271,7 @@ impl RepositoryEvidencePersister {
                     Err(error) => Err(TerminalPersistenceError::from_store_v19(error)),
                 }
             }
+            #[cfg(test)]
             TerminalRequestInput::V20(value) => {
                 match TerminalStoreV20::persist(self.database.as_ref(), value.clone()).await {
                     Ok(cyder_database::terminal_v20::TerminalPersistOutcomeV20::Inserted) => {
@@ -267,16 +286,27 @@ impl RepositoryEvidencePersister {
                     Err(error) => Err(TerminalPersistenceError::from_store_v20(error)),
                 }
             }
+            TerminalRequestInput::V21(value) => {
+                match TerminalStoreV21::persist(self.database.as_ref(), value.clone()).await {
+                    Ok(cyder_database::terminal_v21::TerminalPersistOutcomeV21::Inserted) => {
+                        Ok(true)
+                    }
+                    Ok(cyder_database::terminal_v21::TerminalPersistOutcomeV21::Existing) => {
+                        Ok(false)
+                    }
+                    Err(TerminalStoreV21Error::IdempotencyConflict) => {
+                        return Ok(TerminalPersistOutcome::Conflict);
+                    }
+                    Err(error) => Err(TerminalPersistenceError::from_store_v21(error)),
+                }
+            }
         };
         match outcome {
             Ok(true) => {
-                if let TerminalRequestInput::V20(value) = input {
-                    let user_account = UserRepository::get(
-                        self.database.as_ref(),
-                        value.envelope.user_identity().user_id(),
-                    )
-                    .await
-                    .map_err(|_| TerminalPersistenceError {
+                if let Some(user_id) = input.user_id() {
+                    let user_account = UserRepository::get(self.database.as_ref(), user_id)
+                        .await
+                        .map_err(|_| TerminalPersistenceError {
                         category: EvidenceErrorCategory::Invariant,
                         transient: false,
                     })?;
@@ -287,7 +317,7 @@ impl RepositoryEvidencePersister {
                     });
                 }
                 #[cfg(not(test))]
-                unreachable!("V20 is the only production terminal input");
+                unreachable!("V21 is the only production terminal input");
                 #[cfg(test)]
                 let credit_account = match input
                     .request_record()

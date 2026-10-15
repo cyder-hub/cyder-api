@@ -48,7 +48,7 @@ const STRICT_PROXY_ALLOWED_FIELDS: &[&str] = &[
     "response_visibility",
     "operation",
     "resolution_namespace",
-    "logical_model_version_no",
+    "logical_model_version_id",
     "source_profile_type",
     "selection_reason",
     "failure_kind",

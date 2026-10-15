@@ -17,7 +17,9 @@ test("group, membership, and Key policy screens use dedicated CAS commands and c
     source("src/pages/settings/SettingsPage.vue"),
   ]);
   assert.match(api, /expected_revision: revision/);
-  assert.match(api, /expected_access_revision: accessRevision/);
+  assert.match(api, /request\.patch/);
+  assert.match(api, /add_group_ids: addGroupIds, remove_group_ids: removeGroupIds/);
+  assert.doesNotMatch(api, /expected_access_revision/);
   assert.match(policyApi, /"\/api\/admin\/user-key-policy"/);
   assert.match(page, /if \(!accepted \|\| !isCurrent\(\)\) return;/);
   assert.match(page, /disableDefaultImpact|deleteDefaultImpact/);

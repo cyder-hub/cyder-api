@@ -637,6 +637,31 @@ pub fn prepare_secrets_before_startup(
     config: &SecretEncryptionConfig,
     connection: &mut StartupDatabaseConnection,
 ) -> Result<SecretPreparationSummary, SecretPreparationError> {
+    #[cfg(test)]
+    {
+        prepare_secrets_in_transaction(config, connection, false)
+    }
+    #[cfg(not(test))]
+    {
+        prepare_secrets_in_transaction(config, connection)
+    }
+}
+
+/// Explicit archived fixtures without Provider credentials cannot supply a
+/// business revision. Verify the real empty set instead of inventing one.
+#[cfg(test)]
+fn prepare_empty_provider_fixture(
+    config: &SecretEncryptionConfig,
+    connection: &mut StartupDatabaseConnection,
+) -> Result<SecretPreparationSummary, SecretPreparationError> {
+    prepare_secrets_in_transaction(config, connection, true)
+}
+
+fn prepare_secrets_in_transaction(
+    config: &SecretEncryptionConfig,
+    connection: &mut StartupDatabaseConnection,
+    #[cfg(test)] empty_provider_fixture: bool,
+) -> Result<SecretPreparationSummary, SecretPreparationError> {
     let current_key = config
         .encryption_key()
         .cloned()
@@ -745,6 +770,14 @@ pub fn prepare_secrets_before_startup(
             previous_fingerprint.as_ref(),
         )?;
 
+        #[cfg(test)]
+        let provider_rows = if empty_provider_fixture {
+            transaction.verify_empty_provider_secret_fixture()?;
+            Vec::new()
+        } else {
+            transaction.load_provider_secrets()?
+        };
+        #[cfg(not(test))]
         let provider_rows = transaction.load_provider_secrets()?;
         let mut provider = SecretRotationSummary::default();
 
@@ -820,6 +853,7 @@ pub fn prepare_secrets_before_startup(
                 .rotate_provider_secret(ProviderSecretRotation {
                     id,
                     provider_id,
+                    expected_revision: row.revision,
                     expected: stored,
                     replacement: StoredProviderSecretEnvelope::new(
                         new_encrypted.to_stored_envelope(),
@@ -1071,9 +1105,44 @@ fn prepare_user_totp_in_transaction(
     previous_key: Option<&SecretEncryptionKey>,
     previous_fingerprint: Option<&KeyFingerprint>,
 ) -> Result<ManagerTotpPreparationSummary, StartupSecretTransactionError<SecretPreparationError>> {
-    let Some(row) = transaction.load_user_totp_secret()? else {
-        return Ok(ManagerTotpPreparationSummary::default());
-    };
+    let mut after_user_id = 0;
+    let mut summary = ManagerTotpPreparationSummary::default();
+    loop {
+        let rows = transaction.load_user_totp_secrets_after(after_user_id, 64)?;
+        if rows.is_empty() {
+            return Ok(summary);
+        }
+        for row in rows {
+            after_user_id = row.user_id;
+            let next = prepare_user_totp_row_in_transaction(
+                transaction,
+                row,
+                current_key,
+                current_fingerprint,
+                previous_key,
+                previous_fingerprint,
+            )?;
+            let priority = |state| match state {
+                ManagerTotpPreparationState::Disabled => 0,
+                ManagerTotpPreparationState::Current => 1,
+                ManagerTotpPreparationState::Rotated => 2,
+                ManagerTotpPreparationState::UnavailablePreserved => 3,
+            };
+            if priority(next.state) > priority(summary.state) {
+                summary = next;
+            }
+        }
+    }
+}
+
+fn prepare_user_totp_row_in_transaction(
+    transaction: &mut cyder_database::startup::StartupSecretStore<'_>,
+    row: StoredUserTotpSecret,
+    current_key: &SecretEncryptionKey,
+    current_fingerprint: &KeyFingerprint,
+    previous_key: Option<&SecretEncryptionKey>,
+    previous_fingerprint: Option<&KeyFingerprint>,
+) -> Result<ManagerTotpPreparationSummary, StartupSecretTransactionError<SecretPreparationError>> {
     let StoredUserTotpSecret {
         user_id,
         binding_version,

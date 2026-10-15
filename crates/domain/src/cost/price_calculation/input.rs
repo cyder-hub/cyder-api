@@ -165,6 +165,71 @@ impl SimulationUsage {
             .collect())
     }
 
+    pub fn normalized_quantities_v4(
+        &self,
+        scene: BillingScene,
+        profile: &crate::cost::rate_card::v4::PriceProfileV4,
+    ) -> Result<Vec<UsageQuantity>, SimulationUsageError> {
+        self.validate(scene)?;
+        let mut values = BTreeMap::new();
+        for quantity in &self.quantities {
+            let value = match &quantity.value {
+                SimulationQuantityValue::Known { quantity } => UsageQuantityValue::Known {
+                    quantity: decimal_quantity(quantity)?,
+                    source: UsageQuantitySource::ProviderReported,
+                },
+                SimulationQuantityValue::Unknown {} => UsageQuantityValue::Unknown {
+                    reason: UsageUnknownReason::NotObserved,
+                },
+            };
+            values.insert(quantity.key, value);
+        }
+        // Omitted billable selectors mean no use. The aggregate input remains
+        // absent so the calculator can derive its basis from cache partitions.
+        for item in std::iter::once(&profile.base)
+            .chain(&profile.tiers)
+            .flat_map(|band| &band.items)
+        {
+            if let PriceSelectorV2::Usage { key } = item.selector {
+                if key != TOKEN_INPUT_TOTAL {
+                    values.entry(key).or_insert(UsageQuantityValue::Known {
+                        quantity: 0,
+                        source: UsageQuantitySource::ProviderReported,
+                    });
+                }
+            }
+        }
+        // An entirely omitted input is explicitly zero, rather than an unknown tier basis.
+        if profile.tier_mode == crate::cost::rate_card::v4::TierModeV4::InputTotalTokens
+            && !values.keys().any(|key| {
+                key.measure == TOKEN_INPUT_TOTAL.measure
+                    && key.direction == TOKEN_INPUT_TOTAL.direction
+                    && key.modality == TOKEN_INPUT_TOTAL.modality
+                    && key.purpose == TOKEN_INPUT_TOTAL.purpose
+            })
+        {
+            values.insert(
+                TOKEN_INPUT_TOTAL,
+                UsageQuantityValue::Known {
+                    quantity: 0,
+                    source: UsageQuantitySource::ProviderReported,
+                },
+            );
+        }
+        Ok(values
+            .into_iter()
+            .map(|(key, value)| UsageQuantity {
+                key,
+                value,
+                accounting_role: if key == TOKEN_INPUT_TOTAL {
+                    UsageAccountingRole::Detail
+                } else {
+                    UsageAccountingRole::Chargeable
+                },
+            })
+            .collect())
+    }
+
     pub fn image_specs(&self) -> Result<Vec<Option<ImageSpec>>, SimulationUsageError> {
         self.images
             .iter()

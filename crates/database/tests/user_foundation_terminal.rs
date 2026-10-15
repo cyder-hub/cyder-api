@@ -9,13 +9,11 @@ mod transition;
 use baseline::accounting::snapshot::rows;
 use cyder_database::{
     TestDatabase,
-    api_key::ApiKeyIssuance,
-    catalog_v2::CatalogV2Repository,
+    catalog_v2::accounting_historical::SourceAccountingRepository as CatalogV2Repository,
     terminal_v19::{TerminalPersistOutcomeV19, TerminalRequestInputV19, TerminalStoreV19},
     terminal_v20::{
         TerminalPersistOutcomeV20, TerminalRequestInputV20, TerminalStoreV20, TerminalStoreV20Error,
     },
-    user::{CreateUserKeyInput, UserKeyRepository},
 };
 use cyder_domain::{
     credit::settlement_v3::{CreditSettlementAccountV3, TerminalCreditSettlementDraftV3},
@@ -265,30 +263,28 @@ async fn assert_terminal_v20(database: &TestDatabase) {
         ["0"]
     );
 
-    let issuance = ApiKeyIssuance::new(
-        database.runtime().id_generator().generate_id(),
-        "cyder-shared-wallet-child",
-        None,
+    // This suite is pinned to User-foundation Source20. Keep the real historical
+    // Root/version/credential relationship here; Current Key issuance is covered
+    // by phase1_keys and cannot write the deliberately old schema.
+    let child_id = database.runtime().id_generator().generate_id();
+    database.execute_batch(format!("BEGIN;
+INSERT INTO api_key(id,user_id,current_version_id,current_name,description,revision,deleted_at,created_at,updated_at) VALUES({child_id},{owner},{child_id},'shared_wallet_child',NULL,0,NULL,1,1);
+INSERT INTO api_key_version(id,api_key_id,version_no,name,is_enabled,expires_at,default_action,rate_limit_rpm,max_concurrent_requests,quota_daily_requests,quota_daily_tokens,quota_monthly_tokens,created_at) VALUES({child_id},{child_id},1,'shared_wallet_child',TRUE,NULL,'DENY',NULL,NULL,NULL,NULL,NULL,1);
+INSERT INTO api_key_credential(id,api_key_id,api_key_hash,key_prefix,key_last4,created_at,revoked_at) VALUES({child_id},{child_id},'{hash}','cyder-sh','hild',1,NULL);
+COMMIT;", owner=caller.user_id(), hash={ use sha2::Digest; format!("{:x}",sha2::Sha256::digest(b"cyder-shared-wallet-child")) })).await.unwrap();
+    assert_eq!(
+        rows(
+            database,
+            &format!(
+                "SELECT CAST(a.id AS TEXT) AS value FROM credit_account a JOIN api_key k ON k.user_id=a.user_id WHERE k.id={child_id}"
+            )
+        ),
+        ["70"]
     );
-    let child = UserKeyRepository::issue(
-        database.runtime().as_ref(),
-        CreateUserKeyInput {
-            user_id: caller.user_id(),
-            name: "shared_wallet_child".into(),
-            description: None,
-            is_enabled: true,
-            expires_at: None,
-            created_at: 1,
-        },
-        &issuance,
-    )
-    .await
-    .unwrap();
-    assert_eq!(child.account_id, 70);
     let mut child_graph = transition::v19::input(source, &profile, 2004);
     let old = &child_graph.envelope;
     let mut record = old.request_record().clone();
-    record.api_key_id = child.id;
+    record.api_key_id = child_id;
     record
         .execution
         .as_mut()
@@ -296,14 +292,14 @@ async fn assert_terminal_v20(database: &TestDatabase) {
         .credit
         .as_mut()
         .unwrap()
-        .api_key_id = child.id;
+        .api_key_id = child_id;
     let context = old.rating_context().unwrap().clone();
     let cost = old.cost_fact().unwrap().clone();
     let settlement = TerminalCreditSettlementDraftV3::from_cost_fact(
         &cost,
         &context,
         Some(CreditSettlementAccountV3 {
-            api_key_id: child.id,
+            api_key_id: child_id,
             credit_account_id: 70,
             account_currency: cyder_domain::credit::AccountCurrency::Usd,
         }),
@@ -319,8 +315,8 @@ async fn assert_terminal_v20(database: &TestDatabase) {
         artifact_initial_manifests: vec![],
     })
     .unwrap();
-    child_graph.api_key_version_id = child.current_version_id;
-    child_graph.api_key_credential_id = child.credential_id;
+    child_graph.api_key_version_id = child_id;
+    child_graph.api_key_credential_id = child_id;
     assert_eq!(
         TerminalStoreV20::persist(
             database.runtime().as_ref(),
@@ -335,7 +331,7 @@ async fn assert_terminal_v20(database: &TestDatabase) {
             database,
             "SELECT CAST(s.api_key_id AS TEXT)||':'||CAST(s.credit_account_id AS TEXT)||':'||CAST(r.user_id AS TEXT) AS value FROM credit_settlement s JOIN request_record r ON r.record_id=s.request_record_id WHERE s.request_record_id=2004"
         ),
-        [format!("{}:70:{}", child.id, child.user_id)]
+        [format!("{}:70:{}", child_id, caller.user_id())]
     );
     let mut streaming = transition::v19::input(source, &profile, 2005);
     streaming.actual_response_mode = "STREAMING".into();

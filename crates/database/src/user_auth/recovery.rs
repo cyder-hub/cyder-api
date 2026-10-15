@@ -72,7 +72,7 @@ impl UserRecoveryRepository {
         expected_epoch: &str,
         code_id: &str,
         expected_verifier: &str,
-        now_sec: i64,
+        now_ms: i64,
     ) -> Result<usize, UserRecoveryRepositoryError> {
         Self::consume_inner(
             database,
@@ -80,7 +80,7 @@ impl UserRecoveryRepository {
             expected_epoch,
             code_id,
             expected_verifier,
-            now_sec,
+            now_ms,
             RecoveryFailurePoint::None,
             SelfSecurityAudit::HistoricalFixture,
         )
@@ -94,7 +94,7 @@ impl UserRecoveryRepository {
         expected_epoch: &str,
         code_id: &str,
         expected_verifier: &str,
-        now_sec: i64,
+        now_ms: i64,
         failure: RecoveryFailurePoint,
     ) -> Result<usize, UserRecoveryRepositoryError> {
         Self::consume_inner(
@@ -103,7 +103,7 @@ impl UserRecoveryRepository {
             expected_epoch,
             code_id,
             expected_verifier,
-            now_sec,
+            now_ms,
             failure,
             SelfSecurityAudit::HistoricalFixture,
         )
@@ -116,7 +116,7 @@ impl UserRecoveryRepository {
         expected_epoch: &str,
         code_id: &str,
         expected_verifier: &str,
-        now_sec: i64,
+        now_ms: i64,
         source: SelfSecurityAudit,
     ) -> Result<usize, UserRecoveryRepositoryError> {
         Self::consume_inner(
@@ -125,7 +125,7 @@ impl UserRecoveryRepository {
             expected_epoch,
             code_id,
             expected_verifier,
-            now_sec,
+            now_ms,
             RecoveryFailurePoint::None,
             source,
         )
@@ -138,14 +138,14 @@ impl UserRecoveryRepository {
         expected_epoch: &str,
         code_id: &str,
         expected_verifier: &str,
-        now_sec: i64,
+        now_ms: i64,
         failure: RecoveryFailurePoint,
         source: SelfSecurityAudit,
     ) -> Result<usize, UserRecoveryRepositoryError> {
         if user_id <= 0
-            || now_sec < 0
+            || now_ms < 0
             || validate_manager_credential_epoch(expected_epoch).is_err()
-            || validate_manager_recovery_code_record(code_id, expected_verifier, now_sec).is_err()
+            || validate_manager_recovery_code_record(code_id, expected_verifier, now_ms).is_err()
         {
             return Err(UserRecoveryRepositoryError::InvalidInput);
         }
@@ -178,7 +178,7 @@ impl UserRecoveryRepository {
                 if failure==RecoveryFailurePoint::AfterCodeDelete { return Err(UserRecoveryRepositoryError::InjectedFailure); }
                 let revoked=diesel_async::RunQueryDsl::execute(
                     diesel::sql_query("UPDATE user_auth_session SET revoked_at=CASE WHEN created_at>$1 THEN created_at ELSE $1 END,revoked_reason='totp-recovery' WHERE user_id=$2 AND revoked_at IS NULL")
-                        .bind::<BigInt,_>(now_sec).bind::<BigInt,_>(user_id), &mut *conn,
+                        .bind::<BigInt,_>(now_ms).bind::<BigInt,_>(user_id), &mut *conn,
                 ).await?;
                 if failure==RecoveryFailurePoint::AfterSessionRevoke { return Err(UserRecoveryRepositoryError::InjectedFailure); }
                 let role = UserRole::from_str(&owner.role).map_err(|_| UserRecoveryRepositoryError::StateConflict)?;

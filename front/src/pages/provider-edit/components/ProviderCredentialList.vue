@@ -384,12 +384,13 @@ import {
   Trash2,
 } from "lucide-vue-next";
 
-import { mapProviderCredentialSummary, providerCommittedReceipt } from "../composables/providerEditState";
+import { applyProviderCredentialSummary, createProviderCredentialRequestScope, isProviderCredentialRevisionConflict, mapProviderCredentialSummary, providerCommittedReceipt } from "../composables/providerEditState";
 import { useProviderCredentialSecretState } from "../composables/useProviderCredentialSecretState";
 import type { EditingProviderData, LocalProviderCredentialItem, QuickDiagnosticDisplay } from "../types";
 import DiagnosticStatusButton from "./DiagnosticStatusButton.vue";
 
 const { t: $t } = useI18n();
+import { currentAccountGeneration, onAccountScopeChange } from "@/services/accountScope";
 const authStore = useAuthStore();
 const providerBalanceStore = useProviderBalanceStore();
 const editingData = defineModel<EditingProviderData>("editingData", { required: true });
@@ -402,6 +403,7 @@ const emit = defineEmits<{
   (event: "checkAll"): void;
 }>();
 
+const requestScope = createProviderCredentialRequestScope(() => editingData.value.id, currentAccountGeneration);
 const secretDialogOpen = ref(false);
 const secretState = useProviderCredentialSecretState();
 const secretInput = secretState.draftSecret;
@@ -409,6 +411,7 @@ const revealedSecret = secretState.revealedSecret;
 const createDescription = ref("");
 const metadataDialogOpen = ref(false);
 const metadataKeyId = ref<number | null>(null);
+const metadataExpectedRevision = ref<number | null>(null);
 const metadataDescription = ref("");
 const metadataEnabled = ref(true);
 const isBusy = ref(false);
@@ -417,7 +420,7 @@ const revealTargetKey = ref<LocalProviderCredentialItem | null>(null);
 const isRevealBusy = ref(false);
 
 const keyMask = (key: LocalProviderCredentialItem) =>
-  `${key.key_prefix}••••${key.key_last4}`;
+  key.key_mask;
 
 const clearSecretState = () => {
   secretState.clearDialog();
@@ -452,23 +455,11 @@ const validateSecret = (): boolean => {
   return true;
 };
 
-const replaceLocalSummary = (summary: Awaited<ReturnType<typeof providerService.updateProviderCredential>>) => {
-  const next = mapProviderCredentialSummary(summary);
-  if (!next) return;
-  const index = editingData.value.provider_credentials.findIndex((key) => key.id === next.id);
-  const previous = editingData.value.provider_credentials[index];
-  if (index >= 0) {
-    next.checkStatus = previous.checkStatus;
-    next.checkMessage = previous.checkMessage;
-    editingData.value.provider_credentials.splice(index, 1, next);
-  } else {
-    editingData.value.provider_credentials.push(next);
-  }
-};
-
-const refreshProviderKeys = async () => {
-  if (!editingData.value.id) return;
-  const summaries = await providerService.getProviderCredentials(editingData.value.id);
+const refreshProviderKeys = async (current: () => boolean) => {
+  const providerId = editingData.value.id;
+  if (!providerId || !current()) return;
+  const summaries = await providerService.getProviderCredentials(providerId);
+  if (!current()) return;
   editingData.value.provider_credentials = summaries
     .map(mapProviderCredentialSummary)
     .filter((key): key is LocalProviderCredentialItem => key !== null);
@@ -479,9 +470,15 @@ const invalidateProviderBalance = () => {
   if (providerId) providerBalanceStore.invalidateProvider(providerId);
 };
 
-const recoverAfterMutationFailure = async (error: unknown) => {
+const recoverAfterMutationFailure = async (error: unknown, current: () => boolean) => {
+  if (!current()) return;
   invalidateProviderBalance();
-  const refreshed = await refreshProviderKeys().then(() => true, () => false);
+  const refreshed = await refreshProviderKeys(current).then(() => true, () => false);
+  if (!current()) return;
+  if (isProviderCredentialRevisionConflict(error)) {
+    toastController.warn($t(refreshed ? "providerEditPage.credentials.revisionConflict" : "providerEditPage.credentials.conflictReadFailed"));
+    return;
+  }
   const committed = providerCommittedReceipt(error);
   if (committed?.resource_kind === "provider_credential") {
     closeSecretDialog();
@@ -499,50 +496,45 @@ const recoverAfterMutationFailure = async (error: unknown) => {
 
 const handleSecretSubmit = async () => {
   const providerId = editingData.value.id;
-  if (!providerId || !validateSecret() || isBusy.value) return;
+  if (!providerId || !validateSecret() || isBusy.value || busyKeyId.value !== null) return;
+  const current = requestScope.capture();
   isBusy.value = true;
   try {
-    replaceLocalSummary(
-      await providerService.createProviderCredential(providerId, {
+    const result = await providerService.createProviderCredential(providerId, {
         api_key: secretInput.value,
         description: createDescription.value.trim() || null,
-      }),
-    );
+      });
+    if (!current()) return;
+    applyProviderCredentialSummary(editingData.value, result, true);
     invalidateProviderBalance();
     toastController.success($t("providerEditPage.credentials.mutationSuccess"));
     closeSecretDialog();
   } catch (error) {
-    await recoverAfterMutationFailure(error);
+    await recoverAfterMutationFailure(error, current);
   } finally {
-    secretInput.value = "";
-    isBusy.value = false;
+    if (current()) { secretInput.value = ""; isBusy.value = false; }
   }
 };
 
 const performReveal = async (key: LocalProviderCredentialItem) => {
-  if (!editingData.value.id || !key || isRevealBusy.value) return;
+  const providerId = editingData.value.id;
+  if (!providerId || !key || isRevealBusy.value) return;
+  const current = requestScope.capture();
   isRevealBusy.value = true;
   busyKeyId.value = key.id;
   try {
-    secretState.setRevealed(
-      await runWithSecretGovernanceReauth((ticket) =>
-        providerService.revealProviderCredential(
-          editingData.value.id as number,
-          key.id,
-          ticket,
-        ),
-      ),
-    );
+    const result = await runWithSecretGovernanceReauth((ticket) =>
+      providerService.revealProviderCredential(providerId, key.id, ticket));
+    if (!current() || revealTargetKey.value?.id !== key.id) return;
+    secretState.setRevealed(result);
     revealTargetKey.value = null;
   } catch (error) {
-    if (isManagerReauthCancelled(error)) return;
-    const fallback = $t("providerEditPage.credentials.revealFailed", {
+    if (!current() || isManagerReauthCancelled(error)) return;
+    toastController.error($t("providerEditPage.credentials.revealFailed", {
       error: (error as Error).message || $t("common.unknownError"),
-    });
-    toastController.error(fallback);
+    }));
   } finally {
-    isRevealBusy.value = false;
-    busyKeyId.value = null;
+    if (current()) { isRevealBusy.value = false; busyKeyId.value = null; }
   }
 };
 
@@ -557,7 +549,9 @@ const handleReveal = async () => {
 };
 
 const openMetadataDialog = (key: LocalProviderCredentialItem) => {
+  if (isBusy.value || busyKeyId.value !== null) return;
   metadataKeyId.value = key.id;
+  metadataExpectedRevision.value = key.revision;
   metadataDescription.value = key.description ?? "";
   metadataEnabled.value = key.is_enabled;
   metadataDialogOpen.value = true;
@@ -567,72 +561,84 @@ const closeMetadataDialog = () => {
   metadataDialogOpen.value = false;
   metadataDescription.value = "";
   metadataKeyId.value = null;
+  metadataExpectedRevision.value = null;
 };
 const handleMetadataDialogOpen = (open: boolean) => {
   if (!open) closeMetadataDialog();
 };
 
-const updateMetadata = async (keyId: number, description: string | null, enabled: boolean) => {
+const updateMetadata = async (keyId: number, description: string | null, enabled: boolean, expectedRevision: number) => {
   const providerId = editingData.value.id;
-  if (!providerId) return;
+  if (!providerId || busyKeyId.value !== null) return;
+  const current = requestScope.capture();
   busyKeyId.value = keyId;
   try {
-    replaceLocalSummary(
-      await providerService.updateProviderCredential(providerId, keyId, {
-        description,
-        is_enabled: enabled,
-      }),
-    );
+    const result = await providerService.updateProviderCredential(providerId, keyId, {
+      expected_revision: expectedRevision,
+      description,
+      is_enabled: enabled,
+    });
+    if (!current()) return;
+    applyProviderCredentialSummary(editingData.value, result);
     invalidateProviderBalance();
     toastController.success($t("providerEditPage.credentials.mutationSuccess"));
   } catch (error) {
-    await recoverAfterMutationFailure(error);
+    await recoverAfterMutationFailure(error, current);
   } finally {
-    busyKeyId.value = null;
+    if (current()) busyKeyId.value = null;
   }
 };
 
 const handleMetadataSubmit = async () => {
-  if (metadataKeyId.value === null || isBusy.value) return;
+  if (metadataKeyId.value === null || metadataExpectedRevision.value === null || isBusy.value) return;
+  const current = requestScope.capture();
   isBusy.value = true;
   await updateMetadata(
     metadataKeyId.value,
     metadataDescription.value.trim() || null,
     metadataEnabled.value,
+    metadataExpectedRevision.value,
   );
+  if (!current()) return;
   isBusy.value = false;
   closeMetadataDialog();
 };
 
 const handleToggle = async (key: LocalProviderCredentialItem) => {
-  await updateMetadata(key.id, key.description, !key.is_enabled);
+  await updateMetadata(key.id, key.description, !key.is_enabled, key.revision);
 };
 
 const handleDelete = async (key: LocalProviderCredentialItem) => {
   const providerId = editingData.value.id;
-  if (!providerId) return;
+  if (!providerId || busyKeyId.value !== null || isBusy.value) return;
+  const current = requestScope.capture();
   busyKeyId.value = key.id;
   try {
-    await providerService.deleteProviderCredential(providerId, key.id);
+    await providerService.deleteProviderCredential(providerId, key.id, key.revision);
+    if (!current()) return;
     editingData.value.provider_credentials = editingData.value.provider_credentials.filter(
       (item) => item.id !== key.id,
     );
     invalidateProviderBalance();
     toastController.success($t("providerEditPage.alert.apiKeyDeleteSuccess"));
   } catch (error) {
-    await recoverAfterMutationFailure(error);
+    await recoverAfterMutationFailure(error, current);
   } finally {
-    busyKeyId.value = null;
+    if (current()) busyKeyId.value = null;
   }
 };
 
 watch(
   () => editingData.value.id,
   () => {
+    requestScope.invalidate();
+    busyKeyId.value = null; isBusy.value = false; isRevealBusy.value = false;
+    closeMetadataDialog();
     clearReveal();
     secretState.providerChanged();
     clearSecretState();
   },
+  { flush: "sync" },
 );
 watch(
   () => authStore.lifecycle,
@@ -644,7 +650,9 @@ watch(
     }
   },
 );
+const stopScope = onAccountScopeChange(() => { requestScope.invalidate(); closeMetadataDialog(); clearReveal(); clearSecretState(); });
 onBeforeUnmount(() => {
+  stopScope(); requestScope.invalidate();
   clearReveal();
   secretState.leaveRoute();
   clearSecretState();

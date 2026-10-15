@@ -1,7 +1,7 @@
 use cyder_database::{
     TestDatabase,
     catalog_v2::{CatalogV2PersistenceError, CatalogV2Repository},
-    pricing_schedule::{PricingSchedulePersistenceError, PricingScheduleRepository},
+    pricing_schedule::{PricingSchedulePersistenceError, historical::PricingScheduleRepository},
 };
 use cyder_domain::{
     cost::{

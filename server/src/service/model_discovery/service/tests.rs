@@ -134,7 +134,7 @@ pub(crate) async fn fixture(
     channel: ChannelType,
     root: &str,
 ) -> (TestDatabase, Arc<AppState>, i64, i64) {
-    let db = TestDatabase::new_sqlite_default(name).await;
+    let db = TestDatabase::new_sqlite_phase1_for_test(name, 1_700_000_000_000).await;
     let state = create_test_app_state(db.clone()).await;
     let known = KnownApiRootConfig {
         base_url_override: Some(root.to_owned()),
@@ -148,19 +148,24 @@ pub(crate) async fn fixture(
         ChannelType::Clinepass => ChannelConfig::Clinepass(known),
         _ => panic!("fixture channel must be explicitly supported"),
     };
-    let provider = state
-        .admin()
-        .provider
-        .create_provider(ProviderUpsertInput {
+    let provider_id = state.database().id_generator().generate_id();
+    let provider = cyder_database::provider::ProviderRepository::create(
+        state.database(),
+        &cyder_database::provider::NewProvider {
+            id: provider_id,
+            provider_key: "directory".into(),
             name: "Directory".into(),
-            key: "directory".into(),
             is_enabled: true,
+            created_at: 1_700_000_000_000,
+            updated_at: 1_700_000_000_000,
             credential_selection_mode: ProviderApiKeyMode::Queue,
             channel_type: channel,
+            config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config,
-        })
-        .await
-        .unwrap();
+        },
+    )
+    .await
+    .unwrap();
     let credential = state
         .admin()
         .provider
@@ -174,6 +179,74 @@ pub(crate) async fn fixture(
         .await
         .unwrap();
     (db, state, provider.id, credential.id)
+}
+
+// Discovery reads saved configuration; full management creation/profile publication is tested separately.
+async fn directory_provider(
+    state: &Arc<AppState>,
+    input: ProviderUpsertInput,
+) -> cyder_domain::provider::ProviderAggregate {
+    let now = 1_700_000_000_000;
+    cyder_database::provider::ProviderRepository::create(
+        state.database(),
+        &cyder_database::provider::NewProvider {
+            id: state.database().id_generator().generate_id(),
+            provider_key: input.key,
+            name: input.name,
+            is_enabled: input.is_enabled,
+            created_at: now,
+            updated_at: now,
+            credential_selection_mode: input.credential_selection_mode,
+            channel_type: input.channel_type,
+            config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
+            channel_config: input.channel_config,
+        },
+    )
+    .await
+    .unwrap()
+}
+async fn directory_model(
+    state: &Arc<AppState>,
+    input: crate::service::admin::model::CreateModelInput,
+) -> cyder_domain::model::VersionedCapabilityModel {
+    use cyder_domain::model::{
+        CapabilityModelRoot, CapabilityModelVersion, VersionedCapabilityModel,
+    };
+    assert!(
+        input.billing_profiles.is_empty(),
+        "directory fixture requires model configuration inputs only"
+    );
+    let now = 1_700_000_000_000;
+    let id = state.database().id_generator().generate_id();
+    let version = state.database().id_generator().generate_id();
+    let model = VersionedCapabilityModel {
+        root: CapabilityModelRoot {
+            id,
+            provider_id: input.provider_id,
+            current_version_id: version,
+            current_public_name: input.public_name.clone(),
+            revision: 0,
+            deleted_at: None,
+            created_at: now,
+            updated_at: now,
+        },
+        current: CapabilityModelVersion {
+            id: version,
+            model_id: id,
+            provider_id: input.provider_id,
+            public_name: input.public_name,
+            upstream_model_name: input.upstream_model_name,
+            is_enabled: input.is_enabled,
+            direct_access_enabled: input.direct_access_enabled,
+            capabilities: input.capabilities,
+            default_image_tool_model_id: input.default_image_tool_model_id,
+            created_at: now,
+        },
+    };
+    CatalogV2Repository::insert_model(state.database(), model.clone())
+        .await
+        .unwrap();
+    model
 }
 
 fn client() -> reqwest::Client {
@@ -229,10 +302,9 @@ async fn saved_read_matches_disabled_models_and_conflicts_without_generation_or_
         &mock.root,
     )
     .await;
-    let existing = state
-        .admin()
-        .model
-        .create_model(CreateModelInput {
+    let existing = directory_model(
+        &state,
+        CreateModelInput {
             provider_id: provider,
             public_name: "conflict".into(),
             upstream_model_name: "org/Upstream-V1".into(),
@@ -241,13 +313,12 @@ async fn saved_read_matches_disabled_models_and_conflicts_without_generation_or_
             capabilities: ModelCapabilitySet::from_array([ModelCapability::Conversation]),
             default_image_tool_model_id: None,
             billing_profiles: vec![],
-        })
-        .await
-        .unwrap();
-    let deleted = state
-        .admin()
-        .model
-        .create_model(CreateModelInput {
+        },
+    )
+    .await;
+    let deleted = directory_model(
+        &state,
+        CreateModelInput {
             provider_id: provider,
             public_name: "deleted".into(),
             upstream_model_name: "deleted".into(),
@@ -256,19 +327,20 @@ async fn saved_read_matches_disabled_models_and_conflicts_without_generation_or_
             capabilities: ModelCapabilitySet::from_array([ModelCapability::Conversation]),
             default_image_tool_model_id: None,
             billing_profiles: vec![],
-        })
-        .await
-        .unwrap();
-    state
-        .admin()
-        .model
-        .delete_model(deleted.id, deleted.revision)
-        .await
-        .unwrap();
-    let other = state
-        .admin()
-        .provider
-        .create_provider(ProviderUpsertInput {
+        },
+    )
+    .await;
+    CatalogV2Repository::delete_model(
+        state.database(),
+        deleted.root.id,
+        deleted.root.revision,
+        1_700_000_000_001,
+    )
+    .await
+    .unwrap();
+    let other = directory_provider(
+        &state,
+        ProviderUpsertInput {
             name: "Other".into(),
             key: "other".into(),
             is_enabled: true,
@@ -278,13 +350,12 @@ async fn saved_read_matches_disabled_models_and_conflicts_without_generation_or_
                 base_url_override: Some(mock.root.clone()),
                 ..KnownApiRootConfig::default()
             }),
-        })
-        .await
-        .unwrap();
-    state
-        .admin()
-        .model
-        .create_model(CreateModelInput {
+        },
+    )
+    .await;
+    directory_model(
+        &state,
+        CreateModelInput {
             provider_id: other.id,
             public_name: "new".into(),
             upstream_model_name: "new".into(),
@@ -293,14 +364,16 @@ async fn saved_read_matches_disabled_models_and_conflicts_without_generation_or_
             capabilities: ModelCapabilitySet::from_array([ModelCapability::Conversation]),
             default_image_tool_model_id: None,
             billing_profiles: vec![],
-        })
-        .await
-        .unwrap();
+        },
+    )
+    .await;
     for table in [
         "provider",
         "provider_version",
         "model",
         "model_version",
+        "model_version_capability",
+        "logical_model_version_capability",
         "model_billing_profile",
         "model_billing_profile_version",
         "request_record",
@@ -337,7 +410,7 @@ async fn saved_read_matches_disabled_models_and_conflicts_without_generation_or_
         .collect();
     assert_eq!(
         by_id["org/Upstream-V1"].existing_model_id,
-        Some(existing.id)
+        Some(existing.root.id)
     );
     assert!(by_id["conflict"].public_name_conflict);
     assert_eq!(by_id[" new "].issue, Some(DirectoryEntryIssue::InvalidName));
@@ -663,10 +736,9 @@ async fn public_cline_directory_requires_saved_selection_but_never_decrypts_or_s
         assert!(!requests[0].1.contains_key(name));
     }
     drop(requests);
-    let other = state
-        .admin()
-        .provider
-        .create_provider(ProviderUpsertInput {
+    let other = directory_provider(
+        &state,
+        ProviderUpsertInput {
             name: "Other directory".into(),
             key: "other-directory".into(),
             is_enabled: true,
@@ -680,9 +752,9 @@ async fn public_cline_directory_requires_saved_selection_but_never_decrypts_or_s
                 .unwrap()
                 .channel_config
                 .clone(),
-        })
-        .await
-        .unwrap();
+        },
+    )
+    .await;
     assert!(matches!(
         discover(
             &state,
@@ -701,6 +773,7 @@ async fn public_cline_directory_requires_saved_selection_but_never_decrypts_or_s
             provider,
             credential,
             UpdateProviderCredentialInput {
+                expected_revision: 1,
                 description: None,
                 is_enabled: false,
             },
@@ -730,6 +803,12 @@ async fn public_cline_directory_requires_saved_selection_but_never_decrypts_or_s
         Err(DiscoveryError::NotFound)
     ));
     assert_eq!(mock.context.calls.load(Ordering::SeqCst), 1);
+    let metadata = state
+        .admin()
+        .provider
+        .get_provider_credential(provider, credential)
+        .await
+        .unwrap();
     state
         .admin()
         .provider
@@ -737,36 +816,35 @@ async fn public_cline_directory_requires_saved_selection_but_never_decrypts_or_s
             provider,
             credential,
             UpdateProviderCredentialInput {
+                expected_revision: metadata.revision,
                 description: None,
                 is_enabled: true,
             },
         )
         .await
         .unwrap();
-    state
-        .admin()
-        .provider
-        .update_provider(
-            provider,
-            crate::service::admin::provider::ProviderUpdateInput {
-                expected_revision: 0,
-                name: "Changed credential contract".into(),
-                is_enabled: true,
-                credential_selection_mode: ProviderApiKeyMode::Queue,
-                channel_type: ChannelType::VertexAi,
-                channel_config: ChannelConfig::VertexAi(
-                    cyder_domain::channel::VertexChannelConfig {
-                        project: "saved-project".into(),
-                        location: "us-central1".into(),
-                        use_proxy: false,
-                        generation_api_policy: GenerationApiPolicy::initial(ChannelType::VertexAi),
-                    },
-                ),
-                balance_query_config: None,
-            },
-        )
-        .await
-        .unwrap();
+    cyder_database::provider::ProviderVersionedRepository::update_provider(
+        state.database(),
+        provider,
+        0,
+        state.database().id_generator().generate_id(),
+        1_700_000_000_001,
+        cyder_domain::provider::ProviderVersionDraft {
+            name: "Changed credential contract".into(),
+            is_enabled: true,
+            credential_selection_mode: ProviderApiKeyMode::Queue,
+            channel_type: ChannelType::VertexAi,
+            config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
+            channel_config: ChannelConfig::VertexAi(cyder_domain::channel::VertexChannelConfig {
+                project: "saved-project".into(),
+                location: "us-central1".into(),
+                use_proxy: false,
+                generation_api_policy: GenerationApiPolicy::initial(ChannelType::VertexAi),
+            }),
+        },
+    )
+    .await
+    .unwrap();
     assert!(matches!(
         discover(
             &state,
@@ -784,7 +862,6 @@ async fn public_cline_directory_requires_saved_selection_but_never_decrypts_or_s
 
 #[tokio::test]
 async fn provider_revision_changes_during_http_make_the_result_incomplete() {
-    use crate::service::admin::provider::ProviderUpdateInput;
     let mut page = MockPage::json(json!({"data":[{"id":"one"}]}));
     page.delay = Duration::from_millis(150);
     let mock = mock(vec![page]).await;
@@ -813,23 +890,23 @@ async fn provider_revision_changes_during_http_make_the_result_incomplete() {
     .await
     .unwrap();
     let current = state.admin().provider.get_provider(provider).await.unwrap();
-    state
-        .admin()
-        .provider
-        .update_provider(
-            provider,
-            ProviderUpdateInput {
-                expected_revision: current.revision,
-                name: "Changed while reading".into(),
-                is_enabled: current.is_enabled,
-                credential_selection_mode: current.credential_selection_mode.clone(),
-                channel_type: current.channel_type,
-                channel_config: current.channel_config.clone(),
-                balance_query_config: None,
-            },
-        )
-        .await
-        .unwrap();
+    cyder_database::provider::ProviderVersionedRepository::update_provider(
+        state.database(),
+        provider,
+        current.revision,
+        state.database().id_generator().generate_id(),
+        current.updated_at + 1,
+        cyder_domain::provider::ProviderVersionDraft {
+            name: "Changed while reading".into(),
+            is_enabled: current.is_enabled,
+            credential_selection_mode: current.credential_selection_mode.clone(),
+            channel_type: current.channel_type,
+            config_structure_version: current.config_structure_version,
+            channel_config: current.channel_config.clone(),
+        },
+    )
+    .await
+    .unwrap();
     let result = read.await.unwrap().unwrap();
     assert_eq!(result.provider_revision, 0);
     assert_eq!(result.completeness, DirectoryCompleteness::Incomplete);

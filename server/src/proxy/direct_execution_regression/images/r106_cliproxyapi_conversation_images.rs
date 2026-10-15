@@ -65,7 +65,7 @@ async fn cli_gemini_native_conversation_persists_final_and_thought_without_secon
         "/v1beta/models/upstream-image-model:generateContent"
     );
     fixture
-        .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     let images = persisted_image_results(&fixture, &request_id).await;
     assert_eq!(images.len(), 2);
@@ -128,7 +128,7 @@ async fn cli_gemini_native_stream_promotes_preview_once_and_preserves_thought_cl
     );
     assert_eq!(requests[0].query.as_deref(), Some("alt=sse"));
     fixture
-        .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     let images = persisted_image_results(&fixture, &request_id).await;
     assert_eq!(images.len(), 2);
@@ -192,7 +192,7 @@ async fn cli_responses_hosted_tool_freezes_and_rewrites_the_same_provider_model(
     assert_eq!(wire["tools"][0]["model"], "upstream-image-tool");
 
     fixture
-        .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     let images = persisted_image_results(&fixture, &request_id).await;
     assert_eq!(images.len(), 1);
@@ -303,7 +303,7 @@ async fn cli_responses_stream_records_preview_and_one_deduplicated_final_compone
     );
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     let images = persisted_image_results(&fixture, &request_id).await;
     assert_eq!(images.len(), 2);
@@ -365,7 +365,7 @@ async fn cli_responses_failed_tool_stream_persists_partial_preview_without_final
     assert!(String::from_utf8_lossy(&bytes).contains("response.failed"));
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v20(&request_id, "CONVERSATION", "ERROR", true)
+        .assert_v21(&request_id, "CONVERSATION", "ERROR", true)
         .await;
     let images = persisted_image_results(&fixture, &request_id).await;
     assert_eq!(images.len(), 1);
@@ -402,7 +402,7 @@ async fn cli_conversation_image_capability_default_and_tool_acl_fail_before_disp
     assert!(consume(response).await.0.is_client_error());
     assert!(upstream.requests().await.is_empty());
     missing_capability
-        .assert_v20(&request_id, "CONVERSATION", "ERROR", false)
+        .assert_v21(&request_id, "CONVERSATION", "ERROR", false)
         .await;
     missing_capability.close().await;
 
@@ -422,7 +422,7 @@ async fn cli_conversation_image_capability_default_and_tool_acl_fail_before_disp
     assert!(consume(response).await.0.is_client_error());
     assert!(upstream.requests().await.is_empty());
     missing_default
-        .assert_v20(&request_id, "CONVERSATION", "ERROR", false)
+        .assert_v21(&request_id, "CONVERSATION", "ERROR", false)
         .await;
     missing_default.close().await;
 
@@ -445,7 +445,7 @@ async fn cli_conversation_image_capability_default_and_tool_acl_fail_before_disp
     assert!(consume(response).await.0.is_client_error());
     assert!(upstream.requests().await.is_empty());
     cross_provider
-        .assert_v20(&request_id, "CONVERSATION", "ERROR", false)
+        .assert_v21(&request_id, "CONVERSATION", "ERROR", false)
         .await;
     cross_provider.close().await;
 
@@ -469,7 +469,7 @@ async fn cli_conversation_image_capability_default_and_tool_acl_fail_before_disp
     assert_eq!(consume(response).await.0, StatusCode::FORBIDDEN);
     assert!(upstream.requests().await.is_empty());
     denied_tool
-        .assert_v20(&request_id, "CONVERSATION", "ERROR", false)
+        .assert_v21(&request_id, "CONVERSATION", "ERROR", false)
         .await;
     denied_tool.close().await;
 

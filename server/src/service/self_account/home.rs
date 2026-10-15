@@ -87,12 +87,12 @@ impl SelfAccountService {
             .iter()
             .map(|model| model.provider_id)
             .collect::<BTreeSet<_>>();
-        let user = account.user.state();
+        let admission = account.admission_policy.governance();
         Ok(SelfOverview {
             balance: format_picos_decimal(account.available_amount_picos),
             currency: account.currency.as_str().to_owned(),
-            rate_limit_rpm: user.rate_limit_rpm,
-            max_concurrent_requests: user.max_concurrent_requests,
+            rate_limit_rpm: admission.rate_limit_rpm(),
+            max_concurrent_requests: admission.max_concurrent_requests(),
             key_count: keys.total,
             max_keys_per_user: policy.max_keys_per_user(),
             visible_provider_count: providers.len(),

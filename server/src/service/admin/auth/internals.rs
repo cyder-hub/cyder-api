@@ -1010,7 +1010,7 @@ impl ManagerAuthService {
         if session.expires_at <= grant.verified_at
             || session.manager_id != auth_context.manager_id
             || session.manager_subject != auth_context.manager_subject
-            || session.session_version != auth_context.session_version
+            || Some(session.session_version) != auth_context.historical_session_version
             || session.credential_epoch != auth_context.credential_epoch
         {
             return Err(ManagerTotpVerificationError::StateConflict);
@@ -1037,7 +1037,7 @@ impl ManagerAuthService {
         if session.expires_at <= now
             || session.manager_id != auth_context.manager_id
             || session.manager_subject != auth_context.manager_subject
-            || session.session_version != auth_context.session_version
+            || Some(session.session_version) != auth_context.historical_session_version
             || session.credential_epoch != auth_context.credential_epoch
         {
             return Err(ManagerTotpVerificationError::StateConflict);

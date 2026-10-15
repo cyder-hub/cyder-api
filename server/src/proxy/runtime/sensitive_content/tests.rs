@@ -24,7 +24,7 @@ impl Fixture {
             username:"sensitive_runtime_user".into(),nickname:"Synthetic".into(),currency:AccountCurrency::Usd,
             opening_balance:ManagerAmountMicros::try_new(0).unwrap(),
             password_verifier:"$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00".into(),
-            credential_epoch:uuid::Uuid::new_v4().to_string(),now_ms:now.timestamp_millis(),now_sec:now.timestamp(),
+            credential_epoch:uuid::Uuid::new_v4().to_string(),now_ms:now.timestamp_millis(),
         }).await.unwrap().user_id;
         let config = serde_yaml::from_str(
             "encryption_key: '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'\n",
@@ -1064,5 +1064,59 @@ async fn sensitive_content_final_request_shape_is_checked_before_serialization_a
     assert_eq!(facts.failure_reason, Some(FailureReason::ProcessingFailed));
     assert_eq!(facts.replacements, 1);
     cyder_domain::sensitive_content::SensitiveContentSummaryV1::try_new(facts.clone()).unwrap();
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn phase1_sensitive_hit_only_service_failure_preserves_actual_matches_without_inventing_hits()
+{
+    use cyder_domain::enums::RequestRecordStatus;
+    let f = Fixture::new("phase1-sensitive-failure-observations.sqlite").await;
+    let cancel = ProxyCancellationContext::new();
+    let no_hit = f.context(17);
+    no_hit.freeze(&f.service, &cancel).await.unwrap();
+    let _ = no_hit.service_failure(SensitiveContentError::Busy, &cancel);
+    assert!(
+        no_hit
+            .evaluation
+            .seal(RequestRecordStatus::Error, Some(17))
+            .unwrap()
+            .is_none()
+    );
+    f.service
+        .save(
+            f.user,
+            0,
+            draft(vec![rule(
+                "observed-synthetic-secret",
+                "SAFE_TARGET",
+                RuleAction::Replace,
+            )]),
+        )
+        .await
+        .unwrap();
+    let hit = f.context(17);
+    hit.freeze(&f.service, &cancel).await.unwrap();
+    hit.protect_body(
+        &f.service,
+        body("observed-synthetic-secret"),
+        openai_request_contract(),
+        DownstreamProtocol::Openai,
+        4096,
+        &cancel,
+    )
+    .await
+    .unwrap();
+    let _ = hit.service_failure(SensitiveContentError::Busy, &cancel);
+    let summary = hit
+        .evaluation
+        .seal(RequestRecordStatus::Error, Some(17))
+        .unwrap()
+        .unwrap();
+    assert_eq!(summary.input().status, EvaluationStatus::Failed);
+    assert_eq!(summary.input().failure_reason, Some(FailureReason::Busy));
+    assert_eq!(summary.input().candidates, 1);
+    assert_eq!(summary.input().replacements, 1);
+    assert_eq!(summary.input().restorations, 0);
     f.finish().await;
 }

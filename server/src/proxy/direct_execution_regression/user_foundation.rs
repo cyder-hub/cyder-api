@@ -123,12 +123,11 @@ async fn user_foundation_model_and_provider_disables_after_admission_preserve_fr
             fixture.provider_id,
             crate::service::admin::provider::ProviderUpdateInput {
                 expected_revision: provider.root.revision,
-                name: provider.current.name,
+                name: provider.root.name,
                 is_enabled: false,
                 credential_selection_mode: provider.current.credential_selection_mode,
                 channel_type: provider.current.channel_type,
                 channel_config: provider.current.channel_config,
-                balance_query_config: None,
             },
         )
         .await
@@ -142,7 +141,7 @@ async fn user_foundation_model_and_provider_disables_after_admission_preserve_fr
     let (response, request_id) = pending.await.unwrap();
     assert_eq!(consume(response).await.0, StatusCode::OK);
     fixture
-        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let after = UserRepository::get(fixture.database(), fixture.downstream_user_id)
         .await
@@ -228,14 +227,16 @@ async fn user_foundation_real_proxy_shares_rpm_and_wallet_across_keys_without_cr
         .trusted_lease()
         .await
         .unwrap()
-        .access_revision();
+        .access_state_id();
     fixture
         .app_state
         .user_group_admin()
-        .replace_members(
+        .patch_members(
             other.id,
-            revision,
-            fixture_membership.group_ids,
+            cyder_domain::user_group::MembershipDelta {
+                add_group_ids: fixture_membership.group_ids,
+                remove_group_ids: vec![],
+            },
             chrono::Utc::now().timestamp_millis(),
         )
         .await
@@ -250,6 +251,7 @@ async fn user_foundation_real_proxy_shares_rpm_and_wallet_across_keys_without_cr
         .update_user(
             original.id,
             UpdateUserRequest {
+                expected_policy_revision: original.policy_revision,
                 expected_revision: original.revision,
                 nickname: original.nickname.clone(),
                 is_enabled: true,
@@ -263,7 +265,7 @@ async fn user_foundation_real_proxy_shares_rpm_and_wallet_across_keys_without_cr
     let (first, first_id) = image_request(&fixture, &fixture.downstream_key, "first key").await;
     assert_eq!(consume(first).await.0, StatusCode::OK);
     fixture
-        .assert_v20(&first_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v21(&first_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let (denied, _) = image_request(&fixture, &same_user_key.api_key, "shared rpm").await;
     assert!(denied.status().is_client_error());
@@ -273,6 +275,7 @@ async fn user_foundation_real_proxy_shares_rpm_and_wallet_across_keys_without_cr
         .update_user(
             original.id,
             UpdateUserRequest {
+                expected_policy_revision: limited.policy_revision,
                 expected_revision: limited.revision,
                 nickname: limited.nickname,
                 is_enabled: true,
@@ -282,16 +285,17 @@ async fn user_foundation_real_proxy_shares_rpm_and_wallet_across_keys_without_cr
         )
         .await
         .unwrap();
-    assert!(unlimited.revision > limited.revision);
+    assert_eq!(unlimited.revision, limited.revision);
+    assert!(unlimited.policy_revision > limited.policy_revision);
     let (second, second_id) = image_request(&fixture, &same_user_key.api_key, "second key").await;
     assert_eq!(consume(second).await.0, StatusCode::OK);
     fixture
-        .assert_v20(&second_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v21(&second_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let (third, third_id) = image_request(&fixture, &other_key.api_key, "other user").await;
     assert_eq!(consume(third).await.0, StatusCode::OK);
     fixture
-        .assert_v20(&third_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v21(&third_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
 
     let original_after = UserRepository::get(fixture.database(), original.id)
@@ -414,6 +418,7 @@ async fn user_foundation_disable_after_dispatch_rejects_new_key_without_rewritin
         .update_user(
             original.id,
             UpdateUserRequest {
+                expected_policy_revision: original.policy_revision,
                 expected_revision: original.revision,
                 nickname: original.nickname,
                 is_enabled: false,
@@ -430,10 +435,10 @@ async fn user_foundation_disable_after_dispatch_rejects_new_key_without_rewritin
     drop(stream);
     drop(same_user_stream);
     fixture
-        .assert_v20(&request_id, "IMAGE_GENERATION", "CANCELLED", true)
+        .assert_v21(&request_id, "IMAGE_GENERATION", "CANCELLED", true)
         .await;
     fixture
-        .assert_v20(&second_id, "IMAGE_GENERATION", "CANCELLED", true)
+        .assert_v21(&second_id, "IMAGE_GENERATION", "CANCELLED", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -512,7 +517,7 @@ async fn user_foundation_inflight_debit_survives_wallet_reduction_and_fences_the
     let (response, request_id) = pending.await.unwrap();
     assert_eq!(consume(response).await.0, StatusCode::OK);
     fixture
-        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let account = UserRepository::get(fixture.database(), fixture.downstream_user_id)
         .await
@@ -580,7 +585,7 @@ async fn user_foundation_inflight_debit_survives_wallet_reduction_and_fences_the
     let (response, request_id) = pending_grant.await.unwrap();
     assert_eq!(consume(response).await.0, StatusCode::OK);
     fixture
-        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let after_grant_and_debit = UserRepository::get(fixture.database(), fixture.downstream_user_id)
         .await

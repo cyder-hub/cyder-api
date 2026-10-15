@@ -24,7 +24,6 @@ pub struct CapabilityLogicalModelRoot {
 pub struct CapabilityLogicalModelVersion {
     pub id: i64,
     pub logical_model_id: i64,
-    pub version_no: i64,
     pub public_name: String,
     pub target_model_id: i64,
     pub is_enabled: bool,
@@ -73,8 +72,23 @@ pub enum CapabilityLogicalModelError {
     InvalidTarget,
     #[error("Logical Model value is invalid")]
     InvalidValue,
-    #[error("Logical Model revision or version overflow")]
+    #[error("Logical Model revision overflow")]
     Overflow,
+}
+
+impl CapabilityLogicalModelVersion {
+    pub fn validate_content(&self) -> Result<(), CapabilityLogicalModelError> {
+        if self.id <= 0
+            || self.logical_model_id <= 0
+            || self.target_model_id <= 0
+            || self.created_at < 0
+        {
+            return Err(CapabilityLogicalModelError::InvalidValue);
+        }
+        normalize_logical_model_name(self.public_name.clone())
+            .map_err(|_| CapabilityLogicalModelError::InvalidValue)?;
+        Ok(())
+    }
 }
 
 impl VersionedCapabilityLogicalModel {
@@ -83,9 +97,9 @@ impl VersionedCapabilityLogicalModel {
         target: &VersionedCapabilityModel,
     ) -> Result<(), CapabilityLogicalModelError> {
         if self.root.id <= 0
+            || self.current.id <= 0
             || self.root.current_version_id != self.current.id
             || self.current.logical_model_id != self.root.id
-            || self.current.version_no <= 0
             || self.root.current_public_name != self.current.public_name
             || self.root.revision < 0
             || self.root.created_at < 0
@@ -94,8 +108,7 @@ impl VersionedCapabilityLogicalModel {
         {
             return Err(CapabilityLogicalModelError::InvalidOwnership);
         }
-        normalize_logical_model_name(self.current.public_name.clone())
-            .map_err(|_| CapabilityLogicalModelError::InvalidValue)?;
+        self.current.validate_content()?;
         normalize_logical_model_description(self.root.description.clone())
             .map_err(|_| CapabilityLogicalModelError::InvalidValue)?;
         validate_target(self.current.target_model_id, target)
@@ -158,11 +171,6 @@ impl VersionedCapabilityLogicalModel {
             version: CapabilityLogicalModelVersion {
                 id: new_version_id,
                 logical_model_id: self.root.id,
-                version_no: self
-                    .current
-                    .version_no
-                    .checked_add(1)
-                    .ok_or(CapabilityLogicalModelError::Overflow)?,
                 public_name: draft.public_name,
                 target_model_id: draft.target_model_id,
                 is_enabled: draft.is_enabled,
@@ -249,7 +257,6 @@ mod tests {
                 id: id + 100,
                 model_id: id,
                 provider_id: 1,
-                version_no: 1,
                 public_name: format!("target-{id}"),
                 upstream_model_name: format!("upstream-{id}"),
                 is_enabled: true,
@@ -276,7 +283,6 @@ mod tests {
             current: CapabilityLogicalModelVersion {
                 id: 90,
                 logical_model_id: 9,
-                version_no: 1,
                 public_name: "logical".into(),
                 target_model_id: 8,
                 is_enabled: true,
@@ -362,6 +368,30 @@ mod tests {
                 .evaluate_capabilities(&shrunk)
                 .unwrap()
                 .supports_operation(RequestOperation::ImageEdit)
+        );
+    }
+    #[test]
+    fn phase1_model_versions_logical_content_requires_positive_real_identity() {
+        let mut value = CapabilityLogicalModelVersion {
+            id: 90,
+            logical_model_id: 9,
+            public_name: "logical".into(),
+            target_model_id: 8,
+            is_enabled: true,
+            capability_policy: LogicalCapabilityPolicy::FollowTarget,
+            created_at: 1,
+        };
+        value.validate_content().unwrap();
+        assert!(
+            serde_json::to_value(&value)
+                .unwrap()
+                .get("version_no")
+                .is_none()
+        );
+        value.id = 0;
+        assert_eq!(
+            value.validate_content(),
+            Err(CapabilityLogicalModelError::InvalidValue)
         );
     }
 }

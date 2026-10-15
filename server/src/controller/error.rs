@@ -25,6 +25,12 @@ pub enum ManagerApiError {
         expected_revision: i64,
         actual_revision: i64,
     },
+    ProviderCredentialRevisionConflict {
+        provider_id: i64,
+        credential_id: i64,
+        expected_revision: i64,
+        actual_revision: i64,
+    },
     ProviderRevisionConflict {
         provider_id: i64,
         expected_revision: i64,
@@ -82,7 +88,7 @@ pub enum ManagerApiError {
     },
     UserGroupRevisionConflict,
     UserGroupNameConflict,
-    UserModelAccessRevisionConflict,
+    UserDefaultGroupRevisionConflict,
     UserModelAccessUnavailable,
     UserKeyPolicyRevisionConflict,
     UserKeyLimitExceeded {
@@ -228,8 +234,8 @@ impl From<crate::service::admin::user_group::UserGroupAdminError> for ManagerApi
                     Self::ParamInvalid(Some(format!("model target {target:?} was not found")))
                 }
                 UserGroupRepositoryError::GroupRevisionConflict => Self::UserGroupRevisionConflict,
-                UserGroupRepositoryError::AccessRevisionConflict => {
-                    Self::UserModelAccessRevisionConflict
+                UserGroupRepositoryError::DefaultRevisionConflict => {
+                    Self::UserDefaultGroupRevisionConflict
                 }
                 UserGroupRepositoryError::InvalidDefaultGroup => {
                     Self::ParamInvalid(Some("default group must be enabled and not deleted".into()))
@@ -321,6 +327,22 @@ impl From<crate::service::admin::user::UserAdminError> for ManagerApiError {
                 },
                 UserRepositoryError::RevisionConflict => {
                     ManagerApiError::DatabaseDup(Some("User or Key revision changed".into()))
+                }
+                UserRepositoryError::Admission(error) => {
+                    use cyder_database::user_admission_policy::UserAdmissionPolicyRepositoryError as E;
+                    match error {
+                        E::RevisionConflict => ManagerApiError::DatabaseDup(Some(
+                            "User admission policy revision changed".into(),
+                        )),
+                        E::Invalid(error) => ManagerApiError::ParamInvalid(Some(error.to_string())),
+                        E::Inconsistent(id) => ManagerApiError::DatabaseFatal(Some(format!(
+                            "User {id} admission policy is inconsistent"
+                        ))),
+                        E::Database(error) => {
+                            ManagerApiError::DatabaseFatal(Some(error.to_string()))
+                        }
+                        E::Runtime(error) => error.into(),
+                    }
                 }
                 UserRepositoryError::NotFound(id) => ManagerApiError::NotFound(Some(format!(
                     "User or Key {id} was not found in this context"
@@ -493,7 +515,8 @@ impl From<crate::service::admin::rate_card::RateCardAdminError> for ManagerApiEr
             RateCardAdminError::InvalidInput(message) => Self::ParamInvalid(message),
             RateCardAdminError::NotFound(message) => Self::NotFound(message),
             RateCardAdminError::Contract(error) => Self::ParamInvalid(Some(error.to_string())),
-            RateCardAdminError::ContractV3(error) => Self::ParamInvalid(Some(error.to_string())),
+            RateCardAdminError::ContractV4(error) => Self::ParamInvalid(Some(error.to_string())),
+            RateCardAdminError::Lifecycle(error) => Self::ParamInvalid(Some(error.to_string())),
             RateCardAdminError::ScheduleCatalog(error) => Self::StoreError(Some(error.to_string())),
             RateCardAdminError::Internal(error) => Self::StoreError(Some(error)),
             RateCardAdminError::Persistence(
@@ -715,6 +738,17 @@ impl From<crate::service::admin::provider::ProviderAdminError> for ManagerApiErr
                 provider_id,
                 expected_revision,
             },
+            ProviderAdminError::CredentialRevisionConflict {
+                provider_id,
+                credential_id,
+                expected_revision,
+                actual_revision,
+            } => Self::ProviderCredentialRevisionConflict {
+                provider_id,
+                credential_id,
+                expected_revision,
+                actual_revision,
+            },
             ProviderAdminError::NotFound(message) => Self::NotFound(message),
             ProviderAdminError::CredentialUnavailable => Self::ProviderApiKeySecretUnavailable,
             ProviderAdminError::RuntimeRefreshFailed => Self::ProviderRuntimeRefreshFailed,
@@ -916,13 +950,12 @@ impl IntoResponse for ManagerApiError {
                 )
                     .into_response();
             }
-            ManagerApiError::UserModelAccessRevisionConflict => {
+            ManagerApiError::UserDefaultGroupRevisionConflict => {
                 return (
                     StatusCode::CONFLICT,
                     Json(json!({
-                        "code": 1231,
-                        "symbol": "USER_MODEL_ACCESS_REVISION_CONFLICT",
-                        "msg": "group access revision changed; reload before retrying",
+                        "code":1231,"symbol":"USER_DEFAULT_GROUP_REVISION_CONFLICT",
+                        "msg":"default group revision changed; reload before retrying",
                     })),
                 )
                     .into_response();
@@ -994,6 +1027,26 @@ impl IntoResponse for ManagerApiError {
                         "symbol": "LOGICAL_MODEL_REVISION_CONFLICT",
                         "msg": "Logical Model revision is stale",
                         "logical_model_id": logical_model_id,
+                        "expected_revision": expected_revision,
+                        "actual_revision": actual_revision,
+                    })),
+                )
+                    .into_response();
+            }
+            ManagerApiError::ProviderCredentialRevisionConflict {
+                provider_id,
+                credential_id,
+                expected_revision,
+                actual_revision,
+            } => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "code": 1216,
+                        "symbol": "PROVIDER_CREDENTIAL_REVISION_CONFLICT",
+                        "msg": "Provider credential revision is stale",
+                        "provider_id": provider_id,
+                        "credential_id": credential_id,
                         "expected_revision": expected_revision,
                         "actual_revision": actual_revision,
                     })),
@@ -1310,6 +1363,7 @@ fn simple_manager_error_response(error: ManagerApiError) -> Response {
             ManagerApiError::LogicalPublicNameConflict { .. }
             | ManagerApiError::LogicalModelRevisionConflict { .. }
             | ManagerApiError::ProviderRevisionConflict { .. }
+            | ManagerApiError::ProviderCredentialRevisionConflict { .. }
             | ManagerApiError::LogicalModelTargetInUse { .. }
             | ManagerApiError::PublicNameStateConflict { .. }
             | ManagerApiError::PublicNamePreviewRequired { .. }
@@ -1336,7 +1390,7 @@ fn simple_manager_error_response(error: ManagerApiError) -> Response {
             | ManagerApiError::RuntimeSyncFailed(_)
             | ManagerApiError::UserGroupRevisionConflict
             | ManagerApiError::UserGroupNameConflict
-            | ManagerApiError::UserModelAccessRevisionConflict
+            | ManagerApiError::UserDefaultGroupRevisionConflict
             | ManagerApiError::UserModelAccessUnavailable
             | ManagerApiError::UserKeyPolicyRevisionConflict
             | ManagerApiError::UserKeyLimitExceeded { .. } => {
@@ -1377,6 +1431,32 @@ mod tests {
 
     use super::{ManagerApiError, ManagerLogicalModelTargetReference, ManagerRuntimeSyncResource};
     use cyder_database::error::PersistenceError;
+
+    #[tokio::test]
+    async fn phase1_provider_credential_conflict_returns_409_with_actual_identity_and_revision() {
+        let response = ManagerApiError::from(
+            crate::service::admin::provider::ProviderAdminError::CredentialRevisionConflict {
+                provider_id: 3,
+                credential_id: 9,
+                expected_revision: 7,
+                actual_revision: 8,
+            },
+        )
+        .into_response();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["code"], 1216);
+        assert_eq!(value["symbol"], "PROVIDER_CREDENTIAL_REVISION_CONFLICT");
+        assert_eq!(value["credential_id"], 9);
+        assert_eq!(value["expected_revision"], 7);
+        assert_eq!(value["actual_revision"], 8);
+        assert!(
+            !String::from_utf8(bytes.to_vec())
+                .unwrap()
+                .contains("secret")
+        );
+    }
 
     #[tokio::test]
     async fn manager_api_error_status_and_code_contract_is_stable() {

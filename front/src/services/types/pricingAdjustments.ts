@@ -33,6 +33,3 @@ export interface CreatePricingAdjustmentPayload {
   starts_at: number;
   ends_at: number;
 }
-export interface StopPricingAdjustmentPayload {
-  stopped_at: number;
-}

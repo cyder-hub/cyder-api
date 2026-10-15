@@ -500,6 +500,7 @@ async fn duplicate_secret_rolls_back_the_entire_second_credit_aggregate() {
         .await,
         Err(PersistenceError::DatabaseDup(_))
     ));
+    database.upgrade_to_current_boundary_for_test().unwrap();
     assert_eq!(
         crate::api_key::ApiKeyRepository::list_all_active(database.runtime().as_ref())
             .await
@@ -514,6 +515,7 @@ async fn duplicate_secret_rolls_back_the_entire_second_credit_aggregate() {
 #[tokio::test]
 async fn missing_hash_error_does_not_echo_authentication_material() {
     let database = crate::TestDatabase::new_sqlite_default("api-key-hash-error.sqlite").await;
+    database.upgrade_to_current_boundary_for_test().unwrap();
     let hash = "f".repeat(64);
     let missing = crate::api_key::ApiKeyRepository::get_by_hash(database.runtime().as_ref(), &hash)
         .await
@@ -554,6 +556,7 @@ async fn r54_availability_catalog_list_retains_disabled_and_expired_but_excludes
         .await
         .unwrap();
 
+    database.upgrade_to_current_boundary_for_test().unwrap();
     let undeleted = ApiKeyRepository::list_all_undeleted(database.runtime().as_ref())
         .await
         .unwrap();

@@ -77,8 +77,8 @@ pub(super) async fn verify(
         let id = 9_920_001 + offset;
         let request_id = format!("00000000-0000-0000-0000-{id:012x}");
         seed.batch_execute(&format!("
-            INSERT INTO request_record(record_id,request_id,user_id,username_snapshot,api_key_id,api_key_version_id,api_key_credential_id,operation,downstream_protocol,requested_model_name,requested_model_namespace,requested_model_variant,status,terminal_stage,visibility,error_code,received_at,persisted_at,total_duration_ms,evidence_schema_version,evidence_content_sha256,canonical_request_sha256)
-            SELECT {id},'{request_id}',user_id,username_snapshot,api_key_id,api_key_version_id,api_key_credential_id,operation,downstream_protocol,requested_model_name,requested_model_namespace,requested_model_variant,'{status}',terminal_stage,visibility,'{code}',received_at,persisted_at,total_duration_ms,evidence_schema_version,X'{id:064x}',X'{id:064x}'
+            INSERT INTO request_record(record_id,request_id,user_id,username_snapshot,api_key_id,api_key_credential_id,operation,downstream_protocol,requested_model_name,requested_model_namespace,requested_model_variant,status,terminal_stage,visibility,error_code,received_at,persisted_at,total_duration_ms,evidence_schema_version,evidence_content_sha256,canonical_request_sha256)
+            SELECT {id},'{request_id}',user_id,username_snapshot,api_key_id,api_key_credential_id,operation,downstream_protocol,requested_model_name,requested_model_namespace,requested_model_variant,'{status}',terminal_stage,visibility,'{code}',received_at,persisted_at,total_duration_ms,evidence_schema_version,X'{id:064x}',X'{id:064x}'
             FROM request_record WHERE user_id={user_id} ORDER BY record_id LIMIT 1;
             INSERT INTO request_record_detail(request_record_id,downstream_route_id,upstream_outcome,actual_response_mode,error_summary)
             VALUES({id},'SECRET_INTERNAL_ROUTE','FAILED','NON_STREAMING','SECRET_UPSTREAM_BODY_OTHER_USER_ADMIN_NOTE');

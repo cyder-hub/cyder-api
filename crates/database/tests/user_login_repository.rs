@@ -32,7 +32,6 @@ fn input(username: &str, opening_balance: i64) -> CreateAuthenticatedUserInput {
         password_verifier: VERIFIER.into(),
         credential_epoch: EPOCH.into(),
         now_ms: 1_800_000_000_000,
-        now_sec: 1_800_000_000,
     }
 }
 
@@ -138,18 +137,27 @@ async fn assert_concurrent_bootstrap(database: &TestDatabase) {
             )
             .unwrap()
     );
+    drop(
+        StartupDatabaseConnection::establish_with_id_generator_and_currency(
+            database.database_url(),
+            Duration::from_secs(5),
+            database.runtime().id_generator().as_ref(),
+            AccountCurrency::Cny,
+        )
+        .expect("bootstrap fixture should use the current authentication schema"),
+    );
     let bootstrap = |refresh: &str| BootstrapAdminInput {
         nickname: "Administrator".into(),
         currency: AccountCurrency::Cny,
         password_verifier: VERIFIER.into(),
         credential_epoch: EPOCH.into(),
         now_ms: 1_800_000_000_000,
-        now_sec: 1_800_000_000,
+
         session: NewUserSession {
             refresh_jti: refresh.into(),
             signing_key_id: "new-login-signing-key".into(),
-            idle_expires_at: 1_800_000_100,
-            absolute_expires_at: 1_800_001_000,
+            idle_expires_at: 1_800_000_100_000,
+            absolute_expires_at: 1_800_001_000_000,
         },
     };
     let (first, second) = tokio::join!(
@@ -188,7 +196,7 @@ async fn insert_session(
     jti: &str,
     session_id: i64,
 ) {
-    database.execute_batch(format!("INSERT INTO user_auth_session(id,user_id,current_refresh_jti,refresh_generation,session_version,signing_key_id,credential_epoch,created_at,last_rotated_at,idle_expires_at,absolute_expires_at) VALUES({session_id},{user_id},'{jti}',1,1,'test-signing-key','{epoch}',1800000000,1800000000,1800001000,1800010000)")).await.unwrap();
+    database.execute_batch(format!("INSERT INTO user_auth_session(id,user_id,current_refresh_jti,refresh_generation,signing_key_id,credential_epoch,created_at,last_rotated_at,idle_expires_at,absolute_expires_at) VALUES({session_id},{user_id},'{jti}',1,'test-signing-key','{epoch}',1800000000000,1800000000000,1800001000000,1800010000000)")).await.unwrap();
 }
 
 async fn assert_reset_and_disable_are_target_scoped(database: &TestDatabase) {
@@ -239,7 +247,7 @@ async fn assert_reset_and_disable_are_target_scoped(database: &TestDatabase) {
     .await;
     let keys_before = rows(
         database,
-        "SELECT CAST(id AS TEXT) || ':' || CAST(user_id AS TEXT) || ':' || current_name AS value FROM api_key ORDER BY id",
+        "SELECT CAST(id AS TEXT) || ':' || CAST(user_id AS TEXT) || ':' || name AS value FROM api_key ORDER BY id",
     );
     let wallet_before = rows(
         database,
@@ -254,7 +262,7 @@ async fn assert_reset_and_disable_are_target_scoped(database: &TestDatabase) {
             1,
             VERIFIER.into(),
             EPOCH_B.into(),
-            1_800_000_100
+            1_800_000_100_000
         )
         .await
         .unwrap(),
@@ -278,7 +286,7 @@ async fn assert_reset_and_disable_are_target_scoped(database: &TestDatabase) {
             2,
             VERIFIER.into(),
             EPOCH_C.into(),
-            1_800_000_200
+            1_800_000_200_000
         ),
         UserAuthRepository::reset_user_password(
             database,
@@ -286,7 +294,7 @@ async fn assert_reset_and_disable_are_target_scoped(database: &TestDatabase) {
             2,
             VERIFIER.into(),
             EPOCH_D.into(),
-            1_800_000_200
+            1_800_000_200_000
         ),
     );
     assert_eq!(usize::from(left.is_ok()) + usize::from(right.is_ok()), 1);
@@ -302,7 +310,7 @@ async fn assert_reset_and_disable_are_target_scoped(database: &TestDatabase) {
             1,
             VERIFIER.into(),
             EPOCH_B.into(),
-            1_800_000_300
+            1_800_000_300_000
         )
         .await
         .is_err()
@@ -315,7 +323,6 @@ async fn assert_reset_and_disable_are_target_scoped(database: &TestDatabase) {
             0,
             EPOCH_B.into(),
             1_800_000_000_300,
-            1_800_000_300
         )
         .await
         .unwrap(),
@@ -335,16 +342,9 @@ async fn assert_reset_and_disable_are_target_scoped(database: &TestDatabase) {
         ["second-session:user-disabled", "admin-session:active"]
     );
     assert!(
-        UserAuthRepository::disable_user(
-            database,
-            admin_id,
-            0,
-            EPOCH_B.into(),
-            1_800_000_000_300,
-            1_800_000_300
-        )
-        .await
-        .is_err()
+        UserAuthRepository::disable_user(database, admin_id, 0, EPOCH_B.into(), 1_800_000_000_300,)
+            .await
+            .is_err()
     );
     let second_snapshot = UserRepository::get(database, second.user_id).await.unwrap();
     let state = second_snapshot.user.state();
@@ -354,10 +354,17 @@ async fn assert_reset_and_disable_are_target_scoped(database: &TestDatabase) {
         1,
         1_800_000_000_301,
         UserUpdateDraft {
+            expected_policy_revision: second_snapshot.admission_policy.revision(),
             nickname: state.nickname,
             is_enabled: true,
-            rate_limit_rpm: state.rate_limit_rpm,
-            max_concurrent_requests: state.max_concurrent_requests,
+            rate_limit_rpm: second_snapshot
+                .admission_policy
+                .governance()
+                .rate_limit_rpm(),
+            max_concurrent_requests: second_snapshot
+                .admission_policy
+                .governance()
+                .max_concurrent_requests(),
         },
     )
     .await
@@ -396,7 +403,7 @@ async fn assert_reset_and_disable_are_target_scoped(database: &TestDatabase) {
             0,
             VERIFIER.into(),
             EPOCH_B.into(),
-            1_800_000_300
+            1_800_000_300_000
         )
         .await
         .unwrap(),
@@ -411,7 +418,7 @@ async fn assert_reset_and_disable_are_target_scoped(database: &TestDatabase) {
     assert_eq!(
         rows(
             database,
-            "SELECT CAST(id AS TEXT) || ':' || CAST(user_id AS TEXT) || ':' || current_name AS value FROM api_key ORDER BY id"
+            "SELECT CAST(id AS TEXT) || ':' || CAST(user_id AS TEXT) || ':' || name AS value FROM api_key ORDER BY id"
         ),
         keys_before
     );
@@ -425,9 +432,7 @@ async fn assert_reset_and_disable_are_target_scoped(database: &TestDatabase) {
     let business_after = fixture::source_graph(database);
     for table in [
         "api_key",
-        "api_key_version",
         "api_key_credential",
-        "api_key_version_acl_rule",
         "credit_account",
         "credit_balance_projection",
         "credit_replenishment_plan",
@@ -441,6 +446,10 @@ async fn assert_reset_and_disable_are_target_scoped(database: &TestDatabase) {
             business_after[table], business_before[table],
             "{table} changed during password/status operations"
         );
+    }
+    for retired in ["api_key_version", "api_key_version_acl_rule"] {
+        assert!(!business_before.contains_key(retired));
+        assert!(!business_after.contains_key(retired));
     }
     database.runtime().close_and_drain().await;
 }
@@ -457,6 +466,7 @@ async fn assert_policy_disable_revokes_auth_atomically(database: &TestDatabase) 
         0,
         1_800_000_000_500,
         UserUpdateDraft {
+            expected_policy_revision: 1,
             nickname: "Disabled by operator".into(),
             is_enabled: false,
             rate_limit_rpm: Some(7),
@@ -487,6 +497,7 @@ async fn assert_policy_disable_revokes_auth_atomically(database: &TestDatabase) 
             0,
             1_800_000_000_501,
             UserUpdateDraft {
+                expected_policy_revision: 1,
                 nickname: "Stale".into(),
                 is_enabled: false,
                 rate_limit_rpm: None,
@@ -542,8 +553,8 @@ async fn assert_self_change_replaces_only_own_session_atomically(database: &Test
             1,
             VERIFIER.into(),
             EPOCH_B.into(),
-            1_800_000_100,
-            replacement_session("forged-cross-user", 1_800_000_100)
+            1_800_000_100_000,
+            replacement_session("forged-cross-user", 1_800_000_100_000)
         )
         .await
         .is_err()
@@ -557,8 +568,8 @@ async fn assert_self_change_replaces_only_own_session_atomically(database: &Test
             1,
             VERIFIER.into(),
             EPOCH_B.into(),
-            1_800_000_100,
-            replacement_session("self-second", 1_800_000_100)
+            1_800_000_100_000,
+            replacement_session("self-second", 1_800_000_100_000)
         )
         .await
         .is_err()
@@ -576,8 +587,8 @@ async fn assert_self_change_replaces_only_own_session_atomically(database: &Test
         1,
         VERIFIER.into(),
         EPOCH_B.into(),
-        1_800_000_100,
-        replacement_session("self-first-new", 1_800_000_100),
+        1_800_000_100_000,
+        replacement_session("self-first-new", 1_800_000_100_000),
     )
     .await
     .unwrap();
@@ -618,8 +629,8 @@ async fn assert_self_change_replaces_only_own_session_atomically(database: &Test
         1,
         VERIFIER.into(),
         EPOCH_B.into(),
-        1_800_000_100,
-        replacement_session("self-admin-new", 1_800_000_100),
+        1_800_000_100_000,
+        replacement_session("self-admin-new", 1_800_000_100_000),
     )
     .await
     .unwrap();

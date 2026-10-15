@@ -153,19 +153,19 @@ async fn production_historical_options_and_component_record_scope_are_role_bound
     .unwrap()
     .replace('\'', "''");
     seed.batch_execute(&format!("BEGIN;
-        INSERT INTO provider(id,current_version_id,provider_key,current_name,revision,created_at,updated_at)
+        INSERT INTO provider(id,current_version_id,provider_key,name,revision,created_at,updated_at)
         VALUES(1,2,'self-provider','Self Provider',0,1,1);
-        INSERT INTO provider_version(id,provider_id,version_no,name,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json)
-        VALUES(2,1,1,'Self Provider',TRUE,'QUEUE',1,'OPENAI',{},'{}');
+        INSERT INTO provider_version(id,provider_id,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json)
+        VALUES(2,1,TRUE,'QUEUE',1,'OPENAI',{},'{}');
         INSERT INTO model(id,provider_id,current_version_id,current_public_name,revision,created_at,updated_at)
         VALUES(10,1,11,'self-chat',0,1,1);
-        INSERT INTO model_version(id,model_id,provider_id,version_no,public_name,upstream_model_name,is_enabled,direct_access_enabled,created_at)
-        VALUES(11,10,1,1,'self-chat','SECRET_UPSTREAM_SELF_CHAT',TRUE,TRUE,1);
         INSERT INTO model_version_capability(model_version_id,capability) VALUES(11,'CONVERSATION');
+        INSERT INTO model_version(id,model_id,provider_id,public_name,upstream_model_name,is_enabled,direct_access_enabled,created_at)
+        VALUES(11,10,1,'self-chat','SECRET_UPSTREAM_SELF_CHAT',TRUE,TRUE,1);
         INSERT INTO model_billing_profile(id,model_id,billing_scene,current_version_id,revision,created_at,updated_at)
         VALUES(30,10,'CONVERSATION',31,0,1,1);
-        INSERT INTO model_billing_profile_version(id,profile_id,model_id,version_no,billing_mode,rate_card_id,created_at)
-        VALUES(31,30,10,1,'WALLET_ONLY',NULL,1);
+        INSERT INTO model_billing_profile_version(id,profile_id,model_id,accounting_mode,rate_card_id,created_at)
+        VALUES(31,30,10,'COST_ONLY',NULL,1);
         COMMIT;", cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION, channel_config)).unwrap();
     drop(seed);
     let database = Arc::new(
@@ -225,7 +225,6 @@ async fn production_historical_options_and_component_record_scope_are_role_bound
                 password_verifier: verifier(USER_PASSWORD),
                 credential_epoch: uuid::Uuid::new_v4().to_string(),
                 now_ms: now,
-                now_sec: now / 1000,
             },
         )
         .await
@@ -241,7 +240,6 @@ async fn production_historical_options_and_component_record_scope_are_role_bound
                     },
                     new_epoch: uuid::Uuid::new_v4().to_string(),
                     now_ms: now,
-                    now_sec: now / 1000,
                 },
                 role,
             )
@@ -328,18 +326,24 @@ async fn production_historical_options_and_component_record_scope_are_role_bound
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{current}");
-        let revision = current["data"]["access_revision"].as_i64().unwrap();
+        assert!(current["data"].get("access_revision").is_none());
         let (status, saved, _) = send(
             &router,
             request(
-                Method::PUT,
+                Method::PATCH,
                 &format!("/api/admin/user/{id}/groups"),
                 Some(manager),
-                Some(json!({"expected_access_revision":revision,"group_ids":[group_id]})),
+                Some(json!({"add_group_ids":[group_id],"remove_group_ids":[]})),
             ),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{saved}");
+        assert!(
+            saved["data"]["group_ids"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(group_id))
+        );
     }
     diagnostic::verify(
         &router,
@@ -366,7 +370,21 @@ async fn production_historical_options_and_component_record_scope_are_role_bound
     let mut connection = diesel::SqliteConnection::establish(&db_url).unwrap();
     let names=diesel::sql_query("SELECT name AS value FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name!='__diesel_schema_migrations'")
         .load::<TableName>(&mut connection).unwrap().into_iter().map(|r|r.value).collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(names.len(), 85);
+    let target: serde_json::Value = serde_json::from_str(include_str!(
+        "../../crates/database/tests/fixtures/database_refactor_phase1/target-manifest.json"
+    ))
+    .unwrap();
+    assert_eq!(names.len(), 73);
+    assert_eq!(
+        names,
+        target["tables"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>(),
+        "the production router uses the complete Current inventory"
+    );
     let original: serde_json::Value = serde_json::from_str(include_str!(
         "../../task/evidence/database-facts-only/baseline/source-inventory.json"
     ))
@@ -485,10 +503,10 @@ async fn verify_operations_reads(
         model_name: String,
     }
     let mut conn = diesel::SqliteConnection::establish(db).unwrap();
-    let roots = diesel::sql_query("SELECT r.api_key_id AS key_id,r.user_id,e.model_id,e.provider_id,r.request_id,kv.name AS key_name,e.public_name AS model_name FROM request_record r JOIN request_execution_component e ON e.request_record_id=r.record_id AND e.component_role='PRIMARY' JOIN api_key_version kv ON kv.id=r.api_key_version_id WHERE r.evidence_schema_version=20 ORDER BY r.record_id").load::<Root>(&mut conn).unwrap();
+    let roots = diesel::sql_query("SELECT r.api_key_id AS key_id,r.user_id,e.model_id,e.provider_id,r.request_id,kv.name AS key_name,e.public_name AS model_name FROM request_record r JOIN request_execution_component e ON e.request_record_id=r.record_id AND e.component_role='PRIMARY' JOIN api_key kv ON kv.id=r.api_key_id WHERE r.evidence_schema_version=21 ORDER BY r.record_id").load::<Root>(&mut conn).unwrap();
     assert!(
         !roots.is_empty(),
-        "production diagnostic supplied real V20 evidence"
+        "production diagnostic supplied real V21 evidence"
     );
     drop(conn);
     let root = &roots[0];

@@ -187,7 +187,7 @@ mod tests {
             cyder_database::test_support::SqliteFixtureConnection::connect(database.database_url())
                 .unwrap();
         let received = connection
-            .get_result::<Received>("SELECT received_at FROM request_record WHERE record_id=2001")
+            .get_result::<Received>("SELECT received_at FROM request_record WHERE record_id=1001")
             .unwrap()
             .received_at;
         drop(connection);

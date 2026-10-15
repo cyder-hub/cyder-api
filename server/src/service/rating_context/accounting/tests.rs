@@ -1,18 +1,12 @@
 use super::*;
-use cyder_database::{TestDatabase, catalog_v2::CatalogV2Repository};
+use cyder_database::TestDatabase;
 use cyder_domain::{
     cost::{
         accounting::AccountingMode,
         rate_card::{
             ChargeTrigger,
-            v2::{
-                PriceBandV2, PriceItemV2, PriceProfileV2, PriceSelectorV2, RateCardRootV2,
-                UnitPriceV2,
-            },
-            v3::{
-                PricingPayloadV3, RateCardAggregateMixed, RateCardVersionAny, RateCardVersionV3,
-                ValidatedPricingPayloadV3,
-            },
+            v2::{PriceBandV2, PriceItemV2, PriceSelectorV2, UnitPriceV2},
+            v4::*,
         },
     },
     model::BillingScene,
@@ -45,11 +39,12 @@ pub(crate) fn target(mode: AccountingMode, binding: Option<i64>) -> AccountingRa
 }
 
 pub(crate) async fn card(db: &TestDatabase, currency: &str, effective_from: i64) {
-    let payload = ValidatedPricingPayloadV3::try_new(
+    let payload = ValidatedPricingPayloadV4::try_new(
         BillingScene::Conversation,
-        PricingPayloadV3 {
-            standard: Some(PriceProfileV2 {
-                tier_basis: None,
+        None,
+        PricingPayloadV4 {
+            standard: Some(PriceProfileV4 {
+                tier_mode: TierModeV4::None,
                 base: PriceBandV2 {
                     min_basis_quantity: 0,
                     items: vec![PriceItemV2 {
@@ -67,10 +62,10 @@ pub(crate) async fn card(db: &TestDatabase, currency: &str, effective_from: i64)
         },
     )
     .unwrap();
-    CatalogV2Repository::insert_rate_card_v3(
+    cyder_database::catalog_v2::rate_card_json::RateCardJsonRepository::insert_with_initial_version(
         db,
-        RateCardAggregateMixed {
-            root: RateCardRootV2 {
+        RateCardAggregateV4 {
+            root: RateCardRootV4 {
                 id: 100,
                 name_key: "accounting".into(),
                 name: "Accounting".into(),
@@ -82,19 +77,18 @@ pub(crate) async fn card(db: &TestDatabase, currency: &str, effective_from: i64)
                 created_at: 1,
                 updated_at: 1,
             },
-            current_version_id: 101,
-            versions: vec![RateCardVersionAny::V3(RateCardVersionV3 {
+            versions: vec![RateCardVersionV4 {
                 id: 101,
                 rate_card_id: 100,
-                version_no: 1,
                 effective_from,
-                pricing_schema_version: 3,
+                pricing_schema_version: 4,
+                schedule_id:None,
                 pricing_payload: payload.canonical().into(),
                 payload_hash: payload.digest(),
                 cancelled_at: None,
                 cancellation_reason: None,
                 created_at: 1,
-            })],
+            }],
         },
         10,
     )
@@ -104,7 +98,11 @@ pub(crate) async fn card(db: &TestDatabase, currency: &str, effective_from: i64)
 
 #[tokio::test]
 async fn missing_binding_card_and_timeout_are_strict_only_for_wallet_policies() {
-    let db = TestDatabase::new_sqlite_default("accounting-price-failures.sqlite").await;
+    let db = TestDatabase::new_sqlite_phase1_for_test(
+        "accounting-price-failures.sqlite",
+        1_800_000_000_000,
+    )
+    .await;
     let catalog = CatalogService::new(db.runtime(), true).await;
     for mode in AccountingMode::ALL {
         for (binding, deadline, reason) in [
@@ -139,7 +137,7 @@ async fn missing_binding_card_and_timeout_are_strict_only_for_wallet_policies() 
                 let component = result.unwrap().component;
                 assert_eq!(
                     component.pricing,
-                    FrozenComponentPricingV1::Unavailable(reason)
+                    FrozenComponentPricingV2::Unavailable(reason)
                 );
                 assert_eq!(component.wallet_fx, None);
                 assert!(component.wallet_admission_ready());
@@ -150,7 +148,8 @@ async fn missing_binding_card_and_timeout_are_strict_only_for_wallet_policies() 
 
 #[tokio::test]
 async fn non_wallet_valuation_does_not_read_wallet_fx_even_when_its_store_is_unavailable() {
-    let db = TestDatabase::new_sqlite_default("accounting-no-fx.sqlite").await;
+    let db = TestDatabase::new_sqlite_phase1_for_test("accounting-no-fx.sqlite", 1_800_000_000_000)
+        .await;
     card(&db, "EUR", 20).await;
     db.execute_batch("DROP TABLE fx_rate_fact").await.unwrap();
     let catalog = CatalogService::new(db.runtime(), true).await;
@@ -165,7 +164,7 @@ async fn non_wallet_valuation_does_not_read_wallet_fx_even_when_its_store_is_una
         )
         .await
         .unwrap();
-        let FrozenComponentPricingV1::Ready(price) = resolved.component.pricing else {
+        let FrozenComponentPricingV2::Ready(price) = resolved.component.pricing else {
             panic!("price is independent of FX")
         };
         assert_eq!(price.currency().as_str(), "EUR");
@@ -189,7 +188,11 @@ async fn non_wallet_valuation_does_not_read_wallet_fx_even_when_its_store_is_una
 
 #[tokio::test]
 async fn missing_effective_price_retains_its_next_boundary_for_non_wallet_refresh() {
-    let db = TestDatabase::new_sqlite_default("accounting-future-price.sqlite").await;
+    let db = TestDatabase::new_sqlite_phase1_for_test(
+        "accounting-future-price.sqlite",
+        1_800_000_000_000,
+    )
+    .await;
     card(&db, "USD", 500).await;
     let catalog = CatalogService::new(db.runtime(), true).await;
     let early = resolve_dispatch_accounting_rating_context(
@@ -205,7 +208,7 @@ async fn missing_effective_price_retains_its_next_boundary_for_non_wallet_refres
     assert_eq!(early.valid_until, Some(500));
     assert_eq!(
         early.component.pricing,
-        FrozenComponentPricingV1::Unavailable(
+        FrozenComponentPricingV2::Unavailable(
             PricingUnavailableReason::MissingEffectiveRateCardVersion
         )
     );

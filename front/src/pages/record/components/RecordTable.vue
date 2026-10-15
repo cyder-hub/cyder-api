@@ -19,6 +19,7 @@
         <div
           v-for="record in records"
           :key="record.request_id"
+          :data-record-id="record.request_id"
           role="button"
           tabindex="0"
           class="w-full space-y-3 p-4 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
@@ -43,6 +44,8 @@
             </template>
             <CompactValue :label="t('recordPage.table.operation')" :value="enumLabel(record.operation)" />
             <CompactValue :label="t('recordPage.table.user')" :value="record.user_name" />
+            <CompactValue :label="t('recordPage.detail.fields.apiKey')" :value="`${record.api_key_name} · ${record.api_key_mask}`" mono />
+            <CompactValue v-if="record.provider_name" :label="t('recordPage.detail.fields.provider')" :value="record.provider_name" />
             <CompactValue v-if="usageSummary(record)" :label="t('recordPage.table.usage')" :value="usageSummary(record)" mono />
             <CompactValue :label="t('recordPage.table.duration')" :value="timingSummary(record)" mono />
             <CompactValue :label="t('recordPage.table.cost')" :value="cost(record)" mono />
@@ -70,6 +73,7 @@
             <TableRow
               v-for="record in records"
               :key="record.request_id"
+          :data-record-id="record.request_id"
               class="cursor-pointer"
               tabindex="0"
               @click="$emit('open', record.request_id)"
@@ -82,9 +86,10 @@
                   <RecordDiagnosticHint v-if="record.diagnostic" :diagnostic="record.diagnostic" />
                   <RecordModelIdentityHint :record="record" />
                 </div>
+                <p v-if="record.provider_name" class="mt-1 text-xs text-muted-foreground">{{ record.provider_name }}</p>
               </TableCell>
               <TableCell class="text-xs">{{ enumLabel(record.operation) }}</TableCell>
-              <TableCell class="max-w-40 truncate text-sm">{{ record.user_name }}</TableCell>
+              <TableCell class="max-w-52 text-sm"><p class="truncate">{{ record.user_name }}</p><p class="mt-1 truncate text-xs text-muted-foreground">{{ record.api_key_name }}</p><p class="mt-1 break-all font-mono text-xs text-muted-foreground">{{ record.api_key_mask }}</p></TableCell>
               <TableCell>
                 <Badge :variant="getStatusBadgeVariant(record.status)">{{ enumLabel(record.status) }}</Badge>
                 <p v-if="record.error_code" class="mt-1 text-xs text-destructive">{{ enumLabel(record.error_code) }}</p>

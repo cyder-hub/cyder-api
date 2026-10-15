@@ -14,7 +14,10 @@ use cyder_domain::{
         ManagerAmountMicros,
     },
     enums::{CreditAccountStatus, CreditTransactionKind},
-    user::{UserError, UserMutationPlan, UserRole, UserRoot, UserRootState, UserUpdateDraft},
+    user::{
+        UserAdmissionPolicy, UserAdmissionPolicyState, UserError, UserMutationPlan, UserRole,
+        UserRoot, UserRootState, UserUpdateDraft,
+    },
 };
 use diesel::{
     QueryableByName,
@@ -59,6 +62,7 @@ pub struct CreateUserInput {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UserAccountSnapshot {
     pub user: UserRoot,
+    pub admission_policy: UserAdmissionPolicy,
     pub account_id: i64,
     pub currency: AccountCurrency,
     pub account_status: CreditAccountStatus,
@@ -74,6 +78,8 @@ pub struct UserAccountSnapshot {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UserUpdateResult {
     pub user: UserRoot,
+    pub admission_policy: UserAdmissionPolicy,
+    pub changed: bool,
     pub reenabled: bool,
 }
 
@@ -93,6 +99,8 @@ pub enum UserRepositoryError {
     NotFound(i64),
     #[error("User revision conflict")]
     RevisionConflict,
+    #[error("User admission operation failed: {0}")]
+    Admission(#[from] crate::user_admission_policy::UserAdmissionPolicyRepositoryError),
     #[error("invalid API Key: {0}")]
     InvalidKey(String),
     #[error("API Key name or credential already exists")]
@@ -112,6 +120,17 @@ pub enum UserRepositoryError {
     Runtime(#[from] PersistenceError),
 }
 
+impl From<crate::system_setting::SystemSettingRepositoryError> for UserRepositoryError {
+    fn from(error: crate::system_setting::SystemSettingRepositoryError) -> Self {
+        use crate::system_setting::SystemSettingRepositoryError as E;
+        match error {
+            E::Database(error) => Self::Database(error),
+            E::Runtime(error) => Self::Runtime(error),
+            _ => Self::Inconsistent,
+        }
+    }
+}
+
 #[derive(QueryableByName)]
 struct UserAccountRow {
     #[diesel(sql_type = BigInt)]
@@ -120,12 +139,20 @@ struct UserAccountRow {
     username: String,
     #[diesel(sql_type = Text)]
     nickname: String,
+    #[diesel(sql_type = Text)]
+    role: String,
     #[diesel(sql_type = Bool)]
     is_enabled: bool,
     #[diesel(sql_type = Nullable<Integer>)]
     rate_limit_rpm: Option<i32>,
     #[diesel(sql_type = Nullable<Integer>)]
     max_concurrent_requests: Option<i32>,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    policy_revision: Option<i64>,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    policy_created_at: Option<i64>,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    policy_updated_at: Option<i64>,
     #[diesel(sql_type = BigInt)]
     revision: i64,
     #[diesel(sql_type = BigInt)]
@@ -156,14 +183,27 @@ struct UserAccountRow {
 
 impl UserAccountRow {
     fn decode(self) -> Result<UserAccountSnapshot, UserRepositoryError> {
+        let admission_policy = UserAdmissionPolicy::from_state(UserAdmissionPolicyState {
+            user_id: self.id,
+            rate_limit_rpm: self.rate_limit_rpm,
+            max_concurrent_requests: self.max_concurrent_requests,
+            revision: self
+                .policy_revision
+                .ok_or(UserRepositoryError::Inconsistent)?,
+            created_at: self
+                .policy_created_at
+                .ok_or(UserRepositoryError::Inconsistent)?,
+            updated_at: self
+                .policy_updated_at
+                .ok_or(UserRepositoryError::Inconsistent)?,
+        })
+        .map_err(|_| UserRepositoryError::Inconsistent)?;
         let user = UserRoot::from_state(UserRootState {
             id: self.id,
             username: self.username,
-            role: UserRole::User,
+            role: UserRole::from_str(&self.role).map_err(|_| UserRepositoryError::Inconsistent)?,
             nickname: self.nickname,
             is_enabled: self.is_enabled,
-            rate_limit_rpm: self.rate_limit_rpm,
-            max_concurrent_requests: self.max_concurrent_requests,
             revision: self.revision,
             created_at: self.created_at,
             updated_at: self.updated_at,
@@ -188,6 +228,7 @@ impl UserAccountRow {
         }
         Ok(UserAccountSnapshot {
             user,
+            admission_policy,
             account_id: self.account_id,
             currency,
             account_status,
@@ -202,7 +243,7 @@ impl UserAccountRow {
     }
 }
 
-const USER_ACCOUNT_SELECT: &str = "SELECT u.id,u.username,u.nickname,u.is_enabled,u.rate_limit_rpm,u.max_concurrent_requests,u.revision,u.created_at,u.updated_at,a.id AS account_id,a.currency_code,a.status AS account_status,a.revision AS account_revision,a.updated_at AS account_updated_at,b.revision AS balance_revision,b.updated_at AS balance_updated_at,b.available_amount_picos,b.consumed_amount_picos,b.unknown_exposure_count FROM users u JOIN credit_account a ON a.user_id=u.id JOIN credit_balance_projection b ON b.credit_account_id=a.id";
+const USER_ACCOUNT_SELECT: &str = "SELECT u.id,u.username,u.nickname,u.role,u.is_enabled,p.rate_limit_rpm,p.max_concurrent_requests,p.revision AS policy_revision,p.created_at AS policy_created_at,p.updated_at AS policy_updated_at,u.revision,u.created_at,u.updated_at,a.id AS account_id,a.currency_code,a.status AS account_status,a.revision AS account_revision,a.updated_at AS account_updated_at,b.revision AS balance_revision,b.updated_at AS balance_updated_at,b.available_amount_picos,b.consumed_amount_picos,b.unknown_exposure_count FROM users u LEFT JOIN user_admission_policy p ON p.user_id=u.id JOIN credit_account a ON a.user_id=u.id JOIN credit_balance_projection b ON b.credit_account_id=a.id";
 
 fn map_user_insert_error(error: DieselError) -> UserRepositoryError {
     match &error {
@@ -235,6 +276,15 @@ impl UserRepository {
         let opening_transaction_id =
             (opening_amount_picos > 0).then(|| database.id_generator().generate_id());
         let state = user.state();
+        let admission_policy = UserAdmissionPolicy::create(
+            state.id,
+            state.created_at,
+            cyder_domain::user::UserAdmissionPolicyDraft {
+                rate_limit_rpm: None,
+                max_concurrent_requests: None,
+            },
+        )?;
+        let epoch = Uuid::new_v4().to_string();
         let currency = input.currency;
         database
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
@@ -242,15 +292,19 @@ impl UserRepository {
                     async_db_execute!(connection as conn, no_models, {
                         use diesel_async::AsyncConnection;
                         conn.transaction::<(), UserRepositoryError, _>(async move |conn| {
+                        let default_group = crate::system_setting::creation_default_group!(conn);
                         diesel_async::RunQueryDsl::execute(
-                            diesel::sql_query("INSERT INTO users(id,username,nickname,is_enabled,rate_limit_rpm,max_concurrent_requests,revision,created_at,updated_at) VALUES($1,$2,$3,$4,NULL,NULL,0,$5,$5)")
+                            diesel::sql_query("INSERT INTO users(id,username,nickname,is_enabled,revision,created_at,updated_at,role,password_verifier,credential_epoch,credential_revision) VALUES($1,$2,$3,$4,0,$5,$5,'user',NULL,$6,0)")
                                 .bind::<BigInt,_>(state.id)
                                 .bind::<Text,_>(&state.username)
                                 .bind::<Text,_>(&state.nickname)
                                 .bind::<Bool,_>(state.is_enabled)
-                                .bind::<BigInt,_>(state.created_at),
+                                .bind::<BigInt,_>(state.created_at)
+                                .bind::<Text,_>(&epoch),
                             &mut *conn,
                         ).await.map_err(map_user_insert_error)?;
+                        diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO user_admission_policy(user_id,rate_limit_rpm,max_concurrent_requests,revision,created_at,updated_at) VALUES($1,NULL,NULL,1,$2,$2)")
+                            .bind::<BigInt,_>(state.id).bind::<BigInt,_>(state.created_at),&mut *conn).await?;
                         diesel_async::RunQueryDsl::execute(
                             diesel::sql_query("INSERT INTO credit_account(id,user_id,currency_code,status,revision,created_at,updated_at) VALUES($1,$2,$3,'OPEN',0,$4,$4)")
                                 .bind::<BigInt,_>(account_id)
@@ -277,11 +331,15 @@ impl UserRepository {
                                 .bind::<BigInt,_>(state.created_at),
                             &mut *conn,
                         ).await?;
+                        if let Some(group)=default_group {
+                            diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO user_group_member(user_id,group_id) VALUES($1,$2)").bind::<BigInt,_>(state.id).bind::<BigInt,_>(group),&mut *conn).await?;
+                        }
                         Ok(())
                         }).await
                     })?;
                     Ok(UserAccountSnapshot {
                         user,
+                        admission_policy,
                         account_id,
                         currency,
                         account_status: CreditAccountStatus::Open,
@@ -396,7 +454,6 @@ impl UserRepository {
             expected_revision,
             now,
             draft,
-            false,
             MutationAudit::HistoricalFixture,
         )
         .await
@@ -418,7 +475,6 @@ impl UserRepository {
             expected_revision,
             now,
             draft,
-            true,
             MutationAudit::HistoricalFixture,
         )
         .await
@@ -438,7 +494,6 @@ impl UserRepository {
             expected_revision,
             now,
             draft,
-            true,
             MutationAudit::Required(audit),
         )
         .await
@@ -448,89 +503,61 @@ impl UserRepository {
         database: &DatabaseRuntime,
         user_id: i64,
         expected_revision: i64,
-        now: i64,
+        now_ms: i64,
         draft: UserUpdateDraft,
-        auth_revocation: bool,
         audit: MutationAudit,
     ) -> Result<UserUpdateResult, UserRepositoryError> {
         if user_id <= 0 {
-            return Err(UserRepositoryError::InvalidUser(UserError::InvalidId));
+            return Err(UserError::InvalidId.into());
         }
-        database
-            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    async_db_execute!(connection as conn, no_models, {
-                        use diesel_async::AsyncConnection;
-                        conn.transaction::<UserUpdateResult, UserRepositoryError, _>(async move |conn| {
-                        let row = diesel_async::RunQueryDsl::get_result::<UserAccountRow>(
-                            diesel::sql_query(format!("{USER_ACCOUNT_SELECT} WHERE u.id=$1"))
-                                .bind::<BigInt,_>(user_id),
-                            &mut *conn,
-                        ).await.optional()?;
-                        let user = row.ok_or(UserRepositoryError::NotFound(user_id))?.decode()?.user;
-                            let plan = user.plan_update(expected_revision, now, draft).map_err(|error| {
-                                if error == UserError::RevisionConflict {
-                                    UserRepositoryError::RevisionConflict
-                                } else {
-                                    UserRepositoryError::InvalidUser(error)
-                                }
-                            })?;
-                        let UserMutationPlan::Update { next, reenabled, .. } = plan else {
-                            return Ok(UserUpdateResult { user, reenabled: false });
-                        };
-                        let state = next.state();
-                        let disabling = auth_revocation && user.is_enabled() && !state.is_enabled;
-                        let changed = if disabling {
-                            diesel_async::RunQueryDsl::execute(
-                                diesel::sql_query("UPDATE users SET nickname=$1,is_enabled=$2,rate_limit_rpm=$3,max_concurrent_requests=$4,revision=$5,updated_at=$6,credential_epoch=$7 WHERE id=$8 AND revision=$9")
-                                .bind::<Text,_>(&state.nickname)
-                                .bind::<Bool,_>(state.is_enabled)
-                                .bind::<Nullable<Integer>,_>(state.rate_limit_rpm)
-                                .bind::<Nullable<Integer>,_>(state.max_concurrent_requests)
-                                .bind::<BigInt,_>(state.revision)
-                                .bind::<BigInt,_>(state.updated_at)
-                                .bind::<Text,_>(Uuid::new_v4().hyphenated().to_string())
-                                .bind::<BigInt,_>(state.id)
-                                .bind::<BigInt,_>(expected_revision),
-                                &mut *conn,
-                            ).await?
-                        } else {
-                            diesel_async::RunQueryDsl::execute(
-                                diesel::sql_query("UPDATE users SET nickname=$1,is_enabled=$2,rate_limit_rpm=$3,max_concurrent_requests=$4,revision=$5,updated_at=$6 WHERE id=$7 AND revision=$8")
-                                    .bind::<Text,_>(&state.nickname)
-                                    .bind::<Bool,_>(state.is_enabled)
-                                    .bind::<Nullable<Integer>,_>(state.rate_limit_rpm)
-                                    .bind::<Nullable<Integer>,_>(state.max_concurrent_requests)
-                                    .bind::<BigInt,_>(state.revision)
-                                    .bind::<BigInt,_>(state.updated_at)
-                                    .bind::<BigInt,_>(state.id)
-                                    .bind::<BigInt,_>(expected_revision),
-                                &mut *conn,
-                            ).await?
-                        };
-                        if changed != 1 {
-                            return Err(UserRepositoryError::RevisionConflict);
-                        }
-                        if disabling {
-                            diesel_async::RunQueryDsl::execute(
-                                diesel::sql_query("UPDATE user_auth_session SET revoked_at=CASE WHEN created_at>$1 THEN created_at ELSE $1 END,revoked_reason='user-disabled' WHERE user_id=$2 AND revoked_at IS NULL")
-                                    .bind::<BigInt,_>(now / 1000)
-                                    .bind::<BigInt,_>(state.id),
-                                &mut *conn,
-                            ).await?;
-                        }
-                        audit.require(OperationKind::UserUpdate, OperationTarget::User { id: state.id }, Some(state.revision))?;
-                        audit.require_summary(&AuditSummary::User {
-                            is_enabled: Some(state.is_enabled), role: None,
-                            limits_changed: user.state().rate_limit_rpm != state.rate_limit_rpm || user.state().max_concurrent_requests != state.max_concurrent_requests,
-                            credential_revision: None,
-                        })?;
-                        append_mutation_audit!(conn, audit);
-                        Ok(UserUpdateResult { user: next, reenabled })
-                        }).await
-                    })
-                })
+        let backend = database.backend();
+        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, write_transaction(UserRepositoryError), async move |conn| {
+                let mut query = format!("{USER_ACCOUNT_SELECT} WHERE u.id=$1");
+                if backend == crate::runtime::DatabaseBackendKind::Postgres { query.push_str(" FOR UPDATE OF u"); }
+                let snapshot = diesel_async::RunQueryDsl::get_result::<UserAccountRow>(
+                    diesel::sql_query(query).bind::<BigInt,_>(user_id), &mut *conn,
+                ).await.optional()?.ok_or(UserRepositoryError::NotFound(user_id))?.decode()?;
+                let user = snapshot.user;
+                let prior_policy = snapshot.admission_policy;
+                let plan = user.plan_update(expected_revision, now_ms, draft.identity()).map_err(|error| {
+                    if error == UserError::RevisionConflict { UserRepositoryError::RevisionConflict } else { UserRepositoryError::InvalidUser(error) }
+                })?;
+                let (policy, policy_changed) = crate::user_admission_policy::write_admission_policy!(conn, prior_policy, draft.expected_policy_revision, now_ms, draft.admission());
+                let (next, reenabled, identity_changed) = match plan {
+                    UserMutationPlan::Noop => (user.clone(), false, false),
+                    UserMutationPlan::Update { next, reenabled, .. } => (next, reenabled, true),
+                };
+                if !identity_changed && !policy_changed {
+                    return Ok(UserUpdateResult { user, admission_policy: policy, changed: false, reenabled: false });
+                }
+                let state = next.state();
+                let disabling = user.is_enabled() && !state.is_enabled;
+                if identity_changed {
+                    let changed = if disabling {
+                        diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE users SET nickname=$1,is_enabled=$2,revision=$3,updated_at=$4,credential_epoch=$5 WHERE id=$6 AND revision=$7")
+                            .bind::<Text,_>(&state.nickname).bind::<Bool,_>(state.is_enabled)
+                            .bind::<BigInt,_>(state.revision).bind::<BigInt,_>(state.updated_at)
+                            .bind::<Text,_>(Uuid::new_v4().to_string()).bind::<BigInt,_>(state.id)
+                            .bind::<BigInt,_>(expected_revision), &mut *conn).await?
+                    } else {
+                        diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE users SET nickname=$1,is_enabled=$2,revision=$3,updated_at=$4 WHERE id=$5 AND revision=$6")
+                            .bind::<Text,_>(&state.nickname).bind::<Bool,_>(state.is_enabled)
+                            .bind::<BigInt,_>(state.revision).bind::<BigInt,_>(state.updated_at)
+                            .bind::<BigInt,_>(state.id).bind::<BigInt,_>(expected_revision), &mut *conn).await?
+                    };
+                    if changed != 1 { return Err(UserRepositoryError::RevisionConflict); }
+                }
+                if disabling {
+                    diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE user_auth_session SET revoked_at=CASE WHEN created_at>$1 THEN created_at ELSE $1 END,revoked_reason='user-disabled' WHERE user_id=$2 AND revoked_at IS NULL")
+                        .bind::<BigInt,_>(now_ms).bind::<BigInt,_>(state.id), &mut *conn).await?;
+                }
+                audit.require(OperationKind::UserUpdate, OperationTarget::User { id: state.id }, Some(state.revision))?;
+                audit.require_summary(&AuditSummary::User { is_enabled: Some(state.is_enabled), role: None,
+                    limits_changed: prior_policy.governance() != policy.governance(), credential_revision: None })?;
+                append_mutation_audit!(conn, audit);
+                Ok(UserUpdateResult { user: next, admission_policy: policy, changed: true, reenabled })
             })
-            .await
+        })).await
     }
 }

@@ -167,7 +167,7 @@ impl ImageSpecKeyV2 {
         Ok(())
     }
 
-    fn from_observation(
+    pub(crate) fn from_observation(
         spec: &ImageSpec,
         dimensions: ImageSpecDimensionsV2,
         accept_request_declared: bool,

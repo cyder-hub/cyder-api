@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Cyder Manager Request Record API
   version: 1.1.0-sensitive-content-summary
-  description: Current RequestRecord query for retained V17–V19 and newly written V20 User-attributed evidence, diagnostics V3, exact valuation and ledger debit, USD amount kinds, image specification provenance, Artifact V4, and the independently hashed SensitiveContentSummaryV1 adjunct. Historical absence is null; no policy plaintext or restore map is exposed.
+  description: Current RequestRecord query for current V21 User-attributed evidence, diagnostics V3, exact valuation and ledger debit, USD amount kinds, image specification provenance, Artifact V4, and the independently hashed SensitiveContentSummaryV1 adjunct. Absence is null and cannot prove protection was enabled, checked or executed; only real hit candidates persist summaries. No policy plaintext or restore map is exposed.
 x-cyder-diagnostics-event-limit: 128
 x-cyder-sensitive-access-audit:
   scope: Only saved Artifact content/download; metadata/list reads remain ordinary reads. Current admin/manager OperationsRead authorization is required.
@@ -35,7 +35,7 @@ paths:
     get:
       operationId: listRequestRecords
       description: >-
-        Lists request-cardinal projections from retained V17–V19 and new V20 evidence. Supplying page, page_size, or snapshot_at selects
+        Lists request-cardinal projections from current V21 evidence. Supplying page, page_size, or snapshot_at selects
         stable numbered pagination; the first numbered response returns snapshot_at and subsequent
         pages must reuse it. Current evidence filters require numbered pagination. Cursor and limit
         remain available only for the unfiltered compatibility query and cannot be combined with
@@ -204,12 +204,17 @@ components:
         usd_amount_picos_exact: { type: [string, "null"], description: Exact decimal picos; prefer over the compatibility numeric field. }
     RequestSummary:
       type: object
-      required: [record_id, request_id, user_id, user_name, api_key_id, api_key_name, operation, status, terminal_stage, visibility, error_code, requested_model_name, logical_model_name, physical_model_name, upstream_model_name, received_at, total_duration_ms, first_response_body_after_ms, first_token_after_ms, request_count, usage_completeness, usage_finality, known_input_tokens, known_cache_read_input_tokens, known_output_tokens, known_input_images, known_output_images, known_token_lower_bound, unknown_usage_count, settlement_status, diagnostic, cost]
+      required: [record_id, request_id, user_id, user_name, api_key_id, api_key_name, api_key_credential_id, api_key_mask, provider_name, provider_credential_id, provider_credential_mask, operation, status, terminal_stage, visibility, error_code, requested_model_name, logical_model_name, physical_model_name, upstream_model_name, received_at, total_duration_ms, first_response_body_after_ms, first_token_after_ms, request_count, usage_completeness, usage_finality, known_input_tokens, known_cache_read_input_tokens, known_output_tokens, known_input_images, known_output_images, known_token_lower_bound, unknown_usage_count, settlement_status, diagnostic, cost]
       properties:
         record_id: { type: integer, format: int64, minimum: 1 }
         request_id: { type: string, format: uuid }
         api_key_id: { type: integer, format: int64, minimum: 1 }
         api_key_name: { type: string, minLength: 1 }
+        api_key_credential_id: { type: integer, format: int64, minimum: 1 }
+        api_key_mask: { type: string, minLength: 1 }
+        provider_name: { type: [string, "null"] }
+        provider_credential_id: { type: [integer, "null"], format: int64, minimum: 1 }
+        provider_credential_mask: { type: [string, "null"] }
         user_id: { type: integer, format: int64, minimum: 1 }
         user_name: { type: string, minLength: 1 }
         operation: { $ref: "#/components/schemas/RequestOperation" }
@@ -296,7 +301,7 @@ components:
     CostComponent:
       type: object
       additionalProperties: false
-      required: [component_ordinal, component_role, provider_id, model_id, rating_status, source_currency_code, source_amount_picos, valuation_amount_picos, valuation_applicable, usd_amount_picos, wallet_debit_enabled, cost_attribution, rate_card_id, rate_card_version_id, rate_card_schema_version, price_profile, schedule]
+      required: [component_ordinal, component_role, provider_id, model_id, rating_status, source_currency_code, source_amount_picos, valuation_amount_picos, valuation_applicable, usd_amount_picos, wallet_debit_enabled, cost_attribution, rate_card_id, rate_card_version_id, rate_card_schema_version, rate_card_effective_from, price_profile, schedule]
       properties:
         component_ordinal: { type: integer, format: int64, minimum: 0 }
         component_role: { type: string }
@@ -312,11 +317,12 @@ components:
         cost_attribution: { type: string, enum: [INCLUDED, EXCLUDED, UNCLASSIFIED] }
         rate_card_id: { type: [integer, "null"], format: int64 }
         rate_card_version_id: { type: [integer, "null"], format: int64 }
-        rate_card_schema_version: { type: [integer, "null"], enum: [2, 3, null] }
+        rate_card_schema_version: { type: [integer, "null"], enum: [4, null] }
+        rate_card_effective_from: { type: [integer, "null"], format: int64, description: Effective time of the exact saved Rate Card version; never the current version. }
         price_profile: { type: [string, "null"] }
         schedule:
           oneOf: [{ $ref: "#/components/schemas/CostScheduleRef" }, { type: "null" }]
-          description: Persisted V3 schedule version actually selected for this request; null for standard or legacy V2 pricing.
+          description: Immutable schedule version actually selected for this saved request; null for standard pricing.
     CostScheduleRef:
       type: object
       additionalProperties: false
@@ -442,7 +448,7 @@ components:
       type: object
       additionalProperties: false
       required: [schema_version, request_id, user_id, provider_id, policy_revision, catalog_version, status, candidates, replacements, mappings, restorations, failure_reason, rules]
-      description: Independently hashed adjunct, at most 64 KiB; contains no word, marker, original, target, affix or free text.
+      description: Independently hashed adjunct, at most 64 KiB; contains no word, marker, original, target, affix or free text. Current V21 persists only real hit candidates with an applicable frozen policy. Null cannot imply protection was enabled, checked or executed; the retained enum is not a promise to emit zero-hit states.
       properties:
         schema_version: { const: 1 }
         request_id: { type: string, format: uuid }
@@ -550,7 +556,7 @@ components:
       type: object
       required: [evidence_schema_version, lifecycle, accepting, degraded, queue_capacity, queue_depth, buffered_bytes, in_flight, gaps_by_reason]
       properties:
-        evidence_schema_version: { type: integer, const: 19 }
+        evidence_schema_version: { type: integer, const: 21 }
         lifecycle: { type: string, enum: [OPEN, DRAINING, CLOSED, FAILED] }
         accepting: { type: boolean }
         degraded: { type: boolean }

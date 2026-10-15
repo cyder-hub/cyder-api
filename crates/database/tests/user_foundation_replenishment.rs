@@ -37,10 +37,20 @@ fn fixed(grant: i64, cap: i64) -> CreditReplenishmentPlanPayload {
     }
 }
 
+async fn upgrade_current(database: &TestDatabase) {
+    // This current-repository fixture has a valid synthetic credential before
+    // crossing the frozen User-login boundary; the source17 baseline is intact.
+    database.execute_batch("UPDATE manager_credential SET password_verifier='$argon2id$v=19$m=65536,t=3,p=4$fixture$fixture',credential_epoch='00000000-0000-4000-8000-000000000001'").await.unwrap();
+    drop(cyder_database::startup::StartupDatabaseConnection::establish_with_id_generator_and_currency(
+        database.database_url(), std::time::Duration::from_secs(5), database.runtime().id_generator().as_ref(), AccountCurrency::Usd,
+    ).expect("owned current-repository fixture should upgrade successfully"));
+}
+
 #[tokio::test]
 async fn sqlite_first_plan_enable_grants_current_cycle_once() {
     let database = TestDatabase::new_sqlite_default("user-replenishment-first-enable.sqlite").await;
     assert!(transition::apply(&database, false).unwrap());
+    upgrade_current(&database).await;
     let now = Utc
         .with_ymd_and_hms(2026, 9, 26, 12, 0, 0)
         .unwrap()
@@ -137,6 +147,7 @@ async fn sqlite_first_plan_enable_grants_current_cycle_once() {
 
 async fn assert_user_disable_and_concurrent_reenable(database: &TestDatabase) {
     assert!(transition::apply(database, false).unwrap());
+    upgrade_current(database).await;
     let now = Utc
         .with_ymd_and_hms(2026, 9, 26, 12, 0, 0)
         .unwrap()
@@ -170,6 +181,7 @@ async fn assert_user_disable_and_concurrent_reenable(database: &TestDatabase) {
         0,
         now + 1,
         UserUpdateDraft {
+            expected_policy_revision: 1,
             nickname: "Bob".to_owned(),
             is_enabled: false,
             rate_limit_rpm: None,
@@ -203,6 +215,7 @@ async fn assert_user_disable_and_concurrent_reenable(database: &TestDatabase) {
             1,
             tomorrow,
             UserUpdateDraft {
+                expected_policy_revision: 1,
                 nickname: "Bob".to_owned(),
                 is_enabled: true,
                 rate_limit_rpm: None,
@@ -241,6 +254,7 @@ async fn assert_user_disable_and_concurrent_reenable(database: &TestDatabase) {
         2,
         tomorrow + 1,
         UserUpdateDraft {
+            expected_policy_revision: 1,
             nickname: "Bob".to_owned(),
             is_enabled: true,
             rate_limit_rpm: None,
@@ -271,6 +285,7 @@ async fn postgres17_disabled_user_is_filtered_and_reenable_grant_is_atomic_with_
 
 async fn assert_fixed_recovery_skips_and_zero_cycle_is_retained(database: &TestDatabase) {
     assert!(transition::apply(database, false).unwrap());
+    upgrade_current(database).await;
     let zone = chrono_tz::America::New_York;
     let created = Utc
         .with_ymd_and_hms(2026, 3, 7, 17, 0, 0)
@@ -379,6 +394,7 @@ async fn postgres17_fixed_recovery_skips_dst_boundary_and_records_zero_at_cap() 
 
 async fn assert_top_up_overflow_rolls_back_plan_cycle_and_ledger(database: &TestDatabase) {
     assert!(transition::apply(database, false).unwrap());
+    upgrade_current(database).await;
     let now = Utc
         .with_ymd_and_hms(2026, 9, 26, 12, 0, 0)
         .unwrap()
@@ -515,6 +531,7 @@ async fn postgres17_legacy_zero_cycle_blocks_new_same_period_top_up() {
 
 async fn assert_future_plan_edit_is_not_used_by_current_enable(database: &TestDatabase) {
     assert!(transition::apply(database, false).unwrap());
+    upgrade_current(database).await;
     let now = Utc
         .with_ymd_and_hms(2026, 9, 26, 12, 0, 0)
         .unwrap()
@@ -560,6 +577,7 @@ async fn assert_future_plan_edit_is_not_used_by_current_enable(database: &TestDa
         0,
         now + 2,
         UserUpdateDraft {
+            expected_policy_revision: 1,
             nickname: "Erin".to_owned(),
             is_enabled: false,
             rate_limit_rpm: None,
@@ -575,6 +593,7 @@ async fn assert_future_plan_edit_is_not_used_by_current_enable(database: &TestDa
         1,
         now + 3,
         UserUpdateDraft {
+            expected_policy_revision: 1,
             nickname: "Erin".to_owned(),
             is_enabled: true,
             rate_limit_rpm: None,
@@ -619,6 +638,7 @@ async fn postgres17_future_plan_edit_does_not_change_current_enable_terms() {
 
 async fn assert_failed_user_reenable_rolls_back_status_and_money(database: &TestDatabase) {
     assert!(transition::apply(database, false).unwrap());
+    upgrade_current(database).await;
     let now = Utc
         .with_ymd_and_hms(2026, 9, 26, 12, 0, 0)
         .unwrap()
@@ -651,6 +671,7 @@ async fn assert_failed_user_reenable_rolls_back_status_and_money(database: &Test
         0,
         now + 1,
         UserUpdateDraft {
+            expected_policy_revision: 1,
             nickname: "Flora".to_owned(),
             is_enabled: false,
             rate_limit_rpm: None,
@@ -671,6 +692,7 @@ async fn assert_failed_user_reenable_rolls_back_status_and_money(database: &Test
             1,
             tomorrow,
             UserUpdateDraft {
+                expected_policy_revision: 1,
                 nickname: "Flora".to_owned(),
                 is_enabled: true,
                 rate_limit_rpm: None,
@@ -720,6 +742,7 @@ async fn postgres17_failed_user_reenable_rolls_back_status_and_money() {
 
 async fn assert_plan_can_be_enabled_for_disabled_user_without_grant(database: &TestDatabase) {
     assert!(transition::apply(database, false).unwrap());
+    upgrade_current(database).await;
     let now = Utc
         .with_ymd_and_hms(2026, 9, 26, 12, 0, 0)
         .unwrap()
@@ -742,6 +765,7 @@ async fn assert_plan_can_be_enabled_for_disabled_user_without_grant(database: &T
         0,
         now + 1,
         UserUpdateDraft {
+            expected_policy_revision: 1,
             nickname: "George".to_owned(),
             is_enabled: false,
             rate_limit_rpm: None,
@@ -775,6 +799,7 @@ async fn assert_plan_can_be_enabled_for_disabled_user_without_grant(database: &T
         1,
         now + 3,
         UserUpdateDraft {
+            expected_policy_revision: 1,
             nickname: "George".to_owned(),
             is_enabled: true,
             rate_limit_rpm: None,

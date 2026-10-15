@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use cyder_database::{
     TestDatabase,
     runtime::DatabaseBackendKind,
-    user::{CreateUserInput, UserRepository, UserWalletAdjustmentInput, UserWalletRepository},
+    user::{UserWalletAdjustmentInput, UserWalletRepository},
 };
 use cyder_domain::credit::{AccountCurrency, CreditAdjustmentOperation, ManagerAmountMicros};
 use serde_json::Value;
@@ -68,18 +68,7 @@ pub async fn install(database: &TestDatabase, case: Case) -> Option<Value> {
         add_negative_wallet(database).await;
     }
     if case.admin_name_collision {
-        UserRepository::create_with_account(
-            database,
-            CreateUserInput {
-                username: "admin".into(),
-                nickname: "Reserved name collision".into(),
-                currency: AccountCurrency::Usd,
-                opening_balance: ManagerAmountMicros::try_new(0).unwrap(),
-                created_at: 1_700_000_000_000,
-            },
-        )
-        .await
-        .unwrap();
+        create_source17_user(database, true).await;
     }
     if case.initialized {
         database.execute_batch("INSERT INTO manager_credential(singleton_id,password_verifier,credential_epoch,created_at,updated_at) SELECT 1,'fixture-placeholder-verifier','00000000-0000-0000-0000-000000000001',1,1 WHERE NOT EXISTS(SELECT 1 FROM manager_credential)").await.unwrap();
@@ -111,22 +100,11 @@ pub async fn install(database: &TestDatabase, case: Case) -> Option<Value> {
 }
 
 async fn add_negative_wallet(database: &TestDatabase) {
-    let user = UserRepository::create_with_account(
-        database,
-        CreateUserInput {
-            username: "debt_fixture".into(),
-            nickname: "Debt fixture".into(),
-            currency: AccountCurrency::Cny,
-            opening_balance: ManagerAmountMicros::try_new(0).unwrap(),
-            created_at: 1_700_000_000_000,
-        },
-    )
-    .await
-    .unwrap();
+    let user_id = create_source17_user(database, false).await;
     let debit = UserWalletRepository::adjust(
         database,
         UserWalletAdjustmentInput {
-            user_id: user.user.id(),
+            user_id,
             operation_id: Uuid::parse_str("018f4f52-b6a1-7b5d-b5a1-010203040721").unwrap(),
             operation: CreditAdjustmentOperation::Deduct,
             amount: ManagerAmountMicros::try_new(2).unwrap(),
@@ -137,6 +115,25 @@ async fn add_negative_wallet(database: &TestDatabase) {
     .await
     .unwrap();
     assert_eq!(debit.receipt.resulting_available_amount_picos, -2_000_000);
+}
+
+/// Frozen source17 fixture setup must not call a current-schema constructor.
+async fn create_source17_user(database: &TestDatabase, admin_collision: bool) -> i64 {
+    let markers = foundation::markers(database);
+    assert_eq!(markers.len(), 17);
+    assert_eq!(markers.last().unwrap(), SOURCE_TAIL);
+    let runtime = database.runtime();
+    let user_id = runtime.id_generator().generate_id();
+    let account_id = runtime.id_generator().generate_id();
+    let (username, nickname, currency) = if admin_collision {
+        ("admin", "Reserved name collision", "USD")
+    } else {
+        ("debt_fixture", "Debt fixture", "CNY")
+    };
+    database.execute_batch(format!(
+        "INSERT INTO users(id,username,nickname,is_enabled,rate_limit_rpm,max_concurrent_requests,revision,created_at,updated_at) VALUES({user_id},'{username}','{nickname}',TRUE,NULL,NULL,0,1700000000000,1700000000000); INSERT INTO credit_account(id,user_id,currency_code,status,revision,created_at,updated_at) VALUES({account_id},{user_id},'{currency}','OPEN',0,1700000000000,1700000000000); INSERT INTO credit_balance_projection(credit_account_id,revision,available_amount_picos,consumed_amount_picos,unknown_exposure_count,updated_at) VALUES({account_id},0,0,0,0,1700000000000);"
+    )).await.unwrap();
+    user_id
 }
 
 pub fn user_wallets(database: &TestDatabase) -> Vec<String> {

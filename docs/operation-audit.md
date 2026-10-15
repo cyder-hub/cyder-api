@@ -1,6 +1,6 @@
 # Durable operation audit
 
-Management operation records are an append-only durable domain, separate from ordinary best-effort Manager logs and immutable request/financial Evidence. The current SQLite/PostgreSQL chain has 27 steps: step 23 adds audit, historical steps 24/26 built statistics projections, step 25 adds notifications, and step 27 removes the approved derived tables. Retained source, financial and audit facts remain unchanged. Retired maintenance operation enums remain readable in historical audit; their routes and new producers are removed.
+Management operation records are an append-only durable domain, separate from ordinary best-effort Manager logs and immutable request/financial Evidence. The current SQLite/PostgreSQL chain has 28 steps: step 23 adds audit and frozen step 27 removes the approved derived tables. Step 28 preserves audit rows and their historical payload formats while clearing the approved old request/financial graph, zeroing wallets and disabling retained plans. Old request links can therefore resolve as missing; no audit rows are rewritten to pretend the linked request still exists. See [phase-one upgrade](database-refactor-phase1-upgrade.md). Retired maintenance operation enums remain readable in historical audit; their routes and new producers are removed.
 
 ## Admission, commit and phases
 

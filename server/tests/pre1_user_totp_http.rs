@@ -213,7 +213,6 @@ async fn production_three_roles_totp_enroll_replace_login_recover_disable() {
                 password_verifier: verifier.clone(),
                 credential_epoch: uuid::Uuid::new_v4().to_string(),
                 now_ms: now,
-                now_sec: now / 1000,
             },
         )
         .await
@@ -229,7 +228,6 @@ async fn production_three_roles_totp_enroll_replace_login_recover_disable() {
                     },
                     new_epoch: uuid::Uuid::new_v4().to_string(),
                     now_ms: now,
-                    now_sec: now / 1000,
                 },
                 role,
             )

@@ -34,7 +34,7 @@ use tower::ServiceExt;
 
 #[path = "fixtures/operations_smtp/mod.rs"]
 mod smtp;
-#[path = "../../crates/database/tests/fixtures/home_usage_accounting/snapshot.rs"]
+#[path = "fixtures/current_finance_snapshot.rs"]
 mod snapshot;
 #[path = "fixtures/operations_webhook/mod.rs"]
 mod webhook;
@@ -73,12 +73,16 @@ async fn send(
 ) -> (StatusCode, Value) {
     let response = router
         .clone()
-        .oneshot(request(method, path, token, body))
+        .oneshot(request(method.clone(), path, token, body))
         .await
         .unwrap();
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap())
+    (
+        status,
+        serde_json::from_slice(&bytes)
+            .unwrap_or_else(|error| panic!("{method} {path} returned {status}: {error}")),
+    )
 }
 async fn ok(
     router: &Router,
@@ -252,7 +256,14 @@ impl Fixture {
             None,
         )
         .await;
-        ok(&router,Method::PUT,&format!("/api/admin/user/{user_id}/groups"),Some(&admin),Some(json!({"expected_access_revision":membership["access_revision"],"group_ids":[group["state"]["id"]]}))).await;
+        ok(
+            &router,
+            Method::PATCH,
+            &format!("/api/admin/user/{user_id}/groups"),
+            Some(&admin),
+            Some(json!({"add_group_ids":[group["state"]["id"]],"remove_group_ids":[]})),
+        )
+        .await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let upstream_hits = Arc::new(AtomicUsize::new(0));
@@ -270,7 +281,8 @@ impl Fixture {
         )
         .await;
         let token_key = |direction: &str, cache: &str| json!({"measure":"TOKEN","direction":direction,"modality":"TEXT","cache":cache,"purpose":"STANDARD","scope":"COMPONENT"});
-        let card=ok(&router,Method::POST,"/api/admin/rate-card",Some(&admin),Some(json!({"name":"Runtime token price","scene":"CONVERSATION","currency_code":"USD","effective_from":chrono::Utc::now().timestamp_millis()-172800000,"pricing_schema_version":3,"pricing":{"standard":{"tier_basis":null,"base":{"min_basis_quantity":0,"items":[{"selector":{"kind":"USAGE","key":token_key("INPUT","UNCACHED")},"unit_price":{"mode":"FLAT","amount_picos":1000000000,"pricing_quantity":1},"charge_trigger":null},{"selector":{"kind":"USAGE","key":token_key("OUTPUT","NOT_APPLICABLE")},"unit_price":{"mode":"FLAT","amount_picos":1000000000,"pricing_quantity":1},"charge_trigger":null}]},"tiers":[]},"scheduled":null}}))).await;
+        let card=ok(&router,Method::POST,"/api/admin/rate-card",Some(&admin),Some(json!({"name":"Runtime token price","scene":"CONVERSATION","currency_code":"USD","effective_from":chrono::Utc::now().timestamp_millis()+1000,"pricing_schema_version":4,"schedule_id":null,"pricing":{"standard":{"tier_mode":"NONE","base":{"min_basis_quantity":0,"items":[{"selector":{"kind":"USAGE","key":token_key("INPUT","UNCACHED")},"unit_price":{"mode":"FLAT","amount_picos":1000000000,"pricing_quantity":1},"charge_trigger":null},{"selector":{"kind":"USAGE","key":token_key("OUTPUT","NOT_APPLICABLE")},"unit_price":{"mode":"FLAT","amount_picos":1000000000,"pricing_quantity":1},"charge_trigger":null}]},"tiers":[]},"scheduled":null}}))).await;
+        tokio::time::sleep(Duration::from_millis(1100)).await;
         ok(&router,Method::POST,"/api/admin/model",Some(&manager),Some(json!({"provider_id":provider["id"],"public_name":"runtime-model","upstream_model_name":"synthetic-runtime-model","capabilities":["CONVERSATION"],"is_enabled":true,"direct_access_enabled":true,"billing_profiles":[{"scene":"CONVERSATION","accounting_mode":"WALLET_AND_COST","rate_card_id":card["id"]}]}))).await;
         let key = ok(
             &router,

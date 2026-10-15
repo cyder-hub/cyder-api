@@ -584,22 +584,7 @@ mod tests {
     }
 
     async fn verify_usage_http_against_retained_facts(database: &TestDatabase) {
-        let mut fixture =
-            include_str!("../../../crates/database/tests/fixtures/r102_query_v2.sql").to_owned();
-        // The legacy QueryV2 fixture used one-byte digest placeholders. The
-        // operations source boundary requires actual 32-byte digest encodings.
-        for byte in ["01", "02", "03", "11", "12", "13", "21", "22", "31", "32"] {
-            fixture = fixture.replace(&format!("X'{byte}'"), &format!("X'{}'", byte.repeat(32)));
-        }
-        fixture = fixture.replace("PROVIDER_OMITTED", "NOT_OBSERVED");
-        let fixture = if database.database_url().starts_with("postgres") {
-            fixture.replace("X'", "'\\x")
-        } else {
-            fixture
-        };
-        database.execute_batch(fixture).await.unwrap();
-        database.execute_batch("INSERT INTO credit_account(id,api_key_id,currency_code,status,revision,created_at,updated_at) VALUES(500,50,'USD','OPEN',0,1,1); INSERT INTO credit_balance_projection(credit_account_id,revision,available_amount_picos,consumed_amount_picos,unknown_exposure_count,updated_at) VALUES(500,0,0,0,0,1);").await.unwrap();
-        upgrade_to_user_schema(database);
+        let key = crate::current_statistics_fixture::seed(database).await;
         let usd = "INSERT INTO cost_usd_fact(request_record_id,schema_version,source_coverage,usd_amount_picos,input_fingerprint,canonical_sha256,capture_source,created_at,amount_kind) VALUES (1001,2,'PARTIAL',100,X'41',X'51','BACKFILL',132001,'VALUATION'),(1002,2,'COMPLETE',200,X'42',X'52','BACKFILL',132002,'VALUATION'); INSERT INTO cost_usd_component(request_record_id,component_ordinal,source_currency_code,source_amount_picos,usd_amount_picos,missing_reason,amount_kind) VALUES (1001,0,'USD',100,100,NULL,'VALUATION'),(1001,1,'EUR',NULL,NULL,'AMOUNT_UNKNOWN','VALUATION'),(1002,0,'EUR',200,200,NULL,'VALUATION');";
         let mut usd = usd.to_owned();
         for byte in ["41", "51", "42", "52"] {
@@ -651,7 +636,7 @@ mod tests {
                     OperationsFilters::default(),
                     OperationsFilters {
                         user_id: Some(user_id),
-                        api_key_id: Some(50),
+                        api_key_id: Some(key.id),
                         ..Default::default()
                     },
                     OperationsFilters {

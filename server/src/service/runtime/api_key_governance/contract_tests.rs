@@ -6,7 +6,7 @@ use bb8::Pool;
 use bb8_redis::RedisConnectionManager;
 use uuid::Uuid;
 
-use crate::service::cache::types::CacheApiKey;
+use crate::service::cache::types::HistoricalCacheApiKey as CacheApiKey;
 use crate::service::redis::RedisPool;
 use cyder_domain::api_key::{
     ApiKeyGovernanceAdmissionError, ApiKeyRollupBaseline, day_bucket_start, month_bucket_start,

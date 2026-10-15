@@ -5,8 +5,7 @@ export interface SelfKey {
   name: string;
   description: string | null;
   revision: number;
-  key_prefix: string;
-  key_last4: string;
+  key_mask: string;
   is_enabled: boolean;
   expires_at: number | null;
   status: SelfKeyStatus;

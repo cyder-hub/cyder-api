@@ -1,8 +1,8 @@
 use super::*;
 
 pub(super) async fn verify(router: &Router, admin: &str, user: &str) {
-    let profile = json!({"tier_basis":null,"base":{"min_basis_quantity":0,"items":[{"selector":{"kind":"REQUEST_COUNT"},"unit_price":{"mode":"FLAT","amount_picos":7,"pricing_quantity":1},"charge_trigger":"UPSTREAM_DISPATCHED"}]},"tiers":[]});
-    let draft = json!({"scene":"CONVERSATION","currency":"USD","pricing_at":1,"pricing_payload":{"standard":profile,"scheduled":null},"usage":{}});
+    let profile = json!({"tier_mode":"NONE","base":{"min_basis_quantity":0,"items":[{"selector":{"kind":"REQUEST_COUNT"},"unit_price":{"mode":"FLAT","amount_picos":7,"pricing_quantity":1},"charge_trigger":"UPSTREAM_DISPATCHED"}]},"tiers":[]});
+    let draft = json!({"scene":"CONVERSATION","currency":"USD","pricing_at":1,"schedule_id":null,"pricing_payload":{"standard":profile,"scheduled":null},"usage":{}});
     let model = json!({"expected_model_revision":0,"expected_profile_revision":0,"scene":"CONVERSATION","pricing_at":1,"usage":{}});
     for (path, body, admin_status) in [
         (

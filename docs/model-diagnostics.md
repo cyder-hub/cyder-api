@@ -6,7 +6,7 @@ The settings, plan, and execute endpoints use the shared Manager Access Bearer a
 
 ## Configure the consumer identity
 
-Only admin can change the diagnostic identity. Open **Settings → Model diagnostics** and select one real API Key by its name and masked prefix/last four characters. The plaintext key never reaches the browser. Saving uses optimistic revision control; a conflict reloads the current revision and requires an explicit second save.
+Only admin can change the diagnostic identity. Open **Settings → Model diagnostics** and select one real API Key by its name and saved `key_mask`. The plaintext key never reaches the browser. Saving uses optimistic revision control; a conflict reloads the current revision and requires an explicit second save.
 
 The selected API Key identifies the downstream credential and its owning User. It is distinct from the Provider credential used to authenticate to the upstream. Every dispatched step rechecks the frozen consumer Key and User, including Key enabled/expiry, the User's current Group authorization for the physical Provider/Model and any Logical name, User enabled state, shared RPM/concurrency, Model accounting mode, and User wallet balance admission. Cyder does not create credit, switch to another Key mid-case, or bypass governance. An unavailable setting prevents new formal diagnostics but does not prevent gateway startup.
 
@@ -83,7 +83,7 @@ An omitted per-request price is optional. A usage selector observed with a known
 
 ## Evidence and troubleshooting
 
-Every dispatched formal step has one normal Evidence V20 RequestRecord plus immutable `request_diagnostic_context`, UsageFact, applicable CostFact, and settlement result. Request Records can be filtered by source `ADMIN_DIAGNOSTIC`; list/detail views show entry kind, case, selected API, and step ordinal. Diagnostics continue to participate in the normal usage, cost, credit, runtime, and retention projections without adding high-cardinality Prometheus labels.
+Every dispatched formal step has one normal Evidence V21 RequestRecord plus immutable `request_diagnostic_context`, UsageFact, applicable CostFact, and settlement result. Request Records can be filtered by source `ADMIN_DIAGNOSTIC`; list/detail views show entry kind, case, selected API, and step ordinal. Diagnostics continue to participate in the normal usage, cost, credit, runtime, and retention projections without adding high-cardinality Prometheus labels.
 
 Use the failure code and linked Request Record to distinguish target/plan staleness, consumer governance rejection, upstream transport/application failure, semantic assertion failure, cancellation, and Evidence persistence uncertainty. A successful upstream request whose diagnostic assertion fails remains a successful RequestRecord and is still charged according to its facts.
 
@@ -92,3 +92,7 @@ Upstream failures include the HTTP status and a bounded provider error message;
 local final-request validation retains its static field path and reason.
 
 The legacy `POST /api/admin/provider/{id}/check` route has two intentionally different modes: saved-object input delegates to this formal path; `draft_channel` input remains a temporary, non-wallet connection probe for unsaved configuration.
+
+## Phase-one compatibility boundary
+
+Prepared execution credentials bind the selected Key Root revision and current preview fingerprint for at most 15 minutes; no Key metadata-version ID is restored. The normal V21/Context6/Cost7/Settlement3 Writer persists dispatched steps. Diagnostic Context V1, existing events/timeline and Artifact V4 formats stay unchanged. Step 28 clears prior diagnostic request history with the approved request graph, preserves the selected consumer Key, and does not restore old diagnostic jobs or a new timeline. See [upgrade and recovery](database-refactor-phase1-upgrade.md).

@@ -38,14 +38,11 @@ pub struct UserKeySnapshot {
     pub username: String,
     pub user_enabled: bool,
     pub account_id: i64,
-    pub current_version_id: i64,
     pub credential_id: i64,
     pub revision: i64,
     pub name: String,
     pub description: Option<String>,
-    pub default_action: String,
-    pub key_prefix: String,
-    pub key_last4: String,
+    pub key_mask: String,
     pub is_enabled: bool,
     pub expires_at: Option<i64>,
     pub secret_tuple_complete: bool,
@@ -81,8 +78,6 @@ struct KeyRow {
     #[diesel(sql_type = BigInt)]
     account_id: i64,
     #[diesel(sql_type = BigInt)]
-    current_version_id: i64,
-    #[diesel(sql_type = BigInt)]
     credential_id: i64,
     #[diesel(sql_type = BigInt)]
     revision: i64,
@@ -91,11 +86,7 @@ struct KeyRow {
     #[diesel(sql_type = Nullable<Text>)]
     description: Option<String>,
     #[diesel(sql_type = Text)]
-    default_action: String,
-    #[diesel(sql_type = Text)]
-    key_prefix: String,
-    #[diesel(sql_type = Text)]
-    key_last4: String,
+    key_mask: String,
     #[diesel(sql_type = Bool)]
     is_enabled: bool,
     #[diesel(sql_type = Nullable<BigInt>)]
@@ -114,14 +105,11 @@ impl From<KeyRow> for UserKeySnapshot {
             username: row.username,
             user_enabled: row.user_enabled,
             account_id: row.account_id,
-            current_version_id: row.current_version_id,
             credential_id: row.credential_id,
             revision: row.revision,
             name: row.name,
             description: row.description,
-            default_action: row.default_action,
-            key_prefix: row.key_prefix,
-            key_last4: row.key_last4,
+            key_mask: row.key_mask,
             is_enabled: row.is_enabled,
             expires_at: row.expires_at,
             secret_tuple_complete: row.secret_tuple_complete,
@@ -142,30 +130,19 @@ struct CountRow {
     value: i64,
 }
 
-#[derive(QueryableByName)]
-struct KeyPolicyLimitRow {
-    #[diesel(sql_type = Integer)]
-    max_keys_per_user: i32,
-}
-
-// The write takes a row lock on PostgreSQL and a writer reservation on SQLite.
-// Every policy change and credential mutation takes it before reading counts.
+// This is the first lock for all Key commands; it is not an authorization gate.
 macro_rules! lock_key_policy {
     ($conn:expr) => {{
-        let locked = diesel_async::RunQueryDsl::execute(
-            diesel::sql_query("UPDATE user_key_policy SET updated_at=updated_at WHERE id=1"),
-            &mut *$conn,
-        )
-        .await?;
-        if locked != 1 {
+        let setting = crate::system_setting::lock_setting!(
+            $conn,
+            cyder_domain::system_setting::SystemSettingKey::UserMaxKeysPerUser
+        );
+        let cyder_domain::system_setting::SystemSettingValue::UserMaxKeysPerUser(limit) =
+            setting.value()
+        else {
             return Err(UserRepositoryError::Inconsistent);
-        }
-        diesel_async::RunQueryDsl::get_result::<KeyPolicyLimitRow>(
-            diesel::sql_query("SELECT max_keys_per_user FROM user_key_policy WHERE id=1"),
-            &mut *$conn,
-        )
-        .await?
-        .max_keys_per_user
+        };
+        limit
     }};
 }
 
@@ -173,7 +150,7 @@ macro_rules! check_key_capacity {
     ($conn:expr, $user_id:expr, $limit:expr, $replacing:expr) => {{
         let count = diesel_async::RunQueryDsl::get_result::<CountRow>(
             diesel::sql_query(
-                "SELECT COUNT(*) AS value FROM api_key WHERE user_id=$1 AND deleted_at IS NULL",
+                "SELECT COUNT(*) AS value FROM api_key WHERE user_id=$1 AND revoked_at IS NULL",
             )
             .bind::<BigInt, _>($user_id),
             &mut *$conn,
@@ -194,7 +171,7 @@ macro_rules! check_key_capacity {
     }};
 }
 
-const KEY_SELECT: &str = "SELECT k.id,k.user_id,u.username,u.is_enabled AS user_enabled,a.id AS account_id,k.current_version_id,c.id AS credential_id,k.revision,k.current_name AS name,k.description,v.default_action,c.key_prefix,c.key_last4,v.is_enabled,v.expires_at,CASE WHEN c.secret_ciphertext IS NOT NULL AND c.secret_nonce IS NOT NULL AND c.secret_format_version IS NOT NULL AND c.secret_key_fingerprint IS NOT NULL THEN TRUE ELSE FALSE END AS secret_tuple_complete,c.secret_key_fingerprint FROM api_key k JOIN users u ON u.id=k.user_id JOIN credit_account a ON a.user_id=u.id JOIN api_key_version v ON v.id=k.current_version_id AND v.api_key_id=k.id JOIN api_key_credential c ON c.api_key_id=k.id AND c.revoked_at IS NULL WHERE k.deleted_at IS NULL AND ";
+const KEY_SELECT: &str = "SELECT k.id,k.user_id,u.username,u.is_enabled AS user_enabled,a.id AS account_id,c.id AS credential_id,k.revision,k.name,k.description,c.key_mask,k.is_enabled,k.expires_at,CASE WHEN c.secret_ciphertext IS NOT NULL AND c.secret_nonce IS NOT NULL AND c.secret_format_version IS NOT NULL AND c.secret_key_fingerprint IS NOT NULL THEN TRUE ELSE FALSE END AS secret_tuple_complete,c.secret_key_fingerprint FROM api_key k JOIN users u ON u.id=k.user_id JOIN credit_account a ON a.user_id=u.id JOIN api_key_credential c ON c.api_key_id=k.id AND c.revoked_at IS NULL WHERE k.revoked_at IS NULL AND ";
 
 fn map_key_error(error: DieselError) -> UserRepositoryError {
     match error {
@@ -256,36 +233,26 @@ impl UserKeyRepository {
                 "invalid Key metadata".into(),
             ));
         }
-        let version_id = database.id_generator().generate_id();
         database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, {
                 use diesel_async::AsyncConnection;
                 conn.transaction::<UserKeySnapshot, UserRepositoryError, _>(async move |conn| {
+                    lock_key_policy!(conn);
                     validate_personal_key_source!(conn, source, user_id, input.updated_at);
                     let current = diesel_async::RunQueryDsl::get_result::<KeyRow>(
                         diesel::sql_query(format!("{KEY_SELECT} k.user_id=$1 AND k.id=$2"))
                             .bind::<BigInt,_>(user_id).bind::<BigInt,_>(key_id), &mut *conn,
                     ).await.optional()?.ok_or(UserRepositoryError::NotFound(key_id))?;
                     if current.revision != input.expected_revision { return Err(UserRepositoryError::RevisionConflict); }
+                    if current.name == input.name && current.description == input.description && current.is_enabled == input.is_enabled && current.expires_at == input.expires_at { return Ok(current.into()); }
                     let next_revision = input.expected_revision.checked_add(1).ok_or(UserRepositoryError::RevisionConflict)?;
-                    let version_no = diesel_async::RunQueryDsl::get_result::<CountRow>(
-                        diesel::sql_query("SELECT COALESCE(MAX(version_no),0) AS value FROM api_key_version WHERE api_key_id=$1")
-                            .bind::<BigInt,_>(key_id), &mut *conn,
-                    ).await?.value.checked_add(1).ok_or(UserRepositoryError::RevisionConflict)?;
-                    diesel_async::RunQueryDsl::execute(
-                        diesel::sql_query("INSERT INTO api_key_version(id,api_key_id,version_no,name,is_enabled,expires_at,default_action,rate_limit_rpm,max_concurrent_requests,quota_daily_requests,quota_daily_tokens,quota_monthly_tokens,created_at) VALUES($1,$2,$3,$4,$5,$6,'DENY',NULL,NULL,NULL,NULL,NULL,$7)")
-                            .bind::<BigInt,_>(version_id).bind::<BigInt,_>(key_id).bind::<BigInt,_>(version_no)
-                            .bind::<Text,_>(&input.name).bind::<Bool,_>(input.is_enabled)
-                            .bind::<Nullable<BigInt>,_>(input.expires_at)
-                            .bind::<BigInt,_>(input.updated_at), &mut *conn,
-                    ).await.map_err(map_key_error)?;
                     let changed = diesel_async::RunQueryDsl::execute(
-                        diesel::sql_query("UPDATE api_key SET current_version_id=$1,current_name=$2,description=$3,revision=$4,updated_at=$5 WHERE id=$6 AND user_id=$7 AND revision=$8 AND deleted_at IS NULL")
-                            .bind::<BigInt,_>(version_id).bind::<Text,_>(&input.name)
-                            .bind::<Nullable<Text>,_>(&input.description).bind::<BigInt,_>(next_revision)
-                            .bind::<BigInt,_>(input.updated_at).bind::<BigInt,_>(key_id)
-                            .bind::<BigInt,_>(user_id).bind::<BigInt,_>(input.expected_revision), &mut *conn,
-                    ).await?;
+                        diesel::sql_query("UPDATE api_key SET name=$1,description=$2,is_enabled=$3,expires_at=$4,revision=$5,updated_at=$6 WHERE id=$7 AND user_id=$8 AND revision=$9 AND revoked_at IS NULL AND updated_at<=$6")
+                            .bind::<Text,_>(&input.name).bind::<Nullable<Text>,_>(&input.description)
+                            .bind::<Bool,_>(input.is_enabled).bind::<Nullable<BigInt>,_>(input.expires_at)
+                            .bind::<BigInt,_>(next_revision).bind::<BigInt,_>(input.updated_at)
+                            .bind::<BigInt,_>(key_id).bind::<BigInt,_>(user_id).bind::<BigInt,_>(input.expected_revision), &mut *conn,
+                    ).await.map_err(map_key_error)?;
                     if changed != 1 { return Err(UserRepositoryError::RevisionConflict); }
                     let fresh = diesel_async::RunQueryDsl::get_result::<KeyRow>(
                         diesel::sql_query(format!("{KEY_SELECT} k.user_id=$1 AND k.id=$2"))
@@ -358,8 +325,7 @@ impl UserKeyRepository {
         }
         let credential_id = issuance.id;
         let hash = issuance.api_key_hash.clone();
-        let prefix = issuance.key_prefix.clone();
-        let last4 = issuance.key_last4.clone();
+        let mask = issuance.key_mask.clone();
         let encrypted = issuance.encrypted_secret.as_ref().map(|value| {
             (
                 value.ciphertext().to_vec(),
@@ -391,15 +357,15 @@ impl UserKeyRepository {
                         .map(|(c,n,v,f)| (Some(c),Some(n),Some(v),Some(f)))
                         .unwrap_or((None,None,None,None));
                     diesel_async::RunQueryDsl::execute(
-                        diesel::sql_query("INSERT INTO api_key_credential(id,api_key_id,api_key_hash,key_prefix,key_last4,secret_ciphertext,secret_nonce,secret_format_version,secret_key_fingerprint,created_at,revoked_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULL)")
+                        diesel::sql_query("INSERT INTO api_key_credential(id,api_key_id,api_key_hash,key_mask,secret_ciphertext,secret_nonce,secret_format_version,secret_key_fingerprint,created_at,revoked_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL)")
                             .bind::<BigInt,_>(credential_id).bind::<BigInt,_>(key_id).bind::<Text,_>(&hash)
-                            .bind::<Text,_>(&prefix).bind::<Text,_>(&last4)
+                            .bind::<Text,_>(&mask)
                             .bind::<Nullable<Binary>,_>(ciphertext).bind::<Nullable<Binary>,_>(nonce)
                             .bind::<Nullable<Integer>,_>(format_version).bind::<Nullable<Text>,_>(fingerprint)
                             .bind::<BigInt,_>(now), &mut *conn,
                     ).await.map_err(map_key_error)?;
                     let changed = diesel_async::RunQueryDsl::execute(
-                        diesel::sql_query("UPDATE api_key SET revision=$1,updated_at=$2 WHERE id=$3 AND user_id=$4 AND revision=$5 AND deleted_at IS NULL")
+                        diesel::sql_query("UPDATE api_key SET revision=$1,updated_at=$2 WHERE id=$3 AND user_id=$4 AND revision=$5 AND revoked_at IS NULL AND updated_at<=$2")
                             .bind::<BigInt,_>(next_revision).bind::<BigInt,_>(now).bind::<BigInt,_>(key_id)
                             .bind::<BigInt,_>(user_id).bind::<BigInt,_>(expected_revision), &mut *conn,
                     ).await?;
@@ -494,7 +460,7 @@ impl UserKeyRepository {
         database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             let (total, keys) = async_db_execute!(connection as conn, no_models, {
                 let total = diesel_async::RunQueryDsl::get_result::<CountRow>(
-                    diesel::sql_query("SELECT COUNT(*) AS value FROM api_key WHERE user_id=$1 AND deleted_at IS NULL")
+                    diesel::sql_query("SELECT COUNT(*) AS value FROM api_key WHERE user_id=$1 AND revoked_at IS NULL")
                         .bind::<BigInt,_>(user_id), &mut **conn,
                 ).await?.value;
                 let keys = diesel_async::RunQueryDsl::load::<KeyRow>(
@@ -555,8 +521,7 @@ impl UserKeyRepository {
         }
         let key_id = issuance.id;
         let key_hash = issuance.api_key_hash.clone();
-        let key_prefix = issuance.key_prefix.clone();
-        let key_last4 = issuance.key_last4.clone();
+        let mask = issuance.key_mask.clone();
         let encrypted = issuance.encrypted_secret.as_ref().map(|value| {
             (
                 value.ciphertext().to_vec(),
@@ -579,24 +544,19 @@ impl UserKeyRepository {
                         if owner.is_none() { return Err(UserRepositoryError::NotFound(input.user_id)); }
                         check_key_capacity!(conn, input.user_id, max_keys_per_user, false);
                         diesel_async::RunQueryDsl::execute(
-                            diesel::sql_query("INSERT INTO api_key(id,user_id,current_version_id,current_name,description,revision,deleted_at,created_at,updated_at) VALUES($1,$2,$1,$3,$4,0,NULL,$5,$5)")
+                            diesel::sql_query("INSERT INTO api_key(id,user_id,name,description,is_enabled,expires_at,revision,revoked_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,0,NULL,$7,$7)")
                                 .bind::<BigInt,_>(key_id).bind::<BigInt,_>(input.user_id)
                                 .bind::<Text,_>(&input.name).bind::<Nullable<Text>,_>(&input.description)
-                                .bind::<BigInt,_>(input.created_at), &mut *conn,
-                        ).await.map_err(map_key_error)?;
-                        diesel_async::RunQueryDsl::execute(
-                            diesel::sql_query("INSERT INTO api_key_version(id,api_key_id,version_no,name,is_enabled,expires_at,default_action,rate_limit_rpm,max_concurrent_requests,quota_daily_requests,quota_daily_tokens,quota_monthly_tokens,created_at) VALUES($1,$1,1,$2,$3,$4,'DENY',NULL,NULL,NULL,NULL,NULL,$5)")
-                                .bind::<BigInt,_>(key_id).bind::<Text,_>(&input.name)
                                 .bind::<Bool,_>(input.is_enabled).bind::<Nullable<BigInt>,_>(input.expires_at)
                                 .bind::<BigInt,_>(input.created_at), &mut *conn,
-                        ).await?;
+                        ).await.map_err(map_key_error)?;
                         let (ciphertext,nonce,format_version,fingerprint) = encrypted
                             .map(|(c,n,v,f)| (Some(c),Some(n),Some(v),Some(f)))
                             .unwrap_or((None,None,None,None));
                         diesel_async::RunQueryDsl::execute(
-                            diesel::sql_query("INSERT INTO api_key_credential(id,api_key_id,api_key_hash,key_prefix,key_last4,secret_ciphertext,secret_nonce,secret_format_version,secret_key_fingerprint,created_at,revoked_at) VALUES($1,$1,$2,$3,$4,$5,$6,$7,$8,$9,NULL)")
+                            diesel::sql_query("INSERT INTO api_key_credential(id,api_key_id,api_key_hash,key_mask,secret_ciphertext,secret_nonce,secret_format_version,secret_key_fingerprint,created_at,revoked_at) VALUES($1,$1,$2,$3,$4,$5,$6,$7,$8,NULL)")
                                 .bind::<BigInt,_>(key_id).bind::<Text,_>(&key_hash)
-                                .bind::<Text,_>(&key_prefix).bind::<Text,_>(&key_last4)
+                                .bind::<Text,_>(&mask)
                                 .bind::<Nullable<Binary>,_>(ciphertext).bind::<Nullable<Binary>,_>(nonce)
                                 .bind::<Nullable<Integer>,_>(format_version).bind::<Nullable<Text>,_>(fingerprint)
                                 .bind::<BigInt,_>(input.created_at), &mut *conn,
@@ -686,14 +646,14 @@ impl UserKeyRepository {
                     conn.transaction::<(), UserRepositoryError, _>(async move |conn| {
                         lock_key_policy!(conn);
                         let owner = diesel_async::RunQueryDsl::get_result::<IdRow>(
-                            diesel::sql_query("SELECT user_id AS id FROM api_key WHERE id=$1 AND deleted_at IS NULL")
+                            diesel::sql_query("SELECT user_id AS id FROM api_key WHERE id=$1 AND revoked_at IS NULL")
                                 .bind::<BigInt,_>(key_id), &mut *conn,
                         ).await.optional()?.ok_or(UserRepositoryError::NotFound(key_id))?.id;
                         validate_personal_key_source!(conn, source, owner, now);
                         let next_revision = expected_revision.checked_add(1)
                             .ok_or_else(|| UserRepositoryError::InvalidKey("revision overflow".into()))?;
                         let changed = diesel_async::RunQueryDsl::execute(
-                            diesel::sql_query("UPDATE api_key SET deleted_at=$1,updated_at=$1,revision=$2 WHERE id=$3 AND revision=$4 AND deleted_at IS NULL AND created_at<=$1")
+                            diesel::sql_query("UPDATE api_key SET revoked_at=$1,updated_at=$1,revision=$2 WHERE id=$3 AND revision=$4 AND revoked_at IS NULL AND created_at<=$1")
                                 .bind::<BigInt,_>(now).bind::<BigInt,_>(next_revision)
                                 .bind::<BigInt,_>(key_id).bind::<BigInt,_>(expected_revision), &mut *conn,
                         ).await?;

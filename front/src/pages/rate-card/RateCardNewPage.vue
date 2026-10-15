@@ -27,25 +27,25 @@ import {
   validateRateCardIdentity,
 } from "./composables/rateCardCreateState";
 import {
-  buildPricingV3Payload,
-  buildPricingV3Structure,
-  createEmptyPricingV3Editor,
-} from "./composables/pricingProfileV3Editor";
+  buildPricingV4Payload,
+  buildPricingV4Structure,
+  createEmptyPricingV4Editor,
+} from "./composables/pricingProfileV4Editor";
 
 const router = useRouter();
 const { t } = useI18n();
 const form = ref(createRateCardCreateState());
-const editor = ref(createEmptyPricingV3Editor(form.value.scene));
+const editor = ref(createEmptyPricingV4Editor(form.value.scene));
 const issues = ref<{ path: string; code: string; message: string }[]>([]);
 const error = ref<string | null>(null);
 const submitting = ref(false);
 const previewOpen = ref(false);
 const simulationOpen = ref(false);
 const simulationTarget = computed<PriceSimulationTarget>(() => {
-  const structure = buildPricingV3Structure(editor.value, form.value.scene);
-  return { kind: "DRAFT", scene: form.value.scene, currency: form.value.currency, pricing: structure.ok ? structure.pricing : null };
+  const structure = buildPricingV4Structure(editor.value, form.value.scene);
+  return { kind: "DRAFT", scene: form.value.scene, currency: form.value.currency, scheduleId: editor.value?.mode === "SCHEDULED" ? editor.value.scheduleId : null, pricing: structure.ok ? structure.pricing : null };
 });
-const previewPricing = ref<ReturnType<typeof buildPricingV3Payload> | null>(null);
+const previewPricing = ref<ReturnType<typeof buildPricingV4Payload> | null>(null);
 const scenes: BillingScene[] = [
   "CONVERSATION",
   "IMAGE_GENERATION",
@@ -59,19 +59,19 @@ const validation = computed(() => validateRateCardIdentity(form.value));
 
 function changeScene(value: unknown): void {
   form.value.scene = String(value) as BillingScene;
-  editor.value = createEmptyPricingV3Editor(form.value.scene);
+  editor.value = createEmptyPricingV4Editor(form.value.scene);
   issues.value = [];
   previewOpen.value = false;
 }
 function preview(): void {
-  const result = buildPricingV3Payload(editor.value, form.value.scene);
+  const result = buildPricingV4Payload(editor.value, form.value.scene);
   previewPricing.value = result;
   issues.value = result.ok ? [] : result.issues;
   previewOpen.value = result.ok;
 }
 async function submit(): Promise<void> {
   if (!validation.value.valid || submitting.value) return;
-  const result = buildPricingV3Payload(editor.value, form.value.scene);
+  const result = buildPricingV4Payload(editor.value, form.value.scene);
   if (!result.ok) {
     issues.value = result.issues;
     return;
@@ -80,12 +80,13 @@ async function submit(): Promise<void> {
   error.value = null;
   try {
     const created = await createRateCard({
-      pricing_schema_version: 3,
+      pricing_schema_version: 4,
       name: form.value.name.trim(),
       description: form.value.description.trim() || null,
       scene: form.value.scene,
       currency_code: form.value.currency,
       effective_from: result.effectiveFrom,
+      schedule_id: result.scheduleId,
       pricing: result.pricing,
     });
     await router.replace({ name: RouteName.RateCardEdit, params: { id: created.id } });
@@ -205,6 +206,7 @@ async function submit(): Promise<void> {
       v-if="previewOpen && previewPricing?.ok"
       data-rate-card-preview
       :pricing="previewPricing.pricing"
+      :schedule-id="previewPricing.scheduleId"
       :currency="form.currency"
     />
     <PriceSimulationDialog v-model:open="simulationOpen" :target="simulationTarget" />

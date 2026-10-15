@@ -66,13 +66,18 @@ pub struct RequestSummaryV2 {
     pub request_id: String,
     pub api_key_id: i64,
     pub api_key_name: String,
+    pub api_key_credential_id: i64,
+    pub api_key_mask: String,
+    pub provider_name: Option<String>,
+    pub provider_credential_id: Option<i64>,
+    pub provider_credential_mask: Option<String>,
     pub operation: String,
     pub status: String,
     pub terminal_stage: String,
     pub visibility: String,
     pub error_code: Option<String>,
     pub requested_model_name: String,
-    /// Current public name of the Logical Model the caller addressed, when the
+    /// Historical public name of the Logical Model the caller addressed, when the
     /// request was resolved through one.
     pub logical_model_name: Option<String>,
     /// Public name of the physical model that actually served the request.
@@ -178,6 +183,7 @@ pub struct RequestCostComponentV2 {
     pub rate_card_id: Option<i64>,
     pub rate_card_version_id: Option<i64>,
     pub rate_card_schema_version: Option<i64>,
+    pub rate_card_effective_from: Option<i64>,
     pub price_profile: Option<String>,
     pub schedule: Option<RequestCostScheduleRefV1>,
 }
@@ -381,6 +387,16 @@ struct RequestSummaryRow {
     api_key_id: i64,
     #[diesel(sql_type = Text)]
     api_key_name: String,
+    #[diesel(sql_type = BigInt)]
+    api_key_credential_id: i64,
+    #[diesel(sql_type = Text)]
+    api_key_mask: String,
+    #[diesel(sql_type = Nullable<Text>)]
+    provider_name: Option<String>,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    provider_credential_id: Option<i64>,
+    #[diesel(sql_type = Nullable<Text>)]
+    provider_credential_mask: Option<String>,
     #[diesel(sql_type = Text)]
     operation: String,
     #[diesel(sql_type = Text)]
@@ -483,6 +499,8 @@ struct CostComponentRow {
     rate_card_version_id: Option<i64>,
     #[diesel(sql_type = Nullable<BigInt>)]
     rate_card_schema_version: Option<i64>,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    rate_card_effective_from: Option<i64>,
     #[diesel(sql_type = Nullable<Text>)]
     price_profile: Option<String>,
     #[diesel(sql_type = Nullable<BigInt>)]
@@ -940,8 +958,8 @@ impl QueryV2Repository {
                                SUM(CASE WHEN availability='UNKNOWN' THEN 1 ELSE 0 END) AS unknown_usage_count
                           FROM request_usage_quantity WHERE request_record_id IN (SELECT record_id FROM selected) GROUP BY request_record_id
                     )
-                    SELECT CAST(1 AS BIGINT) AS total_count,r.record_id,r.request_id,r.api_key_id,kv.name AS api_key_name,r.operation,r.status,r.terminal_stage,r.visibility,r.error_code,r.requested_model_name,r.received_at,
-                           lm.current_public_name AS logical_model_name,ec.public_name AS physical_model_name,ec.upstream_model_name AS upstream_model_name,
+                    SELECT CAST(1 AS BIGINT) AS total_count,r.record_id,r.request_id,r.api_key_id,kv.name AS api_key_name,r.api_key_credential_id,kc.key_mask AS api_key_mask,provider_root.name AS provider_name,channel.provider_credential_id,pc.key_mask AS provider_credential_mask,r.operation,r.status,r.terminal_stage,r.visibility,r.error_code,r.requested_model_name,r.received_at,
+                           lm.public_name AS logical_model_name,ec.public_name AS physical_model_name,ec.upstream_model_name AS upstream_model_name,
                            r.total_duration_ms,r.first_response_body_after_ms,r.first_token_after_ms,CAST(1 AS BIGINT) AS request_count,
                            u.completeness AS usage_completeness,u.finality AS usage_finality,
                            us.known_input_tokens,us.known_cache_read_input_tokens,us.known_output_tokens,us.known_input_images,us.known_output_images,
@@ -956,8 +974,12 @@ impl QueryV2Repository {
                            dc.template_version AS diagnostic_template_version,dc.step_ordinal AS diagnostic_step_ordinal,
                            dc.channel_type AS diagnostic_channel_type,dc.api_id AS diagnostic_api_id
                       FROM request_record r
-                      JOIN api_key_version kv ON kv.id=r.api_key_version_id AND kv.api_key_id=r.api_key_id
-                 LEFT JOIN logical_model lm ON lm.id=r.logical_model_id
+                      JOIN api_key kv ON kv.id=r.api_key_id
+                 JOIN api_key_credential kc ON kc.id=r.api_key_credential_id AND kc.api_key_id=r.api_key_id
+                 LEFT JOIN request_channel_api_snapshot channel ON channel.request_record_id=r.record_id
+                 LEFT JOIN provider provider_root ON provider_root.id=channel.provider_id
+                 LEFT JOIN provider_credential pc ON pc.id=channel.provider_credential_id AND pc.provider_id=channel.provider_id
+                 LEFT JOIN logical_model_version lm ON lm.id=r.logical_model_version_id AND lm.logical_model_id=r.logical_model_id
                  LEFT JOIN request_execution_component ec ON ec.request_record_id=r.record_id AND ec.component_role='PRIMARY'
                  LEFT JOIN request_usage_fact u ON u.request_record_id=r.record_id
                  LEFT JOIN usage_summary us ON us.request_record_id=r.record_id
@@ -967,7 +989,7 @@ impl QueryV2Repository {
                  LEFT JOIN cost_usd_fact usd ON usd.request_record_id=r.record_id AND usd.amount_kind='VALUATION'
                  LEFT JOIN request_diagnostic_context dc ON dc.request_record_id=r.record_id
                      WHERE r.request_id=$1
-                "#).bind::<Text,_>(&request_id), &mut *conn).await.map_err(PersistenceError::from)?;
+                "#).bind::<Text,_>(&request_id), &mut *conn).await.optional().map_err(PersistenceError::from)?.ok_or_else(|| PersistenceError::NotFound(Some("request record was not found".into())))?;
                 let mut rows=[row];record_quantities::fill(conn,&budget,&mut rows).await?;
                 Ok(map_request_summary(rows.into_iter().next().unwrap()))
                 }).await
@@ -1057,10 +1079,10 @@ impl QueryV2Repository {
                                       FROM request_usage_quantity WHERE request_record_id IN (SELECT record_id FROM selected)
                                   GROUP BY request_record_id
                                 )
-                                SELECT CAST(0 AS BIGINT) AS total_count, r.record_id, r.request_id, r.api_key_id, kv.name AS api_key_name, r.operation, r.status,
+                                SELECT CAST(0 AS BIGINT) AS total_count, r.record_id, r.request_id, r.api_key_id, kv.name AS api_key_name,r.api_key_credential_id,kc.key_mask AS api_key_mask,provider_root.name AS provider_name,channel.provider_credential_id,pc.key_mask AS provider_credential_mask, r.operation, r.status,
                                        r.terminal_stage, r.visibility, r.error_code,
                                        r.requested_model_name, r.received_at,
-                                       lm.current_public_name AS logical_model_name, ec.public_name AS physical_model_name, ec.upstream_model_name AS upstream_model_name,
+                                       lm.public_name AS logical_model_name, ec.public_name AS physical_model_name, ec.upstream_model_name AS upstream_model_name,
                                        r.total_duration_ms, r.first_response_body_after_ms, r.first_token_after_ms,
                                        CAST(1 AS BIGINT) AS request_count,
                                        u.completeness AS usage_completeness, u.finality AS usage_finality,
@@ -1078,8 +1100,12 @@ impl QueryV2Repository {
                                        dc.template_version AS diagnostic_template_version,dc.step_ordinal AS diagnostic_step_ordinal,
                                        dc.channel_type AS diagnostic_channel_type,dc.api_id AS diagnostic_api_id
                                   FROM request_record r
-                                  JOIN api_key_version kv ON kv.id=r.api_key_version_id AND kv.api_key_id=r.api_key_id
-                             LEFT JOIN logical_model lm ON lm.id=r.logical_model_id
+                                  JOIN api_key kv ON kv.id=r.api_key_id
+                 JOIN api_key_credential kc ON kc.id=r.api_key_credential_id AND kc.api_key_id=r.api_key_id
+                 LEFT JOIN request_channel_api_snapshot channel ON channel.request_record_id=r.record_id
+                 LEFT JOIN provider provider_root ON provider_root.id=channel.provider_id
+                 LEFT JOIN provider_credential pc ON pc.id=channel.provider_credential_id AND pc.provider_id=channel.provider_id
+                             LEFT JOIN logical_model_version lm ON lm.id=r.logical_model_version_id AND lm.logical_model_id=r.logical_model_id
                              LEFT JOIN request_execution_component ec ON ec.request_record_id=r.record_id AND ec.component_role='PRIMARY'
                              LEFT JOIN request_usage_fact u ON u.request_record_id=r.record_id
                              LEFT JOIN usage_summary us ON us.request_record_id=r.record_id
@@ -1324,10 +1350,10 @@ impl QueryV2Repository {
                                       FROM request_usage_quantity q JOIN filtered x ON x.record_id=q.request_record_id
                                   GROUP BY q.request_record_id
                                 )
-                                SELECT x.total_count,r.record_id,r.request_id,r.api_key_id,kv.name AS api_key_name,
+                                SELECT x.total_count,r.record_id,r.request_id,r.api_key_id,kv.name AS api_key_name,r.api_key_credential_id,kc.key_mask AS api_key_mask,provider_root.name AS provider_name,channel.provider_credential_id,pc.key_mask AS provider_credential_mask,
                                        r.operation,r.status,r.terminal_stage,r.visibility,r.error_code,
                                        r.requested_model_name,r.received_at,r.total_duration_ms,
-                                       lm.current_public_name AS logical_model_name,ec.public_name AS physical_model_name,ec.upstream_model_name AS upstream_model_name,
+                                       lm.public_name AS logical_model_name,ec.public_name AS physical_model_name,ec.upstream_model_name AS upstream_model_name,
                                        r.first_response_body_after_ms,r.first_token_after_ms,
                                        CAST(1 AS BIGINT) AS request_count,
                                        u.completeness AS usage_completeness,u.finality AS usage_finality,
@@ -1345,8 +1371,12 @@ impl QueryV2Repository {
                                        dc.template_version AS diagnostic_template_version,dc.step_ordinal AS diagnostic_step_ordinal,
                                        dc.channel_type AS diagnostic_channel_type,dc.api_id AS diagnostic_api_id
                                   FROM filtered x JOIN request_record r ON r.record_id=x.record_id
-                                  JOIN api_key_version kv ON kv.id=r.api_key_version_id AND kv.api_key_id=r.api_key_id
-                             LEFT JOIN logical_model lm ON lm.id=r.logical_model_id
+                                  JOIN api_key kv ON kv.id=r.api_key_id
+                 JOIN api_key_credential kc ON kc.id=r.api_key_credential_id AND kc.api_key_id=r.api_key_id
+                 LEFT JOIN request_channel_api_snapshot channel ON channel.request_record_id=r.record_id
+                 LEFT JOIN provider provider_root ON provider_root.id=channel.provider_id
+                 LEFT JOIN provider_credential pc ON pc.id=channel.provider_credential_id AND pc.provider_id=channel.provider_id
+                             LEFT JOIN logical_model_version lm ON lm.id=r.logical_model_version_id AND lm.logical_model_id=r.logical_model_id
                              LEFT JOIN request_execution_component ec ON ec.request_record_id=r.record_id AND ec.component_role='PRIMARY'
                              LEFT JOIN request_usage_fact u ON u.request_record_id=r.record_id
                              LEFT JOIN usage_summary us ON us.request_record_id=r.record_id
@@ -1429,7 +1459,7 @@ impl QueryV2Repository {
             async_db_execute!(connection as conn, no_models, {
                 let rows = diesel_async::RunQueryDsl::load::<CostComponentRow>(
                     diesel::sql_query(
-                        "SELECT c.component_ordinal,e.component_role,e.provider_id,e.model_id,c.status AS rating_status,c.currency_code AS source_currency_code,c.adjusted_subtotal_picos AS source_amount_picos,c.billing_mode,u.usd_amount_picos,c.rate_card_id,c.rate_card_version_id,rv.pricing_schema_version AS rate_card_schema_version,c.price_profile,s.schedule_id,s.schedule_version_id,s.schedule_sha256,s.matched AS schedule_matched FROM cost_component c JOIN request_execution_component e ON e.request_record_id=c.request_record_id AND e.component_ordinal=c.component_ordinal LEFT JOIN cost_usd_component u ON u.request_record_id=c.request_record_id AND u.component_ordinal=c.component_ordinal AND u.amount_kind='VALUATION' LEFT JOIN rate_card_version rv ON rv.id=c.rate_card_version_id LEFT JOIN cost_component_schedule_ref s ON s.request_record_id=c.request_record_id AND s.component_ordinal=c.component_ordinal WHERE c.request_record_id=$1 ORDER BY c.component_ordinal"
+                        "SELECT c.component_ordinal,e.component_role,e.provider_id,e.model_id,c.status AS rating_status,c.currency_code AS source_currency_code,c.adjusted_subtotal_picos AS source_amount_picos,c.billing_mode,u.usd_amount_picos,c.rate_card_id,c.rate_card_version_id,rv.pricing_schema_version AS rate_card_schema_version,rv.effective_from AS rate_card_effective_from,c.price_profile,s.schedule_id,s.schedule_version_id,s.schedule_sha256,s.matched AS schedule_matched FROM cost_component c JOIN request_execution_component e ON e.request_record_id=c.request_record_id AND e.component_ordinal=c.component_ordinal LEFT JOIN cost_usd_component u ON u.request_record_id=c.request_record_id AND u.component_ordinal=c.component_ordinal AND u.amount_kind='VALUATION' LEFT JOIN rate_card_version rv ON rv.id=c.rate_card_version_id AND rv.rate_card_id=c.rate_card_id LEFT JOIN cost_component_schedule_ref s ON s.request_record_id=c.request_record_id AND s.component_ordinal=c.component_ordinal WHERE c.request_record_id=$1 ORDER BY c.component_ordinal"
                     ).bind::<BigInt,_>(request_record_id),
                     &mut **conn,
                 ).await.map_err(PersistenceError::from)?;
@@ -1466,6 +1496,7 @@ impl QueryV2Repository {
                         rate_card_id: row.rate_card_id,
                         rate_card_version_id: row.rate_card_version_id,
                         rate_card_schema_version: row.rate_card_schema_version,
+                        rate_card_effective_from: row.rate_card_effective_from,
                         price_profile: row.price_profile,
                         schedule,
                     })
@@ -1773,6 +1804,11 @@ fn map_request_summary(row: RequestSummaryRow) -> RequestSummaryV2 {
         request_id: row.request_id,
         api_key_id: row.api_key_id,
         api_key_name: row.api_key_name,
+        api_key_credential_id: row.api_key_credential_id,
+        api_key_mask: row.api_key_mask,
+        provider_name: row.provider_name,
+        provider_credential_id: row.provider_credential_id,
+        provider_credential_mask: row.provider_credential_mask,
         operation: row.operation,
         status: row.status,
         terminal_stage: row.terminal_stage,

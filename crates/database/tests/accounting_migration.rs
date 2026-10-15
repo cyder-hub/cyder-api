@@ -6,14 +6,21 @@ mod transition;
 
 use cyder_database::{
     TestDatabase,
-    catalog_v2::{CatalogV2PersistenceError, CatalogV2Repository},
+    catalog_v2::{
+        CatalogV2PersistenceError,
+        accounting_historical::SourceAccountingRepository as CatalogV2Repository,
+    },
     terminal_v18::{TerminalPersistOutcomeV18, TerminalStoreV18},
 };
 use cyder_domain::{
     cost::accounting::{AccountingMode, RetainedAccountingPolicy},
     model::{
-        BillingScene, ModelAccountingProfileDraft, ModelAccountingProfileMutationPlan,
-        ModelAccountingProfileRoot, ModelAccountingProfileVersion, VersionedModelAccountingProfile,
+        BillingScene,
+        accounting_historical::{
+            ModelAccountingProfileDraft, ModelAccountingProfileMutationPlan,
+            ModelAccountingProfileRoot, ModelAccountingProfileVersion,
+            VersionedModelAccountingProfile,
+        },
     },
 };
 use fixture::snapshot::{finance, ledger_ids, rows};

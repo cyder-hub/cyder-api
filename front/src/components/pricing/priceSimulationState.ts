@@ -1,4 +1,4 @@
-import type { BillingScene, ImageSpecKey, PriceSelector, PricingPayload, PricingPayloadV3, RateCardVersionDetail, SpecLabel } from "../../services/types/index";
+import type { BillingScene, ImageSpecKey, PriceSelector, PricingPayloadV4, RateCardVersionDetail, SpecLabel } from "../../services/types/index";
 import type { PriceSimulationTarget, SimulationUsage } from "../../services/priceSimulation";
 import { selectorId, selectorOptionsForScene, type PriceSelectorId } from "../../pages/rate-card/composables/pricingProfileEditor.ts";
 
@@ -45,7 +45,7 @@ export function totalInputQuantity(draft: UsageDraft): string | null {
   return total <= I64_MAX ? total.toString() : null;
 }
 export function labelToken(value: SpecLabel): string { return JSON.stringify(value); }
-export function simulationPricingAt(target: PriceSimulationTarget | null, pricingAt: number): PricingPayload | PricingPayloadV3 | null {
+export function simulationPricingAt(target: PriceSimulationTarget | null, pricingAt: number): PricingPayloadV4 | null {
   if (!target) return null;
   if (target.kind === "DRAFT") return target.pricing;
   if (!Number.isFinite(pricingAt) || pricingAt < 0) return null;
@@ -57,7 +57,7 @@ export function simulationPricingAt(target: PriceSimulationTarget | null, pricin
   }, null);
   return effective?.pricing ?? null;
 }
-export function specLabels(pricing: PricingPayload | PricingPayloadV3 | null, field: "resolution_tier" | "quality"): SpecLabel[] {
+export function specLabels(pricing: PricingPayloadV4 | null, field: "resolution_tier" | "quality"): SpecLabel[] {
   if (!pricing) return [];
   const profiles = pricing.standard ? [pricing.standard] : pricing.scheduled ? [pricing.scheduled.default_profile, pricing.scheduled.alternate_profile] : [];
   const labels = new Map<string, SpecLabel>();
@@ -69,7 +69,7 @@ export function specLabels(pricing: PricingPayload | PricingPayloadV3 | null, fi
 }
 
 export type UsageBuildResult = { ok: true; usage: SimulationUsage } | { ok: false; error: "invalidQuantity" | "invalidImage" | "tooMany" | "invalidSelector" };
-export function buildSimulationUsage(scene: BillingScene, draft: UsageDraft, pricing: PricingPayload | PricingPayloadV3 | null): UsageBuildResult {
+export function buildSimulationUsage(scene: BillingScene, draft: UsageDraft, pricing: PricingPayloadV4 | null): UsageBuildResult {
   if (draft.quantities.length > 32 || draft.images.length > 32) return { ok: false, error: "tooMany" };
   const quantities: SimulationUsage["quantities"] = [];
   const seen = new Set<string>();

@@ -204,8 +204,13 @@ fn seed_binding(db: &str, id: i64) {
         .bind::<BigInt,_>(id).bind::<Binary,_>(encrypted.ciphertext()).bind::<Binary,_>(encrypted.nonce().as_slice())
         .bind::<Integer,_>(encrypted.format_version()).bind::<Text,_>(encrypted.key_fingerprint().as_str())
         .bind::<BigInt,_>(now/30-1).bind::<BigInt,_>(now*1000).execute(&mut conn).unwrap();
-    diesel::sql_query("INSERT INTO user_totp_recovery_code(user_id,code_id,code_verifier,created_at) VALUES($1,'ABCD',$2,$3)")
-        .bind::<BigInt,_>(id).bind::<Text,_>(verifier(USER_PASSWORD)).bind::<BigInt,_>(now).execute(&mut conn).unwrap();
+    diesel::sql_query(
+        "INSERT INTO user_totp_recovery_code(user_id,code_id,code_verifier) VALUES($1,'ABCD',$2)",
+    )
+    .bind::<BigInt, _>(id)
+    .bind::<Text, _>(verifier(USER_PASSWORD))
+    .execute(&mut conn)
+    .unwrap();
 }
 
 pub(super) async fn verify(
@@ -260,14 +265,14 @@ pub(super) async fn verify(
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{membership}");
-    let access_revision = membership["data"]["access_revision"].as_i64().unwrap();
+    assert!(membership["data"].get("access_revision").is_none());
     let (status, groups, _) = send(
         router,
         request(
-            Method::PUT,
+            Method::PATCH,
             &format!("/api/admin/user/{id}/groups"),
             Some(admin),
-            Some(json!({"expected_access_revision":access_revision,"group_ids":[group_id]})),
+            Some(json!({"add_group_ids":[group_id],"remove_group_ids":[]})),
         ),
     )
     .await;

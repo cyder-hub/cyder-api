@@ -39,7 +39,8 @@ async fn user_foundation_auth_freezes_owner_and_rejects_disabled_user_with_warm_
 
     let database = TestDatabase::new_sqlite_default("user-foundation-auth-owner.sqlite").await;
     assert!(user_transition::apply(&database, false).unwrap());
-    user_transition::install_key_policy_for_test(&database, 100).await;
+    user_transition::upgrade_current_for_key_tests(&database).await;
+    user_transition::install_current_key_policy_for_test(&database, 100).await;
     let user = UserRepository::create_with_account(
         database.runtime().as_ref(),
         CreateUserInput {
@@ -87,6 +88,7 @@ async fn user_foundation_auth_freezes_owner_and_rejects_disabled_user_with_warm_
         0,
         1_700_000_000_002,
         UserUpdateDraft {
+            expected_policy_revision: 1,
             nickname: "Auth Owner".into(),
             is_enabled: false,
             rate_limit_rpm: None,
@@ -106,21 +108,15 @@ async fn user_foundation_auth_freezes_owner_and_rejects_disabled_user_with_warm_
 fn governance_cache_api_key() -> CacheApiKey {
     CacheApiKey {
         id: 42,
-        version_id: 420,
+        user_id: 1,
         credential_id: 421,
         revision: 0,
         api_key_hash: "hash".to_string(),
-        key_prefix: "cyder-prefix".to_string(),
-        key_last4: "1234".to_string(),
+        key_mask: "prefix****last4".to_string(),
         name: "governed".to_string(),
         description: None,
         is_enabled: true,
         expires_at: None,
-        rate_limit_rpm: None,
-        max_concurrent_requests: None,
-        quota_daily_requests: None,
-        quota_daily_tokens: None,
-        quota_monthly_tokens: None,
     }
 }
 
@@ -226,12 +222,12 @@ fn persisted_api_key_payload(
         default_action: Some(Action::Allow),
         is_enabled: Some(is_enabled),
         expires_at,
+        acl_rules: None,
         rate_limit_rpm: None,
         max_concurrent_requests: None,
         quota_daily_requests: None,
         quota_daily_tokens: None,
         quota_monthly_tokens: None,
-        acl_rules: None,
         credit_account:
             cyder_database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
                 cyder_domain::credit::AccountCurrency::Cny,
@@ -729,28 +725,14 @@ let admin = Arc::new(AdminServices::new(
             *configured.secret_encryption_mut_for_test() = encryption;
             let app_state = Arc::new(configured);
 
-            let created = app_state
-                .admin()
-                .api_key
-                .create_api_key(CreateApiKeyPayload {
-                    name: "proxy-rotation".to_string(),
-                    description: None,
-                    default_action: Some(Action::Allow),
-                    is_enabled: Some(true),
-                    expires_at: None,
-                    rate_limit_rpm: None,
-                    max_concurrent_requests: None,
-                    quota_daily_requests: None,
-                    quota_daily_tokens: None,
-                    quota_monthly_tokens: None,
-                    acl_rules: None,
-                    credit_account: cyder_database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
-                        cyder_domain::credit::AccountCurrency::Cny,
-                    ),
-                })
-                .await
-                .expect("proxy key should create");
-            let old_secret = created.reveal.api_key;
+            use crate::service::admin::user::{CreateUserRequest,CreateUserKeyRequest};
+            let owner=app_state.admin().user.create_user(CreateUserRequest {
+                username:"rotation_owner".into(),nickname:"Rotation Owner".into(),currency_code:cyder_domain::credit::AccountCurrency::Cny,opening_balance_micros:0,
+            }).await.unwrap();
+            let created=app_state.admin().user.issue_key(owner.id,CreateUserKeyRequest {
+                name:"proxy-rotation".into(),description:None,is_enabled:true,expires_at:None,
+            }).await.expect("owned proxy key should create");
+            let old_secret = created.api_key;
             assert!(
                 check_system_api_key(
                     &app_state,
@@ -763,8 +745,8 @@ let admin = Arc::new(AdminServices::new(
 
             let rotated = app_state
                 .admin()
-                .api_key
-                .rotate_api_key(created.detail.id)
+                .user
+                .rotate_key(owner.id,created.key.id,created.key.revision)
                 .await
                 .expect("proxy key should rotate");
             let error = match check_system_api_key(
@@ -791,8 +773,8 @@ let admin = Arc::new(AdminServices::new(
             let explicit_secret = "existing-production-api-key".to_string();
             let replaced = app_state
                 .admin()
-                .api_key
-                .set_api_key_secret(created.detail.id, explicit_secret.clone())
+                .user
+                .replace_key_secret(owner.id,created.key.id,rotated.key.revision, explicit_secret.clone())
                 .await
                 .expect("proxy key should accept an explicit replacement secret");
             assert_eq!(replaced.api_key, explicit_secret);
@@ -818,4 +800,149 @@ let admin = Arc::new(AdminServices::new(
             );
         })
         .await;
+}
+
+#[tokio::test]
+async fn phase1_key_root_authentication_rechecks_live_state_after_warm_cache_and_rotation() {
+    use cyder_database::api_key::ApiKeyIssuance;
+    use cyder_database::user::{
+        CreateUserInput, CreateUserKeyInput, UpdateUserKeyInput, UserKeyRepository, UserRepository,
+    };
+    use cyder_domain::credit::{AccountCurrency, ManagerAmountMicros};
+    let now = chrono::Utc::now().timestamp_millis();
+    let database =
+        TestDatabase::new_sqlite_phase1_for_test("phase1-auth-key-root.sqlite", now).await;
+    let runtime = database.runtime();
+    let owner = UserRepository::create_with_account(
+        &runtime,
+        CreateUserInput {
+            username: "current_key_owner".into(),
+            nickname: "Current Key Owner".into(),
+            currency: AccountCurrency::Usd,
+            opening_balance: ManagerAmountMicros::try_new(3).unwrap(),
+            created_at: now,
+        },
+    )
+    .await
+    .unwrap();
+    let secret = "synthetic-current-root-auth";
+    let key = UserKeyRepository::issue(
+        &runtime,
+        CreateUserKeyInput {
+            user_id: owner.user.id(),
+            name: "Same name".into(),
+            description: None,
+            is_enabled: true,
+            expires_at: None,
+            created_at: now,
+        },
+        &ApiKeyIssuance::new(runtime.id_generator().generate_id(), secret, None),
+    )
+    .await
+    .unwrap();
+    let state = create_test_app_state(database.clone()).await;
+    let warm = check_system_api_key(&state, secret, ApiKeyPosition::AuthorizationHeader)
+        .await
+        .unwrap();
+    assert_eq!(warm.api_key.user_id, owner.user.id());
+    assert_eq!(warm.api_key.credential_id, key.credential_id);
+    assert_eq!(warm.api_key.key_mask, key.key_mask);
+    let change = |revision, enabled, expiry| UpdateUserKeyInput {
+        expected_revision: revision,
+        name: "Same name".into(),
+        description: None,
+        is_enabled: enabled,
+        expires_at: expiry,
+        updated_at: now + revision + 1,
+    };
+    // Direct durable writes deliberately retain a warm cache: authentication
+    // must still consult the current credential and owner state.
+    UserKeyRepository::update_metadata_for_user(
+        &runtime,
+        owner.user.id(),
+        key.id,
+        change(0, false, None),
+    )
+    .await
+    .unwrap();
+    let disabled = check_system_api_key(&state, secret, ApiKeyPosition::AuthorizationHeader)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(disabled.code(), ProxyErrorCode::ApiKeyDisabledError);
+    UserKeyRepository::update_metadata_for_user(
+        &runtime,
+        owner.user.id(),
+        key.id,
+        change(1, true, Some(now - 1)),
+    )
+    .await
+    .unwrap();
+    let expired = check_system_api_key(&state, secret, ApiKeyPosition::AuthorizationHeader)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(expired.code(), ProxyErrorCode::ApiKeyExpiredError);
+    UserKeyRepository::update_metadata_for_user(
+        &runtime,
+        owner.user.id(),
+        key.id,
+        change(2, true, None),
+    )
+    .await
+    .unwrap();
+    check_system_api_key(&state, secret, ApiKeyPosition::AuthorizationHeader)
+        .await
+        .unwrap();
+    let new_secret = "synthetic-current-root-rotated";
+    let rotated = state
+        .user_keys()
+        .replace_credential(
+            owner.user.id(),
+            key.id,
+            3,
+            &ApiKeyIssuance::new(runtime.id_generator().generate_id(), new_secret, None),
+            now + 4,
+        )
+        .await
+        .unwrap();
+    assert_eq!(rotated.id, key.id);
+    assert_ne!(rotated.credential_id, key.credential_id);
+    let old = check_system_api_key(&state, secret, ApiKeyPosition::AuthorizationHeader)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(old.code(), ProxyErrorCode::AuthenticationError);
+    let accepted = check_system_api_key(&state, new_secret, ApiKeyPosition::AuthorizationHeader)
+        .await
+        .unwrap();
+    assert_eq!(accepted.api_key.id, key.id);
+    assert_eq!(accepted.api_key.credential_id, rotated.credential_id);
+    assert_eq!(accepted.user_identity.unwrap().user_id(), owner.user.id());
+    let balance = state
+        .account_balance()
+        .query(&state, new_secret)
+        .await
+        .unwrap();
+    assert_eq!(balance.balance, "0.000003");
+    state
+        .user_keys()
+        .revoke(owner.user.id(), key.id, 4, now + 5)
+        .await
+        .unwrap();
+    let revoked = check_system_api_key(&state, new_secret, ApiKeyPosition::AuthorizationHeader)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(revoked.code(), ProxyErrorCode::AuthenticationError);
+    assert_eq!(
+        state
+            .account_balance()
+            .query(&state, new_secret)
+            .await
+            .unwrap_err(),
+        crate::service::account_balance::AccountBalanceError::InvalidApiKey
+    );
+    state.evidence_writer().close_and_drain().await;
+    runtime.close_and_drain().await;
 }

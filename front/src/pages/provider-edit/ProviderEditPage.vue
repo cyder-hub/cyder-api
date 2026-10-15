@@ -234,7 +234,7 @@ const quickDialogLabel = computed(() => {
   }
   if (quickEntryKind.value === "CREDENTIAL_QUICK") {
     const key = editingData.value?.provider_credentials.find((item) => item.id === quickTargetId.value);
-    return key ? `${key.key_prefix}••••${key.key_last4}` : "";
+    return key ? key.key_mask : "";
   }
   return $t(quickEntryKind.value === "ALL_MODELS"
     ? "providerEditPage.diagnostics.checkAllModels"
@@ -398,7 +398,7 @@ const startQuickDiagnostic = async (withoutConfirmation = false) => {
           kind: kind === "CREDENTIAL_QUICK" || kind === "ALL_CREDENTIALS" ? "credential" : "model",
           id,
           api: item.api.api_id,
-          credential: credential ? `${credential.key_prefix}••••${credential.key_last4}` : String(item.provider_credential_id ?? ""),
+          credential: credential ? credential.key_mask : String(item.provider_credential_id ?? ""),
           caseId: item.case_id,
         });
       }

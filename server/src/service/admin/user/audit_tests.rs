@@ -107,7 +107,7 @@ async fn cancellation_contract(plan: bool) {
             username: "financial_owned_user".into(), nickname: "Owner".into(), currency: AccountCurrency::Usd,
             opening_balance: ManagerAmountMicros::try_new(0).unwrap(),
             password_verifier: "$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00".into(),
-            credential_epoch: uuid::Uuid::new_v4().to_string(), now_ms: now, now_sec: now / 1000,
+            credential_epoch: uuid::Uuid::new_v4().to_string(), now_ms: now,
         }).await.unwrap();
     let user = UserRepository::get(&runtime, created.user_id)
         .await
@@ -124,7 +124,7 @@ async fn cancellation_contract(plan: bool) {
             nickname: "Operator".into(),
             role: UserRole::Admin,
             session_id: 8,
-            session_version: 1,
+
             credential_epoch: uuid::Uuid::new_v4().to_string(),
         },
         cyder_domain::user::UserOperation::WalletManagement,

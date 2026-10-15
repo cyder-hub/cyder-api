@@ -5,6 +5,11 @@
 #[allow(dead_code)]
 mod transition;
 
+#[cfg(test)]
+#[path = "../../../../crates/database/tests/fixtures/database_refactor_phase1/mod.rs"]
+#[allow(dead_code)]
+mod phase1_fixture;
+
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -336,6 +341,136 @@ mod tests {
     use cyder_database::TestDatabase;
 
     use super::transition;
+
+    #[tokio::test]
+    async fn phase1_reset_plans_stay_disabled_until_manual_enable_and_keep_both_modes() {
+        use cyder_domain::{
+            credit::CreditReplenishmentPlanPayload,
+            enums::{CreditReplenishmentInterval, CreditReplenishmentMode},
+        };
+        const NOW: i64 = 1_800_000_000_000;
+        for mode in [
+            CreditReplenishmentMode::TopUpTo,
+            CreditReplenishmentMode::FixedGrant,
+        ] {
+            let database =
+                TestDatabase::new_sqlite_default("phase1-replenishment-restart.sqlite").await;
+            super::phase1_fixture::seed_source27(&database).await;
+            let runtime = database.runtime();
+            let source_revision=super::phase1_fixture::rows(&database,"SELECT CAST(revision AS TEXT) AS value FROM credit_replenishment_plan WHERE credit_account_id=91")[0].parse().unwrap();
+            let payload = CreditReplenishmentPlanPayload {
+                mode,
+                interval: CreditReplenishmentInterval::Daily,
+                grant_amount_micros: (mode == CreditReplenishmentMode::FixedGrant).then_some(1),
+                cap_amount_micros: (mode == CreditReplenishmentMode::FixedGrant).then_some(2),
+                target_amount_micros: (mode == CreditReplenishmentMode::TopUpTo).then_some(5),
+            };
+            let source = UserCreditReplenishmentRepository::replace(
+                &runtime,
+                91,
+                source_revision,
+                payload.clone(),
+                chrono_tz::UTC,
+                NOW - 1000,
+            )
+            .await
+            .unwrap()
+            .plan;
+            database
+                .apply_phase1_sqlite_for_test(NOW, cyder_database::Phase1MigrationFailure::None)
+                .unwrap();
+            let reset = UserCreditReplenishmentRepository::load_by_account(&runtime, 91)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!reset.enabled && reset.next_scheduled_at.is_none());
+            assert_eq!(
+                reset.latest_version, source.latest_version,
+                "reset retains the actual plan terms/version"
+            );
+            let rows = |sql: &str| super::phase1_fixture::rows(&database, sql);
+            let balance = || {
+                rows("SELECT CAST(available_amount_picos AS TEXT) AS value FROM credit_balance_projection WHERE credit_account_id=91")[0].parse::<i64>().unwrap()
+            };
+            assert_eq!(balance(), 0);
+            let publisher = Arc::new(RecordingPublisher::default());
+            let service = UserCreditReplenishmentService::new(
+                runtime.clone(),
+                chrono_tz::UTC,
+                publisher.clone(),
+            );
+            let now = NOW + 3_600_000;
+            let startup = service.tick(now, true).await.unwrap();
+            assert_eq!(
+                (startup.due_plan_count, startup.grant_transaction_count),
+                (0, 0)
+            );
+            assert_eq!(balance(), 0);
+            assert!(publisher.0.lock().unwrap().is_empty());
+            let enabled = UserCreditReplenishmentRepository::replace(
+                &runtime,
+                91,
+                reset.revision,
+                payload.clone(),
+                chrono_tz::UTC,
+                now,
+            )
+            .await
+            .unwrap();
+            assert!(enabled.plan.enabled);
+            assert_eq!(enabled.plan.latest_version.mode, mode);
+            assert_eq!(
+                balance(),
+                if mode == CreditReplenishmentMode::TopUpTo {
+                    5_000_000
+                } else {
+                    0
+                }
+            );
+            assert_eq!(
+                enabled.enable_cycle.is_some(),
+                mode == CreditReplenishmentMode::TopUpTo
+            );
+            assert!(
+                UserCreditReplenishmentRepository::replace(
+                    &runtime,
+                    91,
+                    reset.revision,
+                    payload,
+                    chrono_tz::UTC,
+                    now
+                )
+                .await
+                .is_err(),
+                "stale manual enable cannot issue a second grant"
+            );
+            let due = enabled.plan.next_scheduled_at.unwrap();
+            let tick = service.tick(due + 1, false).await.unwrap();
+            assert_eq!(tick.failed_plan_count, 0);
+            let expected = if mode == CreditReplenishmentMode::TopUpTo {
+                5_000_000
+            } else {
+                1_000_000
+            };
+            assert_eq!(balance(), expected);
+            let count_before =
+                rows("SELECT CAST(COUNT(*) AS TEXT) AS value FROM credit_transaction");
+            assert_eq!(
+                service
+                    .tick(due + 1, false)
+                    .await
+                    .unwrap()
+                    .grant_transaction_count,
+                0
+            );
+            assert_eq!(balance(), expected);
+            assert_eq!(
+                rows("SELECT CAST(COUNT(*) AS TEXT) AS value FROM credit_transaction"),
+                count_before
+            );
+            database.runtime().close_and_drain().await;
+        }
+    }
 
     #[derive(Default)]
     struct RecordingPublisher(Mutex<Vec<i64>>);

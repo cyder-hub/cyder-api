@@ -1,3 +1,4 @@
+import { buildPricingPayload, createEmptyPricingEditor, hydratePricingEditor, splitCrossMidnightWindow } from "./fixtures/legacyPricingEditor.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -5,12 +6,8 @@ import {
   addSelector,
   addSpecRow,
   addTier,
-  buildPricingPayload,
-  createEmptyPricingEditor,
   createPriceItem,
-  hydratePricingEditor,
   selectorOptionsForScene,
-  splitCrossMidnightWindow,
   TOTAL_INPUT_TOKENS_TIER_BASIS,
 } from "../src/pages/rate-card/composables/pricingProfileEditor.ts";
 import {
@@ -337,6 +334,7 @@ test("timeline derives current, future, historical, and cancelled phases and enf
   const capabilities = buildRateCardLifecycleCapabilities(card, NOW);
   assert.equal(capabilities.canCreateVersion, false);
   assert.deepEqual(capabilities.cancellableVersionIds, [3]);
+  assert.deepEqual(buildRateCardLifecycleCapabilities(detail({ versions, archived_at: NOW }), NOW).cancellableVersionIds, [3]);
   assert.equal(
     buildRateCardLifecycleCapabilities(detail({ versions: [versions[3]] }), NOW)
       .canCreateVersion,

@@ -203,7 +203,7 @@ buttons copy the complete code, install or run instructions; the console never
 calls a model or retrieves a real Key for the example.
 
 Closing the dialog, changing the account/role, re-verifying the account, changing
-directory filters/page, or observing an access revision clears its draft and
+directory filters/page, or observing a changed opaque access_state_id clears its draft and
 aborts pending reads. While open and visible, it rechecks connection conditions
 every sixty seconds; a changed target/access/capability clears the old example
 and shows a safe explanation before an explicit re-read. Hidden tabs pause and
@@ -358,3 +358,9 @@ read-only statistics POST; it does not resubmit a historical inference.
 Raw messages, arbitrary action URLs, upstream bodies, routes, other Users and
 internal adjustment notes are excluded. See the
 [self error contracts](openapi/self-account.openapi.yaml).
+
+## Phase-one identity and price behavior
+
+Personal Key lists use `key_mask` and the Key Root revision. Historical records display that request's saved Credential mask alongside the current Key name; rotation, renaming and revocation cannot substitute a newer Credential. Personal responses contain no upstream mask. Model/pricing reads carry `access_state_id`, an opaque process-local equality token. A missing effective V4 price remains Unknown even if the main accounting policy does not debit the wallet; it does not become a known zero-price label.
+
+Step 28 clears only the approved old request/financial history, zeros balances and disables existing plans; new records and debits are not reset on restart. Details and recovery requirements are in the [phase-one upgrade guide](database-refactor-phase1-upgrade.md). An absent sensitive-content summary cannot prove whether protection was enabled, checked or executed.

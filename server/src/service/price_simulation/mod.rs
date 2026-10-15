@@ -14,14 +14,16 @@ use cyder_domain::{
     cost::{
         price_calculation::{
             PriceCalculation, PriceCalculationCoverage, PriceCalculationImage,
-            PriceCalculationInput, PriceCalculationIssue, calculate_price, input::SimulationUsage,
+            PriceCalculationIssue,
+            input::SimulationUsage,
+            v4::{PriceCalculationInputV4, calculate_price_v4},
         },
         rate_card::{
             CurrencyCode,
-            v2::{PriceSelectorV2, SelectedUnitPriceSourceV2, ValidatedPricingPayloadV2},
-            v3::{PricingPayloadV3, SelectedPriceProfileV3, ValidatedPricingPayloadV3},
+            v2::{PriceSelectorV2, SelectedUnitPriceSourceV2},
+            v4::{PricingPayloadV4, SelectedPriceProfileV4, ValidatedPricingPayloadV4},
         },
-        rating::v5::FrozenScheduleSelectionV1,
+        rating::v7::FrozenScheduleSelectionV2,
     },
     model::BillingScene,
 };
@@ -46,7 +48,8 @@ pub(crate) struct DraftPriceSimulationRequest {
     pub scene: BillingScene,
     pub currency: String,
     pub pricing_at: i64,
-    pub pricing_payload: PricingPayloadV3,
+    pub pricing_payload: PricingPayloadV4,
+    pub schedule_id: Option<i64>,
     pub usage: SimulationUsage,
 }
 
@@ -92,8 +95,8 @@ pub(crate) struct SimulationContext {
     pub rate_card_version_id: Option<i64>,
     pub rate_card_schema_version: Option<u16>,
     pub pricing_digest: Option<String>,
-    pub selected_profile: Option<SelectedPriceProfileV3>,
-    pub schedule: Option<FrozenScheduleSelectionV1>,
+    pub selected_profile: Option<SelectedPriceProfileV4>,
+    pub schedule: Option<FrozenScheduleSelectionV2>,
     pub valid_until: Option<i64>,
 }
 
@@ -169,11 +172,15 @@ fn calculate(
     at: i64,
     context: SimulationContext,
     currency: &CurrencyCode,
-    pricing: &ValidatedPricingPayloadV2,
+    pricing: &ValidatedPricingPayloadV4,
     usage: &SimulationUsage,
     factor: Option<i64>,
 ) -> Result<PriceSimulationResponse, PriceSimulationError> {
-    let quantities = usage.normalized_quantities(pricing, at).map_err(invalid)?;
+    let schedule_match = context.schedule.as_ref().map(|v| v.matched);
+    let profile = pricing.selected_profile(schedule_match).map_err(invalid)?.1;
+    let quantities = usage
+        .normalized_quantities_v4(scene, profile)
+        .map_err(invalid)?;
     let specs = usage.image_specs().map_err(invalid)?;
     let images = specs
         .iter()
@@ -194,9 +201,10 @@ fn calculate(
         lines,
         issues,
         ..
-    } = calculate_price(PriceCalculationInput {
+    } = calculate_price_v4(PriceCalculationInputV4 {
         currency,
         pricing,
+        schedule_match,
         scene,
         primary: scene != BillingScene::HostedImageTool,
         quantities: &quantities,
@@ -344,20 +352,9 @@ async fn simulate_model_read(
         {
             Ok(resolution) => {
                 let price = resolution.price;
-                let card = price
-                    .rate_card
-                    .selected_v2_card(request.scene, request.pricing_at)
-                    .map_err(invalid)?;
                 context.rate_card_version_id = Some(price.version_id());
-                context.rate_card_schema_version = Some(price.schema_version());
-                context.pricing_digest = Some(match &price.rate_card {
-                    cyder_domain::cost::rating::v5::FrozenRateCardAny::V2(v) => {
-                        v.pricing.digest().to_hex()
-                    }
-                    cyder_domain::cost::rating::v5::FrozenRateCardAny::V3(v) => {
-                        v.pricing().digest().to_hex()
-                    }
-                });
+                context.rate_card_schema_version = Some(4);
+                context.pricing_digest = Some(price.rate_card.pricing().digest().to_hex());
                 context.selected_profile = Some(
                     price
                         .selected_profile(request.pricing_at)
@@ -370,7 +367,7 @@ async fn simulate_model_read(
                     request.pricing_at,
                     context,
                     price.currency(),
-                    &card.pricing,
+                    price.rate_card.pricing(),
                     &request.usage,
                     price.adjustment.map(|v| v.factor_ppm),
                 )?
@@ -438,15 +435,19 @@ pub(crate) async fn simulate_draft(
     }
     request.usage.validate(request.scene).map_err(invalid)?;
     let currency = CurrencyCode::parse(&request.currency).map_err(invalid)?;
-    // Structural V3 validation deliberately does not invoke publication validation.
-    let pricing = ValidatedPricingPayloadV3::try_new(request.scene, request.pricing_payload)
-        .map_err(invalid)?;
+    // Structural V4 validation deliberately does not invoke publication validation.
+    let pricing = ValidatedPricingPayloadV4::try_new(
+        request.scene,
+        request.schedule_id,
+        request.pricing_payload,
+    )
+    .map_err(invalid)?;
     let generation = catalog.pricing_generation();
     check_generations(catalog, generation, None)?;
     let schedule = if let Some(id) = pricing.schedule_id() {
         match resolve_price_schedule(catalog, id, request.pricing_at).await {
             Ok((version, boundary)) => Some((
-                FrozenScheduleSelectionV1::from_version(&version, request.pricing_at)
+                FrozenScheduleSelectionV2::from_version(&version, request.pricing_at)
                     .map_err(invalid)?,
                 boundary,
             )),
@@ -472,9 +473,6 @@ pub(crate) async fn simulate_draft(
         None
     };
     let matched = schedule.as_ref().map(|(value, _)| value.matched);
-    let selected = pricing
-        .selected_v2_standard_pricing(matched)
-        .map_err(invalid)?;
     let mut context = draft_context(generation, pricing.digest().to_hex());
     context.selected_profile = Some(pricing.selected_profile(matched).map_err(invalid)?.0);
     if let Some((schedule, boundary)) = schedule {
@@ -486,7 +484,7 @@ pub(crate) async fn simulate_draft(
         request.pricing_at,
         context,
         &currency,
-        &selected,
+        &pricing,
         &request.usage,
         None,
     )?;
@@ -504,7 +502,7 @@ fn draft_context(generation: u64, digest: String) -> SimulationContext {
         accounting_generation: None,
         rate_card_id: None,
         rate_card_version_id: None,
-        rate_card_schema_version: Some(3),
+        rate_card_schema_version: Some(4),
         pricing_digest: Some(digest),
         selected_profile: None,
         schedule: None,

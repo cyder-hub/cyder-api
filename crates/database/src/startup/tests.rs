@@ -1113,8 +1113,12 @@ fn sqlite_startup_validates_facts_schema_and_preserves_unrelated_objects() {
     drop(fixture);
 
     drop(
-        StartupDatabaseConnection::establish(db_url, Duration::from_secs(5))
-            .expect("normal migrations should initialize an unregistered database"),
+        StartupDatabaseConnection::establish_facts_only27_for_test(
+            db_url,
+            Duration::from_secs(5),
+            &cyder_domain::id::IdGenerator::new(0),
+        )
+        .expect("normal migrations should initialize an unregistered database"),
     );
 
     let mut fixture = SqliteConnection::establish(db_url).expect("fixture should reconnect");
@@ -1142,6 +1146,29 @@ fn sqlite_startup_validates_facts_schema_and_preserves_unrelated_objects() {
             .unwrap()
             .value,
         "preserve-me"
+    );
+    // The historical boundary still preserves unrelated objects. Current28
+    // requires its exact approved inventory and must reject this extension
+    // without dropping it or recording a partially applied step28.
+    drop(fixture);
+    let error = StartupDatabaseConnection::establish(db_url, Duration::from_secs(5))
+        .err()
+        .expect("Current28 rejects an unreviewed extra table");
+    assert!(error.to_string().contains("85-table/766-column"));
+    let mut fixture = SqliteConnection::establish(db_url).unwrap();
+    assert_eq!(
+        diesel::sql_query("SELECT value FROM unrelated_data WHERE id=1")
+            .get_result::<TextValue>(&mut fixture)
+            .unwrap()
+            .value,
+        "preserve-me"
+    );
+    assert_eq!(
+        diesel::sql_query("SELECT COUNT(*) AS value FROM __diesel_schema_migrations")
+            .get_result::<IntegerValue>(&mut fixture)
+            .unwrap()
+            .value,
+        27
     );
 }
 

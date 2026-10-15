@@ -197,7 +197,8 @@ test("balance UI is responsive, accessible, string-exact, and maps every safe er
   assert.match(details, /ScrollArea/);
   assert.match(details, /md:hidden/);
   assert.match(details, /hidden min-w-\[58rem\] md:block/);
-  assert.match(details, /key_prefix.*key_last4/s);
+  assert.match(details, /key\.key_mask/);
+  assert.doesNotMatch(details, /key_prefix|key_last4/);
   assert.doesNotMatch(details, /error\.message|item\.error\.message|key\.error\.message/);
   assert.match(page, /queryBalances/);
   assert.match(page, /aria-live="polite"/);
@@ -227,7 +228,8 @@ test("balance UI is responsive, accessible, string-exact, and maps every safe er
     "RESPONSE_TOO_LARGE",
     "UNSUPPORTED_ENCODING",
     "INVALID_JSON",
-    "EXPRESSION_ERROR",
+    "INVALID_RESPONSE",
+    "UPSTREAM_BUSINESS_ERROR",
     "CANCELLED",
     "INTERNAL_ERROR",
     "SUM_OVERFLOW",

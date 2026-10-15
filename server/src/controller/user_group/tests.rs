@@ -145,11 +145,11 @@ async fn admin_routes_guard_group_commands_and_publish_new_user_membership() {
         Method::PUT,
         "/api/admin/user-groups/default",
         Some(&access),
-        Some(json!({"expected_access_revision":1,"group_id":group_id})),
+        Some(json!({"expected_revision":0,"group_id":group_id})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{default}");
-    assert_eq!(default["data"]["access_revision"], 2);
+    assert_eq!(default["data"]["revision"], 1);
 
     let issued = state
         .auth()
@@ -163,7 +163,7 @@ async fn admin_routes_guard_group_commands_and_publish_new_user_membership() {
         .unwrap();
     let user_id = issued.user_id;
     let lease = state.user_model_access().trusted_lease().await.unwrap();
-    assert_eq!(lease.access_revision(), 3);
+    assert!(!lease.access_state_id().to_string().is_empty());
     assert!(
         lease
             .snapshot()
@@ -190,39 +190,50 @@ async fn admin_routes_guard_group_commands_and_publish_new_user_membership() {
         send(&state, Method::GET, &membership_path, Some(&access), None).await;
     assert_eq!(status, StatusCode::OK, "{membership}");
     assert_eq!(membership["data"]["group_ids"], json!([group_id]));
-    assert_eq!(membership["data"]["access_revision"], 3);
+    assert!(membership["data"].get("access_revision").is_none());
 
     let (status, _, _) = send(
         &state,
-        Method::PUT,
+        Method::PATCH,
         &membership_path,
         Some(&user_access),
-        Some(json!({"expected_access_revision":3,"group_ids":[]})),
+        Some(json!({"add_group_ids":[],"remove_group_ids":[group_id]})),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, stale, _) = send(
         &state,
-        Method::PUT,
+        Method::PATCH,
         &membership_path,
         Some(&access),
         Some(json!({"expected_access_revision":2,"group_ids":[]})),
     )
     .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(stale["symbol"], "USER_MODEL_ACCESS_REVISION_CONFLICT");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{stale}");
     let (status, changed, _) = send(
+        &state,
+        Method::PATCH,
+        &membership_path,
+        Some(&access),
+        Some(json!({"add_group_ids":[],"remove_group_ids":[group_id]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{changed}");
+    assert!(changed["data"].get("access_revision").is_none());
+    assert_eq!(changed["data"]["group_ids"], json!([]));
+
+    let (status, _, _) = send(
         &state,
         Method::PUT,
         &membership_path,
         Some(&access),
-        Some(json!({"expected_access_revision":3,"group_ids":[]})),
+        Some(json!({"group_ids":[group_id],"expected_access_revision":0})),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{changed}");
-    assert_eq!(changed["data"]["access_revision"], 4);
-    assert_eq!(changed["data"]["group_ids"], json!([]));
-
+    assert!(matches!(
+        status,
+        StatusCode::FORBIDDEN | StatusCode::METHOD_NOT_ALLOWED
+    ));
     let (status, _, _) = send(
         &state,
         Method::PUT,
@@ -297,8 +308,14 @@ async fn committed_group_write_failure_is_reported_and_remains_closed() {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(unavailable["symbol"], "USER_MODEL_ACCESS_UNAVAILABLE");
+    assert_eq!(status, StatusCode::OK, "{unavailable}");
+    assert!(
+        matches!(
+            state.user_model_access().trusted_lease().await,
+            Err(crate::service::user_model_access::UserModelAccessError::Unavailable("stale"))
+        ),
+        "the current setting is readable while authorization stays closed"
+    );
     let (status, no_retry, _) = send(
         &state,
         Method::POST,
@@ -309,7 +326,16 @@ async fn committed_group_write_failure_is_reported_and_remains_closed() {
     .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(no_retry["symbol"], "USER_MODEL_ACCESS_UNAVAILABLE");
-    assert_eq!(state.user_group_admin().recover().await.unwrap(), 1);
+    let recovered = state.user_group_admin().recover().await.unwrap();
+    assert_eq!(
+        state
+            .user_model_access()
+            .trusted_lease()
+            .await
+            .unwrap()
+            .access_state_id(),
+        recovered
+    );
     let (status, _, _) = send(
         &state,
         Method::GET,

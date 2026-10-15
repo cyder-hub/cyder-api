@@ -282,7 +282,9 @@ impl ManagerAuthService {
                     auth_context.login_instance_id,
                     auth_context.manager_id,
                     &auth_context.manager_subject,
-                    auth_context.session_version,
+                    auth_context
+                        .historical_session_version
+                        .ok_or(AccessCredentialError::SessionInvalid)?,
                     &auth_context.access_jti,
                 )
                 .map_err(|error| match error {

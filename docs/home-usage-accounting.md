@@ -173,7 +173,13 @@ All management and personal historical statistics and record queries share two e
 
 Reads use one read-only snapshot of retained RequestRecord, frozen identity, Usage/Cost, saved USD and posted wallet facts. Counts and monetary amounts are exact; missing FX, price, usage or settlement remains explicit. Quality uses versioned integer histograms with bounds and applicable-sample coverage. The old `pending_projection` compatibility counter is zero because no projection backlog exists; historical absence is never inferred to mean complete billing coverage. There is no rebuild/status maintenance route, reconciliation worker, pending marker or historical USD backfill. An integrity disagreement is investigated against immutable facts, without rerating, posting another debit or rewriting the ledger.
 
-The current paired migration chain has 27 steps. Historical steps 16/22/24/26 created/reset derived statistics; step 27 removes the 29 approved derived tables and adds only three nonunique indexes. The 85 retained tables (maximum 28 columns), identity, usage, cost, USD, settlement, ledger and current wallet state remain intact. `credit_balance_projection` and the two existing Transform diagnostic projections remain explicit exceptions. Current writes use RatingContext V5, CostFact V6, Settlement V3 and Evidence V20; retained older financial facts stay readable. Applicable USD joins the new terminal transaction. See [request cost and USD](request-cost-usd.md) and [deployment](deployment.md).
+The current paired chain has 28 steps, 73 business tables/667 columns (maximum
+27 columns). Frozen step 27 removed 29 approved derived tables. Step 28 then
+performs the separately approved 27-table old request/financial reset, zeros
+wallet projections and disables retained plans; FX/audit/notification state
+remains. Current writes use RatingContext V6, CostFact V7, Settlement V3 and
+Evidence V21, with applicable USD in the same terminal transaction. New facts
+survive repeated Current startup. See [upgrade and recovery](database-refactor-phase1-upgrade.md).
 
 ## Historical finite-load acceptance (projection implementation)
 

@@ -55,8 +55,7 @@ pub(crate) struct DiagnosticPlanInput {
 pub(crate) struct DiagnosticPlanConsumer {
     pub(crate) api_key_id: i64,
     pub(crate) name: String,
-    pub(crate) key_prefix: String,
-    pub(crate) key_last4: String,
+    pub(crate) key_mask: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -202,6 +201,7 @@ pub(crate) async fn build_plan(
         provider.id,
         provider.version_id,
         consumer.api_key.id,
+        consumer.api_key.revision,
         &input,
         &items,
     );
@@ -241,7 +241,7 @@ pub(crate) async fn build_plan(
                         credential_id,
                         credential_updated_at: provider_credential.updated_at,
                         consumer_api_key_id: consumer.api_key.id,
-                        consumer_api_key_version_id: consumer.api_key.current_version_id,
+                        consumer_api_key_revision: consumer.api_key.revision,
                         api: item.api,
                     })
                     .map_err(|_| DiagnosticPlanBuildError::CredentialSigning)?,
@@ -269,8 +269,7 @@ pub(crate) async fn build_plan(
         consumer: DiagnosticPlanConsumer {
             api_key_id: consumer.api_key.id,
             name: consumer.api_key.name,
-            key_prefix: consumer.api_key.key_prefix,
-            key_last4: consumer.api_key.key_last4,
+            key_mask: consumer.api_key.key_mask,
         },
         items,
     })
@@ -707,6 +706,7 @@ fn plan_fingerprint(
     provider_id: i64,
     provider_version_id: i64,
     consumer_api_key_id: i64,
+    consumer_api_key_revision: i64,
     input: &DiagnosticPlanInput,
     items: &[DiagnosticPlanItem],
 ) -> String {
@@ -714,6 +714,7 @@ fn plan_fingerprint(
         "provider_id":provider_id,
         "provider_version_id":provider_version_id,
         "consumer_api_key_id":consumer_api_key_id,
+        "consumer_api_key_revision":consumer_api_key_revision,
         "entry_kind":input.entry_kind,
         "model_id":input.model_id,
         "provider_credential_id":input.provider_credential_id,
@@ -825,9 +826,9 @@ mod tests {
             Some(BTreeSet::from([DiagnosticCaseId::EmbeddingBasic]))
         );
 
-        let original = plan_fingerprint(2, 20, 6, &input, &[]);
+        let original = plan_fingerprint(2, 20, 6, 0, &input, &[]);
         input.api_case_selections[1].case_ids = vec![DiagnosticCaseId::RerankBasic];
-        assert_ne!(original, plan_fingerprint(2, 20, 6, &input, &[]));
+        assert_ne!(original, plan_fingerprint(2, 20, 6, 0, &input, &[]));
     }
 
     #[test]
@@ -856,8 +857,8 @@ mod tests {
     #[test]
     fn hosted_tool_version_is_bound_into_the_preview_fingerprint() {
         let input = fingerprint_input();
-        let original = plan_fingerprint(2, 20, 6, &input, &[hosted_tool_item(30)]);
-        let changed = plan_fingerprint(2, 20, 6, &input, &[hosted_tool_item(31)]);
+        let original = plan_fingerprint(2, 20, 6, 0, &input, &[hosted_tool_item(30)]);
+        let changed = plan_fingerprint(2, 20, 6, 0, &input, &[hosted_tool_item(31)]);
 
         assert_ne!(original, changed);
     }

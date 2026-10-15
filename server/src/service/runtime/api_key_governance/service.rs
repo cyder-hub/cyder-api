@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use chrono::Utc;
 
 use crate::service::app_state::AppStoreError;
-use crate::service::cache::types::CacheApiKey;
+use crate::service::cache::types::HistoricalCacheApiKey as CacheApiKey;
 use crate::service::request_evidence::{
     RequestRecordPersistedContext, RequestRecordPersistedSink, RequestRecordPersistedSinkError,
 };
@@ -265,7 +265,7 @@ impl RequestRecordPersistedSink for ApiKeyGovernanceService {
 mod tests {
     use super::super::memory_store::MemoryApiKeyRuntimeStore;
     use super::*;
-    use crate::service::cache::types::CacheApiKey;
+    use crate::service::cache::types::HistoricalCacheApiKey as CacheApiKey;
     use cyder_database::TestDatabase;
     use cyder_domain::enums::Action;
 

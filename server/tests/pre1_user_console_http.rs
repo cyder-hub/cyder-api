@@ -166,19 +166,19 @@ async fn production_management_operation_matrix_and_member_selector() {
     .unwrap()
     .replace('\'', "''");
     seed.batch_execute(&format!("BEGIN;
-        INSERT INTO provider(id,current_version_id,provider_key,current_name,revision,created_at,updated_at)
+        INSERT INTO provider(id,current_version_id,provider_key,name,revision,created_at,updated_at)
         VALUES(1,2,'self-provider','Self Provider',0,1,1);
-        INSERT INTO provider_version(id,provider_id,version_no,name,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json)
-        VALUES(2,1,1,'Self Provider',TRUE,'QUEUE',1,'OPENAI',{},'{}');
+        INSERT INTO provider_version(id,provider_id,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json)
+        VALUES(2,1,TRUE,'QUEUE',1,'OPENAI',{},'{}');
         INSERT INTO model(id,provider_id,current_version_id,current_public_name,revision,created_at,updated_at)
         VALUES(10,1,11,'self-chat',0,1,1);
-        INSERT INTO model_version(id,model_id,provider_id,version_no,public_name,upstream_model_name,is_enabled,direct_access_enabled,created_at)
-        VALUES(11,10,1,1,'self-chat','SECRET_UPSTREAM_SELF_CHAT',TRUE,TRUE,1);
         INSERT INTO model_version_capability(model_version_id,capability) VALUES(11,'CONVERSATION');
+        INSERT INTO model_version(id,model_id,provider_id,public_name,upstream_model_name,is_enabled,direct_access_enabled,created_at)
+        VALUES(11,10,1,'self-chat','SECRET_UPSTREAM_SELF_CHAT',TRUE,TRUE,1);
         INSERT INTO model_billing_profile(id,model_id,billing_scene,current_version_id,revision,created_at,updated_at)
         VALUES(30,10,'CONVERSATION',31,0,1,1);
-        INSERT INTO model_billing_profile_version(id,profile_id,model_id,version_no,billing_mode,rate_card_id,created_at)
-        VALUES(31,30,10,1,'WALLET_ONLY',NULL,1);
+        INSERT INTO model_billing_profile_version(id,profile_id,model_id,accounting_mode,rate_card_id,created_at)
+        VALUES(31,30,10,'COST_ONLY',NULL,1);
         COMMIT;", cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION, channel_config)).unwrap();
     drop(seed);
     let database = Arc::new(
@@ -238,7 +238,6 @@ async fn production_management_operation_matrix_and_member_selector() {
                 password_verifier: verifier(USER_PASSWORD),
                 credential_epoch: uuid::Uuid::new_v4().to_string(),
                 now_ms: now,
-                now_sec: now / 1000,
             },
         )
         .await
@@ -254,7 +253,6 @@ async fn production_management_operation_matrix_and_member_selector() {
                     },
                     new_epoch: uuid::Uuid::new_v4().to_string(),
                     now_ms: now,
-                    now_sec: now / 1000,
                 },
                 role,
             )
@@ -429,18 +427,24 @@ async fn production_management_operation_matrix_and_member_selector() {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{current}");
-        let revision = current["data"]["access_revision"].as_i64().unwrap();
+        assert!(current["data"].get("access_revision").is_none());
         let (status, saved, _) = send(
             &router,
             request(
-                Method::PUT,
+                Method::PATCH,
                 &format!("/api/admin/user/{id}/groups"),
                 Some(manager),
-                Some(json!({"expected_access_revision":revision,"group_ids":[group_id]})),
+                Some(json!({"add_group_ids":[group_id],"remove_group_ids":[]})),
             ),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{saved}");
+        assert!(
+            saved["data"]["group_ids"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(group_id))
+        );
     }
     let (status, options, _) = send(
         &router,
@@ -542,7 +546,7 @@ async fn production_management_operation_matrix_and_member_selector() {
         (
             Method::PUT,
             format!("/api/admin/user/{user_id}"),
-            json!({"expected_revision":0,"nickname":"changed","is_enabled":false,"rate_limit_rpm":1,"max_concurrent_requests":1}),
+            json!({"expected_revision":0,"expected_policy_revision":1,"nickname":"changed","is_enabled":false,"rate_limit_rpm":1,"max_concurrent_requests":1}),
         ),
         (
             Method::POST,

@@ -67,23 +67,24 @@ async fn models_catalog_reload_retains_current_billing_profiles() {
         "r102-models-catalog-billing-profiles.sqlite",
     )
     .await;
+    database.upgrade_to_current_boundary_for_test().unwrap();
     database
         .execute_batch(
             "BEGIN;
-             INSERT INTO provider(id,current_version_id,provider_key,current_name,revision,created_at,updated_at)
+             INSERT INTO provider(id,current_version_id,provider_key,name,revision,created_at,updated_at)
              VALUES(1,2,'deepseek','DeepSeek',0,1,1);
-             INSERT INTO provider_version(id,provider_id,version_no,name,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json)
-             VALUES(2,1,1,'DeepSeek',TRUE,'QUEUE',1,'DEEPSEEK',2,'{\"base_url_override\":null,\"use_proxy\":false,\"generation_api_policy\":{\"default_api\":\"chat_completions\",\"disabled_apis\":[]}}');
+             INSERT INTO provider_version(id,provider_id,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json)
+             VALUES(2,1,TRUE,'QUEUE',1,'DEEPSEEK',2,'{\"base_url_override\":null,\"use_proxy\":false,\"generation_api_policy\":{\"default_api\":\"chat_completions\",\"disabled_apis\":[]}}');
              INSERT INTO model(id,provider_id,current_version_id,current_public_name,revision,created_at,updated_at)
              VALUES(10,1,11,'deepseek-flash',0,1,1);
-             INSERT INTO model_version(id,model_id,provider_id,version_no,public_name,upstream_model_name,is_enabled,direct_access_enabled,created_at)
-             VALUES(11,10,1,1,'deepseek-flash','deepseek-flash',TRUE,TRUE,1);
              INSERT INTO model_version_capability(model_version_id,capability)
              VALUES(11,'CONVERSATION');
+             INSERT INTO model_version(id,model_id,provider_id,public_name,upstream_model_name,is_enabled,direct_access_enabled,created_at)
+             VALUES(11,10,1,'deepseek-flash','deepseek-flash',TRUE,TRUE,1);
              INSERT INTO model_billing_profile(id,model_id,billing_scene,current_version_id,revision,created_at,updated_at)
              VALUES(30,10,'CONVERSATION',31,1,1,2);
-             INSERT INTO model_billing_profile_version(id,profile_id,model_id,version_no,billing_mode,created_at)
-             VALUES(31,30,10,2,'COST_ONLY',2);
+             INSERT INTO model_billing_profile_version(id,profile_id,model_id,accounting_mode,created_at)
+             VALUES(31,30,10,'COST_ONLY',2);
              COMMIT;",
         )
         .await
@@ -159,7 +160,9 @@ async fn redis_catalog_schema_prefix_isolated_restart_and_retired_namespace_cont
     };
     use bb8_redis::{RedisConnectionManager, bb8::Pool};
 
-    assert_eq!(CATALOG_CACHE_SCHEMA_PREFIX, "user_group_access:");
+    assert_eq!(CATALOG_CACHE_SCHEMA_PREFIX, "price_v4:");
+    assert!(RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&"provider_credential_revision:"));
+    assert!(RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&"user_group_access:"));
     assert!(RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&"home_usage_accounting:"));
     assert!(RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&"r10509:"));
     assert!(RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&"r10407:"));
@@ -191,7 +194,13 @@ async fn redis_catalog_schema_prefix_isolated_restart_and_retired_namespace_cont
     // including the R10.6/R10.8 prefix whose bincode shape this increment
     // changed by adding channel types.
     let mut retired_backends = Vec::new();
-    for prefix in ["r10407:", "r10608:", "r102:"] {
+    for prefix in [
+        "provider_credential_revision:",
+        "r10407:",
+        "r10608:",
+        "r102:",
+        "user_group_access:",
+    ] {
         assert!(
             RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&prefix),
             "{prefix} must be retired"
@@ -268,4 +277,131 @@ async fn redis_catalog_schema_prefix_isolated_restart_and_retired_namespace_cont
     restarted.clear().await.unwrap();
     assert!(unrelated.get(key).await.unwrap().is_some());
     unrelated.clear().await.unwrap();
+}
+
+#[tokio::test]
+async fn current_v4_rate_timeline_and_published_snapshot_read_actual_json() {
+    use cyder_database::catalog_v2::rate_card_json::RateCardJsonRepository as Rates;
+    use cyder_domain::{
+        cost::rate_card::{
+            ChargeTrigger, CurrencyCode,
+            v2::{PriceBandV2, PriceItemV2, PriceSelectorV2, UnitPriceV2},
+            v4::*,
+        },
+        model::BillingScene,
+    };
+    let now = chrono::Utc::now().timestamp_millis();
+    let db = cyder_database::TestDatabase::new_sqlite_phase1_for_test(
+        "current-v4-price-cache.sqlite",
+        now,
+    )
+    .await;
+    let rt = db.runtime();
+    let pricing = ValidatedPricingPayloadV4::try_new(
+        BillingScene::Conversation,
+        None,
+        PricingPayloadV4 {
+            standard: Some(PriceProfileV4 {
+                tier_mode: TierModeV4::None,
+                base: PriceBandV2 {
+                    min_basis_quantity: 0,
+                    items: vec![PriceItemV2 {
+                        selector: PriceSelectorV2::RequestCount,
+                        unit_price: UnitPriceV2::Flat {
+                            amount_picos: 9_007_199_254_740_993,
+                            pricing_quantity: 1,
+                        },
+                        charge_trigger: Some(ChargeTrigger::UpstreamDispatched),
+                    }],
+                },
+                tiers: vec![],
+            }),
+            scheduled: None,
+        },
+    )
+    .unwrap();
+    let initial = RateCardAggregateV4 {
+        root: RateCardRootV4 {
+            id: 10,
+            name_key: "current".into(),
+            name: "Current".into(),
+            description: None,
+            scene: BillingScene::Conversation,
+            currency_code: CurrencyCode::parse("USD").unwrap(),
+            revision: 0,
+            archived_at: None,
+            created_at: 1,
+            updated_at: 1,
+        },
+        versions: vec![RateCardVersionV4 {
+            id: 9000,
+            rate_card_id: 10,
+            effective_from: 100,
+            pricing_schema_version: 4,
+            pricing_payload: pricing.canonical().into(),
+            schedule_id: None,
+            payload_hash: pricing.digest(),
+            cancelled_at: None,
+            cancellation_reason: None,
+            created_at: 1,
+        }],
+    };
+    Rates::insert_with_initial_version(&rt, initial.clone(), now)
+        .await
+        .unwrap();
+    let plan = initial
+        .plan_version(0, 100, now + 600_000, pricing.clone(), now)
+        .unwrap();
+    Rates::commit_version(&rt, 10, plan, now).await.unwrap();
+    let catalog = CatalogService::new(rt.clone(), true).await;
+    let timeline = catalog.get_rate_card_timeline(10).await.unwrap().unwrap();
+    assert_eq!(timeline.resolve(now).unwrap().version_id, 9000);
+    assert_eq!(timeline.resolve(now + 600_000).unwrap().version_id, 100);
+    let published = catalog
+        .get_published_rate_card_version(100)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(published.pricing_schema_version, 4);
+    assert_eq!(
+        (*published).clone().try_into_rating_snapshot().unwrap(),
+        pricing
+    );
+    let mut forged = (*published).clone();
+    forged.schedule_id = Some(99);
+    assert!(forged.try_into_rating_snapshot().is_err());
+    let mut obsolete = (*published).clone();
+    obsolete.pricing_schema_version = 3;
+    assert!(obsolete.try_into_rating_snapshot().is_err());
+    assert!(
+        catalog
+            .get_published_rate_card_version(99999)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let current = Rates::get(&rt, 10, now).await.unwrap();
+    Rates::cancel_version(
+        &rt,
+        10,
+        current
+            .plan_cancel(1, 100, now + 1, "superseded".into())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    catalog
+        .invalidate_rate_card_version_change(10, 100)
+        .await
+        .unwrap();
+    let timeline = catalog.get_rate_card_timeline(10).await.unwrap().unwrap();
+    assert_eq!(timeline.resolve(now + 600_000).unwrap().version_id, 9000);
+    assert!(
+        catalog
+            .get_published_rate_card_version(100)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    rt.close_and_drain().await;
 }

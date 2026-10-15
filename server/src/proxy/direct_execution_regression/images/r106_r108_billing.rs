@@ -52,7 +52,7 @@ async fn assert_rated_settlement(
     measure: &str,
 ) {
     fixture
-        .assert_v20(request_id, operation, "SUCCESS", true)
+        .assert_v21(request_id, operation, "SUCCESS", true)
         .await;
     let request =
         QueryV2Repository::get_request(fixture.app_state.database(), request_id.to_owned())
@@ -270,7 +270,7 @@ async fn cliproxyapi_main_and_hosted_image_components_rate_and_debit_once() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     let request = QueryV2Repository::get_request(fixture.app_state.database(), request_id.clone())
         .await

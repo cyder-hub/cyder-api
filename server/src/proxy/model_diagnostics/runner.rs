@@ -166,7 +166,7 @@ async fn execute_prepared_case_internal(
     let started = std::time::Instant::now();
     let cancellation = cancellation.bind_consumer(
         credential.consumer_api_key_id,
-        credential.consumer_api_key_version_id,
+        credential.consumer_api_key_revision,
     );
     let requested_model = match app_state.catalog().get_models_catalog().await {
         Ok(catalog) => catalog

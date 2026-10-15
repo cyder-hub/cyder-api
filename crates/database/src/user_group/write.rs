@@ -2,40 +2,14 @@ use crate::operation_audit::{
     DatabaseMutationAudit,
     mutation::{MutationAudit, append_mutation_audit},
 };
+use crate::system_setting::{lock_setting, write_setting};
 use cyder_domain::operation_audit::{AuditSummary, OperationId, OperationKind, OperationTarget};
+use cyder_domain::system_setting::{DefaultGroupSetting, SystemSettingKey, SystemSettingValue};
 use std::collections::BTreeSet;
 
 use crate::runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute};
 
 use super::*;
-
-macro_rules! policy_in_transaction {
-    ($conn:expr) => {{
-        lock_policy!($conn);
-        diesel_async::RunQueryDsl::get_result::<PolicyRow>(
-            diesel::sql_query("SELECT default_group_id,access_revision,updated_at FROM user_model_access_policy WHERE id=1"),
-            &mut *$conn,
-        ).await?.decode()?
-    }};
-}
-
-macro_rules! publish_policy {
-    ($conn:expr, $policy:expr, $default_id:expr, $now:expr) => {{
-        let policy: UserModelAccessPolicy = $policy;
-        let next = policy.access_revision.checked_add(1).ok_or(UserGroupRepositoryError::Inconsistent)?;
-        let updated_at = $now.max(policy.updated_at);
-        let changed = diesel_async::RunQueryDsl::execute(
-            diesel::sql_query("UPDATE user_model_access_policy SET default_group_id=$1,access_revision=$2,updated_at=$3 WHERE id=1 AND access_revision=$4")
-                .bind::<Nullable<BigInt>,_>($default_id)
-                .bind::<BigInt,_>(next)
-                .bind::<BigInt,_>(updated_at)
-                .bind::<BigInt,_>(policy.access_revision),
-            &mut *$conn,
-        ).await?;
-        if changed != 1 { return Err(UserGroupRepositoryError::AccessRevisionConflict); }
-        UserModelAccessPolicy { default_group_id: $default_id, access_revision: next, updated_at }
-    }};
-}
 
 macro_rules! check_targets {
     ($conn:expr, $rules:expr) => {{
@@ -133,7 +107,6 @@ impl UserGroupRepository {
             .collect::<Vec<_>>();
         database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, write_transaction(UserGroupRepositoryError), async move |conn| {
-                let policy = policy_in_transaction!(conn);
                 check_targets!(conn, &group.rules);
                 diesel_async::RunQueryDsl::execute(
                     diesel::sql_query("INSERT INTO user_group(id,name,description,default_action,is_enabled,revision,created_at,updated_at,deleted_at) VALUES($1,$2,$3,$4,$5,0,$6,$6,NULL)")
@@ -146,7 +119,6 @@ impl UserGroupRepository {
                     &mut *conn,
                 ).await.map_err(map_group_insert_error)?;
                 insert_rules!(conn, group_id, &group.rules, rule_ids);
-                publish_policy!(conn, policy, policy.default_group_id, now_ms);
 
                 audit.require(OperationKind::UserGroupCreate, OperationTarget::UserGroup { id: group_id }, Some(group.state.revision))?;
                 audit.require_summary(&AuditSummary::Group { member_count: 0, rule_count: u32::try_from(group.rules.len()).map_err(|_| UserGroupRepositoryError::Inconsistent)? })?;
@@ -212,7 +184,7 @@ impl UserGroupRepository {
             .collect::<Vec<_>>();
         database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, write_transaction(UserGroupRepositoryError), async move |conn| {
-                let policy = policy_in_transaction!(conn);
+                let setting = if draft.is_enabled { None } else { Some(lock_setting!(conn, SystemSettingKey::UserDefaultGroupId)) };
                 let old = diesel_async::RunQueryDsl::get_result::<GroupRow>(
                     diesel::sql_query(format!("{GROUP_SELECT} WHERE id=$1 AND deleted_at IS NULL"))
                         .bind::<BigInt,_>(group_id),
@@ -241,8 +213,12 @@ impl UserGroupRepository {
                     &mut *conn,
                 ).await?;
                 insert_rules!(conn, group_id, &group.rules, rule_ids);
-                let default_group_id = if group.state.is_active() { policy.default_group_id } else { policy.default_group_id.filter(|id| *id != group_id) };
-                publish_policy!(conn, policy, default_group_id, now_ms);
+                if let Some(setting) = setting {
+                    let default = DefaultGroupSetting::try_from(setting).map_err(crate::system_setting::SystemSettingRepositoryError::from)?;
+                    if default.default_group_id == Some(group_id) {
+                        write_setting!(conn, setting, setting.revision(), now_ms.max(setting.updated_at()), SystemSettingValue::UserDefaultGroupId(None));
+                    }
+                }
 
                 audit.require(OperationKind::UserGroupUpdate, OperationTarget::UserGroup { id: group_id }, Some(group.state.revision))?;
                 audit.require_summary(&AuditSummary::Group { member_count: 0, rule_count: u32::try_from(group.rules.len()).map_err(|_| UserGroupRepositoryError::Inconsistent)? })?;
@@ -298,7 +274,7 @@ impl UserGroupRepository {
         }
         database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, write_transaction(UserGroupRepositoryError), async move |conn| {
-                let policy = policy_in_transaction!(conn);
+                let setting = lock_setting!(conn, SystemSettingKey::UserDefaultGroupId);
                 let row = diesel_async::RunQueryDsl::get_result::<GroupRow>(
                     diesel::sql_query(format!("{GROUP_SELECT} WHERE id=$1 AND deleted_at IS NULL"))
                         .bind::<BigInt,_>(group_id),
@@ -318,8 +294,10 @@ impl UserGroupRepository {
                     &mut *conn,
                 ).await?;
                 if changed != 1 { return Err(UserGroupRepositoryError::GroupRevisionConflict); }
-                let default_group_id = policy.default_group_id.filter(|id| *id != group_id);
-                publish_policy!(conn, policy, default_group_id, now_ms);
+                let default = DefaultGroupSetting::try_from(setting).map_err(crate::system_setting::SystemSettingRepositoryError::from)?;
+                if default.default_group_id == Some(group_id) {
+                    write_setting!(conn, setting, setting.revision(), now_ms.max(setting.updated_at()), SystemSettingValue::UserDefaultGroupId(None));
+                }
 
                 audit.require(OperationKind::UserGroupDelete, OperationTarget::UserGroup { id: group_id }, Some(state.revision))?;
                 audit.require_summary(&AuditSummary::Group { member_count: 0, rule_count: 0 })?;
@@ -332,13 +310,13 @@ impl UserGroupRepository {
     #[cfg(any(test, feature = "test-support"))]
     pub async fn set_default(
         database: &DatabaseRuntime,
-        expected_access_revision: i64,
+        expected_revision: i64,
         group_id: Option<i64>,
         now_ms: i64,
-    ) -> Result<UserModelAccessPolicy, UserGroupRepositoryError> {
+    ) -> Result<DefaultGroupSetting, UserGroupRepositoryError> {
         Self::set_default_with_audit(
             database,
-            expected_access_revision,
+            expected_revision,
             group_id,
             now_ms,
             MutationAudit::HistoricalFixture,
@@ -348,14 +326,14 @@ impl UserGroupRepository {
 
     pub async fn set_default_audited(
         database: &DatabaseRuntime,
-        expected_access_revision: i64,
+        expected_revision: i64,
         group_id: Option<i64>,
         now_ms: i64,
         audit: DatabaseMutationAudit,
-    ) -> Result<UserModelAccessPolicy, UserGroupRepositoryError> {
+    ) -> Result<DefaultGroupSetting, UserGroupRepositoryError> {
         Self::set_default_with_audit(
             database,
-            expected_access_revision,
+            expected_revision,
             group_id,
             now_ms,
             MutationAudit::Required(audit),
@@ -365,29 +343,31 @@ impl UserGroupRepository {
 
     async fn set_default_with_audit(
         database: &DatabaseRuntime,
-        expected_access_revision: i64,
+        expected_revision: i64,
         group_id: Option<i64>,
         now_ms: i64,
         audit: MutationAudit,
-    ) -> Result<UserModelAccessPolicy, UserGroupRepositoryError> {
-        if expected_access_revision < 0 || now_ms < 0 || group_id.is_some_and(|id| id <= 0) {
+    ) -> Result<DefaultGroupSetting, UserGroupRepositoryError> {
+        if expected_revision < 0 || now_ms < 0 || group_id.is_some_and(|id| id <= 0) {
             return Err(UserGroupError::InvalidState.into());
         }
         database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, write_transaction(UserGroupRepositoryError), async move |conn| {
-                let policy = policy_in_transaction!(conn);
-                if policy.access_revision != expected_access_revision { return Err(UserGroupRepositoryError::AccessRevisionConflict); }
+                let setting = lock_setting!(conn, SystemSettingKey::UserDefaultGroupId);
+                if setting.revision() != expected_revision { return Err(UserGroupRepositoryError::DefaultRevisionConflict); }
                 if let Some(group_id) = group_id {
-                    let valid = diesel_async::RunQueryDsl::get_result::<CountRow>(
-                        diesel::sql_query("SELECT COUNT(*) AS value FROM user_group WHERE id=$1 AND is_enabled=TRUE AND deleted_at IS NULL")
+                    let valid = diesel_async::RunQueryDsl::execute(
+                        diesel::sql_query("UPDATE user_group SET revision=revision WHERE id=$1 AND is_enabled=TRUE AND deleted_at IS NULL")
                             .bind::<BigInt,_>(group_id),
                         &mut *conn,
-                    ).await?.value;
+                    ).await?;
                     if valid != 1 { return Err(UserGroupRepositoryError::InvalidDefaultGroup); }
                 }
-                let policy = publish_policy!(conn, policy, group_id, now_ms);
+                let next = write_setting!(conn, setting, expected_revision, now_ms, SystemSettingValue::UserDefaultGroupId(group_id));
+                let policy = DefaultGroupSetting::try_from(next).map_err(crate::system_setting::SystemSettingRepositoryError::from)?;
+                if next == setting { return Ok(policy); }
 
-                audit.require(OperationKind::DefaultGroupSet, OperationTarget::GroupPolicy {}, Some(policy.access_revision))?;
+                audit.require(OperationKind::DefaultGroupSet, OperationTarget::GroupPolicy {}, Some(policy.revision))?;
                 audit.require_summary(&AuditSummary::GroupPolicy { default_group_id: group_id.map(OperationId::new).transpose().map_err(|_| UserGroupRepositoryError::Inconsistent)? })?;
                 append_mutation_audit!(conn, audit);
                 Ok(policy)
@@ -396,101 +376,76 @@ impl UserGroupRepository {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub async fn replace_members(
+    pub async fn patch_members(
         database: &DatabaseRuntime,
         user_id: i64,
-        expected_access_revision: i64,
-        group_ids: Vec<i64>,
+        delta: cyder_domain::user_group::MembershipDelta,
         now_ms: i64,
     ) -> Result<UserMembership, UserGroupRepositoryError> {
-        Self::replace_members_with_audit(
+        Self::patch_members_with_audit(
             database,
             user_id,
-            expected_access_revision,
-            group_ids,
+            delta,
             now_ms,
             MutationAudit::HistoricalFixture,
         )
         .await
     }
-
-    pub async fn replace_members_audited(
+    pub async fn patch_members_audited(
         database: &DatabaseRuntime,
         user_id: i64,
-        expected_access_revision: i64,
-        group_ids: Vec<i64>,
+        delta: cyder_domain::user_group::MembershipDelta,
         now_ms: i64,
         audit: DatabaseMutationAudit,
     ) -> Result<UserMembership, UserGroupRepositoryError> {
-        Self::replace_members_with_audit(
+        Self::patch_members_with_audit(
             database,
             user_id,
-            expected_access_revision,
-            group_ids,
+            delta,
             now_ms,
             MutationAudit::Required(audit),
         )
         .await
     }
-
-    async fn replace_members_with_audit(
+    async fn patch_members_with_audit(
         database: &DatabaseRuntime,
         user_id: i64,
-        expected_access_revision: i64,
-        group_ids: Vec<i64>,
+        delta: cyder_domain::user_group::MembershipDelta,
         now_ms: i64,
         audit: MutationAudit,
     ) -> Result<UserMembership, UserGroupRepositoryError> {
-        if user_id <= 0
-            || expected_access_revision < 0
-            || now_ms < 0
-            || group_ids.iter().any(|id| *id <= 0)
-        {
+        if user_id <= 0 || now_ms < 0 {
             return Err(UserGroupError::InvalidState.into());
         }
-        let group_ids = group_ids
-            .into_iter()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
-            async_db_execute!(connection as conn, no_models, write_transaction(UserGroupRepositoryError), async move |conn| {
-                let policy = policy_in_transaction!(conn);
-                if policy.access_revision != expected_access_revision { return Err(UserGroupRepositoryError::AccessRevisionConflict); }
-                let user_count = diesel_async::RunQueryDsl::get_result::<CountRow>(
-                    diesel::sql_query("SELECT COUNT(*) AS value FROM users WHERE id=$1")
-                        .bind::<BigInt,_>(user_id),
-                    &mut *conn,
-                ).await?.value;
-                if user_count != 1 { return Err(UserGroupRepositoryError::UserNotFound(user_id)); }
-                for group_id in &group_ids {
-                    let count = diesel_async::RunQueryDsl::get_result::<CountRow>(
-                        diesel::sql_query("SELECT COUNT(*) AS value FROM user_group WHERE id=$1 AND deleted_at IS NULL")
-                            .bind::<BigInt,_>(*group_id),
-                        &mut *conn,
-                    ).await?.value;
-                    if count != 1 { return Err(UserGroupRepositoryError::GroupNotFound(*group_id)); }
+        delta.validate()?;
+        let adds = delta.add_group_ids.iter().copied().collect::<BTreeSet<_>>();
+        let removes = delta
+            .remove_group_ids
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>();
+        database.run_domain_error(DatabaseWorkload::Foreground,move |connection|Box::pin(async move {
+            async_db_execute!(connection as conn,no_models,write_transaction(UserGroupRepositoryError),async move |conn| {
+                // Sorted Group locks precede the User lock; no setting/global access row is used.
+                for group in &adds {
+                    let valid=diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE user_group SET revision=revision WHERE id=$1 AND deleted_at IS NULL").bind::<BigInt,_>(*group),&mut *conn).await?;
+                    if valid!=1 { return Err(UserGroupRepositoryError::GroupNotFound(*group)); }
                 }
-                diesel_async::RunQueryDsl::execute(
-                    diesel::sql_query("DELETE FROM user_group_member WHERE user_id=$1")
-                        .bind::<BigInt,_>(user_id),
-                    &mut *conn,
-                ).await?;
-                for group_id in &group_ids {
-                    diesel_async::RunQueryDsl::execute(
-                        diesel::sql_query("INSERT INTO user_group_member(user_id,group_id,created_at) VALUES($1,$2,$3)")
-                            .bind::<BigInt,_>(user_id)
-                            .bind::<BigInt,_>(*group_id)
-                            .bind::<BigInt,_>(now_ms),
-                        &mut *conn,
-                    ).await?;
+                let owner=diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE users SET revision=revision WHERE id=$1").bind::<BigInt,_>(user_id),&mut *conn).await?;
+                if owner!=1 { return Err(UserGroupRepositoryError::UserNotFound(user_id)); }
+                let current=diesel_async::RunQueryDsl::load::<IdRow>(diesel::sql_query("SELECT group_id AS id FROM user_group_member WHERE user_id=$1 ORDER BY group_id").bind::<BigInt,_>(user_id),&mut *conn).await?.into_iter().map(|row|row.id).collect::<Vec<_>>();
+                let group_ids=delta.apply_to(&current)?;
+                if group_ids==current { return Ok(UserMembership{user_id,group_ids}); }
+                for group in &removes {
+                    diesel_async::RunQueryDsl::execute(diesel::sql_query("DELETE FROM user_group_member WHERE user_id=$1 AND group_id=$2").bind::<BigInt,_>(user_id).bind::<BigInt,_>(*group),&mut *conn).await?;
                 }
-                let policy = publish_policy!(conn, policy, policy.default_group_id, now_ms);
-
-                audit.require(OperationKind::UserGroupMembersReplace, OperationTarget::User { id: user_id }, Some(policy.access_revision))?;
-                audit.require_summary(&AuditSummary::Group { member_count: u32::try_from(group_ids.len()).map_err(|_| UserGroupRepositoryError::Inconsistent)?, rule_count: 0 })?;
-                append_mutation_audit!(conn, audit);
-                Ok(UserMembership { user_id, group_ids, access_revision: policy.access_revision })
+                for group in &adds {
+                    diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO user_group_member(user_id,group_id) VALUES($1,$2) ON CONFLICT(user_id,group_id) DO NOTHING").bind::<BigInt,_>(user_id).bind::<BigInt,_>(*group),&mut *conn).await?;
+                }
+                audit.require(OperationKind::UserGroupMembersReplace,OperationTarget::User{id:user_id},None)?;
+                audit.require_summary(&AuditSummary::Group{member_count:u32::try_from(group_ids.len()).map_err(|_|UserGroupRepositoryError::Inconsistent)?,rule_count:0})?;
+                append_mutation_audit!(conn,audit);
+                Ok(UserMembership{user_id,group_ids})
             })
         })).await
     }

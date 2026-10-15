@@ -79,12 +79,13 @@ fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
     assert_eq!(
         schemas["RequestEvidenceRuntime"]["properties"]["evidence_schema_version"]["const"]
             .as_u64(),
-        Some(19)
+        Some(21)
     );
     for field in [
         "rate_card_id",
         "rate_card_version_id",
         "rate_card_schema_version",
+        "rate_card_effective_from",
         "price_profile",
         "schedule",
     ] {

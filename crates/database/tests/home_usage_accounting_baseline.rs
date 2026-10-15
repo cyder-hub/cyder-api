@@ -3,7 +3,7 @@ mod fixture;
 
 use cyder_database::{
     TestDatabase,
-    query_v2::QueryV2Repository,
+    source27_query_v2::QueryV2Repository,
     terminal_v18::{TerminalPersistOutcomeV18, TerminalStoreV18},
 };
 use cyder_domain::cost::accounting::CostAttribution;

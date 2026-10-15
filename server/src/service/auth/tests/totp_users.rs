@@ -50,7 +50,6 @@ async fn actor(
                     },
                     new_epoch: Uuid::new_v4().to_string(),
                     now_ms: now * 1000,
-                    now_sec: now,
                 },
                 role,
             )
@@ -600,7 +599,6 @@ async fn interleavings(database: &TestDatabase) {
                 },
                 new_epoch: Uuid::new_v4().to_string(),
                 now_ms: now * 1000,
-                now_sec: now,
             },
             next,
         )

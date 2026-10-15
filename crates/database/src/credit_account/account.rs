@@ -1,9 +1,9 @@
 use super::*;
 
 impl CreditAccountRepository {
-    /// Loads the current downstream credential identity and its account balance
-    /// with one SQL statement. The query intentionally does not read quota,
-    /// lease, Catalog, settlement, replenishment, or request-evidence state.
+    /// Reads the frozen pre-User account contract for historical fixtures.
+    /// Current balance authentication uses UserKeyRepository and the User wallet.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn load_api_key_balance_snapshot(
         database: &DatabaseRuntime,
         api_key_hash_value: &str,
@@ -801,6 +801,7 @@ impl CreditAccountRepository {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn decode_api_key_balance_row(
     row: (
         i64,

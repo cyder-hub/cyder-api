@@ -10,11 +10,12 @@ function data(name = names[0].name, cells = connectionCells()) {
     versions: { provider: "10", physical_model: "30", logical_model: null, group_access: "4" }, as_of_ms: 100, cells };
 }
 function harness() {
-  let generation = 1, blocked = false; const requests = [], copies = []; let copyWork = null;
+  let generation = 1, blocked = false, accessStateId = "4"; const requests = [], copies = []; let copyWork = null;
   const controller = createConnectionGuideState({ generation: () => generation, blocked: () => blocked, origin: () => "https://gateway.example",
+    accessStateId: () => accessStateId,
     fetch: (name, signal) => { const work = pending(); requests.push({ name, signal, work }); return work.promise; },
     copy: (text) => { copies.push(text); return copyWork ? copyWork.promise : Promise.resolve(true); } });
-  return { controller, requests, copies, generation: () => ++generation, blocked: (value) => { blocked = value; }, delayedCopy: () => { copyWork = pending(); return copyWork; } };
+  return { controller, requests, copies, generation: () => ++generation, accessStateId: (value) => { accessStateId = value; }, blocked: (value) => { blocked = value; }, delayedCopy: () => { copyWork = pending(); return copyWork; } };
 }
 async function ready(h, name = names[0].name, cells = connectionCells()) { const work = h.controller.open(names, name); h.requests.at(-1).work.resolve(data(name, cells)); await work; }
 
@@ -83,6 +84,7 @@ test("permission, model, Provider and logical version changes clear old capabili
     const work = h.controller.load(), changed = data(); changed.versions[key] = "99";
     h.requests.at(-1).work.resolve(changed); await work;
     assert.equal(h.controller.state.error, "changed"); assert.equal(h.controller.state.connection, null); assert.equal(h.controller.state.language, "curl"); assert.equal(h.controller.state.stream, false); assert.equal(h.controller.example(), null);
+    if (key === "group_access") h.accessStateId("99");
     const retry = h.controller.load(); h.requests.at(-1).work.resolve(changed); await retry; assert.ok(h.controller.example());
   }
 });
@@ -155,4 +157,30 @@ test("all four card/table name lists use shared controls and a text-only scoped 
   assert.doesNotMatch(guide, /v-html|eval\(|new Function|fetch\(/); assert.match(guide, /origin: \(\) => window.location.origin/);
   assert.doesNotMatch(guide, /setInterval|setTimeout|visibilitychange/);
   assert.match(guide, /data-connection-refresh/);
+});
+
+
+test("phase1 guide rejects access state mismatch and cannot restore late code after access changes", async () => {
+  const h = harness();
+  const opening = h.controller.open(names, names[0].name);
+  h.accessStateId("opaque-process-two");
+  h.requests.at(-1).work.resolve(data()); await opening;
+  assert.equal(h.controller.state.error, "changed");
+  assert.equal(h.controller.state.connection, null);
+  assert.equal(h.controller.example(), null);
+  const retry = h.controller.load();
+  const next = data(); next.versions.group_access = "opaque-process-two";
+  h.requests.at(-1).work.resolve(next); await retry;
+  assert.ok(h.controller.example());
+  h.accessStateId("opaque-process-three");
+  assert.equal(h.controller.example(), null);
+  assert.equal(await h.controller.copy("code"), "stale");
+  assert.deepEqual(h.copies, []);
+});
+
+test("phase1 clipboard completion is stale if access changes while writing", async () => {
+  const h = harness(); await ready(h);
+  const clipboard = h.delayedCopy(); const copying = h.controller.copy("code");
+  h.accessStateId("new-access"); clipboard.resolve(true);
+  assert.equal(await copying, "stale");
 });

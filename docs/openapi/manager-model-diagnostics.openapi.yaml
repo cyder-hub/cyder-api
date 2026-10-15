@@ -141,13 +141,12 @@ components:
     DiagnosticApiKeyReference:
       type: object
       additionalProperties: false
-      required: [id, current_version_id, name, key_prefix, key_last4]
+      required: [id, revision, name, key_mask]
       properties:
         id: { type: integer, format: int64 }
-        current_version_id: { type: integer, format: int64 }
+        revision: { type: integer, format: int64, minimum: 0 }
         name: { type: string }
-        key_prefix: { type: string }
-        key_last4: { type: string }
+        key_mask: { type: string }
     DiagnosticSettings:
       type: object
       additionalProperties: false
@@ -168,12 +167,11 @@ components:
     DiagnosticPlanConsumer:
       type: object
       additionalProperties: false
-      required: [api_key_id, name, key_prefix, key_last4]
+      required: [api_key_id, name, key_mask]
       properties:
         api_key_id: { type: integer, format: int64 }
         name: { type: string }
-        key_prefix: { type: string }
-        key_last4: { type: string }
+        key_mask: { type: string }
     DiagnosticPlanItem:
       type: object
       additionalProperties: false

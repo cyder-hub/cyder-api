@@ -62,7 +62,7 @@ function statusClass(status: ProviderBalanceItemResult["status"]): string {
 }
 
 function keyMask(key: ProviderBalanceKeyResult): string {
-  return `${key.key_prefix}••••${key.key_last4}`;
+  return key.key_mask;
 }
 
 function keyAmount(key: ProviderBalanceKeyResult): string {

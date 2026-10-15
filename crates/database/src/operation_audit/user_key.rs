@@ -77,7 +77,7 @@ macro_rules! validate_personal_key_source {
                     .bind::<diesel::sql_types::BigInt,_>(*session_id)
                     .bind::<diesel::sql_types::BigInt,_>(*user_id)
                     .bind::<diesel::sql_types::Text,_>(credential_epoch)
-                    .bind::<diesel::sql_types::BigInt,_>($now_ms / 1_000), &mut *$connection,
+                    .bind::<diesel::sql_types::BigInt,_>($now_ms), &mut *$connection,
             ).await?;
             if owner != 1 || session != 1 { return Err($crate::error::PersistenceError::ParamInvalid(None).into()); }
         }

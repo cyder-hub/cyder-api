@@ -31,6 +31,7 @@ export interface User {
   rate_limit_rpm: number | null;
   max_concurrent_requests: number | null;
   revision: number;
+  policy_revision: number;
   created_at: number;
   updated_at: number;
   wallet: UserWallet;
@@ -39,8 +40,7 @@ export interface User {
 export interface UserPage { items: User[]; total: number }
 export interface UserSearch {
   name?: string;
-  key_prefix?: string;
-  key_last4?: string;
+  key_mask?: string;
   limit: number;
   offset: number;
 }
@@ -67,6 +67,7 @@ export interface UserSecurityMutationResult {
 }
 export interface UpdateUserPayload {
   expected_revision: number;
+  expected_policy_revision: number;
   nickname: string;
   is_enabled: boolean;
   rate_limit_rpm: number | null;
@@ -102,8 +103,7 @@ export interface UserKey {
   description: string | null;
   revision: number;
   credential_id: number;
-  key_prefix: string;
-  key_last4: string;
+  key_mask: string;
   is_enabled: boolean;
   expires_at: number | null;
   can_reveal: boolean;

@@ -86,11 +86,9 @@ impl RequestRecordId {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ApiKeySnapshot {
     pub id: i64,
-    pub version_id: i64,
     pub credential_id: i64,
     pub name: String,
-    pub key_prefix: String,
-    pub key_last4: String,
+    pub key_mask: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

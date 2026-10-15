@@ -1,3 +1,4 @@
+use crate::cost::rate_card::CurrencyCode;
 use std::str::FromStr;
 
 use rust_decimal::Decimal;

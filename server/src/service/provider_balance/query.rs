@@ -9,10 +9,10 @@ use cyder_database::{
     },
 };
 use cyder_domain::{
+    channel::ChannelApiAuth,
     cost::rate_card::CurrencyCode,
     provider::balance::{
-        CompiledBalanceExpression, ProviderBalanceAmount, ProviderBalanceExpressionError,
-        ProviderBalanceQueryConfig,
+        ProviderBalanceAmount, ProviderBalanceParseError, ProviderBalanceStrategy,
     },
 };
 use futures::future::join_all;
@@ -29,8 +29,8 @@ use crate::{
         app_state::AppState,
         lifecycle::{LifecycleSnapshot, ShutdownPhase},
         provider_credential::{
-            ProviderCredentialError, apply_provider_credential_auth_header,
-            resolve_stored_provider_credential_for_auth,
+            ProviderCredentialError, apply_channel_api_auth_header,
+            resolve_stored_provider_credential_for_channel_auth,
         },
         upstream_response::{
             UpstreamHttpErrorKind, UpstreamResponseReadError, apply_upstream_accept_encoding,
@@ -61,7 +61,8 @@ pub(crate) enum ProviderBalanceQueryErrorCode {
     ResponseTooLarge,
     UnsupportedEncoding,
     InvalidJson,
-    ExpressionError,
+    InvalidResponse,
+    UpstreamBusinessError,
     Cancelled,
     InternalError,
     SumOverflow,
@@ -96,8 +97,7 @@ impl ProviderBalanceQueryError {
 pub(crate) struct ProviderBalanceKeyResult {
     pub(crate) credential_id: i64,
     pub(crate) description: Option<String>,
-    pub(crate) key_prefix: String,
-    pub(crate) key_last4: String,
+    pub(crate) key_mask: String,
     pub(crate) balance: Option<String>,
     pub(crate) attempted_at: i64,
     pub(crate) completed_at: i64,
@@ -133,11 +133,6 @@ pub(crate) enum ProviderBalanceServiceError {
     ShuttingDown,
 }
 
-struct PreparedProvider {
-    target: ProviderBalanceQueryTarget,
-    expression: Arc<CompiledBalanceExpression>,
-}
-
 struct KeyExecutionResult {
     public: ProviderBalanceKeyResult,
     amount: Option<ProviderBalanceAmount>,
@@ -162,24 +157,10 @@ impl ProviderBalanceService {
         };
         self.ensure_available(app_state)?;
 
-        let prepared = targets
-            .into_iter()
-            .map(|target| {
-                let expression = target
-                    .config
-                    .compile_expression()
-                    .map_err(|_| ProviderBalanceServiceError::PreparationFailed)?;
-                Ok(PreparedProvider {
-                    target,
-                    expression: Arc::new(expression),
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-
         let items = join_all(
-            prepared
+            targets
                 .into_iter()
-                .map(|provider| self.query_provider(Arc::clone(app_state), provider)),
+                .map(|target| self.query_provider(Arc::clone(app_state), target)),
         )
         .await;
         let completed_at = unix_millis().max(started_at);
@@ -200,34 +181,32 @@ impl ProviderBalanceService {
     async fn query_provider(
         &self,
         app_state: Arc<AppState>,
-        prepared: PreparedProvider,
+        target: ProviderBalanceQueryTarget,
     ) -> ProviderBalanceItemResult {
         let ProviderBalanceQueryTarget {
             provider_id,
             provider_revision,
-            config,
+            strategy,
             credentials,
-        } = prepared.target;
+        } = target;
         let executions = join_all(credentials.into_iter().map(|credential| {
-            self.query_key(
-                Arc::clone(&app_state),
-                provider_id,
-                config.clone(),
-                Arc::clone(&prepared.expression),
-                credential,
-            )
+            self.query_key(Arc::clone(&app_state), provider_id, strategy, credential)
         }))
         .await;
 
-        summarize_provider(provider_id, provider_revision, config.currency, executions)
+        summarize_provider(
+            provider_id,
+            provider_revision,
+            strategy.currency(),
+            executions,
+        )
     }
 
     async fn query_key(
         &self,
         app_state: Arc<AppState>,
         provider_id: i64,
-        config: ProviderBalanceQueryConfig,
-        expression: Arc<CompiledBalanceExpression>,
+        strategy: ProviderBalanceStrategy,
         credential: ProviderBalanceCredentialTarget,
     ) -> KeyExecutionResult {
         let mut lifecycle = app_state.subscribe_lifecycle();
@@ -266,11 +245,10 @@ impl ProviderBalanceService {
             }
             result = timeout_at(
                 deadline,
-                execute_key(
+                self.execute_key(
                     &app_state,
                     provider_id,
-                    &config,
-                    expression.as_ref(),
+                    strategy,
                     &credential,
                     deadline,
                 ),
@@ -293,8 +271,7 @@ impl ProviderBalanceService {
                 public: ProviderBalanceKeyResult {
                     credential_id: credential.credential_id,
                     description: credential.description,
-                    key_prefix: credential.key_prefix,
-                    key_last4: credential.key_last4,
+                    key_mask: credential.key_mask,
                     balance: Some(amount.normalized_string()),
                     attempted_at,
                     completed_at,
@@ -307,8 +284,7 @@ impl ProviderBalanceService {
                 public: ProviderBalanceKeyResult {
                     credential_id: credential.credential_id,
                     description: credential.description,
-                    key_prefix: credential.key_prefix,
-                    key_last4: credential.key_last4,
+                    key_mask: credential.key_mask,
                     balance: None,
                     attempted_at,
                     completed_at,
@@ -319,97 +295,96 @@ impl ProviderBalanceService {
             },
         }
     }
-}
-
-async fn execute_key(
-    app_state: &Arc<AppState>,
-    provider_id: i64,
-    config: &ProviderBalanceQueryConfig,
-    expression: &CompiledBalanceExpression,
-    credential: &ProviderBalanceCredentialTarget,
-    deadline: Instant,
-) -> Result<ProviderBalanceAmount, ProviderBalanceQueryError> {
-    let stored = ProviderBalanceQueryRepository::load_available_credential(
-        app_state.database(),
-        provider_id,
-        credential.credential_id,
-    )
-    .await
-    .map_err(map_persistence_error)?
-    .ok_or_else(|| {
-        ProviderBalanceQueryError::new(
-            ProviderBalanceQueryErrorCode::CredentialUnavailable,
-            "provider credential is no longer available",
+    async fn execute_key(
+        &self,
+        app_state: &Arc<AppState>,
+        provider_id: i64,
+        strategy: ProviderBalanceStrategy,
+        credential: &ProviderBalanceCredentialTarget,
+        deadline: Instant,
+    ) -> Result<ProviderBalanceAmount, ProviderBalanceQueryError> {
+        let stored = ProviderBalanceQueryRepository::load_available_credential(
+            app_state.database(),
+            provider_id,
+            credential.credential_id,
+            strategy,
         )
-    })?;
-    let client = app_state
-        .infra()
-        .auxiliary_client(config.use_proxy)
+        .await
+        .map_err(map_persistence_error)?
+        .ok_or_else(|| {
+            ProviderBalanceQueryError::new(
+                ProviderBalanceQueryErrorCode::CredentialUnavailable,
+                "provider credential is no longer available",
+            )
+        })?;
+        let client = app_state
+            .infra()
+            .auxiliary_client(stored.use_proxy)
+            .await
+            .map_err(|_| {
+                ProviderBalanceQueryError::new(
+                    ProviderBalanceQueryErrorCode::ProxyNotConfigured,
+                    "global proxy is not configured",
+                )
+            })?;
+        let credential = resolve_stored_provider_credential_for_channel_auth(
+            &stored.stored,
+            ChannelApiAuth::BearerApiKey,
+            client.as_ref(),
+            app_state.secret_encryption(),
+            &balance_body_limits(),
+            deadline,
+        )
+        .await
+        .map_err(map_credential_error)?;
+
+        let mut headers = HeaderMap::new();
+        headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
+        apply_upstream_accept_encoding(&mut headers, false);
+        apply_channel_api_auth_header(&mut headers, ChannelApiAuth::BearerApiKey, &credential)
+            .map_err(map_credential_error)?;
+        let response = self
+            .transport
+            .send(client.as_ref(), strategy, headers)
+            .await
+            .map_err(map_send_error)?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(ProviderBalanceQueryError::upstream_status(status.as_u16()));
+        }
+        let body = timeout_at(
+            deadline,
+            read_complete_response_body(response, &balance_body_limits()),
+        )
         .await
         .map_err(|_| {
             ProviderBalanceQueryError::new(
-                ProviderBalanceQueryErrorCode::ProxyNotConfigured,
-                "global proxy is not configured",
+                ProviderBalanceQueryErrorCode::Timeout,
+                "balance response timed out",
+            )
+        })?
+        .map_err(map_body_error)?;
+        let body = std::str::from_utf8(&body.bytes).map_err(|_| {
+            ProviderBalanceQueryError::new(
+                ProviderBalanceQueryErrorCode::InvalidJson,
+                "balance response is not valid JSON",
             )
         })?;
-    let credential = resolve_stored_provider_credential_for_auth(
-        &stored,
-        config.auth_type,
-        client.as_ref(),
-        app_state.secret_encryption(),
-        &balance_body_limits(),
-        deadline,
-    )
-    .await
-    .map_err(map_credential_error)?;
-
-    let mut headers = HeaderMap::new();
-    headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
-    apply_upstream_accept_encoding(&mut headers, false);
-    apply_provider_credential_auth_header(&mut headers, config.auth_type, &credential)
-        .map_err(map_credential_error)?;
-    let response = client
-        .get(&config.url)
-        .headers(headers)
-        .send()
-        .await
-        .map_err(map_send_error)?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(ProviderBalanceQueryError::upstream_status(status.as_u16()));
+        if Instant::now() >= deadline {
+            return Err(ProviderBalanceQueryError::new(
+                ProviderBalanceQueryErrorCode::Timeout,
+                "balance query timed out",
+            ));
+        }
+        let amount = strategy.parse(body).map_err(map_parse_error)?;
+        if Instant::now() >= deadline {
+            return Err(ProviderBalanceQueryError::new(
+                ProviderBalanceQueryErrorCode::Timeout,
+                "balance query timed out",
+            ));
+        }
+        Ok(amount)
     }
-    let body = timeout_at(
-        deadline,
-        read_complete_response_body(response, &balance_body_limits()),
-    )
-    .await
-    .map_err(|_| {
-        ProviderBalanceQueryError::new(
-            ProviderBalanceQueryErrorCode::Timeout,
-            "balance response timed out",
-        )
-    })?
-    .map_err(map_body_error)?;
-    let body = std::str::from_utf8(&body.bytes).map_err(|_| {
-        ProviderBalanceQueryError::new(
-            ProviderBalanceQueryErrorCode::InvalidJson,
-            "balance response is not valid JSON",
-        )
-    })?;
-    if Instant::now() >= deadline {
-        return Err(ProviderBalanceQueryError::new(
-            ProviderBalanceQueryErrorCode::Timeout,
-            "balance query timed out",
-        ));
-    }
-    let amount = expression.evaluate(body).map_err(map_expression_error)?;
-    if Instant::now() >= deadline {
-        return Err(ProviderBalanceQueryError::new(
-            ProviderBalanceQueryErrorCode::Timeout,
-            "balance query timed out",
-        ));
-    }
-    Ok(amount)
 }
 
 fn summarize_provider(
@@ -426,7 +401,7 @@ fn summarize_provider(
     let mut total = ProviderBalanceAmount::ZERO;
     let mut overflow = false;
     for amount in executions.iter().filter_map(|execution| execution.amount) {
-        match total.checked_add(amount) {
+        match total.checked_add_exact(amount) {
             Ok(next) => total = next,
             Err(_) => {
                 overflow = true;
@@ -493,8 +468,7 @@ fn failed_key(
         public: ProviderBalanceKeyResult {
             credential_id: credential.credential_id,
             description: credential.description,
-            key_prefix: credential.key_prefix,
-            key_last4: credential.key_last4,
+            key_mask: credential.key_mask,
             balance: None,
             attempted_at: now,
             completed_at: now,
@@ -600,17 +574,18 @@ fn map_body_error(error: UpstreamResponseReadError) -> ProviderBalanceQueryError
     }
 }
 
-fn map_expression_error(error: ProviderBalanceExpressionError) -> ProviderBalanceQueryError {
+fn map_parse_error(error: ProviderBalanceParseError) -> ProviderBalanceQueryError {
     match error {
-        ProviderBalanceExpressionError::InvalidJson
-        | ProviderBalanceExpressionError::JsonDepthLimitExceeded => ProviderBalanceQueryError::new(
-            ProviderBalanceQueryErrorCode::InvalidJson,
-            "balance response is not valid supported JSON",
+        ProviderBalanceParseError::UpstreamBusinessFailure => ProviderBalanceQueryError::new(
+            ProviderBalanceQueryErrorCode::UpstreamBusinessError,
+            "upstream balance operation failed",
         ),
-        _ => ProviderBalanceQueryError::new(
-            ProviderBalanceQueryErrorCode::ExpressionError,
-            "balance expression could not be evaluated",
-        ),
+        ProviderBalanceParseError::InvalidResponse | ProviderBalanceParseError::Amount(_) => {
+            ProviderBalanceQueryError::new(
+                ProviderBalanceQueryErrorCode::InvalidResponse,
+                "balance response does not match the fixed contract",
+            )
+        }
     }
 }
 

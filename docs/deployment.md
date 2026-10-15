@@ -1,5 +1,13 @@
 # Single-instance Docker deployment
 
+Current startup reaches migration **28**, 73 business tables/667 columns. This step
+clears the approved old request/financial history, zeros wallet balances and
+disables retained plans. Before replacement, read the [phase-one upgrade and
+recovery procedure](database-refactor-phase1-upgrade.md), including a complete
+DB/configuration/Secret/Artifact backup made before the new reconciler starts.
+The step-27 notes below describe that historical boundary and do not override
+the separate step-28 reset. No production cutover is implied by development tests.
+
 Cyder ships two Docker Compose layouts for one administrator and one gateway
 instance:
 
@@ -437,7 +445,7 @@ browser sessions/challenges/tickets; role conversion preserves its binding,
 while TOTP clear destroys its recovery codes. The unique admin stays enabled
 and cannot be converted/deleted. Password reset preserves TOTP.
 
-Historical step 22 reset rebuildable personal statistics; current step 27 removes the approved statistics/cost derived layers. Current reads use retained facts directly with explicit missing-money and quality coverage. There is no statistics rebuild, projection worker or USD backfill command. See [accounting](home-usage-accounting.md), [personal console](user-console.md) and [permissions](user-foundation.md).
+Historical step 22 reset rebuildable personal statistics; step 27 removes the approved statistics/cost derived layers. Current reads use retained facts directly with explicit missing-money and quality coverage. There is no statistics rebuild, projection worker or USD backfill command. See [accounting](home-usage-accounting.md), [personal console](user-console.md) and [permissions](user-foundation.md).
 
 After migration, compare User/Key counts, ownership, wallets, Group/default
 rows, policy value/revision and immutable request, usage, cost and settlement
@@ -579,9 +587,9 @@ For the consolidated Manager, Secret, outbound, Artifact, scan, and real
 browser acceptance checklist, see
 [Security hardening and acceptance](security-hardening.md).
 
-## Facts-only upgrade (step 27)
+## Historical facts-only upgrade (step 27)
 
-The current paired chain has 27 ordered steps. Empty databases and supported contiguous 16–27-step sources use ordinary startup migration. Step 27 drops only the approved 29 derived tables, each backend's nine summary triggers and nine PostgreSQL functions; it adds three nonunique wallet/FX indexes. The 85 retained business tables (maximum 28 columns), all source/financial/identity facts, current wallet state and the two Transform diagnostic projections remain intact. New terminal transactions save applicable USD atomically; no historical USD scan is available.
+At the frozen step-27 boundary, the paired chain had 27 ordered steps. Empty databases and supported contiguous 16–27-step sources use ordinary startup migration. Step 27 drops only the approved 29 derived tables, each backend's nine summary triggers and nine PostgreSQL functions; it adds three nonunique wallet/FX indexes. The 85 retained business tables (maximum 28 columns), all source/financial/identity facts, current wallet state and the two Transform diagnostic projections remain intact. New terminal transactions save applicable USD atomically; no historical USD scan is available.
 
 Before replacing the container, remove retired fields from the selected YAML: `metrics.enabled`, `rollup_bucket_seconds`, `ingest_batch_size`, `reconciliation_batch_size`, `request_record_query_fallback_enabled`, `reconciliation_worker_interval_seconds`, `reconciliation_worker_recent_window_seconds`, `reconciliation_worker_safety_lag_seconds` (all under `metrics`), and the entire `cost_analysis` reconciliation block. These fields now fail validation, even if false/empty/null. `metrics.provider_runtime_default_window_seconds` remains supported. Set `query_read.timeout_seconds` only if overriding its 300-second program default; an explicit value remains authoritative.
 

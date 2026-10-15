@@ -176,7 +176,22 @@ async fn clear_user_totp(
     ))
 }
 
-use super::{ManagerApiError, auth::authorize_secret_governance_command};
+use super::ManagerApiError;
+#[cfg(test)]
+fn authorize_secret_governance_command(
+    state: &AppState,
+    context: &ManagerAuthContext,
+) -> Result<(), Response> {
+    // Only frozen Manager-auth tests use their historical session registry.
+    // Current User contexts exercise the same approval check as production.
+    if context.historical_session_version.is_some() {
+        super::auth::authorize_secret_governance_command(state, context)
+    } else {
+        super::web_auth::authorize_secret_governance_command(state, context)
+    }
+}
+#[cfg(not(test))]
+use super::web_auth::authorize_secret_governance_command;
 
 fn payload<T>(input: Result<Json<T>, JsonRejection>) -> Result<T, Response> {
     input.map(|Json(value)| value).map_err(|error| {
@@ -188,8 +203,7 @@ fn payload<T>(input: Result<Json<T>, JsonRejection>) -> Result<T, Response> {
 #[serde(deny_unknown_fields)]
 struct UserListQuery {
     name: Option<String>,
-    key_prefix: Option<String>,
-    key_last4: Option<String>,
+    key_mask: Option<String>,
     limit: Option<i64>,
     offset: Option<i64>,
 }
@@ -321,8 +335,7 @@ async fn list_users(
 ) -> Result<HttpResult<crate::service::admin::user::UserPage>, ManagerApiError> {
     let search = cyder_database::user::UserSearch {
         name: query.name,
-        key_prefix: query.key_prefix,
-        key_last4: query.key_last4,
+        key_mask: query.key_mask,
         limit: query.limit.unwrap_or(50),
         offset: query.offset.unwrap_or(0),
     };
@@ -617,6 +630,45 @@ mod tests {
     use tower::ServiceExt;
 
     #[test]
+    fn phase1_openapi_examples_parse_and_validate_current_business_contracts() {
+        fn example(source: &str, schema: &str) -> serde_json::Value {
+            let document: serde_json::Value = serde_yaml::from_str(source).unwrap();
+            document["components"]["schemas"][schema]["example"].clone()
+        }
+        let _: UpdateUserRequest = serde_json::from_value(example(
+            include_str!("../../../../docs/openapi/manager-user.openapi.yaml"),
+            "UpdateUser",
+        ))
+        .unwrap();
+        let membership: cyder_domain::user_group::MembershipDelta =
+            serde_json::from_value(example(
+                include_str!("../../../../docs/openapi/manager-user-group.openapi.yaml"),
+                "PatchMembers",
+            ))
+            .unwrap();
+        membership.validate().unwrap();
+        let schedule: cyder_domain::cost::pricing_schedule::PricingSchedulePayloadV1 =
+            serde_json::from_value(example(
+                include_str!("../../../../docs/openapi/manager-pricing-schedule.openapi.yaml"),
+                "SchedulePayload",
+            ))
+            .unwrap();
+        cyder_domain::cost::pricing_schedule::ValidatedPricingScheduleV1::try_new(schedule)
+            .unwrap();
+        let card = example(
+            include_str!("../../../../docs/openapi/manager-rate-card.openapi.yaml"),
+            "CreateRateCardRequest",
+        );
+        assert_eq!(card["pricing_schema_version"], 4);
+        cyder_domain::cost::rate_card::v4::ValidatedPricingPayloadV4::try_new(
+            serde_json::from_value(card["scene"].clone()).unwrap(),
+            serde_json::from_value(card["schedule_id"].clone()).unwrap(),
+            serde_json::from_value(card["pricing"].clone()).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn user_login_openapi_has_defaults_one_time_password_and_revision_reset() {
         let document: serde_yaml::Value = serde_yaml::from_str(include_str!(
             "../../../../docs/openapi/manager-user.openapi.yaml"
@@ -719,8 +771,9 @@ mod tests {
     #[tokio::test]
     async fn user_foundation_candidate_routes_have_no_user_delete_and_reject_invalid_secret_context()
      {
-        let database = cyder_database::TestDatabase::new_sqlite_default(
+        let database = cyder_database::TestDatabase::new_sqlite_phase1_for_test(
             "user-foundation-controller-routes.sqlite",
+            chrono::Utc::now().timestamp_millis(),
         )
         .await;
         let state = crate::service::app_state::create_test_app_state(database.clone()).await;
@@ -748,7 +801,7 @@ mod tests {
             manager_subject: "manager".into(),
             login_instance_id: 1,
             access_jti: "fixture".into(),
-            session_version: 1,
+            historical_session_version: None,
             issued_at: 1,
             expires_at: i64::MAX,
             credential_epoch: uuid::Uuid::nil(),
@@ -763,7 +816,7 @@ mod tests {
                     nickname: String::new(),
                     role: cyder_domain::user::UserRole::Admin,
                     session_id: 1,
-                    session_version: 1,
+
                     credential_epoch: uuid::Uuid::nil().to_string(),
                 },
                 cyder_domain::user::UserOperation::UserManagement,
@@ -771,7 +824,7 @@ mod tests {
             .unwrap(),
         );
         let response = router.oneshot(reveal).await.unwrap();
-        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
         state.evidence_writer().close_and_drain().await;
         database.runtime().close_and_drain().await;
     }

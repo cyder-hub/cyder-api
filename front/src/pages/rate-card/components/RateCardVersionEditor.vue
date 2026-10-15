@@ -27,15 +27,14 @@ import {
 import type { BillingScene } from "@/services/types";
 import {
   addSelector,
-  addTier,
-  isTotalInputTokensTierBasis,
   removeSelector,
   selectorOption,
   selectorOptionsForScene,
   type EditablePriceBand,
   type EditablePriceItem,
 } from "../composables/pricingProfileEditor";
-import type { PricingProfileV3EditorState } from "../composables/pricingProfileV3Editor";
+import type { PricingProfileV4EditorState } from "../composables/pricingProfileV4Editor";
+import { addPricingTier as addTier } from "../composables/pricingProfileV4Editor";
 import { usePricingQuantityText } from "../composables/pricingQuantity";
 import RateCardSchedulePicker from "./RateCardSchedulePicker.vue";
 import RateCardSpecPriceEditor from "./RateCardSpecPriceEditor.vue";
@@ -45,7 +44,7 @@ const props = defineProps<{
   currency: string;
   disabled?: boolean;
 }>();
-const editor = defineModel<PricingProfileV3EditorState>({ required: true });
+const editor = defineModel<PricingProfileV4EditorState>({ required: true });
 const selectorToAdd = ref("");
 const expandedSpec = ref<string[]>([]);
 const quantityText = usePricingQuantityText();
@@ -63,9 +62,6 @@ const availableSelectors = computed(() =>
     (option) =>
       !editor.value.base.items.some((item) => item.selectorId === option.id),
   ),
-);
-const tierBasisIsCanonical = computed(() =>
-  isTotalInputTokensTierBasis(editor.value.tierBasis),
 );
 const effectiveFromLocal = computed({
   get: () => {
@@ -111,7 +107,7 @@ function removeSharedSelector(selectorId: string): void {
 
 function removeTier(index: number): void {
   editor.value.tiers.splice(index, 1);
-  if (!editor.value.tiers.length) editor.value.tierBasis = null;
+  if (!editor.value.tiers.length) editor.value.tierMode = "NONE";
 }
 
 function setFlatAmount(
@@ -254,20 +250,12 @@ function toggleSpec(selectorId: string): void {
         </Label>
         <Input
           id="rate-card-tier-basis"
-          :model-value="
-            tierBasisIsCanonical
-              ? $t('rateCardV2.tierBasisAllInput')
-              : $t('rateCardV2.tierBasisLegacy')
-          "
+          :model-value="$t('rateCardV2.tierBasisAllInput')"
           class="mt-1.5"
           readonly
         />
         <p class="mt-1.5 text-xs text-gray-500">
-          {{
-            tierBasisIsCanonical
-              ? $t("rateCardV2.tierBasisAllInputHint")
-              : $t("rateCardV2.tierBasisLegacyHint")
-          }}
+          {{ $t("rateCardV2.tierBasisAllInputHint") }}
         </p>
       </div>
 
@@ -710,7 +698,6 @@ function toggleSpec(selectorId: string): void {
     </div>
 
     <div v-if="editor.mode === 'SCHEDULED'" class="space-y-3 border-t border-gray-100 pt-5">
-      <p v-if="editor.migratedFromLegacySchedule" role="status" class="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{{ $t("rateCardV3.legacyMigration") }}</p>
       <RateCardSchedulePicker v-model="editor.scheduleId" :disabled="disabled" />
       <p v-if="editor.scheduleId === null" class="text-sm text-amber-800">{{ $t("rateCardV3.scheduleRequired") }}</p>
     </div>

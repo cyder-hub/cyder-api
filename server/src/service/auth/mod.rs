@@ -6,6 +6,7 @@ pub(crate) mod password;
 mod security;
 mod self_security;
 mod sessions;
+mod time;
 mod tokens;
 mod totp;
 

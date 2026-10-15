@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { Badge } from "@/components/ui/badge";
-import type { PricingPayload, PricingPayloadV3, RateCardVersionDetail } from "@/services/types";
+import type { PricingPayloadV4, RateCardVersionDetail } from "@/services/types";
 import RateCardPriceMatrix from "./RateCardPriceMatrix.vue";
 
 const props = defineProps<{
   version?: RateCardVersionDetail;
-  pricing?: PricingPayload | PricingPayloadV3;
+  pricing?: PricingPayloadV4;
+  scheduleId?: number | null;
   currency: string;
 }>();
 const payload = computed(() => props.pricing ?? props.version?.pricing ?? null);
@@ -20,11 +21,11 @@ const payload = computed(() => props.pricing ?? props.version?.pricing ?? null);
   >
     <div class="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
       <Badge variant="outline">{{ currency }}</Badge
-      ><Badge v-if="version" variant="outline">v{{ version.version_no }}</Badge
+      ><Badge v-if="version" variant="outline">{{ new Date(version.effective_from).toLocaleString() }}</Badge
       ><span class="text-xs text-gray-500">{{
         $t("rateCardV2.previewExact")
       }}</span>
     </div>
-    <RateCardPriceMatrix :pricing="payload" :currency="currency" />
+    <RateCardPriceMatrix :pricing="payload" :schedule-id="scheduleId ?? version?.schedule_id" :currency="currency" />
   </section>
 </template>

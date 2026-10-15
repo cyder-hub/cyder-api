@@ -131,7 +131,11 @@ async fn manager_auth_session_registry_failure_degrades_only_manager_auth() {
             .await
             .expect("session table should drop");
 
-        let app_state = create_test_app_state(test_db_context.clone()).await;
+        let app_state =
+            crate::service::app_state::create_test_app_state_for_historical_manager_auth(
+                test_db_context.clone(),
+            )
+            .await;
         assert_eq!(
             app_state.admin().auth.session_count(),
             Err(super::SessionValidationError::Unavailable)
@@ -203,7 +207,7 @@ async fn manager_access_context_rejects_wrong_version_and_revoked_session() {
         assert_eq!(service.validate_access_context(&access), Ok(()));
 
         let mut wrong_version = access.clone();
-        wrong_version.session_version += 1;
+        *wrong_version.historical_session_version.as_mut().unwrap() += 1;
         assert_eq!(
             service.validate_access_context(&wrong_version),
             Err(AccessCredentialError::SessionInvalid)
@@ -314,7 +318,10 @@ async fn manager_auth_refresh_rotation_has_one_winner_and_detects_replay() {
             .expect("one refresh should win");
         let winner_access =
             decode_access_token(&winner.access_token).expect("winner access should decode");
-        assert_eq!(winner_access.session_version, INITIAL_SESSION_VERSION);
+        assert_eq!(
+            winner_access.historical_session_version,
+            Some(INITIAL_SESSION_VERSION)
+        );
         assert_eq!(
             service.validate_access_context(&winner_access),
             Err(AccessCredentialError::SessionInvalid),

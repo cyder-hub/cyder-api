@@ -15,8 +15,7 @@ use cyder_database::{
     api_key::ApiKeyIssuance,
     startup::StartupDatabaseConnection,
     statistics::StatisticsRepository,
-    terminal_v19::TerminalRequestInputV19,
-    terminal_v20::{TerminalRequestInputV20, TerminalStoreV20},
+    terminal_v21::{TerminalRequestInputV21, TerminalStoreV21},
     user::{CreateUserKeyInput, UserKeyRepository, UserKeySnapshot},
 };
 use cyder_domain::{
@@ -28,8 +27,7 @@ use cyder_domain::{
             EvidenceTerminalStageV17, EvidenceTerminalStatusV17, EvidenceTerminalV17,
             RequestRecordV17,
         },
-        v19::{EvidenceEnvelopeV19, EvidenceEnvelopeV19Input},
-        v20::{EvidenceEnvelopeV20, EvidenceEnvelopeV20Input},
+        v21::{CapturedCredentialIdentityV21, EvidenceEnvelopeV21, EvidenceEnvelopeV21Input},
     },
     usage::v2::RequestUsageFact,
     user::UserIdentity,
@@ -56,7 +54,12 @@ async fn cancelled(
         },
     })
     .unwrap();
-    let graph_input = EvidenceEnvelopeV19Input {
+    let graph_input = EvidenceEnvelopeV21Input {
+        user_identity: UserIdentity::try_new(owner.user_id(), owner.view().username).unwrap(),
+        credentials: CapturedCredentialIdentityV21 {
+            api_key_credential_id: key.credential_id,
+            provider: None,
+        },
         request_record: record,
         usage_fact: RequestUsageFact::not_applicable(),
         rating_context: None,
@@ -65,15 +68,9 @@ async fn cancelled(
         diagnostics: vec![],
         artifact_initial_manifests: vec![],
     };
-    let envelope = EvidenceEnvelopeV20::try_new(EvidenceEnvelopeV20Input {
-        user_identity: UserIdentity::try_new(owner.user_id(), owner.view().username).unwrap(),
-        graph: graph_input.clone(),
-    })
-    .unwrap();
-    let graph = TerminalRequestInputV19 {
+    let envelope = EvidenceEnvelopeV21::try_new(graph_input).unwrap();
+    let graph = TerminalRequestInputV21 {
         record_id: database.runtime().id_generator().generate_id(),
-        api_key_version_id: key.current_version_id,
-        api_key_credential_id: key.credential_id,
         client_request_id: None,
         client_ip: Some("127.0.0.1".into()),
         logical_model_id: None,
@@ -109,18 +106,10 @@ async fn cancelled(
         channel: None,
         diagnostic_context: None,
         billing_profiles: vec![],
-        envelope: EvidenceEnvelopeV19::try_new(graph_input).unwrap(),
+        envelope,
+        sensitive_content_summary: None,
     };
-    TerminalStoreV20::persist(
-        database,
-        TerminalRequestInputV20 {
-            graph,
-            envelope,
-            sensitive_content_summary: None,
-        },
-    )
-    .await
-    .unwrap();
+    TerminalStoreV21::persist(database, graph).await.unwrap();
 }
 
 async fn verify(database: &TestDatabase) {

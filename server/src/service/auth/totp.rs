@@ -121,7 +121,8 @@ impl AuthService {
         let evidence = self
             .reauthenticate_user(source, access_token, scope, credential)
             .await?;
-        let now = (self.now)();
+        let now_ms = self.database_time_ms()?;
+        let now = super::time::millis_to_seconds(now_ms).ok_or(UserSessionError::Unavailable)?;
         let mut approvals = self
             .reauth_approvals
             .lock()
@@ -156,7 +157,8 @@ impl AuthService {
         let context = self
             .authorize_operation(access_token, UserReauthScope::TotpManage.operation())
             .await?;
-        let now = (self.now)();
+        let now_ms = self.database_time_ms()?;
+        let now = super::time::millis_to_seconds(now_ms).ok_or(UserSessionError::Unavailable)?;
         if !approval.matches(&context, UserReauthScope::TotpManage, now) {
             return Err(UserSessionError::Forbidden);
         }
@@ -167,7 +169,7 @@ impl AuthService {
         if record.binding_version != "USER_V1" {
             return Err(UserSessionError::Unavailable);
         }
-        let (idle, absolute) = self.session_times(now)?;
+        let (idle, absolute) = self.session_times(now_ms)?;
         let credential = UserAuthRepository::load(&self.database, context.user_id)
             .await
             .map_err(|_| UserSessionError::Unavailable)?;
@@ -192,7 +194,7 @@ impl AuthService {
                         expected_step: record.last_accepted_step,
                         current_session_id: context.session_id,
                         new_epoch: Uuid::new_v4().to_string(),
-                        now_sec: now,
+                        now_ms: now_ms,
                         session: self.new_session(idle, absolute),
                     },
                     audit.clone(),
@@ -227,7 +229,8 @@ impl AuthService {
         audit_identity: SelfSecurityIdentity,
         operation_kind: OperationKind,
     ) -> Result<UserTotpSetupView, UserSessionError> {
-        let now = (self.now)();
+        let now_ms = self.database_time_ms()?;
+        let now = super::time::millis_to_seconds(now_ms).ok_or(UserSessionError::Unavailable)?;
         let expires_at = now
             .checked_add(CHALLENGE_TTL_SEC)
             .ok_or(UserSessionError::Unavailable)?;
@@ -367,7 +370,8 @@ impl AuthService {
         if record.binding_version != "USER_V1" && record.binding_version != "LEGACY_MANAGER_V1" {
             return Err(UserSessionError::Unavailable);
         }
-        let now = (self.now)();
+        let now_ms = self.database_time_ms()?;
+        let now = super::time::millis_to_seconds(now_ms).ok_or(UserSessionError::Unavailable)?;
         self.totp_precheck(source, now)?;
         let normalized = normalize_manager_totp_recovery_code(recovery_code).ok();
         let codes = UserTotpRepository::recovery_codes(&self.database, verified.user_id)
@@ -426,7 +430,7 @@ impl AuthService {
                     &verified.credential_epoch,
                     &row.code_id,
                     &row.code_verifier,
-                    now,
+                    now_ms,
                     audit.clone(),
                 )
                 .await,
@@ -474,7 +478,8 @@ impl AuthService {
         challenge_id: Uuid,
         code: &str,
     ) -> Result<UserTotpSetupResult, UserSessionError> {
-        let now = (self.now)();
+        let now_ms = self.database_time_ms()?;
+        let now = super::time::millis_to_seconds(now_ms).ok_or(UserSessionError::Unavailable)?;
         self.totp_precheck(source, now)?;
         let (
             user_id,
@@ -523,7 +528,7 @@ impl AuthService {
                 session_id,
                 &credential_epoch,
                 self.tokens.key_id(),
-                now,
+                now_ms,
             )
             .await
             .map_err(|_| UserSessionError::Unavailable)?
@@ -570,7 +575,7 @@ impl AuthService {
             });
             display_codes.push(SensitiveSecret::new(code.display().to_owned()));
         }
-        let (idle, absolute) = self.session_times(now)?;
+        let (idle, absolute) = self.session_times(now_ms)?;
         let audit = audit_identity.prepare(
             &self.operation_audit,
             kind,
@@ -596,7 +601,7 @@ impl AuthService {
                         secret_key_fingerprint: encrypted.key_fingerprint().as_str().to_owned(),
                         accepted_step,
                         recovery_codes,
-                        now_sec: now,
+                        now_ms: now_ms,
                         session: self.new_session(idle, absolute),
                     },
                     audit.clone(),
@@ -665,7 +670,8 @@ impl AuthService {
         source: IpAddr,
         verified: PasswordAuthenticatedUser,
     ) -> Result<UserTotpChallengeView, UserSessionError> {
-        let now = (self.now)();
+        let now_ms = self.database_time_ms()?;
+        let now = super::time::millis_to_seconds(now_ms).ok_or(UserSessionError::Unavailable)?;
         let expires_at = now
             .checked_add(CHALLENGE_TTL_SEC)
             .ok_or(UserSessionError::Unavailable)?;
@@ -701,7 +707,8 @@ impl AuthService {
         challenge_id: Uuid,
         code: &str,
     ) -> Result<UserAuthTokenPair, UserSessionError> {
-        let now = (self.now)();
+        let now_ms = self.database_time_ms()?;
+        let now = super::time::millis_to_seconds(now_ms).ok_or(UserSessionError::Unavailable)?;
         self.totp_precheck(source, now)?;
         let verified = {
             let mut challenges = self
@@ -790,7 +797,8 @@ impl AuthService {
         credential: UserReauthCredential<'_>,
     ) -> Result<UserReauthEvidence, UserSessionError> {
         let context = self.authorize_reauth(access_token, scope).await?;
-        let now = (self.now)();
+        let now_ms = self.database_time_ms()?;
+        let now = super::time::millis_to_seconds(now_ms).ok_or(UserSessionError::Unavailable)?;
         self.totp_precheck(source, now)?;
         let verification = async {
             match (
@@ -853,7 +861,6 @@ impl AuthService {
         if current.credential_epoch != context.credential_epoch
             || current.role != context.role
             || current.session_id != context.session_id
-            || current.session_version != context.session_version
         {
             return Err(UserSessionError::Invalid);
         }

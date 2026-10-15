@@ -178,6 +178,9 @@ impl RequestSensitiveContent {
                     Ok(result) => result,
                     Err(failure) => return Ok(Err(context.text_failure(failure, &request_cancel))),
                 };
+                // Record observed matches before a later serialization/cancellation
+                // failure can discard the request-owned replacement map.
+                context.record(EvaluationStatus::Evaluated, protected.stats.clone(), None)?;
                 // Recheck the final borrowed tree after substitution, before
                 // serialization, capture, or dispatch. No protocol controls are
                 // rewritten here and no payload or validation detail is logged.
@@ -215,7 +218,6 @@ impl RequestSensitiveContent {
                 state.mappings = Some(Arc::new(protected.restore_map));
                 state.mode = mode;
                 drop(state);
-                context.record(EvaluationStatus::Evaluated, protected.stats, None)?;
                 Ok(Ok(bytes))
             })
             .await;
@@ -318,7 +320,12 @@ impl RequestSensitiveContent {
                 ProxyErrorCode::SensitiveContentProcessingFailed,
             ),
         };
-        let _ = self.record(status, ProtectionStats::default(), reason);
+        // A service failure is not a new scan. Preserve any real observations
+        // already recorded by the matcher, including on cancellation.
+        let _ = self.evaluation.update(|evaluation| {
+            evaluation.status = status;
+            evaluation.failure_reason = reason;
+        });
         self.release();
         if status == EvaluationStatus::Cancelled {
             cancel

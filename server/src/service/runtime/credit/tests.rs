@@ -29,7 +29,7 @@ async fn candidate_user_account(
     opening_balance_micros: i64,
 ) -> (TestDatabase, UserAccountSnapshot) {
     let database = TestDatabase::new_sqlite_default(file_name).await;
-    assert!(transition::apply(&database, false).unwrap());
+    database.upgrade_to_current_boundary_for_test().unwrap();
     let account = UserRepository::create_with_account(
         database.runtime().as_ref(),
         CreateUserInput {
@@ -1002,12 +1002,12 @@ async fn redis_store_satisfies_same_contract_when_test_redis_is_available() {
         .unwrap();
     let prefix = format!("cyder:test:{}:", uuid::Uuid::new_v4());
     let store = Arc::new(RedisCreditRuntimeStore::new(pool.clone(), prefix.clone()));
-    assert!(store.namespace_prefix().contains("credit_balance:v1"));
+    assert!(store.namespace_prefix().contains("credit_balance:v2"));
     assert!(!store.namespace_prefix().contains("api_key:v4"));
     assert_store_contract(store, false).await;
     let mut connection = pool.get().await.unwrap();
     let ttl: i64 = bb8_redis::redis::cmd("TTL")
-        .arg(format!("{prefix}credit_balance:v1:1:state"))
+        .arg(format!("{prefix}credit_balance:v2:1:state"))
         .query_async(&mut *connection)
         .await
         .unwrap();
@@ -1040,7 +1040,7 @@ async fn redis_store_satisfies_same_contract_when_test_redis_is_available() {
     assert_eq!(snapshot.in_flight_count, 0);
 
     let _: () = bb8_redis::redis::cmd("DEL")
-        .arg(format!("{prefix}credit_balance:v1:accounts"))
+        .arg(format!("{prefix}credit_balance:v2:accounts"))
         .query_async(&mut *connection)
         .await
         .unwrap();

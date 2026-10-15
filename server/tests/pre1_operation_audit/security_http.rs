@@ -194,10 +194,10 @@ pub(super) async fn contract(
     let id = created["user"]["id"].as_i64().unwrap();
     assert_eq!(created["user"]["credential_revision"], 1);
     assert_eq!(created["user"]["wallet"]["available_amount_micros"], 25);
-    let updated=call(router,Some(admin),Method::PUT,&format!("/api/admin/user/{id}"),json!({"expected_revision":0,"nickname":"private-renamed-nickname","is_enabled":true,"rate_limit_rpm":7,"max_concurrent_requests":2})).await;
+    let updated=call(router,Some(admin),Method::PUT,&format!("/api/admin/user/{id}"),json!({"expected_revision":0,"expected_policy_revision":1,"nickname":"private-renamed-nickname","is_enabled":true,"rate_limit_rpm":7,"max_concurrent_requests":2})).await;
     assert_eq!(updated["revision"], 1);
     for (revision, rpm) in [(0, 7), (1, 0)] {
-        assert_ne!(send(router,request(Method::PUT,&format!("/api/admin/user/{id}"),Some(admin),Some(json!({"expected_revision":revision,"nickname":"private-rejected-nickname","is_enabled":true,"rate_limit_rpm":rpm,"max_concurrent_requests":2})))).await.0,StatusCode::OK);
+        assert_ne!(send(router,request(Method::PUT,&format!("/api/admin/user/{id}"),Some(admin),Some(json!({"expected_revision":revision,"expected_policy_revision":2,"nickname":"private-rejected-nickname","is_enabled":true,"rate_limit_rpm":rpm,"max_concurrent_requests":2})))).await.0,StatusCode::OK);
     }
     let failures = records(url)
         .into_iter()
@@ -306,7 +306,7 @@ pub(super) async fn contract(
     let enrollment = setup(router, &access, "enroll", &ticket).await;
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if let Some((root, phases)) = records(url).into_iter().find(|(root, phases)| {
+            if let Some((root, _phases)) = records(url).into_iter().find(|(root, phases)| {
                 root["kind"] == "SELF_TOTP_SECRET_ISSUE"
                     && phases == &["READ_STARTED", "READ_COMPLETED"]
             }) {
@@ -423,20 +423,20 @@ pub(super) async fn contract(
     .await
     .1["data"]
         .clone();
-    let policy = call(
+    call(
         router,
         Some(manager),
         Method::PUT,
         "/api/admin/user-groups/default",
-        json!({"expected_access_revision":policy["access_revision"],"group_id":gid}),
+        json!({"expected_revision":policy["revision"],"group_id":gid}),
     )
     .await;
     call(
         router,
         Some(manager),
-        Method::PUT,
+        Method::PATCH,
         &format!("/api/admin/user/{id}/groups"),
-        json!({"expected_access_revision":policy["access_revision"],"group_ids":[gid,gid]}),
+        json!({"add_group_ids":[gid,gid],"remove_group_ids":[]}),
     )
     .await;
     assert_eq!(
@@ -520,7 +520,7 @@ pub(super) async fn contract(
     // saved identity. No historical financial or credential facts are altered.
     execute(
         url,
-        "CREATE TRIGGER user_saved_fault AFTER INSERT ON operation_audit_stage WHEN NEW.sequence=0 AND EXISTS(SELECT 1 FROM operation_audit WHERE id=NEW.operation_id AND operation_kind='USER_CREATE') BEGIN UPDATE users SET rate_limit_rpm=2147483648 WHERE id=(SELECT json_extract(root_payload,'$.target.id') FROM operation_audit WHERE id=NEW.operation_id); END;",
+        "CREATE TRIGGER user_saved_fault AFTER INSERT ON operation_audit_stage WHEN NEW.sequence=0 AND EXISTS(SELECT 1 FROM operation_audit WHERE id=NEW.operation_id AND operation_kind='USER_CREATE') BEGIN DELETE FROM user_admission_policy WHERE user_id=(SELECT json_extract(root_payload,'$.target.id') FROM operation_audit WHERE id=NEW.operation_id); END;",
     );
     let ticket = approval(router, admin, ADMIN_PASSWORD, "user_create").await;
     let (status,saved)=send(router,request(Method::POST,"/api/admin/user",Some(admin),Some(json!({"username":"audit_user_saved_http","nickname":"saved user","currency_code":"USD","opening_balance_micros":0,"approval_ticket":ticket})))).await;
@@ -531,7 +531,9 @@ pub(super) async fn contract(
     execute(url, "DROP TRIGGER user_saved_fault;");
     execute(
         url,
-        &format!("UPDATE users SET rate_limit_rpm=NULL WHERE id={saved_id}"),
+        &format!(
+            "INSERT INTO user_admission_policy(user_id,rate_limit_rpm,max_concurrent_requests,revision,created_at,updated_at) SELECT id,NULL,NULL,1,created_at,updated_at FROM users WHERE id={saved_id}"
+        ),
     );
     assert_eq!(
         send(

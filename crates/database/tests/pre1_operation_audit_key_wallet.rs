@@ -124,10 +124,10 @@ fn plan() -> CreditReplenishmentPlanPayload {
 }
 fn state(db: &TestDatabase) -> Vec<Vec<String>> {
     [
-        "SELECT CAST(id AS TEXT)||':'||CAST(user_id AS TEXT)||':'||CAST(revision AS TEXT)||':'||COALESCE(CAST(deleted_at AS TEXT),'ACTIVE') AS value FROM api_key ORDER BY id",
-        "SELECT CAST(id AS TEXT)||':'||CAST(is_enabled AS TEXT)||':'||name AS value FROM api_key_version ORDER BY id",
+        "SELECT CAST(id AS TEXT)||':'||CAST(user_id AS TEXT)||':'||CAST(revision AS TEXT)||':'||COALESCE(CAST(revoked_at AS TEXT),'ACTIVE') AS value FROM api_key ORDER BY id",
+        "SELECT CAST(id AS TEXT)||':'||CAST(is_enabled AS TEXT)||':'||name AS value FROM api_key ORDER BY id",
         "SELECT CAST(id AS TEXT)||':'||COALESCE(api_key_hash,'REVOKED')||':'||COALESCE(CAST(revoked_at AS TEXT),'ACTIVE')||':'||COALESCE(CAST(secret_ciphertext AS TEXT),'NONE')||':'||COALESCE(CAST(secret_nonce AS TEXT),'NONE')||':'||COALESCE(CAST(secret_format_version AS TEXT),'NONE')||':'||COALESCE(secret_key_fingerprint,'NONE') AS value FROM api_key_credential ORDER BY id",
-        "SELECT CAST(max_keys_per_user AS TEXT)||':'||CAST(revision AS TEXT) AS value FROM user_key_policy",
+        "SELECT value_json||':'||CAST(revision AS TEXT) AS value FROM system_setting WHERE setting_key='user.max_keys_per_user'",
         "SELECT CAST(id AS TEXT)||':'||CAST(user_id AS TEXT)||':'||CAST(revision AS TEXT) AS value FROM credit_account ORDER BY id",
         "SELECT operation_id||':'||CAST(applied_delta_picos AS TEXT)||':'||CAST(balance_revision AS TEXT) AS value FROM credit_adjustment_receipt ORDER BY operation_id",
         "SELECT CAST(id AS TEXT)||':'||CAST(amount_picos AS TEXT)||':'||COALESCE(manager_operation_id,'NONE') AS value FROM credit_transaction ORDER BY id",
@@ -164,7 +164,6 @@ async fn contract(db: &TestDatabase) {
             password_verifier: VERIFIER.into(),
             credential_epoch: uuid::Uuid::new_v4().to_string(),
             now_ms: NOW,
-            now_sec: NOW / 1000,
         },
     )
     .await
@@ -385,12 +384,12 @@ async fn contract(db: &TestDatabase) {
         db,
         uid,
         epoch.clone(),
-        NOW / 1000,
+        NOW,
         NewUserSession {
             refresh_jti: uuid::Uuid::new_v4().to_string(),
             signing_key_id: "key-wallet-test".into(),
-            idle_expires_at: NOW / 1000 + 3600,
-            absolute_expires_at: NOW / 1000 + 7200,
+            idle_expires_at: NOW + 3_600_000,
+            absolute_expires_at: NOW + 7_200_000,
         },
     )
     .await
@@ -410,7 +409,7 @@ async fn contract(db: &TestDatabase) {
     .await
     .unwrap();
     assert_eq!(count(db, "operation_audit", "id>=98501"), 6);
-    Sessions::revoke_one(db, uid, session.id, &epoch, NOW / 1000 + 1, "LOGOUT")
+    Sessions::revoke_one(db, uid, session.id, &epoch, NOW + 1, "LOGOUT")
         .await
         .unwrap();
     assert!(

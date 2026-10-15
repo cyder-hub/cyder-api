@@ -19,7 +19,7 @@ export function scheduleDraftFromVersion(detail: PricingScheduleDetail, version:
 export function scheduleVersionPhase(detail: PricingScheduleDetail, version: PricingScheduleVersion): "CURRENT" | "FUTURE" | "HISTORICAL" | "CANCELLED" {
   if (version.cancelled_at !== null) return "CANCELLED";
   if (version.id === detail.effective_version_id) return "CURRENT";
-  if (version.id === detail.future_version_id || version.effective_from > Date.now()) return "FUTURE";
+  if (version.id === detail.future_version_id) return "FUTURE";
   return "HISTORICAL";
 }
 
@@ -63,3 +63,19 @@ export function committedScheduleId(error: unknown): number | null {
   const id = data.resource.id;
   return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
+
+export function sortScheduleVersions(versions: readonly PricingScheduleVersion[]): PricingScheduleVersion[] {
+  return [...versions].sort((a,b)=>b.effective_from-a.effective_from || b.id-a.id);
+}
+
+export function scheduleEditingBase(detail: PricingScheduleDetail): PricingScheduleVersion | null {
+  return detail.versions.find(v=>v.id===detail.effective_version_id)
+    ?? detail.versions.find(v=>v.id===detail.future_version_id)
+    ?? sortScheduleVersions(detail.versions)[0] ?? null;
+}
+
+export function scheduleVersionEffectiveFrom(detail: PricingScheduleDetail, id: number | null): number | null {
+  return detail.versions.find(v=>v.id===id)?.effective_from ?? null;
+}
+
+export { normalizedScheduleName } from "./scheduleEditor.ts";

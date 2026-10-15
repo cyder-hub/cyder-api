@@ -11,8 +11,7 @@ use crate::runtime::db_execute as async_db_execute;
 use crate::{TestDatabase, runtime::DatabaseWorkload};
 
 const POSTGRES_URL_ENV: &str = "CYDER_TEST_POSTGRES_URL";
-const POSTGRES_DATABASE: &str = "cyder_schema_test";
-const POSTGRES_USER: &str = "postgres";
+const POSTGRES_DATABASE: &str = "cyder_database_refactor_phase1_test";
 
 fn projection_fixture(
     other_provider_version: i64,
@@ -185,28 +184,103 @@ fn r101_public_name_projection_rejects_unknown_and_utility_contract_without_echo
 }
 
 async fn seed_valid_graph(database: &TestDatabase) {
-    let blob32 = match database.runtime().backend() {
-        crate::runtime::DatabaseBackendKind::Postgres => "decode(repeat('00',32),'hex')",
-        crate::runtime::DatabaseBackendKind::Sqlite => "zeroblob(32)",
+    use cyder_domain::{
+        channel::{
+            CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, CompatibleApiRootConfig,
+            GenerationApiPolicy,
+        },
+        enums::{ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement},
+        model::*,
+        request_patch::*,
     };
-    // SQL-only namespace fixture; the zero rule digest is not canonical evidence.
-    database.execute_unbounded_fixture_batch(format!("BEGIN;
-        INSERT INTO provider(id,current_version_id,provider_key,current_name,revision,created_at,updated_at)
-            VALUES(1,10001,'provider-1','Provider 1',0,1,1);
-        INSERT INTO provider_version(id,provider_id,version_no,name,is_enabled,credential_selection_mode,channel_type,config_structure_version,config_json,created_at)
-            VALUES(10001,1,1,'Provider 1',FALSE,'QUEUE','OPENAI_COMPATIBLE',1,
-                '{{\"base_url\":\"https://example.test/v1\",\"use_proxy\":false}}',1);
-        INSERT INTO model(id,provider_id,current_version_id,current_public_name,revision,created_at,updated_at)
-            VALUES(10,1,10010,'physical-chat',0,1,1);
-        INSERT INTO model_version(id,model_id,provider_id,version_no,public_name,upstream_model_name,is_enabled,direct_access_enabled,created_at)
-            VALUES(10010,10,1,1,'physical-chat','physical-chat',TRUE,TRUE,1);
-        INSERT INTO model_version_capability(model_version_id,capability)
-            VALUES(10010,'CONVERSATION');
-        INSERT INTO request_patch_variant(id,provider_id,request_contract,model_id,current_version_id,current_suffix,revision,created_at,updated_at)
-            VALUES(1000,1,'CHAT_COMPLETIONS',NULL,11000,'fast',0,1,1);
-        INSERT INTO request_patch_variant_version(id,variant_id,version_no,suffix,is_enabled,expose_in_models,rules_schema_version,rules_payload,payload_hash,created_at)
-            VALUES(11000,1000,1,'fast',TRUE,FALSE,1,'[]',{blob32},1);
-        COMMIT;")).await;
+    crate::provider::ProviderRepository::create(
+        database,
+        &crate::provider::NewProvider {
+            id: 1,
+            provider_key: "provider-1".into(),
+            name: "Provider 1".into(),
+            is_enabled: false,
+            created_at: 1,
+            updated_at: 1,
+            credential_selection_mode: ProviderApiKeyMode::Queue,
+            channel_type: ChannelType::OpenaiCompatible,
+            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
+            channel_config: ChannelConfig::OpenaiCompatible(CompatibleApiRootConfig {
+                base_url: "https://example.test/v1".into(),
+                use_proxy: false,
+                generation_api_policy: GenerationApiPolicy::initial(ChannelType::OpenaiCompatible),
+            }),
+        },
+    )
+    .await
+    .unwrap();
+    crate::catalog_v2::CatalogV2Repository::insert_model(
+        database,
+        VersionedCapabilityModel {
+            root: CapabilityModelRoot {
+                id: 10,
+                provider_id: 1,
+                current_version_id: 10010,
+                current_public_name: "physical-chat".into(),
+                revision: 0,
+                deleted_at: None,
+                created_at: 1,
+                updated_at: 1,
+            },
+            current: CapabilityModelVersion {
+                id: 10010,
+                model_id: 10,
+                provider_id: 1,
+                public_name: "physical-chat".into(),
+                upstream_model_name: "physical-chat".into(),
+                is_enabled: true,
+                direct_access_enabled: true,
+                capabilities: ModelCapabilitySet::from_array([ModelCapability::Conversation]),
+                default_image_tool_model_id: None,
+                created_at: 1,
+            },
+        },
+    )
+    .await
+    .unwrap();
+    let payload = RequestPatchRulesPayload::from_inputs(&[RequestPatchRuleInput {
+        placement: RequestPatchPlacement::Body,
+        target: "/temperature".into(),
+        operation: RequestPatchOperation::Set,
+        value_json: Some(Some(serde_json::json!(0.5))),
+        description: None,
+    }])
+    .unwrap();
+    crate::request_patch::RequestPatchVersionedWriter::create(
+        database,
+        VersionedRequestPatchVariant {
+            root: RequestPatchVariantRoot {
+                id: 1000,
+                provider_id: 1,
+                request_contract: ApiRequestContractId::ChatCompletions,
+                model_id: None,
+                current_version_id: 11000,
+                current_suffix: Some("fast".into()),
+                revision: 0,
+                deleted_at: None,
+                created_at: 1,
+                updated_at: 1,
+            },
+            current: RequestPatchVariantVersion {
+                id: 11000,
+                variant_id: 1000,
+                suffix: Some("fast".into()),
+                is_enabled: true,
+                expose_in_models: false,
+                rules_schema_version: 1,
+                rules_payload: payload.canonical().into(),
+                payload_hash: payload.digest(),
+                created_at: 1,
+            },
+        },
+    )
+    .await
+    .unwrap();
 }
 
 const fn logical_version_id(id: i64) -> i64 {
@@ -223,9 +297,9 @@ async fn insert_logical_fixture(database: &TestDatabase, id: i64, name: &str) {
                 revision, deleted_at, created_at, updated_at
              ) VALUES ({id}, {version_id}, '{name}', NULL, 0, NULL, 1, 1);
              INSERT INTO logical_model_version (
-                id, logical_model_id, version_no, public_name, target_model_id,
+                id, logical_model_id, public_name, target_model_id,
                 is_enabled, capability_policy, created_at
-             ) VALUES ({version_id}, {id}, 1, '{name}', 10, TRUE, 'FOLLOW_TARGET', 1);
+             ) VALUES ({version_id}, {id}, '{name}', 10, TRUE, 'FOLLOW_TARGET', 1);
              COMMIT;"
         ))
         .await;
@@ -279,10 +353,10 @@ async fn insert_logical_validated(
                     diesel_async::RunQueryDsl::execute(
                         diesel::sql_query(format!(
                             "INSERT INTO logical_model_version (
-                                id, logical_model_id, version_no, public_name,
+                                id, logical_model_id, public_name,
                                 target_model_id, is_enabled, capability_policy, created_at
                              ) VALUES (
-                                {version_id}, {logical_model_id}, 1, '{name}', 10, TRUE, 'FOLLOW_TARGET', 2
+                                {version_id}, {logical_model_id}, '{name}', 10, TRUE, 'FOLLOW_TARGET', 2
                              )"
                         )),
                         &mut *conn,
@@ -300,7 +374,9 @@ async fn insert_logical_validated(
 
 #[tokio::test]
 async fn r53_public_name_sqlite_loader_reports_valid_conflict_and_rejects_invalid_suffix() {
-    let valid = TestDatabase::new_sqlite_default("r53-public-name-valid.sqlite").await;
+    let valid =
+        TestDatabase::new_sqlite_phase1_for_test("r53-public-name-valid.sqlite", 1_700_000_000_000)
+            .await;
     seed_valid_graph(&valid).await;
     insert_logical_fixture(&valid, 1, "chat").await;
     let report = LogicalPublicNameRepository::report(valid.runtime().as_ref())
@@ -371,25 +447,42 @@ async fn r53_public_name_sqlite_loader_reports_valid_conflict_and_rejects_invali
 #[tokio::test]
 async fn r101_public_name_sqlite_loader_diagnoses_missing_target_provider_and_invalid_patch_scope()
 {
-    let database = TestDatabase::new_sqlite_default("r101-public-name-missing.sqlite").await;
+    let database = TestDatabase::new_sqlite_phase1_for_test(
+        "r101-public-name-missing.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     seed_valid_graph(&database).await;
+    crate::provider::ProviderRepository::create(
+        &database,
+        &crate::provider::NewProvider {
+            id: 6,
+            provider_key: "provider-6".into(),
+            name: "Provider 6".into(),
+            is_enabled: true,
+            created_at: 1,
+            updated_at: 1,
+            credential_selection_mode: cyder_domain::enums::ProviderApiKeyMode::Queue,
+            channel_type: ChannelType::Openai,
+            config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
+            channel_config: cyder_domain::channel::ChannelConfig::Openai(Default::default()),
+        },
+    )
+    .await
+    .unwrap();
     database.execute_unbounded_fixture_batch("PRAGMA foreign_keys=OFF;
-        INSERT INTO provider(id,current_version_id,provider_key,current_name,revision,created_at,updated_at)
-            VALUES(6,60006,'provider-6','Provider 6',0,1,1);
-        INSERT INTO provider_version(id,provider_id,version_no,name,is_enabled,credential_selection_mode,channel_type,config_structure_version,config_json,created_at)
-            VALUES(60006,6,1,'Provider 6',TRUE,'QUEUE','OPENAI',1,'{}',1);
         INSERT INTO model(id,provider_id,current_version_id,current_public_name,revision,created_at,updated_at)
             VALUES(11,999,10011,'missing-provider',0,1,1),(12,6,10012,'foreign-scope',0,1,1);
-        INSERT INTO model_version(id,model_id,provider_id,version_no,public_name,upstream_model_name,is_enabled,direct_access_enabled,created_at)
-            VALUES(10011,11,999,1,'missing-provider','missing-provider',TRUE,TRUE,1),(10012,12,6,1,'foreign-scope','foreign-scope',TRUE,TRUE,1);
+        INSERT INTO model_version(id,model_id,provider_id,public_name,upstream_model_name,is_enabled,direct_access_enabled,created_at)
+            VALUES(10011,11,999,'missing-provider','missing-provider',TRUE,TRUE,1),(10012,12,6,'foreign-scope','foreign-scope',TRUE,TRUE,1);
         INSERT INTO logical_model(id,current_version_id,current_public_name,description,revision,created_at,updated_at)
             VALUES(1,20001,'missing-target',NULL,0,1,1),(2,20002,'missing-provider',NULL,0,1,1),(3,20003,'invalid-scope',NULL,0,1,1);
-        INSERT INTO logical_model_version(id,logical_model_id,version_no,public_name,target_model_id,is_enabled,capability_policy,created_at)
-            VALUES(20001,1,1,'missing-target',999,TRUE,'FOLLOW_TARGET',1),(20002,2,1,'missing-provider',11,TRUE,'FOLLOW_TARGET',1),(20003,3,1,'invalid-scope',12,TRUE,'FOLLOW_TARGET',1);
+        INSERT INTO logical_model_version(id,logical_model_id,public_name,target_model_id,is_enabled,capability_policy,created_at)
+            VALUES(20001,1,'missing-target',999,TRUE,'FOLLOW_TARGET',1),(20002,2,'missing-provider',11,TRUE,'FOLLOW_TARGET',1),(20003,3,'invalid-scope',12,TRUE,'FOLLOW_TARGET',1);
         INSERT INTO request_patch_variant(id,provider_id,request_contract,model_id,current_version_id,current_suffix,revision,created_at,updated_at)
             VALUES(1001,1,'CHAT_COMPLETIONS',12,11001,'wrong',0,1,1);
-        INSERT INTO request_patch_variant_version(id,variant_id,version_no,suffix,is_enabled,expose_in_models,rules_schema_version,rules_payload,payload_hash,created_at)
-            VALUES(11001,1001,1,'wrong',TRUE,FALSE,1,'[]',zeroblob(32),1);
+        INSERT INTO request_patch_variant_version(id,variant_id,suffix,is_enabled,expose_in_models,rules_schema_version,rules_payload,payload_hash,created_at)
+            SELECT 11001,1001,'wrong',TRUE,FALSE,rules_schema_version,rules_payload,payload_hash,created_at FROM request_patch_variant_version WHERE id=11000;
         PRAGMA foreign_keys=ON;").await;
     let report = LogicalPublicNameRepository::report(database.runtime().as_ref())
         .await
@@ -410,7 +503,11 @@ async fn r101_public_name_sqlite_loader_diagnoses_missing_target_provider_and_in
 
 #[tokio::test]
 async fn r53_public_name_sqlite_loader_treats_soft_deleted_target_as_missing() {
-    let database = TestDatabase::new_sqlite_default("r53-public-name-deleted-target.sqlite").await;
+    let database = TestDatabase::new_sqlite_phase1_for_test(
+        "r53-public-name-deleted-target.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     seed_valid_graph(&database).await;
     database
         .execute_unbounded_fixture_batch(
@@ -421,9 +518,9 @@ async fn r53_public_name_sqlite_loader_treats_soft_deleted_target_as_missing() {
                 revision, deleted_at, created_at, updated_at
              ) VALUES (1, 20001, 'deleted-target', NULL, 0, NULL, 1, 1);
              INSERT INTO logical_model_version (
-                id, logical_model_id, version_no, public_name, target_model_id,
+                id, logical_model_id, public_name, target_model_id,
                 is_enabled, capability_policy, created_at
-             ) VALUES (20001, 1, 1, 'deleted-target', 10, TRUE, 'FOLLOW_TARGET', 1);
+             ) VALUES (20001, 1, 'deleted-target', 10, TRUE, 'FOLLOW_TARGET', 1);
              COMMIT;",
         )
         .await;
@@ -455,7 +552,11 @@ async fn r53_public_name_sqlite_loader_treats_soft_deleted_target_as_missing() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn r53_public_name_sqlite_snapshot_transaction_keeps_one_committed_view() {
-    let database = TestDatabase::new_sqlite_default("r53-public-name-read-snapshot.sqlite").await;
+    let database = TestDatabase::new_sqlite_phase1_for_test(
+        "r53-public-name-read-snapshot.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     seed_valid_graph(&database).await;
     let runtime = database.runtime();
     let (first_read_tx, first_read_rx) = tokio::sync::oneshot::channel();
@@ -518,14 +619,13 @@ async fn r53_public_name_sqlite_snapshot_transaction_keeps_one_committed_view() 
         10002,
         2,
         cyder_domain::provider::ProviderVersionDraft {
-            name: current.current.name.clone(),
+            name: current.root.name.clone(),
             is_enabled: true,
             credential_selection_mode: current.current.credential_selection_mode.clone(),
             channel_type: current.current.channel_type,
             config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config: current.current.channel_config.clone(),
         },
-        None,
     )
     .await
     .expect("Provider update should commit while reader keeps its snapshot");
@@ -548,7 +648,11 @@ async fn r53_public_name_sqlite_snapshot_transaction_keeps_one_committed_view() 
 #[tokio::test]
 async fn r101_channel_switch_retains_invalid_namespace_and_patch_configuration_without_mutating_family()
  {
-    let database = TestDatabase::new_sqlite_default("r101-channel-invalid-namespace.sqlite").await;
+    let database = TestDatabase::new_sqlite_phase1_for_test(
+        "r101-channel-invalid-namespace.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     seed_valid_graph(&database).await;
     insert_logical_fixture(&database, 1, "chat").await;
     insert_logical_fixture(&database, 2, "chat-fast").await;
@@ -571,14 +675,13 @@ async fn r101_channel_switch_retains_invalid_namespace_and_patch_configuration_w
         10002,
         2,
         cyder_domain::provider::ProviderVersionDraft {
-            name: current.current.name.clone(),
+            name: current.root.name.clone(),
             is_enabled: current.current.is_enabled,
             credential_selection_mode: current.current.credential_selection_mode.clone(),
             channel_type: config.channel_type(),
             config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config: config,
         },
-        None,
     )
     .await
     .unwrap();
@@ -601,7 +704,11 @@ async fn r101_channel_switch_retains_invalid_namespace_and_patch_configuration_w
 
 #[tokio::test]
 async fn r53_public_name_sqlite_conflict_and_stale_fingerprint_roll_back_without_side_effects() {
-    let database = TestDatabase::new_sqlite_default("r53-public-name-rollback.sqlite").await;
+    let database = TestDatabase::new_sqlite_phase1_for_test(
+        "r53-public-name-rollback.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     seed_valid_graph(&database).await;
     insert_logical_fixture(&database, 1, "chat").await;
 
@@ -700,7 +807,11 @@ async fn r53_public_name_sqlite_conflict_and_stale_fingerprint_roll_back_without
 
 #[tokio::test]
 async fn r53_public_name_sqlite_concurrent_writers_commit_at_most_one_valid_registry() {
-    let database = TestDatabase::new_sqlite_default("r53-public-name-concurrent.sqlite").await;
+    let database = TestDatabase::new_sqlite_phase1_for_test(
+        "r53-public-name-concurrent.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     seed_valid_graph(&database).await;
     let left = tokio::spawn(insert_logical_validated(database.runtime(), 1, "chat"));
     let right = tokio::spawn(insert_logical_validated(database.runtime(), 2, "chat-fast"));
@@ -725,7 +836,11 @@ async fn r53_public_name_sqlite_concurrent_writers_commit_at_most_one_valid_regi
 
 #[tokio::test]
 async fn r53_public_name_sqlite_allows_strict_subset_repair_and_rejects_diagnostic_replacement() {
-    let database = TestDatabase::new_sqlite_default("r53-public-name-repair.sqlite").await;
+    let database = TestDatabase::new_sqlite_phase1_for_test(
+        "r53-public-name-repair.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     seed_valid_graph(&database).await;
     insert_logical_fixture(&database, 1, "chat").await;
     insert_logical_fixture(&database, 2, "chat-fast").await;
@@ -840,7 +955,7 @@ async fn assert_postgres_root_lock_reads_version_committed_while_waiting(databas
                     // Valid SQL configuration fixture, deliberately held uncommitted
                     // so the actual namespace macro must wait on this root.
                     for query in [
-                        "INSERT INTO provider_version(id,provider_id,version_no,name,is_enabled,credential_selection_mode,channel_type,config_structure_version,config_json,created_at) VALUES(10002,1,2,'Provider 1',FALSE,'QUEUE','GEMINI',1,'{\"base_url_override\":null,\"use_proxy\":false}',2)",
+                        "INSERT INTO provider_version(id,provider_id,is_enabled,credential_selection_mode,channel_type,config_structure_version,config_json,created_at) VALUES(10002,1,FALSE,'QUEUE','GEMINI',2,'{\"base_url_override\":null,\"use_proxy\":false,\"generation_api_policy\":{\"default_api\":\"generate_content\",\"disabled_apis\":[]}}',2)",
                         "UPDATE provider SET current_version_id=10002,revision=1,updated_at=2 WHERE id=1",
                     ] {
                         diesel_async::RunQueryDsl::execute(diesel::sql_query(query), &mut *conn)
@@ -970,12 +1085,8 @@ async fn postgres_r53_logical_public_name_contract() {
                     && p.parse::<u16>().is_ok_and(|p| p != 0))),
         "namespace PG reset requires dedicated single-loopback URL without overrides"
     );
-    TestDatabase::reset_dedicated_postgres17_schema(
-        &database_url,
-        POSTGRES_DATABASE,
-        POSTGRES_USER,
-    );
-    let database = TestDatabase::new_postgres(&database_url).await;
+    let database =
+        TestDatabase::new_postgres_phase1_for_test(&database_url, 1_700_000_000_000).await;
     seed_valid_graph(&database).await;
     insert_logical_fixture(&database, 1, "chat").await;
 

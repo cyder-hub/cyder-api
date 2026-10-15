@@ -69,7 +69,7 @@ const capabilities = computed(() =>
           <div>
             <div class="flex flex-wrap items-center gap-2">
               <span class="font-mono font-semibold"
-                >v{{ entry.version.version_no }}</span
+                >{{ new Date(entry.version.effective_from).toLocaleString() }}</span
               ><Badge variant="outline">{{
                 $t(`rateCardVersion.phase.${entry.phase}`)
               }}</Badge
@@ -134,7 +134,7 @@ const capabilities = computed(() =>
               <div>
                 <div class="flex items-center gap-2">
                   <span class="font-mono font-semibold"
-                    >v{{ entry.version.version_no }}</span
+                    >{{ new Date(entry.version.effective_from).toLocaleString() }}</span
                   ><Badge variant="outline">{{
                     $t(`rateCardVersion.phase.${entry.phase}`)
                   }}</Badge>

@@ -1,12 +1,10 @@
 use super::*;
 
-fn draft(user: &UserRoot) -> UserUpdateDraft {
+fn draft(user: &UserRoot) -> UserIdentityUpdateDraft {
     let state = user.state();
-    UserUpdateDraft {
+    UserIdentityUpdateDraft {
         nickname: state.nickname,
         is_enabled: state.is_enabled,
-        rate_limit_rpm: state.rate_limit_rpm,
-        max_concurrent_requests: state.max_concurrent_requests,
     }
 }
 
@@ -131,8 +129,6 @@ fn credential_for(user: &UserRoot, revision: i64) -> crate::auth::UserCredential
         password_verifier: Some("$argon2id$v=19$m=65536,t=3,p=4$fixture$fixture".into()),
         credential_epoch: "018fa7d8-6a00-7c9a-8f7e-111111111111".into(),
         credential_revision: revision,
-        credential_created_at: Some(1),
-        credential_updated_at: Some(1),
     })
     .unwrap()
 }
@@ -282,7 +278,7 @@ fn administrator_cannot_be_disabled_or_changed_to_another_role() {
         admin.plan_update(
             0,
             101,
-            UserUpdateDraft {
+            UserIdentityUpdateDraft {
                 is_enabled: false,
                 ..draft(&admin)
             }
@@ -305,7 +301,7 @@ fn administrator_cannot_be_disabled_or_changed_to_another_role() {
         .plan_update(
             0,
             101,
-            UserUpdateDraft {
+            UserIdentityUpdateDraft {
                 nickname: "Changed".into(),
                 ..draft(&admin)
             },
@@ -334,8 +330,17 @@ fn user_defaults_and_nickname_updates_preserve_immutable_identity() {
     let user = UserRoot::create(7, "chen", " Chen ", 100).unwrap();
     assert_eq!(user.state().nickname, " Chen ");
     assert!(user.state().is_enabled);
-    assert_eq!(user.governance().rate_limit_rpm(), None);
-    assert_eq!(user.governance().max_concurrent_requests(), None);
+    let admission = UserAdmissionPolicy::create(
+        user.id(),
+        100,
+        UserAdmissionPolicyDraft {
+            rate_limit_rpm: None,
+            max_concurrent_requests: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(admission.governance().rate_limit_rpm(), None);
+    assert_eq!(admission.governance().max_concurrent_requests(), None);
     assert_eq!(user.identity().username().as_str(), "chen");
     assert_eq!(user.assert_identity(7, "chen"), Ok(()));
     assert_eq!(
@@ -355,7 +360,7 @@ fn user_defaults_and_nickname_updates_preserve_immutable_identity() {
         .plan_update(
             0,
             101,
-            UserUpdateDraft {
+            UserIdentityUpdateDraft {
                 nickname: "Chen".into(),
                 ..draft(&user)
             },
@@ -433,7 +438,7 @@ fn cas_and_reenable_event_only_follow_real_state_change() {
         .plan_update(
             0,
             101,
-            UserUpdateDraft {
+            UserIdentityUpdateDraft {
                 is_enabled: false,
                 ..draft(&user)
             },
@@ -452,7 +457,7 @@ fn cas_and_reenable_event_only_follow_real_state_change() {
         .plan_update(
             1,
             102,
-            UserUpdateDraft {
+            UserIdentityUpdateDraft {
                 is_enabled: true,
                 ..draft(&disabled)
             },
@@ -508,12 +513,12 @@ fn invalid_revisions_plans_and_leases_are_rejected() {
         Err(UserError::InvalidState)
     );
     assert_eq!(
-        user.plan_update(
-            0,
+        UserAdmissionPolicy::create(
+            user.id(),
             101,
-            UserUpdateDraft {
+            UserAdmissionPolicyDraft {
                 rate_limit_rpm: Some(0),
-                ..draft(&user)
+                max_concurrent_requests: None,
             }
         ),
         Err(UserError::InvalidRpm)
@@ -522,7 +527,7 @@ fn invalid_revisions_plans_and_leases_are_rejected() {
         .plan_update(
             0,
             101,
-            UserUpdateDraft {
+            UserIdentityUpdateDraft {
                 nickname: "New".into(),
                 ..draft(&user)
             },

@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::service::app_state::AppStoreError;
-use crate::service::cache::types::CacheApiKey;
+use crate::service::cache::types::HistoricalCacheApiKey as CacheApiKey;
 use chrono::Utc;
 use cyder_domain::api_key::{
     ApiKeyGovernanceAdmissionError, ApiKeyGovernanceSnapshot, ApiKeyRequestLease,
@@ -172,7 +172,7 @@ impl ApiKeyRuntimeStore for MemoryApiKeyRuntimeStore {
 mod tests {
     use super::super::types::{ApiKeyRuntimeStore, governance_policy};
     use super::MemoryApiKeyRuntimeStore;
-    use crate::service::cache::types::CacheApiKey;
+    use crate::service::cache::types::HistoricalCacheApiKey as CacheApiKey;
     use cyder_domain::api_key::{
         ApiKeyGovernanceAdmissionError, ApiKeyRollupBaseline, ApiKeyRuntimeState, day_bucket_start,
         minute_bucket_start, month_bucket_start,

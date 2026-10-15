@@ -226,7 +226,7 @@ impl TerminalCreditSettlementDraftV3 {
     }
 }
 
-fn fx_evidence(fx: Option<&FrozenFxConversionV2>) -> SettlementFxEvidenceV3 {
+pub(super) fn fx_evidence(fx: Option<&FrozenFxConversionV2>) -> SettlementFxEvidenceV3 {
     match fx {
         Some(FrozenFxConversionV2::Identity { .. }) => SettlementFxEvidenceV3::Identity,
         Some(FrozenFxConversionV2::Rate {

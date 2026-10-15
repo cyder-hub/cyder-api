@@ -215,7 +215,7 @@ pub(super) fn project_profile(
     now: i64,
 ) -> VersionedModelAccountingProfile {
     match plan {
-        ModelAccountingProfileMutationPlan::Noop => existing.clone(),
+        ModelAccountingProfileMutationPlan::Noop { .. } => existing.clone(),
         ModelAccountingProfileMutationPlan::AppendVersion {
             new_revision,
             version,
@@ -333,7 +333,7 @@ async fn prepare(
                 .map_err(|_| BatchReason::InvalidConfiguration)?;
             before.profile = Some(BatchProfile::from(&profile));
             after.profile = Some(BatchProfile::from(&project_profile(&profile, &plan, now)));
-            if !matches!(plan, ModelAccountingProfileMutationPlan::Noop) {
+            if !matches!(plan, ModelAccountingProfileMutationPlan::Noop { .. }) {
                 profile_plan = Some(plan);
             }
         }

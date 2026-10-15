@@ -149,7 +149,7 @@ async function changeDefault(groupId: number | null): Promise<void> {
   if (!isCurrent()) return;
   busy.value = true;
   try {
-    policy.value = await setDefaultUserGroup(policy.value.access_revision, groupId);
+    policy.value = await setDefaultUserGroup(policy.value.revision, groupId);
     if (!isCurrent()) return;
     toastController.success(t("userGroups.defaultSaved"));
     await load();

@@ -54,6 +54,15 @@
       </div>
     </div>
 
+    <div v-if="record.cost_components.length" class="space-y-2" data-record-price-lineage>
+      <h3 class="text-sm font-semibold">{{ t("recordV2.savedPricing") }}</h3>
+      <dl v-for="component in record.cost_components" :key="component.component_ordinal" class="grid gap-3 rounded-lg border border-border p-3 text-xs sm:grid-cols-3">
+        <div><dt class="text-muted-foreground">{{ t("recordV2.rateCardIdentity") }}</dt><dd class="mt-1 break-all font-mono">{{ component.rate_card_id ?? t("common.notAvailable") }} / {{ component.rate_card_version_id ?? t("common.notAvailable") }}</dd></div>
+        <div><dt class="text-muted-foreground">{{ t("recordV2.rateCardEffectiveFrom") }}</dt><dd class="mt-1">{{ component.rate_card_effective_from == null ? t("common.notAvailable") : formatDate(component.rate_card_effective_from) }}</dd></div>
+        <div><dt class="text-muted-foreground">{{ t("recordV2.pricingInputs") }}</dt><dd class="mt-1 break-all font-mono">{{ component.rate_card_schema_version ?? t("common.notAvailable") }} / {{ component.price_profile ?? t("common.notAvailable") }} / {{ component.schedule?.version_id ?? t("common.notAvailable") }}</dd></div>
+      </dl>
+    </div>
+
     <div class="overflow-hidden rounded-lg border border-border">
       <Table>
         <TableHeader>
@@ -214,6 +223,7 @@ import {
 } from "@/components/ui/table";
 import type { RequestImageResult, RequestRecordDetail } from "@/services/types";
 import { formatNumberValue } from "@/utils/number";
+import { formatDate } from "../composables/recordFormat";
 import { requestFinancialPresentation } from "../composables/costPresentation";
 import { buildRecordUsageCostView } from "../composables/recordUsageCost";
 

@@ -1,5 +1,5 @@
 import { request } from "./http";
-import type { BillingScene, ImageSpecKey, PriceSelector, PricingPayloadV3, RateCardVersionDetail, UsageQuantityKey } from "./types";
+import type { BillingScene, ImageSpecKey, PriceSelector, PricingPayloadV4, RateCardVersionDetail, UsageQuantityKey } from "./types";
 
 export interface SimulationUsage {
   quantities: { key: UsageQuantityKey; value: { state: "KNOWN"; quantity: string } | { state: "UNKNOWN" } }[];
@@ -17,7 +17,7 @@ export interface PriceSimulationContext {
   rate_card_schema_version: number | null;
   pricing_digest: string | null;
   selected_profile: "STANDARD" | "PERIODIC_DEFAULT" | "PERIODIC_ALTERNATE" | null;
-  schedule: { schedule_id: number; version_id: number; version_no: number; effective_from: number; digest: string; matched: boolean; reason: "EXCLUDED_DATE" | "INCLUDED_DATE" | "BASE_RULE" | "NO_MATCH" } | null;
+  schedule: { schedule_id: number; version_id: number; effective_from: number; pricing_at: number; digest: string; matched: boolean; reason: "EXCLUDED_DATE" | "INCLUDED_DATE" | "BASE_RULE" | "NO_MATCH" } | null;
   valid_until: number | null;
 }
 export interface PriceSimulationResponse {
@@ -37,7 +37,7 @@ export interface PriceSimulationResponse {
 }
 export type PriceSimulationTarget =
   | { kind: "MODEL_BINDING"; scene: BillingScene; modelId: number; modelRevision: number; profileRevision: number; versions: RateCardVersionDetail[] }
-  | { kind: "DRAFT"; scene: BillingScene; currency: string; pricing: PricingPayloadV3 | null };
+  | { kind: "DRAFT"; scene: BillingScene; currency: string; scheduleId: number | null; pricing: PricingPayloadV4 | null };
 
 export function simulatePrice(target: PriceSimulationTarget, pricingAt: number, usage: SimulationUsage, signal?: AbortSignal): Promise<PriceSimulationResponse> {
   if (target.kind === "MODEL_BINDING") {
@@ -47,6 +47,6 @@ export function simulatePrice(target: PriceSimulationTarget, pricingAt: number, 
     }, { signal });
   }
   return request.post("/api/admin/rate-card/price-simulation", {
-    scene: target.scene, currency: target.currency, pricing_at: pricingAt, pricing_payload: target.pricing, usage,
+    scene: target.scene, currency: target.currency, pricing_at: pricingAt, pricing_payload: target.pricing, schedule_id: target.scheduleId, usage,
   }, { signal });
 }

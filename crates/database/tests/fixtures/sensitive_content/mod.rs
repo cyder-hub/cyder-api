@@ -19,11 +19,10 @@ pub const POSTGRES_DATABASE: &str = "cyder_sensitive_content_test";
 pub const NOW: i64 = 1_800_000_000_000;
 
 pub fn start(database: &TestDatabase) -> Result<StartupDatabaseConnection, String> {
-    StartupDatabaseConnection::establish_with_id_generator_and_currency(
+    StartupDatabaseConnection::establish_facts_only27_for_test(
         database.database_url(),
         Duration::from_secs(5),
         database.runtime().id_generator().as_ref(),
-        AccountCurrency::Usd,
     )
     .map(|connection| {
         database.refresh_statistics_schema_boundary();

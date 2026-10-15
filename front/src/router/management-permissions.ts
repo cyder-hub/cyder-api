@@ -50,7 +50,6 @@ export const managementPageOperations: Readonly<Partial<Record<RouteName, UserOp
   [RouteName.PricingSchedule]: "PRICING_MANAGEMENT",
   [RouteName.PricingScheduleNew]: "PRICING_MANAGEMENT",
   [RouteName.PricingScheduleEdit]: "PRICING_MANAGEMENT",
-  [RouteName.LegacyScheduleCheck]: "PRICING_MANAGEMENT",
   [RouteName.FxRate]: "PRICING_MANAGEMENT",
   [RouteName.Settings]: "OPERATIONS_READ",
   [RouteName.OperationsSettings]: "SYSTEM_GOVERNANCE",

@@ -5,6 +5,7 @@ pub mod analysis;
 mod money;
 pub mod preflight;
 pub mod price_calculation;
+pub mod pricing_adjustment;
 pub mod pricing_schedule;
 pub mod rate_card;
 pub mod rating;

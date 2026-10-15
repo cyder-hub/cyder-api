@@ -850,9 +850,6 @@ impl RequestPatchVariantRepository {
         let next_revision = expected_revision.checked_add(1).ok_or_else(|| {
             PersistenceError::DatabaseFatal(Some("revision overflow".to_string()))
         })?;
-        let version_no = next_revision
-            .checked_add(1)
-            .ok_or_else(|| PersistenceError::DatabaseFatal(Some("version overflow".to_string())))?;
         let next_version_id = database.id_generator().generate_id();
         let suffix = aggregate.variant.current_suffix;
         let is_enabled = aggregate.variant.is_enabled;
@@ -868,7 +865,6 @@ impl RequestPatchVariantRepository {
                                 diesel::insert_into(request_patch_variant_version::table).values((
                                     request_patch_variant_version::dsl::id.eq(next_version_id),
                                     request_patch_variant_version::dsl::variant_id.eq(variant_id),
-                                    request_patch_variant_version::dsl::version_no.eq(version_no),
                                     request_patch_variant_version::dsl::suffix.eq(&suffix),
                                     request_patch_variant_version::dsl::is_enabled.eq(is_enabled),
                                     request_patch_variant_version::dsl::expose_in_models
@@ -1085,7 +1081,7 @@ async fn patch_operation(
                             root: RequestPatchVariantRoot { id: variant_id, provider_id, request_contract, model_id,
                                 current_version_id: version_id, current_suffix: suffix.clone(), revision: 0, deleted_at: None,
                                 created_at: now, updated_at: now },
-                            current: RequestPatchVariantVersion { id: version_id, variant_id, version_no: 1,
+                            current: RequestPatchVariantVersion { id: version_id, variant_id,
                                 suffix, is_enabled: input.enabled, expose_in_models: input.expose_in_models,
                                 rules_schema_version: cyder_domain::request_patch::REQUEST_PATCH_RULES_SCHEMA_VERSION,
                                 rules_payload: payload.canonical().into(), payload_hash: payload.digest(), created_at: now },

@@ -1,6 +1,8 @@
 //! Persistence contracts and implementations for the Cyder gateway.
 
 mod bootstrap;
+#[cfg(any(test, feature = "test-support"))]
+pub use bootstrap::database_refactor_phase1::prepare::FailurePoint as Phase1MigrationFailure;
 mod config;
 mod schema;
 mod secret;
@@ -19,14 +21,17 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub mod api_key;
+#[cfg(any(test, feature = "test-support"))]
 pub mod api_key_acl_rule;
 pub mod catalog_v2;
+pub mod cost_v7;
 pub mod credit;
 pub mod credit_account;
 pub mod credit_replenishment;
 pub mod error;
 pub mod fx;
 pub mod fx_rate;
+#[cfg(any(test, feature = "test-support"))]
 pub mod legacy_schedule_check;
 pub mod logical_public_name;
 #[cfg(any(test, feature = "test-support"))]
@@ -43,14 +48,18 @@ pub mod runtime;
 pub mod sensitive_content;
 pub mod startup;
 pub mod statistics;
+pub mod system_setting;
 pub mod terminal_v17;
 pub mod terminal_v18;
 pub mod terminal_v19;
+#[cfg(any(test, feature = "test-support"))]
 pub mod terminal_v20;
+pub mod terminal_v21;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod transform_diagnostics;
 pub mod user;
+pub mod user_admission_policy;
 pub mod user_auth;
 pub mod user_group;
 pub mod user_key_policy;
@@ -298,3 +307,13 @@ pub struct ListResult<T> {
     pub page_size: i64,
     pub list: Vec<T>,
 }
+
+// Explicit historical readers preserve Source27 migration assertions only.
+#[cfg(any(test, feature = "test-support"))]
+#[rustfmt::skip]
+#[path = "test_support/source27/query_v2/mod.rs"]
+pub mod source27_query_v2;
+#[cfg(any(test, feature = "test-support"))]
+#[rustfmt::skip]
+#[path = "test_support/source27/statistics/mod.rs"]
+pub mod source27_statistics;

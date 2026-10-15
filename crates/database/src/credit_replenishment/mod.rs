@@ -149,6 +149,14 @@ pub enum CreditReplenishmentRepositoryError {
     InjectedFailure,
 }
 
+impl From<crate::user_admission_policy::UserAdmissionPolicyRepositoryError>
+    for CreditReplenishmentRepositoryError
+{
+    fn from(error: crate::user_admission_policy::UserAdmissionPolicyRepositoryError) -> Self {
+        Self::User(error.into())
+    }
+}
+
 fn db_error(
     operation: &'static str,
     source: diesel::result::Error,

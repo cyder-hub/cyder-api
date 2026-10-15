@@ -3,7 +3,7 @@ mod fixture;
 use cyder_database::{
     TestDatabase,
     catalog_v2::CatalogV2Repository,
-    statistics::{
+    source27_statistics::{
         StatisticsOperationsOrder, StatisticsOperationsPage, StatisticsOperationsQuery,
         StatisticsRepository, facts::*,
     },
@@ -59,7 +59,7 @@ async fn large_tokens(
         usage::v2::*,
     };
     let source = sources.iter().find(|s| s.record_id == 1004).unwrap();
-    let profile = CatalogV2Repository::get_accounting_profile(db, 42)
+    let profile = cyder_database::catalog_v2::accounting_historical::SourceAccountingRepository::get_accounting_profile(db, 42)
         .await
         .unwrap();
     for id in [4600, 4601] {
@@ -295,7 +295,7 @@ async fn concurrent_snapshot(
         .await
         .unwrap();
     let source = sources.iter().find(|s| s.record_id == 1004).unwrap();
-    let profile = CatalogV2Repository::get_accounting_profile(db, 42)
+    let profile = cyder_database::catalog_v2::accounting_historical::SourceAccountingRepository::get_accounting_profile(db, 42)
         .await
         .unwrap();
     let graph = fixture::transition::v19::input(source, &profile, 4602);

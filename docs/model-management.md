@@ -43,7 +43,7 @@ Logical Model 是单目标快捷别名，沿用当前目标的价格和场景配
 
 ## 只读价格试算
 
-已保存模型的场景价卡面板，以及新建/编辑价卡的 V3 草稿入口，共用试算弹窗。保存模型按 expected model/profile revision、场景和指定 `pricing_at` 选择有效价卡、时段及价格调整；草稿按当前未保存 V3 价格结构与货币计算。旧 V2 已保存卡仍可按其原有语义试算。
+已保存模型的场景价卡面板，以及新建/编辑价卡的 V4 草稿入口，共用试算弹窗。保存模型按 expected model/profile revision、场景和指定 `pricing_at` 选择有效价卡、时段及价格调整；草稿按当前未保存 V4 价格结构与货币计算。Current 不读取/执行旧 V2；迁移后的旧模型先保持 VALUATION_ONLY/无卡，重新绑定合法 V4 后才能按该价格试算。
 
 输入手工用量，或选择短请求、日常、长上下文、缓存读/写、1/4 张图片、图片输入 1k/8k 等预设。预设是人为假设，不是能力承诺或供应商保证。保存模型的图片规格选项来自试算时间生效的未取消价卡版本，支持历史与未来版本的不同质量/分辨率；草稿选项来自当前草稿。仍需按实际请求填写规格。未知用量明确保持未知，省略用量按合同为零；总输入用于阶梯匹配，缓存分区分别计价，不重复收费。
 
@@ -79,3 +79,5 @@ Logical Model 是单目标快捷别名，沿用当前目标的价格和场景配
 敏感防护 Provider 排除绑定实际稳定 Provider ID。通过 Logical 可见的 Provider 同样可选择；改绑 A→B 不把 A 的排除复制给 B。已存不可见或删除 Provider ID 仍可移除。上游成功后恢复失败仍按已观察 Usage 和冻结钱包策略计费；不会因本地失败抹去真实上游事实。详见 [敏感内容防护](sensitive-content.md) 与 [本人 API](openapi/self-account.openapi.yaml)。
 
 本轮验收使用模拟上游、SQLite、专用 PostgreSQL 17 和真实 Chrome 桌面/移动流程。它验证管理与网关合同，不证明真实供应商套餐、生成质量或外部价卡正确性。
+
+当前价格分档仅支持 NONE 或 INPUT_TOTAL_TOKENS；详情使用真实版本 ID 与 effective_from，无发布序号。迁移、钱包/计划重置及完整恢复集见[一期升级说明](database-refactor-phase1-upgrade.md)。

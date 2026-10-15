@@ -390,3 +390,7 @@ mod contract_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "me/history_identity_tests.rs"]
+mod history_identity_tests;

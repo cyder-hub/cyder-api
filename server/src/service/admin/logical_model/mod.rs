@@ -169,7 +169,6 @@ impl LogicalModelAdminService {
             current: CapabilityLogicalModelVersion {
                 id: version_id,
                 logical_model_id: id,
-                version_no: 1,
                 public_name: input.public_name,
                 target_model_id: input.target_model_id,
                 is_enabled: input.is_enabled,

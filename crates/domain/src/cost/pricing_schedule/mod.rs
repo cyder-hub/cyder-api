@@ -11,6 +11,8 @@ use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub mod v2;
+
 use crate::canonical::{
     CanonicalJsonCodec, CanonicalJsonError, ContentDigest, MAX_CANONICAL_JSON_DEPTH,
 };
@@ -391,6 +393,8 @@ impl ValidatedPricingScheduleV1 {
     }
 }
 
+// Source fixture metadata; Current metadata lives in v2.
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PricingScheduleRootV1 {
     pub id: i64,
@@ -435,12 +439,16 @@ impl PricingScheduleVersionV1 {
     }
 }
 
+// Source fixture metadata; Current metadata lives in v2.
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PricingScheduleAggregateV1 {
     pub root: PricingScheduleRootV1,
     pub versions: Vec<PricingScheduleVersionV1>,
 }
 
+// Source fixture metadata; Current metadata lives in v2.
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PricingScheduleVersionPlanV1 {
     Create {
@@ -450,6 +458,8 @@ pub enum PricingScheduleVersionPlanV1 {
     },
 }
 
+// Source fixture metadata; Current metadata lives in v2.
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PricingScheduleCancellationPlanV1 {
     Cancel {
@@ -467,6 +477,7 @@ pub struct PricingScheduleDeleteReferencesV1 {
     pub cost_fact_count: usize,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl PricingScheduleAggregateV1 {
     pub fn validate(&self, now: i64) -> Result<(), PricingScheduleError> {
         let root = &self.root;

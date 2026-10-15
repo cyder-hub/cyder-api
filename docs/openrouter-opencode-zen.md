@@ -205,7 +205,7 @@ unknown. Neither utility has a per-model API switch.
 
 ## Usage, cost, and platform boundaries
 
-Each dispatched operation produces at most one current Evidence V20 graph.
+Each dispatched operation produces at most one current Evidence V21 graph.
 Usage is normalized per channel/API contract by an explicitly named producer
 profile: chat cache reads/writes, reasoning tokens, and text/image tokens keep
 their containment and ownership, wire totals cross-check known components

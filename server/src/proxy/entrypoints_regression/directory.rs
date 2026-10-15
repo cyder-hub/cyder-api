@@ -102,7 +102,7 @@ async fn logical_only_access_matches_four_protocol_directories_execution_and_den
             json_body(response).await
         );
         fixture
-            .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
     }
     assert_eq!(upstream.requests().await.len(), 4);

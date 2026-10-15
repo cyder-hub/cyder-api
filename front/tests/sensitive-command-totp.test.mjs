@@ -68,7 +68,7 @@ test("active Provider and User key commands carry a scoped one-use approval", as
     "deleteProviderCredential",
   ]) {
     const call = provider.match(
-      new RegExp(`${mutation}\\([\\s\\S]*?\\n\\s*\\)`),
+      new RegExp(`${mutation}\\([^;]*;`),
     )?.[0];
     assert.ok(call, `${mutation} call must remain present`);
     assert.doesNotMatch(call, /runWithSecretGovernanceReauth|totp/i);

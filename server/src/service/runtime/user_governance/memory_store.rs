@@ -6,7 +6,7 @@ use std::{
 
 use async_trait::async_trait;
 use chrono::Utc;
-use cyder_domain::user::{UserGovernanceAdmissionError, UserRequestLease};
+use cyder_domain::user::{UserGovernanceAdmissionError, UserGovernanceRevision, UserRequestLease};
 use uuid::Uuid;
 
 use crate::service::app_state::AppStoreError;
@@ -35,7 +35,8 @@ impl UserState {
     fn snapshot(&self, user_id: i64) -> UserRuntimeSnapshot {
         UserRuntimeSnapshot {
             user_id,
-            policy_revision: self.policy.map(|value| value.revision),
+            policy_revision: self.policy.map(|value| value.revision.policy_revision()),
+            user_revision: self.policy.map(|value| value.revision.user_revision()),
             is_enabled: self.policy.map(|value| value.is_enabled),
             minute_bucket: self.minute_bucket,
             minute_request_count: self.minute_request_count,
@@ -77,13 +78,21 @@ impl UserRuntimeStore for MemoryUserRuntimeStore {
         })?;
         let state = guard.entry(policy.user_id).or_default();
         match state.policy {
-            Some(current) if current.revision > policy.revision => Ok(()),
+            Some(current)
+                if current.revision != policy.revision
+                    && current.revision.covers(policy.revision) =>
+            {
+                Ok(())
+            }
             Some(current) if current.revision == policy.revision && current != policy => {
                 Err(AppStoreError::CacheError(format!(
                     "User {} has conflicting policy at revision {}",
                     policy.user_id, policy.revision
                 )))
             }
+            Some(current) if !policy.revision.covers(current.revision) => Err(
+                AppStoreError::CacheError("incomparable User and admission revisions".into()),
+            ),
             _ => {
                 state.policy = Some(policy);
                 Ok(())
@@ -103,7 +112,7 @@ impl UserRuntimeStore for MemoryUserRuntimeStore {
     async fn try_begin(
         &self,
         user_id: i64,
-        expected_revision: i64,
+        expected_revision: UserGovernanceRevision,
         now_ms: i64,
     ) -> Result<UserRequestLease, UserGovernanceAdmissionError> {
         let mut guard = self.inner.lock().map_err(|error| {

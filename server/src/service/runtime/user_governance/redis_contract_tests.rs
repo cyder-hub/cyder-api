@@ -12,6 +12,110 @@ use super::{
     types::{UserRuntimePolicy, UserRuntimeStore},
 };
 
+fn rev(value: i64) -> cyder_domain::user::UserGovernanceRevision {
+    cyder_domain::user::UserGovernanceRevision::try_new(value, value).unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires dedicated loopback Redis DB 15 CYDER_TEST_REDIS_URL"]
+async fn redis_separate_owner_revisions_preserve_counts_leases_and_large_revisions() {
+    let prefix = format!("phase1-admission:test:{}:", Uuid::new_v4());
+    super::contract_tests::separate_revisions_preserve_counts_and_leases(store(
+        dedicated_pool().await,
+        &prefix,
+        Duration::from_secs(30),
+    ))
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires dedicated loopback Redis DB 15 CYDER_TEST_REDIS_URL"]
+async fn redis_adds_real_admission_revision_to_old_state_without_resetting_counters() {
+    use cyder_domain::user::UserGovernanceRevision;
+    let pool = dedicated_pool().await;
+    let prefix = format!("phase1-legacy:test:{}:", Uuid::new_v4());
+    let state_key = format!("{prefix}user_governance:v1:89:state");
+    let leases_key = format!("{prefix}user_governance:v1:89:leases");
+    let now = 1_744_000_000_000;
+    let retained_id = Uuid::new_v4().to_string();
+    {
+        let mut conn = pool.get().await.unwrap();
+        let _: i64 = cmd("HSET")
+            .arg(&state_key)
+            .arg("revision")
+            .arg(12)
+            .arg("enabled")
+            .arg("1")
+            .arg("rpm")
+            .arg(4)
+            .arg("concurrency")
+            .arg(2)
+            .arg("minute_bucket")
+            .arg(super::types::minute_bucket_start(now))
+            .arg("minute_count")
+            .arg(3)
+            .query_async(&mut *conn)
+            .await
+            .unwrap();
+        let _: i64 = cmd("ZADD")
+            .arg(&leases_key)
+            .arg(chrono::Utc::now().timestamp_millis() + 30_000)
+            .arg(&retained_id)
+            .query_async(&mut *conn)
+            .await
+            .unwrap();
+    }
+    let runtime = store(pool, &prefix, Duration::from_secs(30));
+    let revision = UserGovernanceRevision::try_new(12, 1).unwrap();
+    assert!(matches!(
+        runtime.try_begin(89, revision, now).await,
+        Err(UserGovernanceAdmissionError::PolicyStale {
+            cached_revision: None,
+            ..
+        })
+    ));
+    runtime
+        .publish_policy(UserRuntimePolicy {
+            user_id: 89,
+            revision,
+            is_enabled: true,
+            governance: UserGovernancePolicy::try_new(89, Some(4), Some(2)).unwrap(),
+        })
+        .await
+        .unwrap();
+    let snapshot = runtime.snapshot(89).await.unwrap();
+    assert_eq!(snapshot.revision(), Some(revision));
+    assert_eq!(snapshot.minute_request_count, 3);
+    assert_eq!(snapshot.current_concurrency, 1);
+    let fresh = runtime.try_begin(89, revision, now).await.unwrap();
+    assert!(matches!(
+        runtime.try_begin(89, revision, now).await,
+        Err(UserGovernanceAdmissionError::RateLimited {
+            current: 4,
+            limit: 4,
+            ..
+        })
+    ));
+    runtime.release(&fresh).await.unwrap();
+    runtime
+        .release(&cyder_domain::user::UserRequestLease::try_new(89, retained_id).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(runtime.snapshot(89).await.unwrap().current_concurrency, 0);
+}
+
+#[tokio::test]
+#[ignore = "requires dedicated loopback Redis DB 15 CYDER_TEST_REDIS_URL"]
+async fn redis_service_publication_and_database_load_failures_preserve_state() {
+    let prefix = format!("phase1-service:test:{}:", Uuid::new_v4());
+    super::service_contract_tests::publication_and_load_failures_preserve_state(store(
+        dedicated_pool().await,
+        &prefix,
+        Duration::from_secs(30),
+    ))
+    .await;
+}
+
 fn policy(
     user_id: i64,
     revision: i64,
@@ -21,7 +125,7 @@ fn policy(
 ) -> UserRuntimePolicy {
     UserRuntimePolicy {
         user_id,
-        revision,
+        revision: rev(revision),
         is_enabled: enabled,
         governance: UserGovernancePolicy::try_new(user_id, rpm, concurrency).unwrap(),
     }
@@ -81,7 +185,7 @@ async fn redis_atomic_multi_key_contention_and_namespace_isolation() {
     let mut set = tokio::task::JoinSet::new();
     for _ in 0..20 {
         let runtime = Arc::clone(&runtime);
-        set.spawn(async move { runtime.try_begin(7, 0, now).await });
+        set.spawn(async move { runtime.try_begin(7, rev(0), now).await });
     }
     let mut admitted = Vec::new();
     let mut limited = 0;
@@ -97,11 +201,11 @@ async fn redis_atomic_multi_key_contention_and_namespace_isolation() {
     assert_eq!(runtime.snapshot(7).await.unwrap().minute_request_count, 3);
     assert_eq!(runtime.snapshot(7).await.unwrap().current_concurrency, 3);
     assert_eq!(runtime.snapshot(8).await.unwrap().minute_request_count, 0);
-    let other_user = runtime.try_begin(8, 0, now).await.unwrap();
+    let other_user = runtime.try_begin(8, rev(0), now).await.unwrap();
     runtime.release(&admitted[0]).await.unwrap();
     runtime.release(&admitted[0]).await.unwrap();
     assert_eq!(runtime.snapshot(7).await.unwrap().current_concurrency, 2);
-    let new_key = runtime.try_begin(7, 0, now).await.unwrap();
+    let new_key = runtime.try_begin(7, rev(0), now).await.unwrap();
     assert_eq!(runtime.snapshot(7).await.unwrap().minute_request_count, 4);
     for lease in admitted.iter().skip(1) {
         runtime.release(lease).await.unwrap();
@@ -121,8 +225,8 @@ async fn redis_revision_fence_disabled_state_and_unlimited_lease_tracking() {
         .publish_policy(policy(9, 0, true, None, None))
         .await
         .unwrap();
-    let first = runtime.try_begin(9, 0, now).await.unwrap();
-    let second = runtime.try_begin(9, 0, now).await.unwrap();
+    let first = runtime.try_begin(9, rev(0), now).await.unwrap();
+    let second = runtime.try_begin(9, rev(0), now).await.unwrap();
     assert_eq!(runtime.snapshot(9).await.unwrap().current_concurrency, 2);
     runtime
         .publish_policy(policy(9, 1, true, Some(3), Some(1)))
@@ -134,14 +238,14 @@ async fn redis_revision_fence_disabled_state_and_unlimited_lease_tracking() {
         .unwrap();
     assert_eq!(runtime.snapshot(9).await.unwrap().policy_revision, Some(1));
     assert_eq!(
-        runtime.try_begin(9, 0, now).await.unwrap_err(),
+        runtime.try_begin(9, rev(0), now).await.unwrap_err(),
         UserGovernanceAdmissionError::PolicyStale {
-            expected_revision: 0,
-            cached_revision: Some(1)
+            expected_revision: rev(0),
+            cached_revision: Some(rev(1))
         }
     );
     assert_eq!(
-        runtime.try_begin(9, 1, now).await.unwrap_err(),
+        runtime.try_begin(9, rev(1), now).await.unwrap_err(),
         UserGovernanceAdmissionError::ConcurrencyLimited {
             limit: 1,
             current: 2
@@ -152,7 +256,7 @@ async fn redis_revision_fence_disabled_state_and_unlimited_lease_tracking() {
         .await
         .unwrap();
     assert_eq!(
-        runtime.try_begin(9, 2, now).await.unwrap_err(),
+        runtime.try_begin(9, rev(2), now).await.unwrap_err(),
         UserGovernanceAdmissionError::Disabled
     );
     runtime
@@ -167,7 +271,7 @@ async fn redis_revision_fence_disabled_state_and_unlimited_lease_tracking() {
     );
     runtime.release(&first).await.unwrap();
     runtime.release(&second).await.unwrap();
-    let third = runtime.try_begin(9, 3, now).await.unwrap();
+    let third = runtime.try_begin(9, rev(3), now).await.unwrap();
     runtime.release(&third).await.unwrap();
 }
 
@@ -182,14 +286,14 @@ async fn redis_expired_lease_frees_slot_without_refunding_rpm() {
         .publish_policy(policy(10, 0, true, Some(2), Some(1)))
         .await
         .unwrap();
-    let _first = runtime.try_begin(10, 0, now).await.unwrap();
+    let _first = runtime.try_begin(10, rev(0), now).await.unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(runtime.snapshot(10).await.unwrap().current_concurrency, 0);
-    let second = runtime.try_begin(10, 0, now).await.unwrap();
+    let second = runtime.try_begin(10, rev(0), now).await.unwrap();
     assert_eq!(runtime.snapshot(10).await.unwrap().minute_request_count, 2);
     runtime.release(&second).await.unwrap();
     assert!(matches!(
-        runtime.try_begin(10, 0, now).await,
+        runtime.try_begin(10, rev(0), now).await,
         Err(UserGovernanceAdmissionError::RateLimited {
             limit: 2,
             current: 2,
@@ -209,13 +313,13 @@ async fn redis_renewal_keeps_stream_slot_past_original_ttl() {
         .publish_policy(policy(12, 0, true, None, Some(1)))
         .await
         .unwrap();
-    let lease = runtime.try_begin(12, 0, now).await.unwrap();
+    let lease = runtime.try_begin(12, rev(0), now).await.unwrap();
     tokio::time::sleep(Duration::from_millis(180)).await;
     assert!(runtime.renew(&lease).await.unwrap());
     tokio::time::sleep(Duration::from_millis(180)).await;
     assert_eq!(runtime.snapshot(12).await.unwrap().current_concurrency, 1);
     assert_eq!(
-        runtime.try_begin(12, 0, now).await.unwrap_err(),
+        runtime.try_begin(12, rev(0), now).await.unwrap_err(),
         UserGovernanceAdmissionError::ConcurrencyLimited {
             limit: 1,
             current: 1

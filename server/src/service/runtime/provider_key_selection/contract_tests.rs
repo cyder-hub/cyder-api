@@ -90,22 +90,49 @@ async fn seed_provider_credential(
     let secret_hmac = service
         .provider_secret_fingerprint(provider_id, &secret)
         .expect("provider test secret should fingerprint");
-    ProviderApiKeyRepository::insert(
+    let original =
+        cyder_database::provider::ProviderVersionedRepository::get(database, provider_id)
+            .await
+            .unwrap();
+    let temporary_channel = credential_form == ChannelCredentialForm::VertexServiceAccount;
+    if temporary_channel {
+        // This credential is retained from a real earlier Vertex configuration.
+        // Current creation still rejects a form that does not match its owner.
+        cyder_database::provider::ProviderVersionedRepository::update_provider(
+            database,
+            provider_id,
+            original.root.revision,
+            database.id_generator().generate_id(),
+            original.root.updated_at + 1,
+            cyder_domain::provider::ProviderVersionDraft {
+                name: original.root.name.clone(),
+                is_enabled: original.current.is_enabled,
+                credential_selection_mode: original.current.credential_selection_mode.clone(),
+                channel_type: ChannelType::VertexAi,
+                config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
+                channel_config: ChannelConfig::VertexAi(
+                    cyder_domain::channel::VertexChannelConfig {
+                        project: "synthetic-project".into(),
+                        location: "us-central1".into(),
+                        use_proxy: false,
+                        generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+                            ChannelType::VertexAi,
+                        ),
+                    },
+                ),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let created = ProviderApiKeyRepository::insert(
         database,
         &NewProviderApiKey {
             id,
             provider_id,
             credential_form,
             description: Some("provider key cursor contract".to_string()),
-            key_prefix: api_key.chars().take(4).collect(),
-            key_last4: api_key
-                .chars()
-                .rev()
-                .take(4)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect(),
+            key_mask: cyder_domain::credential_mask::provider_credential_mask(api_key),
             encrypted_secret: encrypted_secret.to_stored_envelope(),
             secret_hmac: secret_hmac.as_str().to_string(),
             is_enabled: true,
@@ -114,7 +141,31 @@ async fn seed_provider_credential(
         },
     )
     .await
-    .expect("provider api key seed should succeed")
+    .expect("provider api key seed should succeed");
+    if temporary_channel {
+        let current =
+            cyder_database::provider::ProviderVersionedRepository::get(database, provider_id)
+                .await
+                .unwrap();
+        cyder_database::provider::ProviderVersionedRepository::update_provider(
+            database,
+            provider_id,
+            current.root.revision,
+            database.id_generator().generate_id(),
+            current.root.updated_at + 1,
+            cyder_domain::provider::ProviderVersionDraft {
+                name: original.root.name,
+                is_enabled: original.current.is_enabled,
+                credential_selection_mode: original.current.credential_selection_mode,
+                channel_type: original.current.channel_type,
+                config_structure_version: original.current.config_structure_version,
+                channel_config: original.current.channel_config,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    created
 }
 
 async fn selected_api_key(selector: &ProviderKeySelector, provider_id: i64) -> Option<i64> {
@@ -202,8 +253,11 @@ async fn memory_cursor_reset_restarts_provider_from_zero() {
 
 #[tokio::test]
 async fn selector_reports_zero_single_and_random_outcomes_from_the_same_snapshot() {
-    let test_db_context =
-        TestDatabase::new_sqlite_default("provider-key-selection-outcomes.sqlite").await;
+    let test_db_context = TestDatabase::new_sqlite_phase1_for_test(
+        "provider-key-selection-outcomes.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     let database = test_db_context.runtime();
 
     let empty_provider = seed_provider(&database, 90_001).await;
@@ -287,8 +341,11 @@ async fn selector_reports_zero_single_and_random_outcomes_from_the_same_snapshot
 
 #[tokio::test]
 async fn selector_filters_mixed_credentials_before_queue_and_random_selection() {
-    let test_db_context =
-        TestDatabase::new_sqlite_default("provider-key-selection-mixed-forms.sqlite").await;
+    let test_db_context = TestDatabase::new_sqlite_phase1_for_test(
+        "provider-key-selection-mixed-forms.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     let database = test_db_context.runtime();
     let provider = seed_provider(&database, 90_004).await;
     let api_key_ids = [90_106, 90_108];
@@ -388,8 +445,11 @@ async fn selector_filters_mixed_credentials_before_queue_and_random_selection() 
 
 #[tokio::test]
 async fn cursor_failure_reports_runtime_state_with_snapshot_eligible_count() {
-    let test_db_context =
-        TestDatabase::new_sqlite_default("provider-key-selection-cursor-failure.sqlite").await;
+    let test_db_context = TestDatabase::new_sqlite_phase1_for_test(
+        "provider-key-selection-cursor-failure.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     let database = test_db_context.runtime();
     let provider = seed_provider(&database, 90_011).await;
     seed_provider_api_key(&database, 90_111, provider.id, "sk-one", 1).await;
@@ -420,8 +480,11 @@ async fn cursor_failure_reports_runtime_state_with_snapshot_eligible_count() {
 
 #[tokio::test]
 async fn selectors_sharing_memory_cursor_rotate_provider_keys_globally() {
-    let test_db_context =
-        TestDatabase::new_sqlite_default("provider-key-cursor-shared-selector.sqlite").await;
+    let test_db_context = TestDatabase::new_sqlite_phase1_for_test(
+        "provider-key-cursor-shared-selector.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     let database = test_db_context.runtime();
 
     (async {
@@ -464,8 +527,11 @@ async fn selectors_sharing_memory_cursor_rotate_provider_keys_globally() {
 
 #[tokio::test]
 async fn provider_api_key_invalidation_resets_memory_cursor() {
-    let test_db_context =
-        TestDatabase::new_sqlite_default("provider-key-cursor-invalidation-reset.sqlite").await;
+    let test_db_context = TestDatabase::new_sqlite_phase1_for_test(
+        "provider-key-cursor-invalidation-reset.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     let database = test_db_context.runtime();
 
     (async {
@@ -548,8 +614,11 @@ async fn selectors_sharing_redis_cursor_rotate_provider_keys_globally() {
         return;
     };
     let prefix = format!("runtime:test:{}:", Uuid::new_v4());
-    let test_db_context =
-        TestDatabase::new_sqlite_default("provider-key-redis-cursor-shared.sqlite").await;
+    let test_db_context = TestDatabase::new_sqlite_phase1_for_test(
+        "provider-key-redis-cursor-shared.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     let database = test_db_context.runtime();
 
     (async {
@@ -596,8 +665,11 @@ async fn provider_api_key_invalidation_resets_redis_cursor_for_all_selectors() {
         return;
     };
     let prefix = format!("runtime:test:{}:", Uuid::new_v4());
-    let test_db_context =
-        TestDatabase::new_sqlite_default("provider-key-redis-cursor-invalidation.sqlite").await;
+    let test_db_context = TestDatabase::new_sqlite_phase1_for_test(
+        "provider-key-redis-cursor-invalidation.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     let database = test_db_context.runtime();
 
     (async {
@@ -650,8 +722,11 @@ async fn redis_cursor_new_selector_extends_previous_queue_position() {
         return;
     };
     let prefix = format!("runtime:test:{}:", Uuid::new_v4());
-    let test_db_context =
-        TestDatabase::new_sqlite_default("provider-key-redis-cursor-restart.sqlite").await;
+    let test_db_context = TestDatabase::new_sqlite_phase1_for_test(
+        "provider-key-redis-cursor-restart.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     let database = test_db_context.runtime();
 
     (async {
@@ -694,7 +769,11 @@ async fn redis_cursor_new_selector_extends_previous_queue_position() {
 
 #[tokio::test]
 async fn database_reload_failure_leaves_provider_selection_fail_closed() {
-    let test_db_context = TestDatabase::new_sqlite_default("provider-key-fail-closed.sqlite").await;
+    let test_db_context = TestDatabase::new_sqlite_phase1_for_test(
+        "provider-key-fail-closed.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     let database = test_db_context.runtime();
     (async {
         let provider = seed_provider(&database, 98_001).await;
@@ -750,8 +829,12 @@ async fn redis_provider_key_snapshot_round_trips_encrypted_material_and_masked_i
         id: 99_101,
         provider_id: 99_001,
         credential_form: cyder_domain::channel::ChannelCredentialForm::ApiKey,
-        key_prefix: "cyde".to_string(),
-        key_last4: "last".to_string(),
+        key_mask: "cyde****last".to_string(),
+        revision: 1,
+        description: None,
+        is_enabled: true,
+        created_at: 1,
+        updated_at: 1,
         secret_ciphertext: vec![1, 2, 3, 4],
         secret_nonce: vec![0; 24],
         secret_format_version: 1,
@@ -767,8 +850,8 @@ async fn redis_provider_key_snapshot_round_trips_encrypted_material_and_masked_i
         .expect("encrypted provider snapshot should read from Redis")
         .expect("encrypted provider snapshot should exist");
     assert_eq!(loaded[0].id, snapshot[0].id);
-    assert_eq!(loaded[0].key_prefix, snapshot[0].key_prefix);
-    assert_eq!(loaded[0].key_last4, snapshot[0].key_last4);
+    assert_eq!(loaded[0].key_mask, snapshot[0].key_mask);
+    assert_eq!(loaded[0].revision, snapshot[0].revision);
     assert_eq!(loaded[0].secret_ciphertext, snapshot[0].secret_ciphertext);
     let serialized = serde_json::to_value(loaded.as_ref()).expect("snapshot should serialize");
     let text = serialized.to_string();

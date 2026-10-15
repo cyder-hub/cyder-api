@@ -88,7 +88,7 @@ async fn receipt(
     amount: Option<i64>,
     wallet: bool,
 ) -> TerminalRequestInputV19 {
-    let profile = CatalogV2Repository::get_accounting_profile(db, 42)
+    let profile = cyder_database::catalog_v2::accounting_historical::SourceAccountingRepository::get_accounting_profile(db, 42)
         .await
         .unwrap();
     let mut graph = fixture::transition::v19::input(source, &profile, id);

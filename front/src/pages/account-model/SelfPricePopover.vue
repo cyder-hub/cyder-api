@@ -13,7 +13,7 @@ import { formatTimestamp } from "@/utils/datetime";
 import { selectorId } from "@/pages/rate-card/composables/pricingProfileEditor";
 import SelfPriceMatrix from "./SelfPriceMatrix.vue";
 
-const props = defineProps<{ modelId: number; accessRevision: number }>();
+const props = defineProps<{ modelId: number; accessStateId: string }>();
 const emit = defineEmits<{ stale: [] }>();
 const { t, locale } = useAppI18n();
 const open = ref(false);
@@ -34,7 +34,7 @@ async function fetchPrice(): Promise<void> {
   try {
     const result = await getSelfModelPrices(props.modelId, current.signal);
     if (current.signal.aborted || controller !== current) return;
-    if (result.access_revision !== props.accessRevision) {
+    if (result.access_state_id !== props.accessStateId) {
       emit("stale");
       close();
       return;

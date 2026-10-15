@@ -22,6 +22,7 @@ type RawDownstreamSecret = (
 type RawProviderSecret = (
     i64,
     i64,
+    i64,
     Option<Vec<u8>>,
     Option<Vec<u8>>,
     Option<i32>,
@@ -47,6 +48,7 @@ pub struct StoredDownstreamSecret {
 pub struct StoredProviderSecret {
     pub id: i64,
     pub provider_id: i64,
+    pub revision: i64,
     pub secret: StoredProviderSecretEnvelopeState,
 }
 
@@ -145,6 +147,7 @@ pub struct UserTotpSecretRotation {
 pub struct ProviderSecretRotation {
     pub id: i64,
     pub provider_id: i64,
+    pub expected_revision: i64,
     pub expected: StoredProviderSecretEnvelope,
     pub replacement: StoredProviderSecretEnvelope,
 }
@@ -369,7 +372,8 @@ impl StartupSecretStore<'_> {
         })
     }
 
-    /// Candidate User-login table. Called only after its migration is applied.
+    /// The single-admin read remains available for historical status fixtures.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn load_user_totp_secret(
         &mut self,
     ) -> Result<Option<StoredUserTotpSecret>, PersistenceError> {
@@ -391,6 +395,42 @@ impl StartupSecretStore<'_> {
                 last_accepted_step: row.last_accepted_step,
                 enabled_at: row.enabled_at,
             }))
+        })
+    }
+
+    /// Startup must inspect every retained identity, including disabled accounts
+    /// that can be enabled later. Keep each page bounded and order by immutable ID.
+    pub fn load_user_totp_secrets_after(
+        &mut self,
+        after_user_id: i64,
+        limit: i64,
+    ) -> Result<Vec<StoredUserTotpSecret>, PersistenceError> {
+        if after_user_id < 0 || !(1..=64).contains(&limit) {
+            return Err(PersistenceError::ParamInvalid(None));
+        }
+        startup_secret_execute!(self, connection, {
+            let rows = diesel::sql_query("SELECT t.user_id,t.secret_ciphertext,t.secret_nonce,t.secret_format_version,t.secret_key_fingerprint,t.last_accepted_step,t.enabled_at,t.binding_version FROM user_totp t JOIN users u ON u.id=t.user_id WHERE t.user_id>$1 AND u.role IN ('admin','manager','user') ORDER BY t.user_id LIMIT $2")
+                .bind::<BigInt, _>(after_user_id)
+                .bind::<BigInt, _>(limit)
+                .load::<UserTotpSecretRow>(&mut **connection)
+                .map_err(PersistenceError::from)?;
+            Ok(rows
+                .into_iter()
+                .map(|row| StoredUserTotpSecret {
+                    user_id: row.user_id,
+                    binding_version: row.binding_version,
+                    secret: StoredSecretEnvelopeState::classify(
+                        row.secret_ciphertext,
+                        row.secret_nonce,
+                        row.secret_format_version,
+                        row.secret_key_fingerprint.clone(),
+                    ),
+                    format_version_hint: row.secret_format_version,
+                    key_fingerprint_hint: row.secret_key_fingerprint,
+                    last_accepted_step: row.last_accepted_step,
+                    enabled_at: row.enabled_at,
+                })
+                .collect())
         })
     }
 
@@ -610,6 +650,24 @@ impl StartupSecretStore<'_> {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn verify_empty_provider_secret_fixture(&mut self) -> Result<(), PersistenceError> {
+        startup_secret_execute!(self, connection, no_models, {
+            let count = diesel::sql_query(
+                "SELECT COUNT(*) AS value FROM provider_credential WHERE deleted_at IS NULL",
+            )
+            .get_result::<MigrationCountRow>(&mut **connection)
+            .map_err(PersistenceError::from)?
+            .value;
+            if count != 0 {
+                return Err(PersistenceError::ParamInvalid(Some(
+                    "historical empty Provider fixture contains live credentials".into(),
+                )));
+            }
+            Ok(())
+        })
+    }
+
     pub fn load_provider_secrets(&mut self) -> Result<Vec<StoredProviderSecret>, PersistenceError> {
         startup_secret_execute!(self, connection, {
             let rows = provider_credential::table
@@ -618,6 +676,7 @@ impl StartupSecretStore<'_> {
                 .select((
                     provider_credential::dsl::id.assume_not_null(),
                     provider_credential::dsl::provider_id,
+                    diesel::dsl::sql::<BigInt>("provider_credential.revision"),
                     provider_credential::dsl::secret_ciphertext,
                     provider_credential::dsl::secret_nonce,
                     provider_credential::dsl::secret_format_version,
@@ -636,6 +695,7 @@ impl StartupSecretStore<'_> {
                     |(
                         id,
                         provider_id,
+                        revision,
                         ciphertext,
                         nonce,
                         format_version,
@@ -644,6 +704,7 @@ impl StartupSecretStore<'_> {
                     )| StoredProviderSecret {
                         id,
                         provider_id,
+                        revision,
                         secret: StoredProviderSecretEnvelopeState::classify(
                             ciphertext,
                             nonce,
@@ -677,6 +738,10 @@ impl StartupSecretStore<'_> {
                     provider_credential::dsl::id
                         .eq(rotation.id)
                         .and(provider_credential::dsl::provider_id.eq(rotation.provider_id))
+                        .and(
+                            diesel::dsl::sql::<BigInt>("provider_credential.revision")
+                                .eq(rotation.expected_revision),
+                        )
                         .and(provider_credential::dsl::deleted_at.is_null())
                         .and(
                             provider_credential::dsl::secret_ciphertext

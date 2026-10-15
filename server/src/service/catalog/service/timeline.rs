@@ -88,30 +88,32 @@ impl CatalogService {
             &cache_key,
             "timeline",
             || async {
-                let aggregate = match CatalogV2Repository::get_rate_card(
-                    &self.database,
-                    rate_card_id,
-                    chrono::Utc::now().timestamp_millis(),
-                )
-                .await
-                {
-                    Ok(aggregate) => aggregate,
-                    Err(cyder_database::catalog_v2::CatalogV2PersistenceError::Persistence(
-                        PersistenceError::NotFound(_),
-                    )) => return Ok(None),
-                    Err(error) => {
-                        return Err(AppStoreError::DatabaseError(format!(
-                            "failed to load Rate Card {rate_card_id} timeline: {error:?}"
-                        )));
-                    }
-                };
+                let aggregate =
+                    match cyder_database::catalog_v2::rate_card_json::RateCardJsonRepository::get(
+                        &self.database,
+                        rate_card_id,
+                        chrono::Utc::now().timestamp_millis(),
+                    )
+                    .await
+                    {
+                        Ok(aggregate) => aggregate,
+                        Err(
+                            cyder_database::catalog_v2::CatalogV2PersistenceError::Persistence(
+                                PersistenceError::NotFound(_),
+                            ),
+                        ) => return Ok(None),
+                        Err(error) => {
+                            return Err(AppStoreError::DatabaseError(format!(
+                                "failed to load Rate Card {rate_card_id} timeline: {error:?}"
+                            )));
+                        }
+                    };
                 let mut versions = aggregate
                     .versions
                     .iter()
                     .filter(|version| version.cancelled_at.is_none())
                     .map(|version| CachePublishedVersionRef {
                         version_id: version.id,
-                        version_number: version.version_no,
                         revision: aggregate.root.revision,
                         effective_from: version.effective_from,
                     })
@@ -220,7 +222,7 @@ impl CatalogService {
             &cache_key,
             "published_version",
             || async {
-                match CatalogV2Repository::get_rate_card_version(
+                match cyder_database::catalog_v2::rate_card_json::RateCardJsonRepository::get_version(
                     &self.database,
                     version_id,
                     chrono::Utc::now().timestamp_millis(),

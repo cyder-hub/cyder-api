@@ -84,9 +84,6 @@ export function useProviderEdit() {
           channel_type: detail.provider.channel_type,
           config_structure_version: detail.provider.config_structure_version,
           channel_config: detail.provider.channel_config,
-          balance_query_config: detail.provider.balance_query_config
-            ? { ...detail.provider.balance_query_config }
-            : null,
           models: detail.models.map((m) => ({
             id: m.id,
             revision: m.revision,

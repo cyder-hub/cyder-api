@@ -486,7 +486,7 @@ async fn verify_startup_rollback(db: &TestDatabase) {
         .await
         .unwrap();
     let now = chrono::Utc::now().timestamp_millis();
-    let user=UserAuthRepository::create_user(&db.runtime(),CreateAuthenticatedUserInput {username:"ops_rotation_user".into(),nickname:"ops_rotation_user".into(),currency:AccountCurrency::Usd,opening_balance:cyder_domain::credit::ManagerAmountMicros::try_new(0).unwrap(),password_verifier:"$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00".into(),credential_epoch:uuid::Uuid::new_v4().to_string(),now_ms:now,now_sec:now/1000}).await.unwrap();
+    let user=UserAuthRepository::create_user(&db.runtime(),CreateAuthenticatedUserInput {username:"ops_rotation_user".into(),nickname:"ops_rotation_user".into(),currency:AccountCurrency::Usd,opening_balance:cyder_domain::credit::ManagerAmountMicros::try_new(0).unwrap(),password_verifier:"$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00".into(),credential_epoch:uuid::Uuid::new_v4().to_string(),now_ms:now}).await.unwrap();
     let encrypted = SecretEncryptionService::from_config(&config(KEY_A, None))
         .encrypt_current(
             SecretDomain::DownstreamApiKey(40000),

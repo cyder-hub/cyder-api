@@ -27,6 +27,18 @@ fn start(db: &TestDatabase) {
     db.refresh_statistics_schema_boundary();
 }
 
+fn start_source27(db: &TestDatabase) {
+    drop(
+        StartupDatabaseConnection::establish_facts_only27_for_test(
+            db.database_url(),
+            Duration::from_secs(5),
+            db.runtime().id_generator(),
+        )
+        .unwrap(),
+    );
+    db.refresh_statistics_schema_boundary();
+}
+
 async fn startup_secret_payload_cas(db: &TestDatabase) {
     use cyder_database::startup::with_startup_secret_transaction;
     start(db);
@@ -95,7 +107,7 @@ async fn postgres17_startup_secret_cas_accepts_noncanonical_json_and_rejects_sta
 
 async fn source_cursor_and_unresolved_history(db: &TestDatabase) {
     previous::install_21(db).await;
-    start(db);
+    start_source27(db);
     let before = finance(db);
     let end_ms = rows(
         db,
@@ -1612,7 +1624,7 @@ paired!(
 
 async fn retention_batch_bound(db: &TestDatabase) {
     previous::install_21(db).await;
-    start(db);
+    start_source27(db);
     configure(db).await;
     let before_finance = finance(db);
     assert!(!before_finance["requests"].as_array().unwrap().is_empty());

@@ -16,7 +16,7 @@ use fixture::foundation::accounting::snapshot::rows;
 
 const EPOCH: &str = "018fa7d8-6a00-7c9a-8f7e-111111111111";
 const VERIFIER: &str = "$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00";
-const NOW: i64 = 1_800_000_000;
+const NOW: i64 = 1_800_000_000_000;
 
 fn user_input(name: &str) -> CreateAuthenticatedUserInput {
     CreateAuthenticatedUserInput {
@@ -26,8 +26,7 @@ fn user_input(name: &str) -> CreateAuthenticatedUserInput {
         opening_balance: ManagerAmountMicros::try_new(0).unwrap(),
         password_verifier: VERIFIER.into(),
         credential_epoch: EPOCH.into(),
-        now_ms: NOW * 1000,
-        now_sec: NOW,
+        now_ms: NOW,
     }
 }
 
@@ -44,7 +43,7 @@ async fn prepared(database: &TestDatabase) -> (i64, i64) {
     fixture::install(database, fixture::Case::retained()).await;
     assert!(
         database
-            .apply_candidate_user_login(AccountCurrency::Usd, NOW * 1000, CandidateFailure::None)
+            .apply_candidate_user_login(AccountCurrency::Usd, NOW, CandidateFailure::None)
             .unwrap()
     );
     drop(

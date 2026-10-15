@@ -433,15 +433,8 @@ fn is_model_allowed(
 
 #[cfg(test)]
 fn test_allow_group_snapshot() -> cyder_database::user_group::GroupAccessSnapshot {
-    use cyder_domain::user_group::{
-        GroupAction, UserGroup, UserGroupMember, UserGroupState, UserModelAccessPolicy,
-    };
+    use cyder_domain::user_group::{GroupAction, UserGroup, UserGroupMember, UserGroupState};
     cyder_database::user_group::GroupAccessSnapshot {
-        policy: UserModelAccessPolicy {
-            default_group_id: None,
-            access_revision: 1,
-            updated_at: 0,
-        },
         groups: vec![UserGroup {
             state: UserGroupState {
                 id: 1,
@@ -480,21 +473,15 @@ mod channel_tests {
     fn api_key() -> CacheApiKey {
         CacheApiKey {
             id: 10,
-            version_id: 100,
+            user_id: 1,
             credential_id: 101,
             revision: 0,
             api_key_hash: "hash".to_string(),
-            key_prefix: "prefix".to_string(),
-            key_last4: "last4".to_string(),
+            key_mask: "prefix****last4".to_string(),
             name: "operator".to_string(),
             description: None,
             is_enabled: true,
             expires_at: None,
-            rate_limit_rpm: None,
-            max_concurrent_requests: None,
-            quota_daily_requests: None,
-            quota_daily_tokens: None,
-            quota_monthly_tokens: None,
         }
     }
 

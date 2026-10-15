@@ -15,7 +15,8 @@ use cyder_database::{
         UserMembership,
     },
 };
-use cyder_domain::user_group::{UserGroup, UserGroupState, UserModelAccessPolicy};
+use cyder_domain::system_setting::{DefaultGroupSetting, SystemSettingKey};
+use cyder_domain::user_group::{UserGroup, UserGroupState};
 use thiserror::Error;
 
 use crate::service::user_model_access::{UserModelAccessError, UserModelAccessService};
@@ -59,7 +60,7 @@ impl UserGroupAdminService {
     ) -> Result<T, UserGroupAdminError>
     where
         T: Send + 'static,
-        F: Future<Output = Result<(T, PreparedMutationAudit), UserGroupAdminError>>
+        F: Future<Output = Result<(T, Option<PreparedMutationAudit>), UserGroupAdminError>>
             + Send
             + 'static,
     {
@@ -69,15 +70,20 @@ impl UserGroupAdminService {
             match future.await {
                 Ok((value, audit)) => {
                     let synchronized = service.access.finish_committed(fence).await;
-                    audit
-                        .record_sync_with_service(&service.operation_audit, synchronized.is_ok())
-                        .await;
+                    if let Some(audit) = audit {
+                        audit
+                            .record_sync_with_service(
+                                &service.operation_audit,
+                                synchronized.is_ok(),
+                            )
+                            .await;
+                    }
                     let revision = synchronized?;
                     crate::info_event!(
                         "user_group.mutation_published",
                         operation = operation,
                         subject_id = subject_id,
-                        access_revision = revision
+                        access_state_id = revision.to_string()
                     );
                     Ok(value)
                 }
@@ -87,7 +93,7 @@ impl UserGroupAdminService {
                             "user_group.mutation_rolled_back",
                             operation = operation,
                             subject_id = subject_id,
-                            access_revision = revision
+                            access_state_id = revision.to_string()
                         ),
                         Err(recovery) => {
                             crate::warn_event!(
@@ -120,8 +126,16 @@ impl UserGroupAdminService {
         Ok(UserGroupRepository::get(&self.database, group_id).await?)
     }
 
-    pub(crate) async fn get_default(&self) -> Result<UserModelAccessPolicy, UserGroupAdminError> {
-        Ok(self.access.trusted_lease().await?.snapshot().policy)
+    pub(crate) async fn get_default(&self) -> Result<DefaultGroupSetting, UserGroupAdminError> {
+        Ok(DefaultGroupSetting::try_from(
+            cyder_database::system_setting::SystemSettingRepository::get(
+                &self.database,
+                SystemSettingKey::UserDefaultGroupId,
+            )
+            .await
+            .map_err(UserGroupRepositoryError::from)?,
+        )
+        .map_err(|_| UserGroupRepositoryError::Inconsistent)?)
     }
 
     pub(crate) async fn membership(
@@ -222,7 +236,7 @@ impl UserGroupAdminService {
                         UserGroupRepository::create(&database, draft, now_ms).await?
                     }
                 };
-                Ok((value, audit))
+                Ok((value, Some(audit)))
             })
             .await?;
         crate::info_event!(
@@ -323,7 +337,7 @@ impl UserGroupAdminService {
                 update_audited,
                 (&database, group_id, expected_revision, draft, now_ms)
             )?;
-            Ok((value, audit))
+            Ok((value, Some(audit)))
         })
         .await
     }
@@ -411,7 +425,7 @@ impl UserGroupAdminService {
                 delete_audited,
                 (&database, group_id, expected_revision, now_ms)
             )?;
-            Ok((value, audit))
+            Ok((value, Some(audit)))
         })
         .await
     }
@@ -419,13 +433,13 @@ impl UserGroupAdminService {
     #[cfg(test)]
     pub(crate) async fn set_default(
         self: &Arc<Self>,
-        expected_access_revision: i64,
+        expected_revision: i64,
         group_id: Option<i64>,
         now_ms: i64,
-    ) -> Result<UserModelAccessPolicy, UserGroupAdminError> {
+    ) -> Result<DefaultGroupSetting, UserGroupAdminError> {
         self.set_default_with_actor(
             MutationCommandActor::HistoricalFixture,
-            expected_access_revision,
+            expected_revision,
             group_id,
             now_ms,
         )
@@ -435,10 +449,10 @@ impl UserGroupAdminService {
     pub(crate) async fn set_default_audited(
         self: &Arc<Self>,
         actor: &VerifiedOperationActor,
-        expected_access_revision: i64,
+        expected_revision: i64,
         group_id: Option<i64>,
         now_ms: i64,
-    ) -> Result<UserModelAccessPolicy, UserGroupAdminError> {
+    ) -> Result<DefaultGroupSetting, UserGroupAdminError> {
         actor.mark_command_started();
         let actor = actor.clone();
         let service = Arc::clone(self);
@@ -446,7 +460,7 @@ impl UserGroupAdminService {
             let outcome = service
                 .set_default_with_actor(
                     MutationCommandActor::Verified(actor.clone()),
-                    expected_access_revision,
+                    expected_revision,
                     group_id,
                     now_ms,
                 )
@@ -474,13 +488,33 @@ impl UserGroupAdminService {
     async fn set_default_with_actor(
         self: &Arc<Self>,
         actor: MutationCommandActor,
-        expected_access_revision: i64,
+        expected_revision: i64,
         group_id: Option<i64>,
         now_ms: i64,
-    ) -> Result<UserModelAccessPolicy, UserGroupAdminError> {
+    ) -> Result<DefaultGroupSetting, UserGroupAdminError> {
         let database = Arc::clone(&self.database);
         let audit_service = Arc::clone(&self.operation_audit);
         self.write("default", group_id, async move {
+            let current = DefaultGroupSetting::try_from(
+                cyder_database::system_setting::SystemSettingRepository::get(
+                    &database,
+                    SystemSettingKey::UserDefaultGroupId,
+                )
+                .await
+                .map_err(UserGroupRepositoryError::from)?,
+            )
+            .map_err(|_| UserGroupRepositoryError::Inconsistent)?;
+            if current.revision != expected_revision {
+                return Err(UserGroupRepositoryError::DefaultRevisionConflict.into());
+            }
+            let changed = current.default_group_id != group_id;
+            let next = if changed {
+                expected_revision
+                    .checked_add(1)
+                    .ok_or(UserGroupRepositoryError::Inconsistent)?
+            } else {
+                expected_revision
+            };
             let audit = actor.prepare_with_service(
                 &audit_service,
                 OperationKind::DefaultGroupSet,
@@ -491,7 +525,7 @@ impl UserGroupAdminService {
                         .transpose()
                         .map_err(|_| UserGroupRepositoryError::Inconsistent)?,
                 },
-                Some(expected_access_revision.saturating_add(1)),
+                Some(next),
                 OperationLinks::default(),
             )?;
             let value = audited_repository_write!(
@@ -499,37 +533,33 @@ impl UserGroupAdminService {
                 UserGroupRepository,
                 set_default,
                 set_default_audited,
-                (&database, expected_access_revision, group_id, now_ms)
+                (&database, expected_revision, group_id, now_ms)
             )?;
-            Ok((value, audit))
+            Ok((value, changed.then_some(audit)))
         })
         .await
     }
 
     #[cfg(test)]
-    pub(crate) async fn replace_members(
+    pub(crate) async fn patch_members(
         self: &Arc<Self>,
         user_id: i64,
-        expected_access_revision: i64,
-        group_ids: Vec<i64>,
+        delta: cyder_domain::user_group::MembershipDelta,
         now_ms: i64,
     ) -> Result<UserMembership, UserGroupAdminError> {
-        self.replace_members_with_actor(
+        self.patch_members_with_actor(
             MutationCommandActor::HistoricalFixture,
             user_id,
-            expected_access_revision,
-            group_ids,
+            delta,
             now_ms,
         )
         .await
     }
-
-    pub(crate) async fn replace_members_audited(
+    pub(crate) async fn patch_members_audited(
         self: &Arc<Self>,
         actor: &VerifiedOperationActor,
         user_id: i64,
-        expected_access_revision: i64,
-        group_ids: Vec<i64>,
+        delta: cyder_domain::user_group::MembershipDelta,
         now_ms: i64,
     ) -> Result<UserMembership, UserGroupAdminError> {
         actor.mark_command_started();
@@ -537,11 +567,10 @@ impl UserGroupAdminService {
         let service = Arc::clone(self);
         tokio::spawn(async move {
             let outcome = service
-                .replace_members_with_actor(
+                .patch_members_with_actor(
                     MutationCommandActor::Verified(actor.clone()),
                     user_id,
-                    expected_access_revision,
-                    group_ids,
+                    delta,
                     now_ms,
                 )
                 .await;
@@ -564,56 +593,49 @@ impl UserGroupAdminService {
         .await
         .map_err(|_| UserGroupAdminError::OutcomeUnknown)?
     }
-
-    async fn replace_members_with_actor(
+    async fn patch_members_with_actor(
         self: &Arc<Self>,
         actor: MutationCommandActor,
         user_id: i64,
-        expected_access_revision: i64,
-        group_ids: Vec<i64>,
+        delta: cyder_domain::user_group::MembershipDelta,
         now_ms: i64,
     ) -> Result<UserMembership, UserGroupAdminError> {
         let database = Arc::clone(&self.database);
         let audit_service = Arc::clone(&self.operation_audit);
         self.write("members", Some(user_id), async move {
-            let member_count = u32::try_from(
-                group_ids
-                    .iter()
-                    .copied()
-                    .collect::<std::collections::BTreeSet<_>>()
-                    .len(),
-            )
-            .map_err(|_| UserGroupRepositoryError::Inconsistent)?;
+            delta.validate().map_err(UserGroupRepositoryError::from)?;
+            let current = UserGroupRepository::membership(&database, user_id).await?;
+            let final_ids = delta
+                .apply_to(&current.group_ids)
+                .map_err(UserGroupRepositoryError::from)?;
+            let changed = final_ids != current.group_ids;
             let audit = actor.prepare_with_service(
                 &audit_service,
                 OperationKind::UserGroupMembersReplace,
                 OperationTarget::User { id: user_id },
                 AuditSummary::Group {
-                    member_count,
+                    member_count: u32::try_from(final_ids.len())
+                        .map_err(|_| UserGroupRepositoryError::Inconsistent)?,
                     rule_count: 0,
                 },
-                Some(expected_access_revision.saturating_add(1)),
+                None,
                 OperationLinks::default(),
             )?;
             let value = audited_repository_write!(
                 audit,
                 UserGroupRepository,
-                replace_members,
-                replace_members_audited,
-                (
-                    &database,
-                    user_id,
-                    expected_access_revision,
-                    group_ids,
-                    now_ms
-                )
+                patch_members,
+                patch_members_audited,
+                (&database, user_id, delta, now_ms)
             )?;
-            Ok((value, audit))
+            Ok((value, changed.then_some(audit)))
         })
         .await
     }
 
-    pub(crate) async fn recover(&self) -> Result<i64, UserGroupAdminError> {
+    pub(crate) async fn recover(
+        &self,
+    ) -> Result<crate::service::user_model_access::AccessStateId, UserGroupAdminError> {
         Ok(self.access.recover().await?)
     }
 }
@@ -630,7 +652,7 @@ fn group_failure(error: &UserGroupAdminError) -> Option<OperationResult> {
         }
         UserGroupAdminError::Repository(UserGroupRepositoryError::NameConflict)
         | UserGroupAdminError::Repository(UserGroupRepositoryError::GroupRevisionConflict)
-        | UserGroupAdminError::Repository(UserGroupRepositoryError::AccessRevisionConflict) => {
+        | UserGroupAdminError::Repository(UserGroupRepositoryError::DefaultRevisionConflict) => {
             Some(OperationResult::Conflict)
         }
         UserGroupAdminError::Repository(UserGroupRepositoryError::InvalidGroup(_))

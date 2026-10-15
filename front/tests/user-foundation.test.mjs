@@ -3,16 +3,22 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {
   USERNAME_PATTERN, USER_PAGE_SIZE, buildUserUpdate, committedUserReceipt, committedUserChildReceipt,
-  exactUsernameMatch, parseOptionalPositiveInteger, userSearchParams, validatedDefaultCurrency,
+  exactUsernameMatch, isUserEditConflict, parseOptionalPositiveInteger, userSearchParams, validatedDefaultCurrency,
 } from "../src/pages/user/userState.ts";
 
 const read = (path) => readFile(new URL(path, import.meta.url), "utf8");
 
+test("User edit conflicts recognize the existing CAS response without treating other validation failures as conflicts", () => {
+  assert.equal(isUserEditConflict({ response: { status: 400, data: { code: 1101 } } }), true);
+  assert.equal(isUserEditConflict({ response: { status: 409 } }), true);
+  for (const error of [null, {}, { response: { status: 400, data: { code: 1001 } } }, { response: { status: 500, data: { code: 1101 } } }]) assert.equal(isUserEditConflict(error), false);
+});
+
 test("username follows the exact immutable User grammar", () => {
   for (const value of ["a", "user_01", "x".repeat(64)]) assert.equal(USERNAME_PATTERN.test(value), true);
   for (const value of ["", "User", " user", "user ", "u.ser", "界", "x".repeat(65)]) assert.equal(USERNAME_PATTERN.test(value), false);
-  assert.deepEqual(buildUserUpdate({ revision: 8, nickname: "Ops", isEnabled: false, rpm: "", concurrency: "5" }), {
-    expected_revision: 8, nickname: "Ops", is_enabled: false, rate_limit_rpm: null, max_concurrent_requests: 5,
+  assert.deepEqual(buildUserUpdate({ revision: 8, policyRevision: 3, nickname: "Ops", isEnabled: false, rpm: "", concurrency: "5" }), {
+    expected_revision: 8, expected_policy_revision: 3, nickname: "Ops", is_enabled: false, rate_limit_rpm: null, max_concurrent_requests: 5,
   });
 });
 
@@ -24,8 +30,8 @@ test("blank limits are unlimited while zero and malformed values are rejected", 
 
 test("search uses server pagination and never converts Key search to a User ID", () => {
   assert.deepEqual(userSearchParams("name", "alice", 2), { name: "alice", limit: USER_PAGE_SIZE, offset: 2 * USER_PAGE_SIZE });
-  assert.deepEqual(userSearchParams("prefix", " cyder ", 0), { key_prefix: "cyder", limit: USER_PAGE_SIZE, offset: 0 });
-  assert.deepEqual(userSearchParams("last4", "1234", 1), { key_last4: "1234", limit: USER_PAGE_SIZE, offset: USER_PAGE_SIZE });
+  assert.deepEqual(userSearchParams("mask", " cyder ", 0), { key_mask: "cyder", limit: USER_PAGE_SIZE, offset: 0 });
+  assert.deepEqual(userSearchParams("mask", "1234", 1), { key_mask: "1234", limit: USER_PAGE_SIZE, offset: USER_PAGE_SIZE });
 });
 
 test("server default currency is required and uncertain create recovery matches immutable usernames exactly", () => {

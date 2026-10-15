@@ -22,7 +22,7 @@ fn retired_keys() -> Vec<EventKey> {
     keys
 }
 async fn retirement(db: &TestDatabase) {
-    start(db);
+    start_source27(db);
     let configured = configure(db).await;
     let revision = configured.settings.revision;
     // Create historical jobs with the old contract, then install its exact

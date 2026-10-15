@@ -2,11 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { buildRateCardEditorSnapshot } from "../src/pages/rate-card/composables/rateCardEditState.ts";
-import { createEmptyPricingEditor } from "../src/pages/rate-card/composables/pricingProfileEditor.ts";
+import { createEmptyPricingV4Editor } from "../src/pages/rate-card/composables/pricingProfileV4Editor.ts";
 const read = (path) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
 
 test("Rate Card dirty snapshot is stable for cloned state and notices both active and retained drafts", () => {
-  const editor = createEmptyPricingEditor("IMAGE_GENERATION");
+  const editor = createEmptyPricingV4Editor("IMAGE_GENERATION");
   const image = editor.base.items.find(
     (item) => item.selectorId === "image_final",
   );

@@ -157,7 +157,7 @@ test("all entry points share dialog and structural draft builder; monetary arith
     "../src/components/pricing/PriceSimulationDialog.vue","../src/pages/model-edit/components/ModelRateCardPanel.vue","../src/pages/rate-card/RateCardNewPage.vue","../src/pages/rate-card/RateCardEditPage.vue","../src/services/priceSimulation.ts",
   ].map(read));
   for(const source of [panel,create,edit]) assert.match(source,/PriceSimulationDialog/);
-  for(const source of [create,edit]) assert.match(source,/buildPricingV3Structure/);
+  for(const source of [create,edit]) assert.match(source,/buildPricingV4Structure/);
   assert.match(panel,/profileRevision: profile\.revision/);assert.match(panel,/modelRevision: props\.modelRevision/);
   assert.match(panel,/versions: card\?\.versions \?\? \[\]/);
   assert.doesNotMatch(panel,/buildRateCardLifecycleCapabilities/);
@@ -167,5 +167,5 @@ test("all entry points share dialog and structural draft builder; monetary arith
   assert.match(dialog,/canAcceptSimulation/);assert.match(dialog,/controller\?\.abort/);assert.match(dialog,/watch\(signature, invalidate/);
   assert.match(dialog,/layer="layer"/);assert.match(dialog,/DialogFooter/);assert.match(dialog,/app-scroll-x/);
   assert.match(dialog,/formatPicoAmountString/);assert.doesNotMatch(dialog,/Number\(.*amount|parseFloat|calculateLineAmount/);
-  assert.match(service,/\.\/http/);assert.doesNotMatch(service,/fetch\(|wallet_debit|cost_accounting|fx_rate/);
+  assert.match(service,/\.\/http/);assert.match(service,/schedule_id: target\.scheduleId/);assert.match(service,/PricingPayloadV4/);assert.doesNotMatch(service,/fetch\(|wallet_debit|cost_accounting|fx_rate/);
 });

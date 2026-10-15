@@ -22,6 +22,74 @@ impl ProviderBalanceAmount {
             .ok_or(ProviderBalanceAmountError::InvalidDecimal)
     }
 
+    /// Parse a finite decimal without rounding its coefficient or scale.
+    pub fn parse_exact(value: &str) -> Result<Self, ProviderBalanceAmountError> {
+        let invalid = || ProviderBalanceAmountError::InvalidDecimal;
+        if value.is_empty() || value.len() > 64 * 1024 || value.trim() != value {
+            return Err(invalid());
+        }
+        let (mantissa, exponent) = match value.find(['e', 'E']) {
+            Some(index) => (
+                &value[..index],
+                value[index + 1..].parse::<i32>().map_err(|_| invalid())?,
+            ),
+            None => (value, 0),
+        };
+        let (negative, mantissa) = match mantissa.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, mantissa.strip_prefix('+').unwrap_or(mantissa)),
+        };
+        let mut digits = String::with_capacity(mantissa.len());
+        let mut fractional = 0_i64;
+        let mut dot = false;
+        for byte in mantissa.bytes() {
+            match byte {
+                b'0'..=b'9' => {
+                    digits.push(char::from(byte));
+                    if dot {
+                        fractional += 1;
+                    }
+                }
+                b'.' if !dot => dot = true,
+                _ => return Err(invalid()),
+            }
+        }
+        if digits.is_empty() {
+            return Err(invalid());
+        }
+        let significant = digits.trim_start_matches('0');
+        if significant.is_empty() {
+            return Ok(Self::ZERO);
+        }
+        let mut digits = significant.to_owned();
+        let mut scale = fractional - i64::from(exponent);
+        while scale > 0 && digits.ends_with('0') {
+            digits.pop();
+            scale -= 1;
+        }
+        if scale > 28 || scale < -29 || digits.len() > 29 {
+            return Err(invalid());
+        }
+        if scale < 0 {
+            let zeros = usize::try_from(-scale).map_err(|_| invalid())?;
+            if digits.len() + zeros > 29 {
+                return Err(invalid());
+            }
+            digits.extend(std::iter::repeat_n('0', zeros));
+            scale = 0;
+        }
+        let coefficient = digits.parse::<u128>().map_err(|_| invalid())?;
+        if coefficient > (1_u128 << 96) - 1 {
+            return Err(invalid());
+        }
+        let coefficient = i128::try_from(coefficient).map_err(|_| invalid())?;
+        let scale = u32::try_from(scale).map_err(|_| invalid())?;
+        Ok(Self(Decimal::from_i128_with_scale(
+            if negative { -coefficient } else { coefficient },
+            scale,
+        )))
+    }
+
     pub const fn as_decimal(self) -> Decimal {
         self.0
     }
@@ -38,6 +106,47 @@ impl ProviderBalanceAmount {
             .checked_sub(other.0)
             .map(Self)
             .ok_or(ProviderBalanceAmountError::ArithmeticOverflow)
+    }
+
+    pub fn checked_add_exact(self, other: Self) -> Result<Self, ProviderBalanceAmountError> {
+        self.checked_sum_exact(other, false)
+    }
+
+    pub fn checked_sub_exact(self, other: Self) -> Result<Self, ProviderBalanceAmountError> {
+        self.checked_sum_exact(other, true)
+    }
+
+    fn checked_sum_exact(
+        self,
+        other: Self,
+        subtract: bool,
+    ) -> Result<Self, ProviderBalanceAmountError> {
+        let overflow = || ProviderBalanceAmountError::ArithmeticOverflow;
+        let left = self.0.normalize();
+        let right = other.0.normalize();
+        let mut scale = left.scale().max(right.scale());
+        let left = left
+            .mantissa()
+            .checked_mul(10_i128.pow(scale - left.scale()))
+            .ok_or_else(overflow)?;
+        let right = right
+            .mantissa()
+            .checked_mul(10_i128.pow(scale - right.scale()))
+            .ok_or_else(overflow)?;
+        let mut coefficient = if subtract {
+            left.checked_sub(right)
+        } else {
+            left.checked_add(right)
+        }
+        .ok_or_else(overflow)?;
+        while scale > 0 && coefficient % 10 == 0 {
+            coefficient /= 10;
+            scale -= 1;
+        }
+        if coefficient.unsigned_abs() > (1_u128 << 96) - 1 {
+            return Err(overflow());
+        }
+        Ok(Self(Decimal::from_i128_with_scale(coefficient, scale)))
     }
 
     pub fn checked_mul(self, other: Self) -> Result<Self, ProviderBalanceAmountError> {

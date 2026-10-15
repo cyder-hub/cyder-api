@@ -179,6 +179,11 @@ impl SensitiveContentSummaryV1 {
         summary.canonical_payload()?;
         Ok(summary)
     }
+    /// Only observed hits from a configured policy are retained. Zero-count
+    /// evaluation values keep their existing codec, but are not persisted.
+    pub fn has_rule_hits(&self) -> bool {
+        self.input.candidates > 0 && self.input.policy_revision.is_some()
+    }
     pub fn input(&self) -> &SensitiveContentSummaryInputV1 {
         &self.input
     }

@@ -229,7 +229,7 @@ async fn run_server() -> Result<ServeRunResult, DatabaseInitError> {
         ManagerTotpPreparationState::Disabled => {}
         ManagerTotpPreparationState::UnavailablePreserved => {
             cyder_api::warn_event!(
-                "startup.manager_totp_rotation_degraded",
+                "startup.user_totp_rotation_degraded",
                 reason = secret_preparation
                     .manager_totp
                     .failure
@@ -240,7 +240,7 @@ async fn run_server() -> Result<ServeRunResult, DatabaseInitError> {
         }
         state => {
             cyder_api::info_event!(
-                "startup.manager_totp_rotation_completed",
+                "startup.user_totp_rotation_completed",
                 state = state.as_str(),
                 secret_format_version = secret_preparation.manager_totp.secret_format_version,
                 key_fingerprint_short = secret_preparation.manager_totp.key_fingerprint_short_str(),

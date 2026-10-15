@@ -112,6 +112,11 @@ export interface RequestRecordListItem {
   request_id: string;
   api_key_id: number;
   api_key_name: string;
+  api_key_credential_id: number;
+  api_key_mask: string;
+  provider_name: string | null;
+  provider_credential_id: number | null;
+  provider_credential_mask: string | null;
   user_id: number;
   user_name: string;
   operation: RequestOperation;
@@ -121,7 +126,7 @@ export interface RequestRecordListItem {
   error_code: string | null;
   requested_model_name: string;
   /**
-   * Current public name of the Logical Model the caller addressed, when the
+   * Historical public name of the Logical Model the caller addressed, when the
    * request was resolved through one.
    */
   logical_model_name: string | null;
@@ -245,6 +250,7 @@ export interface RequestCostComponent {
   rate_card_id: number | null;
   rate_card_version_id: number | null;
   rate_card_schema_version: number | null;
+  rate_card_effective_from: number | null;
   price_profile: string | null;
   schedule: { schedule_id: number; version_id: number; digest: string; matched: boolean } | null;
 }
@@ -315,7 +321,7 @@ export interface EvidenceGapReasonCounts {
 }
 
 export interface RequestEvidenceRuntime {
-  evidence_schema_version: 17;
+  evidence_schema_version: 21;
   lifecycle: RequestEvidenceLifecycle;
   accepting: boolean;
   degraded: boolean;

@@ -9,7 +9,7 @@ use cyder_database::{
 };
 use cyder_domain::{
     operation_audit::{AuditSummary, OperationKind, OperationLinks, OperationTarget},
-    user::{UserIdentity, UserRole},
+    user::UserRole,
 };
 
 #[derive(Clone)]
@@ -91,11 +91,12 @@ impl AuthService {
         if verified.role == UserRole::User {
             return Ok(SelfSecurityIdentity::OrdinaryUser(verified.user_id));
         }
-        let user = cyder_database::user::UserRepository::get(&self.database, verified.user_id)
-            .await
-            .map_err(|_| UserSessionError::Unavailable)?;
-        let identity = UserIdentity::try_new(verified.user_id, &user.user.state().username)
-            .map_err(|_| UserSessionError::Unavailable)?;
+        let identity = cyder_database::user_auth::UserAuthRepository::identity(
+            &self.database,
+            verified.user_id,
+        )
+        .await
+        .map_err(|_| UserSessionError::Unavailable)?;
         Ok(SelfSecurityIdentity::Management(
             VerifiedOperationActor::from_verified_identity(
                 identity,

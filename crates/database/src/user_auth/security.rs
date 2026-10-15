@@ -21,7 +21,7 @@ use cyder_domain::{
 };
 use diesel::{
     QueryableByName,
-    sql_types::{BigInt, Bool, Integer, Nullable, Text},
+    sql_types::{BigInt, Bool, Nullable, Text},
 };
 use std::str::FromStr;
 
@@ -30,7 +30,6 @@ pub struct UserSecurityMutationInput {
     pub expected: ExpectedUserRevisions,
     pub new_epoch: String,
     pub now_ms: i64,
-    pub now_sec: i64,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -91,10 +90,6 @@ struct SecurityRow {
     role: String,
     #[diesel(sql_type=Bool)]
     is_enabled: bool,
-    #[diesel(sql_type=Nullable<Integer>)]
-    rate_limit_rpm: Option<i32>,
-    #[diesel(sql_type=Nullable<Integer>)]
-    max_concurrent_requests: Option<i32>,
     #[diesel(sql_type=BigInt)]
     revision: i64,
     #[diesel(sql_type=BigInt)]
@@ -107,10 +102,6 @@ struct SecurityRow {
     credential_epoch: String,
     #[diesel(sql_type=BigInt)]
     credential_revision: i64,
-    #[diesel(sql_type=Nullable<BigInt>)]
-    credential_created_at: Option<i64>,
-    #[diesel(sql_type=Nullable<BigInt>)]
-    credential_updated_at: Option<i64>,
 }
 #[derive(QueryableByName)]
 struct CountRow {
@@ -240,7 +231,7 @@ async fn security_mutation(
     failure: UserSecurityFailurePoint,
     audit: MutationAudit,
 ) -> Result<UserSecurityMutationResult, UserAuthRepositoryError> {
-    if input.user_id <= 0 || input.now_ms < 0 || input.now_sec < 0 {
+    if input.user_id <= 0 || input.now_ms < 0 {
         return Err(UserAuthRepositoryError::Inconsistent);
     }
     validate_manager_credential_epoch(&input.new_epoch).map_err(|_| {
@@ -249,16 +240,16 @@ async fn security_mutation(
     let backend = database.backend();
     database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
         async_db_execute!(connection as conn, no_models, write_transaction(UserAuthRepositoryError), async move |conn| {
-            let mut sql="SELECT id,username,nickname,role,is_enabled,rate_limit_rpm,max_concurrent_requests,revision,created_at,updated_at,password_verifier,credential_epoch,credential_revision,credential_created_at,credential_updated_at FROM users WHERE id=$1".to_owned();
-            if backend==DatabaseBackendKind::Postgres { sql.push_str(" FOR UPDATE"); }
+            let mut sql="SELECT u.id,u.username,u.nickname,u.role,u.is_enabled,u.revision,u.created_at,u.updated_at,u.password_verifier,u.credential_epoch,u.credential_revision FROM users u WHERE u.id=$1".to_owned();
+            if backend==DatabaseBackendKind::Postgres { sql.push_str(" FOR UPDATE OF u"); }
             let row=diesel_async::RunQueryDsl::get_result::<SecurityRow>(diesel::sql_query(sql).bind::<BigInt,_>(input.user_id), &mut *conn).await.optional()?.ok_or(UserAuthRepositoryError::NotFound(input.user_id))?;
             let role=UserRole::from_str(&row.role).map_err(domain_error)?;
-            let user=UserRoot::from_state(UserRootState { id:row.id, username:row.username, nickname:row.nickname, role, is_enabled:row.is_enabled, rate_limit_rpm:row.rate_limit_rpm, max_concurrent_requests:row.max_concurrent_requests, revision:row.revision, created_at:row.created_at, updated_at:row.updated_at }).map_err(domain_error)?;
-            let credential=UserCredentialState::from_record(UserCredentialRecord { user_id:row.id, role, is_enabled:row.is_enabled, password_verifier:row.password_verifier, credential_epoch:row.credential_epoch, credential_revision:row.credential_revision, credential_created_at:row.credential_created_at, credential_updated_at:row.credential_updated_at })?;
+            let user=UserRoot::from_state(UserRootState { id:row.id, username:row.username, nickname:row.nickname, role, is_enabled:row.is_enabled, revision:row.revision, created_at:row.created_at, updated_at:row.updated_at }).map_err(domain_error)?;
+            let credential=UserCredentialState::from_record(UserCredentialRecord { user_id:row.id, role, is_enabled:row.is_enabled, password_verifier:row.password_verifier, credential_epoch:row.credential_epoch, credential_revision:row.credential_revision })?;
             if role.is_admin() { return Err(UserAuthRepositoryError::AdministratorTarget); }
             if input.expected.revision!=user.revision() { return Err(UserAuthRepositoryError::UserRevisionConflict); }
             if input.expected.credential_revision!=credential.credential_revision() { return Err(UserAuthRepositoryError::CredentialRevisionConflict); }
-            if input.now_ms<row.updated_at || credential.credential_updated_at().is_some_and(|old| input.now_sec<old) { return Err(UserAuthRepositoryError::Inconsistent); }
+            if input.now_ms<row.updated_at { return Err(UserAuthRepositoryError::Inconsistent); }
             let mut result=UserSecurityMutationResult { user_id:row.id, role, changed:false, revision:row.revision, credential_revision:row.credential_revision, revoked_sessions:0, replaced_credential_epoch:None };
             let (next_role, next_revision, next_credential_revision, reason)=match command {
                 Command::Role(target)=> match user.plan_role_change(&credential, input.expected, target, input.now_ms).map_err(domain_error)? {
@@ -272,8 +263,8 @@ async fn security_mutation(
                 },
             };
             if credential.credential_epoch()==input.new_epoch { return Err(UserAuthRepositoryError::InvalidCredential(UserCredentialStateError::EpochUnchanged)); }
-            let changed=diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE users SET role=$1,revision=$2,updated_at=$3,credential_revision=$4,credential_updated_at=$5,credential_epoch=$6 WHERE id=$7 AND role IN ('manager','user') AND revision=$8 AND credential_revision=$9")
-                .bind::<Text,_>(next_role.as_str()).bind::<BigInt,_>(next_revision).bind::<BigInt,_>(input.now_ms).bind::<BigInt,_>(next_credential_revision).bind::<BigInt,_>(input.now_sec).bind::<Text,_>(&input.new_epoch).bind::<BigInt,_>(input.user_id).bind::<BigInt,_>(input.expected.revision).bind::<BigInt,_>(input.expected.credential_revision), &mut *conn).await?;
+            let changed=diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE users SET role=$1,revision=$2,updated_at=$3,credential_revision=$4,credential_epoch=$5 WHERE id=$6 AND role IN ('manager','user') AND revision=$7 AND credential_revision=$8")
+                .bind::<Text,_>(next_role.as_str()).bind::<BigInt,_>(next_revision).bind::<BigInt,_>(input.now_ms).bind::<BigInt,_>(next_credential_revision).bind::<Text,_>(&input.new_epoch).bind::<BigInt,_>(input.user_id).bind::<BigInt,_>(input.expected.revision).bind::<BigInt,_>(input.expected.credential_revision), &mut *conn).await?;
             if changed!=1 { return Err(UserAuthRepositoryError::UserRevisionConflict); }
             inject(failure,UserSecurityFailurePoint::AfterUser)?;
             if matches!(command,Command::ClearTotp) {
@@ -282,7 +273,7 @@ async fn security_mutation(
                 inject(failure,UserSecurityFailurePoint::AfterTotpDelete)?;
             }
             result.revoked_sessions=diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE user_auth_session SET revoked_at=CASE WHEN created_at>$1 THEN created_at ELSE $1 END,revoked_reason=$2 WHERE user_id=$3 AND revoked_at IS NULL")
-                .bind::<BigInt,_>(input.now_sec).bind::<Text,_>(reason).bind::<BigInt,_>(input.user_id), &mut *conn).await?;
+                .bind::<BigInt,_>(input.now_ms).bind::<Text,_>(reason).bind::<BigInt,_>(input.user_id), &mut *conn).await?;
             inject(failure,UserSecurityFailurePoint::AfterSessionRevocation)?;
             result.role=next_role;
             result.revision=next_revision;

@@ -42,7 +42,7 @@ async fn r105_r109_platform_money_never_changes_flat_image_rating_or_credit() {
             assert_eq!(status, StatusCode::OK, "{channel_name}: {body}");
             assert_eq!(body["cost"], platform_amount);
             fixture
-                .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+                .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
                 .await;
             let record = QueryV2Repository::get_request(fixture.database(), request_id)
                 .await
@@ -175,7 +175,7 @@ async fn r105_r109_host_and_tool_keep_separate_rated_components() {
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{name}: {body}");
         fixture
-            .assert_v20(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
         let record = QueryV2Repository::get_request(fixture.database(), request_id)
             .await
@@ -381,15 +381,16 @@ async fn r105_r109_declared_image_tier_cannot_become_reported_terminal_price() {
             .app_state
             .admin()
             .rate_card
-            .create(CreateRateCardInput {
+            .create_v4(CreateRateCardV4Input {
                 name: format!("{name} requested-only image spec"),
                 description: None,
                 scene: BillingScene::ImageGeneration,
                 currency_code: "USD".into(),
                 effective_from,
-                pricing: PricingPayloadV2 {
-                    standard: Some(PriceProfileV2 {
-                        tier_basis: None,
+                schedule_id: None,
+                pricing: PricingPayloadV4 {
+                    standard: Some(PriceProfileV4 {
+                        tier_mode: TierModeV4::None,
                         base: PriceBandV2 {
                             min_basis_quantity: 0,
                             items: vec![PriceItemV2 {
@@ -456,7 +457,7 @@ async fn r105_r109_declared_image_tier_cannot_become_reported_terminal_price() {
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{name}: {body}");
         fixture
-            .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+            .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
             .await;
         let record = QueryV2Repository::get_request(fixture.database(), request_id)
             .await
@@ -544,7 +545,7 @@ async fn r105_r109_newapi_stream_prices_only_deduplicated_final_images() {
         .unwrap();
     assert!(String::from_utf8_lossy(&bytes).contains("image_generation.completed"));
     fixture
-        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let record = QueryV2Repository::get_request(fixture.database(), request_id)
         .await
@@ -611,15 +612,16 @@ async fn r105_r109_newapi_image_rating_uses_frozen_fx_for_credit() {
         .app_state
         .admin()
         .rate_card
-        .create(CreateRateCardInput {
+        .create_v4(CreateRateCardV4Input {
             name: "New API CNY image rate".into(),
             description: None,
             scene: BillingScene::ImageGeneration,
             currency_code: "CNY".into(),
             effective_from,
-            pricing: PricingPayloadV2 {
-                standard: Some(PriceProfileV2 {
-                    tier_basis: None,
+            schedule_id: None,
+            pricing: PricingPayloadV4 {
+                standard: Some(PriceProfileV4 {
+                    tier_mode: TierModeV4::None,
                     base: PriceBandV2 {
                         min_basis_quantity: 0,
                         items: vec![PriceItemV2 {
@@ -678,7 +680,7 @@ async fn r105_r109_newapi_image_rating_uses_frozen_fx_for_credit() {
         .await;
     assert_eq!(consume(response).await.0, StatusCode::OK);
     fixture
-        .assert_v20(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let record = QueryV2Repository::get_request(fixture.database(), request_id)
         .await
@@ -750,7 +752,7 @@ async fn r105_r109_post_dispatch_bad_image_is_unknown_exposure_not_free() {
             .await;
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
         fixture
-            .assert_v20(&request_id, "IMAGE_GENERATION", "ERROR", true)
+            .assert_v21(&request_id, "IMAGE_GENERATION", "ERROR", true)
             .await;
         let record = QueryV2Repository::get_request(fixture.database(), request_id)
             .await

@@ -32,7 +32,6 @@ fn input(username: &str) -> CreateAuthenticatedUserInput {
         password_verifier: VERIFIER.into(),
         credential_epoch: EPOCH.into(),
         now_ms: NOW,
-        now_sec: NOW / 1_000,
     }
 }
 
@@ -64,13 +63,27 @@ async fn install(database: &TestDatabase) {
     );
 }
 
+async fn default_policy(
+    database: &cyder_database::runtime::DatabaseRuntime,
+) -> cyder_domain::system_setting::DefaultGroupSetting {
+    cyder_domain::system_setting::DefaultGroupSetting::try_from(
+        cyder_database::system_setting::SystemSettingRepository::get(
+            database,
+            cyder_domain::system_setting::SystemSettingKey::UserDefaultGroupId,
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap()
+}
+
 async fn assert_group_commands(database: &TestDatabase) {
     install(database).await;
     let runtime = database.runtime();
     let repo = runtime.as_ref();
     let initial = UserGroupRepository::load_snapshot(repo).await.unwrap();
-    assert_eq!(initial.policy.default_group_id, None);
-    assert_eq!(initial.policy.access_revision, 0);
+    assert_eq!(default_policy(repo).await.default_group_id, None);
+    assert_eq!(default_policy(repo).await.revision, 0);
     assert!(initial.groups.is_empty() && initial.members.is_empty());
 
     let provider_id = rows(database, "SELECT CAST(id AS TEXT) AS value FROM provider WHERE deleted_at IS NULL ORDER BY id LIMIT 1")[0].parse().unwrap();
@@ -117,9 +130,10 @@ async fn assert_group_commands(database: &TestDatabase) {
         .unwrap();
     assert_eq!(reloaded, group);
     let after_create = UserGroupRepository::load_snapshot(repo).await.unwrap();
-    assert_eq!(after_create.policy.access_revision, 1);
+    assert_eq!(after_create.groups, [group.clone()]);
+    assert_eq!(default_policy(repo).await.revision, 0);
 
-    let selected = UserGroupRepository::set_default(repo, 1, Some(group.state.id), NOW + 1)
+    let selected = UserGroupRepository::set_default(repo, 0, Some(group.state.id), NOW + 1)
         .await
         .unwrap();
     assert_eq!(selected.default_group_id, Some(group.state.id));
@@ -152,8 +166,8 @@ async fn assert_group_commands(database: &TestDatabase) {
         "a default assignment must not backfill an existing User"
     );
     assert!(matches!(
-        UserGroupRepository::set_default(repo, 1, None, NOW + 2).await,
-        Err(UserGroupRepositoryError::AccessRevisionConflict)
+        UserGroupRepository::set_default(repo, 0, None, NOW + 2).await,
+        Err(UserGroupRepositoryError::DefaultRevisionConflict)
     ));
 
     let created = UserAuthRepository::create_user(repo, input("grouped_user"))
@@ -163,7 +177,16 @@ async fn assert_group_commands(database: &TestDatabase) {
         .await
         .unwrap();
     assert_eq!(member.group_ids, vec![group.state.id]);
-    assert_eq!(member.access_revision, 3);
+    assert_eq!(
+        cyder_database::system_setting::SystemSettingRepository::get(
+            repo,
+            cyder_domain::system_setting::SystemSettingKey::UserDefaultGroupId
+        )
+        .await
+        .unwrap()
+        .revision(),
+        selected.revision
+    );
     let before = fixture::source_graph(database);
     assert!(
         UserAuthRepository::create_user_with_failure(
@@ -175,7 +198,7 @@ async fn assert_group_commands(database: &TestDatabase) {
         .is_err()
     );
     assert_eq!(fixture::source_graph(database), before);
-    let no_default = UserGroupRepository::set_default(repo, member.access_revision, None, NOW + 2)
+    let no_default = UserGroupRepository::set_default(repo, selected.revision, None, NOW + 2)
         .await
         .unwrap();
     let ungrouped = UserAuthRepository::create_user(repo, input("ungrouped_user"))
@@ -196,27 +219,32 @@ async fn assert_group_commands(database: &TestDatabase) {
         vec![group.state.id]
     );
 
-    let joined = UserGroupRepository::replace_members(
+    let joined = UserGroupRepository::patch_members(
         repo,
         ungrouped.user_id,
-        no_default.access_revision,
-        vec![group.state.id, group.state.id],
+        cyder_domain::user_group::MembershipDelta {
+            add_group_ids: vec![group.state.id, group.state.id],
+            remove_group_ids: vec![],
+        },
         NOW + 3,
     )
     .await
     .unwrap();
     assert_eq!(joined.group_ids, vec![group.state.id]);
-    assert!(matches!(
-        UserGroupRepository::replace_members(
+    assert_eq!(
+        UserGroupRepository::patch_members(
             repo,
             ungrouped.user_id,
-            no_default.access_revision,
-            vec![],
+            cyder_domain::user_group::MembershipDelta {
+                add_group_ids: vec![group.state.id],
+                remove_group_ids: vec![]
+            },
             NOW + 4
         )
-        .await,
-        Err(UserGroupRepositoryError::AccessRevisionConflict)
-    ));
+        .await
+        .unwrap(),
+        joined
+    );
 
     let disabled = UserGroupRepository::update(
         repo,
@@ -243,13 +271,8 @@ async fn assert_group_commands(database: &TestDatabase) {
         vec![group.state.id]
     );
     assert!(matches!(
-        UserGroupRepository::set_default(
-            repo,
-            joined.access_revision + 1,
-            Some(group.state.id),
-            NOW + 5
-        )
-        .await,
+        UserGroupRepository::set_default(repo, no_default.revision, Some(group.state.id), NOW + 5)
+            .await,
         Err(UserGroupRepositoryError::InvalidDefaultGroup)
     ));
     let enabled =
@@ -257,11 +280,8 @@ async fn assert_group_commands(database: &TestDatabase) {
             .await
             .unwrap();
     assert!(enabled.state.is_enabled);
-    let policy = UserGroupRepository::load_snapshot(repo)
-        .await
-        .unwrap()
-        .policy;
-    UserGroupRepository::set_default(repo, policy.access_revision, Some(group.state.id), NOW + 7)
+    let policy = default_policy(repo).await;
+    UserGroupRepository::set_default(repo, policy.revision, Some(group.state.id), NOW + 7)
         .await
         .unwrap();
     let deleted =
@@ -270,7 +290,7 @@ async fn assert_group_commands(database: &TestDatabase) {
             .unwrap();
     assert!(deleted.deleted_at.is_some());
     let final_snapshot = UserGroupRepository::load_snapshot(repo).await.unwrap();
-    assert_eq!(final_snapshot.policy.default_group_id, None);
+    assert_eq!(default_policy(repo).await.default_group_id, None);
     assert!(final_snapshot.groups.is_empty());
     assert_eq!(
         UserGroupRepository::membership(repo, created.user_id)
@@ -286,18 +306,10 @@ async fn assert_group_commands(database: &TestDatabase) {
     let second = UserGroupRepository::create(repo, draft("second default", vec![]), NOW + 9)
         .await
         .unwrap();
-    let policy = UserGroupRepository::load_snapshot(repo)
+    let policy = default_policy(repo).await;
+    UserGroupRepository::set_default(repo, policy.revision, Some(second.state.id), NOW + 10)
         .await
-        .unwrap()
-        .policy;
-    UserGroupRepository::set_default(
-        repo,
-        policy.access_revision,
-        Some(second.state.id),
-        NOW + 10,
-    )
-    .await
-    .unwrap();
+        .unwrap();
     let disabled_default = UserGroupRepository::update(
         repo,
         second.state.id,
@@ -310,14 +322,7 @@ async fn assert_group_commands(database: &TestDatabase) {
     )
     .await
     .unwrap();
-    assert_eq!(
-        UserGroupRepository::load_snapshot(repo)
-            .await
-            .unwrap()
-            .policy
-            .default_group_id,
-        None
-    );
+    assert_eq!(default_policy(repo).await.default_group_id, None);
     UserGroupRepository::update(
         repo,
         second.state.id,
@@ -328,11 +333,7 @@ async fn assert_group_commands(database: &TestDatabase) {
     .await
     .unwrap();
     assert_eq!(
-        UserGroupRepository::load_snapshot(repo)
-            .await
-            .unwrap()
-            .policy
-            .default_group_id,
+        default_policy(repo).await.default_group_id,
         None,
         "re-enabling a group must not restore its former default identity"
     );
@@ -349,22 +350,19 @@ async fn assert_create_default_race(database: &TestDatabase) {
     let second = UserGroupRepository::create(repo, draft("second", vec![]), NOW)
         .await
         .unwrap();
-    let access = UserGroupRepository::load_snapshot(repo)
-        .await
-        .unwrap()
-        .policy
-        .access_revision;
+    let access = cyder_database::system_setting::SystemSettingRepository::get(
+        repo,
+        cyder_domain::system_setting::SystemSettingKey::UserDefaultGroupId,
+    )
+    .await
+    .unwrap()
+    .revision();
     let selected = UserGroupRepository::set_default(repo, access, Some(first.state.id), NOW)
         .await
         .unwrap();
     let (created, switched) = tokio::join!(
         UserAuthRepository::create_user(repo, input("racing_user")),
-        UserGroupRepository::set_default(
-            repo,
-            selected.access_revision,
-            Some(second.state.id),
-            NOW + 1
-        ),
+        UserGroupRepository::set_default(repo, selected.revision, Some(second.state.id), NOW + 1),
     );
     let created = created.unwrap();
     let membership = UserGroupRepository::membership(repo, created.user_id)
@@ -373,12 +371,33 @@ async fn assert_create_default_race(database: &TestDatabase) {
     match switched {
         Ok(switched) => {
             assert_eq!(switched.default_group_id, Some(second.state.id));
-            assert_eq!(membership.group_ids, [second.state.id]);
-            assert_eq!(membership.access_revision, selected.access_revision + 2);
+            assert!(
+                membership.group_ids == [first.state.id]
+                    || membership.group_ids == [second.state.id]
+            );
+            assert_eq!(
+                cyder_database::system_setting::SystemSettingRepository::get(
+                    repo,
+                    cyder_domain::system_setting::SystemSettingKey::UserDefaultGroupId
+                )
+                .await
+                .unwrap()
+                .revision(),
+                selected.revision + 1
+            );
         }
-        Err(UserGroupRepositoryError::AccessRevisionConflict) => {
+        Err(UserGroupRepositoryError::DefaultRevisionConflict) => {
             assert_eq!(membership.group_ids, [first.state.id]);
-            assert_eq!(membership.access_revision, selected.access_revision + 1);
+            assert_eq!(
+                cyder_database::system_setting::SystemSettingRepository::get(
+                    repo,
+                    cyder_domain::system_setting::SystemSettingKey::UserDefaultGroupId
+                )
+                .await
+                .unwrap()
+                .revision(),
+                selected.revision
+            );
         }
         Err(error) => panic!("unexpected default switch error: {error}"),
     }
@@ -392,7 +411,7 @@ async fn assert_create_default_race(database: &TestDatabase) {
     database.runtime().close_and_drain().await;
 }
 
-async fn assert_bootstrap_admin_is_not_default_member(database: &TestDatabase) {
+async fn assert_bootstrap_admin_is_default_member(database: &TestDatabase) {
     drop(
         StartupDatabaseConnection::establish_with_id_generator_and_currency(
             database.database_url(),
@@ -407,11 +426,13 @@ async fn assert_bootstrap_admin_is_not_default_member(database: &TestDatabase) {
     let group = UserGroupRepository::create(repo, draft("new user default", vec![]), NOW)
         .await
         .unwrap();
-    let revision = UserGroupRepository::load_snapshot(repo)
-        .await
-        .unwrap()
-        .policy
-        .access_revision;
+    let revision = cyder_database::system_setting::SystemSettingRepository::get(
+        repo,
+        cyder_domain::system_setting::SystemSettingKey::UserDefaultGroupId,
+    )
+    .await
+    .unwrap()
+    .revision();
     UserGroupRepository::set_default(repo, revision, Some(group.state.id), NOW)
         .await
         .unwrap();
@@ -423,23 +444,24 @@ async fn assert_bootstrap_admin_is_not_default_member(database: &TestDatabase) {
             password_verifier: VERIFIER.into(),
             credential_epoch: EPOCH.into(),
             now_ms: NOW,
-            now_sec: NOW / 1_000,
+
             session: NewUserSession {
                 refresh_jti: "bootstrap-session".into(),
                 signing_key_id: "bootstrap-key".into(),
-                idle_expires_at: NOW / 1_000 + 100,
-                absolute_expires_at: NOW / 1_000 + 1_000,
+                idle_expires_at: NOW + 100_000,
+                absolute_expires_at: NOW + 1_000_000,
             },
         },
     )
     .await
     .unwrap();
-    assert!(
+    assert_eq!(
         UserGroupRepository::membership(repo, admin.user_id)
             .await
             .unwrap()
-            .group_ids
-            .is_empty()
+            .group_ids,
+        [group.state.id],
+        "the phase1 contract includes the first admin in atomic default membership"
     );
     database.runtime().close_and_drain().await;
 }
@@ -457,9 +479,9 @@ async fn sqlite_user_creation_and_default_switch_have_one_commit_order() {
 }
 
 #[tokio::test]
-async fn sqlite_bootstrap_admin_does_not_inherit_default_group() {
+async fn sqlite_bootstrap_admin_inherits_default_group_atomically() {
     let database = TestDatabase::new_sqlite_default("user-group-admin-bootstrap.sqlite").await;
-    assert_bootstrap_admin_is_not_default_member(&database).await;
+    assert_bootstrap_admin_is_default_member(&database).await;
 }
 
 #[tokio::test]
@@ -482,11 +504,11 @@ async fn postgres17_user_creation_and_default_switch_have_one_commit_order() {
 
 #[tokio::test]
 #[ignore = "requires dedicated PostgreSQL 17 cyder_user_console_test"]
-async fn postgres17_bootstrap_admin_does_not_inherit_default_group() {
+async fn postgres17_bootstrap_admin_inherits_default_group_atomically() {
     let url = fixture::foundation::accounting::dedicated_postgres_url("cyder_user_console_test");
     TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_user_console_test", "postgres");
     let database = TestDatabase::new_postgres(&url).await;
-    assert_bootstrap_admin_is_not_default_member(&database).await;
+    assert_bootstrap_admin_is_default_member(&database).await;
 }
 
 async fn assert_member_options_are_narrow_paginated_and_read_only(database: &TestDatabase) {
@@ -504,7 +526,6 @@ async fn assert_member_options_are_narrow_paginated_and_read_only(database: &Tes
             },
             new_epoch: uuid::Uuid::new_v4().to_string(),
             now_ms: NOW + 1000,
-            now_sec: NOW / 1000 + 1,
         },
         cyder_domain::user::UserRole::Manager,
     )
@@ -513,15 +534,13 @@ async fn assert_member_options_are_narrow_paginated_and_read_only(database: &Tes
     let group = UserGroupRepository::create(database, draft("selector group", vec![]), NOW + 1000)
         .await
         .unwrap();
-    let policy = UserGroupRepository::load_snapshot(database)
-        .await
-        .unwrap()
-        .policy;
-    UserGroupRepository::replace_members(
+    UserGroupRepository::patch_members(
         database,
         user.user_id,
-        policy.access_revision,
-        vec![group.state.id],
+        cyder_domain::user_group::MembershipDelta {
+            add_group_ids: vec![group.state.id],
+            remove_group_ids: vec![],
+        },
         NOW + 1000,
     )
     .await

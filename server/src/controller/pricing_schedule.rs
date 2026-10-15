@@ -34,7 +34,6 @@ struct ListQuery {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreateRequest {
-    name_key: String,
     name: String,
     description: Option<String>,
     effective_from: i64,
@@ -45,7 +44,6 @@ struct CreateRequest {
 #[serde(deny_unknown_fields)]
 struct UpdateRequest {
     expected_revision: i64,
-    name_key: String,
     name: String,
     description: Option<String>,
     archive: bool,
@@ -114,7 +112,6 @@ async fn create(
             .create_audited(
                 &actor,
                 CreatePricingScheduleInput {
-                    name_key: request.name_key,
                     name: request.name,
                     description: request.description,
                     effective_from: request.effective_from,
@@ -150,7 +147,6 @@ async fn update(
                 id,
                 UpdatePricingScheduleInput {
                     expected_revision: request.expected_revision,
-                    name_key: request.name_key,
                     name: request.name,
                     description: request.description,
                     archive: request.archive,
@@ -294,6 +290,21 @@ mod tests {
         })
     }
 
+    #[test]
+    fn schedule_commands_reject_retired_root_fields() {
+        let valid = json!({"name":"Shared","effective_from":1,"payload":payload()});
+        assert!(serde_json::from_value::<super::CreateRequest>(valid.clone()).is_ok());
+        for field in ["name_key", "current_version_id", "version_no"] {
+            let mut invalid = valid.clone();
+            invalid[field] = json!("retired");
+            assert!(serde_json::from_value::<super::CreateRequest>(invalid).is_err());
+        }
+        let mut update = json!({"expected_revision":0,"name":"Shared","archive":false});
+        assert!(serde_json::from_value::<super::UpdateRequest>(update.clone()).is_ok());
+        update["name_key"] = json!("retired");
+        assert!(serde_json::from_value::<super::UpdateRequest>(update).is_err());
+    }
+
     #[tokio::test]
     async fn manager_schedule_routes_create_preview_cancel_and_report_cas() {
         let db = crate::service::admin::model::audit_tests::current_database(
@@ -307,14 +318,18 @@ mod tests {
             Method::POST,
             "/pricing-schedule",
             Some(json!({
-                "name_key": "shared", "name": "Shared", "effective_from": effective,
+                "name": " Shared ", "effective_from": effective,
                 "payload": payload(),
             })),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{created}");
+        assert_eq!(created["data"]["name"], "Shared");
+        assert!(created["data"].get("name_key").is_none());
+        assert!(created["data"].get("current_version_id").is_none());
+        assert!(created["data"]["versions"][0].get("version_no").is_none());
         let id = created["data"]["id"].as_i64().unwrap();
-        let version_id = created["data"]["current_version_id"].as_i64().unwrap();
+        let version_id = created["data"]["versions"][0]["id"].as_i64().unwrap();
         let (status, _) = send(&state, Method::POST, "/pricing-schedule/", Some(json!({}))).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         let (status, listed) = send(
@@ -342,7 +357,7 @@ mod tests {
             Method::PUT,
             &format!("/pricing-schedule/{id}"),
             Some(json!({
-                "expected_revision": 5, "name_key": "shared", "name": "Wrong", "archive": false,
+                "expected_revision": 5, "name": "Wrong", "archive": false,
             })),
         )
         .await;

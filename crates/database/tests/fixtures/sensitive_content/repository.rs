@@ -244,6 +244,19 @@ pub async fn assert_summary(database: &TestDatabase) {
         failure_reason: None,
         rules: vec![],
     };
+    let no_hit = SensitiveContentSummaryV1::try_new(input.clone()).unwrap();
+    assert!(PreparedSensitiveContentSummaryV1::try_new(&no_hit).is_err());
+    let mut input = input;
+    input.status = EvaluationStatus::Evaluated;
+    input.candidates = 1;
+    input.rules = vec![cyder_domain::sensitive_content::RuleSummary {
+        rule_id: cyder_domain::sensitive_content::RuleId::Preset(
+            cyder_domain::sensitive_content::PresetId::PrivateKey,
+        ),
+        action: cyder_domain::sensitive_content::RuleAction::Replace,
+        candidates: 1,
+        replacements: 0,
+    }];
     let summary = SensitiveContentSummaryV1::try_new(input.clone()).unwrap();
     let prepared = PreparedSensitiveContentSummaryV1::try_new(&summary).unwrap();
     assert!(

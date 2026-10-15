@@ -17,7 +17,6 @@ use cyder_domain::channel::{
     CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, ChannelCredentialForm, ChannelType,
 };
 use cyder_domain::enums::ProviderApiKeyMode;
-use cyder_domain::provider::balance::ProviderBalanceQueryConfig;
 use cyder_domain::provider::{
     Provider, ProviderAggregate, ProviderCatalogAggregate, ProviderCredentialSummary, ProviderRoot,
     ProviderSummaryItem, ProviderVersion, ProviderVersionDraft,
@@ -25,8 +24,14 @@ use cyder_domain::provider::{
 
 mod versioned_repository;
 
+pub use credential_repository::{
+    NewProviderCredential, ProviderCredentialRepository, ProviderCredentialRepositoryError,
+    UpdateProviderCredentialMetadata,
+};
+
 pub use balance::{
-    ProviderBalanceCredentialTarget, ProviderBalanceQueryRepository, ProviderBalanceQueryTarget,
+    AvailableProviderBalanceCredential, ProviderBalanceCredentialTarget,
+    ProviderBalanceQueryRepository, ProviderBalanceQueryTarget,
 };
 
 pub use versioned_repository::{
@@ -64,7 +69,6 @@ pub(crate) struct ProviderDb {
     revision: i64,
     provider_key: String,
     name: String,
-    balance_query_config_json: Option<String>,
     is_enabled: bool,
     deleted_at: Option<i64>,
     created_at: i64,
@@ -97,7 +101,6 @@ impl ProviderDb {
             revision: self.revision,
             provider_key: self.provider_key,
             name: self.name,
-            balance_query_config: deserialize_balance_query_config(self.balance_query_config_json)?,
             is_enabled: self.is_enabled,
             deleted_at: self.deleted_at,
             created_at: self.created_at,
@@ -110,49 +113,6 @@ impl ProviderDb {
     }
 }
 
-pub(crate) fn deserialize_balance_query_config(
-    value: Option<String>,
-) -> DbResult<Option<ProviderBalanceQueryConfig>> {
-    value
-        .map(|json| {
-            let config =
-                serde_json::from_str::<ProviderBalanceQueryConfig>(&json).map_err(|_| {
-                    PersistenceError::DatabaseFatal(Some(
-                        "Persisted Provider balance query config is invalid".to_string(),
-                    ))
-                })?;
-            config.validate().map_err(|_| {
-                PersistenceError::DatabaseFatal(Some(
-                    "Persisted Provider balance query config is invalid".to_string(),
-                ))
-            })?;
-            Ok(config)
-        })
-        .transpose()
-}
-
-pub(crate) fn serialize_balance_query_config(
-    value: &Option<ProviderBalanceQueryConfig>,
-) -> DbResult<Option<String>> {
-    if let Some(config) = value {
-        config.validate().map_err(|_| {
-            PersistenceError::ParamInvalid(Some(
-                "Provider balance query config is invalid".to_string(),
-            ))
-        })?;
-    }
-    value
-        .as_ref()
-        .map(|config| {
-            serde_json::to_string(config).map_err(|_| {
-                PersistenceError::InternalServerError(Some(
-                    "Provider balance query config serialization failed".to_string(),
-                ))
-            })
-        })
-        .transpose()
-}
-
 mod _postgres_model {}
 mod _sqlite_model {}
 
@@ -163,8 +123,7 @@ macro_rules! provider_projection {
             provider::dsl::current_version_id,
             provider::dsl::revision,
             provider::dsl::provider_key,
-            provider_version::dsl::name,
-            provider::dsl::balance_query_config_json,
+            diesel::dsl::sql::<diesel::sql_types::Text>("provider.name"),
             provider_version::dsl::is_enabled,
             provider::dsl::deleted_at,
             provider::dsl::created_at,
@@ -183,8 +142,8 @@ pub struct StoredProviderApiKey {
     pub provider_id: i64,
     pub credential_form: ChannelCredentialForm,
     pub description: Option<String>,
-    pub key_prefix: String,
-    pub key_last4: String,
+    pub key_mask: String,
+    pub revision: i64,
     pub secret_ciphertext: Option<Vec<u8>>,
     pub secret_nonce: Option<Vec<u8>>,
     pub secret_format_version: Option<i32>,
@@ -201,8 +160,12 @@ pub struct ProviderApiKeySelection {
     pub id: i64,
     pub provider_id: i64,
     pub credential_form: ChannelCredentialForm,
-    pub key_prefix: String,
-    pub key_last4: String,
+    pub key_mask: String,
+    pub revision: i64,
+    pub description: Option<String>,
+    pub is_enabled: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
     pub secret: StoredSecretEnvelope,
 }
 
@@ -212,8 +175,8 @@ impl std::fmt::Debug for ProviderApiKeySelection {
             .debug_struct("ProviderApiKeySelection")
             .field("id", &self.id)
             .field("provider_id", &self.provider_id)
-            .field("key_prefix", &self.key_prefix)
-            .field("key_last4", &self.key_last4)
+            .field("key_mask", &self.key_mask)
+            .field("revision", &self.revision)
             .field("secret_material", &"<redacted>")
             .finish()
     }
@@ -226,8 +189,8 @@ impl std::fmt::Debug for StoredProviderApiKey {
             .field("id", &self.id)
             .field("provider_id", &self.provider_id)
             .field("description", &self.description)
-            .field("key_prefix", &self.key_prefix)
-            .field("key_last4", &self.key_last4)
+            .field("key_mask", &self.key_mask)
+            .field("revision", &self.revision)
             .field("secret_material", &"<redacted>")
             .field("deleted_at", &self.deleted_at)
             .field("is_enabled", &self.is_enabled)
@@ -250,33 +213,15 @@ impl StoredProviderApiKey {
     }
 }
 
-#[derive(Clone)]
-pub struct NewProviderApiKey {
-    pub id: i64,
-    pub provider_id: i64,
-    pub credential_form: ChannelCredentialForm,
-    pub description: Option<String>,
-    pub key_prefix: String,
-    pub key_last4: String,
-    pub encrypted_secret: StoredSecretEnvelope,
-    pub secret_hmac: String,
-    pub is_enabled: bool,
-    pub created_at: i64,
-    pub updated_at: i64,
-}
-
-#[derive(Clone)]
-pub struct UpdateProviderApiKeyMetadata {
-    pub description: Option<String>,
-    pub is_enabled: bool,
-}
+pub type NewProviderApiKey = NewProviderCredential;
+pub type UpdateProviderApiKeyMetadata = UpdateProviderCredentialMetadata;
 
 type StoredProviderApiKeyTuple = (
     i64,
     i64,
     Option<String>,
     String,
-    String,
+    i64,
     Option<Vec<u8>>,
     Option<Vec<u8>>,
     Option<i32>,
@@ -289,45 +234,22 @@ type StoredProviderApiKeyTuple = (
     DbChannelCredentialForm,
 );
 
-type ProviderApiKeySummaryTuple = (
-    i64,
-    i64,
-    Option<String>,
-    String,
-    String,
-    bool,
-    i64,
-    i64,
-    DbChannelCredentialForm,
-);
 type ProviderApiKeySelectionTuple = (
     i64,
     i64,
     String,
-    String,
+    i64,
     Option<Vec<u8>>,
     Option<Vec<u8>>,
     Option<i32>,
     Option<String>,
     Option<String>,
     DbChannelCredentialForm,
+    Option<String>,
+    bool,
+    i64,
+    i64,
 );
-
-fn provider_api_key_summary_from_tuple(
-    row: ProviderApiKeySummaryTuple,
-) -> ProviderCredentialSummary {
-    ProviderCredentialSummary {
-        id: row.0,
-        provider_id: row.1,
-        credential_form: row.8.into(),
-        description: row.2,
-        key_prefix: row.3,
-        key_last4: row.4,
-        is_enabled: row.5,
-        created_at: row.6,
-        updated_at: row.7,
-    }
-}
 
 fn stored_provider_api_key_from_tuple(row: StoredProviderApiKeyTuple) -> StoredProviderApiKey {
     StoredProviderApiKey {
@@ -335,8 +257,8 @@ fn stored_provider_api_key_from_tuple(row: StoredProviderApiKeyTuple) -> StoredP
         provider_id: row.1,
         credential_form: row.14.into(),
         description: row.2,
-        key_prefix: row.3,
-        key_last4: row.4,
+        key_mask: row.3,
+        revision: row.4,
         secret_ciphertext: row.5,
         secret_nonce: row.6,
         secret_format_version: row.7,
@@ -372,8 +294,8 @@ macro_rules! stored_provider_key_columns {
             provider_credential::dsl::id,
             provider_credential::dsl::provider_id,
             provider_credential::dsl::description,
-            provider_credential::dsl::key_prefix,
-            provider_credential::dsl::key_last4,
+            diesel::dsl::sql::<diesel::sql_types::Text>("provider_credential.key_mask"),
+            diesel::dsl::sql::<diesel::sql_types::BigInt>("provider_credential.revision"),
             provider_credential::dsl::secret_ciphertext,
             provider_credential::dsl::secret_nonce,
             provider_credential::dsl::secret_format_version,
@@ -400,8 +322,7 @@ pub struct BootstrapProviderInput {
     pub credential_selection_mode: ProviderApiKeyMode,
     pub credential_id: i64,
     pub credential_description: Option<String>,
-    pub key_prefix: String,
-    pub key_last4: String,
+    pub key_mask: String,
     pub encrypted_secret: StoredSecretEnvelope,
     pub secret_hmac: String,
 }
@@ -469,6 +390,18 @@ impl From<diesel::result::Error> for ProviderDeleteError {
 }
 
 macro_rules! provider_async_transaction {
+    ($connection:ident as $conn:ident, no_models, $block:block) => {{
+        match $connection {
+            crate::runtime::RuntimeConnection::Postgres($conn) => {
+                use diesel_async::AsyncConnection;
+                $conn.transaction(async move |$conn| $block).await
+            }
+            crate::runtime::RuntimeConnection::Sqlite($conn) => {
+                use diesel_async::AsyncConnection;
+                $conn.transaction(async move |$conn| $block).await
+            }
+        }
+    }};
     ($connection:ident as $conn:ident, $block:block) => {{
         match $connection {
             crate::runtime::RuntimeConnection::Postgres($conn) => {
@@ -486,6 +419,8 @@ macro_rules! provider_async_transaction {
         }
     }};
 }
+
+mod credential_repository;
 
 fn map_provider_versioned_error(error: ProviderVersionedRepositoryError) -> PersistenceError {
     match error {
@@ -508,8 +443,7 @@ fn aggregate_projection(aggregate: ProviderCatalogAggregate) -> ProviderAggregat
             current_version_id: aggregate.root.current_version_id,
             revision: aggregate.root.revision,
             provider_key: aggregate.root.provider_key,
-            name: aggregate.current.name,
-            balance_query_config: aggregate.root.balance_query_config,
+            name: aggregate.root.name,
             is_enabled: aggregate.current.is_enabled,
             deleted_at: aggregate.root.deleted_at,
             created_at: aggregate.root.created_at,
@@ -534,9 +468,14 @@ impl ProviderRepository {
                     async_db_execute!(connection as conn, {
                         let row = diesel_async::RunQueryDsl::first::<ProviderDb>(
                             provider::table
-                                .inner_join(provider_version::table.on(
-                                    provider_version::dsl::id.eq(provider::dsl::current_version_id),
-                                ))
+                                .inner_join(
+                                    provider_version::table.on(provider_version::dsl::id
+                                        .eq(provider::dsl::current_version_id)
+                                        .and(
+                                            provider_version::dsl::provider_id
+                                                .eq(provider::dsl::id),
+                                        )),
+                                )
                                 .filter(provider::dsl::provider_key.eq(&provider_key_val))
                                 .filter(provider::dsl::deleted_at.is_null())
                                 .select(provider_projection!()),
@@ -564,9 +503,14 @@ impl ProviderRepository {
                     async_db_execute!(connection as conn, {
                         let row = diesel_async::RunQueryDsl::first::<ProviderDb>(
                             provider::table
-                                .inner_join(provider_version::table.on(
-                                    provider_version::dsl::id.eq(provider::dsl::current_version_id),
-                                ))
+                                .inner_join(
+                                    provider_version::table.on(provider_version::dsl::id
+                                        .eq(provider::dsl::current_version_id)
+                                        .and(
+                                            provider_version::dsl::provider_id
+                                                .eq(provider::dsl::id),
+                                        )),
+                                )
                                 .filter(provider::dsl::id.eq(target_id_value))
                                 .filter(provider::dsl::deleted_at.is_null())
                                 .select(provider_projection!()),
@@ -593,9 +537,14 @@ impl ProviderRepository {
                     async_db_execute!(connection as conn, {
                         diesel_async::RunQueryDsl::load::<ProviderDb>(
                             provider::table
-                                .inner_join(provider_version::table.on(
-                                    provider_version::dsl::id.eq(provider::dsl::current_version_id),
-                                ))
+                                .inner_join(
+                                    provider_version::table.on(provider_version::dsl::id
+                                        .eq(provider::dsl::current_version_id)
+                                        .and(
+                                            provider_version::dsl::provider_id
+                                                .eq(provider::dsl::id),
+                                        )),
+                                )
                                 .filter(provider::dsl::deleted_at.is_null())
                                 .order(provider::dsl::created_at.desc())
                                 .select(provider_projection!()),
@@ -678,8 +627,7 @@ impl ProviderRepository {
                 id: input.id,
                 current_version_id: input.id,
                 provider_key: input.provider_key.clone(),
-                current_name: input.name.clone(),
-                balance_query_config: None,
+                name: input.name.clone(),
                 revision: 0,
                 deleted_at: None,
                 created_at: input.created_at,
@@ -688,8 +636,6 @@ impl ProviderRepository {
             current: ProviderVersion {
                 id: input.id,
                 provider_id: input.id,
-                version_no: 1,
-                name: input.name.clone(),
                 is_enabled: input.is_enabled,
                 credential_selection_mode: input.credential_selection_mode.clone(),
                 channel_type: input.channel_type,
@@ -729,7 +675,7 @@ impl ProviderRepository {
                 name: update_data
                     .name
                     .clone()
-                    .unwrap_or_else(|| current.current.name.clone()),
+                    .unwrap_or_else(|| current.root.name.clone()),
                 is_enabled: update_data.is_enabled.unwrap_or(current.current.is_enabled),
                 credential_selection_mode: update_data
                     .credential_selection_mode
@@ -739,7 +685,6 @@ impl ProviderRepository {
                 config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
                 channel_config,
             },
-            current.root.balance_query_config.clone(),
         )
         .await
         .map_err(map_provider_versioned_error)?;
@@ -785,10 +730,8 @@ impl ProviderRepository {
                 ))
             })?;
         if input.credential_id <= 0
-            || input.key_prefix.is_empty()
-            || input.key_prefix.chars().count() > 64
-            || input.key_last4.is_empty()
-            || input.key_last4.chars().count() > 4
+            || input.key_mask.is_empty()
+            || input.key_mask.chars().count() > 128
             || input
                 .credential_description
                 .as_ref()
@@ -806,8 +749,7 @@ impl ProviderRepository {
                 id: input.provider_id,
                 current_version_id: input.provider_id,
                 provider_key: input.provider_key.clone(),
-                current_name: input.name.clone(),
-                balance_query_config: None,
+                name: input.name.clone(),
                 revision: 0,
                 deleted_at: None,
                 created_at: current_time,
@@ -816,8 +758,6 @@ impl ProviderRepository {
             current: ProviderVersion {
                 id: input.provider_id,
                 provider_id: input.provider_id,
-                version_no: 1,
-                name: input.name.clone(),
                 is_enabled: true,
                 credential_selection_mode: input.credential_selection_mode.clone(),
                 channel_type: input.channel_type,
@@ -849,8 +789,8 @@ impl ProviderRepository {
                 provider_id: input.provider_id,
                 credential_form: input.credential_form,
                 description: input.credential_description.clone(),
-                key_prefix: input.key_prefix.clone(),
-                key_last4: input.key_last4.clone(),
+                key_mask: input.key_mask.clone(),
+                revision: 1,
                 is_enabled: true,
                 created_at: current_time,
                 updated_at: current_time,
@@ -860,72 +800,25 @@ impl ProviderRepository {
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     provider_async_transaction!(connection as conn, {
-                        let provider_root = &provider_aggregate.root;
+                        versioned_repository::insert_provider_root!(conn, &provider_aggregate.root)?;
+                        versioned_repository::insert_provider_version!(conn, &provider_aggregate.current)?;
                         diesel_async::RunQueryDsl::execute(
-                            diesel::insert_into(provider::table).values((
-                                provider::dsl::id.eq(provider_root.id),
-                                provider::dsl::current_version_id
-                                    .eq(provider_root.current_version_id),
-                                provider::dsl::provider_key.eq(&provider_root.provider_key),
-                                provider::dsl::current_name.eq(&provider_root.current_name),
-                                provider::dsl::balance_query_config_json.eq(None::<String>),
-                                provider::dsl::revision.eq(provider_root.revision),
-                                provider::dsl::deleted_at.eq(provider_root.deleted_at),
-                                provider::dsl::created_at.eq(provider_root.created_at),
-                                provider::dsl::updated_at.eq(provider_root.updated_at),
-                            )),
-                            &mut *conn,
-                        )
-                        .await
-                        .map_err(PersistenceError::from)?;
-                        let provider_version = &provider_aggregate.current;
-                        diesel_async::RunQueryDsl::execute(
-                            diesel::insert_into(provider_version::table).values((
-                                provider_version::dsl::id.eq(provider_version.id),
-                                provider_version::dsl::provider_id.eq(provider_version.provider_id),
-                                provider_version::dsl::version_no.eq(provider_version.version_no),
-                                provider_version::dsl::name.eq(&provider_version.name),
-                                provider_version::dsl::is_enabled.eq(provider_version.is_enabled),
-                                provider_version::dsl::credential_selection_mode.eq(
-                                    DbProviderApiKeyMode::from(
-                                        provider_version.credential_selection_mode.clone(),
-                                    ),
-                                ),
-                                provider_version::dsl::channel_type
-                                    .eq(DbChannelType::from(provider_version.channel_type)),
-                                provider_version::dsl::config_structure_version
-                                    .eq(config_structure_version),
-                                provider_version::dsl::config_json.eq(&config_json),
-                                provider_version::dsl::created_at.eq(provider_version.created_at),
-                            )),
-                            &mut *conn,
-                        )
-                        .await
-                        .map_err(PersistenceError::from)?;
-                        diesel_async::RunQueryDsl::execute(
-                            diesel::insert_into(provider_credential::table).values((
-                                provider_credential::dsl::id.eq(input.credential_id),
-                                provider_credential::dsl::credential_form
-                                    .eq(DbChannelCredentialForm::from(input.credential_form)),
-                                provider_credential::dsl::provider_id.eq(input.provider_id),
-                                provider_credential::dsl::description
-                                    .eq(&input.credential_description),
-                                provider_credential::dsl::key_prefix.eq(&input.key_prefix),
-                                provider_credential::dsl::key_last4.eq(&input.key_last4),
-                                provider_credential::dsl::secret_ciphertext
-                                    .eq(input.encrypted_secret.ciphertext()),
-                                provider_credential::dsl::secret_nonce
-                                    .eq(input.encrypted_secret.nonce()),
-                                provider_credential::dsl::secret_format_version
-                                    .eq(input.encrypted_secret.format_version()),
-                                provider_credential::dsl::secret_key_fingerprint
-                                    .eq(input.encrypted_secret.key_fingerprint()),
-                                provider_credential::dsl::secret_hmac.eq(&input.secret_hmac),
-                                provider_credential::dsl::is_enabled.eq(true),
-                                provider_credential::dsl::deleted_at.eq(None::<i64>),
-                                provider_credential::dsl::created_at.eq(current_time),
-                                provider_credential::dsl::updated_at.eq(current_time),
-                            )),
+                            diesel::sql_query("INSERT INTO provider_credential(id,credential_form,provider_id,description,key_mask,revision,secret_ciphertext,secret_nonce,secret_format_version,secret_key_fingerprint,secret_hmac,is_enabled,deleted_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)")
+.bind::<diesel::sql_types::BigInt,_>(input.credential_id)
+.bind::<diesel::sql_types::Text,_>(DbChannelCredentialForm::from(input.credential_form))
+.bind::<diesel::sql_types::BigInt,_>(input.provider_id)
+.bind::<diesel::sql_types::Nullable<diesel::sql_types::Text>,_>(&input.credential_description)
+.bind::<diesel::sql_types::Text,_>(&input.key_mask)
+.bind::<diesel::sql_types::BigInt,_>(1_i64)
+.bind::<diesel::sql_types::Nullable<diesel::sql_types::Binary>,_>(input.encrypted_secret.ciphertext())
+.bind::<diesel::sql_types::Nullable<diesel::sql_types::Binary>,_>(input.encrypted_secret.nonce())
+.bind::<diesel::sql_types::Nullable<diesel::sql_types::Integer>,_>(input.encrypted_secret.format_version())
+.bind::<diesel::sql_types::Nullable<diesel::sql_types::Text>,_>(input.encrypted_secret.key_fingerprint())
+.bind::<diesel::sql_types::Nullable<diesel::sql_types::Text>,_>(&input.secret_hmac)
+.bind::<diesel::sql_types::Bool,_>(true)
+.bind::<diesel::sql_types::Nullable<diesel::sql_types::BigInt>,_>(None::<i64>)
+.bind::<diesel::sql_types::BigInt,_>(current_time)
+.bind::<diesel::sql_types::BigInt,_>(current_time),
                             &mut *conn,
                         )
                         .await
@@ -983,6 +876,11 @@ impl ProviderRepository {
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     provider_async_transaction!(connection as conn, {
+                        let owner = diesel_async::RunQueryDsl::execute(
+                            diesel::sql_query("UPDATE provider SET revision=revision WHERE id=$1 AND deleted_at IS NULL")
+                                .bind::<diesel::sql_types::BigInt,_>(target_id_value), &mut *conn,
+                        ).await.map_err(PersistenceError::from)?;
+                        if owner != 1 { return Ok(ProviderDeleteResult { updated: 0, affected_models: Vec::new(), affected_rate_card_ids: Vec::new() }); }
                         let affected_models =
                             diesel_async::RunQueryDsl::load::<(i64, String)>(
                                 model::table
@@ -1099,28 +997,31 @@ impl ProviderRepository {
                             .await
                             .map_err(PersistenceError::from)?;
                         }
+                        // Lock the live set before reading business revisions. Credential insertion
+                        // holds the Provider owner lock, so this set cannot grow during deletion.
                         diesel_async::RunQueryDsl::execute(
-                            diesel::update(
-                                provider_credential::table
-                                    .filter(
-                                        provider_credential::dsl::provider_id.eq(target_id_value),
-                                    )
-                                    .filter(provider_credential::dsl::deleted_at.is_null()),
-                            )
-                            .set((
-                                provider_credential::dsl::deleted_at.eq(now),
-                                provider_credential::dsl::is_enabled.eq(false),
-                                provider_credential::dsl::secret_ciphertext.eq(None::<Vec<u8>>),
-                                provider_credential::dsl::secret_nonce.eq(None::<Vec<u8>>),
-                                provider_credential::dsl::secret_format_version.eq(None::<i32>),
-                                provider_credential::dsl::secret_key_fingerprint.eq(None::<String>),
-                                provider_credential::dsl::secret_hmac.eq(None::<String>),
-                                provider_credential::dsl::updated_at.eq(now),
-                            )),
-                            &mut *conn,
-                        )
-                        .await
-                        .map_err(PersistenceError::from)?;
+                            diesel::sql_query("UPDATE provider_credential SET revision=revision WHERE provider_id=$1 AND deleted_at IS NULL")
+                                .bind::<diesel::sql_types::BigInt,_>(target_id_value), &mut *conn,
+                        ).await.map_err(PersistenceError::from)?;
+                        let credentials = diesel_async::RunQueryDsl::load::<(i64,i64,i64)>(
+                            provider_credential::table
+                                .filter(provider_credential::dsl::provider_id.eq(target_id_value))
+                                .filter(provider_credential::dsl::deleted_at.is_null())
+                                .select((provider_credential::dsl::id, diesel::dsl::sql::<diesel::sql_types::BigInt>("provider_credential.revision"), provider_credential::dsl::updated_at))
+                                .order(provider_credential::dsl::id.asc()), &mut *conn,
+                        ).await.map_err(PersistenceError::from)?;
+                        for (credential_id, revision, updated_at) in credentials {
+                            let next_revision = revision.checked_add(1).ok_or_else(|| PersistenceError::ParamInvalid(Some("Provider credential revision overflow".into())))?;
+                            if now < updated_at { return Err(PersistenceError::ParamInvalid(Some("Provider credential time moved backwards".into())).into()); }
+                            let next_time = now.max(updated_at.checked_add(1).ok_or_else(|| PersistenceError::ParamInvalid(Some("Provider credential time overflow".into())))?);
+                            let changed = diesel_async::RunQueryDsl::execute(
+                                diesel::sql_query("UPDATE provider_credential SET revision=$1,updated_at=$2,deleted_at=$2,is_enabled=FALSE,secret_ciphertext=NULL,secret_nonce=NULL,secret_format_version=NULL,secret_key_fingerprint=NULL,secret_hmac=NULL WHERE id=$3 AND provider_id=$4 AND revision=$5 AND deleted_at IS NULL")
+                                    .bind::<diesel::sql_types::BigInt,_>(next_revision).bind::<diesel::sql_types::BigInt,_>(next_time)
+                                    .bind::<diesel::sql_types::BigInt,_>(credential_id).bind::<diesel::sql_types::BigInt,_>(target_id_value)
+                                    .bind::<diesel::sql_types::BigInt,_>(revision), &mut *conn,
+                            ).await.map_err(PersistenceError::from)?;
+                            if changed != 1 { return Err(PersistenceError::InternalServerError(Some("Provider credential changed after deletion lock".into())).into()); }
+                        }
                         diesel_async::RunQueryDsl::execute(
                             diesel::update(
                                 request_patch_variant::table
@@ -1183,8 +1084,12 @@ fn provider_api_key_selection_from_row(
         id: row.0,
         provider_id: row.1,
         credential_form: row.9.into(),
-        key_prefix: row.2,
-        key_last4: row.3,
+        key_mask: row.2,
+        revision: row.3,
+        description: row.10,
+        is_enabled: row.11,
+        created_at: row.12,
+        updated_at: row.13,
         secret: stored.into_parts().0,
     })
 }

@@ -131,6 +131,41 @@ impl UserGroup {
     }
 }
 
+/// An incremental current membership command, with no authorization version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MembershipDelta {
+    pub add_group_ids: Vec<i64>,
+    pub remove_group_ids: Vec<i64>,
+}
+
+impl MembershipDelta {
+    pub fn validate(&self) -> Result<(), UserGroupError> {
+        if self
+            .add_group_ids
+            .iter()
+            .chain(&self.remove_group_ids)
+            .any(|id| *id <= 0)
+        {
+            return Err(UserGroupError::InvalidId);
+        }
+        let add: HashSet<_> = self.add_group_ids.iter().collect();
+        if self.remove_group_ids.iter().any(|id| add.contains(id)) {
+            return Err(UserGroupError::OverlappingMembershipDelta);
+        }
+        Ok(())
+    }
+    pub fn apply_to(&self, current: &[i64]) -> Result<Vec<i64>, UserGroupError> {
+        self.validate()?;
+        let mut result: std::collections::BTreeSet<i64> = current.iter().copied().collect();
+        for id in &self.remove_group_ids {
+            result.remove(id);
+        }
+        result.extend(self.add_group_ids.iter().copied());
+        Ok(result.into_iter().collect())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct UserGroupMember {
     pub user_id: i64,
@@ -143,33 +178,6 @@ impl UserGroupMember {
             return Err(UserGroupError::InvalidId);
         }
         Ok(Self { user_id, group_id })
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UserModelAccessPolicy {
-    pub default_group_id: Option<i64>,
-    pub access_revision: i64,
-    pub updated_at: i64,
-}
-
-impl UserModelAccessPolicy {
-    pub fn validate(&self) -> Result<(), UserGroupError> {
-        if self.default_group_id.is_some_and(|id| id <= 0) {
-            return Err(UserGroupError::InvalidId);
-        }
-        if self.access_revision < 0 || self.updated_at < 0 {
-            return Err(UserGroupError::InvalidState);
-        }
-        Ok(())
-    }
-
-    pub fn effective_default_group_id(&self, groups: &[UserGroup]) -> Option<i64> {
-        let id = self.default_group_id?;
-        groups
-            .iter()
-            .any(|group| group.state.id == id && group.state.is_active())
-            .then_some(id)
     }
 }
 
@@ -336,6 +344,8 @@ pub enum UserGroupError {
     InvalidState,
     #[error("User group has a duplicate effect and model target")]
     DuplicateRule,
+    #[error("membership additions and removals overlap")]
+    OverlappingMembershipDelta,
 }
 
 #[cfg(test)]

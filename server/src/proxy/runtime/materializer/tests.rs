@@ -113,8 +113,12 @@ async fn cliproxyapi_materialization_keeps_the_selected_path_stream_mode_and_bea
                 id: 730,
                 provider_id: provider.id,
                 credential_form: ChannelCredentialForm::ApiKey,
-                key_prefix: "sk-test".into(),
-                key_last4: "test".into(),
+                key_mask: "sk-test****test".to_string(),
+                revision: 1,
+                description: None,
+                is_enabled: true,
+                created_at: 1,
+                updated_at: 1,
                 secret_ciphertext: vec![1],
                 secret_nonce: vec![2],
                 secret_format_version: 1,
@@ -182,4 +186,90 @@ async fn cliproxyapi_materialization_keeps_the_selected_path_stream_mode_and_bea
         }
     }
     assert_eq!(cells, 8);
+}
+
+#[tokio::test]
+async fn image_counts_and_specs_survive_materialization_without_inventing_input_token_totals() {
+    use crate::service::{
+        cache::types::CacheProviderKey,
+        channel_planner::{ChannelPlanningInput, plan_channel_api},
+    };
+    use cyder_domain::{channel::ChannelCredentialForm, enums::RequestOperation};
+    use cyder_transform::images::ImagesOperation;
+    use std::sync::Arc;
+    for count in [1, 4] {
+        let provider = cliproxyapi_provider();
+        let mut model = cliproxyapi_model();
+        model.capabilities = vec!["IMAGE_GENERATION".into()];
+        let credentials = vec![CacheProviderKey {
+            id: 730,
+            provider_id: provider.id,
+            credential_form: ChannelCredentialForm::ApiKey,
+            key_mask: "sk-test****test".into(),
+            revision: 1,
+            description: None,
+            is_enabled: true,
+            created_at: 1,
+            updated_at: 1,
+            secret_ciphertext: vec![1],
+            secret_nonce: vec![2],
+            secret_format_version: 1,
+            secret_key_fingerprint: "f".repeat(64),
+        }];
+        let body = serde_json::json!({"model":"public-model","prompt":"synthetic image","n":count,"size":"1024x1024"});
+        let transform =
+            cyder_transform::TransformContext::new(Arc::new(cyder_domain::id::IdGenerator::new(0)));
+        let plan = plan_channel_api(ChannelPlanningInput {
+            provider: &provider,
+            model: &model,
+            credentials: &credentials,
+            request_patch_variants: &[],
+            requested_patch_suffix: None,
+            downstream_protocol: DownstreamProtocol::Openai,
+            operation: RequestOperation::ImageGeneration,
+            request_body: Some(&body),
+            upstream_model: "upstream-model",
+            is_stream: false,
+            transform_context: &transform,
+        })
+        .unwrap();
+        let target = ExecutionTarget::for_materializer_test(
+            provider,
+            model,
+            DownstreamProtocol::Openai,
+            plan,
+        );
+        let request = ImagesRequest::parse_json(
+            ImagesOperation::Generation,
+            &serde_json::to_vec(&body).unwrap(),
+        )
+        .unwrap();
+        let result =
+            materialize_images_request(&target, &request, &[], &HeaderMap::new(), 1_000_000)
+                .await
+                .unwrap();
+        let upstream: Value = serde_json::from_slice(&result.final_body).unwrap();
+        assert_eq!(upstream["n"], count);
+        assert_eq!(upstream["size"], "1024x1024");
+        assert_eq!(result.known_price_facts.len(), 1);
+        let fact = &result.known_price_facts[0];
+        assert_eq!(
+            fact.selector,
+            PriceSelectorV2::Usage {
+                key: IMAGE_OUTPUT_FINAL
+            }
+        );
+        assert_eq!(fact.tier_basis_quantity, None);
+        assert_eq!(
+            fact.image_spec
+                .as_ref()
+                .unwrap()
+                .width
+                .as_ref()
+                .unwrap()
+                .value,
+            1024
+        );
+        assert_eq!(result.input_image_count, 0);
+    }
 }

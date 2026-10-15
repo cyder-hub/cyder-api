@@ -70,7 +70,7 @@ async function chooseCredentialProvider(value: unknown) {
     const items = await getProviderCredentials(credentialProvider.value, request.signal); if (!current(request)) return;
     credentials.value = items;
     const provider = props.providers.find(item => String(item.id) === credentialProvider.value);
-    for (const item of items) knownCredentials.set(String(item.id), `${provider?.name ?? t("operationsSettings.unavailableTarget")} · ${item.description || `${item.key_prefix}••••${item.key_last4}`}`);
+    for (const item of items) knownCredentials.set(String(item.id), `${provider?.name ?? t("operationsSettings.unavailableTarget")} · ${item.description || item.key_mask}`);
   } catch { if (current(request)) credentialFailed.value = true; }
   finally { if (current(request)) credentialLoading.value = false; }
 }

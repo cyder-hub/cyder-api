@@ -10,7 +10,7 @@ use cyder_database::{
     error::PersistenceError,
     pricing_schedule::{PricingSchedulePersistenceError, PricingScheduleRepository},
 };
-use cyder_domain::cost::pricing_schedule::PricingScheduleAggregateV1;
+use cyder_domain::cost::pricing_schedule::v2::PricingScheduleAggregateV2;
 use thiserror::Error;
 
 use super::CatalogService;
@@ -18,7 +18,7 @@ use super::CatalogService;
 #[derive(Clone)]
 pub(super) enum ScheduleCacheState {
     Empty,
-    Ready(Arc<PricingScheduleAggregateV1>),
+    Ready(Arc<PricingScheduleAggregateV2>),
     Mutating,
     Stale,
 }
@@ -142,7 +142,7 @@ impl CatalogService {
         &self,
         schedule_id: i64,
         now: i64,
-    ) -> Result<(Arc<PricingScheduleAggregateV1>, u64), PricingScheduleCatalogError> {
+    ) -> Result<(Arc<PricingScheduleAggregateV2>, u64), PricingScheduleCatalogError> {
         let snapshot = {
             let states = self.pricing_schedule_runtime.lock().await;
             match states.get(&schedule_id) {
@@ -329,10 +329,13 @@ mod tests {
     use std::sync::Arc;
 
     use cyder_database::{TestDatabase, pricing_schedule::PricingScheduleRepository};
+    use cyder_domain::cost::pricing_schedule::v2::{
+        PricingScheduleAggregateV2, PricingScheduleRootV2, PricingScheduleVersionPlanV2,
+        PricingScheduleVersionV2,
+    };
     use cyder_domain::cost::pricing_schedule::{
-        BaseDayKindV1, BaseRuleV1, MinuteIntervalV1, PricingScheduleAggregateV1,
-        PricingSchedulePayloadV1, PricingScheduleRootV1, PricingScheduleVersionPlanV1,
-        PricingScheduleVersionV1, ValidatedPricingScheduleV1,
+        BaseDayKindV1, BaseRuleV1, MinuteIntervalV1, PricingSchedulePayloadV1,
+        ValidatedPricingScheduleV1,
     };
 
     use super::{CatalogService, PricingScheduleCatalogError, ScheduleLoadGate};
@@ -356,26 +359,27 @@ mod tests {
     }
 
     async fn seeded() -> (TestDatabase, Arc<CatalogService>) {
-        let db = TestDatabase::new_sqlite_default("pricing-schedule-fence.sqlite").await;
+        let db = TestDatabase::new_sqlite_phase1_for_test(
+            "pricing-schedule-fence.sqlite",
+            1_700_000_000_000,
+        )
+        .await;
         let value = payload();
         PricingScheduleRepository::insert_with_initial_version(
             &db.runtime(),
-            PricingScheduleAggregateV1 {
-                root: PricingScheduleRootV1 {
+            PricingScheduleAggregateV2 {
+                root: PricingScheduleRootV2 {
                     id: 100,
-                    name_key: "schedule".into(),
                     name: "Schedule".into(),
                     description: None,
-                    current_version_id: Some(101),
                     revision: 0,
                     created_at: 1,
                     updated_at: 1,
                     archived_at: None,
                 },
-                versions: vec![PricingScheduleVersionV1 {
+                versions: vec![PricingScheduleVersionV2 {
                     id: 101,
                     schedule_id: 100,
-                    version_no: 1,
                     effective_from: 20,
                     created_at: 1,
                     cancelled_at: None,
@@ -501,8 +505,8 @@ mod tests {
             .unwrap();
         let fence = catalog.begin_pricing_schedule_mutation(100).await;
         let valid_plan = original.plan_version(0, 102, 30, payload(), 21).unwrap();
-        let PricingScheduleVersionPlanV1::Create { version, .. } = valid_plan.clone();
-        let stale_plan = PricingScheduleVersionPlanV1::Create {
+        let PricingScheduleVersionPlanV2::Create { version, .. } = valid_plan.clone();
+        let stale_plan = PricingScheduleVersionPlanV2::Create {
             expected_revision: 1,
             new_revision: 2,
             version,

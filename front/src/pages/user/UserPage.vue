@@ -40,7 +40,7 @@ const page = ref(0);
 const data = ref<UserPage>({ items: [], total: 0 });
 const loading = ref(true);
 const error = ref<string | null>(null);
-const searchMode = ref<"name" | "prefix" | "last4">("name");
+const searchMode = ref<"name" | "mask">("name");
 const searchTerm = ref("");
 const appliedTerm = ref("");
 const createOpen = ref(false);
@@ -157,8 +157,7 @@ onMounted(async () => {
         <div class="w-full sm:w-48"><Label for="user-search-mode">{{ t("userPage.searchBy") }}</Label>
           <Select v-model="searchMode"><SelectTrigger id="user-search-mode" class="mt-1 w-full"><SelectValue /></SelectTrigger><SelectContent>
             <SelectItem value="name">{{ t("userPage.searchName") }}</SelectItem>
-            <SelectItem value="prefix">{{ t("userPage.searchPrefix") }}</SelectItem>
-            <SelectItem value="last4">{{ t("userPage.searchLast4") }}</SelectItem>
+            <SelectItem value="mask">{{ t("userPage.searchMask") }}</SelectItem>
           </SelectContent></Select>
         </div>
         <div class="flex-1"><Label for="user-search">{{ t("userPage.searchTerm") }}</Label><Input id="user-search" v-model="searchTerm" class="mt-1" /></div>

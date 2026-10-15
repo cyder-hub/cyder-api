@@ -373,6 +373,45 @@ impl ProcessMetrics {
             diagnostic_events,
         );
     }
+    pub(crate) fn record_terminal_graph_v21(
+        &self,
+        envelope: &cyder_domain::request_evidence::v21::EvidenceEnvelopeV21,
+        diagnostic_events: &[DiagnosticEventV5],
+    ) {
+        let cost = envelope.cost_fact();
+        let no_wallet = cost.is_some_and(|fact| {
+            fact.components()
+                .iter()
+                .all(|component| !component.accounting_mode().requires_wallet())
+        });
+        self.record_best_effort(RecordingComponent::Usage, |inner| {
+            record_usage_fact_for_policy(inner, envelope.usage_fact(), no_wallet);
+        });
+        if let Some(cost) = cost {
+            self.record_best_effort(RecordingComponent::Cost, |inner| {
+                record_cost_parts(
+                    inner,
+                    cost.components()
+                        .iter()
+                        .any(|component| !component.accounting_mode().requires_wallet()),
+                    cost.components()
+                        .iter()
+                        .any(|component| component.accounting_mode().requires_wallet()),
+                    cost.status(),
+                    cost.original_currency_subtotals(),
+                );
+            });
+        }
+        self.record_diagnostic_metrics(
+            envelope.request_record().downstream_protocol,
+            envelope
+                .request_record()
+                .execution
+                .as_ref()
+                .map(|execution| execution.request_contract.wire_protocol()),
+            diagnostic_events,
+        );
+    }
 
     fn record_diagnostic_metrics(
         &self,

@@ -1,6 +1,6 @@
 //! Finite measurements over the exact task-1 fixture. This is not a capacity gate.
 use super::{REMOVED, fixture};
-use cyder_database::{TestDatabase, runtime::observation::*, statistics::*};
+use cyder_database::{TestDatabase, runtime::observation::*, source27_statistics::*};
 use cyder_domain::statistics::{
     StatisticsRange, StatisticsTimezone, comparison::OperationsComparisonPlan, operations::*,
 };
@@ -70,7 +70,7 @@ pub fn writer_delta(before: &Graph, after: &Graph) -> Value {
 
 pub async fn measure_reads(
     database: &TestDatabase,
-    sources: &[cyder_database::statistics::facts::FactSnapshot],
+    sources: &[cyder_database::source27_statistics::facts::FactSnapshot],
     terminal: Value,
 ) {
     let facts = retained(fixture::login::source_graph(database));

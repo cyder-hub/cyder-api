@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use cyder_domain::user::{
-    UserGovernanceAdmissionError, UserGovernancePolicy, UserRequestLease, UserRoot,
+    UserAdmissionPolicy, UserGovernanceAdmissionError, UserGovernancePolicy,
+    UserGovernanceRevision, UserRequestLease, UserRoot,
 };
 
 use crate::service::app_state::AppStoreError;
@@ -8,18 +9,19 @@ use crate::service::app_state::AppStoreError;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UserRuntimePolicy {
     pub user_id: i64,
-    pub revision: i64,
+    pub revision: UserGovernanceRevision,
     pub is_enabled: bool,
     pub governance: UserGovernancePolicy,
 }
 
 impl UserRuntimePolicy {
-    pub fn from_user(user: &UserRoot) -> Self {
+    pub fn from_user(user: &UserRoot, admission: &UserAdmissionPolicy) -> Self {
         Self {
             user_id: user.id(),
-            revision: user.revision(),
+            revision: UserGovernanceRevision::try_new(user.revision(), admission.revision())
+                .expect("validated persisted revisions"),
             is_enabled: user.is_enabled(),
-            governance: user.governance(),
+            governance: admission.governance(),
         }
     }
 }
@@ -28,10 +30,17 @@ impl UserRuntimePolicy {
 pub struct UserRuntimeSnapshot {
     pub user_id: i64,
     pub policy_revision: Option<i64>,
+    pub user_revision: Option<i64>,
     pub is_enabled: Option<bool>,
     pub minute_bucket: Option<i64>,
     pub minute_request_count: u32,
     pub current_concurrency: u32,
+}
+
+impl UserRuntimeSnapshot {
+    pub fn revision(&self) -> Option<UserGovernanceRevision> {
+        UserGovernanceRevision::try_new(self.user_revision?, self.policy_revision?).ok()
+    }
 }
 
 #[async_trait]
@@ -42,7 +51,7 @@ pub(crate) trait UserRuntimeStore: Send + Sync {
     async fn try_begin(
         &self,
         user_id: i64,
-        expected_revision: i64,
+        expected_revision: UserGovernanceRevision,
         now_ms: i64,
     ) -> Result<UserRequestLease, UserGovernanceAdmissionError>;
     async fn release(&self, lease: &UserRequestLease) -> Result<(), AppStoreError>;

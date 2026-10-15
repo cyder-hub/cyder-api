@@ -12,7 +12,8 @@ use cyder_database::{
     user::{UserRepository, UserRepositoryError, UserUpdateResult},
 };
 use cyder_domain::user::{
-    UserGovernanceAdmissionError, UserKeyOwnership, UserRequestLease, UserUpdateDraft,
+    UserGovernanceAdmissionError, UserGovernanceRevision, UserKeyOwnership, UserRequestLease,
+    UserUpdateDraft,
 };
 use thiserror::Error;
 use tokio::sync::RwLock;
@@ -50,7 +51,7 @@ pub enum UserPolicyUpdateError {
     )]
     CommittedButUnpublished {
         user_id: i64,
-        revision: i64,
+        revision: UserGovernanceRevision,
         cause: String,
     },
 }
@@ -64,7 +65,7 @@ pub struct UserGovernanceService {
     store: Arc<dyn UserRuntimeStore>,
     clock: Arc<dyn UserGovernanceClock>,
     policy_fence: RwLock<()>,
-    unpublished: Mutex<HashMap<i64, i64>>,
+    unpublished: Mutex<HashMap<i64, UserGovernanceRevision>>,
 }
 
 impl UserGovernanceService {
@@ -163,10 +164,17 @@ impl UserGovernanceService {
         let _fence = self.policy_fence.write().await;
         let updated = write.await?.update;
         let user_id = updated.user.id();
-        let revision = updated.user.revision();
+        let revision = UserGovernanceRevision::try_new(
+            updated.user.revision(),
+            updated.admission_policy.revision(),
+        )
+        .expect("validated persisted revisions");
         if let Err(error) = self
             .store
-            .publish_policy(UserRuntimePolicy::from_user(&updated.user))
+            .publish_policy(UserRuntimePolicy::from_user(
+                &updated.user,
+                &updated.admission_policy,
+            ))
             .await
         {
             self.unpublished
@@ -201,7 +209,10 @@ impl UserGovernanceService {
             .await
             .map_err(|error| AppStoreError::DatabaseError(error.to_string()))?;
         self.store
-            .publish_policy(UserRuntimePolicy::from_user(&user.user))
+            .publish_policy(UserRuntimePolicy::from_user(
+                &user.user,
+                &user.admission_policy,
+            ))
             .await?;
         self.unpublished
             .lock()
@@ -236,7 +247,7 @@ impl UserGovernanceService {
                 .snapshot(user_id)
                 .await
                 .map_err(|error| UserGovernanceAdmissionError::Internal(error.to_string()))?
-                .policy_revision;
+                .revision();
             return Err(UserGovernanceAdmissionError::PolicyStale {
                 expected_revision,
                 cached_revision,
@@ -249,16 +260,13 @@ impl UserGovernanceService {
                     "failed to load User {user_id}: {error}"
                 ))
             })?;
-        let policy = UserRuntimePolicy::from_user(&user.user);
+        let policy = UserRuntimePolicy::from_user(&user.user, &user.admission_policy);
         let cached = self
             .store
             .snapshot(user_id)
             .await
             .map_err(|error| UserGovernanceAdmissionError::Internal(error.to_string()))?;
-        if cached
-            .policy_revision
-            .is_none_or(|revision| revision < policy.revision)
-        {
+        if cached.revision() != Some(policy.revision) {
             self.store.publish_policy(policy).await.map_err(|error| {
                 UserGovernanceAdmissionError::Internal(format!(
                     "failed to publish User policy: {error}"

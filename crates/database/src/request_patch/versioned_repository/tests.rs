@@ -24,7 +24,6 @@ fn row() -> CurrentPatchRow {
         updated_at: 0,
         version_id: 11,
         variant_id: 10,
-        version_no: 1,
         suffix: Some("quiet".into()),
         is_enabled: false,
         expose_in_models: false,
@@ -116,7 +115,11 @@ fn current_patch_decode_checks_suffix_rules_version_and_payload_digest_without_e
 
 #[tokio::test]
 async fn empty_provider_collection_never_opens_a_patch_query() {
-    let database = crate::TestDatabase::new_sqlite_default("patch-empty-providers.sqlite").await;
+    let database = crate::TestDatabase::new_sqlite_phase1_for_test(
+        "patch-empty-providers.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
     assert!(
         RequestPatchVersionedRepository::list_by_provider_ids(&database, &[])
             .await

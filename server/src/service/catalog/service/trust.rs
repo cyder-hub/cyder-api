@@ -467,28 +467,35 @@ impl CatalogService {
         fences: ApiKeySnapshotMutationFenceSet,
     ) {
         for fence in fences.fences {
-            match fence.previous_state {
-                Some(previous_state) => {
-                    self.api_key_snapshot_runtime_states
-                        .write()
-                        .await
-                        .insert(fence.api_key_hash.clone(), previous_state);
-                }
-                None => {
-                    self.api_key_snapshot_runtime_states
-                        .write()
-                        .await
-                        .remove(&fence.api_key_hash);
-                }
-            }
-            crate::info_event!(
-                "cache.api_key_snapshot_fence_released",
-                committed = false,
-                changed = false,
-                api_key_id = fence.api_key_id,
-            );
-            drop(fence.guard);
+            self.finish_api_key_snapshot_mutation_noop(fence).await;
         }
+    }
+
+    pub(crate) async fn finish_api_key_snapshot_mutation_noop(
+        &self,
+        fence: ApiKeySnapshotMutationFence,
+    ) {
+        match fence.previous_state {
+            Some(previous_state) => {
+                self.api_key_snapshot_runtime_states
+                    .write()
+                    .await
+                    .insert(fence.api_key_hash.clone(), previous_state);
+            }
+            None => {
+                self.api_key_snapshot_runtime_states
+                    .write()
+                    .await
+                    .remove(&fence.api_key_hash);
+            }
+        }
+        crate::info_event!(
+            "cache.api_key_snapshot_fence_released",
+            committed = false,
+            changed = false,
+            api_key_id = fence.api_key_id,
+        );
+        drop(fence.guard);
     }
 
     pub(crate) async fn finish_api_key_snapshot_mutation_committed(

@@ -220,7 +220,6 @@ mod tests {
             nickname: "Chen".into(),
             role,
             session_id: 9,
-            session_version: 1,
             credential_epoch: "018fa7d8-6a00-7c9a-8f7e-111111111111".into(),
         }
     }

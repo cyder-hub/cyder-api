@@ -4,6 +4,12 @@ import type { UserSearch, UpdateUserPayload } from "@/services/types/users";
 export const USER_PAGE_SIZE = 20;
 export const USERNAME_PATTERN = /^[a-z0-9_-]{1,64}$/;
 
+/** User update has no unique editable name; its legacy 1101 response is CAS. */
+export function isUserEditConflict(error: unknown): boolean {
+  const response = (error as { response?: { status?: number; data?: { code?: number } } } | null)?.response;
+  return response?.status === 409 || response?.status === 400 && response.data?.code === 1101;
+}
+
 export function parseOptionalPositiveInteger(value: string): number | null {
   if (value === "") return null;
   if (!/^[1-9]\d*$/.test(value)) throw new Error("INVALID_LIMIT");
@@ -13,11 +19,12 @@ export function parseOptionalPositiveInteger(value: string): number | null {
 }
 
 export function buildUserUpdate(input: {
-  revision: number; nickname: string; isEnabled: boolean; rpm: string; concurrency: string;
+  revision: number; policyRevision: number; nickname: string; isEnabled: boolean; rpm: string; concurrency: string;
 }): UpdateUserPayload {
   if (!input.nickname.trim()) throw new Error("INVALID_NICKNAME");
   return {
     expected_revision: input.revision,
+    expected_policy_revision: input.policyRevision,
     nickname: input.nickname,
     is_enabled: input.isEnabled,
     rate_limit_rpm: parseOptionalPositiveInteger(input.rpm),
@@ -25,10 +32,10 @@ export function buildUserUpdate(input: {
   };
 }
 
-export function userSearchParams(mode: "name" | "prefix" | "last4", term: string, page: number): UserSearch {
+export function userSearchParams(mode: "name" | "mask", term: string, page: number): UserSearch {
   const value = term.trim();
   return {
-    ...(value ? { [mode === "name" ? "name" : mode === "prefix" ? "key_prefix" : "key_last4"]: value } : {}),
+    ...(value ? { [mode === "name" ? "name" : "key_mask"]: value } : {}),
     limit: USER_PAGE_SIZE,
     offset: Math.max(0, page) * USER_PAGE_SIZE,
   };

@@ -57,7 +57,7 @@ pub(super) struct UserJwtCodec {
 pub(super) struct AccessClaims {
     pub user_id: i64,
     pub session_id: i64,
-    pub session_version: i64,
+
     pub credential_epoch: String,
     pub expires_at: i64,
 }
@@ -94,8 +94,6 @@ struct Claims {
     jti: Option<String>,
     #[serde(default)]
     refresh_generation: Option<i64>,
-    #[serde(default)]
-    session_version: Option<i64>,
 }
 
 impl Claims {
@@ -120,7 +118,6 @@ impl Claims {
             credential_epoch: credential_epoch.into(),
             jti: None,
             refresh_generation: None,
-            session_version: None,
         }
     }
 
@@ -189,13 +186,9 @@ impl UserJwtCodec {
         &self,
         user_id: i64,
         session_id: i64,
-        version: i64,
         epoch: &str,
         now: i64,
     ) -> Result<String, TokenError> {
-        if version < 1 {
-            return Err(TokenError::Issue);
-        }
         let expires_at = now
             .checked_add(ACCESS_LIFETIME_SEC)
             .ok_or(TokenError::Issue)?;
@@ -209,7 +202,6 @@ impl UserJwtCodec {
             expires_at,
         );
         claims.jti = Some(Uuid::new_v4().to_string());
-        claims.session_version = Some(version);
         self.issue(&self.access, &claims)
     }
 
@@ -221,14 +213,9 @@ impl UserJwtCodec {
         {
             return Err(TokenError::Invalid);
         }
-        let version = claims
-            .session_version
-            .filter(|version| *version >= 1)
-            .ok_or(TokenError::Invalid)?;
         Ok(AccessClaims {
             user_id: claims.user_id,
             session_id: claims.session_id,
-            session_version: version,
             credential_epoch: claims.credential_epoch,
             expires_at: claims.exp,
         })
@@ -267,7 +254,7 @@ impl UserJwtCodec {
         now: i64,
     ) -> Result<RefreshClaims, TokenError> {
         let claims = self.decode(&self.refresh, token, REFRESH_AUDIENCE, now)?;
-        if claims.token_use != "refresh" || claims.session_version.is_some() {
+        if claims.token_use != "refresh" {
             return Err(TokenError::Invalid);
         }
         let jti = claims
@@ -319,7 +306,6 @@ impl UserJwtCodec {
         if claims.token_use != "mediator_session"
             || claims.jti.is_some()
             || claims.refresh_generation.is_some()
-            || claims.session_version.is_some()
         {
             return Err(TokenError::Invalid);
         }
@@ -337,12 +323,38 @@ mod tests {
 
     const ROOT: &[u8] = b"candidate-user-jwt-root-secret-must-be-at-least-32-bytes";
     const EPOCH: &str = "018fa7d8-6a00-7c9a-8f7e-111111111111";
+    #[test]
+    fn access_tokens_omit_session_version_and_accept_signed_legacy_extra_claim() {
+        let codec = UserJwtCodec::new(ROOT);
+        let issued = codec.issue_access(7, 9, EPOCH, NOW).unwrap();
+        let claims = codec
+            .decode(&codec.access, &issued, ACCESS_AUDIENCE, NOW)
+            .unwrap();
+        let mut value = serde_json::to_value(&claims).unwrap();
+        assert!(value.get("session_version").is_none());
+        value["session_version"] = serde_json::json!(7);
+        let mut header = Header::new(Algorithm::HS256);
+        header.kid = Some(codec.key_id().to_owned());
+        let legacy = encode(&header, &value, &codec.access.encoding).unwrap();
+        let decoded = codec.decode_access(&legacy, NOW).unwrap();
+        assert_eq!(decoded.user_id, 7);
+        assert_eq!(decoded.session_id, 9);
+        assert_eq!(decoded.credential_epoch, EPOCH);
+        assert!(
+            codec
+                .decode_access(&legacy, NOW + ACCESS_LIFETIME_SEC)
+                .is_err()
+        );
+        value["token_use"] = serde_json::json!("refresh");
+        let wrong_use = encode(&header, &value, &codec.access.encoding).unwrap();
+        assert!(codec.decode_access(&wrong_use, NOW).is_err());
+    }
     const NOW: i64 = 1_800_000_000;
 
     #[test]
     fn user_domains_reject_cross_use_old_manager_and_key_cutover() {
         let codec = UserJwtCodec::new(ROOT);
-        let access = codec.issue_access(7, 9, 1, EPOCH, NOW).unwrap();
+        let access = codec.issue_access(7, 9, EPOCH, NOW).unwrap();
         let refresh = codec
             .issue_refresh(
                 7,

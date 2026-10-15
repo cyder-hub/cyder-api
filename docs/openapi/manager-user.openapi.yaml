@@ -334,11 +334,13 @@ components:
         credential_revision: { type: integer, format: int64 }
         password: { type: string, writeOnly: true }
     UpdateUser:
+      example: {expected_revision: 2, expected_policy_revision: 4, nickname: Operator, is_enabled: true, rate_limit_rpm: 120, max_concurrent_requests: 3}
       type: object
       additionalProperties: false
-      required: [expected_revision, nickname, is_enabled, rate_limit_rpm, max_concurrent_requests]
+      required: [expected_revision, expected_policy_revision, nickname, is_enabled, rate_limit_rpm, max_concurrent_requests]
       properties:
         expected_revision: { type: integer, format: int64, minimum: 0 }
+        expected_policy_revision: { type: integer, format: int64, minimum: 0, description: Independent admission-policy CAS; limit changes preserve User revision and runtime counts/leases. }
         nickname: { type: string }
         is_enabled: { type: boolean }
         rate_limit_rpm: { type: [integer, 'null'], format: int32, minimum: 1 }
@@ -417,7 +419,7 @@ components:
         is_negative: { type: boolean }
     User:
       type: object
-      required: [id, username, nickname, role, has_password, credential_revision, is_enabled, rate_limit_rpm, max_concurrent_requests, revision, created_at, updated_at, wallet]
+      required: [id, username, nickname, role, has_password, credential_revision, is_enabled, rate_limit_rpm, max_concurrent_requests, revision, policy_revision, created_at, updated_at, wallet]
       properties:
         id: { type: integer, format: int64 }
         username: { type: string }
@@ -429,6 +431,7 @@ components:
         rate_limit_rpm: { type: [integer, 'null'], format: int32 }
         max_concurrent_requests: { type: [integer, 'null'], format: int32 }
         revision: { type: integer, format: int64 }
+        policy_revision: { type: integer, format: int64, minimum: 0 }
         created_at: { type: integer, format: int64 }
         updated_at: { type: integer, format: int64 }
         wallet: { $ref: '#/components/schemas/Wallet' }
@@ -470,8 +473,9 @@ components:
         created_at: { type: integer, format: int64 }
         updated_at: { type: integer, format: int64 }
     Key:
+      example: {id: 8, user_id: 7, name: service, description: null, revision: 2, credential_id: 18, key_mask: "cyde****0001", is_enabled: true, expires_at: null, can_reveal: true}
       type: object
-      required: [id, user_id, name, description, revision, credential_id, key_prefix, key_last4, is_enabled, expires_at, can_reveal]
+      required: [id, user_id, name, description, revision, credential_id, key_mask, is_enabled, expires_at, can_reveal]
       properties:
         id: { type: integer, format: int64 }
         user_id: { type: integer, format: int64 }
@@ -479,8 +483,7 @@ components:
         description: { type: [string, 'null'] }
         revision: { type: integer, format: int64 }
         credential_id: { type: integer, format: int64 }
-        key_prefix: { type: string }
-        key_last4: { type: string }
+        key_mask: { type: string, description: Saved credential mask; never a metadata version or current-secret substitute. }
         is_enabled: { type: boolean }
         expires_at: { type: [integer, 'null'], format: int64 }
         can_reveal: { type: boolean }

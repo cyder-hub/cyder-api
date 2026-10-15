@@ -86,7 +86,7 @@ pub(crate) struct SelfModelPage {
     pub limit: i64,
     pub offset: i64,
     pub providers: Vec<SelfProviderOption>,
-    pub access_revision: i64,
+    pub access_state_id: String,
 }
 
 impl SelfAccountService {
@@ -148,14 +148,20 @@ impl SelfAccountService {
             limit: query.limit,
             offset: query.offset,
             providers: providers.into_values().collect(),
-            access_revision: revision,
+            access_state_id: revision.to_string(),
         })
     }
 
     pub(super) async fn visible_model_rows(
         &self,
         subject: &SelfSubject,
-    ) -> Result<(Vec<SelfModelRow>, i64), SelfAccountError> {
+    ) -> Result<
+        (
+            Vec<SelfModelRow>,
+            crate::service::user_model_access::AccessStateId,
+        ),
+        SelfAccountError,
+    > {
         let lease = self
             .model_access
             .trusted_lease()
@@ -167,7 +173,7 @@ impl SelfAccountService {
             .await
             .map_err(|_| SelfAccountError::Unavailable)?;
         let rows = build_visible_model_rows(&catalog, lease.snapshot(), subject.user_id());
-        Ok((rows, lease.access_revision()))
+        Ok((rows, lease.access_state_id()))
     }
 }
 
@@ -324,12 +330,7 @@ pub(super) fn build_visible_model_rows(
                     let profile = model.billing_profile(scene);
                     let status = match profile {
                         None => "PRICE_UNAVAILABLE",
-                        Some(profile)
-                            if profile.accounting_mode.requires_wallet()
-                                && profile.rate_card_id.is_none() =>
-                        {
-                            "PRICE_UNAVAILABLE"
-                        }
+                        Some(profile) if profile.rate_card_id.is_none() => "PRICE_UNAVAILABLE",
                         Some(profile) if profile.accounting_mode.requires_wallet() => "METERED",
                         Some(_) => "FREE",
                     };
@@ -347,7 +348,7 @@ pub(super) fn build_visible_model_rows(
             } else if row
                 .scenes
                 .iter()
-                .any(|scene| model.billing_profile(scene.scene).is_none())
+                .any(|scene| scene.status == "PRICE_UNAVAILABLE")
             {
                 row.billing = ModelBillingClass::Unknown;
             }
@@ -447,7 +448,7 @@ mod tests {
         logical_model::LogicalPublicNameEntry,
         user_group::{
             GroupAction, GroupModelRule, GroupRuleTarget, UserGroup, UserGroupMember,
-            UserGroupState, UserModelAccessPolicy,
+            UserGroupState,
         },
     };
 
@@ -515,11 +516,6 @@ mod tests {
             provenance: vec![],
         });
         let access = GroupAccessSnapshot {
-            policy: UserModelAccessPolicy {
-                default_group_id: None,
-                access_revision: 4,
-                updated_at: 0,
-            },
             groups: vec![UserGroup {
                 state: UserGroupState {
                     id: 5,
@@ -571,6 +567,18 @@ mod tests {
     }
 
     #[test]
+    fn non_wallet_modes_without_a_card_remain_unknown_in_personal_models() {
+        for mode in [AccountingMode::ValuationOnly, AccountingMode::CostOnly] {
+            let (mut catalog, access) = fixture();
+            catalog.models[0].billing_profiles[0].accounting_mode = mode;
+            catalog.models[0].billing_profiles[0].rate_card_id = None;
+            let rows = build_visible_model_rows(&catalog, &access, 7);
+            assert_eq!(rows[0].billing, ModelBillingClass::Unknown);
+            assert_eq!(rows[0].scenes[0].status, "PRICE_UNAVAILABLE");
+        }
+    }
+
+    #[test]
     fn missing_main_profile_is_unknown_and_a_priced_tool_does_not_change_main_wallet_class() {
         let (mut catalog, access) = fixture();
         catalog.models[0].billing_profiles.clear();
@@ -591,7 +599,8 @@ mod tests {
         catalog.models.push(tool);
         let rows = build_visible_model_rows(&catalog, &access, 7);
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].billing, ModelBillingClass::Free);
+        assert_eq!(rows[0].billing, ModelBillingClass::Unknown);
+        assert_eq!(rows[0].scenes[0].status, "PRICE_UNAVAILABLE");
         assert_eq!(rows[0].scenes.len(), 1);
         assert_eq!(rows[0].scenes[0].scene, BillingScene::Conversation);
     }

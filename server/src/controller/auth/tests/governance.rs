@@ -433,7 +433,7 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
                 Method::PUT,
                 &key_path,
                 &enrolled.access_token,
-                Some(json!({ "description": "updated", "is_enabled": true })),
+                Some(json!({ "expected_revision":rotated["data"]["revision"],"description": "updated", "is_enabled": true })),
                 None,
             ),
         )
@@ -480,7 +480,7 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
                 Method::DELETE,
                 &format!("/manager/api/provider/{provider_id}/credentials/{second_key_id}"),
                 &enrolled.access_token,
-                None,
+                Some(json!({"expected_revision":second_key["data"]["revision"]})),
                 None,
             ),
         )

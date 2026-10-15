@@ -20,7 +20,7 @@ fn records(url: &str) -> Vec<(Value, Vec<String>)> {
 fn model(provider_id: i64, name: &str) -> Value {
     json!({"provider_id":provider_id,"public_name":name,"upstream_model_name":name,
         "is_enabled":true,"direct_access_enabled":true,"capabilities":["CONVERSATION"],
-        "default_image_tool_model_id":null,"billing_profiles":[]})
+        "default_image_tool_model_id":null,"billing_profiles":[{"scene":"CONVERSATION","accounting_mode":"COST_ONLY","rate_card_id":null}]})
 }
 
 async fn call(router: &Router, manager: &str, method: Method, path: &str, payload: Value) -> Value {

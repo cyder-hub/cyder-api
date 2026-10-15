@@ -423,6 +423,11 @@ impl ManagerAuthService {
     }
 
     #[cfg(test)]
+    pub(crate) fn database_runtime_for_test(&self) -> Arc<DatabaseRuntime> {
+        Arc::clone(&self.database)
+    }
+
+    #[cfg(test)]
     pub(crate) async fn new_for_test(database: Arc<DatabaseRuntime>, now: NowFn) -> Self {
         Self::new_with_clock(
             database,

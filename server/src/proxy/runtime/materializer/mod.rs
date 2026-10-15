@@ -827,7 +827,8 @@ pub(in crate::proxy) async fn materialize_images_request(
             selector: PriceSelectorV2::Usage {
                 key: IMAGE_OUTPUT_FINAL,
             },
-            tier_basis_quantity: request.n.map(u64::from),
+            // The image count does not establish the V4 input-token total.
+            tier_basis_quantity: None,
             image_spec: Some(image_spec),
         }],
         channel_target,

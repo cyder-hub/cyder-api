@@ -144,7 +144,7 @@ pub enum StatisticsOperationsOptionKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatisticsOperationsOption {
     pub id: i64,
-    /// An observed frozen label; no current account/credential/catalog lookup.
+    /// Key/Provider labels use their current roots; model labels remain historical.
     pub name: Option<String>,
 }
 

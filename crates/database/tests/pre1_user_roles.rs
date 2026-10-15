@@ -35,6 +35,41 @@ fn start(db: &TestDatabase) -> Result<StartupDatabaseConnection, String> {
     )
     .map_err(|e| e.to_string())
 }
+fn start_source27(db: &TestDatabase) -> Result<StartupDatabaseConnection, String> {
+    StartupDatabaseConnection::establish_facts_only27_for_test(
+        db.database_url(),
+        Duration::from_secs(5),
+        db.runtime().id_generator(),
+    )
+    .map_err(|error| error.to_string())
+}
+// Explicit Source20 rows for upgrade preservation; Current writers are exercised below.
+async fn source20_user(db: &TestDatabase, name: &str, with_key: bool) -> i64 {
+    let runtime = db.runtime();
+    let generator = runtime.id_generator();
+    let id = generator.generate_id();
+    let account = generator.generate_id();
+    let transaction = generator.generate_id();
+    let mut sql=format!("BEGIN;
+INSERT INTO users(id,username,nickname,is_enabled,rate_limit_rpm,max_concurrent_requests,revision,created_at,updated_at,role,password_verifier,credential_epoch,credential_revision,credential_created_at,credential_updated_at) VALUES({id},'{name}','{name}',TRUE,NULL,NULL,0,{ms},{ms},'user','{VERIFIER}','{epoch}',1,{NOW},{NOW});
+INSERT INTO credit_account(id,user_id,currency_code,status,revision,created_at,updated_at) VALUES({account},{id},'USD','OPEN',0,{ms},{ms});
+INSERT INTO credit_transaction(id,credit_account_id,kind,amount_picos,created_at) VALUES({transaction},{account},'OPENING_GRANT',25000000,{ms});
+INSERT INTO credit_balance_projection(credit_account_id,revision,available_amount_picos,consumed_amount_picos,unknown_exposure_count,updated_at) VALUES({account},1,25000000,0,0,{ms});",ms=NOW*1000,epoch=uuid::Uuid::new_v4());
+    if with_key {
+        let key = generator.generate_id();
+        let hash = {
+            use sha2::Digest;
+            format!("{:x}", sha2::Sha256::digest(b"retained-role-key"))
+        };
+        sql.push_str(&format!("INSERT INTO api_key(id,user_id,current_version_id,current_name,description,revision,deleted_at,created_at,updated_at) VALUES({key},{id},{key},'retained key',NULL,0,NULL,{ms},{ms});
+INSERT INTO api_key_version(id,api_key_id,version_no,name,is_enabled,expires_at,default_action,rate_limit_rpm,max_concurrent_requests,quota_daily_requests,quota_daily_tokens,quota_monthly_tokens,created_at) VALUES({key},{key},1,'retained key',TRUE,NULL,'DENY',NULL,NULL,NULL,NULL,NULL,{ms});
+INSERT INTO api_key_credential(id,api_key_id,api_key_hash,key_prefix,key_last4,created_at,revoked_at) VALUES({key},{key},'{hash}','retained','-key',{ms},NULL);",ms=NOW*1000));
+    }
+    sql.push_str("COMMIT;");
+    db.execute_batch(sql).await.unwrap();
+    id
+}
+
 async fn install(db: &TestDatabase, steps: usize) {
     previous::install(db, steps.min(19)).await;
     if steps == 20 {
@@ -65,7 +100,6 @@ async fn create_user(db: &TestDatabase, name: &str) -> i64 {
             password_verifier: VERIFIER.into(),
             credential_epoch: uuid::Uuid::new_v4().to_string(),
             now_ms: NOW * 1000,
-            now_sec: NOW,
         },
     )
     .await
@@ -73,17 +107,25 @@ async fn create_user(db: &TestDatabase, name: &str) -> i64 {
     .user_id
 }
 async fn session(db: &TestDatabase, id: i64) -> i64 {
+    session_with_unit(db, id, 1000).await
+}
+async fn session_with_unit(db: &TestDatabase, id: i64, unit: i64) -> i64 {
     let c = UserAuthRepository::load(db, id).await.unwrap();
+    if unit == 1 {
+        let session = db.runtime().id_generator().generate_id();
+        db.execute_batch(format!("INSERT INTO user_auth_session(id,user_id,current_refresh_jti,refresh_generation,session_version,signing_key_id,credential_epoch,created_at,last_rotated_at,idle_expires_at,absolute_expires_at,revoked_at,revoked_reason) VALUES({session},{id},'{jti}',1,1,'source20-role-fixture','{epoch}',{NOW},{NOW},{idle},{absolute},NULL,NULL)",jti=uuid::Uuid::new_v4(),epoch=c.credential_epoch(),idle=NOW+3600,absolute=NOW+7200)).await.unwrap();
+        return session;
+    }
     UserSessionRepository::create(
         db,
         id,
         c.credential_epoch().into(),
-        NOW,
+        NOW * unit,
         NewUserSession {
             refresh_jti: uuid::Uuid::new_v4().to_string(),
             signing_key_id: "pre1-role-test".into(),
-            idle_expires_at: NOW + 3600,
-            absolute_expires_at: NOW + 7200,
+            idle_expires_at: (NOW + 3600) * unit,
+            absolute_expires_at: (NOW + 7200) * unit,
         },
     )
     .await
@@ -100,7 +142,6 @@ fn input(id: i64, revision: i64, credential_revision: i64) -> UserSecurityMutati
         },
         new_epoch: uuid::Uuid::new_v4().to_string(),
         now_ms: (NOW + 10) * 1000,
-        now_sec: NOW + 10,
     }
 }
 async fn totp(db: &TestDatabase, id: i64) {
@@ -111,7 +152,7 @@ async fn totp(db: &TestDatabase, id: i64) {
             "decode(repeat('00',24),'hex')",
         ),
     };
-    db.execute_batch(format!("INSERT INTO user_totp(user_id,secret_ciphertext,secret_nonce,secret_format_version,secret_key_fingerprint,last_accepted_step,enabled_at,binding_version) VALUES({id},{cipher},{nonce},1,'{}',10,{NOW},'USER_V1'); INSERT INTO user_totp_recovery_code(user_id,code_id,code_verifier,created_at) VALUES({id},'AAAA','{VERIFIER}',{NOW});", "a".repeat(64))).await.unwrap();
+    db.execute_batch(format!("INSERT INTO user_totp(user_id,secret_ciphertext,secret_nonce,secret_format_version,secret_key_fingerprint,last_accepted_step,enabled_at,binding_version) VALUES({id},{cipher},{nonce},1,'{}',10,{NOW},'USER_V1'); INSERT INTO user_totp_recovery_code(user_id,code_id,code_verifier) VALUES({id},'AAAA','{VERIFIER}');", "a".repeat(64))).await.unwrap();
 }
 
 async fn management_totp_step_guard(db: &TestDatabase) {
@@ -183,30 +224,12 @@ fn assets(db: &TestDatabase) -> std::collections::BTreeMap<String, (Vec<String>,
 async fn upgrade(db: &TestDatabase, steps: usize) {
     install(db, steps).await;
     if steps == 20 {
-        let id = create_user(db, "retained_role_owner").await;
-        session(db, id).await;
-        UserKeyRepository::issue(
-            db,
-            CreateUserKeyInput {
-                user_id: id,
-                name: "retained key".into(),
-                description: None,
-                is_enabled: true,
-                expires_at: None,
-                created_at: NOW * 1000,
-            },
-            &ApiKeyIssuance::new(
-                db.runtime().id_generator().generate_id(),
-                "retained-role-key",
-                None,
-            ),
-        )
-        .await
-        .unwrap();
+        let id = source20_user(db, "retained_role_owner", true).await;
+        session_with_unit(db, id, 1).await;
         db.execute_batch(format!("INSERT INTO user_group(id,name,default_action,is_enabled,revision,created_at,updated_at) VALUES(990002,'retained group','ALLOW',TRUE,0,{NOW},{NOW}); INSERT INTO user_group_member(user_id,group_id,created_at) VALUES({id},990002,{NOW});")).await.unwrap();
     }
     let before = graph(db);
-    drop(start(db).unwrap());
+    drop(start_source27(db).unwrap());
     assert_eq!(previous::markers(db).len(), 27);
     assert_eq!(previous::markers(db).last().unwrap(), "20261012090000");
     let after = graph(db);
@@ -308,7 +331,7 @@ async fn upgrade(db: &TestDatabase, steps: usize) {
         }
     }
     let stable = graph(db);
-    drop(start(db).unwrap());
+    drop(start_source27(db).unwrap());
     assert_eq!(graph(db), stable);
     if db.backend() == DatabaseBackendKind::Sqlite {
         assert!(
@@ -321,13 +344,13 @@ async fn upgrade(db: &TestDatabase, steps: usize) {
 }
 async fn migration_rollback(db: &TestDatabase) {
     install(db, 20).await;
-    let id = create_user(db, "rollback_owner").await;
+    let id = source20_user(db, "rollback_owner", false).await;
     match db.backend() {
         DatabaseBackendKind::Sqlite=>db.execute_batch("CREATE TRIGGER trg_admin_no_delete BEFORE INSERT ON user_group BEGIN SELECT 1; END").await.unwrap(),
         DatabaseBackendKind::Postgres=>db.execute_batch("CREATE FUNCTION guard_admin_no_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN OLD; END $$").await.unwrap(),
     }
     let before = graph(db);
-    assert!(start(db).is_err());
+    assert!(start_source27(db).is_err());
     assert_eq!(graph(db), before);
     assert_eq!(previous::markers(db).len(), 20);
     assert!(db.execute_batch(format!("UPDATE users SET role='manager',revision=revision+1,credential_revision=credential_revision+1,credential_epoch='018fa7d8-6a00-7c9a-8f7e-111111111111' WHERE id={id}")).await.is_err(), "old role constraint must also roll back");
@@ -338,7 +361,7 @@ async fn migration_rollback(db: &TestDatabase) {
     })
     .await
     .unwrap();
-    drop(start(db).unwrap());
+    drop(start_source27(db).unwrap());
     assert_eq!(previous::markers(db).len(), 27);
 }
 async fn constraints(db: &TestDatabase) {
@@ -377,7 +400,6 @@ async fn constraints(db: &TestDatabase) {
         0,
         uuid::Uuid::new_v4().to_string(),
         (NOW + 10) * 1000,
-        NOW + 10,
     )
     .await
     .unwrap();
@@ -402,7 +424,7 @@ async fn constraints(db: &TestDatabase) {
         2,
         VERIFIER.into(),
         uuid::Uuid::new_v4().to_string(),
-        NOW + 10,
+        (NOW + 10) * 1000,
     )
     .await
     .unwrap();
@@ -420,7 +442,6 @@ async fn constraints(db: &TestDatabase) {
         1,
         uuid::Uuid::new_v4().to_string(),
         (NOW + 10) * 1000,
-        NOW + 10,
     )
     .await
     .unwrap();
@@ -448,7 +469,7 @@ async fn commands(db: &TestDatabase) {
     )
     .await
     .unwrap();
-    db.execute_batch(format!("INSERT INTO user_group(id,name,description,default_action,is_enabled,revision,created_at,updated_at) VALUES(990001,'role group',NULL,'ALLOW',TRUE,0,{NOW},{NOW}); INSERT INTO user_group_member(user_id,group_id,created_at) VALUES({id},990001,{NOW});")).await.unwrap();
+    db.execute_batch(format!("INSERT INTO user_group(id,name,description,default_action,is_enabled,revision,created_at,updated_at) VALUES(990001,'role group',NULL,'ALLOW',TRUE,0,{NOW},{NOW}); INSERT INTO user_group_member(user_id,group_id) VALUES({id},990001);")).await.unwrap();
     totp(db, id).await;
     let retained = assets(db);
     let old = UserAuthRepository::load(db, id).await.unwrap();
@@ -634,7 +655,7 @@ async fn races(db: &TestDatabase) {
                 1,
                 VERIFIER.into(),
                 uuid::Uuid::new_v4().to_string(),
-                NOW + 10
+                (NOW + 10) * 1000
             ),
         );
         assert_eq!(
@@ -679,7 +700,7 @@ async fn sqlite_supported_origins_upgrade_preserves_history() {
     }
     let db = TestDatabase::new_sqlite_default("role-empty.sqlite").await;
     drop(start(&db).unwrap());
-    assert_eq!(previous::markers(&db).len(), 27);
+    assert_eq!(previous::markers(&db).len(), 28);
     db.runtime().close_and_drain().await;
 }
 macro_rules! sqlite_case {
@@ -715,7 +736,7 @@ async fn postgres17_supported_origins_upgrade_preserves_history() {
     TestDatabase::reset_dedicated_postgres17_schema(&url, PG_DB, "postgres");
     let db = TestDatabase::new_postgres(&url).await;
     drop(start(&db).unwrap());
-    assert_eq!(previous::markers(&db).len(), 27);
+    assert_eq!(previous::markers(&db).len(), 28);
     db.runtime().close_and_drain().await;
 }
 macro_rules! postgres_case {

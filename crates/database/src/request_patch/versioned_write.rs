@@ -90,7 +90,6 @@ macro_rules! insert_version {
             diesel::insert_into(request_patch_variant_version::table).values((
                 request_patch_variant_version::dsl::id.eq($version.id),
                 request_patch_variant_version::dsl::variant_id.eq($version.variant_id),
-                request_patch_variant_version::dsl::version_no.eq($version.version_no),
                 request_patch_variant_version::dsl::suffix.eq(&$version.suffix),
                 request_patch_variant_version::dsl::is_enabled.eq($version.is_enabled),
                 request_patch_variant_version::dsl::expose_in_models.eq($version.expose_in_models),
@@ -274,14 +273,15 @@ impl RequestPatchVersionedWriter {
         database
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
-                    async_db_execute!(connection as conn, {
-                        use diesel_async::AsyncConnection;
-                        conn.transaction(async move |conn| {
+                    async_db_execute!(
+                        connection as conn,
+                        no_models,
+                        write_transaction(RequestPatchVersionedWriteError),
+                        async move |conn| {
                             create_patch_on_connection!(conn, aggregate);
                             Ok(())
-                        })
-                        .await
-                    })
+                        }
+                    )
                 })
             })
             .await
@@ -296,13 +296,14 @@ impl RequestPatchVersionedWriter {
         database
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
-                    async_db_execute!(connection as conn, {
-                        use diesel_async::AsyncConnection;
-                        conn.transaction(async move |conn| {
+                    async_db_execute!(
+                        connection as conn,
+                        no_models,
+                        write_transaction(RequestPatchVersionedWriteError),
+                        async move |conn| {
                             Ok(append_patch_on_connection!(conn, root, plan, now))
-                        })
-                        .await
-                    })
+                        }
+                    )
                 })
             })
             .await
@@ -317,14 +318,15 @@ impl RequestPatchVersionedWriter {
         database
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
-                    async_db_execute!(connection as conn, {
-                        use diesel_async::AsyncConnection;
-                        conn.transaction(async move |conn| {
+                    async_db_execute!(
+                        connection as conn,
+                        no_models,
+                        write_transaction(RequestPatchVersionedWriteError),
+                        async move |conn| {
                             delete_patch_on_connection!(conn, variant_id, expected_revision, now);
                             Ok(())
-                        })
-                        .await
-                    })
+                        }
+                    )
                 })
             })
             .await

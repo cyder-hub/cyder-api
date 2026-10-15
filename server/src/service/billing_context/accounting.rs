@@ -16,13 +16,13 @@ use cyder_database::{
 };
 use cyder_domain::cost::{
     preflight::{
-        DispatchPricingAdmissionError, FrozenCreditAdmissionV2, FrozenDispatchPricingV5,
+        DispatchPricingAdmissionError, FrozenCreditAdmissionV2, FrozenDispatchPricingV6,
         KnownDispatchPriceFactV3,
     },
     rate_card::CurrencyCode,
-    rating::v6::{
-        FrozenAccountingProfileV1, FrozenComponentPricingV1, PricingUnavailableReason,
-        RatingContextV5,
+    rating::{
+        v6::{FrozenAccountingProfileV1, PricingUnavailableReason},
+        v7::{FrozenComponentPricingV2, RatingContextV6},
     },
 };
 use serde::Serialize;
@@ -57,7 +57,7 @@ pub(crate) struct AccountingDispatchTarget {
 }
 
 pub(crate) struct AccountingContextResolution {
-    pricing: FrozenDispatchPricingV5,
+    pricing: FrozenDispatchPricingV6,
     credit_lease: Option<CreditRuntimeLease>,
     pricing_generation: u64,
     accounting_generation: u64,
@@ -66,13 +66,13 @@ pub(crate) struct AccountingContextResolution {
 
 pub(crate) struct AccountingDispatchResolution {
     pub(crate) pricing_at: i64,
-    pub(crate) snapshot: Option<FrozenDispatchPricingV5>,
+    pub(crate) snapshot: Option<FrozenDispatchPricingV6>,
     _publication_guard: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
     _accounting_guard: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
 }
 
 impl AccountingContextResolution {
-    pub(crate) fn snapshot(&self) -> &FrozenDispatchPricingV5 {
+    pub(crate) fn snapshot(&self) -> &FrozenDispatchPricingV6 {
         &self.pricing
     }
     pub(crate) fn take_credit_lease(&mut self) -> Option<CreditRuntimeLease> {
@@ -112,7 +112,7 @@ impl AccountingContextResolution {
             .iter()
             .cloned()
             .map(|mut component| {
-                component.pricing = FrozenComponentPricingV1::Unavailable(
+                component.pricing = FrozenComponentPricingV2::Unavailable(
                     if component.profile.rate_card_id.is_none() {
                         PricingUnavailableReason::MissingBinding
                     } else {
@@ -123,7 +123,7 @@ impl AccountingContextResolution {
                 component
             })
             .collect();
-        let rating = RatingContextV5::try_new(
+        let rating = RatingContextV6::try_new(
             self.pricing.rating.request_id(),
             pricing_at,
             None,
@@ -131,7 +131,7 @@ impl AccountingContextResolution {
         )
         .map_err(|_| failure(BillingPreflightFailureKind::InvalidRatingContext))?;
         let snapshot =
-            FrozenDispatchPricingV5::try_new(rating, None, None, self.pricing.known_facts())
+            FrozenDispatchPricingV6::try_new(rating, None, None, self.pricing.known_facts())
                 .map_err(map_admission_failure)?;
         Ok(AccountingDispatchResolution {
             pricing_at,
@@ -199,8 +199,8 @@ impl AccountingContextResolution {
         let mut components = self.pricing.rating.components().to_vec();
         for component in &mut components {
             let selection = match &component.pricing {
-                FrozenComponentPricingV1::Ready(price) => price.schedule().cloned(),
-                FrozenComponentPricingV1::Unavailable(_) => None,
+                FrozenComponentPricingV2::Ready(price) => price.schedule().cloned(),
+                FrozenComponentPricingV2::Unavailable(_) => None,
             };
             let Some(selection) = selection else {
                 continue;
@@ -223,7 +223,7 @@ impl AccountingContextResolution {
                             crate::service::rating_context::accounting::admission_failure(reason),
                         ));
                     }
-                    component.pricing = FrozenComponentPricingV1::Unavailable(reason);
+                    component.pricing = FrozenComponentPricingV2::Unavailable(reason);
                     continue;
                 }
             };
@@ -241,7 +241,7 @@ impl AccountingContextResolution {
                     if component.accounting_mode().requires_wallet() {
                         return Err(failure(BillingPreflightFailureKind::ScheduleUnavailable));
                     }
-                    component.pricing = FrozenComponentPricingV1::Unavailable(
+                    component.pricing = FrozenComponentPricingV2::Unavailable(
                         PricingUnavailableReason::ScheduleUnavailable,
                     );
                     continue;
@@ -256,14 +256,14 @@ impl AccountingContextResolution {
         if self.pricing.requires_refresh(pricing_at) {
             return Ok(self.expired(pricing_at));
         }
-        let rating = RatingContextV5::try_new(
+        let rating = RatingContextV6::try_new(
             self.pricing.rating.request_id(),
             self.pricing.rating.pricing_at(),
             self.pricing.rating.account_currency().cloned(),
             components,
         )
         .map_err(|_| failure(BillingPreflightFailureKind::InvalidRatingContext))?;
-        let snapshot = FrozenDispatchPricingV5::try_new(
+        let snapshot = FrozenDispatchPricingV6::try_new(
             rating,
             self.pricing.credit.clone(),
             self.pricing.valid_until,
@@ -393,9 +393,9 @@ pub(crate) async fn resolve_dispatch_accounting_context(
             components.push(resolved.component);
         }
         let rating =
-            RatingContextV5::try_new(target.request_id, pricing_at, currency.cloned(), components)
+            RatingContextV6::try_new(target.request_id, pricing_at, currency.cloned(), components)
                 .map_err(|_| failure(BillingPreflightFailureKind::InvalidRatingContext))?;
-        FrozenDispatchPricingV5::try_new(rating, credit, valid_until, &target.known_price_facts)
+        FrozenDispatchPricingV6::try_new(rating, credit, valid_until, &target.known_price_facts)
             .map_err(map_admission_failure)
     }
     .await;

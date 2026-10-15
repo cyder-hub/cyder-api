@@ -10,10 +10,9 @@ export type DiagnosticApiKeyAvailability =
 
 export interface DiagnosticApiKeyReference {
   id: number;
-  current_version_id: number;
+  revision: number;
   name: string;
-  key_prefix: string;
-  key_last4: string;
+  key_mask: string;
 }
 
 export interface ModelDiagnosticSettings {
@@ -80,8 +79,7 @@ export interface ModelDiagnosticPlan {
   consumer: {
     api_key_id: number;
     name: string;
-    key_prefix: string;
-    key_last4: string;
+    key_mask: string;
   };
   items: ModelDiagnosticPlanItem[];
 }

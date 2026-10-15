@@ -136,6 +136,7 @@ pub struct CreateUserRequest {
 #[serde(deny_unknown_fields)]
 pub struct UpdateUserRequest {
     pub expected_revision: i64,
+    pub expected_policy_revision: i64,
     pub nickname: String,
     pub is_enabled: bool,
     pub rate_limit_rpm: Option<i32>,
@@ -206,6 +207,7 @@ pub struct UserView {
     pub rate_limit_rpm: Option<i32>,
     pub max_concurrent_requests: Option<i32>,
     pub revision: i64,
+    pub policy_revision: i64,
     pub created_at: i64,
     pub updated_at: i64,
     pub wallet: UserWalletView,
@@ -226,9 +228,13 @@ impl UserView {
             role: state.role,
             has_password: false,
             credential_revision: 0,
-            rate_limit_rpm: state.rate_limit_rpm,
-            max_concurrent_requests: state.max_concurrent_requests,
+            rate_limit_rpm: snapshot.admission_policy.governance().rate_limit_rpm(),
+            max_concurrent_requests: snapshot
+                .admission_policy
+                .governance()
+                .max_concurrent_requests(),
             revision: state.revision,
+            policy_revision: snapshot.admission_policy.revision(),
             created_at: state.created_at,
             updated_at: state.updated_at,
             wallet: UserWalletView {
@@ -279,8 +285,7 @@ pub struct UserKeyView {
     pub description: Option<String>,
     pub revision: i64,
     pub credential_id: i64,
-    pub key_prefix: String,
-    pub key_last4: String,
+    pub key_mask: String,
     pub is_enabled: bool,
     pub expires_at: Option<i64>,
     pub can_reveal: bool,
@@ -429,8 +434,7 @@ impl UserAdminService {
             description: key.description,
             revision: key.revision,
             credential_id: key.credential_id,
-            key_prefix: key.key_prefix,
-            key_last4: key.key_last4,
+            key_mask: key.key_mask,
             is_enabled: key.is_enabled,
             expires_at: key.expires_at,
             can_reveal: self.secret_encryption.can_reveal(
@@ -980,8 +984,30 @@ impl UserAdminService {
         request: UpdateUserRequest,
     ) -> Result<UserView, UserAdminError> {
         let previous = UserRepository::get(&self.database, user_id).await?;
-        let prior = previous.user.state();
+        let prior_limits = previous.admission_policy.governance();
         let expected_revision = request.expected_revision;
+        let now = chrono::Utc::now().timestamp_millis().max(0);
+        let draft = UserUpdateDraft {
+            nickname: request.nickname,
+            is_enabled: request.is_enabled,
+            rate_limit_rpm: request.rate_limit_rpm,
+            max_concurrent_requests: request.max_concurrent_requests,
+            expected_policy_revision: request.expected_policy_revision,
+        };
+        let plan = previous
+            .user
+            .plan_update(expected_revision, now, draft.identity())
+            .map_err(|error| {
+                if error == cyder_domain::user::UserError::RevisionConflict {
+                    UserRepositoryError::RevisionConflict
+                } else {
+                    UserRepositoryError::InvalidUser(error)
+                }
+            })?;
+        let target_revision = match plan {
+            cyder_domain::user::UserMutationPlan::Noop => previous.user.revision(),
+            cyder_domain::user::UserMutationPlan::Update { next, .. } => next.revision(),
+        };
         let audit = actor.prepare_with_service(
             &self.operation_audit,
             OperationKind::UserUpdate,
@@ -989,20 +1015,13 @@ impl UserAdminService {
             AuditSummary::User {
                 is_enabled: Some(request.is_enabled),
                 role: None,
-                limits_changed: prior.rate_limit_rpm != request.rate_limit_rpm
-                    || prior.max_concurrent_requests != request.max_concurrent_requests,
+                limits_changed: prior_limits.rate_limit_rpm() != request.rate_limit_rpm
+                    || prior_limits.max_concurrent_requests() != request.max_concurrent_requests,
                 credential_revision: None,
             },
-            Some(expected_revision.saturating_add(1)),
+            Some(target_revision),
             OperationLinks::default(),
         )?;
-        let draft = UserUpdateDraft {
-            nickname: request.nickname,
-            is_enabled: request.is_enabled,
-            rate_limit_rpm: request.rate_limit_rpm,
-            max_concurrent_requests: request.max_concurrent_requests,
-        };
-        let now = chrono::Utc::now().timestamp_millis().max(0);
         let updated = match &audit {
             PreparedMutationAudit::Required(evidence) => {
                 self.governance
@@ -1022,13 +1041,16 @@ impl UserAdminService {
                 audit
                     .record_sync_with_service(&self.operation_audit, false)
                     .await;
-                return Err(UserAdminError::SavedUser { user_id, revision });
+                return Err(UserAdminError::SavedUser {
+                    user_id,
+                    revision: revision.user_revision(),
+                });
             }
             Err(error) => return Err(error.into()),
         };
         let revision = updated.user.revision();
         // A NOOP has no durable operation; keep the existing read/publication path.
-        let changed = revision != expected_revision;
+        let changed = updated.changed;
         if !changed {
             let snapshot = UserRepository::get(&self.database, user_id).await?;
             self.publish_wallet(&snapshot).await?;
@@ -1658,7 +1680,8 @@ mod tests {
             TestDatabase::new_sqlite_default("user-foundation-admin-service.sqlite").await;
         baseline::seed(&database).await;
         assert!(transition::apply(&database, false).unwrap());
-        transition::install_key_policy_for_test(&database, 100).await;
+        transition::upgrade_current_for_key_tests(&database).await;
+        transition::install_current_key_policy_for_test(&database, 100).await;
         let runtime = database.runtime();
         let catalog = Arc::new(CatalogService::new(Arc::clone(&runtime), true).await);
         let catalog_for_test = Arc::clone(&catalog);
@@ -1757,6 +1780,7 @@ mod tests {
             .update_user(
                 created.id,
                 UpdateUserRequest {
+                    expected_policy_revision: created.policy_revision,
                     expected_revision: created.revision,
                     nickname: "Changed Nickname".into(),
                     is_enabled: false,
@@ -1771,6 +1795,7 @@ mod tests {
             .update_user(
                 created.id,
                 UpdateUserRequest {
+                    expected_policy_revision: disabled.policy_revision,
                     expected_revision: disabled.revision,
                     nickname: disabled.nickname.clone(),
                     is_enabled: true,
@@ -1827,12 +1852,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(updated.key.name, "first_changed");
-        assert_eq!(
-            ApiKeyRepository::get_by_id(&database, first.key.id)
+        assert!(
+            cyder_database::user_group::UserGroupRepository::membership(&database, created.id)
                 .await
                 .unwrap()
-                .default_action,
-            Action::Deny
+                .group_ids
+                .is_empty(),
+            "Key metadata does not grant model access"
         );
         assert_eq!(updated.key.revision, first.key.revision + 1);
         assert_eq!(
@@ -1867,9 +1893,11 @@ mod tests {
                 UserRepositoryError::RevisionConflict
             ))
         ));
-        assert_eq!(
-            catalog_for_test.drain_api_key_snapshot_fence_order_for_test(),
-            [first.key.id]
+        assert!(
+            catalog_for_test
+                .drain_api_key_snapshot_fence_order_for_test()
+                .is_empty(),
+            "stale revision is rejected before a publication fence starts"
         );
         assert_eq!(
             catalog_for_test
@@ -1912,7 +1940,8 @@ mod tests {
             TestDatabase::new_sqlite_default("user-foundation-recoverable-key.sqlite").await;
         baseline::seed(&database).await;
         assert!(transition::apply(&database, false).unwrap());
-        transition::install_key_policy_for_test(&database, 100).await;
+        transition::upgrade_current_for_key_tests(&database).await;
+        transition::install_current_key_policy_for_test(&database, 100).await;
         let runtime = database.runtime();
         let catalog = Arc::new(CatalogService::new(Arc::clone(&runtime), true).await);
         let governance = Arc::new(UserGovernanceService::new_memory(Arc::clone(&runtime)));
@@ -2000,6 +2029,7 @@ fn user_repository_failure(error: &UserRepositoryError) -> Option<OperationResul
         R::NotFound(_) => Some(OperationResult::NotFound),
         R::RevisionConflict
         | R::UsernameConflict
+        | R::Admission(cyder_database::user_admission_policy::UserAdmissionPolicyRepositoryError::RevisionConflict)
         | R::InvalidUser(cyder_domain::user::UserError::RevisionConflict) => {
             Some(OperationResult::Conflict)
         }
@@ -2013,6 +2043,8 @@ fn user_repository_failure(error: &UserRepositoryError) -> Option<OperationResul
         R::InvalidUser(_) | R::InvalidAmount(_) | R::InvalidLedger(_) | R::InvalidKey(_) => {
             Some(OperationResult::InvalidInput)
         }
+        R::Admission(cyder_database::user_admission_policy::UserAdmissionPolicyRepositoryError::Invalid(_)) => Some(OperationResult::InvalidInput),
+        R::Admission(cyder_database::user_admission_policy::UserAdmissionPolicyRepositoryError::Runtime(error)) => super::audit::persistence_failure(error),
         R::Runtime(error) => super::audit::persistence_failure(error),
         _ => Some(OperationResult::StorageUnavailable),
     }

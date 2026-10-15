@@ -35,7 +35,7 @@ test("every registered management destination has a fixed permission; unknown ro
   const source = await readFile(new URL("../src/router/index.ts", import.meta.url), "utf8");
   const section = source.slice(source.indexOf('path: "/admin"'), source.indexOf('path: "/login"'));
   const names = new Set([...section.matchAll(/name: RouteName\.(\w+)/g)].map((m) => RouteName[m[1]]));
-  assert.equal(names.size, 29);
+  assert.equal(names.size, 28);
   assert.deepEqual([...names].sort(), Object.keys(managementPageOperations).sort());
   for (const name of names) {
     assert.equal(mayEnterManagementRoute(subject("admin"), true, name), true);
@@ -102,20 +102,20 @@ function membershipHarness(overrides = {}) {
   clearAccountSubject(); acceptAccountSubject(subject("manager"));
   let target = 42; const writes = []; const notices = [];
   const state = createGroupMembershipState(() => target, {
-    membership: async (id) => ({ user_id: id, access_revision: 8, group_ids: [1] }),
+    membership: async (id) => ({ user_id: id, group_ids: [1] }),
     groups: async () => [],
-    replace: async (...args) => { writes.push(args); return { user_id: args[0], access_revision: 9, group_ids: args[2] }; },
+    patch: async (...args) => { writes.push(args); return { user_id: args[0], group_ids: args[1] }; },
     confirm: async () => true, notify: (x) => notices.push(x), ...overrides,
   });
   return { state, writes, notices, target: (id) => { target = id; state.reset(); }, dispose: () => { state.dispose(); clearAccountSubject(); } };
 }
 
-test("membership commands freeze the owner, policy revision and selected groups without changing its role", async () => {
+test("membership commands freeze the owner and actual group additions/removals without changing its role", async () => {
   const h = membershipHarness();
   await h.state.load(); h.state.selected.value = [2, 3]; await h.state.save();
-  assert.deepEqual(h.writes, [[42, 8, [2, 3]]]);
+  assert.deepEqual(h.writes, [[42, [2, 3], [1]]]);
   assert.deepEqual(h.notices, ["saved"]);
-  assert.deepEqual(Object.keys(h.state.membership.value).sort(), ["access_revision", "group_ids", "user_id"]);
+  assert.deepEqual(Object.keys(h.state.membership.value).sort(), ["group_ids", "user_id"]);
   h.dispose();
 });
 
@@ -133,28 +133,82 @@ test("switching the target or login account during confirmation never sends the 
   }
 });
 
-test("a membership conflict reloads the current revision and requires another confirmation instead of replaying", async () => {
+test("a membership conflict reloads current memberships and requires another confirmation instead of replaying", async () => {
   let writes = 0; let reads = 0; let confirmations = 0;
   const h = membershipHarness({
-    membership: async (id) => ({ user_id: id, access_revision: ++reads === 1 ? 8 : 10, group_ids: [1] }),
+    membership: async (id) => ({ user_id: id, group_ids: ++reads === 1 ? [1] : [1,4] }),
     confirm: async () => { confirmations += 1; return true; },
-    replace: async () => { writes += 1; throw { response: { status: 409 } }; },
+    patch: async () => { writes += 1; throw { response: { status: 409 } }; },
   });
   await h.state.load(); h.state.selected.value = [3]; await h.state.save();
   assert.equal(writes, 1); assert.equal(confirmations, 1); assert.equal(reads, 2);
-  assert.equal(h.state.membership.value.access_revision, 10); assert.equal(h.state.open.value, false);
+  assert.deepEqual(h.state.membership.value.group_ids, [1,4]); assert.equal(h.state.open.value, false);
   assert.deepEqual(h.notices, ["conflict"]);
   h.dispose();
 });
 
 test("account switches erase a pending membership result and notifications", async () => {
   const result = deferred(); let started;
-  const h = membershipHarness({ replace: (...args) => { started = args; return result.promise; } });
+  const h = membershipHarness({ patch: (...args) => { started = args; return result.promise; } });
   await h.state.load(); h.state.selected.value = [2];
   const saving = h.state.save(); await Promise.resolve();
-  assert.deepEqual(started, [42, 8, [2]]);
+  assert.deepEqual(started, [42, [2], [1]]);
   acceptAccountSubject(subject("manager", 77));
-  result.resolve({ user_id: 42, access_revision: 9, group_ids: [2] }); await saving;
+  result.resolve({ user_id: 42, group_ids: [2] }); await saving;
   assert.equal(h.state.membership.value, null); assert.deepEqual(h.notices, []);
+  h.dispose();
+});
+
+test("membership deltas use the opened set and preserve a concurrent addition", async () => {
+  const h=membershipHarness();
+  await h.state.load(); h.state.beginEdit();
+  h.state.selected.value=[1,2];
+  h.state.membership.value={user_id:42,group_ids:[1,3]};
+  await h.state.save();
+  assert.deepEqual(h.writes,[[42,[2],[]]]);
+  h.dispose();
+});
+
+
+test("phase1 two membership editors submit independent deltas and accept the final server set", async () => {
+  clearAccountSubject(); acceptAccountSubject(subject("manager"));
+  const members = new Set([1]); const writes = [];
+  const deps = {
+    membership: async id => ({ user_id: id, group_ids: [...members].sort() }), groups: async () => [],
+    confirm: async () => true, notify: () => {},
+    patch: async (id, add, remove) => {
+      writes.push([id, add, remove]);
+      for (const value of remove) members.delete(value);
+      for (const value of add) members.add(value);
+      return { user_id: id, group_ids: [...members].sort() };
+    },
+  };
+  const a = createGroupMembershipState(() => 42, deps), b = createGroupMembershipState(() => 42, deps);
+  await Promise.all([a.load(), b.load()]); a.beginEdit(); b.beginEdit();
+  a.selected.value = [1, 2]; b.selected.value = [3];
+  await a.save(); await b.save();
+  assert.deepEqual(writes, [[42, [2], []], [42, [3], [1]]]);
+  assert.deepEqual(b.membership.value.group_ids, [2, 3]);
+  assert.deepEqual(b.selected.value, [2, 3]);
+  b.beginEdit(); b.selected.value = [2, 3, 4]; await b.save();
+  assert.deepEqual(writes.at(-1), [42, [4], []]);
+  a.dispose(); b.dispose(); clearAccountSubject();
+});
+
+test("phase1 failed membership save keeps the opened baseline and pending selection for explicit retry", async () => {
+  let fail = true;
+  const h = membershipHarness({ patch: async (id, add, remove) => {
+    h.writes.push([id, add, remove]);
+    if (fail) throw { response: { status: 503 } };
+    return { user_id: id, group_ids: [2, 3] };
+  } });
+  await h.state.load(); h.state.beginEdit(); h.state.selected.value = [2]; await h.state.save();
+  assert.equal(h.state.open.value, true);
+  assert.deepEqual(h.state.membership.value.group_ids, [1]);
+  assert.deepEqual(h.state.selected.value, [2]);
+  fail = false; await h.state.save();
+  assert.deepEqual(h.writes, [[42, [2], [1]], [42, [2], [1]]]);
+  assert.deepEqual(h.state.selected.value, [2, 3]);
+  assert.deepEqual(h.notices, ["failed", "saved"]);
   h.dispose();
 });

@@ -192,7 +192,6 @@ async fn r105_r109_manager_switch_preserves_models_credentials_patches_and_stale
                 credential_selection_mode: ProviderApiKeyMode::Queue,
                 channel_type: ChannelType::NewApi,
                 channel_config: preview.proposed_config,
-                balance_query_config: None,
             },
         )
         .await
@@ -209,7 +208,6 @@ async fn r105_r109_manager_switch_preserves_models_credentials_patches_and_stale
                 credential_selection_mode: ProviderApiKeyMode::Queue,
                 channel_type: ChannelType::Xai,
                 channel_config: xai_config(),
-                balance_query_config: None,
             },
         )
         .await;
@@ -294,7 +292,6 @@ async fn r105_r109_manager_switch_preserves_models_credentials_patches_and_stale
                 credential_selection_mode: ProviderApiKeyMode::Queue,
                 channel_type: ChannelType::Xai,
                 channel_config: back.proposed_config,
-                balance_query_config: None,
             },
         )
         .await

@@ -90,10 +90,16 @@ export function toggleIncludedDate(draft: ScheduleDraft, date: string, ruleKey: 
   return "added";
 }
 
+export function normalizedScheduleName(value: string): string | null {
+  // Match Rust str::trim (Unicode White_Space), including NEL and preserving BOM.
+  const name=value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+  return !name || new TextEncoder().encode(name).length>120 || /[\u0000-\u001f\u007f-\u009f]/u.test(name) ? null : name;
+}
+
 export function validateScheduleDraft(draft: ScheduleDraft): ScheduleIssue[] {
   const issues: ScheduleIssue[] = [];
   const add = (path: string, code: ScheduleIssueCode) => issues.push({ path, code });
-  if (!draft.name.trim() || draft.name !== draft.name.trim() || new TextEncoder().encode(draft.name).length > 120 || /[\x00-\x1f\x7f]/.test(draft.name)) add("name", "name");
+  if (normalizedScheduleName(draft.name) === null) add("name", "name");
   if (new TextEncoder().encode(draft.description).length > 1000 || /[\x00-\x1f\x7f]/.test(draft.description)) add("description", "description");
   try { new Intl.DateTimeFormat("en", { timeZone: draft.timezone }).format(0); }
   catch { add("timezone", "timezone"); }

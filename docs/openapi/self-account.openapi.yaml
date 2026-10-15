@@ -134,7 +134,7 @@ paths:
   "/api/me/statistics/context":
     get:
       operationId: "getOwnStatisticsContext"
-      description: "Historical Physical/Logical/Key/operation options from only this User’s retained requests in the same fixed preset range. Latest frozen base/version labels remain after current rename/rebind or Key revocation; current groups and model directories cannot add options. Context shares the same read admission and query budget as usage and administrator statistics. Unknown query fields are rejected. Search and paging count/page share one repeatable snapshot. as_of_ms is second-aligned."
+      description: "Historical Physical/Logical/Key/operation options from only this User’s retained requests in the same fixed preset range. Model base/version labels remain historical after rename/rebind; Key labels use the current root name, including after revocation; current groups and model directories cannot add options. Context shares the same read admission and query budget as usage and administrator statistics. Unknown query fields are rejected. Search and paging count/page share one repeatable snapshot. as_of_ms is second-aligned."
       "x-cyder-statistics-budget":
         instance: "same MetricsService two-slot/128-waiter executor as administrator statistics, records and personal Home"
         result_cache: false
@@ -539,16 +539,16 @@ components:
     ChangePasswordRequest: { type: object, additionalProperties: false, required: [current_password, new_password], properties: { current_password: { type: string, writeOnly: true }, new_password: { type: string, writeOnly: true }, approval_ticket: { type: string, format: uuid, writeOnly: true } } }
     AuthenticatedEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { type: object, required: [access_token, subject, performance_log], properties: { access_token: { type: string }, subject: { $ref: '#/components/schemas/Me' }, performance_log: { $ref: '#/components/schemas/ClientPerformanceSettings' } } } } }
     Key:
+      example: {id: 8, name: service, description: null, revision: 2, key_mask: "cyde****0001", is_enabled: true, expires_at: null, status: ACTIVE, can_rotate: true}
       type: object
       additionalProperties: false
-      required: [id, name, description, revision, key_prefix, key_last4, is_enabled, expires_at, status, can_rotate]
+      required: [id, name, description, revision, key_mask, is_enabled, expires_at, status, can_rotate]
       properties:
         id: { type: integer, format: int64, minimum: 1 }
         name: { type: string }
         description: { type: [string, 'null'] }
         revision: { type: integer, format: int64, minimum: 0 }
-        key_prefix: { type: string }
-        key_last4: { type: string }
+        key_mask: { type: string }
         is_enabled: { type: boolean }
         expires_at: { type: [integer, 'null'], format: int64 }
         status: { type: string, enum: [ACTIVE, DISABLED, EXPIRED] }
@@ -604,14 +604,14 @@ components:
     ModelPage:
       type: object
       additionalProperties: false
-      required: [items, total, limit, offset, providers, access_revision]
+      required: [items, total, limit, offset, providers, access_state_id]
       properties:
         items: { type: array, items: { $ref: '#/components/schemas/ModelRow' } }
         total: { type: integer, minimum: 0 }
         limit: { type: integer, format: int64 }
         offset: { type: integer, format: int64 }
         providers: { type: array, items: { type: object, required: [id, key, name], properties: { id: { type: integer, format: int64 }, key: { type: string }, name: { type: string } } } }
-        access_revision: { type: integer, format: int64 }
+        access_state_id: { type: string, description: Process-local opaque equality token }
     ModelPageEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/ModelPage' } } }
     PriceItem:
       type: object
@@ -645,11 +645,11 @@ components:
     ModelPrices:
       type: object
       additionalProperties: false
-      required: [model_id, quoted_at, access_revision, scenes]
+      required: [model_id, quoted_at, access_state_id, scenes]
       properties:
         model_id: { type: integer, format: int64 }
         quoted_at: { type: integer, format: int64 }
-        access_revision: { type: integer, format: int64 }
+        access_state_id: { type: string, description: Process-local opaque equality token }
         scenes: { type: array, items: { $ref: '#/components/schemas/ModelScenePrice' } }
     ModelPricesEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/ModelPrices' } } }
     RecordConsumption:
@@ -676,11 +676,12 @@ components:
     RecordSummary:
       type: object
       additionalProperties: false
-      required: [request_id, received_at, key_name, requested_model_name, model_id, physical_model_name, logical_model_id, logical_model_name, operation, downstream_protocol, request_source, status, error, total_duration_ms, first_token_after_ms, usage, consumption]
+      required: [request_id, received_at, key_name, key_mask, requested_model_name, model_id, physical_model_name, logical_model_id, logical_model_name, operation, downstream_protocol, request_source, status, error, total_duration_ms, first_token_after_ms, usage, consumption]
       properties:
         request_id: { type: string, format: uuid }
         received_at: { type: integer, format: int64 }
-        key_name: { type: string, description: Retained Key version name, including revoked Keys. }
+        key_name: { type: string, description: Current Key root name, including revoked Keys. }
+        key_mask: { type: string, description: Mask from the exact retained credential used by this request. }
         requested_model_name: { type: string }
         model_id: { type: [integer, 'null'], format: int64 }
         physical_model_name: { type: [string, 'null'], description: Captured public execution name. }
@@ -784,7 +785,7 @@ components:
       type: object
       additionalProperties: false
       required: [schema_version, request_id, user_id, provider_id, policy_revision, catalog_version, status, candidates, replacements, mappings, restorations, failure_reason, rules]
-      description: Independently hashed adjunct, at most 64 KiB; contains no word, marker, original, target, affix or free text.
+      description: Independently hashed adjunct, at most 64 KiB; contains no word, marker, original, target, affix or free text. Current V21 persists only real hit candidates with an applicable frozen policy. Null cannot imply protection was enabled, checked or executed; the retained enum is not a promise to emit zero-hit states.
       properties:
         schema_version: { const: 1 }
         request_id: { type: string, format: uuid }
@@ -1377,12 +1378,12 @@ components:
       type: object
       additionalProperties: false
       required: [provider, physical_model, logical_model, group_access]
-      description: Immutable authorized target version IDs and the trusted access revision, as exact decimal strings. Not a global Catalog revision or a runtime validity promise.
+      description: Immutable authorized target version IDs as exact decimal strings and a process-local opaque group access equality token.
       properties:
         provider: { type: string, pattern: '^[1-9][0-9]*$' }
         physical_model: { type: string, pattern: '^[1-9][0-9]*$' }
         logical_model: { type: [string, 'null'], pattern: '^[1-9][0-9]*$' }
-        group_access: { type: string, pattern: '^[0-9]+$' }
+        group_access: { type: string, description: Process-local opaque group access equality token }
     SelfConnectionShape:
       type: object
       additionalProperties: false

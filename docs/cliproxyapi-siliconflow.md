@@ -90,7 +90,7 @@ generation time.
 
 ## Usage, cost, and platform boundaries
 
-Each dispatched operation produces at most one current Evidence V20 graph.
+Each dispatched operation produces at most one current Evidence V21 graph.
 Usage is normalized per channel/API contract: wire totals cross-check known
 components instead of being added twice, valid final images determine image
 count, and absent or ambiguous quantities remain unknown. SiliconFlow rerank's

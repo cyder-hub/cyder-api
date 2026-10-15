@@ -3,9 +3,10 @@ use diesel::prelude::*;
 use rand::{Rng, distr::Alphanumeric, rng};
 use serde::{Deserialize, Serialize};
 
+#[cfg(any(test, feature = "test-support"))]
+use super::api_key_acl_rule::{self as api_key_acl_repository, ApiKeyAclRuleRepository};
 use super::{
     DbResult,
-    api_key_acl_rule::{self as api_key_acl_repository, ApiKeyAclRuleRepository},
     credit::{
         CreditAccountRow, CreditBalanceProjectionRow, CreditReplenishmentPlanRow,
         CreditReplenishmentPlanVersionRow, CreditTransactionRow,
@@ -18,11 +19,14 @@ use super::{
 };
 use crate::StoredSecretEnvelope;
 use crate::error::PersistenceError;
+#[cfg(any(test, feature = "test-support"))]
+use cyder_domain::api_key::HistoricalApiKey;
 use cyder_domain::api_key::{ApiKey, ApiKeyAclRule, ApiKeyAclRuleInput, hash_api_key};
 use cyder_domain::cost::picos_to_json_safe_micros;
 use cyder_domain::credit::{AccountCurrency, CreditReplenishmentPlanPayload, ManagerAmountMicros};
 use cyder_domain::enums::{Action, CreditAccountStatus, CreditTransactionKind};
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug)]
 pub struct NewApiKey {
     pub id: i64,
@@ -44,6 +48,7 @@ pub struct NewApiKey {
     pub updated_at: i64,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Default)]
 pub struct UpdateApiKeyData {
     pub name: Option<String>,
@@ -58,33 +63,55 @@ pub struct UpdateApiKeyData {
     pub quota_monthly_tokens: Option<Option<i64>>,
 }
 
-#[derive(Queryable)]
-pub(crate) struct ApiKeyDb {
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Queryable, QueryableByName)]
+pub(crate) struct HistoricalApiKeyDb {
+    #[diesel(sql_type=diesel::sql_types::BigInt)]
     id: i64,
+    #[diesel(sql_type=diesel::sql_types::BigInt)]
     current_version_id: i64,
+    #[diesel(sql_type=diesel::sql_types::BigInt)]
     credential_id: i64,
+    #[diesel(sql_type=diesel::sql_types::BigInt)]
     revision: i64,
+    #[diesel(sql_type=diesel::sql_types::Nullable<diesel::sql_types::Text>)]
     api_key_hash: Option<String>,
+    #[diesel(sql_type=diesel::sql_types::Text)]
     key_prefix: String,
+    #[diesel(sql_type=diesel::sql_types::Text)]
     key_last4: String,
+    #[diesel(sql_type=diesel::sql_types::Text)]
     name: String,
+    #[diesel(sql_type=diesel::sql_types::Nullable<diesel::sql_types::Text>)]
     description: Option<String>,
+    #[diesel(sql_type=diesel::sql_types::Text)]
     default_action: crate::schema::db_enum::DbAction,
+    #[diesel(sql_type=diesel::sql_types::Bool)]
     is_enabled: bool,
+    #[diesel(sql_type=diesel::sql_types::Nullable<diesel::sql_types::BigInt>)]
     expires_at: Option<i64>,
+    #[diesel(sql_type=diesel::sql_types::Nullable<diesel::sql_types::Integer>)]
     rate_limit_rpm: Option<i32>,
+    #[diesel(sql_type=diesel::sql_types::Nullable<diesel::sql_types::Integer>)]
     max_concurrent_requests: Option<i32>,
+    #[diesel(sql_type=diesel::sql_types::Nullable<diesel::sql_types::BigInt>)]
     quota_daily_requests: Option<i64>,
+    #[diesel(sql_type=diesel::sql_types::Nullable<diesel::sql_types::BigInt>)]
     quota_daily_tokens: Option<i64>,
+    #[diesel(sql_type=diesel::sql_types::Nullable<diesel::sql_types::BigInt>)]
     quota_monthly_tokens: Option<i64>,
+    #[diesel(sql_type=diesel::sql_types::Nullable<diesel::sql_types::BigInt>)]
     deleted_at: Option<i64>,
+    #[diesel(sql_type=diesel::sql_types::BigInt)]
     created_at: i64,
+    #[diesel(sql_type=diesel::sql_types::BigInt)]
     updated_at: i64,
 }
 
-impl ApiKeyDb {
-    pub(crate) fn from_db(self) -> ApiKey {
-        ApiKey {
+#[cfg(any(test, feature = "test-support"))]
+impl HistoricalApiKeyDb {
+    pub(crate) fn from_db(self) -> HistoricalApiKey {
+        HistoricalApiKey {
             id: self.id,
             current_version_id: self.current_version_id,
             credential_id: self.credential_id,
@@ -112,6 +139,7 @@ impl ApiKeyDb {
 mod _postgres_model {}
 mod _sqlite_model {}
 
+#[cfg(any(test, feature = "test-support"))]
 macro_rules! api_key_projection {
     () => {
         (
@@ -139,10 +167,12 @@ macro_rules! api_key_projection {
     };
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct RequiredNullable<T>(pub Option<T>);
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateApiKeyCreditAccountPayload {
@@ -152,6 +182,7 @@ pub struct CreateApiKeyCreditAccountPayload {
     pub replenishment_plan: RequiredNullable<CreditReplenishmentPlanPayload>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn deserialize_required_nullable<'de, D, T>(
     deserializer: D,
 ) -> Result<RequiredNullable<T>, D::Error>
@@ -173,6 +204,7 @@ impl CreateApiKeyCreditAccountPayload {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateApiKeyPayload {
@@ -190,6 +222,7 @@ pub struct CreateApiKeyPayload {
     pub credit_account: CreateApiKeyCreditAccountPayload,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApiKeyCreditAccountSummary {
     pub id: i64,
@@ -208,6 +241,7 @@ pub struct ApiKeyCreditAccountSummary {
     pub next_replenishment_at: Option<i64>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateApiKeyMetadataPayload {
@@ -232,6 +266,7 @@ pub struct UpdateApiKeyMetadataPayload {
     pub acl_rules: Option<Vec<ApiKeyAclRuleInput>>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiKeySummary {
     pub id: i64,
@@ -256,6 +291,7 @@ pub struct ApiKeySummary {
     pub credit_account: ApiKeyCreditAccountSummary,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiKeyDetail {
     pub id: i64,
@@ -287,8 +323,7 @@ pub struct ApiKeyReveal {
     pub credential_id: i64,
     pub revision: i64,
     pub name: String,
-    pub key_prefix: String,
-    pub key_last4: String,
+    pub key_mask: String,
     pub api_key: String,
     pub updated_at: i64,
     pub can_reveal: bool,
@@ -300,8 +335,7 @@ impl std::fmt::Debug for ApiKeyReveal {
             .debug_struct("ApiKeyReveal")
             .field("id", &self.id)
             .field("name", &self.name)
-            .field("key_prefix", &self.key_prefix)
-            .field("key_last4", &self.key_last4)
+            .field("key_mask", &self.key_mask)
             .field("api_key", &"<redacted>")
             .field("updated_at", &self.updated_at)
             .field("can_reveal", &self.can_reveal)
@@ -309,12 +343,14 @@ impl std::fmt::Debug for ApiKeyReveal {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ApiKeyDetailWithSecret {
     pub detail: ApiKeyDetail,
     pub reveal: ApiKeyReveal,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl std::fmt::Debug for ApiKeyDetailWithSecret {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -337,7 +373,10 @@ pub fn generate_api_key_secret() -> String {
 pub struct ApiKeyIssuance {
     pub(crate) id: i64,
     pub(crate) api_key_hash: String,
+    pub(crate) key_mask: String,
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) key_prefix: String,
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) key_last4: String,
     pub(crate) encrypted_secret: Option<StoredSecretEnvelope>,
 }
@@ -351,7 +390,10 @@ impl ApiKeyIssuance {
         Self {
             id,
             api_key_hash: hash_api_key(secret),
+            key_mask: cyder_domain::credential_mask::credential_mask(secret),
+            #[cfg(any(test, feature = "test-support"))]
             key_prefix: key_prefix(secret),
+            #[cfg(any(test, feature = "test-support"))]
             key_last4: key_last4(secret),
             encrypted_secret,
         }
@@ -368,8 +410,7 @@ impl std::fmt::Debug for ApiKeyIssuance {
             .debug_struct("ApiKeyIssuance")
             .field("id", &self.id)
             .field("api_key_hash", &"<redacted>")
-            .field("key_prefix", &self.key_prefix)
-            .field("key_last4", &self.key_last4)
+            .field("key_mask", &self.key_mask)
             .field(
                 "encrypted_secret",
                 &self.encrypted_secret.as_ref().map(|_| "<redacted>"),
@@ -404,8 +445,7 @@ pub struct ApiKeyStoredSecret {
     pub credential_id: i64,
     pub revision: i64,
     pub name: String,
-    pub key_prefix: String,
-    pub key_last4: String,
+    pub key_mask: String,
     pub updated_at: i64,
     pub envelope: StoredSecretEnvelope,
 }
@@ -416,23 +456,25 @@ impl std::fmt::Debug for ApiKeyStoredSecret {
             .debug_struct("ApiKeyStoredSecret")
             .field("id", &self.id)
             .field("name", &self.name)
-            .field("key_prefix", &self.key_prefix)
-            .field("key_last4", &self.key_last4)
+            .field("key_mask", &self.key_mask)
             .field("updated_at", &self.updated_at)
             .field("secret", &"<redacted>")
             .finish()
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn key_prefix(secret: &str) -> String {
     secret.chars().take(12).collect()
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn key_last4(secret: &str) -> String {
     let last4: String = secret.chars().rev().take(4).collect();
     last4.chars().rev().collect()
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn map_write_error(context: &str, e: diesel::result::Error) -> PersistenceError {
     match e {
         diesel::result::Error::DatabaseError(
@@ -443,6 +485,7 @@ fn map_write_error(context: &str, e: diesel::result::Error) -> PersistenceError 
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn map_replenishment_validation(error: CreditReplenishmentRepositoryError) -> PersistenceError {
     PersistenceError::ParamInvalid(Some(error.to_string()))
 }
@@ -707,11 +750,16 @@ macro_rules! validate_api_key_acl_targets_async_in_tx {
     }};
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn default_api_key_action() -> Action {
     Action::Allow
 }
 
-fn build_summary(row: &ApiKey, credit_account: ApiKeyCreditAccountSummary) -> ApiKeySummary {
+#[cfg(any(test, feature = "test-support"))]
+fn build_summary(
+    row: &HistoricalApiKey,
+    credit_account: ApiKeyCreditAccountSummary,
+) -> ApiKeySummary {
     ApiKeySummary {
         id: row.id,
         current_version_id: row.current_version_id,
@@ -736,22 +784,23 @@ fn build_summary(row: &ApiKey, credit_account: ApiKeyCreditAccountSummary) -> Ap
     }
 }
 
-pub fn build_reveal(row: &ApiKey, secret: String, can_reveal: bool) -> ApiKeyReveal {
+#[cfg(any(test, feature = "test-support"))]
+pub fn build_reveal(row: &HistoricalApiKey, secret: String, can_reveal: bool) -> ApiKeyReveal {
     ApiKeyReveal {
         id: row.id,
         credential_id: row.credential_id,
         revision: row.revision,
         name: row.name.clone(),
-        key_prefix: row.key_prefix.clone(),
-        key_last4: row.key_last4.clone(),
+        key_mask: format!("{}****{}", row.key_prefix, row.key_last4),
         api_key: secret,
         updated_at: row.updated_at,
         can_reveal,
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn build_detail(
-    row: &ApiKey,
+    row: &HistoricalApiKey,
     acl_rules: Vec<ApiKeyAclRule>,
     credit_account: ApiKeyCreditAccountSummary,
 ) -> ApiKeyDetail {

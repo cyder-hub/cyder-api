@@ -242,7 +242,7 @@ async function stop(item: PricingAdjustmentDetail): Promise<void> {
     return;
   busyId.value = item.id;
   try {
-    await stopPricingAdjustment(item.id, { stopped_at: Date.now() });
+    await stopPricingAdjustment(item.id);
     toastController.success(t("pricingAdjustmentPage.messages.stopped"));
     await load();
   } catch (cause) {
@@ -404,7 +404,7 @@ onBeforeUnmount(() => controller.value?.abort());
             </div>
             <div>
               <dt class="text-gray-500">
-                {{ $t("pricingAdjustmentPage.table.interval") }}
+                {{ $t("pricingAdjustmentPage.table.interval", { timezone: browserTimezone }) }}
               </dt>
               <dd class="mt-1">
                 {{ formatTimestamp(item.starts_at) }}<br />{{
@@ -452,7 +452,7 @@ onBeforeUnmount(() => controller.value?.abort());
                 $t("pricingAdjustmentPage.table.factor")
               }}</TableHead
               ><TableHead>{{
-                $t("pricingAdjustmentPage.table.interval")
+                $t("pricingAdjustmentPage.table.interval", { timezone: browserTimezone })
               }}</TableHead
               ><TableHead>{{
                 $t("pricingAdjustmentPage.filters.phase")

@@ -250,19 +250,19 @@ fn seed_provider(
     // COST_ONLY exercises the active accounting policy without depending on
     // monetary admission. Unknown valuation stays explicit in persisted facts.
     connection.batch_execute(&format!("BEGIN;
-      INSERT INTO provider(id,current_version_id,provider_key,current_name,revision,created_at,updated_at) VALUES({id},{pv},'{key}','Synthetic Provider {id}',0,1,1);
-      INSERT INTO provider_version(id,provider_id,version_no,name,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json)
-        VALUES({pv},{id},1,'Synthetic Provider {id}',TRUE,'QUEUE',1,'OPENAI',{cv},'{config}');
-      INSERT INTO provider_credential(id,provider_id,description,key_prefix,key_last4,secret_ciphertext,secret_nonce,secret_format_version,secret_key_fingerprint,secret_hmac,is_enabled,created_at,updated_at,credential_form)
-        VALUES({credential},{id},'synthetic','syntheti','test',X'{cipher}',X'{nonce}',1,'{fp}','{hmac}',TRUE,1,1,'API_KEY');
+      INSERT INTO provider(id,current_version_id,provider_key,name,revision,created_at,updated_at) VALUES({id},{pv},'{key}','Synthetic Provider {id}',0,1,1);
+      INSERT INTO provider_version(id,provider_id,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json)
+        VALUES({pv},{id},TRUE,'QUEUE',1,'OPENAI',{cv},'{config}');
+      INSERT INTO provider_credential(id,provider_id,description,key_mask,revision,secret_ciphertext,secret_nonce,secret_format_version,secret_key_fingerprint,secret_hmac,is_enabled,created_at,updated_at,credential_form)
+        VALUES({credential},{id},'synthetic','syntheti…test',1,X'{cipher}',X'{nonce}',1,'{fp}','{hmac}',TRUE,1,1,'API_KEY');
       INSERT INTO model(id,provider_id,current_version_id,current_public_name,revision,created_at,updated_at) VALUES({model},{id},{version},'guard-chat',0,1,1);
-      INSERT INTO model_version(id,model_id,provider_id,version_no,public_name,upstream_model_name,is_enabled,direct_access_enabled,created_at)
-        VALUES({version},{model},{id},1,'guard-chat','upstream-synthetic',TRUE,TRUE,1);
       INSERT INTO model_version_capability(model_version_id,capability) VALUES({version},'CONVERSATION'),({version},'EMBEDDING');
+      INSERT INTO model_version(id,model_id,provider_id,public_name,upstream_model_name,is_enabled,direct_access_enabled,created_at)
+        VALUES({version},{model},{id},'guard-chat','upstream-synthetic',TRUE,TRUE,1);
       INSERT INTO model_billing_profile(id,model_id,billing_scene,current_version_id,revision,created_at,updated_at)
         VALUES({cp},{model},'CONVERSATION',{cpv},0,1,1),({ep},{model},'EMBEDDING',{epv},0,1,1);
-      INSERT INTO model_billing_profile_version(id,profile_id,model_id,version_no,billing_mode,rate_card_id,created_at)
-        VALUES({cpv},{cp},{model},1,'COST_ONLY',NULL,1),({epv},{ep},{model},1,'COST_ONLY',NULL,1);
+      INSERT INTO model_billing_profile_version(id,profile_id,model_id,accounting_mode,rate_card_id,created_at)
+        VALUES({cpv},{cp},{model},'COST_ONLY',NULL,1),({epv},{ep},{model},'COST_ONLY',NULL,1);
       COMMIT;",
       pv=id+1,cv=CHANNEL_CONFIG_STRUCTURE_VERSION,config=escaped(&config),cipher=hex(envelope.ciphertext()),nonce=hex(envelope.nonce()),
       fp=envelope.key_fingerprint().as_str(),hmac=hmac.as_str(),cp=id+30,cpv=id+31,ep=id+40,epv=id+41)).unwrap();
@@ -652,7 +652,6 @@ async fn run_production_fixture() {
             password_verifier: verifier(),
             credential_epoch: uuid::Uuid::new_v4().to_string(),
             now_ms: now,
-            now_sec: now / 1000,
         },
     )
     .await
@@ -683,10 +682,10 @@ async fn run_production_fixture() {
     .await;
     manager(
         &router,
-        Method::PUT,
+        Method::PATCH,
         &format!("/api/admin/user/{}/groups", user.user_id),
         admin_access,
-        json!({"expected_access_revision":1,"group_ids":[group["state"]["id"]]}),
+        json!({"add_group_ids":[group["state"]["id"]],"remove_group_ids":[]}),
     )
     .await;
     let (status, login, _) = send(
@@ -1594,10 +1593,9 @@ async fn run_production_fixture() {
         bytes.as_ref()
     );
     assert!(bytes.len() < 1024);
-    // V20 terminal adjuncts are real frozen facts, with safe fields only.
+    // V21 retains rule-hit summaries only, with safe fields.
     use cyder_database::sensitive_content::SensitiveSummaryRepository;
     for (label, expected, restorations) in [
-        ("disabled", "DISABLED", 0),
         ("same-user-0", "EVALUATED", 1),
         ("same-user-1", "EVALUATED", 1),
         ("patch-block", "BLOCKED", 0),
@@ -1606,9 +1604,6 @@ async fn run_production_fixture() {
         ("collision", "FAILED", 0),
         ("expansion", "FAILED", 0),
         ("candidate-limit", "FAILED", 0),
-        ("excluded", "PROVIDER_EXCLUDED", 0),
-        ("renamed-excluded", "PROVIDER_EXCLUDED", 0),
-        ("utility", "NOT_APPLICABLE", 0),
         ("stream-family-1", "EVALUATED", 1),
         ("stream-tools", "EVALUATED", 2),
         ("invalid-upstream-tool", "FAILED", 0),
@@ -1638,6 +1633,16 @@ async fn run_production_fixture() {
         assert!(summary.canonical_payload().unwrap().len() <= 65536);
         assert!(!safe.to_string().contains("synthetic-"));
         assert!(!safe.to_string().contains("TARGET_VALUE"));
+    }
+    for label in ["disabled", "excluded", "renamed-excluded", "utility"] {
+        let (record, _) = artifacts(&db, label);
+        assert!(
+            SensitiveSummaryRepository::load_by_request_id(&database, record.request_id)
+                .await
+                .unwrap()
+                .is_none(),
+            "{label} must not produce an empty rule-hit summary"
+        );
     }
     let (owned, _) = artifacts(&db, "same-user-0");
     let summary =
@@ -1676,7 +1681,6 @@ async fn run_production_fixture() {
             password_verifier: verifier(),
             credential_epoch: uuid::Uuid::new_v4().to_string(),
             now_ms: now,
-            now_sec: now / 1000,
         },
     )
     .await

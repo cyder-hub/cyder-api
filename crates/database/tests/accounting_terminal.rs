@@ -7,8 +7,8 @@ mod transition;
 
 use cyder_database::{
     TestDatabase,
-    catalog_v2::CatalogV2Repository,
-    query_v2::QueryV2Repository,
+    catalog_v2::accounting_historical::SourceAccountingRepository as CatalogV2Repository,
+    source27_query_v2::QueryV2Repository,
     terminal_v18::TerminalRequestInputV18,
     terminal_v19::{
         BillingProfileSnapshotV17, TerminalPersistOutcomeV19, TerminalRequestInputV19,
@@ -30,7 +30,7 @@ use cyder_domain::{
         AccountCurrency,
         settlement_v3::{CreditSettlementAccountV3, TerminalCreditSettlementDraftV3},
     },
-    model::{ModelAccountingProfileDraft, VersionedModelAccountingProfile},
+    model::accounting_historical::{ModelAccountingProfileDraft, VersionedModelAccountingProfile},
     request_evidence::{
         RequestRecordId,
         v19::{EvidenceEnvelopeV19, EvidenceEnvelopeV19Input},

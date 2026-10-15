@@ -34,8 +34,12 @@ impl PreparedSensitiveContentSummaryV1 {
     pub fn try_new(
         summary: &SensitiveContentSummaryV1,
     ) -> Result<Self, SensitiveSummaryRepositoryError> {
+        if !summary.has_rule_hits() {
+            return Err(SensitiveSummaryRepositoryError::Invalid);
+        }
         Ok(Self {
-            schema_version: summary.schema_version() as i32,
+            schema_version: i32::try_from(summary.schema_version())
+                .map_err(|_| SensitiveSummaryRepositoryError::Invalid)?,
             payload: summary
                 .canonical_payload()
                 .map_err(|_| SensitiveSummaryRepositoryError::Invalid)?,
@@ -51,7 +55,9 @@ impl PreparedSensitiveContentSummaryV1 {
     }
     pub fn validate(&self) -> Result<SensitiveContentSummaryV1, SensitiveSummaryRepositoryError> {
         let summary = decode(&self.payload, &self.digest)?;
-        if i64::from(self.schema_version) != i64::from(summary.schema_version()) {
+        if i64::from(self.schema_version) != i64::from(summary.schema_version())
+            || !summary.has_rule_hits()
+        {
             return Err(SensitiveSummaryRepositoryError::Invalid);
         }
         Ok(summary)

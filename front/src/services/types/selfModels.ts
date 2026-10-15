@@ -20,7 +20,7 @@ export interface SelfModelPage {
   limit: number;
   offset: number;
   providers: Array<{ id: number; key: string; name: string }>;
-  access_revision: number;
+  access_state_id: string;
 }
 
 export interface SelfModelFilters {
@@ -60,6 +60,6 @@ export interface SelfScenePrice {
 export interface SelfModelPrices {
   model_id: number;
   quoted_at: number;
-  access_revision: number;
+  access_state_id: string;
   scenes: SelfScenePrice[];
 }

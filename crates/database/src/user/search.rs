@@ -1,5 +1,4 @@
-//! Candidate-Schema Manager search. Credential prefix and last-four metadata
-//! are searched without reading, decrypting, or comparing full secrets.
+//! User search over persisted readonly credential masks without secret access.
 
 use diesel::{
     QueryableByName,
@@ -13,8 +12,7 @@ use super::{UserAccountRow, UserAccountSnapshot, UserRepository, UserRepositoryE
 #[derive(Clone, Debug)]
 pub struct UserSearch {
     pub name: Option<String>,
-    pub key_prefix: Option<String>,
-    pub key_last4: Option<String>,
+    pub key_mask: Option<String>,
     pub limit: i64,
     pub offset: i64,
 }
@@ -23,8 +21,7 @@ impl Default for UserSearch {
     fn default() -> Self {
         Self {
             name: None,
-            key_prefix: None,
-            key_last4: None,
+            key_mask: None,
             limit: 50,
             offset: 0,
         }
@@ -43,7 +40,7 @@ struct CountRow {
     value: i64,
 }
 
-const SEARCH_FILTER: &str = "($1 IS NULL OR lower(u.username) LIKE $1 ESCAPE '!' OR lower(u.nickname) LIKE $1 ESCAPE '!') AND ($2 IS NULL OR EXISTS(SELECT 1 FROM api_key k JOIN api_key_credential c ON c.api_key_id=k.id WHERE k.user_id=u.id AND lower(c.key_prefix) LIKE $2 ESCAPE '!')) AND ($3 IS NULL OR EXISTS(SELECT 1 FROM api_key k JOIN api_key_credential c ON c.api_key_id=k.id WHERE k.user_id=u.id AND lower(c.key_last4) LIKE $3 ESCAPE '!'))";
+const SEARCH_FILTER: &str = "($1 IS NULL OR lower(u.username) LIKE $1 ESCAPE '!' OR lower(u.nickname) LIKE $1 ESCAPE '!') AND ($2 IS NULL OR EXISTS(SELECT 1 FROM api_key k JOIN api_key_credential c ON c.api_key_id=k.id WHERE k.user_id=u.id AND lower(c.key_mask) LIKE $2 ESCAPE '!'))";
 
 fn pattern(value: Option<String>, before: bool, after: bool) -> Option<String> {
     value.and_then(|value| {
@@ -79,22 +76,19 @@ impl UserRepository {
             ));
         }
         let name = pattern(filter.name, true, true);
-        let prefix = pattern(filter.key_prefix, false, true);
-        let suffix = pattern(filter.key_last4, true, false);
+        let mask = pattern(filter.key_mask, true, true);
         database.run_domain_error(DatabaseWorkload::Foreground, move |connection| {
             Box::pin(async move {
                 let (total, rows) = async_db_execute!(connection as conn, no_models, {
                     let total = diesel_async::RunQueryDsl::get_result::<CountRow>(
                         diesel::sql_query(format!("SELECT COUNT(*) AS value FROM users u WHERE {SEARCH_FILTER}"))
                             .bind::<Nullable<Text>,_>(name.clone())
-                            .bind::<Nullable<Text>,_>(prefix.clone())
-                            .bind::<Nullable<Text>,_>(suffix.clone()), &mut **conn,
+                            .bind::<Nullable<Text>,_>(mask.clone()), &mut **conn,
                     ).await?.value;
                     let rows = diesel_async::RunQueryDsl::load::<UserAccountRow>(
-                        diesel::sql_query(format!("{} WHERE {SEARCH_FILTER} ORDER BY u.username,u.id LIMIT $4 OFFSET $5", super::USER_ACCOUNT_SELECT))
+                        diesel::sql_query(format!("{} WHERE {SEARCH_FILTER} ORDER BY u.username,u.id LIMIT $3 OFFSET $4", super::USER_ACCOUNT_SELECT))
                             .bind::<Nullable<Text>,_>(name)
-                            .bind::<Nullable<Text>,_>(prefix)
-                            .bind::<Nullable<Text>,_>(suffix)
+                            .bind::<Nullable<Text>,_>(mask)
                             .bind::<BigInt,_>(filter.limit)
                             .bind::<BigInt,_>(filter.offset), &mut **conn,
                     ).await?;

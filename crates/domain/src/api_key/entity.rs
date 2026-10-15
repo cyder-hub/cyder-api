@@ -1,10 +1,31 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+#[cfg(any(test, feature = "test-support"))]
 use crate::enums::Action;
 
+/// Current root state and the single live credential used for authentication.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ApiKey {
+    pub id: i64,
+    pub user_id: i64,
+    pub credential_id: i64,
+    pub revision: i64,
+    pub api_key_hash: String,
+    pub key_mask: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub is_enabled: bool,
+    pub expires_at: Option<i64>,
+    pub revoked_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// Source-schema identity for frozen historical fixtures only.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HistoricalApiKey {
     pub id: i64,
     pub current_version_id: i64,
     pub credential_id: i64,
@@ -40,7 +61,7 @@ pub fn classify_api_key_authentication(api_key: &ApiKey, now_ms: i64) -> ApiKeyA
         &api_key.name,
         api_key.is_enabled,
         api_key.expires_at,
-        api_key.deleted_at.is_some(),
+        api_key.revoked_at.is_some(),
         now_ms,
     )
 }
@@ -103,7 +124,7 @@ mod tests {
             classify_api_key_authentication(&api_key, 100),
             ApiKeyAuthenticationState::Disabled { .. }
         ));
-        api_key.deleted_at = Some(1);
+        api_key.revoked_at = Some(1);
         assert_eq!(
             classify_api_key_authentication(&api_key, 100),
             ApiKeyAuthenticationState::InvalidOrDeleted

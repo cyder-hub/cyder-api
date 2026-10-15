@@ -55,6 +55,30 @@ pub(crate) fn map_rule_inputs(
         .collect()
 }
 
+#[derive(diesel::QueryableByName)]
+struct HistoricalKeyRuleRow {
+    #[diesel(sql_type=diesel::sql_types::BigInt)]
+    version_id: i64,
+    #[diesel(sql_type=diesel::sql_types::Integer)]
+    rule_order: i32,
+    #[diesel(sql_type=diesel::sql_types::Bool)]
+    is_enabled: bool,
+    #[diesel(sql_type=diesel::sql_types::Text)]
+    effect: DbAction,
+    #[diesel(sql_type=diesel::sql_types::Text)]
+    scope: DbRuleScope,
+    #[diesel(sql_type=diesel::sql_types::Nullable<diesel::sql_types::BigInt>)]
+    provider_id: Option<i64>,
+    #[diesel(sql_type=diesel::sql_types::Nullable<diesel::sql_types::BigInt>)]
+    model_id: Option<i64>,
+    #[diesel(sql_type=diesel::sql_types::Nullable<diesel::sql_types::BigInt>)]
+    logical_model_id: Option<i64>,
+    #[diesel(sql_type=diesel::sql_types::Nullable<diesel::sql_types::Text>)]
+    description: Option<String>,
+    #[diesel(sql_type=diesel::sql_types::BigInt)]
+    created_at: i64,
+}
+
 pub struct ApiKeyAclRuleRepository;
 
 impl ApiKeyAclRuleRepository {
@@ -66,45 +90,7 @@ impl ApiKeyAclRuleRepository {
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
-                        let rows = diesel_async::RunQueryDsl::load::<(
-                            i64,
-                            i32,
-                            bool,
-                            DbAction,
-                            DbRuleScope,
-                            Option<i64>,
-                            Option<i64>,
-                            Option<i64>,
-                            Option<String>,
-                            i64,
-                        )>(
-                            api_key::table
-                                .inner_join(api_key_version::table.on(
-                                    api_key_version::dsl::id.eq(api_key::dsl::current_version_id),
-                                ))
-                                .inner_join(
-                                    api_key_version_acl_rule::table
-                                        .on(api_key_version_acl_rule::dsl::api_key_version_id
-                                            .eq(api_key_version::dsl::id)),
-                                )
-                                .filter(api_key::dsl::id.eq(api_key_id_value))
-                                .filter(api_key::dsl::deleted_at.is_null())
-                                .order(api_key_version_acl_rule::dsl::rule_order.asc())
-                                .select((
-                                    api_key_version::dsl::id,
-                                    api_key_version_acl_rule::dsl::rule_order,
-                                    api_key_version_acl_rule::dsl::is_enabled,
-                                    api_key_version_acl_rule::dsl::effect,
-                                    api_key_version_acl_rule::dsl::target_kind,
-                                    api_key_version_acl_rule::dsl::provider_id,
-                                    api_key_version_acl_rule::dsl::model_id,
-                                    api_key_version_acl_rule::dsl::logical_model_id,
-                                    api_key_version_acl_rule::dsl::note,
-                                    api_key_version::dsl::created_at,
-                                )),
-                            &mut **conn,
-                        )
-                        .await
+                        let rows=diesel_async::RunQueryDsl::load::<HistoricalKeyRuleRow>(diesel::sql_query("SELECT v.id AS version_id,r.rule_order,r.is_enabled,r.effect,r.target_kind AS scope,r.provider_id,r.model_id,r.logical_model_id,r.note AS description,v.created_at FROM api_key k JOIN api_key_version v ON v.id=k.current_version_id JOIN api_key_version_acl_rule r ON r.api_key_version_id=v.id WHERE k.id=$1 AND k.deleted_at IS NULL ORDER BY r.rule_order").bind::<diesel::sql_types::BigInt,_>(api_key_id_value),&mut **conn).await.map(|rows|rows.into_iter().map(|r|(r.version_id,r.rule_order,r.is_enabled,r.effect,r.scope,r.provider_id,r.model_id,r.logical_model_id,r.description,r.created_at)).collect::<Vec<_>>())
                         .map_err(PersistenceError::from)?;
                         Ok(rows
                             .into_iter()

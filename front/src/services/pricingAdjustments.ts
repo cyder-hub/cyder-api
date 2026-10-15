@@ -5,7 +5,6 @@ import type {
   PricingAdjustmentDetail,
   PricingAdjustmentListPage,
   PricingAdjustmentListQuery,
-  StopPricingAdjustmentPayload,
 } from "./types";
 
 const PRICING_ADJUSTMENT_BASE = "/api/admin/pricing-adjustment";
@@ -29,9 +28,8 @@ export function createPricingAdjustment(
 
 export function stopPricingAdjustment(
   id: number,
-  payload: StopPricingAdjustmentPayload,
 ): Promise<PricingAdjustmentDetail> {
-  return request.post(`${PRICING_ADJUSTMENT_BASE}/${id}/stop`, payload);
+  return request.post(`${PRICING_ADJUSTMENT_BASE}/${id}/stop`, {});
 }
 
 export function deletePricingAdjustment(id: number): Promise<void> {

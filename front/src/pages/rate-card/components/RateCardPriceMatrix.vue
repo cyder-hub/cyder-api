@@ -15,16 +15,14 @@ import type {
   PriceBand,
   PriceItem,
   PriceProfile,
-  PricingPayload,
-  PricingPayloadV3,
-  ScheduledPricing,
+  PricingPayloadV4,
   UnitPrice,
 } from "@/services/types";
 import { formatPicoAmount } from "../composables/rateCardNumbers";
 import { selectorId } from "../composables/pricingProfileEditor";
 import { usePricingQuantityText } from "../composables/pricingQuantity";
 
-const props = defineProps<{ pricing: PricingPayload | PricingPayloadV3; currency: string }>();
+const props = defineProps<{ pricing: PricingPayloadV4; scheduleId?: number | null; currency: string }>();
 const { t } = useI18n();
 const quantityText = usePricingQuantityText();
 
@@ -33,16 +31,14 @@ interface MatrixRow {
   item: PriceItem;
 }
 
-const primaryProfile = computed<PriceProfile | null>(
+const primaryProfile = computed<Pick<PriceProfile, "base" | "tiers"> | null>(
   () =>
     props.pricing.standard ?? props.pricing.scheduled?.default_profile ?? null,
 );
-const alternateProfile = computed<PriceProfile | null>(
+const alternateProfile = computed<Pick<PriceProfile, "base" | "tiers"> | null>(
   () => props.pricing.scheduled?.alternate_profile ?? null,
 );
-const scheduled = computed(() => props.pricing.scheduled);
-const legacySchedule = computed<ScheduledPricing | null>(() => scheduled.value && "windows" in scheduled.value ? scheduled.value : null);
-const sharedScheduleId = computed(() => scheduled.value && "schedule_id" in scheduled.value ? scheduled.value.schedule_id : null);
+const sharedScheduleId = computed(() => props.scheduleId ?? null);
 const bands = computed<PriceBand[]>(() =>
   primaryProfile.value
     ? [primaryProfile.value.base, ...primaryProfile.value.tiers]
@@ -68,7 +64,7 @@ function bandTitle(band: PriceBand, index: number): string {
 }
 
 function itemFor(
-  profile: PriceProfile | null,
+  profile: Pick<PriceProfile, "base" | "tiers"> | null,
   bandIndex: number,
   selector: string,
 ): PriceItem | undefined {
@@ -93,7 +89,7 @@ function specRows(item: PriceItem | undefined) {
 }
 
 function unitAmountOf(
-  profile: PriceProfile | null,
+  profile: Pick<PriceProfile, "base" | "tiers"> | null,
   bandIndex: number,
   selector: string,
 ): string {
@@ -101,7 +97,7 @@ function unitAmountOf(
 }
 
 function specAmountOf(
-  profile: PriceProfile | null,
+  profile: Pick<PriceProfile, "base" | "tiers"> | null,
   bandIndex: number,
   selector: string,
   rowIndex: number,
@@ -155,11 +151,6 @@ function triggerLabel(item: PriceItem): string | null {
 
 <template>
   <div data-rate-card-price-matrix class="space-y-3">
-    <div v-if="legacySchedule" class="text-xs text-gray-500">
-      <p>{{ $t("rateCardV2.profiles.default") }} · {{ $t("rateCardV2.scheduleWindowCount", { count: legacySchedule.windows.length }) }} · {{ legacySchedule.timezone }}</p>
-      <ul class="mt-1 flex flex-wrap gap-x-3 gap-y-1"><li v-for="(window, index) in legacySchedule.windows" :key="index">{{ window.day_selector.kind }}<template v-if="window.day_selector.kind === 'EXPLICIT_DAYS'"> {{ window.day_selector.weekdays.join(',') }}</template> · {{ String(Math.floor(window.start_minute / 60)).padStart(2, '0') }}:{{ String(window.start_minute % 60).padStart(2, '0') }}–{{ String(Math.floor(window.end_minute / 60)).padStart(2, '0') }}:{{ String(window.end_minute % 60).padStart(2, '0') }}</li></ul>
-      <p class="mt-1">{{ $t("rateCardV3.legacyReadOnly") }}</p>
-    </div>
     <div v-if="sharedScheduleId !== null" class="text-xs text-gray-500"><RouterLink class="font-medium text-gray-900 underline underline-offset-2" :to="{ name: RouteName.PricingScheduleEdit, params: { id: sharedScheduleId } }">{{ $t("rateCardV3.scheduleReference", { id: sharedScheduleId }) }}</RouterLink><p class="mt-1">{{ $t("rateCardV3.currentVsRequest") }}</p></div>
 
     <div

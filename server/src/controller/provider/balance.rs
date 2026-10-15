@@ -3,13 +3,7 @@ use axum::{
     extract::{State, rejection::JsonRejection},
     http::{HeaderMap, header::ORIGIN},
 };
-use cyder_domain::{
-    cost::rate_card::{
-        ACTIVE_CURRENCY_CODES, CURRENCY_REGISTRY_PUBLISHED_AT, CURRENCY_REGISTRY_SNAPSHOT_AT,
-    },
-    provider::balance::ProviderBalanceAuthType,
-};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::sync::Arc;
 
 use crate::{
@@ -22,32 +16,6 @@ use crate::{
 };
 
 const SEC_FETCH_SITE: &str = "sec-fetch-site";
-
-#[derive(Serialize)]
-pub(super) struct ProviderBalanceCurrencyRegistry {
-    published_at: &'static str,
-    snapshot_at: &'static str,
-    active_codes: &'static [&'static str],
-}
-
-#[derive(Serialize)]
-pub(super) struct ProviderBalanceQueryOptions {
-    auth_types: [ProviderBalanceAuthType; 4],
-    currency_registry: ProviderBalanceCurrencyRegistry,
-}
-
-pub(super) async fn options(
-    State(_app_state): State<Arc<AppState>>,
-) -> Result<HttpResult<ProviderBalanceQueryOptions>, ManagerApiError> {
-    Ok(HttpResult::new(ProviderBalanceQueryOptions {
-        auth_types: ProviderBalanceAuthType::ALL,
-        currency_registry: ProviderBalanceCurrencyRegistry {
-            published_at: CURRENCY_REGISTRY_PUBLISHED_AT,
-            snapshot_at: CURRENCY_REGISTRY_SNAPSHOT_AT,
-            active_codes: ACTIVE_CURRENCY_CODES,
-        },
-    }))
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

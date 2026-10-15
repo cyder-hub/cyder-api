@@ -118,6 +118,17 @@ impl AuthService {
         &self,
         password: &str,
     ) -> Result<UserAuthTokenPair, BootstrapError> {
+        let service = self.clone();
+        let password = Zeroizing::new(password.to_owned());
+        tokio::spawn(async move { service.bootstrap_admin_owned(&password).await })
+            .await
+            .unwrap_or(Err(BootstrapError::OutcomeUnknown))
+    }
+
+    async fn bootstrap_admin_owned(
+        &self,
+        password: &str,
+    ) -> Result<UserAuthTokenPair, BootstrapError> {
         if self.bootstrap_status().await? {
             return Err(BootstrapError::AlreadyInitialized);
         }
@@ -130,28 +141,60 @@ impl AuthService {
                 PasswordOperationError::Busy => BootstrapError::Busy,
                 _ => BootstrapError::Unavailable,
             })?;
-        let now = (self.now)();
-        let (idle, absolute) = self
-            .session_times(now)
+        let now_ms = self
+            .database_time_ms()
             .map_err(|_| BootstrapError::Unavailable)?;
-        let created = UserAuthRepository::bootstrap_admin(
+        let now = super::time::millis_to_seconds(now_ms).ok_or(BootstrapError::Unavailable)?;
+        let (idle, absolute) = self
+            .session_times(now_ms)
+            .map_err(|_| BootstrapError::Unavailable)?;
+        let access_fence = match &self.user_model_access {
+            Some(access) => Some(
+                access
+                    .begin_mutation()
+                    .await
+                    .map_err(|_| BootstrapError::Unavailable)?,
+            ),
+            None => None,
+        };
+        let persisted = UserAuthRepository::bootstrap_admin(
             &self.database,
             BootstrapAdminInput {
                 nickname: "Administrator".into(),
                 currency: self.default_currency,
                 password_verifier: verifier.to_string(),
                 credential_epoch: Uuid::new_v4().to_string(),
-                now_ms: now.checked_mul(1_000).ok_or(BootstrapError::Unavailable)?,
-                now_sec: now,
+                now_ms,
                 session: self.new_session(idle, absolute),
             },
         )
-        .await
-        .map_err(|error| match error {
-            UserAuthRepositoryError::AlreadyInitialized => BootstrapError::AlreadyInitialized,
-            UserAuthRepositoryError::AdminNameConflict => BootstrapError::NameConflict,
-            _ => BootstrapError::Unavailable,
-        })?;
+        .await;
+        let created = match persisted {
+            Ok(created) => created,
+            Err(error) => {
+                if let (Some(access), Some(fence)) = (&self.user_model_access, access_fence) {
+                    if let Err(recovery) = access.finish_uncommitted(fence).await {
+                        crate::warn_event!(
+                            "user_model_access.bootstrap_rollback_recovery_failed",
+                            failure_reason = recovery.to_string()
+                        );
+                    }
+                }
+                return Err(match error {
+                    UserAuthRepositoryError::AlreadyInitialized => {
+                        BootstrapError::AlreadyInitialized
+                    }
+                    UserAuthRepositoryError::AdminNameConflict => BootstrapError::NameConflict,
+                    _ => BootstrapError::Unavailable,
+                });
+            }
+        };
+        if let (Some(access), Some(fence)) = (&self.user_model_access, access_fence) {
+            access
+                .finish_committed(fence)
+                .await
+                .map_err(|_| BootstrapError::OutcomeUnknown)?;
+        }
         (self.publish_user)(created.user_id)
             .await
             .map_err(|_| BootstrapError::OutcomeUnknown)?;
@@ -164,12 +207,25 @@ impl AuthService {
             .map_err(|_| BootstrapError::OutcomeUnknown)
     }
 
-    pub(super) fn session_times(&self, now: i64) -> Result<(i64, i64), UserSessionError> {
-        let absolute = now
-            .checked_add(REFRESH_ABSOLUTE_SEC)
+    pub(super) fn database_time_ms(&self) -> Result<i64, UserSessionError> {
+        let now_ms = (self.now_ms)();
+        if now_ms < 0 {
+            return Err(UserSessionError::Unavailable);
+        }
+        Ok(now_ms)
+    }
+
+    pub(super) fn session_times(&self, now_ms: i64) -> Result<(i64, i64), UserSessionError> {
+        if now_ms < 0 {
+            return Err(UserSessionError::Unavailable);
+        }
+        let duration =
+            |seconds| super::time::seconds_to_millis(seconds).ok_or(UserSessionError::Unavailable);
+        let absolute = now_ms
+            .checked_add(duration(REFRESH_ABSOLUTE_SEC)?)
             .ok_or(UserSessionError::Unavailable)?;
-        let idle = now
-            .checked_add(REFRESH_IDLE_SEC)
+        let idle = now_ms
+            .checked_add(duration(REFRESH_IDLE_SEC)?)
             .ok_or(UserSessionError::Unavailable)?
             .min(absolute);
         Ok((idle, absolute))
@@ -191,13 +247,7 @@ impl AuthService {
     ) -> Result<UserAuthTokenPair, UserSessionError> {
         let access_token = self
             .tokens
-            .issue_access(
-                session.user_id,
-                session.id,
-                session.session_version,
-                &session.credential_epoch,
-                now,
-            )
+            .issue_access(session.user_id, session.id, &session.credential_epoch, now)
             .map_err(|_| UserSessionError::Unavailable)?;
         let refresh_token = self
             .tokens
@@ -207,8 +257,10 @@ impl AuthService {
                 &session.current_refresh_jti,
                 session.refresh_generation,
                 &session.credential_epoch,
-                session.last_rotated_at,
-                session.absolute_expires_at,
+                super::time::millis_to_seconds(session.last_rotated_at)
+                    .ok_or(UserSessionError::Unavailable)?,
+                super::time::millis_to_seconds(session.absolute_expires_at)
+                    .ok_or(UserSessionError::Unavailable)?,
             )
             .map_err(|_| UserSessionError::Unavailable)?;
         let mediator_token = self
@@ -218,7 +270,8 @@ impl AuthService {
                 session.id,
                 &session.credential_epoch,
                 now,
-                session.absolute_expires_at,
+                super::time::millis_to_seconds(session.absolute_expires_at)
+                    .ok_or(UserSessionError::Unavailable)?,
             )
             .map_err(|_| UserSessionError::Unavailable)?;
         Ok(UserAuthTokenPair {
@@ -250,13 +303,14 @@ impl AuthService {
         &self,
         verified: &PasswordAuthenticatedUser,
     ) -> Result<UserAuthTokenPair, UserSessionError> {
-        let now = (self.now)();
-        let (idle, absolute) = self.session_times(now)?;
+        let now_ms = self.database_time_ms()?;
+        let now = super::time::millis_to_seconds(now_ms).ok_or(UserSessionError::Unavailable)?;
+        let (idle, absolute) = self.session_times(now_ms)?;
         let created = UserSessionRepository::create(
             &self.database,
             verified.user_id,
             verified.credential_epoch.clone(),
-            now,
+            now_ms,
             self.new_session(idle, absolute),
         )
         .await
@@ -271,7 +325,8 @@ impl AuthService {
         &self,
         token: &str,
     ) -> Result<AuthRequestContext, UserSessionError> {
-        let now = (self.now)();
+        let now_ms = self.database_time_ms()?;
+        let now = super::time::millis_to_seconds(now_ms).ok_or(UserSessionError::Unavailable)?;
         let claims = self
             .tokens
             .decode_access(token, now)
@@ -282,14 +337,11 @@ impl AuthService {
             claims.session_id,
             &claims.credential_epoch,
             self.tokens.key_id(),
-            now,
+            now_ms,
         )
         .await
         .map_err(map_session_error)?
         .ok_or(UserSessionError::Invalid)?;
-        if context.session_version != claims.session_version {
-            return Err(UserSessionError::Invalid);
-        }
         Ok(context)
     }
 
@@ -300,14 +352,18 @@ impl AuthService {
     async fn rotate_refresh_token(
         &self,
         token: &str,
-        now: i64,
+        now_ms: i64,
     ) -> Result<UserAuthTokenPair, UserSessionError> {
+        let now = super::time::millis_to_seconds(now_ms).ok_or(UserSessionError::Unavailable)?;
         let claims = self
             .tokens
             .decode_refresh(token, now)
             .map_err(|_| UserSessionError::Invalid)?;
-        let new_idle = now
-            .checked_add(REFRESH_IDLE_SEC)
+        let new_idle = now_ms
+            .checked_add(
+                super::time::seconds_to_millis(REFRESH_IDLE_SEC)
+                    .ok_or(UserSessionError::Unavailable)?,
+            )
             .ok_or(UserSessionError::Unavailable)?;
         let rotated = UserSessionRepository::rotate_refresh(
             &self.database,
@@ -318,8 +374,11 @@ impl AuthService {
             &claims.credential_epoch,
             self.tokens.key_id(),
             Uuid::new_v4().to_string(),
-            now,
-            new_idle.min(claims.expires_at),
+            now_ms,
+            new_idle.min(
+                super::time::seconds_to_millis(claims.expires_at)
+                    .ok_or(UserSessionError::Unavailable)?,
+            ),
         )
         .await
         .map_err(map_session_error)?;
@@ -336,14 +395,16 @@ impl AuthService {
         &self,
         token: &str,
     ) -> Result<UserAuthTokenPair, UserSessionError> {
-        self.rotate_refresh_token(token, (self.now)()).await
+        self.rotate_refresh_token(token, self.database_time_ms()?)
+            .await
     }
 
     pub(crate) async fn access_for_mediator(
         &self,
         mediator_token: &str,
     ) -> Result<UserAuthTokenPair, UserSessionError> {
-        let now = (self.now)();
+        let now_ms = self.database_time_ms()?;
+        let now = super::time::millis_to_seconds(now_ms).ok_or(UserSessionError::Unavailable)?;
         let mediator = self
             .tokens
             .decode_mediator(mediator_token, now)
@@ -356,7 +417,7 @@ impl AuthService {
             mediator.session_id,
             &mediator.credential_epoch,
             self.tokens.key_id(),
-            now,
+            now_ms,
         )
         .await
         .map_err(map_session_error)?
@@ -374,11 +435,13 @@ impl AuthService {
                 &current.current_refresh_jti,
                 current.refresh_generation,
                 &current.credential_epoch,
-                current.last_rotated_at,
-                current.absolute_expires_at,
+                super::time::millis_to_seconds(current.last_rotated_at)
+                    .ok_or(UserSessionError::Unavailable)?,
+                super::time::millis_to_seconds(current.absolute_expires_at)
+                    .ok_or(UserSessionError::Unavailable)?,
             )
             .map_err(|_| UserSessionError::Unavailable)?;
-        self.rotate_refresh_token(&refresh, now).await
+        self.rotate_refresh_token(&refresh, now_ms).await
     }
 
     pub(crate) async fn logout(&self, access_token: &str) -> Result<(), UserSessionError> {
@@ -388,7 +451,7 @@ impl AuthService {
             context.user_id,
             context.session_id,
             &context.credential_epoch,
-            (self.now)(),
+            self.database_time_ms()?,
             "logout",
         )
         .await
@@ -439,7 +502,7 @@ impl AuthService {
                     context.user_id,
                     context.session_id,
                     context.credential_epoch,
-                    (self.now)(),
+                    self.database_time_ms()?,
                     source.clone(),
                 )
                 .await,
@@ -528,8 +591,9 @@ impl AuthService {
                     PasswordOperationError::Busy => UserSessionError::Busy,
                     _ => UserSessionError::Unavailable,
                 })?;
-        let now = (self.now)();
-        let (idle, absolute) = self.session_times(now)?;
+        let now_ms = self.database_time_ms()?;
+        let now = super::time::millis_to_seconds(now_ms).ok_or(UserSessionError::Unavailable)?;
+        let (idle, absolute) = self.session_times(now_ms)?;
         let new_epoch = Uuid::new_v4().to_string();
         let new_session = self.new_session(idle, absolute);
         let identity =
@@ -552,7 +616,7 @@ impl AuthService {
                     current.credential_revision(),
                     new_verifier.to_string(),
                     new_epoch,
-                    now,
+                    now_ms,
                     new_session,
                     source.clone(),
                 )
@@ -573,7 +637,7 @@ impl AuthService {
     }
 
     pub(crate) async fn cleanup_expired_sessions(&self) -> Result<usize, UserSessionError> {
-        UserSessionRepository::cleanup_expired(&self.database, (self.now)())
+        UserSessionRepository::cleanup_expired(&self.database, self.database_time_ms()?)
             .await
             .map_err(map_session_error)
     }

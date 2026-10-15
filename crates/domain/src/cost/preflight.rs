@@ -1,7 +1,9 @@
 //! Dispatch admission for a completely frozen multi-component price graph.
 
 mod v5;
+mod v6;
 pub use v5::FrozenDispatchPricingV5;
+pub use v6::FrozenDispatchPricingV6;
 
 use std::collections::BTreeSet;
 

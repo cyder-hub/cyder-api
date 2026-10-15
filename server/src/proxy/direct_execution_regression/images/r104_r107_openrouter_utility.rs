@@ -129,7 +129,7 @@ async fn r104_r107_openrouter_embeddings_dispatch_the_text_contract_through_logi
     assert_eq!(wire["user"], "operator-1");
 
     fixture
-        .assert_v20(&request_id, "EMBEDDING", "SUCCESS", true)
+        .assert_v21(&request_id, "EMBEDDING", "SUCCESS", true)
         .await;
     // `prompt_tokens`/`total_tokens` are the declared token contract.
     assert_eq!(
@@ -194,7 +194,7 @@ async fn r104_r107_openrouter_embeddings_keep_a_base64_vector_verbatim() {
     assert_eq!(wire["encoding_format"], "base64");
 
     fixture
-        .assert_v20(&request_id, "EMBEDDING", "SUCCESS", true)
+        .assert_v21(&request_id, "EMBEDDING", "SUCCESS", true)
         .await;
     assert_eq!(
         persisted_quantity(&fixture, &request_id, "INPUT", "UNCACHED", "STANDARD").await,
@@ -254,7 +254,7 @@ async fn r104_r107_openrouter_rerank_meters_declared_tokens_and_never_search_uni
     assert!(wire.get("overlap_tokens").is_none(), "{wire}");
 
     fixture
-        .assert_v20(&request_id, "RERANK", "SUCCESS", true)
+        .assert_v21(&request_id, "RERANK", "SUCCESS", true)
         .await;
     // `total_tokens` is the only declared token meter; `search_units` is the
     // platform's own billing unit and can never become a token quantity.
@@ -308,7 +308,7 @@ async fn r104_r107_openrouter_rerank_without_declared_tokens_stays_unknown() {
     assert_eq!(status, StatusCode::OK, "{body}");
 
     fixture
-        .assert_v20(&request_id, "RERANK", "SUCCESS", true)
+        .assert_v21(&request_id, "RERANK", "SUCCESS", true)
         .await;
     // A platform answer that declares only `search_units` keeps the token
     // quantity unknown instead of inventing a zero.
@@ -409,7 +409,7 @@ async fn r104_r107_openrouter_invalid_utility_inputs_dispatch_zero_times() {
         let (response, request_id) = fixture.post_json(path, body.clone()).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}: {body}");
         fixture
-            .assert_v20(&request_id, operation, "ERROR", false)
+            .assert_v21(&request_id, operation, "ERROR", false)
             .await;
     }
     assert!(
@@ -457,7 +457,7 @@ async fn r104_r107_openrouter_utility_requires_the_declared_model_operation() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v20(&request_id, "RERANK", "SUCCESS", true)
+        .assert_v21(&request_id, "RERANK", "SUCCESS", true)
         .await;
 
     upstream.stop().await;

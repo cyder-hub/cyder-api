@@ -236,6 +236,14 @@ pub enum AuditSummary {
         credential_changed: bool,
         balance_config_changed: bool,
     },
+    /// Current Provider command contract; the previous Provider shape stays readable.
+    ProviderConfig {
+        is_enabled: Option<bool>,
+        channel: Option<ChannelType>,
+        credential_changed: bool,
+        name_changed: bool,
+        config_changed: bool,
+    },
     Model {
         is_enabled: Option<bool>,
         billing_changed: bool,
@@ -330,7 +338,10 @@ macro_rules! operation_kinds {
                 match self { $(Self::$kind => OperationBoundary::$boundary,)* }
             }
             pub fn accepts_summary(self, summary: &AuditSummary) -> bool {
-                let matches = matches!(summary, AuditSummary::Attempt { .. }) || match self { $(Self::$kind => matches!(summary, AuditSummary::$summary { .. }),)* };
+                let current_provider = matches!(summary, AuditSummary::ProviderConfig { .. }) && matches!(self,
+                    Self::ProviderCreate | Self::ProviderUpdate | Self::ProviderDelete | Self::ProviderBootstrap
+                    | Self::ProviderCredentialCreate | Self::ProviderCredentialUpdate | Self::ProviderCredentialDelete);
+                let matches = current_provider || matches!(summary, AuditSummary::Attempt { .. }) || match self { $(Self::$kind => matches!(summary, AuditSummary::$summary { .. }),)* };
                 matches
                     && !matches!(summary, AuditSummary::Event { silence_until: Some(time), .. } if *time < 0)
                     && !matches!(summary, AuditSummary::Batch { item_count } if !(1..=100).contains(item_count))

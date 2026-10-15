@@ -497,13 +497,11 @@ impl OperationAdapter {
                     .client_request_id
                     .as_ref()
                     .map(|value| value.as_str().to_string()),
-                api_key: ApiKeySnapshot {
+                api_key: crate::service::request_evidence::RequestApiKeyIdentity::Current {
                     id: api_key.id,
-                    version_id: api_key.version_id,
                     credential_id: api_key.credential_id,
                     name: api_key.name.clone(),
-                    key_prefix: api_key.key_prefix.clone(),
-                    key_last4: api_key.key_last4.clone(),
+                    key_mask: api_key.key_mask.clone(),
                 },
                 user_identity,
                 client_ip: Some(client_ip_addr.clone()),
@@ -922,10 +920,10 @@ fn log_execution_plan(operation: RequestOperation, execution_plan: &ExecutionPla
         .logical_model
         .as_ref()
         .map(|logical_model| logical_model.id);
-    let logical_model_version_no = execution_plan
+    let logical_model_version_id = execution_plan
         .logical_model
         .as_ref()
-        .map(|logical_model| logical_model.revision);
+        .map(|logical_model| logical_model.version_id);
     crate::logging::log_structured_event(
         crate::logging::StructuredEventLevel::Debug,
         "proxy.execution_plan_selected",
@@ -940,8 +938,8 @@ fn log_execution_plan(operation: RequestOperation, execution_plan: &ExecutionPla
                 logical_model_id.map(|logical_model_id| logical_model_id.to_string()),
             ),
             (
-                "logical_model_version_no",
-                logical_model_version_no.map(|revision| revision.to_string()),
+                "logical_model_version_id",
+                logical_model_version_id.map(|version_id| version_id.to_string()),
             ),
             ("provider_id", Some(target.provider.id.to_string())),
             ("model_id", Some(target.model.id.to_string())),

@@ -141,19 +141,19 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
     .unwrap()
     .replace('\'', "''");
     seed.batch_execute(&format!("BEGIN;
-        INSERT INTO provider(id,current_version_id,provider_key,current_name,revision,created_at,updated_at)
+        INSERT INTO provider(id,current_version_id,provider_key,name,revision,created_at,updated_at)
         VALUES(1,2,'self-provider','Self Provider',0,1,1);
-        INSERT INTO provider_version(id,provider_id,version_no,name,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json)
-        VALUES(2,1,1,'Self Provider',TRUE,'QUEUE',1,'OPENAI',{},'{}');
+        INSERT INTO provider_version(id,provider_id,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json)
+        VALUES(2,1,TRUE,'QUEUE',1,'OPENAI',{},'{}');
         INSERT INTO model(id,provider_id,current_version_id,current_public_name,revision,created_at,updated_at)
         VALUES(10,1,11,'self-chat',0,1,1);
-        INSERT INTO model_version(id,model_id,provider_id,version_no,public_name,upstream_model_name,is_enabled,direct_access_enabled,created_at)
-        VALUES(11,10,1,1,'self-chat','SECRET_UPSTREAM_SELF_CHAT',TRUE,TRUE,1);
         INSERT INTO model_version_capability(model_version_id,capability) VALUES(11,'CONVERSATION');
+        INSERT INTO model_version(id,model_id,provider_id,public_name,upstream_model_name,is_enabled,direct_access_enabled,created_at)
+        VALUES(11,10,1,'self-chat','SECRET_UPSTREAM_SELF_CHAT',TRUE,TRUE,1);
         INSERT INTO model_billing_profile(id,model_id,billing_scene,current_version_id,revision,created_at,updated_at)
         VALUES(30,10,'CONVERSATION',31,0,1,1);
-        INSERT INTO model_billing_profile_version(id,profile_id,model_id,version_no,billing_mode,rate_card_id,created_at)
-        VALUES(31,30,10,1,'WALLET_ONLY',NULL,1);
+        INSERT INTO model_billing_profile_version(id,profile_id,model_id,accounting_mode,rate_card_id,created_at)
+        VALUES(31,30,10,'COST_ONLY',NULL,1);
         COMMIT;", cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION, channel_config)).unwrap();
     drop(seed);
     let database = Arc::new(
@@ -196,7 +196,6 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
             password_verifier: verifier(USER_PASSWORD),
             credential_epoch: "018fa7d8-6a00-7c9a-8f7e-111111111111".into(),
             now_ms: now,
-            now_sec: now / 1_000,
         },
     )
     .await
@@ -553,7 +552,6 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
             password_verifier: verifier(USER_PASSWORD),
             credential_epoch: "018fa7d8-6a00-7c9a-8f7e-222222222222".into(),
             now_ms: now,
-            now_sec: now / 1_000,
         },
     )
     .await
@@ -736,15 +734,29 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
     let (status, membership, _) = send(
         &router,
         request(
-            Method::PUT,
+            Method::PATCH,
             &format!("/api/admin/user/{}/groups", user.user_id),
             Some(admin_access),
-            Some(json!({"expected_access_revision":1,"group_ids":[group_id]})),
+            Some(json!({"add_group_ids":[group_id],"remove_group_ids":[]})),
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{membership}");
     let (status, visible_models, no_store) = send(
+        &router,
+        request(
+            Method::GET,
+            "/api/me/models?provider_ids=1&limit=1",
+            Some(user_access),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{visible_models}");
+    assert!(no_store);
+    assert_eq!(visible_models["data"]["total"], 1);
+    assert_eq!(visible_models["data"]["items"][0]["billing"], "UNKNOWN");
+    let (paid_status, paid, _) = send(
         &router,
         request(
             Method::GET,
@@ -754,9 +766,11 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{visible_models}");
-    assert!(no_store);
-    assert_eq!(visible_models["data"]["total"], 1);
+    assert_eq!(paid_status, StatusCode::OK, "{paid}");
+    assert_eq!(
+        paid["data"]["total"], 0,
+        "a missing card does not establish a paid valuation"
+    );
     assert_eq!(
         visible_models["data"]["items"][0]["direct_name"],
         "self-provider/self-chat"
@@ -835,18 +849,18 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
     );
     let mut records = diesel::SqliteConnection::establish(&db_url).unwrap();
     records.batch_execute(&format!("BEGIN;
-        INSERT INTO request_record(record_id,request_id,user_id,username_snapshot,api_key_id,api_key_version_id,api_key_credential_id,operation,downstream_protocol,requested_model_name,requested_model_namespace,requested_model_variant,status,terminal_stage,visibility,error_code,received_at,persisted_at,total_duration_ms,evidence_schema_version,evidence_content_sha256,canonical_request_sha256)
+        INSERT INTO request_record(record_id,request_id,user_id,username_snapshot,api_key_id,api_key_credential_id,operation,downstream_protocol,requested_model_name,requested_model_namespace,requested_model_variant,status,terminal_stage,visibility,error_code,received_at,persisted_at,total_duration_ms,evidence_schema_version,evidence_content_sha256,canonical_request_sha256)
         VALUES
-        (8001,'00000000-0000-0000-0000-000000008001',{user_id},'console_user',{key_id},{key_version},{key_credential},'CONVERSATION','OPENAI','historical-public','PHYSICAL','BASE','ERROR','UPSTREAM','not_visible','upstream_response_error',{record_at},{record_at},15,20,X'0101010101010101010101010101010101010101010101010101010101010101',X'1111111111111111111111111111111111111111111111111111111111111111'),
-        (8002,'00000000-0000-0000-0000-000000008002',{other_id},'other_console_user',{other_key_id},{other_version},{other_credential},'CONVERSATION','OPENAI','other-private-public','PHYSICAL','BASE','ERROR','UPSTREAM','not_visible','upstream_response_error',{record_at},{record_at},20,20,X'0202020202020202020202020202020202020202020202020202020202020202',X'1212121212121212121212121212121212121212121212121212121212121212');
+        (8001,'00000000-0000-0000-0000-000000008001',{user_id},'console_user',{key_id},{key_credential},'CONVERSATION','OPENAI','historical-public','PHYSICAL','BASE','ERROR','UPSTREAM','not_visible','upstream_response_error',{record_at},{record_at},15,21,X'0101010101010101010101010101010101010101010101010101010101010101',X'1111111111111111111111111111111111111111111111111111111111111111'),
+        (8002,'00000000-0000-0000-0000-000000008002',{other_id},'other_console_user',{other_key_id},{other_credential},'CONVERSATION','OPENAI','other-private-public','PHYSICAL','BASE','ERROR','UPSTREAM','not_visible','upstream_response_error',{record_at},{record_at},20,21,X'0202020202020202020202020202020202020202020202020202020202020202',X'1212121212121212121212121212121212121212121212121212121212121212');
         INSERT INTO request_record_detail(request_record_id,downstream_route_id,upstream_outcome,actual_response_mode,error_summary)
         VALUES(8001,'openai.chat','FAILED','NON_STREAMING','SECRET_OWN_UPSTREAM_ERROR'),(8002,'openai.chat','FAILED','NON_STREAMING','SECRET_OTHER_UPSTREAM_ERROR');
         INSERT INTO request_execution_component(request_record_id,component_ordinal,component_role,billing_scene,provider_id,provider_version_id,model_id,model_version_id,public_name,upstream_model_name,billing_profile_id,billing_profile_version_id,producer_profile,usage_finality)
         VALUES(8001,0,'PRIMARY','CONVERSATION',1,2,10,11,'historical-physical','SECRET_UPSTREAM_SELF_CHAT',30,31,'OPENAI_CHAT','FINAL'),
               (8002,0,'PRIMARY','CONVERSATION',1,2,10,11,'other-private-physical','SECRET_OTHER_UPSTREAM',30,31,'OPENAI_CHAT','FINAL');
         COMMIT;",
-        user_id=user.user_id,key_id=downstream_key.id,key_version=downstream_key.current_version_id,key_credential=downstream_key.credential_id,
-        other_id=other.user_id,other_key_id=other_key.id,other_version=other_key.current_version_id,other_credential=other_key.credential_id,
+        user_id=user.user_id,key_id=downstream_key.id,key_credential=downstream_key.credential_id,
+        other_id=other.user_id,other_key_id=other_key.id,other_credential=other_key.credential_id,
         record_at=now-1_000,
     )).unwrap();
     drop(records);
@@ -856,10 +870,10 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
     let (status, membership, _) = send(
         &router,
         request(
-            Method::PUT,
+            Method::PATCH,
             &format!("/api/admin/user/{}/groups", user.user_id),
             Some(admin_access),
-            Some(json!({"expected_access_revision":2,"group_ids":[]})),
+            Some(json!({"add_group_ids":[],"remove_group_ids":[group_id]})),
         ),
     )
     .await;
@@ -1058,11 +1072,7 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
         &db_url,
         user_access,
         user.user_id,
-        (
-            downstream_key.id,
-            downstream_key.current_version_id,
-            downstream_key.credential_id,
-        ),
+        (downstream_key.id, downstream_key.credential_id),
     )
     .await;
 }

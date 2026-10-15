@@ -2,7 +2,6 @@ import type { SchedulePayload } from "@/pages/pricing-schedule/composables/sched
 
 export interface PricingScheduleVersion {
   id: number;
-  version_no: number;
   effective_from: number;
   created_at: number;
   cancelled_at: number | null;
@@ -17,7 +16,6 @@ export interface PricingScheduleRateCardReference {
   rate_card_name: string;
   rate_card_archived_at: number | null;
   version_id: number;
-  version_no: number;
   effective_from: number;
   cancelled_at: number | null;
   phase: "CURRENT" | "FUTURE" | "HISTORICAL";
@@ -25,11 +23,9 @@ export interface PricingScheduleRateCardReference {
 
 export interface PricingScheduleDetail {
   id: number;
-  name_key: string;
   name: string;
   description: string | null;
   revision: number;
-  current_version_id: number | null;
   effective_version_id: number | null;
   future_version_id: number | null;
   archived_at: number | null;
@@ -61,7 +57,6 @@ export interface PricingSchedulePreview {
 }
 
 export interface CreatePricingSchedulePayload {
-  name_key: string;
   name: string;
   description: string | null;
   effective_from: number;
@@ -76,7 +71,6 @@ export interface PublishPricingSchedulePayload {
 
 export interface UpdatePricingSchedulePayload {
   expected_revision: number;
-  name_key: string;
   name: string;
   description: string | null;
   archive: boolean;

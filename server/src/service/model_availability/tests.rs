@@ -8,7 +8,6 @@ use cyder_domain::{
     request_patch::{CatalogRequestPatchRule, CatalogRequestPatchVariant},
     user_group::{
         GroupAction, GroupModelRule, GroupRuleTarget, UserGroup, UserGroupMember, UserGroupState,
-        UserModelAccessPolicy,
     },
 };
 
@@ -142,21 +141,15 @@ fn patch_variant(
 fn api_key(is_enabled: bool, expires_at: Option<i64>) -> CacheApiKey {
     CacheApiKey {
         id: 90,
-        version_id: 900,
+        user_id: 1,
         credential_id: 901,
         revision: 0,
         api_key_hash: "not-read".to_string(),
-        key_prefix: "prefix".to_string(),
-        key_last4: "last4".to_string(),
+        key_mask: "prefix****last4".to_string(),
         name: "operator-key".to_string(),
         description: None,
         is_enabled,
         expires_at,
-        rate_limit_rpm: Some(1),
-        max_concurrent_requests: Some(1),
-        quota_daily_requests: Some(1),
-        quota_daily_tokens: Some(1),
-        quota_monthly_tokens: Some(1),
     }
 }
 
@@ -177,11 +170,6 @@ fn evaluate(
 
 fn group_snapshot(default_action: GroupAction) -> GroupAccessSnapshot {
     GroupAccessSnapshot {
-        policy: UserModelAccessPolicy {
-            default_group_id: None,
-            access_revision: 1,
-            updated_at: 0,
-        },
         groups: vec![UserGroup {
             state: UserGroupState {
                 id: 5,

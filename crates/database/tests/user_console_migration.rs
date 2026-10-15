@@ -11,7 +11,7 @@ use fixture::foundation::accounting::snapshot::rows;
 const NOW_MS: i64 = 1_800_000_000_000;
 
 fn start(database: &TestDatabase) -> Result<StartupDatabaseConnection, String> {
-    StartupDatabaseConnection::establish_with_id_generator_and_currency(
+    StartupDatabaseConnection::establish_facts_only27_with_currency_for_test(
         database.database_url(),
         Duration::from_secs(5),
         database.runtime().id_generator().as_ref(),

@@ -141,6 +141,7 @@ pub struct ManagerRefreshClaims {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[cfg(test)]
 pub struct ManagerAccessClaims {
     aud: String,
     exp: u64,
@@ -195,7 +196,8 @@ pub struct ManagerAuthContext {
     pub manager_subject: String,
     pub login_instance_id: i64,
     pub access_jti: String,
-    pub session_version: i64,
+    #[cfg(test)]
+    pub historical_session_version: Option<i64>,
     pub issued_at: i64,
     pub expires_at: i64,
     pub credential_epoch: Uuid,
@@ -278,6 +280,7 @@ pub fn decode_refresh_token(token: &str) -> Result<RefreshJwtResult, JwtError> {
     })
 }
 
+#[cfg(test)]
 impl ManagerAccessClaims {
     fn new(
         login_instance_id: i64,
@@ -302,6 +305,7 @@ impl ManagerAccessClaims {
     }
 }
 
+#[cfg(test)]
 pub fn issue_access_token(
     manager_id: i64,
     login_instance_id: i64,
@@ -321,6 +325,7 @@ pub fn issue_access_token(
     )
 }
 
+#[cfg(test)]
 fn issue_access_token_with_expiration(
     _manager_id: i64,
     login_instance_id: i64,
@@ -341,6 +346,7 @@ fn issue_access_token_with_expiration(
     issue_manager_jwt(&KEYS.access, &claims)
 }
 
+#[cfg(test)]
 pub fn decode_access_token(token: &str) -> Result<ManagerAuthContext, JwtError> {
     let result = decode_manager_jwt::<ManagerAccessClaims>(&KEYS.access, token, ACCESS_AUDIENCE)?;
     if result.token_use != ACCESS_TOKEN_USE || result.session_version < 1 {
@@ -355,7 +361,7 @@ pub fn decode_access_token(token: &str) -> Result<ManagerAuthContext, JwtError> 
         login_instance_id: result.sid,
         token: token.to_string(),
         access_jti: result.jti,
-        session_version: result.session_version,
+        historical_session_version: Some(result.session_version),
         issued_at: result.iat as i64,
         expires_at: result.exp as i64,
         credential_epoch,
@@ -508,7 +514,6 @@ pub async fn authorization_access_middleware(
             nickname: String::new(),
             role: token_data.role,
             session_id: token_data.login_instance_id,
-            session_version: token_data.session_version,
             credential_epoch: token_data.credential_epoch.to_string(),
         },
         permission,
@@ -604,7 +609,8 @@ pub async fn authorization_user_admin_middleware(
         manager_subject: context.username.as_str().to_owned(),
         login_instance_id: context.session_id,
         access_jti: String::new(),
-        session_version: context.session_version,
+        #[cfg(test)]
+        historical_session_version: None,
         issued_at: get_current_timestamp(),
         expires_at: get_current_timestamp() + ACCESS_TOKEN_ISSUE_SEC,
         credential_epoch,
@@ -734,7 +740,7 @@ mod tests {
         assert_eq!(access.manager_subject, MANAGER_SUBJECT);
         assert_eq!(access.login_instance_id, 42);
         assert_eq!(access.access_jti, "access-jti");
-        assert_eq!(access.session_version, 7);
+        assert_eq!(access.historical_session_version, Some(7));
         assert_eq!(access.issued_at, now);
         assert_eq!(access.expires_at, now + ACCESS_TOKEN_ISSUE_SEC);
         assert_eq!(access.credential_epoch, credential_epoch);

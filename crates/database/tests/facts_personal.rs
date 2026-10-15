@@ -3,8 +3,8 @@ mod fixture;
 use cyder_database::{
     TestDatabase,
     catalog_v2::CatalogV2Repository,
-    query_v2::{QueryV2Repository, UserRequestFiltersV1},
-    statistics::{
+    source27_query_v2::{QueryV2Repository, UserRequestFiltersV1},
+    source27_statistics::{
         StatisticsBucketRange, StatisticsRepository, StatisticsSelfHistoryOptionsQuery,
         StatisticsSelfOptionKind, StatisticsSelfPage, StatisticsSelfUsageQuery, facts::*,
     },
@@ -31,7 +31,7 @@ async fn large_tokens(
         usage::v2::*,
     };
     let source = sources.iter().find(|s| s.record_id == 1004).unwrap();
-    let profile = CatalogV2Repository::get_accounting_profile(db, 42)
+    let profile = cyder_database::catalog_v2::accounting_historical::SourceAccountingRepository::get_accounting_profile(db, 42)
         .await
         .unwrap();
     for id in [4700, 4701] {
@@ -351,7 +351,9 @@ async fn matrix(db: &TestDatabase) {
             .unwrap();
             if kind == StatisticsSelfOptionKind::ApiKey {
                 assert!(all.items.iter().all(|v| v.identity
-                    == cyder_database::statistics::StatisticsSelfOptionIdentity::ApiKey(key)));
+                    == cyder_database::source27_statistics::StatisticsSelfOptionIdentity::ApiKey(
+                        key
+                    )));
             }
         }
         let page = QueryV2Repository::list_user_requests(
@@ -438,7 +440,7 @@ async fn matrix(db: &TestDatabase) {
     tokio::time::timeout(std::time::Duration::from_secs(5), barrier.entered())
         .await
         .unwrap();
-    let profile = CatalogV2Repository::get_accounting_profile(db, 42)
+    let profile = cyder_database::catalog_v2::accounting_historical::SourceAccountingRepository::get_accounting_profile(db, 42)
         .await
         .unwrap();
     let source = sources.iter().find(|s| s.record_id == 1004).unwrap();

@@ -30,13 +30,14 @@ use cyder_database::provider::BootstrapProviderResult;
 use cyder_domain::{
     channel::{CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, ChannelDefinition, ChannelType},
     enums::ProviderApiKeyMode,
-    provider::{
-        ProviderAggregate, ProviderCredentialSummary, ProviderSummaryItem,
-        balance::ProviderBalanceQueryConfig,
-    },
+    provider::{ProviderAggregate, ProviderCredentialSummary, ProviderSummaryItem},
 };
 
-use super::{ManagerApiError, auth::authorize_secret_governance_command};
+use super::ManagerApiError;
+#[cfg(test)]
+use super::auth::authorize_secret_governance_command;
+#[cfg(not(test))]
+use super::web_auth::authorize_secret_governance_command;
 
 mod balance;
 mod check;
@@ -185,8 +186,6 @@ struct UpdateProviderPayload {
     credential_selection_mode: ProviderApiKeyMode,
     channel_type: ChannelType,
     channel_config: ChannelConfig,
-    #[serde(default, with = "serde_with::rust::double_option")]
-    balance_query_config: Option<Option<ProviderBalanceQueryConfig>>,
 }
 
 async fn update_provider(
@@ -196,18 +195,6 @@ async fn update_provider(
     payload: Result<Json<UpdateProviderPayload>, JsonRejection>,
 ) -> Result<HttpResult<ProviderAggregate>, ManagerApiError> {
     let Json(payload) = provider_json_payload(payload)?;
-    if payload
-        .balance_query_config
-        .as_ref()
-        .and_then(Option::as_ref)
-        .is_some_and(|config| config.use_proxy)
-    {
-        app_state
-            .infra()
-            .provider_client(true)
-            .await
-            .map_err(|error| ManagerApiError::ParamInvalid(Some(error.to_string())))?;
-    }
     Ok(HttpResult::new(
         app_state
             .admin()
@@ -222,7 +209,6 @@ async fn update_provider(
                     credential_selection_mode: payload.credential_selection_mode,
                     channel_type: payload.channel_type,
                     channel_config: payload.channel_config,
-                    balance_query_config: payload.balance_query_config,
                 },
             )
             .await?,
@@ -336,6 +322,7 @@ async fn get_provider_credential(
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UpdateProviderCredentialPayload {
+    expected_revision: i64,
     description: Option<String>,
     is_enabled: bool,
 }
@@ -375,6 +362,7 @@ async fn update_provider_credential(
                 provider_id,
                 key_id,
                 UpdateProviderCredentialInput {
+                    expected_revision: payload.expected_revision,
                     description: payload.description,
                     is_enabled: payload.is_enabled,
                 },
@@ -383,15 +371,22 @@ async fn update_provider_credential(
     ))
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteProviderCredentialPayload {
+    expected_revision: i64,
+}
+
 async fn delete_provider_credential(
     State(app_state): State<Arc<AppState>>,
     AuditExtension(actor): AuditExtension<VerifiedOperationActor>,
     Path((provider_id, key_id)): Path<(i64, i64)>,
+    Json(payload): Json<DeleteProviderCredentialPayload>,
 ) -> Result<HttpResult<()>, ManagerApiError> {
     app_state
         .admin()
         .provider
-        .delete_provider_credential_audited(&actor, provider_id, key_id)
+        .delete_provider_credential_audited(&actor, provider_id, key_id, payload.expected_revision)
         .await?;
     Ok(HttpResult::new(()))
 }
@@ -417,7 +412,6 @@ pub(super) fn create_provider_router() -> StateRouter {
             .route("/bootstrap", post(check::bootstrap_provider))
             .route("/channel-definitions", get(list_channel_definitions))
             .route("/summary/list", get(list_summary))
-            .route("/balance-query/options", get(balance::options))
             .route("/balances/query", post(balance::query))
             .route("/list", get(list))
             .route("/detail/list", get(list_provider_details))

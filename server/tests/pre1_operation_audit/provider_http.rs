@@ -183,11 +183,17 @@ pub(super) async fn contract(
     assert_eq!(status, StatusCode::OK, "{body}");
     let key_id = body["data"]["id"].as_i64().unwrap();
     let key_item = format!("{key_path}/{key_id}");
-    assert_eq!(send(router,request(Method::PUT,&key_item,Some(manager),Some(json!({"is_enabled":false,"description":"changed private credential description"})))).await.0,StatusCode::OK);
+    let (status,updated)=send(router,request(Method::PUT,&key_item,Some(manager),Some(json!({"expected_revision":body["data"]["revision"],"is_enabled":false,"description":"changed private credential description"})))).await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
     assert_eq!(
         send(
             router,
-            request(Method::DELETE, &key_item, Some(manager), None)
+            request(
+                Method::DELETE,
+                &key_item,
+                Some(manager),
+                Some(json!({"expected_revision":updated["data"]["revision"]}))
+            )
         )
         .await
         .0,
@@ -207,6 +213,18 @@ pub(super) async fn contract(
     let (status, body) = send(
         router,
         request(Method::PUT, &path, Some(manager), Some(balance)),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "retired balance configuration must be rejected: {body}"
+    );
+    let mut renamed = update(1, false);
+    renamed["name"] = json!("private-provider-renamed");
+    let (status, body) = send(
+        router,
+        request(Method::PUT, &path, Some(manager), Some(renamed)),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");

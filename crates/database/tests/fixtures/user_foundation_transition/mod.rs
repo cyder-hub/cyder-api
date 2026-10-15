@@ -78,6 +78,34 @@ pub async fn install_key_policy_for_test(database: &cyder_database::TestDatabase
     )).await.expect("test Key policy fixture");
 }
 
+/// Current fixture configuration uses the actual closed setting and its CAS.
+pub async fn install_current_key_policy_for_test(
+    database: &cyder_database::TestDatabase,
+    limit: i64,
+) {
+    let runtime = database.runtime();
+    let policy = cyder_database::user_key_policy::UserKeyPolicyRepository::get(&runtime)
+        .await
+        .unwrap();
+    cyder_database::user_key_policy::UserKeyPolicyRepository::update(
+        &runtime,
+        policy.revision(),
+        limit,
+        chrono::Utc::now().timestamp_millis(),
+    )
+    .await
+    .unwrap();
+}
+
+/// Explicitly advances a synthetic Source User fixture for current Key-service tests.
+/// Frozen migration/evidence fixtures continue to use `apply` without this helper.
+pub async fn upgrade_current_for_key_tests(database: &cyder_database::TestDatabase) {
+    database.execute_batch("UPDATE manager_credential SET password_verifier='$argon2id$v=19$m=65536,t=3,p=4$fixture$fixture',credential_epoch='00000000-0000-4000-8000-000000000001'").await.unwrap();
+    drop(cyder_database::startup::StartupDatabaseConnection::establish_with_id_generator_and_currency(
+        database.database_url(), std::time::Duration::from_secs(5), database.runtime().id_generator().as_ref(), cyder_domain::credit::AccountCurrency::Usd,
+    ).expect("owned Source Key fixture must upgrade to Current before service tests"));
+}
+
 use std::collections::BTreeMap;
 
 use cyder_database::{TestDatabase, runtime::DatabaseBackendKind};

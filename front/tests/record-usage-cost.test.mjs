@@ -20,7 +20,13 @@ test("Record list and overview display User attribution while retaining Key diag
   ]);
   assert.match(table, /record\.user_name/);
   assert.match(overview, /record\.user_name/);
-  assert.doesNotMatch(table + overview, /record\.api_key_name/);
+  for (const source of [table, overview]) {
+    assert.match(source, /record\.api_key_name/);
+    assert.match(source, /record\.api_key_mask/);
+    assert.match(source, /record\.provider_name/);
+    assert.doesNotMatch(source, /getSelfKeys|getApiKey|loadKey/);
+  }
+  assert.match(overview, /record\.provider_credential_mask/);
   assert.ok(diagnostics.includes("diagnostic"));
 });
 
@@ -284,4 +290,11 @@ test("line prices and amounts use exact decimal strings beyond JavaScript safe i
   }), t, quantity);
   assert.equal(view.rows[0].amount, "USD 9007.199254740993");
   assert.equal(view.rows[0].unitPrice, "USD 9007.199254740993 / 1,000,000 recordV2.tokensUnit");
+});
+
+test("saved pricing lineage renders the selected immutable version without synthetic sequence", async () => {
+  const panel = await readFile(new URL("../src/pages/record/components/RecordUsageCostPanel.vue", import.meta.url), "utf8");
+  for (const field of ["rate_card_id", "rate_card_version_id", "rate_card_effective_from", "rate_card_schema_version", "price_profile"]) assert.ok(panel.includes(`component.${field}`));
+  assert.match(panel, /component\.schedule\?\.version_id/);
+  assert.doesNotMatch(panel, /version_no|getRateCard|Date\.now/);
 });

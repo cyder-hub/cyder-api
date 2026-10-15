@@ -121,21 +121,26 @@ fn input() -> CreateAuthenticatedUserInput {
         password_verifier: VERIFIER.into(),
         credential_epoch: uuid::Uuid::new_v4().to_string(),
         now_ms: NOW * 1000,
-        now_sec: NOW,
     }
 }
 fn session() -> NewUserSession {
     NewUserSession {
         refresh_jti: uuid::Uuid::new_v4().to_string(),
         signing_key_id: "audit-security".into(),
-        idle_expires_at: NOW + 3600,
-        absolute_expires_at: NOW + 7200,
+        idle_expires_at: (NOW + 3600) * 1000,
+        absolute_expires_at: (NOW + 7200) * 1000,
     }
 }
 async fn current_session(db: &TestDatabase) -> (i64, String) {
     let current = Auth::load(db, UID).await.unwrap();
     let epoch = current.credential_epoch().to_owned();
-    let session = Sessions::create(db, UID, epoch.clone(), NOW + 100, session())
+    let now = previous::rows(
+        db,
+        &format!("SELECT CAST(updated_at AS TEXT) AS value FROM users WHERE id={UID}"),
+    )[0]
+    .parse::<i64>()
+    .unwrap();
+    let session = Sessions::create(db, UID, epoch.clone(), now, session())
         .await
         .unwrap()
         .unwrap();
@@ -150,11 +155,11 @@ fn mutation(revision: i64, credential_revision: i64) -> UserSecurityMutationInpu
         },
         new_epoch: uuid::Uuid::new_v4().to_string(),
         now_ms: (NOW + if credential_revision >= 9 { 103 } else { 10 }) * 1000,
-        now_sec: NOW + if credential_revision >= 9 { 103 } else { 10 },
     }
 }
 fn draft(enabled: bool) -> UserUpdateDraft {
     UserUpdateDraft {
+        expected_policy_revision: 1,
         nickname: "private-user-nickname".into(),
         is_enabled: enabled,
         rate_limit_rpm: None,
@@ -194,11 +199,11 @@ fn state(db: &TestDatabase) -> Vec<Vec<String>> {
         "SELECT CAST(id AS TEXT)||':'||CAST(revision AS TEXT)||':'||CAST(is_enabled AS TEXT)||':'||COALESCE(CAST(deleted_at AS TEXT),'ACTIVE') AS value FROM user_group ORDER BY id",
         "SELECT CAST(group_id AS TEXT)||':'||effect||':'||target_kind AS value FROM user_group_model_rule ORDER BY id",
         "SELECT CAST(user_id AS TEXT)||':'||CAST(group_id AS TEXT) AS value FROM user_group_member ORDER BY user_id,group_id",
-        "SELECT CAST(access_revision AS TEXT)||':'||COALESCE(CAST(default_group_id AS TEXT),'NONE') AS value FROM user_model_access_policy",
+        "SELECT setting_key||':'||value_json||':'||CAST(revision AS TEXT) AS value FROM system_setting WHERE setting_key='user.default_group_id'",
         "SELECT CAST(id AS TEXT)||':'||CAST(user_id AS TEXT)||':'||CAST(revision AS TEXT) AS value FROM credit_account ORDER BY id",
         "SELECT CAST(id AS TEXT)||':'||CAST(amount_picos AS TEXT) AS value FROM credit_transaction ORDER BY id",
         "SELECT CAST(credit_account_id AS TEXT)||':'||CAST(available_amount_picos AS TEXT)||':'||CAST(revision AS TEXT) AS value FROM credit_balance_projection ORDER BY credit_account_id",
-        "SELECT CAST(id AS TEXT)||':'||CAST(next_scheduled_at AS TEXT) AS value FROM credit_replenishment_plan ORDER BY id",
+        "SELECT CAST(id AS TEXT)||':'||COALESCE(CAST(next_scheduled_at AS TEXT),'NONE') AS value FROM credit_replenishment_plan ORDER BY id",
         "SELECT CAST(id AS TEXT)||':'||local_cycle_key AS value FROM credit_replenishment_cycle ORDER BY id",
         "SELECT CAST(id AS TEXT) AS value FROM operation_audit ORDER BY id",
     ].into_iter().map(|sql| previous::rows(db, sql)).collect()
@@ -266,7 +271,7 @@ fn setup(
                 code_verifier: VERIFIER.into(),
             })
             .collect(),
-        now_sec: NOW + 101,
+        now_ms: (NOW + 101) * 1000,
         session: session(),
     }
 }
@@ -305,7 +310,7 @@ async fn contract(db: &TestDatabase) {
             1,
             VERIFIER.into(),
             uuid::Uuid::new_v4().to_string(),
-            NOW + 1,
+            (NOW + 1) * 1000,
             security_audit(98002, OperationKind::UserPasswordReset, 2, 2, true, false)
         )
     );
@@ -398,11 +403,13 @@ async fn contract(db: &TestDatabase) {
             group_audit(98005, OperationKind::UserGroupUpdate, 1, 1)
         )
     );
-    let rev = Groups::load_snapshot(db)
-        .await
-        .unwrap()
-        .policy
-        .access_revision;
+    let rev = cyder_database::system_setting::SystemSettingRepository::get(
+        db,
+        cyder_domain::system_setting::SystemSettingKey::UserDefaultGroupId,
+    )
+    .await
+    .unwrap()
+    .revision();
     atomic!(
         db,
         98006,
@@ -423,25 +430,29 @@ async fn contract(db: &TestDatabase) {
             )
         )
     );
-    let rev = Groups::load_snapshot(db)
-        .await
-        .unwrap()
-        .policy
-        .access_revision;
+    let rev = cyder_database::system_setting::SystemSettingRepository::get(
+        db,
+        cyder_domain::system_setting::SystemSettingKey::UserDefaultGroupId,
+    )
+    .await
+    .unwrap()
+    .revision();
     atomic!(
         db,
         98007,
-        Groups::replace_members_audited(
+        Groups::patch_members_audited(
             db,
             UID,
-            rev,
-            vec![GID, GID],
+            cyder_domain::user_group::MembershipDelta {
+                add_group_ids: vec![GID, GID],
+                remove_group_ids: vec![]
+            },
             NOW * 1000 + 3,
             audit(
                 98007,
                 OperationKind::UserGroupMembersReplace,
                 OperationTarget::User { id: UID },
-                Some(rev + 1),
+                None,
                 AuditSummary::Group {
                     member_count: 1,
                     rule_count: 0
@@ -481,7 +492,7 @@ async fn contract(db: &TestDatabase) {
             3,
             VERIFIER.into(),
             uuid::Uuid::new_v4().to_string(),
-            NOW + 100,
+            (NOW + 100) * 1000,
             session(),
             SelfSecurityAudit::OrdinaryUser { user_id: UID }
         )
@@ -503,7 +514,7 @@ async fn contract(db: &TestDatabase) {
             3,
             VERIFIER.into(),
             uuid::Uuid::new_v4().to_string(),
-            NOW + 100,
+            (NOW + 100) * 1000,
             session(),
             self_audit(
                 98009,
@@ -545,7 +556,7 @@ async fn contract(db: &TestDatabase) {
             &epoch,
             "AAA0",
             VERIFIER,
-            NOW + 102,
+            (NOW + 102) * 1000,
             self_audit(
                 98012,
                 OperationKind::SelfTotpRecovery,
@@ -578,9 +589,10 @@ async fn contract(db: &TestDatabase) {
                 user_id: UID,
                 expected_epoch: epoch.clone(),
                 expected_step: 11,
+                now_ms: (NOW + 102) * 1000,
                 current_session_id: sid,
                 new_epoch: uuid::Uuid::new_v4().to_string(),
-                now_sec: NOW + 102,
+
                 session: session()
             },
             self_audit(98014, OperationKind::SelfTotpDisable, Some(8), false, true)
@@ -595,16 +607,16 @@ async fn contract(db: &TestDatabase) {
             UID,
             sid,
             epoch.clone(),
-            NOW + 102,
+            (NOW + 102) * 1000,
             self_audit(98015, OperationKind::SelfLogoutAll, None, false, false)
         )
     );
 
     // Management TOTP clearing is its own two-revision transaction.
     let (sid, epoch) = current_session(db).await;
-    Totp::complete_setup(db, setup(&epoch, Some(sid), None))
-        .await
-        .unwrap();
+    let mut fresh_setup = setup(&epoch, Some(sid), None);
+    fresh_setup.now_ms = (NOW + 103) * 1000;
+    Totp::complete_setup(db, fresh_setup).await.unwrap();
     atomic!(
         db,
         98016,

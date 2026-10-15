@@ -34,7 +34,7 @@ async fn user(db: &TestDatabase, username: &str) -> i64 {
             currency: AccountCurrency::Usd, opening_balance: ManagerAmountMicros::try_new(0).unwrap(),
             password_verifier: "$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00".into(),
             credential_epoch: uuid::Uuid::new_v4().to_string(),
-            now_ms: now.timestamp_millis(), now_sec: now.timestamp(),
+            now_ms: now.timestamp_millis(),
         },
     ).await.unwrap().user_id
 }

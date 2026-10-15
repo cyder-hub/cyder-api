@@ -10,6 +10,7 @@ interface Dependencies {
   fetch: (name: string, signal: AbortSignal) => Promise<SelfModelConnection>;
   generation: () => number;
   blocked: () => boolean;
+  accessStateId: () => string | null;
   origin: () => string;
   copy: (text: string) => Promise<boolean>;
 }
@@ -36,7 +37,8 @@ export function createConnectionGuideState(deps: Dependencies, notify: () => voi
   function cell(): SelfConnectionCell | null { return state.connection?.cells.find((c) => connectionCellKey(c) === state.cellKey) ?? null; }
   function example(): ConnectionExample | null {
     const selected = cell();
-    if (!state.open || owner !== deps.generation() || state.loading || state.error || deps.blocked() || !selected) return null;
+    if (!state.open || owner !== deps.generation() || state.loading || state.error || deps.blocked() || !selected
+      || state.connection?.versions.group_access !== deps.accessStateId()) return null;
     try { return generateConnectionExamples({ cell: selected, name: state.name, origin: deps.origin(), mode: { stream: state.stream, shape: state.shape } })[state.language]; }
     catch { return null; }
   }
@@ -55,6 +57,7 @@ export function createConnectionGuideState(deps: Dependencies, notify: () => voi
     try {
       const value = await deps.fetch(name, current.signal);
       if (!valid()) return;
+      if (value.versions.group_access !== deps.accessStateId()) { state.error = "changed"; resetSelections(); lastFingerprint = null; return; }
       if (value.format_version !== 1 || value.route_contract_version !== 1) { state.error = "changed"; resetSelections(); lastFingerprint = null; return; }
       if (value.name !== name || !value.cells.length) { state.error = "unavailable"; resetSelections(); lastFingerprint = null; return; }
       const nextFingerprint = fingerprint(value);
@@ -114,9 +117,9 @@ export function createConnectionGuideState(deps: Dependencies, notify: () => voi
   }
   async function copy(field: "code" | "install" | "run"): Promise<"copied" | "failed" | "stale"> {
     const text = example()?.[field]; if (!text || deps.blocked()) return "stale";
-    const ticket = selection, generation = deps.generation();
+    const ticket = selection, generation = deps.generation(), accessStateId = deps.accessStateId();
     let success = false; try { success = await deps.copy(text); } catch { /* Clipboard denial is a safe local failure. */ }
-    if (ticket !== selection || deps.generation() !== generation || deps.blocked() || !state.open) return "stale";
+    if (ticket !== selection || deps.generation() !== generation || deps.accessStateId() !== accessStateId || deps.blocked() || !state.open) return "stale";
     return success ? "copied" : "failed";
   }
   function pause(): void { request?.abort(); request = null; epoch++; state.loading = false; state.connection = null; changed(); }

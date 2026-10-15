@@ -1,8 +1,100 @@
 use super::*;
 use crate::schema::db_enum::{DbAction, DbRuleScope};
 
+const KEY_CURRENT_SELECT: &str = "SELECT k.id,k.user_id,c.id AS credential_id,k.revision,c.api_key_hash,c.key_mask,k.name,k.description,k.is_enabled,k.expires_at,k.revoked_at,k.created_at,k.updated_at FROM api_key k JOIN api_key_credential c ON c.api_key_id=k.id AND c.revoked_at IS NULL";
+
+#[cfg(any(test, feature = "test-support"))]
+const KEY_SOURCE_SELECT: &str = "SELECT k.id,k.current_version_id,c.id AS credential_id,k.revision,c.api_key_hash,c.key_prefix,c.key_last4,v.name,k.description,v.default_action,v.is_enabled,v.expires_at,v.rate_limit_rpm,v.max_concurrent_requests,v.quota_daily_requests,v.quota_daily_tokens,v.quota_monthly_tokens,k.deleted_at,k.created_at,k.updated_at FROM api_key k JOIN api_key_version v ON v.id=k.current_version_id JOIN api_key_credential c ON c.api_key_id=k.id AND c.revoked_at IS NULL";
+
+#[derive(diesel::QueryableByName)]
+struct CurrentApiKeyDb {
+    #[diesel(sql_type=diesel::sql_types::BigInt)]
+    id: i64,
+    #[diesel(sql_type=diesel::sql_types::BigInt)]
+    user_id: i64,
+    #[diesel(sql_type=diesel::sql_types::BigInt)]
+    credential_id: i64,
+    #[diesel(sql_type=diesel::sql_types::BigInt)]
+    revision: i64,
+    #[diesel(sql_type=diesel::sql_types::Text)]
+    api_key_hash: String,
+    #[diesel(sql_type=diesel::sql_types::Text)]
+    key_mask: String,
+    #[diesel(sql_type=diesel::sql_types::Text)]
+    name: String,
+    #[diesel(sql_type=diesel::sql_types::Nullable<diesel::sql_types::Text>)]
+    description: Option<String>,
+    #[diesel(sql_type=diesel::sql_types::Bool)]
+    is_enabled: bool,
+    #[diesel(sql_type=diesel::sql_types::Nullable<diesel::sql_types::BigInt>)]
+    expires_at: Option<i64>,
+    #[diesel(sql_type=diesel::sql_types::Nullable<diesel::sql_types::BigInt>)]
+    revoked_at: Option<i64>,
+    #[diesel(sql_type=diesel::sql_types::BigInt)]
+    created_at: i64,
+    #[diesel(sql_type=diesel::sql_types::BigInt)]
+    updated_at: i64,
+}
+impl CurrentApiKeyDb {
+    fn from_db(self) -> ApiKey {
+        ApiKey {
+            id: self.id,
+            user_id: self.user_id,
+            credential_id: self.credential_id,
+            revision: self.revision,
+            api_key_hash: self.api_key_hash,
+            key_mask: self.key_mask,
+            name: self.name,
+            description: self.description,
+            is_enabled: self.is_enabled,
+            expires_at: self.expires_at,
+            revoked_at: self.revoked_at,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        }
+    }
+}
+
+#[derive(diesel::QueryableByName)]
+struct CurrentRevealMetadata {
+    #[diesel(sql_type=diesel::sql_types::BigInt)]
+    id: i64,
+    #[diesel(sql_type=diesel::sql_types::Bool)]
+    ciphertext: bool,
+    #[diesel(sql_type=diesel::sql_types::Bool)]
+    nonce: bool,
+    #[diesel(sql_type=diesel::sql_types::Bool)]
+    format: bool,
+    #[diesel(sql_type=diesel::sql_types::Nullable<diesel::sql_types::Text>)]
+    fingerprint: Option<String>,
+}
+#[derive(diesel::QueryableByName)]
+struct CurrentStoredCredential {
+    #[diesel(sql_type=diesel::sql_types::BigInt)]
+    id: i64,
+    #[diesel(sql_type=diesel::sql_types::BigInt)]
+    credential_id: i64,
+    #[diesel(sql_type=diesel::sql_types::BigInt)]
+    revision: i64,
+    #[diesel(sql_type=diesel::sql_types::Text)]
+    name: String,
+    #[diesel(sql_type=diesel::sql_types::Text)]
+    key_mask: String,
+    #[diesel(sql_type=diesel::sql_types::BigInt)]
+    updated_at: i64,
+    #[diesel(sql_type=diesel::sql_types::Nullable<diesel::sql_types::Binary>)]
+    secret_ciphertext: Option<Vec<u8>>,
+    #[diesel(sql_type=diesel::sql_types::Nullable<diesel::sql_types::Binary>)]
+    secret_nonce: Option<Vec<u8>>,
+    #[diesel(sql_type=diesel::sql_types::Nullable<diesel::sql_types::Integer>)]
+    secret_format_version: Option<i32>,
+    #[diesel(sql_type=diesel::sql_types::Nullable<diesel::sql_types::Text>)]
+    secret_key_fingerprint: Option<String>,
+}
+
 pub struct ApiKeyRepository;
 
+#[cfg(any(test, feature = "test-support"))]
 macro_rules! current_api_key_query {
     () => {
         api_key::table
@@ -18,6 +110,7 @@ macro_rules! current_api_key_query {
     };
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn acl_inputs_to_rows(
     id_generator: &cyder_domain::id::IdGenerator,
     api_key_id: i64,
@@ -205,6 +298,7 @@ impl ApiKeyRepository {
             .await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn load_acl_rules(
         database: &DatabaseRuntime,
         id_value: i64,
@@ -617,7 +711,7 @@ impl ApiKeyRepository {
 
     #[cfg(any(test, feature = "test-support"))]
     pub async fn delete(database: &DatabaseRuntime, id_value: i64) -> DbResult<usize> {
-        let existing = Self::get_by_id(database, id_value).await?;
+        let existing = Self::get_historical_by_id(database, id_value).await?;
         super::ApiKeyVersionedWriter::delete_and_close_account(
             database,
             id_value,
@@ -640,7 +734,7 @@ impl ApiKeyRepository {
         let secret = generate_api_key_secret();
         let issuance = ApiKeyIssuance::new(database.id_generator().generate_id(), &secret, None);
         let detail = Self::create_issued(database, payload, &issuance, chrono_tz::UTC).await?;
-        let row = Self::get_by_id(database, detail.id).await?;
+        let row = Self::get_historical_by_id(database, detail.id).await?;
         Ok(ApiKeyDetailWithSecret {
             detail,
             reveal: build_reveal(&row, secret, false),
@@ -652,7 +746,7 @@ impl ApiKeyRepository {
         database: &DatabaseRuntime,
         id_value: i64,
         issuance: &ApiKeyIssuance,
-    ) -> DbResult<ApiKey> {
+    ) -> DbResult<HistoricalApiKey> {
         let now = Utc::now().timestamp_millis();
         let replacement_id = issuance.id;
         let api_key_hash = issuance.api_key_hash.clone();
@@ -759,7 +853,7 @@ impl ApiKeyRepository {
                 })
             })
             .await?;
-        Self::get_by_id(database, id_value).await
+        Self::get_historical_by_id(database, id_value).await
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -778,32 +872,7 @@ impl ApiKeyRepository {
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
-                        let rows = diesel_async::RunQueryDsl::load::<(
-                            i64,
-                            bool,
-                            bool,
-                            bool,
-                            Option<String>,
-                        )>(
-                            api_key::table
-                                .inner_join(
-                                    api_key_credential::table.on(
-                                        api_key_credential::dsl::api_key_id
-                                            .eq(api_key::dsl::id)
-                                            .and(api_key_credential::dsl::revoked_at.is_null()),
-                                    ),
-                                )
-                                .filter(api_key::dsl::deleted_at.is_null())
-                                .select((
-                                    api_key::dsl::id,
-                                    api_key_credential::dsl::secret_ciphertext.is_not_null(),
-                                    api_key_credential::dsl::secret_nonce.is_not_null(),
-                                    api_key_credential::dsl::secret_format_version.is_not_null(),
-                                    api_key_credential::dsl::secret_key_fingerprint,
-                                )),
-                            &mut **conn,
-                        )
-                        .await
+                        let rows=diesel_async::RunQueryDsl::load::<CurrentRevealMetadata>(diesel::sql_query("SELECT k.id,c.secret_ciphertext IS NOT NULL AS ciphertext,c.secret_nonce IS NOT NULL AS nonce,c.secret_format_version IS NOT NULL AS format,c.secret_key_fingerprint AS fingerprint FROM api_key k JOIN api_key_credential c ON c.api_key_id=k.id AND c.revoked_at IS NULL WHERE k.revoked_at IS NULL"),&mut **conn).await.map(|rows|rows.into_iter().map(|r|(r.id,r.ciphertext,r.nonce,r.format,r.fingerprint)).collect::<Vec<_>>())
                         .map_err(PersistenceError::from)?;
                         Ok(rows
                             .into_iter()
@@ -828,13 +897,12 @@ impl ApiKeyRepository {
         database: &DatabaseRuntime,
         id_value: i64,
     ) -> DbResult<ApiKeyRevealMetadata> {
-        Self::list_reveal_metadata(database)
-            .await?
-            .into_iter()
-            .find(|row| row.id == id_value)
-            .ok_or_else(|| {
-                PersistenceError::NotFound(Some(format!("API key {id_value} not found")))
+        database.run_db(DatabaseWorkload::Foreground,move |connection|Box::pin(async move {
+            async_db_execute!(connection as conn,no_models,{
+                let row=diesel_async::RunQueryDsl::get_result::<CurrentRevealMetadata>(diesel::sql_query("SELECT k.id,c.secret_ciphertext IS NOT NULL AS ciphertext,c.secret_nonce IS NOT NULL AS nonce,c.secret_format_version IS NOT NULL AS format,c.secret_key_fingerprint AS fingerprint FROM api_key k JOIN api_key_credential c ON c.api_key_id=k.id AND c.revoked_at IS NULL WHERE k.id=$1 AND k.revoked_at IS NULL").bind::<diesel::sql_types::BigInt,_>(id_value),&mut **conn).await.map_err(PersistenceError::from)?;
+                Ok(ApiKeyRevealMetadata{id:row.id,secret_tuple_complete:row.ciphertext&&row.nonce&&row.format&&row.fingerprint.is_some(),secret_key_fingerprint:row.fingerprint})
             })
+        })).await
     }
 
     pub async fn get_stored_secret(
@@ -845,80 +913,27 @@ impl ApiKeyRepository {
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
-                        let row = diesel_async::RunQueryDsl::first::<(
-                            i64,
-                            i64,
-                            i64,
-                            String,
-                            String,
-                            String,
-                            i64,
-                            Option<Vec<u8>>,
-                            Option<Vec<u8>>,
-                            Option<i32>,
-                            Option<String>,
-                        )>(
-                            api_key::table
-                                .inner_join(api_key_version::table.on(
-                                    api_key_version::dsl::id.eq(api_key::dsl::current_version_id),
-                                ))
-                                .inner_join(
-                                    api_key_credential::table.on(
-                                        api_key_credential::dsl::api_key_id
-                                            .eq(api_key::dsl::id)
-                                            .and(api_key_credential::dsl::revoked_at.is_null()),
-                                    ),
-                                )
-                                .filter(api_key::dsl::id.eq(id_value))
-                                .filter(api_key::dsl::deleted_at.is_null())
-                                .select((
-                                    api_key::dsl::id,
-                                    api_key_credential::dsl::id,
-                                    api_key::dsl::revision,
-                                    api_key_version::dsl::name,
-                                    api_key_credential::dsl::key_prefix,
-                                    api_key_credential::dsl::key_last4,
-                                    api_key::dsl::updated_at,
-                                    api_key_credential::dsl::secret_ciphertext,
-                                    api_key_credential::dsl::secret_nonce,
-                                    api_key_credential::dsl::secret_format_version,
-                                    api_key_credential::dsl::secret_key_fingerprint,
-                                )),
-                            &mut **conn,
-                        )
-                        .await
-                        .map_err(PersistenceError::from)?;
-                        let envelope = StoredSecretEnvelope::try_from_optional_parts(
-                            row.7, row.8, row.9, row.10,
-                        )
-                        .ok()
-                        .flatten()
-                        .ok_or(PersistenceError::ApiKeySecretUnavailable)?;
-                        Ok(ApiKeyStoredSecret {
-                            id: row.0,
-                            credential_id: row.1,
-                            revision: row.2,
-                            name: row.3,
-                            key_prefix: row.4,
-                            key_last4: row.5,
-                            updated_at: row.6,
-                            envelope,
-                        })
+                        let row=diesel_async::RunQueryDsl::get_result::<CurrentStoredCredential>(diesel::sql_query("SELECT k.id,c.id AS credential_id,k.revision,k.name,c.key_mask,k.updated_at,c.secret_ciphertext,c.secret_nonce,c.secret_format_version,c.secret_key_fingerprint FROM api_key k JOIN api_key_credential c ON c.api_key_id=k.id AND c.revoked_at IS NULL WHERE k.id=$1 AND k.revoked_at IS NULL").bind::<diesel::sql_types::BigInt,_>(id_value),&mut **conn).await.map_err(PersistenceError::from)?;
+                        let envelope=StoredSecretEnvelope::try_from_optional_parts(row.secret_ciphertext,row.secret_nonce,row.secret_format_version,row.secret_key_fingerprint)
+                            .ok().flatten().ok_or(PersistenceError::ApiKeySecretUnavailable)?;
+                        Ok(ApiKeyStoredSecret{id:row.id,credential_id:row.credential_id,revision:row.revision,name:row.name,key_mask:row.key_mask,updated_at:row.updated_at,envelope})
                     })
                 })
             })
             .await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn get_detail(database: &DatabaseRuntime, id_value: i64) -> DbResult<ApiKeyDetail> {
-        let row = Self::get_by_id(database, id_value).await?;
+        let row = Self::get_historical_by_id(database, id_value).await?;
         let acl = Self::load_acl_rules(database, id_value).await?;
         let credit_account = load_credit_summary(database, id_value).await?;
         Ok(build_detail(&row, acl, credit_account))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn list_summary(database: &DatabaseRuntime) -> DbResult<Vec<ApiKeySummary>> {
-        let rows = Self::list_all_undeleted(database).await?;
+        let rows = load_historical_keys(database).await?;
         let mut summaries = Vec::with_capacity(rows.len());
         for row in rows {
             let credit_account = load_credit_summary(database, row.id).await?;
@@ -935,20 +950,45 @@ impl ApiKeyRepository {
         load_keys(database, false).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn get_historical_by_id(
+        database: &DatabaseRuntime,
+        id_value: i64,
+    ) -> DbResult<HistoricalApiKey> {
+        database
+            .run_db(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, {
+                        diesel_async::RunQueryDsl::get_result::<HistoricalApiKeyDb>(
+                            diesel::sql_query(format!(
+                                "{KEY_SOURCE_SELECT} WHERE k.id=$1 AND k.deleted_at IS NULL"
+                            ))
+                            .bind::<diesel::sql_types::BigInt, _>(id_value),
+                            &mut **conn,
+                        )
+                        .await
+                        .map(HistoricalApiKeyDb::from_db)
+                        .map_err(PersistenceError::from)
+                    })
+                })
+            })
+            .await
+    }
+
     pub async fn get_by_id(database: &DatabaseRuntime, id_value: i64) -> DbResult<ApiKey> {
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
-                        diesel_async::RunQueryDsl::first::<ApiKeyDb>(
-                            current_api_key_query!()
-                                .filter(api_key::dsl::id.eq(id_value))
-                                .filter(api_key::dsl::deleted_at.is_null())
-                                .select(api_key_projection!()),
+                        diesel_async::RunQueryDsl::get_result::<CurrentApiKeyDb>(
+                            diesel::sql_query(format!(
+                                "{KEY_CURRENT_SELECT} WHERE k.id=$1 AND k.revoked_at IS NULL"
+                            ))
+                            .bind::<diesel::sql_types::BigInt, _>(id_value),
                             &mut **conn,
                         )
                         .await
-                        .map(ApiKeyDb::from_db)
+                        .map(CurrentApiKeyDb::from_db)
                         .map_err(PersistenceError::from)
                     })
                 })
@@ -965,15 +1005,16 @@ impl ApiKeyRepository {
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
-                        diesel_async::RunQueryDsl::first::<ApiKeyDb>(
-                            current_api_key_query!()
-                                .filter(api_key_credential::dsl::api_key_hash.eq(hash))
-                                .select(api_key_projection!()),
+                        diesel_async::RunQueryDsl::get_result::<CurrentApiKeyDb>(
+                            diesel::sql_query(format!(
+                                "{KEY_CURRENT_SELECT} WHERE c.api_key_hash=$1 AND k.revoked_at IS NULL"
+                            ))
+                            .bind::<diesel::sql_types::Text, _>(hash),
                             &mut **conn,
                         )
                         .await
                         .optional()
-                        .map(|row| row.map(ApiKeyDb::from_db))
+                        .map(|row| row.map(CurrentApiKeyDb::from_db))
                         .map_err(PersistenceError::from)
                     })
                 })
@@ -989,7 +1030,7 @@ impl ApiKeyRepository {
         Ok(Self::get_by_hash(database, api_key_hash_value)
             .await?
             .filter(|row| {
-                row.deleted_at.is_none()
+                row.revoked_at.is_none()
                     && row.is_enabled
                     && row.expires_at.is_none_or(|expires_at| expires_at > now)
             }))
@@ -1001,27 +1042,11 @@ async fn load_keys(database: &DatabaseRuntime, active_only: bool) -> DbResult<Ve
         .run_db(DatabaseWorkload::Foreground, move |connection| {
             Box::pin(async move {
                 async_db_execute!(connection as conn, {
-                    let mut query = current_api_key_query!()
-                        .filter(api_key::dsl::deleted_at.is_null())
-                        .into_boxed();
-                    if active_only {
-                        let now = chrono::Utc::now().timestamp_millis();
-                        query = query.filter(
-                            api_key_version::dsl::is_enabled.eq(true).and(
-                                api_key_version::dsl::expires_at
-                                    .is_null()
-                                    .or(api_key_version::dsl::expires_at.gt(now)),
-                            ),
-                        );
-                    }
-                    diesel_async::RunQueryDsl::load::<ApiKeyDb>(
-                        query
-                            .order(api_key::dsl::created_at.desc())
-                            .select(api_key_projection!()),
-                        &mut **conn,
-                    )
+                    let now=chrono::Utc::now().timestamp_millis();
+                    let sql=format!("{KEY_CURRENT_SELECT} WHERE k.revoked_at IS NULL AND (NOT $1 OR (k.is_enabled AND (k.expires_at IS NULL OR k.expires_at>$2))) ORDER BY k.created_at DESC");
+                    diesel_async::RunQueryDsl::load::<CurrentApiKeyDb>(diesel::sql_query(sql).bind::<diesel::sql_types::Bool,_>(active_only).bind::<diesel::sql_types::BigInt,_>(now),&mut **conn)
                     .await
-                    .map(|rows| rows.into_iter().map(ApiKeyDb::from_db).collect())
+                    .map(|rows| rows.into_iter().map(CurrentApiKeyDb::from_db).collect())
                     .map_err(PersistenceError::from)
                 })
             })
@@ -1045,69 +1070,12 @@ async fn load_credit_summary(
         .await
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
-async fn load_credit_summary(
-    database: &DatabaseRuntime,
-    api_key_id: i64,
-) -> DbResult<ApiKeyCreditAccountSummary> {
-    let key = crate::user::UserKeyRepository::get_by_id(database, api_key_id)
-        .await
-        .map_err(|error| {
-            PersistenceError::InternalServerError(Some(format!(
-                "API Key {api_key_id} has no User owner: {error}"
-            )))
-        })?;
-    let account = crate::user::UserRepository::get(database, key.user_id)
-        .await
-        .map_err(|error| {
-            PersistenceError::InternalServerError(Some(format!(
-                "User {} has no wallet: {error}",
-                key.user_id
-            )))
-        })?;
-    let available_amount_micros =
-        picos_to_json_safe_micros(i128::from(account.available_amount_picos)).map_err(|error| {
-            PersistenceError::InternalServerError(Some(format!(
-                "User wallet balance cannot cross Manager JSON boundary: {error}"
-            )))
-        })?;
-    let consumed_amount_micros =
-        picos_to_json_safe_micros(i128::from(account.consumed_amount_picos)).map_err(|error| {
-            PersistenceError::InternalServerError(Some(format!(
-                "User wallet consumption cannot cross Manager JSON boundary: {error}"
-            )))
-        })?;
-    let plan =
-        crate::credit_replenishment::user::UserCreditReplenishmentRepository::load_by_account(
-            database,
-            account.account_id,
-        )
-        .await
-        .map_err(|error| {
-            PersistenceError::InternalServerError(Some(format!(
-                "User wallet plan is unavailable: {error}"
-            )))
-        })?;
-    Ok(ApiKeyCreditAccountSummary {
-        id: account.account_id,
-        currency_code: account.currency,
-        status: account.account_status,
-        revision: account.account_revision,
-        balance_revision: account.balance_revision,
-        available_amount_micros,
-        available_sub_micro_nonzero: account.available_amount_picos != 0
-            && available_amount_micros == 0,
-        consumed_amount_micros,
-        consumed_sub_micro_nonzero: account.consumed_amount_picos != 0
-            && consumed_amount_micros == 0,
-        is_negative: account.available_amount_picos < 0,
-        unknown_exposure_count: u64::try_from(account.unknown_exposure_count).map_err(|_| {
-            PersistenceError::InternalServerError(Some(
-                "User wallet unknown exposure is negative".to_owned(),
-            ))
-        })?,
-        in_flight_count: 0,
-        replenishment_plan_revision: plan.as_ref().map(|plan| plan.revision),
-        next_replenishment_at: plan.and_then(|plan| plan.next_scheduled_at),
-    })
+#[cfg(any(test, feature = "test-support"))]
+async fn load_historical_keys(database: &DatabaseRuntime) -> DbResult<Vec<HistoricalApiKey>> {
+    database.run_db(DatabaseWorkload::Foreground, |connection| Box::pin(async move {
+        async_db_execute!(connection as conn, no_models, {
+            diesel_async::RunQueryDsl::load::<HistoricalApiKeyDb>(diesel::sql_query(format!("{KEY_SOURCE_SELECT} WHERE k.deleted_at IS NULL ORDER BY k.created_at DESC")), &mut **conn)
+                .await.map(|rows| rows.into_iter().map(HistoricalApiKeyDb::from_db).collect()).map_err(PersistenceError::from)
+        })
+    })).await
 }

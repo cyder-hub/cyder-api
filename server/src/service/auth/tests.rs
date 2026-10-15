@@ -12,6 +12,7 @@ use super::*;
 mod audit;
 #[path = "../../../../crates/database/tests/fixtures/user_login_baseline/mod.rs"]
 mod fixture;
+mod phase1_auth;
 #[path = "tests/security.rs"]
 mod security;
 #[path = "tests/totp_users.rs"]
@@ -315,7 +316,6 @@ async fn assert_login_and_mutation(database: &TestDatabase) {
         0,
         uuid::Uuid::new_v4().to_string(),
         NOW * 1_000 + 1,
-        NOW + 1,
     )
     .await
     .unwrap();
@@ -449,7 +449,6 @@ async fn assert_session_lifecycle_is_user_scoped(database: &TestDatabase) {
         .issue_access(
             alice.user_id,
             bob_context.session_id,
-            1,
             &bob_context.credential_epoch,
             NOW,
         )
@@ -817,7 +816,7 @@ async fn assert_password_change_and_admin_logout_are_isolated(database: &TestDat
             1,
             bob_verifier,
             uuid::Uuid::new_v4().to_string(),
-            NOW + 1,
+            (NOW + 1) * 1000,
         ),
     );
     reset.unwrap();
@@ -840,7 +839,6 @@ async fn assert_password_change_and_admin_logout_are_isolated(database: &TestDat
         0,
         uuid::Uuid::new_v4().to_string(),
         NOW * 1_000 + 1,
-        NOW + 1,
     )
     .await
     .unwrap();
@@ -1057,7 +1055,7 @@ async fn assert_admin_recovery_replaces_codes_and_only_own_sessions(database: &T
         .hash(zeroize::Zeroizing::new("ABCD23456789ABCDEFGH".into()))
         .await
         .unwrap();
-    let (idle, absolute) = service.session_times(NOW).unwrap();
+    let (idle, absolute) = service.session_times(NOW * 1000).unwrap();
     let snapshot = fixture::source_graph(database);
     let rollback = cyder_database::user_auth::UserTotpRepository::complete_setup(
         &database.runtime(),
@@ -1078,7 +1076,7 @@ async fn assert_admin_recovery_replaces_codes_and_only_own_sessions(database: &T
                     code_verifier: verifier.to_string(),
                 })
                 .collect(),
-            now_sec: NOW,
+            now_ms: (NOW) * 1000,
             session: service.new_session(idle, absolute),
         },
     )
@@ -1126,7 +1124,7 @@ async fn assert_admin_recovery_replaces_codes_and_only_own_sessions(database: &T
     )[0]
     .parse::<i64>()
     .unwrap();
-    database.execute_batch(format!("INSERT INTO user_totp_recovery_code(user_id,code_id,code_verifier,created_at) VALUES({admin_id},'ABCD','{}',{NOW})",verifier.as_str())).await.unwrap();
+    database.execute_batch(format!("INSERT INTO user_totp_recovery_code(user_id,code_id,code_verifier) VALUES({admin_id},'ABCD','{}')",verifier.as_str())).await.unwrap();
     assert_eq!(
         service
             .start_user_totp_recovery(
@@ -1262,7 +1260,7 @@ async fn assert_preserved_legacy_totp_can_recover(database: &TestDatabase) {
         .hash(zeroize::Zeroizing::new(normalized.to_owned()))
         .await
         .unwrap();
-    database.execute_batch(format!("INSERT INTO user_totp_recovery_code(user_id,code_id,code_verifier,created_at) VALUES({admin_id},'ABCD','{}',{NOW})",verifier.as_str())).await.unwrap();
+    database.execute_batch(format!("INSERT INTO user_totp_recovery_code(user_id,code_id,code_verifier) VALUES({admin_id},'ABCD','{}')",verifier.as_str())).await.unwrap();
     assert_eq!(
         service
             .start_user_totp_recovery(source(84), "admin", "wrong password 12345", normalized)

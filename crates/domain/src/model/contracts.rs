@@ -251,7 +251,6 @@ pub struct CapabilityModelVersion {
     pub id: i64,
     pub model_id: i64,
     pub provider_id: i64,
-    pub version_no: i64,
     pub public_name: String,
     pub upstream_model_name: String,
     pub is_enabled: bool,
@@ -287,6 +286,22 @@ pub enum CapabilityModelMutationPlan {
     },
 }
 
+impl CapabilityModelVersion {
+    pub fn validate_content(&self) -> Result<(), CapabilityContractError> {
+        if self.id <= 0
+            || self.model_id <= 0
+            || self.provider_id <= 0
+            || self.created_at < 0
+            || self.default_image_tool_model_id.is_some_and(|id| id <= 0)
+        {
+            return Err(CapabilityContractError::InvalidValue);
+        }
+        normalize_initial_upstream_name(&self.public_name, Some(&self.upstream_model_name))
+            .map_err(map_model_value_error)?;
+        self.capabilities.validate_physical()
+    }
+}
+
 impl VersionedCapabilityModel {
     pub fn validate(&self) -> Result<(), CapabilityContractError> {
         if self.root.id <= 0
@@ -294,7 +309,6 @@ impl VersionedCapabilityModel {
             || self.root.current_version_id != self.current.id
             || self.current.model_id != self.root.id
             || self.current.provider_id != self.root.provider_id
-            || self.current.version_no <= 0
             || self.root.current_public_name != self.current.public_name
             || self.root.revision < 0
             || self.root.created_at < 0
@@ -302,21 +316,7 @@ impl VersionedCapabilityModel {
         {
             return Err(CapabilityContractError::InvalidOwnership);
         }
-        normalize_initial_upstream_name(
-            &self.current.public_name,
-            Some(&self.current.upstream_model_name),
-        )
-        .map_err(map_model_value_error)?;
-        if self.current.id <= 0
-            || self.current.created_at < 0
-            || self
-                .current
-                .default_image_tool_model_id
-                .is_some_and(|id| id <= 0)
-        {
-            return Err(CapabilityContractError::InvalidValue);
-        }
-        self.current.capabilities.validate_physical()
+        self.current.validate_content()
     }
 
     pub fn supports_operation(&self, operation: RequestOperation) -> bool {
@@ -393,11 +393,6 @@ impl VersionedCapabilityModel {
             id: new_version_id,
             model_id: self.root.id,
             provider_id: self.root.provider_id,
-            version_no: self
-                .current
-                .version_no
-                .checked_add(1)
-                .ok_or(CapabilityContractError::Overflow)?,
             public_name: draft.public_name,
             upstream_model_name: draft.upstream_model_name,
             is_enabled: draft.is_enabled,
@@ -652,7 +647,6 @@ mod tests {
                 id: id + 100,
                 model_id: id,
                 provider_id,
-                version_no: 1,
                 public_name: format!("model-{id}"),
                 upstream_model_name: format!("upstream-{id}"),
                 is_enabled: true,
@@ -748,7 +742,7 @@ mod tests {
             plan,
             CapabilityModelMutationPlan::AppendVersion {
                 new_revision: 4,
-                version: CapabilityModelVersion { version_no: 2, .. },
+                version: CapabilityModelVersion { id: 104, .. },
                 ..
             }
         ));
@@ -930,5 +924,35 @@ mod tests {
         ]))
         .unwrap_err();
         assert!(error.to_string().contains("duplicate"));
+    }
+    #[test]
+    fn phase1_model_versions_use_real_ids_and_checked_root_revision() {
+        let mut current = model(3, 7, &[ModelCapability::Conversation]);
+        current.root.revision = i64::MAX;
+        let draft = CapabilityModelDraft {
+            public_name: current.current.public_name.clone(),
+            upstream_model_name: current.current.upstream_model_name.clone(),
+            is_enabled: true,
+            direct_access_enabled: true,
+            capabilities: current.current.capabilities.clone(),
+            default_image_tool_model_id: None,
+        };
+        assert_eq!(
+            current
+                .plan_update(i64::MAX, 104, 2, draft.clone())
+                .unwrap(),
+            CapabilityModelMutationPlan::Noop
+        );
+        let mut changed = draft;
+        changed.public_name = "new-name".into();
+        assert_eq!(
+            current.plan_update(i64::MAX, 104, 2, changed),
+            Err(CapabilityContractError::Overflow)
+        );
+        let value = serde_json::to_value(&current.current).unwrap();
+        assert_eq!(value["id"], 103);
+        assert!(value.get("version_no").is_none());
+        current.current.id = 0;
+        assert!(current.current.validate_content().is_err());
     }
 }

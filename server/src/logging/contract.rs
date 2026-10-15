@@ -73,7 +73,7 @@ const PLAN_SELECTED_REQUIRED: &[&str] = &[
     "upstream_protocol",
     "selection_reason",
 ];
-const PLAN_SELECTED_OPTIONAL: &[&str] = &["logical_model_id", "logical_model_version_no"];
+const PLAN_SELECTED_OPTIONAL: &[&str] = &["logical_model_id", "logical_model_version_id"];
 const PLAN_BUILD_FAILED_REQUIRED: &[&str] = &[
     "request_id",
     "api_key_id",
